@@ -1176,7 +1176,18 @@ impl Render for Shell {
         }
         let mode = cx.theme().mode;
         let material = theme::material(mode, window.viewport_size());
+        let diag = crate::frame_diagnostics::overrides();
         let sidebar_width = theme::sidebar_width(window.viewport_size().width);
+        let chrome_bg = if diag.skip_material {
+            cx.theme().muted
+        } else {
+            material.chrome
+        };
+        let sheet_bg = if diag.skip_material {
+            cx.theme().background
+        } else {
+            material.sheet
+        };
         let mut navigation = div()
             .id("shell-navigation")
             .test_support()
@@ -1215,12 +1226,19 @@ impl Render for Shell {
             .p(px(theme::NAV_PADDING))
             .gap(px(theme::NAV_ROW_GAP))
             // chrome 导轨：与纸面并列（不嵌套），左侧 20px 外角，右侧亮边即分隔线。
-            .bg(material.chrome)
+            .bg(chrome_bg)
             .rounded_l(px(theme::SHEET_RADIUS))
             .border_1()
-            .border_color(material.highlight)
-            .shadow(vec![material.rim.clone()])
-            .child(
+            .border_color(if diag.skip_material {
+                cx.theme().border
+            } else {
+                material.highlight
+            });
+        if !diag.skip_material {
+            navigation = navigation.shadow(vec![material.rim.clone()]);
+        }
+        if !diag.skip_chrome {
+            navigation = navigation.child(
                 div()
                     .h(px(theme::NAV_BRAND_HEIGHT))
                     .mb(px(theme::CONTROL_GAP))
@@ -1260,46 +1278,51 @@ impl Render for Shell {
                             ),
                     ),
             );
-        let items = Self::nav_items();
-        let (primary, pinned) = items.split_at(12);
-        let mut routes = div()
-            .id("shell-nav-routes")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(theme::NAV_ROW_GAP));
-        for (index, (id, destination, en, zh)) in primary.iter().copied().enumerate() {
-            if index == 1 {
-                routes = routes.child(self.section_title("Configuration", "配置中心", cx));
-            } else if index == 3 {
-                routes = routes.child(self.section_title("Platforms", "平台", cx));
-            } else if index == 8 {
-                routes = routes.child(self.section_title("Tools", "工具", cx));
+            let items = Self::nav_items();
+            let (primary, pinned) = items.split_at(12);
+            let mut routes = div()
+                .id("shell-nav-routes")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(theme::NAV_ROW_GAP));
+            for (index, (id, destination, en, zh)) in primary.iter().copied().enumerate() {
+                if index == 1 {
+                    routes = routes.child(self.section_title("Configuration", "配置中心", cx));
+                } else if index == 3 {
+                    routes = routes.child(self.section_title("Platforms", "平台", cx));
+                } else if index == 8 {
+                    routes = routes.child(self.section_title("Tools", "工具", cx));
+                }
+                routes = routes.child(self.nav_button(id, destination, en, zh, cx));
             }
-            routes = routes.child(self.nav_button(id, destination, en, zh, cx));
-        }
-        navigation = navigation.child(routes);
-        for (id, destination, en, zh) in pinned.iter().copied() {
+            navigation = navigation.child(routes);
+            for (id, destination, en, zh) in pinned.iter().copied() {
+                navigation = navigation.child(
+                    div()
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(cx.theme().sidebar_border)
+                        .pt(px(theme::NAV_ROW_GAP))
+                        .child(self.nav_button(id, destination, en, zh, cx)),
+                );
+            }
             navigation = navigation.child(
                 div()
                     .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(cx.theme().sidebar_border)
-                    .pt(px(theme::NAV_ROW_GAP))
-                    .child(self.nav_button(id, destination, en, zh, cx)),
+                    .px(px(theme::CONTROL_GAP))
+                    .text_size(crate::theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("CCR {}", env!("CARGO_PKG_VERSION"))),
             );
         }
-        navigation = navigation.child(
-            div()
-                .flex_shrink_0()
-                .px(px(theme::CONTROL_GAP))
-                .text_size(crate::theme::text_size(theme::META_SIZE))
-                .text_color(cx.theme().muted_foreground)
-                .child(format!("CCR {}", env!("CARGO_PKG_VERSION"))),
-        );
-        let tools = self.toolbar(cx);
+        let tools = if diag.skip_chrome {
+            None
+        } else {
+            self.toolbar(cx)
+        };
         if let Some(id) = self.active_environment.pending_request.take() {
             self.request_environment(id, window, cx);
         }
@@ -1322,7 +1345,27 @@ impl Render for Shell {
         }
         let content = page.child(div().flex_1().min_h_0().child(body));
         let status = self.environment_status(cx);
-        let workspace = div()
+        let mut status_bar = div()
+            .id("shell-status")
+            .test_support()
+            .role(gpui_kit::Role::Status)
+            .aria_label(status.clone())
+            .track_focus(&self.status_focus)
+            .tab_stop(true)
+            .h(px(theme::STATUS_HEIGHT))
+            .flex_shrink_0()
+            .px(px(theme::SECTION_GAP))
+            .flex()
+            .items_center()
+            .border_t_1()
+            .border_color(cx.theme().status_bar_border)
+            .focus(|style| style.border_color(cx.theme().ring))
+            .text_size(crate::theme::text_size(theme::META_SIZE))
+            .text_color(cx.theme().muted_foreground);
+        if !diag.skip_chrome {
+            status_bar = status_bar.child(self.status_contents(&status, cx));
+        }
+        let mut workspace = div()
             .id("application-sheet")
             .relative()
             .flex_1()
@@ -1332,13 +1375,20 @@ impl Render for Shell {
             .flex_col()
             .overflow_hidden()
             // sheet 材质：背后只有场景；侧栏位于左侧并列，因此左边不画亮边。
-            .bg(material.sheet)
+            .bg(sheet_bg)
             .rounded_r(px(theme::SHEET_RADIUS))
             .border_t(px(theme::SHEET_RIM))
             .border_r(px(theme::SHEET_RIM))
             .border_b(px(theme::SHEET_RIM))
-            .border_color(material.highlight)
-            .shadow(vec![material.rim.clone()])
+            .border_color(if diag.skip_material {
+                cx.theme().border
+            } else {
+                material.highlight
+            });
+        if !diag.skip_material {
+            workspace = workspace.shadow(vec![material.rim.clone()]);
+        }
+        let workspace = workspace
             .child(
                 div()
                     .id("shell-main")
@@ -1351,28 +1401,9 @@ impl Render for Shell {
                     .min_h_0()
                     .child(content),
             )
-            .child(
-                div()
-                    .id("shell-status")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(status.clone())
-                    .track_focus(&self.status_focus)
-                    .tab_stop(true)
-                    .h(px(theme::STATUS_HEIGHT))
-                    .flex_shrink_0()
-                    .px(px(theme::SECTION_GAP))
-                    .flex()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(cx.theme().status_bar_border)
-                    .focus(|style| style.border_color(cx.theme().ring))
-                    .text_size(crate::theme::text_size(theme::META_SIZE))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.status_contents(&status, cx)),
-            );
+            .child(status_bar);
         let workspace = workspace.children(self.environment_menu(window, cx));
-        let frame = div()
+        let mut frame = div()
             .id("application-frame")
             .size_full()
             .flex()
@@ -1399,18 +1430,24 @@ impl Render for Shell {
                         cx.stop_propagation();
                     }
                 }),
-            )
-            .child(frame_shadow::outside_frame(material.shadow))
-            .child(navigation)
-            .child(workspace);
-        let root = div()
+            );
+        if !diag.skip_material {
+            frame = frame.child(frame_shadow::outside_frame(material.shadow));
+        }
+        let frame = frame.child(navigation).child(workspace);
+        let mut root = div()
             .id("ccr-shell")
             .relative()
             .size_full()
-            .p(material.inset)
-            .bg(material.scene)
-            .children(material.glows.iter().map(scene_glow))
-            .child(frame);
+            .p(material.inset);
+        if diag.skip_material {
+            root = root.bg(cx.theme().muted);
+        } else {
+            root = root
+                .bg(material.scene)
+                .children(material.glows.iter().map(scene_glow));
+        }
+        let root = root.child(frame);
         if let Some(started_at) = frame_start {
             root.child(crate::frame_diagnostics::end_frame_marker(started_at))
         } else {

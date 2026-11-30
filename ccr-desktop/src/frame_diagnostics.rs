@@ -12,6 +12,43 @@ use std::time::{Duration, Instant};
 /// Environment variable that enables periodic native frame timing diagnostics.
 pub const ENV_VAR: &str = "CCR_GPUI_FRAME_DIAGNOSTICS";
 
+/// Environment variable that selectively disables attribution layers while
+/// [`ENV_VAR`] is enabled (`chrome`, `heatmap`, `insights`, `material`).
+pub const DIAG_DISABLE_ENV_VAR: &str = "CCR_GPUI_DIAG_DISABLE";
+
+/// Attribution switches for native A/B measurements; all flags remain `false`
+/// unless frame diagnostics are explicitly enabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiagOverrides {
+    pub skip_chrome: bool,
+    pub skip_heatmap: bool,
+    pub skip_insights: bool,
+    pub skip_material: bool,
+}
+
+/// Parses [`DIAG_DISABLE_ENV_VAR`]. Always returns all-`false` when
+/// `diagnostics_enabled` is `false` so default appearance and behavior never change.
+pub fn parse_diag_overrides(diagnostics_enabled: bool, value: Option<&OsStr>) -> DiagOverrides {
+    if !diagnostics_enabled {
+        return DiagOverrides::default();
+    }
+    let Some(value) = value else {
+        return DiagOverrides::default();
+    };
+    let text = value.to_string_lossy();
+    let mut out = DiagOverrides::default();
+    for raw in text.split(',') {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "chrome" => out.skip_chrome = true,
+            "heatmap" => out.skip_heatmap = true,
+            "insights" => out.skip_insights = true,
+            "material" => out.skip_material = true,
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Default reporting cadence when frame diagnostics are enabled.
 pub const DEFAULT_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -19,6 +56,7 @@ pub const DEFAULT_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 pub const DEFAULT_MAX_SAMPLES: usize = 512;
 
 static ENABLED: OnceLock<bool> = OnceLock::new();
+static OVERRIDES: OnceLock<DiagOverrides> = OnceLock::new();
 static RECORDER: OnceLock<Mutex<FrameTimingRecorder>> = OnceLock::new();
 
 /// Snapshot emitted for one completed diagnostic reporting window.
@@ -154,6 +192,42 @@ pub fn parse_enabled(value: Option<&OsStr>) -> bool {
 #[inline]
 pub fn enabled() -> bool {
     *ENABLED.get_or_init(|| parse_enabled(std::env::var_os(ENV_VAR).as_deref()))
+}
+
+/// Cached attribution overrides. Short-circuits with zero env lookup when
+/// frame diagnostics are disabled.
+#[inline]
+pub fn overrides() -> DiagOverrides {
+    if !enabled() {
+        return DiagOverrides::default();
+    }
+    *OVERRIDES.get_or_init(|| {
+        parse_diag_overrides(true, std::env::var_os(DIAG_DISABLE_ENV_VAR).as_deref())
+    })
+}
+
+/// Diagnostic A/B toggle: skip shell chrome (sidebar, status bar, lens bar).
+#[inline]
+pub fn skip_chrome() -> bool {
+    overrides().skip_chrome
+}
+
+/// Diagnostic A/B toggle: skip overview activity heatmap rendering.
+#[inline]
+pub fn skip_heatmap() -> bool {
+    overrides().skip_heatmap
+}
+
+/// Diagnostic A/B toggle: skip overview insights row rendering.
+#[inline]
+pub fn skip_insights() -> bool {
+    overrides().skip_insights
+}
+
+/// Diagnostic A/B toggle: flatten translucent material, glows, and frame shadows.
+#[inline]
+pub fn skip_material() -> bool {
+    overrides().skip_material
 }
 
 /// Marks the start of a root frame draw. Returns `None` with zero allocation
@@ -363,5 +437,40 @@ mod tests {
         assert!(line.is_ascii());
         assert!(!line.contains('\\'));
         assert!(!line.contains('/'));
+    }
+
+    #[test]
+    fn diag_overrides_require_diagnostics_enabled_and_parse_known_layers() {
+        let all = OsString::from("chrome,heatmap,insights,material");
+        assert_eq!(
+            parse_diag_overrides(false, Some(all.as_os_str())),
+            DiagOverrides::default(),
+            "disable env must be ignored when frame diagnostics are off"
+        );
+        assert_eq!(
+            parse_diag_overrides(true, None),
+            DiagOverrides::default(),
+            "absent disable env keeps all layers enabled"
+        );
+        let mixed = OsString::from(" chrome , HEATMAP , unknown , insights ");
+        assert_eq!(
+            parse_diag_overrides(true, Some(mixed.as_os_str())),
+            DiagOverrides {
+                skip_chrome: true,
+                skip_heatmap: true,
+                skip_insights: true,
+                skip_material: false,
+            }
+        );
+        let mat = OsString::from("material");
+        assert_eq!(
+            parse_diag_overrides(true, Some(mat.as_os_str())),
+            DiagOverrides {
+                skip_chrome: false,
+                skip_heatmap: false,
+                skip_insights: false,
+                skip_material: true,
+            }
+        );
     }
 }

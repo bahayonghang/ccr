@@ -357,6 +357,9 @@ impl Render for OverviewView {
             }
         }
         root = root.child(self.lower(report, &rows, geometry, cx));
+        if crate::frame_diagnostics::skip_insights() {
+            return root;
+        }
         match report.and_then(|report| report.activity.as_ref()) {
             Some(activity) => root.child(self.insights_row(activity, geometry.stacked, cx)),
             None => root,
@@ -408,6 +411,9 @@ impl OverviewView {
             column.flex_1()
         };
         let column = column.child(self.usage_panel(report, rows, cx));
+        if crate::frame_diagnostics::skip_heatmap() {
+            return column.child(div().id("overview-activity").test_support().flex_1());
+        }
         match report {
             Some(report) => column.child(activity::activity_panel(
                 report,
@@ -532,6 +538,9 @@ pub(super) fn format_usd(value: f64) -> String {
         format!("${value:.4}")
     }
 }
+
+#[cfg(test)]
+pub(crate) mod dense_fixture;
 
 #[cfg(test)]
 mod tests;

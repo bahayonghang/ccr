@@ -170,6 +170,7 @@ impl OverviewView {
                 )
             });
         if self.remote_scope.is_none()
+            && !crate::frame_diagnostics::skip_chrome()
             && let Some(lens) = &self.lens
         {
             title = title.child(lens.clone());
