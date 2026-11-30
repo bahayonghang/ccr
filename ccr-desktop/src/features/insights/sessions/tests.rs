@@ -943,6 +943,618 @@ async fn heavy_session_fixture_opens_in_shell_with_100_messages_and_visible_cont
     owner.shutdown();
 }
 
+fn mounted_message_count(window: &gpui_kit::Window) -> usize {
+    gpui_kit::base::test_support::snapshots(window)
+        .iter()
+        .filter(|node| {
+            node.path()
+                .last()
+                .is_some_and(|id| id.to_string().starts_with("session-message:"))
+        })
+        .count()
+}
+
+fn dispatch_wheel(
+    window: &mut gpui_kit::Window,
+    position: gpui_kit::Point<gpui_kit::Pixels>,
+    dy: f32,
+    cx: &mut gpui_kit::App,
+) {
+    window.dispatch_event(
+        gpui_kit::PlatformInput::ScrollWheel(gpui_kit::ScrollWheelEvent {
+            position,
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(dy))),
+            modifiers: gpui_kit::Modifiers::default(),
+            touch_phase: gpui_kit::TouchPhase::Moved,
+        }),
+        cx,
+    );
+}
+
+async fn open_shell_and_select_session(
+    cx: &mut TestAppContext,
+    services: Services,
+    prefs: crate::runtime::preferences::DesktopPreferences,
+    width: f32,
+    height: f32,
+    archive_id: Option<&str>,
+) -> (AnyWindowHandle, Entity<InsightsView>) {
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        let (handle, shell) = gpui_kit::open_window(sized(width, height), cx, |window, cx| {
+            cx.new(|cx| Shell::new_with_preferences(services, Ok(prefs), window, cx))
+        })
+        .unwrap();
+        let insights = shell.read(cx).insights_view();
+        (handle, insights)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-agent-sessions", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        !view.read(cx).loading
+    })
+    .await;
+    if let Some(archive_id) = archive_id {
+        let row = SharedString::from(format!("insights-row:{archive_id}"));
+        let wanted = row.clone();
+        cx.wait_for(handle, Duration::from_secs(10), move |window, _| {
+            window.try_find(wanted.clone()).is_some()
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(row.clone(), cx);
+        })
+        .unwrap();
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            view.read(cx).session_detail().is_some()
+        })
+        .await;
+    }
+    (handle, view)
+}
+
+/// 虚拟化：重会话打开后只挂载可见附近的 `session-message:*`，滚到底后最后一条消息可见。
+#[gpui_kit::test]
+async fn heavy_session_virtualizes_messages_and_reaches_the_last_message(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, info) = super::heavy_fixture::build_in_tempdir(2);
+    let (first_ordinal, last_ordinal) = info.first_page_ordinal_range;
+    let first_id = SharedString::from(format!("session-message:{first_ordinal}"));
+    let last_id = SharedString::from(format!("session-message:{last_ordinal}"));
+    let clipped_id = SharedString::from(format!("session-message:{}", info.clipped_ordinal));
+    let mid_id = SharedString::from(format!("session-message:{}", first_ordinal + 30));
+
+    let (handle, _view) = open_shell_and_select_session(
+        cx,
+        services,
+        Default::default(),
+        1280.,
+        800.,
+        Some(&info.heavy_archive_id),
+    )
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(first_id.clone()).visible());
+        let mounted = mounted_message_count(window);
+        assert!(
+            mounted > 0 && mounted < 20,
+            "expected virtualized message count < 20, got {mounted}"
+        );
+        for distant in [mid_id.clone(), clipped_id.clone(), last_id.clone()] {
+            assert!(
+                window.try_find(distant.clone()).is_none(),
+                "distant message {distant} must not be mounted at top"
+            );
+        }
+        // 聚焦转录区并滚到底部，最后一条消息必须挂载且可见，首条卸载。
+        window.click("session-transcript", cx);
+        window.press("end", cx);
+        window.render_frame(cx);
+        assert!(
+            window.find(last_id.clone()).visible(),
+            "last message {last_id} must be visible after scrolling to bottom"
+        );
+        assert!(
+            window.try_find(first_id.clone()).is_none(),
+            "first message {first_id} must be unmounted at bottom"
+        );
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+/// 1280×800 分栏 pane 下，固定决策区（确认、导出、更早的消息）位于折叠线以上且不随转录区滚动。
+#[gpui_kit::test]
+async fn split_pane_keeps_decision_controls_above_the_fold_for_heavy_session(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, info) = super::heavy_fixture::build_in_tempdir(2);
+    let (handle, view) = open_shell_and_select_session(
+        cx,
+        services,
+        Default::default(),
+        1280.,
+        800.,
+        Some(&info.heavy_archive_id),
+    )
+    .await;
+
+    let (title_top_before, older_top_before) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let pane = window.find("session-pane").bounds();
+            let transcript = window.find("session-transcript").bounds();
+            for id in [
+                "session-detail-title",
+                "session-export",
+                "session-clone",
+                "session-trash",
+                "session-detail-counts",
+                "session-older-messages",
+            ] {
+                let bounds = window.find(id).bounds();
+                assert!(bounds.left() >= pane.left() && bounds.right() <= pane.right());
+                assert!(
+                    bounds.bottom() <= transcript.top(),
+                    "{id} must stay above virtualized transcript"
+                );
+                assert!(bounds.bottom() <= px(800.), "{id} below the fold");
+            }
+            let title_top = window.find("session-detail-title").bounds().top();
+            let older_top = window.find("session-older-messages").bounds().top();
+            // 滚到转录底部时，上方固定决策区位置不变。
+            window.click("session-transcript", cx);
+            window.press("end", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("session-detail-title").bounds().top(),
+                title_top
+            );
+            assert_eq!(
+                window.find("session-older-messages").bounds().top(),
+                older_top
+            );
+            // 打开克隆确认区：初始焦点、Tab 陷阱、Esc 关闭，且位于转录区之上与折叠线以上。
+            window.click("session-clone", cx);
+            (title_top, older_top)
+        })
+        .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        window.try_find("session-action-confirmation").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        let transcript = window.find("session-transcript").bounds();
+        for id in [
+            "session-action-confirmation",
+            "session-action-cancel",
+            "session-action-confirm",
+        ] {
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.bottom() <= transcript.top(),
+                "{id} below transcript top"
+            );
+            assert!(bounds.bottom() <= px(800.), "{id} below the fold");
+        }
+        assert_eq!(window.find("session-action-cancel").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("session-action-confirm").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("session-action-cancel").focused(), Some(true));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("session-action-confirmation").is_none());
+        assert_eq!(
+            window.find("session-detail-title").bounds().top(),
+            title_top_before
+        );
+        assert_eq!(
+            window.find("session-older-messages").bounds().top(),
+            older_top_before
+        );
+        // 打开导出预览：保存、复制、预览框与更早的消息都在折叠线以上。
+        window.click("session-export", cx);
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        window.try_find("session-markdown-preview").is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let transcript = window.find("session-transcript").bounds();
+        for id in [
+            "session-save-markdown",
+            "session-copy-markdown",
+            "session-markdown-preview",
+            "session-older-messages",
+        ] {
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.bottom() <= transcript.top(),
+                "{id} below transcript top"
+            );
+            assert!(bounds.bottom() <= px(800.), "{id} below the fold");
+        }
+        assert!(view.read(cx).session_detail().is_some());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+/// 切换会话、翻到更早一页或刷新后转录区回到顶部；同页普通 re-render 保持滚动位置。
+#[gpui_kit::test]
+async fn transcript_scroll_resets_on_switch_paging_and_refresh_but_persists_on_rerender(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, info) = super::heavy_fixture::build_in_tempdir(2);
+    let (first_ordinal, last_ordinal) = info.first_page_ordinal_range;
+    let first_id = SharedString::from(format!("session-message:{first_ordinal}"));
+    let last_id = SharedString::from(format!("session-message:{last_ordinal}"));
+    let heavy_row = SharedString::from(format!("insights-row:{}", info.heavy_archive_id));
+    let sibling_id = info.sibling_archive_ids[0].clone();
+    let sibling_row = SharedString::from(format!("insights-row:{sibling_id}"));
+
+    let (handle, view) = open_shell_and_select_session(
+        cx,
+        services,
+        Default::default(),
+        1280.,
+        800.,
+        Some(&info.heavy_archive_id),
+    )
+    .await;
+
+    // 滚到底部；普通同页 re-render 不得重置位置。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("session-transcript", cx);
+        window.press("end", cx);
+        window.render_frame(cx);
+        assert!(window.find(last_id.clone()).visible());
+        assert!(window.try_find(first_id.clone()).is_none());
+
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert!(
+            window.find(last_id.clone()).visible(),
+            "same-page re-render must preserve transcript scroll position"
+        );
+        assert!(window.try_find(first_id.clone()).is_none());
+
+        // 点击「更早的消息」翻页。
+        window.click("session-older-messages", cx);
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx)
+            .session_detail()
+            .is_some_and(|detail| detail.page.messages.first().map(|m| m.ordinal) == Some(0))
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let transcript = window.find("session-transcript").bounds();
+        let older_first = window.find("session-message:0").bounds();
+        assert!(
+            (f32::from(older_first.top()) - f32::from(transcript.top())).abs() <= 4.,
+            "paging to earlier messages must reset scroll to top: first={older_first:?}, transcript={transcript:?}"
+        );
+        // 滚到底部再切换到兄弟会话。
+        window.click("session-transcript", cx);
+        window.press("end", cx);
+        window.render_frame(cx);
+        window.click(sibling_row.clone(), cx);
+    })
+    .unwrap();
+
+    let expected_sibling = sibling_id.clone();
+    let check_view = view.clone();
+    cx.wait_for(handle, Duration::from_secs(10), move |_, cx| {
+        check_view
+            .read(cx)
+            .session_detail()
+            .is_some_and(|detail| detail.archive_id == expected_sibling)
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let transcript = window.find("session-transcript").bounds();
+        let sibling_first = window.find("session-message:0").bounds();
+        assert!(
+            (f32::from(sibling_first.top()) - f32::from(transcript.top())).abs() <= 4.,
+            "switching sessions must reset scroll to top"
+        );
+        // 切回重会话，应该回到顶部。
+        window.click(heavy_row.clone(), cx);
+    })
+    .unwrap();
+
+    let expected_heavy = info.heavy_archive_id.clone();
+    let check_view = view.clone();
+    cx.wait_for(handle, Duration::from_secs(10), move |_, cx| {
+        check_view
+            .read(cx)
+            .session_detail()
+            .is_some_and(|detail| detail.archive_id == expected_heavy)
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(first_id.clone()).visible());
+        assert!(window.try_find(last_id.clone()).is_none());
+        // 滚到底后再次点击同一重会话（重新读取）也回到顶部。
+        window.click("session-transcript", cx);
+        window.press("end", cx);
+        window.render_frame(cx);
+        assert!(window.find(last_id.clone()).visible());
+        window.click(heavy_row.clone(), cx);
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        !view.read(cx).detail.loading && view.read(cx).session_detail().is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(first_id.clone()).visible());
+        assert!(window.try_find(last_id.clone()).is_none());
+        // 滚到底后执行 refresh，重新打开重会话同样回到顶部。
+        window.click("session-transcript", cx);
+        window.press("end", cx);
+        window.render_frame(cx);
+        assert!(window.find(last_id.clone()).visible());
+        view.update(cx, |this, cx| this.refresh(cx));
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        !view.read(cx).loading
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(heavy_row.clone(), cx);
+    })
+    .unwrap();
+
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx).session_detail().is_some()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(first_id.clone()).visible());
+        assert!(window.try_find(last_id.clone()).is_none());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+/// E5 回归：在 #257 已验证触发双层滚动链的尺寸与大字号下，内层滚轮不带动外层 `session-page` 页头。
+#[gpui_kit::test]
+async fn inner_scroll_does_not_chain_scroll_outer_session_page_at_e5_sizes(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, info) = super::heavy_fixture::build_in_tempdir(25);
+    let first_msg = SharedString::from(format!(
+        "session-message:{}",
+        info.first_page_ordinal_range.0
+    ));
+    let first_row = SharedString::from(format!("insights-row:{}", info.heavy_archive_id));
+
+    for (width, height, ui_size, open_detail) in [
+        (1280., 640., 20_u8, true),
+        (1200., 640., 20_u8, true),
+        (960., 640., 20_u8, false),
+        (1280., 800., 14_u8, true),
+    ] {
+        let mut prefs = crate::runtime::preferences::DesktopPreferences::default();
+        prefs.typography.ui_size = ui_size;
+        prefs.language = crate::locales::Language::Chinese;
+        let (handle, _view) = open_shell_and_select_session(
+            cx,
+            services.clone(),
+            prefs,
+            width,
+            height,
+            open_detail.then_some(info.heavy_archive_id.as_str()),
+        )
+        .await;
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let page_bounds = window.find("session-page").bounds();
+            let target = if open_detail {
+                "session-transcript"
+            } else {
+                "session-cards"
+            };
+            let target_bounds = window.find(target).bounds();
+            if open_detail {
+                // 矮窗大字号下固定决策区不得被压缩并与转录区重叠。
+                let older = window.find("session-older-messages").bounds();
+                assert!(
+                    older.bottom() <= target_bounds.top(),
+                    "decision controls overlap transcript at {width}x{height}@{ui_size}px: older={older:?}, transcript={target_bounds:?}"
+                );
+            }
+            let header_before = window.find("session-header").bounds().top();
+            let title_before = open_detail.then(|| window.find("session-detail-title").bounds().top());
+            let inner_before = if open_detail {
+                window.find(first_msg.clone()).bounds().top()
+            } else {
+                window.find(first_row.clone()).bounds().top()
+            };
+
+            let position = target_bounds.intersect(&page_bounds).center();
+            dispatch_wheel(window, position, -120., cx);
+            window.render_frame(cx);
+
+            let header_after = window.find("session-header").bounds().top();
+            let header_dy = (f32::from(header_after) - f32::from(header_before)).abs();
+            assert!(
+                header_dy < 0.5,
+                "E5 regression at {width}x{height}@{ui_size}px ({target}): outer header scrolled by {header_dy}"
+            );
+            if let Some(title_before) = title_before {
+                let title_after = window.find("session-detail-title").bounds().top();
+                assert!(
+                    (f32::from(title_after) - f32::from(title_before)).abs() < 0.5,
+                    "session-pane heading must stay fixed when wheeling transcript at {width}x{height}@{ui_size}px"
+                );
+            }
+            let inner_moved = if open_detail {
+                window
+                    .try_find(first_msg.clone())
+                    .is_none_or(|node| node.bounds().top() < inner_before - px(1.))
+            } else {
+                window
+                    .try_find(first_row.clone())
+                    .is_none_or(|node| node.bounds().top() < inner_before - px(1.))
+            };
+            assert!(
+                inner_moved,
+                "inner {target} did not scroll at {width}x{height}@{ui_size}px"
+            );
+            window.remove_window();
+        })
+        .unwrap();
+    }
+    owner.shutdown();
+}
+
+/// 键盘导航与读屏隐私：Tab 进入转录区后可用方向键与 PageUp/PageDown 滚动，正文不进入 aria label / tooltip。
+#[gpui_kit::test]
+async fn transcript_keyboard_focus_and_scroll_keys_without_body_in_a11y(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, info) = super::heavy_fixture::build_in_tempdir(2);
+    let first_msg = SharedString::from(format!(
+        "session-message:{}",
+        info.first_page_ordinal_range.0
+    ));
+    let (handle, _view) = open_shell_and_select_session(
+        cx,
+        services,
+        Default::default(),
+        1280.,
+        800.,
+        Some(&info.heavy_archive_id),
+    )
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // 从工具栏搜索框起按 Tab 应能一路到达 session-transcript（避免误点列表行切换会话）。
+        window.click("insights-filter-6", cx);
+        let mut reached = false;
+        for _ in 0..32 {
+            window.press("tab", cx);
+            window.render_frame(cx);
+            if window.find("session-transcript").focused() == Some(true) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab did not reach session-transcript");
+
+        let top0 = window.find(first_msg.clone()).bounds().top();
+        window.press("down", cx);
+        window.render_frame(cx);
+        let top_down = window.find(first_msg.clone()).bounds().top();
+        assert!(
+            top_down < top0,
+            "ArrowDown did not scroll transcript: before={top0:?}, after={top_down:?}"
+        );
+
+        window.press("up", cx);
+        window.render_frame(cx);
+        let top_up = window.find(first_msg.clone()).bounds().top();
+        assert!(
+            top_up > top_down,
+            "ArrowUp did not scroll transcript back: after_down={top_down:?}, after_up={top_up:?}"
+        );
+
+        window.press("pagedown", cx);
+        window.render_frame(cx);
+        let page_down_moved = window
+            .try_find(first_msg.clone())
+            .is_none_or(|node| node.bounds().top() <= top0 - px(100.));
+        assert!(page_down_moved, "PageDown did not advance transcript");
+
+        window.press("pageup", cx);
+        window.render_frame(cx);
+        let top_page_up = window.find(first_msg.clone()).bounds().top();
+        assert!(
+            (f32::from(top_page_up) - f32::from(top0)).abs() <= 4.,
+            "PageUp did not return transcript near top: top0={top0:?}, after={top_page_up:?}"
+        );
+
+        // 隐私与无障碍语义：转录区与消息节点仅含角色/时间元数据，正文绝不进入任何 aria label / value。
+        let first_label = window
+            .find(first_msg.clone())
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            first_label.contains("User"),
+            "expected localized role in message aria label, got: {first_label}"
+        );
+        for node in gpui_kit::base::test_support::snapshots(window) {
+            let is_transcript_node = node.path().last().is_some_and(|id| {
+                let s = id.to_string();
+                s == "session-transcript" || s.starts_with("session-message:")
+            });
+            for field in [node.label(), node.value()].into_iter().flatten() {
+                assert!(
+                    !field.contains("[synthetic-msg-020]")
+                        && !field.contains("Synthetic heavy transcript")
+                        && !field.contains("重会话首页首条消息")
+                        && !field.contains("SYNTHETIC"),
+                    "transcript body text leaked into accessibility snapshot: {field}"
+                );
+                if is_transcript_node {
+                    assert!(
+                        !field.contains("[synthetic-msg-"),
+                        "message body text leaked into transcript node: {field}"
+                    );
+                }
+            }
+        }
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
 /// 诊断工具：在多种窗口尺寸与字号下对内层滚动容器投递滚轮事件，观测外层 `session-page` 是否发生双层滚动链（E5）。
 #[gpui_kit::test]
 #[ignore = "diagnostic E5 scroll-chain matrix probe"]
@@ -1022,10 +1634,12 @@ async fn diagnose_e5_scroll_chain_matrix(cx: &mut TestAppContext) {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let target = if open_detail {
-                "session-pane"
+                "session-transcript"
             } else {
                 "session-cards"
             };
+            let first_msg =
+                SharedString::from(format!("session-message:{}", info.first_page_ordinal_range.0));
             let page_bounds = window.find("session-page").bounds();
             let body_bounds = window.find("session-body").bounds();
             let target_bounds = window.find(target).bounds();
@@ -1046,7 +1660,7 @@ async fn diagnose_e5_scroll_chain_matrix(cx: &mut TestAppContext) {
             }
             let header_before = window.find("session-header").bounds().top();
             let inner_before = if open_detail {
-                window.find("session-detail-title").bounds().top()
+                window.find(first_msg.clone()).bounds().top()
             } else {
                 window.find(row.clone()).bounds().top()
             };
@@ -1065,7 +1679,10 @@ async fn diagnose_e5_scroll_chain_matrix(cx: &mut TestAppContext) {
             window.render_frame(cx);
             let header_after = window.find("session-header").bounds().top();
             let inner_after = if open_detail {
-                window.find("session-detail-title").bounds().top()
+                window
+                    .try_find(first_msg.clone())
+                    .map(|node| node.bounds().top())
+                    .unwrap_or(px(-9999.))
             } else {
                 window
                     .try_find(row.clone())

@@ -351,6 +351,7 @@ fn rows(view: &mut InsightsView, cx: &mut Context<InsightsView>) -> AnyElement {
     .flex_1()
     .min_h_0();
     let desired_height = count as f32 * theme::TWO_LINE_ROW_HEIGHT + 2. * theme::SELECTION_RADIUS;
+    let list_scroll = view.scroll.clone();
     let listbox = div()
         .id("session-listbox")
         .test_support()
@@ -363,6 +364,12 @@ fn rows(view: &mut InsightsView, cx: &mut Context<InsightsView>) -> AnyElement {
         .flex()
         .flex_col()
         .p(px(theme::SELECTION_RADIUS))
+        .on_scroll_wheel(move |_, _, cx| {
+            // 内层列表可滚动时截断滚轮冒泡，避免与外层 session-page 形成双层滚动链（E5）。
+            if list_scroll.0.borrow().base_handle.max_offset().y > px(0.) {
+                cx.stop_propagation();
+            }
+        })
         .on_key_down(
             cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
