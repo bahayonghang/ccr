@@ -349,7 +349,8 @@ fn transcript(view: &InsightsView, has_export: bool, cx: &mut Context<InsightsVi
             let Some(message) = this.detail.messages.get(index) else {
                 return div().into_any_element();
             };
-            message_card(index, message, cx)
+            let expanded = this.detail.is_message_expanded(message.ordinal);
+            message_card(index, message, expanded, cx)
         }),
     )
     .size_full();
@@ -385,8 +386,13 @@ fn transcript(view: &InsightsView, has_export: bool, cx: &mut Context<InsightsVi
 }
 
 // 每张消息卡在独立函数里构建，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
-// 正文使用视图侧预转的 `SharedString`，render 仅克隆引用计数，且正文绝不进入 aria label 或 tooltip。
-fn message_card(index: usize, message: &TranscriptMessage, cx: &App) -> AnyElement {
+// 正文与折叠预览均使用视图侧预计算的 `SharedString`，render 仅克隆引用计数，且正文绝不进入 aria label 或 tooltip。
+fn message_card(
+    index: usize,
+    message: &TranscriptMessage,
+    expanded: bool,
+    cx: &mut Context<InsightsView>,
+) -> AnyElement {
     let colors = cx.theme();
     let icon = match message.role.as_ref() {
         "user" => IconName::User,
@@ -442,6 +448,11 @@ fn message_card(index: usize, message: &TranscriptMessage, cx: &App) -> AnyEleme
     if let Some(clipped) = clipped_text {
         head = head.child(
             div()
+                .id(SharedString::from(format!(
+                    "session-message-clipped:{}",
+                    message.ordinal
+                )))
+                .test_support()
                 .flex_shrink_0()
                 .text_color(theme::tone_colors(Tone::Warning, colors.mode).ink)
                 .child(clipped),
@@ -454,6 +465,11 @@ fn message_card(index: usize, message: &TranscriptMessage, cx: &App) -> AnyEleme
             .font_features(theme::tabular_figures())
             .child(message.when.clone()),
     );
+    let mode = colors.mode;
+    let body = message.displayed_content(expanded);
+    let fold_bar = message
+        .is_foldable()
+        .then(|| message_fold_bar(index, message, expanded, cx));
     div()
         .id(message.element_id.clone())
         .test_support()
@@ -463,7 +479,7 @@ fn message_card(index: usize, message: &TranscriptMessage, cx: &App) -> AnyEleme
         .flex()
         .flex_col()
         .when(index > 0, |el| {
-            el.border_t_1().border_color(theme::hairline(colors.mode))
+            el.border_t_1().border_color(theme::hairline(mode))
         })
         .py(px(theme::CONTROL_GAP + 4.))
         .gap(px(theme::SELECTION_RADIUS + 2.))
@@ -473,7 +489,125 @@ fn message_card(index: usize, message: &TranscriptMessage, cx: &App) -> AnyEleme
                 .min_w_0()
                 .w_full()
                 .text_size(crate::theme::text_size(theme::BODY_SIZE))
-                .child(message.content.clone()),
+                .child(body),
         )
+        .when_some(fold_bar, |el, bar| el.child(bar))
         .into_any_element()
+}
+
+// 折叠切换条独立成帧：只承载动作与行数/大小规模说明，正文绝不进入按钮标签或无障碍名称。
+fn message_fold_bar(
+    index: usize,
+    message: &TranscriptMessage,
+    expanded: bool,
+    cx: &mut Context<InsightsView>,
+) -> AnyElement {
+    let ordinal = message.ordinal;
+    let is_zh = crate::locales::is_chinese(cx);
+    let label: SharedString = if expanded {
+        if is_zh {
+            format!("收起 · {} 行 · {}", message.line_count, message.size_label).into()
+        } else {
+            format!(
+                "Collapse · {} lines · {}",
+                message.line_count, message.size_label
+            )
+            .into()
+        }
+    } else if is_zh {
+        format!(
+            "展开全文 · {} 行 · {}",
+            message.line_count, message.size_label
+        )
+        .into()
+    } else {
+        format!(
+            "Expand full message · {} lines · {}",
+            message.line_count, message.size_label
+        )
+        .into()
+    };
+    let aria: SharedString = if expanded {
+        if is_zh {
+            format!(
+                "收起消息，共 {} 行，{}",
+                message.line_count, message.size_label
+            )
+            .into()
+        } else {
+            format!(
+                "Collapse message, {} lines, {}",
+                message.line_count, message.size_label
+            )
+            .into()
+        }
+    } else if message.clipped {
+        if is_zh {
+            format!(
+                "展开全文（归档保留部分），共 {} 行，{}",
+                message.line_count, message.size_label
+            )
+            .into()
+        } else {
+            format!(
+                "Expand full archived message, {} lines, {}",
+                message.line_count, message.size_label
+            )
+            .into()
+        }
+    } else if is_zh {
+        format!(
+            "展开全文，共 {} 行，{}",
+            message.line_count, message.size_label
+        )
+        .into()
+    } else {
+        format!(
+            "Expand full message, {} lines, {}",
+            message.line_count, message.size_label
+        )
+        .into()
+    };
+    let icon = if expanded {
+        IconName::ChevronUp
+    } else {
+        IconName::ChevronDown
+    };
+    let toggle = semantics::disclosure(
+        semantics::ghost_button(
+            Button::new(message.toggle_id.clone())
+                .icon(icon)
+                .label(label)
+                .accessibility_label(aria)
+                .small()
+                .max_w_full()
+                .text_color(cx.theme().primary)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_session_message_fold(index, ordinal, cx);
+                })),
+            false,
+            false,
+            cx,
+        ),
+        expanded,
+    );
+    let mut bar = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(theme::CONTROL_GAP))
+        .child(toggle);
+    if message.clipped {
+        bar = bar.child(
+            div()
+                .id(SharedString::from(format!(
+                    "session-message-fold-archive-note:{ordinal}"
+                )))
+                .test_support()
+                .text_size(crate::theme::text_size(theme::META_SIZE))
+                .text_color(cx.theme().muted_foreground)
+                .child(text(cx, "Expands archived copy only", "仅展开归档保留部分")),
+        );
+    }
+    bar.into_any_element()
 }

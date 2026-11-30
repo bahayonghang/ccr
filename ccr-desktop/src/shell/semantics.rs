@@ -44,6 +44,7 @@ pub fn ghost_button(button: Button, disabled: bool, busy: bool, cx: &App) -> But
 
 pub fn disclosure(button: Button, expanded: bool) -> Button {
     Builder(button)
+        .aria_expanded(expanded)
         .a11y_synthetic_children(move |tree| tree.parent_node().set_expanded(expanded))
         .0
 }
