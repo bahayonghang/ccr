@@ -342,11 +342,14 @@ scene 提供静态光场。chrome 是侧栏填充（light 白 58% / dark #10192B
 
 The sidebar keeps all 13 destinations. Each 32px row has one 16px Lucide icon,
 an 8px gap and a left-aligned label; all icons share one alignment column.
-Group headings use the 12px muted role and a hairline; a group sits 12px
-below the previous row and its first row 4px below the heading. The brand row
-has 12px of breathing room above the first destination. The rail has 12px
-padding and 4px row gaps. Settings stays pinned above a 12px version line,
-separated from the routes by a hairline. Selection uses a Gemini-style primary
+Group headings omit the trailing hairline and group routes by whitespace: each
+heading uses 12px medium (`500`) muted ink (≥ 4.5:1 on composited `chrome`),
+left-aligns with the navigation icon column, sits 16px below the previous row
+(12px top padding plus the 4px row gap), and places its first row 4px below the
+heading. The brand row has 12px of breathing room above the first destination.
+The rail has 12px padding and 4px row gaps. Settings stays pinned above a 12px
+version line, separated from the routes by its top hairline. Selection uses a
+Gemini-style primary
 tonal tint over `chrome` (treated as a tint like `tab-well`, not a second glass
 layer: light 6% / dark 16%), with primary text and icon, no drop shadow, no
 inset highlight rim, and no opaque border. Hover (light 2% / dark 6%), pressed
@@ -489,7 +492,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 - **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；focus 显示 2px 环；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
 - **输入**：14px 文本、8px 角、border-control；focus/invalid 分别使用 focus/danger 与文字。支持组合输入、选区、复制粘贴、撤销与系统编辑键。密码遮蔽默认开启，明文不得进入截图或日志。
-- **导航**：当前选中以侧栏 `chrome` 上的主色调 tonal tint（light hover 2% / pressed 4% / selected 6%；dark hover 6% / pressed 11% / selected 16%，不算第二层材质）加主色墨水表达，无投影、无内顶高光、无粗侧边条与不透明边框；选中与未选中保持同一字重（500），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
+- **导航**：当前选中以侧栏 `chrome` 上的主色调 tonal tint（light hover 2% / pressed 4% / selected 6%；dark hover 6% / pressed 11% / selected 16%，不算第二层材质）加主色墨水表达，无投影、无内顶高光、无粗侧边条与不透明边框；选中与未选中保持同一字重（500），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。分组标题去掉右侧 hairline，以留白分组（组前 16px、标题到首行 4px），使用 12px medium（500）muted 墨水（合成 `chrome` 对比度 ≥4.5:1）并与导航图标列左对齐；Settings 上方保留分隔 hairline 与 12px 版本行。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
 - **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
 - **任务反馈**：queued/running/cancel_requested/terminal 状态可见。页内进度文本与可恢复错误优先，toast 不作为唯一结果渠道。取消请求不得立即写“已取消”。
 - **确认**：只用于不可逆/敏感操作的业务确认，列明对象和后果；普通导航与展开不用弹窗。确认区域挂载后将初始焦点转入真实决策按钮，即使此前焦点在侧栏；取消或离页后的延迟回调不得重新抢焦点。Tab/Shift+Tab 留在决定子树，Esc 返回安全状态，焦点回到触发者。测试须覆盖从外部焦点真实打开的路径，不能手动把焦点塞进确认框后声称初始转移通过。
