@@ -8,13 +8,32 @@ use crate::runtime::insights::{InsightsError, InsightsQuery, InsightsSnapshot};
 use ccr_app::runtime::{AdmissionError, Completion, Platform, RequestKey, ResponseGate, TaskEvent};
 use ccr_app::sessions::{SessionDetail, SessionListRequest};
 use ccr_db::database::repositories::usage_repo::AgentSessionArchiveRow;
-use ccr_store::sessions::AgentSessionAgentId;
-use gpui_kit::{Context, Task, Window, px};
+use ccr_store::sessions::{AgentSessionAgentId, AgentSessionMessage};
+use gpui_kit::{
+    Context, ListAlignment, ListOffset, ListState, Pixels, SharedString, Task, Window, px,
+};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// Search typing waits this long before querying; Enter queries at once.
 pub(in crate::features::insights) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// Virtualized transcript overdraw in logical pixels (also bounds keyboard page steps).
+const TRANSCRIPT_OVERDRAW: f32 = 320.;
+/// Keyboard ArrowUp / ArrowDown scroll step in logical pixels.
+const TRANSCRIPT_LINE_STEP: f32 = 64.;
+/// Minimum PageUp / PageDown scroll step in logical pixels.
+const TRANSCRIPT_MIN_PAGE_STEP: f32 = 120.;
+
+/// 触发默认折叠的显式行数阈值（按行数与字节数取较小者，严格大于任一阈值即默认折叠）。
+pub(in crate::features::insights) const FOLD_TRIGGER_LINES: usize = 24;
+/// 触发默认折叠的 UTF-8 字节数阈值（4 KiB）。
+pub(in crate::features::insights) const FOLD_TRIGGER_BYTES: usize = 4 * 1024;
+/// 折叠态最多保留的前导行数。
+pub(in crate::features::insights) const FOLD_PREVIEW_LINES: usize = 12;
+/// 折叠态预览正文最大 UTF-8 字节数（1 KiB，含省略号，兼顾上下文可读性与单屏内展示切换按钮）。
+pub(in crate::features::insights) const FOLD_PREVIEW_MAX_BYTES: usize = 1024;
 
 /// Rows per list page.
 const PAGE_LIMIT: usize = 100;
@@ -33,8 +52,132 @@ pub(in crate::features::insights) const SOURCE_STATES: [(&str, &str, &str); 3] =
     ("deleted_by_user", "Deleted", "已删除"),
 ];
 
+/// View-side cached transcript message: body and folded preview precomputed once on arrival.
+pub(in crate::features::insights) struct TranscriptMessage {
+    pub(in crate::features::insights) ordinal: u32,
+    pub(in crate::features::insights) element_id: SharedString,
+    pub(in crate::features::insights) toggle_id: SharedString,
+    pub(in crate::features::insights) role: SharedString,
+    pub(in crate::features::insights) tool_name: Option<SharedString>,
+    pub(in crate::features::insights) when: SharedString,
+    pub(in crate::features::insights) clipped: bool,
+    pub(in crate::features::insights) content: SharedString,
+    /// 超过折叠阈值时预计算的折叠预览；`None` 表示不折叠，直接全文渲染。
+    pub(in crate::features::insights) preview: Option<SharedString>,
+    /// 原始正文显式行数（预计算，render 不扫描正文）。
+    pub(in crate::features::insights) line_count: usize,
+    /// 预格式化的大小文本（如 `220 KiB` / `4.5 KiB` / `512 B`）。
+    pub(in crate::features::insights) size_label: SharedString,
+}
+
+impl TranscriptMessage {
+    pub(in crate::features::insights) fn from_archive(message: &AgentSessionMessage) -> Self {
+        let when = message
+            .timestamp
+            .map(|time| {
+                time.with_timezone(&chrono::Local)
+                    .format("%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|| format!("#{}", message.ordinal));
+        let byte_len = message.content.len();
+        let line_count = message.content.lines().count();
+        let preview = (line_count > FOLD_TRIGGER_LINES || byte_len > FOLD_TRIGGER_BYTES)
+            .then(|| build_folded_preview(&message.content));
+        let size_label = format_byte_size(byte_len);
+        Self {
+            ordinal: message.ordinal,
+            element_id: SharedString::from(format!("session-message:{}", message.ordinal)),
+            toggle_id: SharedString::from(format!("session-message-toggle:{}", message.ordinal)),
+            role: SharedString::from(message.role.clone()),
+            tool_name: message.tool_name.clone().map(SharedString::from),
+            when: SharedString::from(when),
+            clipped: message.clipped,
+            content: SharedString::from(message.content.clone()),
+            preview,
+            line_count,
+            size_label,
+        }
+    }
+
+    pub(in crate::features::insights) fn is_foldable(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// 返回当前折叠/展开态对应的共享正文引用（render 仅克隆引用计数，零切分与分配）。
+    pub(in crate::features::insights) fn displayed_content(&self, expanded: bool) -> SharedString {
+        if expanded {
+            self.content.clone()
+        } else {
+            self.preview.clone().unwrap_or_else(|| self.content.clone())
+        }
+    }
+}
+
+fn floor_char_boundary(text: &str, max_bytes: usize) -> usize {
+    if max_bytes >= text.len() {
+        return text.len();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
+fn build_folded_preview(content: &str) -> SharedString {
+    const LINE_ELLIPSIS: &str = "\n…";
+    const INLINE_ELLIPSIS: &str = "…";
+    let line_budget = FOLD_PREVIEW_MAX_BYTES.saturating_sub(LINE_ELLIPSIS.len());
+    let inline_budget = FOLD_PREVIEW_MAX_BYTES.saturating_sub(INLINE_ELLIPSIS.len());
+
+    let mut out = String::with_capacity(FOLD_PREVIEW_MAX_BYTES.min(content.len() + 4));
+    let mut hit_byte_limit = false;
+
+    for (lines_taken, line) in content.lines().take(FOLD_PREVIEW_LINES).enumerate() {
+        let sep_len = usize::from(lines_taken > 0);
+        if out.len() + sep_len + line.len() > line_budget {
+            // 已有半数以上完整行时在行边界干净截断；否则在安全 UTF-8 字符边界截断当前行。
+            if lines_taken == 0 || out.len() < line_budget / 2 {
+                if lines_taken > 0 && out.len() + 1 < inline_budget {
+                    out.push('\n');
+                }
+                let remaining = inline_budget.saturating_sub(out.len());
+                let cut = floor_char_boundary(line, remaining);
+                out.push_str(&line[..cut]);
+                hit_byte_limit = true;
+            }
+            break;
+        }
+        if lines_taken > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+
+    if hit_byte_limit {
+        out.push_str(INLINE_ELLIPSIS);
+    } else if !out.is_empty() {
+        out.push_str(LINE_ELLIPSIS);
+    }
+    SharedString::from(out)
+}
+
+fn format_byte_size(bytes: usize) -> SharedString {
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * 1024;
+    if bytes < KIB {
+        format!("{bytes} B").into()
+    } else if bytes < 10 * KIB {
+        format!("{:.1} KiB", bytes as f64 / KIB as f64).into()
+    } else if bytes < MIB {
+        format!("{} KiB", (bytes + KIB / 2) / KIB).into()
+    } else {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64).into()
+    }
+}
+
 /// The opened session on the Sessions surface, independent of the list snapshot.
-#[derive(Default)]
 pub(in crate::features::insights) struct SessionDetailSlot {
     pub(in crate::features::insights) archive_id: Option<String>,
     /// The list row that opened this session: title, ids and counts for the pane
@@ -43,6 +186,12 @@ pub(in crate::features::insights) struct SessionDetailSlot {
     pub(in crate::features::insights) before: Option<u32>,
     /// Always an `InsightsSnapshot::Detail`; kept as the loaded `Arc` to avoid a copy.
     pub(in crate::features::insights) detail: Option<Arc<InsightsSnapshot>>,
+    /// View-side `SharedString` message cache built once when `detail` arrives.
+    pub(in crate::features::insights) messages: Vec<TranscriptMessage>,
+    /// 视图侧展开状态（按消息 `ordinal` 索引）；切换会话、翻页、刷新与离页时清空。
+    pub(in crate::features::insights) expanded_ordinals: BTreeSet<u32>,
+    /// Virtualized scroll state for the transcript `list`.
+    pub(in crate::features::insights) transcript_scroll: ListState,
     pub(in crate::features::insights) loading: bool,
     pub(in crate::features::insights) error: Option<&'static str>,
     pub(in crate::features::insights) gate: ResponseGate,
@@ -50,13 +199,55 @@ pub(in crate::features::insights) struct SessionDetailSlot {
     pub(in crate::features::insights) task: Option<Task<()>>,
 }
 
+impl Default for SessionDetailSlot {
+    fn default() -> Self {
+        Self {
+            archive_id: None,
+            row: None,
+            before: None,
+            detail: None,
+            messages: Vec::new(),
+            expanded_ordinals: BTreeSet::new(),
+            transcript_scroll: ListState::new(0, ListAlignment::Top, px(TRANSCRIPT_OVERDRAW)),
+            loading: false,
+            error: None,
+            gate: ResponseGate::default(),
+            generation: 0,
+            task: None,
+        }
+    }
+}
+
 impl SessionDetailSlot {
-    /// 清空并让 generation 前进：在途请求与延迟焦点回调都随之作废。
+    /// 清空并让 generation 前进：在途请求、正文缓存、展开态与延迟焦点回调都随之作废。
     fn reset(&mut self) {
         *self = Self {
             generation: self.generation + 1,
             ..Default::default()
         };
+    }
+
+    fn clear_loaded(&mut self) {
+        self.detail = None;
+        self.messages.clear();
+        self.expanded_ordinals.clear();
+        self.transcript_scroll.reset(0);
+    }
+
+    fn set_detail(&mut self, snapshot: Arc<InsightsSnapshot>, detail: &SessionDetail) {
+        self.expanded_ordinals.clear();
+        self.messages = detail
+            .page
+            .messages
+            .iter()
+            .map(TranscriptMessage::from_archive)
+            .collect();
+        self.transcript_scroll.reset(self.messages.len());
+        self.detail = Some(snapshot);
+    }
+
+    pub(in crate::features::insights) fn is_message_expanded(&self, ordinal: u32) -> bool {
+        self.expanded_ordinals.contains(&ordinal)
     }
 }
 
@@ -232,7 +423,7 @@ impl InsightsView {
         self.detail.task = None;
         self.detail.gate.clear();
         self.detail.generation += 1;
-        self.detail.detail = None;
+        self.detail.clear_loaded();
         self.detail.error = None;
         let key = RequestKey {
             environment: self.requests.environment(),
@@ -258,8 +449,9 @@ impl InsightsView {
                                 this.detail.loading = false;
                                 this.detail.error = match result.as_ref() {
                                     Completion::Success(snapshot) => {
-                                        if matches!(**snapshot, InsightsSnapshot::Detail(_)) {
-                                            this.detail.detail = Some(snapshot.clone());
+                                        if let InsightsSnapshot::Detail(detail) = snapshot.as_ref()
+                                        {
+                                            this.detail.set_detail(snapshot.clone(), detail);
                                             None
                                         } else {
                                             Some(InsightsError::Query.message())
@@ -301,6 +493,83 @@ impl InsightsView {
         };
         self.detail.before = Some(before);
         self.submit_detail(cx);
+    }
+
+    /// 展开或收起单条超长消息，仅重新测量该条目并保持视口锚点在该消息附近（绝不跳回列表顶部）。
+    pub(super) fn toggle_session_message_fold(
+        &mut self,
+        index: usize,
+        ordinal: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(message) = self.detail.messages.get(index) else {
+            return;
+        };
+        if message.ordinal != ordinal || !message.is_foldable() {
+            return;
+        }
+        let expanded = if self.detail.expanded_ordinals.remove(&ordinal) {
+            false
+        } else {
+            self.detail.expanded_ordinals.insert(ordinal);
+            true
+        };
+        let scroll_top = self.detail.transcript_scroll.logical_scroll_top();
+        self.detail
+            .transcript_scroll
+            .remeasure_items(index..index + 1);
+        // 若用户在展开后的超长消息内部滚到底部点击「收起」，将锚点对回该条顶部，
+        // 避免 offset_in_item 夹紧到折叠后整条高度而把该条顶出视口上方。
+        if (!expanded && scroll_top.item_ix == index && scroll_top.offset_in_item > px(0.))
+            || scroll_top.item_ix > index
+        {
+            self.detail.transcript_scroll.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
+
+    /// 键盘滚动虚拟化转录区；步长受 overdraw 约束，避免跨越未测量条目跳位。
+    pub(super) fn handle_transcript_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let list_state = &self.detail.transcript_scroll;
+        if list_state.item_count() == 0 {
+            return false;
+        }
+        let viewport_h = f32::from(list_state.viewport_bounds().size.height);
+        let page_step = (viewport_h * 0.85).clamp(TRANSCRIPT_MIN_PAGE_STEP, TRANSCRIPT_OVERDRAW);
+        match key {
+            "down" => self.scroll_transcript_by(px(TRANSCRIPT_LINE_STEP), cx),
+            "up" => self.scroll_transcript_by(px(-TRANSCRIPT_LINE_STEP), cx),
+            "pagedown" => self.scroll_transcript_by(px(page_step), cx),
+            "pageup" => self.scroll_transcript_by(px(-page_step), cx),
+            "home" => {
+                list_state.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                });
+                cx.notify();
+            }
+            "end" => {
+                list_state.scroll_to_end();
+                cx.notify();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn scroll_transcript_by(&mut self, distance: Pixels, cx: &mut Context<Self>) {
+        let list_state = &self.detail.transcript_scroll;
+        let current = -list_state.scroll_px_offset_for_scrollbar().y;
+        let max = list_state.max_offset_for_scrollbar().y;
+        let target = (current + distance).clamp(px(0.), max);
+        let clamped = target - current;
+        if clamped != px(0.) {
+            list_state.scroll_by(clamped);
+            cx.notify();
+        }
     }
 
     /// 窄窗 drill-in：pane 在下一帧取代列表后，把焦点移到 pane 的第一个控件。

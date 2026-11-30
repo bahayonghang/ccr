@@ -122,9 +122,10 @@ pub struct InsightsView {
     search_generation: u64,
     search_task: Option<Task<()>>,
     _search: Subscription,
-    /// 会话列表（listbox）与详情 pane 的焦点锚点，用于窄窗 drill-in 与返回。
+    /// 会话列表（listbox）、详情 pane 与转录区的焦点锚点，用于窄窗 drill-in、返回与键盘滚动。
     session_list_focus: FocusHandle,
     session_pane_focus: FocusHandle,
+    session_transcript_focus: FocusHandle,
     /// 搜索框 placeholder 当前对应的语言（是否中文）；语言切换后同步一次。
     search_placeholder_chinese: Option<bool>,
     #[cfg(test)]
@@ -195,6 +196,7 @@ impl InsightsView {
             _search: search,
             session_list_focus: cx.focus_handle(),
             session_pane_focus: cx.focus_handle().tab_stop(false),
+            session_transcript_focus: cx.focus_handle().tab_stop(true),
             search_placeholder_chinese: None,
             #[cfg(test)]
             rendered_rows: 0,

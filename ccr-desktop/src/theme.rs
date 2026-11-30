@@ -136,6 +136,7 @@ pub fn apply_typography(value: &crate::runtime::preferences::TypographyPreferenc
         theme.font_size = px(f32::from(value.ui_size));
         theme.mono_font_size = px(f32::from(value.mono_size));
     });
+    log_font_diagnostics(cx);
 }
 
 /// Choose an installed sans family, rather than trusting the virtual system
@@ -608,6 +609,10 @@ pub enum Preference {
 
 pub fn init(cx: &mut App) {
     apply_palette(cx);
+    log_font_diagnostics(cx);
+}
+
+fn log_font_diagnostics(cx: &App) {
     if std::env::var_os("CCR_GPUI_FONT_DIAGNOSTICS").is_some()
         && !cx.text_system().all_font_names().is_empty()
     {

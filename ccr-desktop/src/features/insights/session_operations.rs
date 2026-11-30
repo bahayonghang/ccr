@@ -38,6 +38,9 @@ impl InsightsView {
     pub(super) fn session_ops_trash_open(&self) -> bool {
         self.session_ops.trash_open
     }
+    pub(super) fn session_export_open(&self) -> bool {
+        self.session_ops.preview.is_some()
+    }
     #[cfg(test)]
     pub(super) fn session_trash_loaded(&self) -> bool {
         self.session_ops.trash.is_some()
@@ -274,6 +277,7 @@ impl InsightsView {
         let root = div()
             .id("session-action-confirmation")
             .test_support()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap(px(theme::CONTROL_GAP));
@@ -428,10 +432,12 @@ impl InsightsView {
     ) -> Option<gpui_kit::AnyElement> {
         let preview = self.session_ops.preview.as_ref()?;
         let mut root = div()
+            .min_h_0()
+            .flex_shrink(1.)
             .flex()
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
-            .child(format!(
+            .child(div().flex_shrink_0().child(format!(
                 "{} · {}",
                 preview.file_name,
                 if preview.truncated {
@@ -443,9 +449,10 @@ impl InsightsView {
                 } else {
                     text(cx, "Within the export message limit", "未超出导出消息上限")
                 }
-            ))
+            )))
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .flex_wrap()
                     .gap(px(theme::CONTROL_GAP))
@@ -483,8 +490,11 @@ impl InsightsView {
                 div()
                     .id("session-markdown-preview")
                     .test_support()
+                    .min_h(px(80.))
                     .max_h(px(240.))
+                    .flex_shrink(1.)
                     .overflow_y_scroll()
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                     .p(px(theme::CONTROL_GAP))
                     .rounded(px(theme::INPUT_RADIUS))
                     .bg(cx.theme().secondary)
@@ -493,7 +503,11 @@ impl InsightsView {
                     .child(preview.content.clone()),
             );
         if self.session_ops.copied {
-            root = root.child(text(cx, "Markdown copied.", "Markdown 已复制。"));
+            root = root.child(div().flex_shrink_0().child(text(
+                cx,
+                "Markdown copied.",
+                "Markdown 已复制。",
+            )));
         }
         Some(root.into_any_element())
     }
@@ -559,7 +573,13 @@ mod tests {
                 .any(|message| message.content.contains("private synthetic transcript")),
             _ => false,
         };
-        let transcript = held(view.snapshot.as_deref()) || held(view.detail.detail.as_deref());
+        let cached = view
+            .detail
+            .messages
+            .iter()
+            .any(|message| message.content.contains("private synthetic transcript"));
+        let transcript =
+            held(view.snapshot.as_deref()) || held(view.detail.detail.as_deref()) || cached;
         transcript || view.session_ops.preview.is_some()
     }
 

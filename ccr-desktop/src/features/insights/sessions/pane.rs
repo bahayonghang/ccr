@@ -2,23 +2,27 @@
 //!
 //! 优先级：废纸篓 > 详情 > 空态。决策控件（确认、导出、更早的消息）放在可变高度的
 //! 消息列表之前，保证分栏 pane 里主按钮与初始焦点在视口内。
-use super::{column_size, list::session_title, providers::agent_name, reading_panel};
+use super::{
+    column_size, list::session_title, providers::agent_name, reading_panel,
+    state::TranscriptMessage,
+};
 use crate::features::insights::InsightsView;
 use crate::{
     locales::{service_error, text},
     shell::{badge, semantics},
     theme::{self, Tone},
 };
-use ccr_store::sessions::{AgentSessionFidelity, AgentSessionMessage};
+use ccr_store::sessions::AgentSessionFidelity;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
     tooltip::Tooltip,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Role, SharedString, StatefulInteractiveElement, Styled, div, px,
+    Role, SharedString, StatefulInteractiveElement, Styled, div, list, px,
 };
 
 pub(super) fn pane_column(
@@ -32,8 +36,14 @@ pub(super) fn pane_column(
         let panel = pane_panel(view, cx);
         let panel = if view.session_trash_empty() {
             panel.flex_none().flex_shrink(1.)
-        } else {
+        } else if beside {
+            // 宽窗非空废纸篓在 pane 内独立滚动，不向 session-page 冒泡（E5）。
             panel
+                .overflow_y_scroll()
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        } else {
+            // 窄窗废纸篓按内容高度排在列表上方，由外层 session-page 滚动。
+            panel.flex_none()
         };
         panel.child(trash).into_any_element()
     } else if view.detail.archive_id.is_some() {
@@ -52,9 +62,8 @@ fn pane_panel(
         .flex_1()
         .track_focus(&view.session_pane_focus)
         .tab_stop(false)
-        .overflow_y_scroll()
         .p(px(theme::SECTION_GAP))
-        .gap(px(theme::SECTION_GAP))
+        .gap(px(theme::CONTROL_GAP))
 }
 
 // 宽窗未打开会话：说明下一步，只用本页读到的行数。
@@ -89,10 +98,40 @@ fn detail(
     window: &mut gpui_kit::Window,
     cx: &mut Context<InsightsView>,
 ) -> AnyElement {
-    let mut panel = pane_panel(view, cx);
+    let has_export = view.session_export_open();
+    let decisions = detail_decisions(view, beside, has_export, window, cx);
+    let messages = transcript(view, has_export, cx);
+    pane_panel(view, cx)
+        .overflow_hidden()
+        .child(decisions)
+        .child(messages)
+        .into_any_element()
+}
+
+// 顶部固定决策区（始终挂载，不随消息列表滚动），单独成帧以控制 Windows 1 MiB UI 栈帧。
+// 无导出预览时保持 `flex_shrink_0()` 绝不压缩重叠；导出预览打开时仅允许预览框在 240px 上限内压缩，
+// 保证确认、导出按钮与「更早的消息」始终在折叠线以上且不遮挡转录区。
+fn detail_decisions(
+    view: &mut InsightsView,
+    beside: bool,
+    has_export: bool,
+    window: &mut gpui_kit::Window,
+    cx: &mut Context<InsightsView>,
+) -> AnyElement {
+    let mut area = div()
+        .id("session-pane-decisions")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(px(theme::CONTROL_GAP));
+    area = if has_export {
+        area.min_h_0().flex_shrink(1.)
+    } else {
+        area.flex_shrink_0()
+    };
     // 窄窗 drill-in 需要明确的返回。
     if !beside {
-        panel = panel.child(
+        area = area.child(
             semantics::button(
                 Button::new("insights-back")
                     .icon(IconName::ArrowLeft)
@@ -109,18 +148,17 @@ fn detail(
         );
     }
     let heading = detail_heading(view, cx);
-    panel = panel.child(heading);
+    area = area.child(heading);
     if let Some(confirmation) = view.render_session_confirmation(window, cx) {
-        panel = panel.child(confirmation);
+        area = area.child(confirmation);
     }
     if let Some(notice) = fidelity_notice(view, cx) {
-        panel = panel.child(notice);
+        area = area.child(notice);
     }
     if let Some(export) = view.render_session_export(cx) {
-        panel = panel.child(export);
+        area = area.child(export);
     }
-    panel = panel.child(read_state(view, cx));
-    panel.child(transcript(view, cx)).into_any_element()
+    area.child(read_state(view, cx)).into_any_element()
 }
 
 // 头部：标题（16/600，省略）、mono session id、agent · variant 标签；右侧是 Codex 操作。
@@ -301,54 +339,89 @@ fn read_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
     .into_any_element()
 }
 
-fn transcript(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement {
-    let Some(detail) = view.session_detail() else {
-        return div().into_any_element();
-    };
-    let mut messages = div()
+fn transcript(view: &InsightsView, has_export: bool, cx: &mut Context<InsightsView>) -> AnyElement {
+    if view.session_detail().is_none() {
+        return div().flex_1().min_h_0().into_any_element();
+    }
+    let virtual_messages = list(
+        view.detail.transcript_scroll.clone(),
+        cx.processor(|this, index: usize, _, cx| {
+            let Some(message) = this.detail.messages.get(index) else {
+                return div().into_any_element();
+            };
+            let expanded = this.detail.is_message_expanded(message.ordinal);
+            message_card(index, message, expanded, cx)
+        }),
+    )
+    .size_full();
+    let container = div()
         .id("session-transcript")
         .test_support()
-        .flex()
-        .flex_col()
-        .gap(px(theme::CONTROL_GAP));
-    for (index, message) in detail.page.messages.iter().enumerate() {
-        if index > 0 {
-            messages = messages.child(
-                div()
-                    .flex_shrink_0()
-                    .h(px(1.))
-                    .bg(theme::hairline(cx.theme().mode)),
-            );
-        }
-        messages = messages.child(message_card(message, cx));
+        .role(Role::List)
+        .aria_label(text(cx, "Session messages", "会话消息"))
+        .track_focus(&view.session_transcript_focus)
+        .tab_stop(true)
+        .flex_1()
+        .w_full()
+        .rounded(px(theme::SELECTION_RADIUS))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .focus_visible(|style| style.border_color(cx.theme().ring))
+        // 转录区独占滚动所有权：内层 `list` 先在冒泡阶段滚动，随后此处截断冒泡，避免带动外层 session-page（E5）。
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+            if event.keystroke.modifiers.modified() {
+                return;
+            }
+            if this.handle_transcript_key(event.keystroke.key.as_str(), cx) {
+                cx.stop_propagation();
+            }
+        }))
+        .child(virtual_messages);
+    if has_export {
+        container.min_h(px(80.)).into_any_element()
+    } else {
+        container.min_h_0().into_any_element()
     }
-    messages.into_any_element()
 }
 
 // 每张消息卡在独立函数里构建，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
-fn message_card(message: &AgentSessionMessage, cx: &App) -> AnyElement {
+// 正文与折叠预览均使用视图侧预计算的 `SharedString`，render 仅克隆引用计数，且正文绝不进入 aria label 或 tooltip。
+fn message_card(
+    index: usize,
+    message: &TranscriptMessage,
+    expanded: bool,
+    cx: &mut Context<InsightsView>,
+) -> AnyElement {
     let colors = cx.theme();
-    let icon = match message.role.as_str() {
+    let icon = match message.role.as_ref() {
         "user" => IconName::User,
         "assistant" => IconName::Bot,
         _ => IconName::SquareTerminal,
     };
     let ink = colors.muted_foreground;
-    let role = match message.role.as_str() {
-        "user" => text(cx, "User", "用户"),
-        "assistant" => text(cx, "Assistant", "助手"),
-        "tool" => text(cx, "Tool", "工具"),
-        "system" => text(cx, "System", "系统"),
-        other => other,
+    let role: SharedString = match message.role.as_ref() {
+        "user" => text(cx, "User", "用户").into(),
+        "assistant" => text(cx, "Assistant", "助手").into(),
+        "tool" => text(cx, "Tool", "工具").into(),
+        "system" => text(cx, "System", "系统").into(),
+        _ => message.role.clone(),
     };
-    let when = message
-        .timestamp
-        .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|| format!("#{}", message.ordinal));
+    let clipped_text = message
+        .clipped
+        .then(|| text(cx, "Clipped in archive", "归档中已截断"));
+    let mut a11y_label = role.to_string();
+    if let Some(tool) = &message.tool_name {
+        a11y_label.push_str(" · ");
+        a11y_label.push_str(tool.as_ref());
+    }
+    if let Some(clipped) = clipped_text {
+        a11y_label.push_str(" · ");
+        a11y_label.push_str(clipped);
+    }
+    a11y_label.push_str(" · ");
+    a11y_label.push_str(message.when.as_ref());
+
     let mut head = div()
         .flex()
         .items_center()
@@ -359,7 +432,7 @@ fn message_card(message: &AgentSessionMessage, cx: &App) -> AnyElement {
                 .size(px(theme::META_SIZE + 2.))
                 .text_color(ink),
         )
-        .child(div().text_color(ink).child(role.to_string()));
+        .child(div().text_color(ink).child(role));
     if let Some(tool) = &message.tool_name {
         head = head.child(
             div()
@@ -372,12 +445,17 @@ fn message_card(message: &AgentSessionMessage, cx: &App) -> AnyElement {
         );
     }
     head = head.child(div().flex_1());
-    if message.clipped {
+    if let Some(clipped) = clipped_text {
         head = head.child(
             div()
+                .id(SharedString::from(format!(
+                    "session-message-clipped:{}",
+                    message.ordinal
+                )))
+                .test_support()
                 .flex_shrink_0()
                 .text_color(theme::tone_colors(Tone::Warning, colors.mode).ink)
-                .child(text(cx, "Clipped in archive", "归档中已截断")),
+                .child(clipped),
         );
     }
     head = head.child(
@@ -385,19 +463,121 @@ fn message_card(message: &AgentSessionMessage, cx: &App) -> AnyElement {
             .flex_shrink_0()
             .text_color(colors.muted_foreground)
             .font_features(theme::tabular_figures())
-            .child(when),
+            .child(message.when.clone()),
     );
+    let mode = colors.mode;
+    let body = message.displayed_content(expanded);
+    let fold_bar = message
+        .is_foldable()
+        .then(|| message_fold_bar(index, message, expanded, cx));
     div()
-        .flex_shrink_0()
-        .py(px(theme::CONTROL_GAP + 4.))
+        .id(message.element_id.clone())
+        .test_support()
+        .role(Role::ListItem)
+        .aria_label(a11y_label)
+        .w_full()
         .flex()
         .flex_col()
+        .when(index > 0, |el| {
+            el.border_t_1().border_color(theme::hairline(mode))
+        })
+        .py(px(theme::CONTROL_GAP + 4.))
         .gap(px(theme::SELECTION_RADIUS + 2.))
         .child(head)
         .child(
             div()
+                .min_w_0()
+                .w_full()
                 .text_size(crate::theme::text_size(theme::BODY_SIZE))
-                .child(message.content.clone()),
+                .child(body),
         )
+        .when_some(fold_bar, |el, bar| el.child(bar))
         .into_any_element()
+}
+
+fn fold_toggle_texts(
+    expanded: bool,
+    is_zh: bool,
+    clipped: bool,
+    line_count: usize,
+    size_label: &str,
+) -> (SharedString, SharedString) {
+    let (action, aria_action) = match (expanded, is_zh, clipped) {
+        (true, true, _) => ("收起", "收起消息"),
+        (true, false, _) => ("Collapse", "Collapse message"),
+        (false, true, true) => ("展开全文", "展开全文（归档保留部分）"),
+        (false, true, false) => ("展开全文", "展开全文"),
+        (false, false, true) => ("Expand full message", "Expand full archived message"),
+        (false, false, false) => ("Expand full message", "Expand full message"),
+    };
+    if is_zh {
+        (
+            format!("{action} · {line_count} 行 · {size_label}").into(),
+            format!("{aria_action}，共 {line_count} 行，{size_label}").into(),
+        )
+    } else {
+        (
+            format!("{action} · {line_count} lines · {size_label}").into(),
+            format!("{aria_action}, {line_count} lines, {size_label}").into(),
+        )
+    }
+}
+
+// 折叠切换条独立成帧：只承载动作与行数/大小规模说明，正文绝不进入按钮标签或无障碍名称。
+fn message_fold_bar(
+    index: usize,
+    message: &TranscriptMessage,
+    expanded: bool,
+    cx: &mut Context<InsightsView>,
+) -> AnyElement {
+    let ordinal = message.ordinal;
+    let (label, aria) = fold_toggle_texts(
+        expanded,
+        crate::locales::is_chinese(cx),
+        message.clipped,
+        message.line_count,
+        message.size_label.as_ref(),
+    );
+    let icon = if expanded {
+        IconName::ChevronUp
+    } else {
+        IconName::ChevronDown
+    };
+    let toggle = semantics::disclosure(
+        semantics::ghost_button(
+            Button::new(message.toggle_id.clone())
+                .icon(icon)
+                .label(label)
+                .accessibility_label(aria)
+                .small()
+                .max_w_full()
+                .text_color(cx.theme().primary)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_session_message_fold(index, ordinal, cx);
+                })),
+            false,
+            false,
+            cx,
+        ),
+        expanded,
+    );
+    let mut bar = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(theme::CONTROL_GAP))
+        .child(toggle);
+    if message.clipped {
+        bar = bar.child(
+            div()
+                .id(SharedString::from(format!(
+                    "session-message-fold-archive-note:{ordinal}"
+                )))
+                .test_support()
+                .text_size(crate::theme::text_size(theme::META_SIZE))
+                .text_color(cx.theme().muted_foreground)
+                .child(text(cx, "Expands archived copy only", "仅展开归档保留部分")),
+        );
+    }
+    bar.into_any_element()
 }
