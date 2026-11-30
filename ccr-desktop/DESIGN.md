@@ -1,52 +1,52 @@
 ---
 name: CCR GPUI Desktop
-description: 轻盈玻璃原生工作台，静态薄荷紫光场、并列的半透明导轨与纸面、实色阅读面与清晰的绿色操作。
+description: 轻盈玻璃原生工作台，静态天青至长春花蓝紫光场、并列的半透明导轨与纸面、实色阅读面与清晰的蓝色操作。
 colors:
-  primary: "#156F4E"
-  secondary: "#FFFFFF"
+  primary: "#1F6CB0"
+  secondary: "#F3F6FB"
   surface: "#FFFFFF"
-  neutral: "#E7F1EE"
-  elevated: "#F2F7F5"
-  text: "#1E2932"
-  text-muted: "#5C6B76"
-  border-subtle: "#CEDBD5"
-  border-control: "#787F89"
-  focus: "#002015"
+  neutral: "#E8EEF6"
+  elevated: "#F3F6FB"
+  text: "#1B2633"
+  text-muted: "#5A6878"
+  border-subtle: "#CCD6E3"
+  border-control: "#76808D"
+  focus: "#0A1F3D"
   success: "#166534"
   warning: "#92400E"
   danger: "#B91C1C"
-  primary-dark: "#85D5B1"
-  secondary-dark: "#172225"
-  surface-dark: "#1D292C"
-  neutral-dark: "#10191B"
-  elevated-dark: "#172225"
-  text-dark: "#F0F8F5"
-  text-muted-dark: "#9FAFA9"
-  border-subtle-dark: "#35474A"
-  border-control-dark: "#737B86"
-  focus-dark: "#9CE0C3"
+  primary-dark: "#82C0FF"
+  secondary-dark: "#141E2B"
+  surface-dark: "#18222F"
+  neutral-dark: "#0E1520"
+  elevated-dark: "#141E2B"
+  text-dark: "#EAF0F7"
+  text-muted-dark: "#9DAABA"
+  border-subtle-dark: "#33415A"
+  border-control-dark: "#717C8B"
+  focus-dark: "#A9D2FF"
   success-dark: "#86EFAC"
   warning-dark: "#FCD34D"
   danger-dark: "#FCA5A5"
   # 材质：仅覆盖应用自绘的静态低频场景；8 位十六进制末两位为 alpha。
-  scene-start: "#E7F6F1"
-  scene-end: "#EDE7F8"
-  scene-glow-mint: "#BFEADB8C"
-  scene-glow-lavender: "#D9CDF58C"
+  scene-start: "#E8F1FF"
+  scene-end: "#ECEBFB"
+  scene-glow-sky: "#C7DCFB8C"
+  scene-glow-periwinkle: "#D9D6F68C"
   chrome: "#FFFFFF94"
   sheet: "#FFFFFFC2"
   highlight: "#FFFFFFCC"
-  tab-well: "#E7F1EEB3"
-  scene-start-dark: "#102B26"
-  scene-end-dark: "#25213D"
-  scene-glow-mint-dark: "#1F4A4080"
-  scene-glow-lavender-dark: "#3A2F6680"
-  chrome-dark: "#1D292C8C"
-  sheet-dark: "#172225DB"
+  tab-well: "#E8EEF6B3"
+  scene-start-dark: "#0E1A2B"
+  scene-end-dark: "#1A1C38"
+  scene-glow-sky-dark: "#1C3A6380"
+  scene-glow-periwinkle-dark: "#2F2C6680"
+  chrome-dark: "#10192B94"
+  sheet-dark: "#141E2ED6"
   highlight-dark: "#FFFFFF14"
-  tab-well-dark: "#10191B99"
-  info: "#245CB3"
-  info-dark: "#9BC4F5"
+  tab-well-dark: "#0E152099"
+  info: "#0E6D7A"
+  info-dark: "#6FD6E6"
   # 平台身份：只用于 8px 圆点、2px 细线与图表系列；omp 等未列来源回落 text-muted。
   platform-claude: "#A15840"
   platform-codex: "#547458"
@@ -106,28 +106,28 @@ spacing:
   md: 8px
   sourceScale: "4/8/12/16/24/32"
 ---
-<!-- design-md: entry=style:airy-glass; adaptation=.trellis/tasks/10-17-gpui-desktop/research/airy-glass-plan.md -->
-<!-- customized: CCR native app shell, system fonts and CJK fallback, light/dark semantic contrast, compact data layouts, keyboard/IME states and event-driven performance budgets. -->
+<!-- design-md: entry=style:airy-glass; palette=sky (primary blue #1F6CB0 / #82C0FF); adaptation=.trellis/tasks/10-17-gpui-desktop/research/airy-glass-plan.md -->
+<!-- customized: CCR native app shell, system fonts and CJK fallback, light/dark semantic contrast, compact data layouts, keyboard/IME states, event-driven performance budgets; palette customized in-place (without apply --force to preserve page contracts): primary blue taken from design-atlas style:airy-glass sky palette (#1F6CB0 light / #82C0FF dark), while the scene field endpoint replaces sky's pale green (#E5F3E7 / #0B1F10) with periwinkle blue-purple (#ECEBFB / #1A1C38) to maintain a unified cool blue-glass family matching the blue CCR mark without green cast, and info shifts to cyan-blue (#0E6D7A / #6FD6E6) for hue separation from primary. -->
 
 ## Overview
 
-视觉主张：静态 160deg 薄荷绿至淡紫光场之上，并列漂浮半透明侧栏导轨与带亮边的纸面；表格、输入和弹层等阅读面保持实色，由文字层级和对齐关系建立秩序。内容主张：先定位环境与平台，再显示真实状态，最后在当前上下文完成操作。交互主张：键盘与高频动作即时响应，指针按压给出短反馈，没有装饰性持续动画。
+视觉主张：静态 160deg 天青至长春花蓝紫光场之上，并列漂浮半透明侧栏导轨与带亮边的纸面；表格、输入和弹层等阅读面保持实色，由文字层级和对齐关系建立秩序。内容主张：先定位环境与平台，再显示真实状态，最后在当前上下文完成操作。交互主张：键盘与高频动作即时响应，指针按压给出短反馈，没有装饰性持续动画。
 
-用户是同时管理多个 AI CLI 平台、配置和用量的桌面开发者。设计签名是清晰的主列表与详情区、等宽数据列和克制的绿色主操作，不用市场终端琥珀条或同形指标卡墙。原有 Tauri DESIGN.md 不变，新目录是独立产品设计根。
+用户是同时管理多个 AI CLI 平台、配置和用量的桌面开发者。设计签名是清晰的主列表与详情区、等宽数据列和克制的蓝色主操作，不用市场终端琥珀条或同形指标卡墙。原有 Tauri DESIGN.md 不变，新目录是独立产品设计根。
 
 采用已批准的 style:airy-glass 增量合同，与 Tauri 共享工作台语言；保留原生系统字体和密度。主题默认跟随系统，用户可选 light/dark；两主题均必须验收。生产栈为 GPUI，样式策略是 Rust 语义 token -> GPUI Kit Theme，不使用 CSS/Tailwind 或第二主题系统。
 
 ## Colors
 
-主操作和链接使用绿色（light #156f4e / dark #85d5b1），主操作有独立的对比文字色。明确输出使用紫色（light #6d4bd6 / dark #b9a4f4）。选中背景保持克制的实色阶，平台身份为小图标与文字，不给整个页面染色。success/warning/danger 仅表示真实状态，始终配文字或图标。上涨/下降不是成功/失败，不默认使用红绿。
+主操作和链接使用蓝色（light #1F6CB0 / dark #82C0FF，取自 design-atlas `style:airy-glass` `sky` 色板），主操作有独立的对比文字色（light #FFFFFF / dark #0B1524）。明确输出使用紫色（light #6D4BD6 / dark #B9A4F4）。info 状态语调向青蓝偏移（light #0E6D7A / dark #6FD6E6），与主操作蓝拉开色相，避免状态标签被误读为按钮。选中背景保持克制的冷调蓝灰实色阶（light overlay #E4ECF5 / dark overlay #202C42），平台身份为小图标与文字，不给整个页面染色。success/warning/danger 仅表示真实状态，始终配文字或图标。上涨/下降不是成功/失败，不默认使用红绿。
 
-reading 是列表/输入的实色工作区，chrome 是侧栏导轨的半透明材质，sheet 是主纸面的半透明材质，elevated 是纸面的实色参照色，overlay 是实色弹层；neutral 仍是实色中性色阶，供页内 hover/读数井使用。使用色阶与空间分区，border-subtle 仅装饰分隔；需要表达控件边界时必须用 border-control。focus 独立取 light #002015、dark #9CE0C3。Kit 组件按钮将该色以 50% 透明度画在背景上，状态栏等自绘控件使用实色边框。两种绘制路径均以最终可见的焦点环达到 3:1 为准。
+reading 是列表/输入的实色工作区，chrome 是侧栏导轨的半透明材质，sheet 是主纸面的半透明材质，elevated 是纸面的实色参照色，overlay 是实色弹层；neutral 仍是实色中性色阶，供页内 hover/读数井使用。使用色阶与空间分区，border-subtle 仅装饰分隔；需要表达控件边界时必须用 border-control。focus 独立取 light #0A1F3D、dark #A9D2FF。Kit 组件按钮将该色以 50% 透明度画在背景上，状态栏等自绘控件使用实色边框。两种绘制路径均以最终可见的焦点环达到 3:1 为准。
 
 装饰 hairline 使用 border-subtle 的 light 24% / dark 35% alpha；需要辨识的输入与 tab 边界仍使用不透明 border-control。分段控件是内容宽度胶囊：tab-well 半透明凹槽容器加 1px highlight 亮边，选中项为浮起的实色 pill（light surface / dark overlay、轻阴影、primary semibold 文字），未选中项透明无边框；避免 ghost 的 selected 与纸面同色。选中文字对选中面至少 4.5:1；选中面与凹槽的色差很小，选中态由浮起阴影、主色文字、字重与 toggled 语义共同表达，不只靠颜色。
 
 状态语调（`theme::tone_colors`）共 neutral / success / warning / danger / info 五种，ink 分别取辅助文字与对应状态色。fill 是 ink 在 light 10% / dark 18%、edge 是 ink 在 light 24% / dark 32% 预合成到 reading 的不透明色，不构成额外半透明层，所以标签放在阅读面或纸面上文字都只落在 fill 上：ink 对 fill ≥4.5:1。标签不是控件，由文字识别状态，edge 与 hairline 同属装饰描边，不适用控件边界 3:1；描边加重会让标签读作可点击的描边按钮，削弱“直角标签不可点、pill 可点”的形状区分。平台身份色覆盖 claude / codex / grok / antigravity（gemini）/ opencode / kimi（kimi_code）/ pi，omp 及其他未列来源回落 muted；基础身份色用于 8px 圆点、2px 细线与图表系列。下文的配置方案卡和 Antigravity 工作台卡使用独立的平台卡片色板。活动热力图（`theme::heat_level`）共 5 档：0 档是实色 neutral 格，1–4 档是 primary 以 25/45/70/100% 预合成到 reading 的不透明色，对 reading 的对比度逐档递增，第 4 档 ≥3:1。
 
-半透明面按合成后的颜色验收。分别在渐变两端和中点叠加无光斑、薄荷峰值及淡紫峰值，计算正文 ≥12:1、次要正文 ≥7:1、弱化文字、主色和状态文字 ≥4.5:1、关键控件边界与焦点 ≥3:1。外阴影只覆盖框架之外。禁用文字保留可读对比度，通过禁用交互、图标与语义状态降低强调，不统一透明化整组内容。来源中的绿色/橙色已调暗以满足浅色正文对比度。
+半透明面按合成后的颜色验收。分别在渐变两端和中点叠加无光斑、天青峰值及长春花蓝紫峰值，计算正文 ≥12:1、次要正文 ≥7:1、弱化文字、主色和状态文字 ≥4.5:1、关键控件边界与焦点 ≥3:1。外阴影只覆盖框架之外。禁用文字保留可读对比度，通过禁用交互、图标与语义状态降低强调，不统一透明化整组内容。语义色中的绿色/橙色已调暗以满足浅色正文对比度；主操作蓝来自 design-atlas `style:airy-glass` `sky` 色板，光场末端由 `sky` 淡绿（浅 `#E5F3E7` / 深 `#0B1F10`）改为长春花蓝紫（浅 `#ECEBFB` / 深 `#1A1C38`）以保持单一蓝色族并消除绿底，冷调蓝灰中性阶与微调后的浅色 overlay（`#E4ECF5`）共同守住全部合成对比度门槛。
 
 ## Typography
 
@@ -152,11 +152,11 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 
 默认窗口 1280×800 logical px，最小 960×640。无营销 hero、插画背景或页脚 CTA。侧栏 216px，页内分段胶囊行无边框、无固定高度，底部任务状态区 28px；主内容 padding 24px，窄窗 16px。间距来自 4/8/12/16/24/32。
 
-侧栏上方是产品名和工作台状态，功能分组为运行概览、配置中心、平台、工具、设置。默认首页是运行概览：先看本机是否已连上用量库和会话归档，再看该窗口内已经读到的请求、token、成本和会话，最后是可执行的下一步。平台井只在读取成功后出现；某个来源没有记录就显示无记录，库不存在或查询失败时不铺零值。会话未索引写“未索引”，不把归档里的未知写成 0。工作台初次进入使用浅色，让薄荷绿到淡紫的场景成为第一眼；设置里仍可改回跟随系统或深色。这些读数井是实色，不是嵌套玻璃，也不是营销卡片墙。
+侧栏上方是产品名和工作台状态，功能分组为运行概览、配置中心、平台、工具、设置。默认首页是运行概览：先看本机是否已连上用量库和会话归档，再看该窗口内已经读到的请求、token、成本和会话，最后是可执行的下一步。平台井只在读取成功后出现；某个来源没有记录就显示无记录，库不存在或查询失败时不铺零值。会话未索引写“未索引”，不把归档里的未知写成 0。工作台初次进入使用浅色，让天青到长春花蓝紫的场景成为第一眼；设置里仍可改回跟随系统或深色。这些读数井是实色，不是嵌套玻璃，也不是营销卡片墙。
 
 运行概览自上而下：
 
-1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（Overview / Monitoring）在左，整页作用的 7D/30D/90D 范围胶囊与刷新在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写新鲜度 `Last successful sync MM-DD HH:mm / 上次成功同步 MM-DD HH:mm`（报告时区）。llmusage 只记录成功的同步；失败的同步仍可能导入部分数据，所以只陈述成功时间，不据此推断哪些日期“未导入”。最后一次成功同步的本地日期早于报告截止日，或没有成功记录（写“未记录成功同步”）时算过期，文字旁加 warning 圆点，有成功记录时说明“同步成功前，较新的用量可能缺失”；无成功记录时只显示圆点和“未记录成功同步”。圆点 tooltip 使用对应的新鲜度说明。刷新为 refresh-cw 图标加文字的 ghost 按钮；安装动作写“安装或更新 llmusage”。平台 sparkline 非峰值柱使用 muted ink，对阅读面对比度 ≥3:1。
+1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（Overview / Monitoring）在左，整页作用的 7D/30D/90D 范围胶囊与刷新在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写新鲜度 `Last successful sync MM-DD HH:mm / 上次成功同步 MM-DD HH:mm`（报告时区）。llmusage 只记录成功的同步；失败的同步仍可能导入部分数据，所以只陈述成功时间，不据此推断哪些日期“未导入”。最后一次成功同步的本地日期早于报告截止日，或没有成功记录（写“未记录成功同步”）时算过期，文字旁加 warning 圆点，有成功记录时说明“同步成功前，较新的用量可能缺失”；无成功记录时只显示圆点和“未记录成功同步”。圆点 tooltip 使用对应的新鲜度说明。刷新为 refresh-cw 图标加文字的 ghost 按钮；安装动作写“安装或更新 llmusage”。平台 sparkline 非峰值柱使用中性冷灰（浅色 #8792A1 / 深色 muted #9DAABA），对阅读面对比度 ≥3:1 且浅色与各平台峰值色（含 Antigravity #617081）保持 ≥1.5:1 明度分离。
 2. **KPI 带**：一张实色面板内 4 栏，以 hairline 分隔，不做同形卡片墙。成本为主读数（32/600），请求、Token、会话为 24/500；12px muted 标签在上，12px 说明在下，只用已有数据（窗口天数、全历史）；派生的“日均 = 总量 ÷ 窗口天数”必须标“日均 / avg”。成本不可用显示“–”与原因，会话未索引/不可用显示文字状态（16px）与原因。窄宽（< 1040）改为 2×2。
 3. **平台带**：只有存在逐日记录的平台单独成格（2px 身份色顶线、中性 sparkline、峰值身份色、请求/Token 读数）；无记录或无逐日明细的来源合并为一格“其他来源”，逐行写“名称 · 原因”，有总数时保留真实总数，不铺 0。窄宽横向滚动，不换行。
 4. **主列 + 右栏**：右栏宽 = 内容宽 × 24%，取 8 的倍数后限制在 280–360px，主列占其余宽度。主列依次是逐日请求图（含可展开的精确值表，图表面板不伸展）与活动面板；右栏依次是下一步操作、近 7 日对比、数据源（配置状态、报告截止、上次同步、过期说明、图表来源活跃日覆盖）。等高规则：两列 stretch，每列只有最后一个面板吸收多余高度（活动 / 数据源）：活动面板的内容块垂直居中，数据源内容顶对齐、脚注贴底，吸收的高度只表现为面板内部间距，不形成死区。全部来自同一次报告，不新增查询。
@@ -313,7 +313,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 2. 不叠玻璃：侧栏 chrome 与主纸面 sheet 是并列兄弟，不互相嵌套；页内分段凹槽只是同一纸面上的浅色 tint，不是第二层材质。
 3. 承载正文的阅读面（表格、列表、输入、弹层、代码/导出区）一律实色。
 
-scene 提供静态光场。chrome 是侧栏填充（light 白 58% / dark #1d292c 55%），sheet 是主纸面填充（light 白 76% / dark #172225 86%）。两者都有 1px highlight 亮边（light 白 80% / dark 白 8%）与 inset 0 1px 顶部高光。共同框架的两层投影按“纵向位移 / GPUI blur_radius / spread_radius”分别为 20/48/21 和 2/6/3 逻辑像素（light 5% + 3%，dark 30% + 18%）。扩展源矩形使四边均能通过后端的预裁剪。绘制时按设备像素裁出圆角框架外部的不相交区域，保留四角投影和面内透色。
+scene 提供静态光场。chrome 是侧栏填充（light 白 58% / dark #10192B 58%），sheet 是主纸面填充（light 白 76% / dark #141E2E 84%）。两者都有 1px highlight 亮边（light 白 80% / dark 白 8%）与 inset 0 1px 顶部高光。共同框架的两层投影按“纵向位移 / GPUI blur_radius / spread_radius”分别为 20/48/21 和 2/6/3 逻辑像素（light 5% + 3%，dark 30% + 18%）。扩展源矩形使四边均能通过后端的预裁剪。绘制时按设备像素裁出圆角框架外部的不相交区域，保留四角投影和面内透色。
 
 侧栏左侧 20px 外角、纸面右侧 20px 外角，并列组成一个 20px 圆角框架；侧栏右边的亮边就是两者的分隔线。GPUI 的 overflow mask 为矩形，不能用父纸面圆角假定子背景会被圆角裁剪：直接接触纸面右上角的配置阅读面使用内侧 19px 背景角；28px 状态区不绘制背景，保持父纸面及其 20px 底角可见。其余密集控件角度、布局和滚动所有者不变。转换结果用紫色可见标签标明输出，代码正文保留阅读文字色，错误/成功状态仍使用独立语义色。
 
@@ -343,10 +343,11 @@ Group headings use the 12px muted role and a hairline; a group sits 12px
 below the previous row and its first row 4px below the heading. The brand row
 has 12px of breathing room above the first destination. The rail has 12px
 padding and 4px row gaps. Settings stays pinned above a 12px version line,
-separated from the routes by a hairline. Selection is a translucent reading
-pill (70%) with an inset top highlight, primary text and icon and semibold
-weight, without an opaque border. Hover uses a lighter 35% reading pill and
-keyboard focus keeps an independent 2px ring, so the three states differ.
+separated from the routes by a hairline. Selection is a lifted translucent pill (68%, using light reading `#FFFFFF` /
+dark overlay `#202C42`, matching `tab_selected`) with an inset top highlight,
+primary text and icon and semibold weight, without an opaque border. Hover uses
+a 35% pill, pressed uses a 96% pill, and keyboard focus keeps an independent
+2px ring, so all states differ monotonically.
 Platform icons are neutral by default and show their identity color only on
 hover or selection; non-platform icons turn primary when selected.
 
@@ -482,7 +483,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 - **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；focus 显示 2px 环；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
 - **输入**：14px 文本、8px 角、border-control；focus/invalid 分别使用 focus/danger 与文字。支持组合输入、选区、复制粘贴、撤销与系统编辑键。密码遮蔽默认开启，明文不得进入截图或日志。
-- **导航**：当前选中以半透明 reading pill、内顶高光、主色与字重表达，没有粗侧边条或不透明边框。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
+- **导航**：当前选中以半透明浮起 pill（浅色 reading `#FFFFFF` / 深色 overlay `#202C42`，hover 35% / selected 68% / pressed 96%，与分段胶囊共用 `tab_selected` 基准色）、内顶高光、主色与字重表达，没有粗侧边条或不透明边框。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
 - **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
 - **任务反馈**：queued/running/cancel_requested/terminal 状态可见。页内进度文本与可恢复错误优先，toast 不作为唯一结果渠道。取消请求不得立即写“已取消”。
 - **确认**：只用于不可逆/敏感操作的业务确认，列明对象和后果；普通导航与展开不用弹窗。确认区域挂载后将初始焦点转入真实决策按钮，即使此前焦点在侧栏；取消或离页后的延迟回调不得重新抢焦点。Tab/Shift+Tab 留在决定子树，Esc 返回安全状态，焦点回到触发者。测试须覆盖从外部焦点真实打开的路径，不能手动把焦点塞进确认框后声称初始转移通过。
@@ -533,12 +534,14 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 ## Iteration Guide / Agent Prompt Guide
 
 1. 先改本文件，再改唯一 Rust token 层。新增角色不能偷偷复用不同含义 token。
-2. “实现配置列表：reading #FFFFFF、正文 #1E2932 14px/400、行高36px、选中 #E3ECE8/4px、数值等宽右对齐、主区padding24px、标题20px/600/-0.012em；采用虚拟化并提供键盘选择。”
-3. “实现深色任务区：背景 #1D292C、正文 #F0F8F5 14px/400、辅助 #9FAFA9 12px、控件边界 #737B86、输入角8px；取消中与取消完成分开显示，不播放列表入场动画。”
-4. “实现保存按钮：绿色底配独立对比文字14px/500、pill角、逻辑高度36px、水平padding16px、focus #156F4E 的2px环与2px间隔；pointer按压0.96，键盘无动画，loading保持宽度。”
+2. “实现配置列表：reading #FFFFFF、正文 #1B2633 14px/400、行高36px、选中 #E4ECF5/4px、数值等宽右对齐、主区padding24px、标题20px/600/-0.012em；采用虚拟化并提供键盘选择。”
+3. “实现深色任务区：背景 #18222F、正文 #EAF0F7 14px/400、辅助 #9DAABA 12px、控件边界 #717C8B、输入角8px；取消中与取消完成分开显示，不播放列表入场动画。”
+4. “实现保存按钮：蓝色底（light #1F6CB0 / dark #82C0FF）配独立对比文字（light #FFFFFF / dark #0B1524）14px/500、pill角、逻辑高度36px、水平padding16px、focus（light #0A1F3D / dark #A9D2FF）的2px环与2px间隔；pointer按压0.96，键盘无动画，loading保持宽度。”
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA
+
+2026-11-30，蓝色轻盈毛玻璃改版（天青至长春花蓝紫光场、冷调蓝灰中性阶、`sky` 主操作蓝与青蓝 `info` 语调）已在 Windows 11 release 原生窗口完成 1280×800（1600×1000 物理 px）与 960×640（1200×800 物理 px）× 浅 / 深全矩阵复核，覆盖运行概览、53 周活动热力图、Agent 会话（含实时 `正在索引…` info 标签与主蓝按钮对照）、全局设置（含实时主题切换与焦点环）及 Claude / Codex / Grok / Antigravity 平台卡片。首轮（`9302aa34`）发现深色侧栏三态相对 `chrome` 存在明度倒挂，已在唯一 token 层（`d7c79f35`：深色 `chrome #10192B@58%`、`overlay #202C42`、`nav_colors` 复用 `tab_selected` 并补齐单调抬升单测）修复并重拍确认；随后独立新鲜上下文复核（`rev-blue-design` / `rev-blue-spec` / `rev-blue-std`）指出浅色 Antigravity sparkline 峰/非峰柱相近及合同细节漂移，已在 `1f42f70a` 将浅色 `sparkline_neutral` 细调为 `#8792A1`（对白 3.16:1，对 Antigravity `#617081` 1.61:1）、同步合同并重拍浅色概览确认（3 条既有布局/排版发现按 #253 范围边界记录于验收报告）。`design-atlas` 网页静态扫描器 `slop_check.mjs` 对纯 Rust 目录返回 exit 2（机械门禁未运行，不记作通过），已完成 `anti-slop.md` 第 3 节与第 6 节人工走查。**本轮未实测矩阵（不记通过）**：100% / 150% / 200% DPI 与跨显示器 DPI 切换矩阵（本轮仅实测 Windows 120 DPI）、macOS / Linux 原生渲染、系统读屏器实机播报、系统高对比 / 减少动态偏好切换、中文 IME 原生输入复测与连续拖窗帧耗时。[父规格 #253](https://github.com/bahayonghang/ccr/issues/253) · [原生验收工单 #256](https://github.com/bahayonghang/ccr/issues/256) · [Windows 原生截图、像素实测与 Anti-Slop 走查记录](../.trellis/research/gpui-blue-glass-253/native.md)
 
 2026-11-19，应用内毛玻璃的两项修正已分别验收，并在同一构建的 Windows 原生运行概览复核了组合效果。窗口使用中文 30 天演示数据，1280×800 逻辑像素，120 DPI。亮暗两组分别隔离了光斑和阴影，也在实际窗口验证了键盘切区、菜单关闭后的焦点返回。[父规格 #217](https://github.com/bahayonghang/ccr/issues/217) · [背景光斑 #218](https://github.com/bahayonghang/ccr/issues/218) · [侧栏与纸面 #219](https://github.com/bahayonghang/ccr/issues/219) · [前后图、像素剖面与逐项记录](../.trellis/research/archive/2026-11/gpui-airy-glass-217/native.md)
 
