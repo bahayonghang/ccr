@@ -217,3 +217,62 @@ $env:CCR_GPUI_FRAME_DIAGNOSTICS = "1"
 2. **GPU 侧边界（`NOT_PROVEN`）**：
    - 现有 `CCR_GPUI_FRAME_DIAGNOSTICS` 仅计量 CPU 侧 `Shell::render → paint`，不包含 DirectX 11/12 GPU 命令提交、全窗 160° 渐变 + 双光斑图 + 半透明 `chrome`/`sheet` 混合以及 `frame_shadow` 多带大半径阴影的片元填充耗时。
    - 若后续 CPU 帧耗时已低于 `8 ms` 但肉眼在高刷屏或核显上仍感到掉帧，建议在 Windows 上使用 **PresentMon**（测量 `msBetweenPresents` / `msUntilDisplayed` 与丢帧率）及 **PIX for Windows / RenderDoc** 对单帧 DirectX DrawCall 与 GPU Frame Time 采样，并与 `CCR_GPUI_DIAG_DISABLE=material` 做 GPU 侧 A/B 对比。
+
+---
+
+## 6. Stage 02（#262 概览读数模型）实测对照
+
+> 关联提交：`cdb350659f65faf55f939e262664686866873d88`（`perf(概览): ⚡ 引入报告与语言键控的概览读数模型消除每帧重算 #262`）  
+> Release 构建：`ccr-desktop/target/release/ccr-gpui.exe`（62,562,816 字节，SHA-256 `f6107304825133febdd77ef91bc9a841e400a6382f9c4f84a8a67cf8c1fa5d9b`），同机 Windows 11 Build 26300、120 DPI、同一密集合成概览夹具与 40 ticks/s `WM_MOUSEWHEEL`。
+
+### 6.1 Stage 02 vs 基线（#261）对比
+
+| 场景（1280 × 800, 14px, 浅色中文） | 基线 #261 (p50 / p95 / max) | Stage 02 #262 (p50 / p95 / max) | 样本数 | 观察 |
+| --- | --- | --- | --- | --- |
+| 7D · 收起 · KPI 带 | 8.73 / 9.64 / 11.25 ms | **9.16** / 9.95 / 10.58 ms | 235 | 与基线基本持平（+0.43 ms 在波动内，max -0.67 ms） |
+| 7D · 收起 · 热力图 | 9.38 / 10.70 / 11.46 ms | **9.39** / 10.25 / 12.62 ms | 202 | p50 持平，p95 -0.45 ms |
+| 7D · 收起 · 洞察行 | 8.87 / 9.50 / 10.16 ms | **10.02** / 12.22 / 14.39 ms | 194 | 波动偏高 |
+| 90D · 收起 · KPI 带 | 14.14 / 15.20 / 16.22 ms | **15.38** / 16.58 / 18.44 ms | 235 | 实证 P2 纯 Rust 推导在 Release LTO 下仅占亚毫秒级，主导开销在 GPUI 元素树布局/绘制 |
+| 90D · 收起 · 热力图 | 14.20 / 15.11 / 16.48 ms | **14.16** / 14.94 / 17.99 ms | 194 | 基本持平（p95 -0.17 ms） |
+| 90D · 收起 · 洞察行 | 14.11 / 15.09 / 17.07 ms | **14.55** / 15.99 / 19.26 ms | 194 | 基本持平 |
+| 90D · 精确值表展开 · KPI 带 | 23.31 / 25.24 / 28.29 ms | **24.37** / 26.27 / 28.24 ms | 270 | 基本持平 |
+
+### 6.2 Stage 02 逐窗原始探针输出
+
+- 7D 收起 · KPI：`samples=30 p50=9.57ms p95=10.35ms max=10.52ms` / `samples=41 p50=8.98ms p95=9.97ms max=10.37ms` / `samples=41 p50=8.87ms p95=9.45ms max=9.83ms` / `samples=41 p50=8.87ms p95=9.88ms max=10.33ms` / `samples=41 p50=9.30ms p95=9.95ms max=10.15ms` / `samples=41 p50=9.16ms p95=9.63ms max=10.58ms`
+- 7D 收起 · 热力图：`samples=30 p50=8.74ms p95=9.93ms max=10.59ms` / `samples=41 p50=9.49ms p95=10.25ms max=10.48ms` / `samples=40 p50=9.39ms p95=10.23ms max=10.73ms` / `samples=40 p50=9.72ms p95=10.83ms max=12.62ms` / `samples=41 p50=9.23ms p95=10.47ms max=11.73ms` / `samples=10 p50=8.81ms p95=9.99ms max=9.99ms`
+- 7D 收起 · 洞察行：`samples=30 p50=9.74ms p95=12.61ms max=12.91ms` / `samples=41 p50=10.18ms p95=12.22ms max=13.23ms` / `samples=41 p50=10.02ms p95=11.94ms max=13.48ms` / `samples=41 p50=10.10ms p95=13.31ms max=14.39ms` / `samples=41 p50=9.07ms p95=10.40ms max=11.16ms`
+- 90D 收起 · KPI：`samples=30 p50=15.60ms p95=16.58ms max=16.78ms` / `samples=41 p50=15.79ms p95=17.27ms max=18.44ms` / `samples=41 p50=15.05ms p95=16.53ms max=17.30ms` / `samples=41 p50=14.71ms p95=16.35ms max=17.18ms` / `samples=41 p50=15.38ms p95=16.56ms max=17.81ms` / `samples=41 p50=14.98ms p95=17.25ms max=18.44ms`
+- 90D 收起 · 热力图：`samples=30 p50=14.74ms p95=17.90ms max=17.99ms` / `samples=41 p50=14.08ms p95=14.94ms max=15.31ms` / `samples=41 p50=14.05ms p95=14.88ms max=15.64ms` / `samples=41 p50=14.25ms p95=14.83ms max=15.04ms` / `samples=41 p50=14.16ms p95=15.16ms max=16.84ms`
+- 90D 收起 · 洞察行：`samples=30 p50=14.55ms p95=15.99ms max=16.01ms` / `samples=41 p50=15.22ms p95=16.70ms max=17.12ms` / `samples=41 p50=14.39ms p95=15.78ms max=17.58ms` / `samples=41 p50=15.13ms p95=16.68ms max=17.79ms` / `samples=41 p50=14.47ms p95=15.75ms max=19.26ms`
+- 90D 精确值表展开 · KPI：`samples=29 p50=24.49ms p95=26.40ms max=27.13ms` / `samples=39 p50=24.85ms p95=27.07ms max=28.24ms` / `samples=40 p50=24.37ms p95=26.27ms max=26.33ms` / `samples=41 p50=23.68ms p95=25.07ms max=25.73ms` / `samples=39 p50=24.40ms p95=27.71ms max=27.92ms` / `samples=41 p50=23.48ms p95=25.26ms max=25.82ms` / `samples=41 p50=23.65ms p95=24.62ms max=26.80ms`
+
+---
+
+## 7. Stage 03（#262 + #263 外壳 chrome cached view 隔离）实测对照
+
+> 关联提交：`dbedbe42cad52e2bc6fdbc8c1aa20701be1a203b`（`perf(外壳): ⚡ 拆分侧栏与状态栏实体并以 cached view 隔离外壳 chrome #263`）  
+> Release 构建：`ccr-desktop/target/release/ccr-gpui.exe`（62,564,864 字节，SHA-256 `816f08c930ffd789cd842b310dea914083eddab54029685eee3f238ef0c87249`），同机同夹具同滚轮注入。
+
+### 7.1 Stage 03 vs Stage 02 / 基线对比
+
+| 场景（1280 × 800, 14px, 浅色中文） | 基线 #261 (p50 / p95) | Stage 02 #262 (p50 / p95) | Stage 03 #263 (p50 / p95 / max) | 相对 Stage 02 变化 |
+| --- | --- | --- | --- | --- |
+| 7D · 收起 · KPI 带 | 8.73 / 9.64 ms | 9.16 / 9.95 ms | **8.24** / 9.41 / 10.04 ms（235 样本） | **-0.92 ms**（精确兑现 #261 A/B 预测 -0.96 ms） |
+| 7D · 收起 · 热力图 | 9.38 / 10.70 ms | 9.39 / 10.25 ms | **8.29** / 9.21 / 13.17 ms（193 样本） | **-1.10 ms**（p95 -1.04 ms） |
+| 7D · 收起 · 洞察行 | 8.87 / 9.50 ms | 10.02 / 12.22 ms | **8.36** / 9.41 / 10.46 ms（195 样本） | **-1.66 ms**（相对基线 -0.51 ms） |
+| 90D · 收起 · KPI 带 | 14.14 / 15.20 ms | 15.38 / 16.58 ms | **14.56** / 16.19 / 20.07 ms（235 样本） | **-0.82 ms** |
+| 90D · 收起 · 热力图 | 14.20 / 15.11 ms | 14.16 / 14.94 ms | **13.81** / 15.47 / 17.82 ms（194 样本） | **-0.35 ms** |
+| 90D · 收起 · 洞察行 | 14.11 / 15.09 ms | 14.55 / 15.99 ms | **14.10** / 15.54 / 19.40 ms（194 样本） | **-0.45 ms** |
+| 90D · 精确值表展开 · KPI 带 | 23.31 / 25.24 ms | 24.37 / 26.27 ms | **23.38** / 25.98 / 36.44 ms（266 样本） | **-0.99 ms** |
+
+### 7.2 Stage 03 逐窗原始探针输出
+
+- 7D 收起 · KPI：`samples=30 p50=8.09ms p95=9.55ms max=10.04ms` / `samples=41 p50=8.06ms p95=8.96ms max=9.28ms` / `samples=41 p50=8.22ms p95=9.13ms max=9.34ms` / `samples=41 p50=8.24ms p95=8.95ms max=9.29ms` / `samples=41 p50=8.31ms p95=9.41ms max=9.79ms` / `samples=41 p50=8.53ms p95=9.53ms max=9.63ms`
+- 7D 收起 · 热力图：`samples=29 p50=8.48ms p95=9.21ms max=9.28ms` / `samples=41 p50=8.29ms p95=9.12ms max=9.30ms` / `samples=41 p50=8.33ms p95=9.30ms max=9.48ms` / `samples=41 p50=8.27ms p95=8.89ms max=13.17ms` / `samples=41 p50=8.26ms p95=9.25ms max=9.66ms`
+- 7D 收起 · 洞察行：`samples=31 p50=8.55ms p95=9.50ms max=9.83ms` / `samples=41 p50=8.19ms p95=9.03ms max=9.65ms` / `samples=41 p50=8.27ms p95=9.41ms max=9.50ms` / `samples=41 p50=8.36ms p95=9.16ms max=9.73ms` / `samples=41 p50=8.43ms p95=9.63ms max=10.46ms`
+- 90D 收起 · KPI：`samples=30 p50=14.58ms p95=16.59ms max=16.64ms` / `samples=41 p50=14.39ms p95=16.19ms max=16.81ms` / `samples=41 p50=14.15ms p95=15.81ms max=16.55ms` / `samples=41 p50=14.42ms p95=15.76ms max=20.07ms` / `samples=41 p50=14.67ms p95=16.18ms max=16.51ms` / `samples=41 p50=14.56ms p95=17.45ms max=18.20ms`
+- 90D 收起 · 热力图：`samples=30 p50=13.91ms p95=15.47ms max=16.21ms` / `samples=41 p50=13.94ms p95=16.00ms max=16.30ms` / `samples=41 p50=13.79ms p95=14.64ms max=15.09ms` / `samples=41 p50=13.81ms p95=16.11ms max=17.82ms` / `samples=41 p50=13.73ms p95=14.86ms max=15.31ms`
+- 90D 收起 · 洞察行：`samples=30 p50=14.30ms p95=15.77ms max=15.97ms` / `samples=41 p50=14.63ms p95=16.38ms max=19.40ms` / `samples=41 p50=14.00ms p95=15.25ms max=16.16ms` / `samples=41 p50=13.98ms p95=15.54ms max=16.31ms` / `samples=41 p50=14.10ms p95=15.44ms max=16.17ms`
+- 90D 精确值表展开 · KPI：`samples=27 p50=25.53ms p95=33.29ms max=33.43ms` / `samples=36 p50=24.66ms p95=34.19ms max=36.44ms` / `samples=40 p50=22.88ms p95=26.22ms max=27.66ms` / `samples=41 p50=23.38ms p95=24.92ms max=26.01ms` / `samples=41 p50=22.43ms p95=24.16ms max=26.61ms` / `samples=40 p50=23.69ms p95=25.71ms max=29.06ms` / `samples=41 p50=22.47ms p95=25.98ms max=27.02ms`
+
