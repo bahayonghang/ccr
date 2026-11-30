@@ -188,9 +188,16 @@ pub struct MaterialTokens {
     pub shadow_alpha: [f32; 2],
 }
 
-/// Neutral non-peak sparkline bars retain graphic contrast on the reading surface.
+/// Neutral non-peak sparkline bars retain graphic contrast (≥3:1) on the
+/// reading surface while staying visually lighter than platform peaks in Light
+/// mode (notably Antigravity #617081).
 pub fn sparkline_neutral(mode: ThemeMode) -> Hsla {
-    rgb(palette(mode).muted).into()
+    let color = if mode.is_dark() {
+        palette(mode).muted
+    } else {
+        0x8792a1
+    };
+    rgb(color).into()
 }
 
 /// App-specific roles stay here; Kit reading/input/popover roles remain opaque.
@@ -1060,11 +1067,23 @@ mod tests {
 
     #[test]
     fn neutral_sparkline_bars_keep_graphic_contrast_on_reading_surface() {
+        let to_rgb = |color: Hsla| {
+            let rgba = gpui_kit::Rgba::from(color);
+            [rgba.r, rgba.g, rgba.b].map(|c| f64::from(c) * 255.)
+        };
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            let rgba = gpui_kit::Rgba::from(sparkline_neutral(mode));
-            let ink = [rgba.r, rgba.g, rgba.b].map(|c| f64::from(c) * 255.);
+            let ink = to_rgb(sparkline_neutral(mode));
             assert!(contrast(ink, channels(palette(mode).surface)) >= 3.);
         }
+        // 浅色非峰值柱须明显浅于 Antigravity 峰值身份色，避免峰/非峰柱视觉混淆。
+        let light_neutral = to_rgb(sparkline_neutral(ThemeMode::Light));
+        let light_antigravity = to_rgb(platform_color("antigravity", ThemeMode::Light));
+        assert!(luminance(light_neutral) > luminance(light_antigravity));
+        assert!(
+            contrast(light_neutral, light_antigravity) >= 1.5,
+            "light sparkline_neutral too close to Antigravity peak: {:.3}:1",
+            contrast(light_neutral, light_antigravity)
+        );
     }
 
     #[test]

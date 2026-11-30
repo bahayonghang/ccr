@@ -3,7 +3,7 @@ name: CCR GPUI Desktop
 description: 轻盈玻璃原生工作台，静态天青至长春花蓝紫光场、并列的半透明导轨与纸面、实色阅读面与清晰的蓝色操作。
 colors:
   primary: "#1F6CB0"
-  secondary: "#FFFFFF"
+  secondary: "#F3F6FB"
   surface: "#FFFFFF"
   neutral: "#E8EEF6"
   elevated: "#F3F6FB"
@@ -156,7 +156,7 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 
 运行概览自上而下：
 
-1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（Overview / Monitoring）在左，整页作用的 7D/30D/90D 范围胶囊与刷新在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写新鲜度 `Last successful sync MM-DD HH:mm / 上次成功同步 MM-DD HH:mm`（报告时区）。llmusage 只记录成功的同步；失败的同步仍可能导入部分数据，所以只陈述成功时间，不据此推断哪些日期“未导入”。最后一次成功同步的本地日期早于报告截止日，或没有成功记录（写“未记录成功同步”）时算过期，文字旁加 warning 圆点，有成功记录时说明“同步成功前，较新的用量可能缺失”；无成功记录时只显示圆点和“未记录成功同步”。圆点 tooltip 使用对应的新鲜度说明。刷新为 refresh-cw 图标加文字的 ghost 按钮；安装动作写“安装或更新 llmusage”。平台 sparkline 非峰值柱使用 muted ink，对阅读面对比度 ≥3:1。
+1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（Overview / Monitoring）在左，整页作用的 7D/30D/90D 范围胶囊与刷新在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写新鲜度 `Last successful sync MM-DD HH:mm / 上次成功同步 MM-DD HH:mm`（报告时区）。llmusage 只记录成功的同步；失败的同步仍可能导入部分数据，所以只陈述成功时间，不据此推断哪些日期“未导入”。最后一次成功同步的本地日期早于报告截止日，或没有成功记录（写“未记录成功同步”）时算过期，文字旁加 warning 圆点，有成功记录时说明“同步成功前，较新的用量可能缺失”；无成功记录时只显示圆点和“未记录成功同步”。圆点 tooltip 使用对应的新鲜度说明。刷新为 refresh-cw 图标加文字的 ghost 按钮；安装动作写“安装或更新 llmusage”。平台 sparkline 非峰值柱使用中性冷灰（浅色 #8792A1 / 深色 muted #9DAABA），对阅读面对比度 ≥3:1 且浅色与各平台峰值色（含 Antigravity #617081）保持 ≥1.5:1 明度分离。
 2. **KPI 带**：一张实色面板内 4 栏，以 hairline 分隔，不做同形卡片墙。成本为主读数（32/600），请求、Token、会话为 24/500；12px muted 标签在上，12px 说明在下，只用已有数据（窗口天数、全历史）；派生的“日均 = 总量 ÷ 窗口天数”必须标“日均 / avg”。成本不可用显示“–”与原因，会话未索引/不可用显示文字状态（16px）与原因。窄宽（< 1040）改为 2×2。
 3. **平台带**：只有存在逐日记录的平台单独成格（2px 身份色顶线、中性 sparkline、峰值身份色、请求/Token 读数）；无记录或无逐日明细的来源合并为一格“其他来源”，逐行写“名称 · 原因”，有总数时保留真实总数，不铺 0。窄宽横向滚动，不换行。
 4. **主列 + 右栏**：右栏宽 = 内容宽 × 24%，取 8 的倍数后限制在 280–360px，主列占其余宽度。主列依次是逐日请求图（含可展开的精确值表，图表面板不伸展）与活动面板；右栏依次是下一步操作、近 7 日对比、数据源（配置状态、报告截止、上次同步、过期说明、图表来源活跃日覆盖）。等高规则：两列 stretch，每列只有最后一个面板吸收多余高度（活动 / 数据源）：活动面板的内容块垂直居中，数据源内容顶对齐、脚注贴底，吸收的高度只表现为面板内部间距，不形成死区。全部来自同一次报告，不新增查询。
@@ -343,10 +343,11 @@ Group headings use the 12px muted role and a hairline; a group sits 12px
 below the previous row and its first row 4px below the heading. The brand row
 has 12px of breathing room above the first destination. The rail has 12px
 padding and 4px row gaps. Settings stays pinned above a 12px version line,
-separated from the routes by a hairline. Selection is a translucent reading
-pill (70%) with an inset top highlight, primary text and icon and semibold
-weight, without an opaque border. Hover uses a lighter 35% reading pill and
-keyboard focus keeps an independent 2px ring, so the three states differ.
+separated from the routes by a hairline. Selection is a lifted translucent pill (68%, using light reading `#FFFFFF` /
+dark overlay `#202C42`, matching `tab_selected`) with an inset top highlight,
+primary text and icon and semibold weight, without an opaque border. Hover uses
+a 35% pill, pressed uses a 96% pill, and keyboard focus keeps an independent
+2px ring, so all states differ monotonically.
 Platform icons are neutral by default and show their identity color only on
 hover or selection; non-platform icons turn primary when selected.
 

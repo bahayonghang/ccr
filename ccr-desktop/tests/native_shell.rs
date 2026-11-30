@@ -122,29 +122,21 @@ async fn font_controls_select_independent_families_and_sizes_and_restore_after_r
         assert_eq!(Theme::global(cx).font_size, gpui_kit::px(20.));
         assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
         window.click("settings-nav-appearance", cx);
-        window.click("theme-dark", cx);
-        assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
-        assert_eq!(Theme::global(cx).font_family.as_ref(), "Fixture UI");
-        assert_eq!(Theme::global(cx).mono_font_family.as_ref(), "Fixture Mono");
-        assert_eq!(Theme::global(cx).font_size, gpui_kit::px(20.));
-        assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
-        window.click("theme-light", cx);
-        assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
-        assert_eq!(Theme::global(cx).font_family.as_ref(), "Fixture UI");
-        assert_eq!(Theme::global(cx).mono_font_family.as_ref(), "Fixture Mono");
-        assert_eq!(Theme::global(cx).font_size, gpui_kit::px(20.));
-        assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
-        window.click("theme-system", cx);
-        assert_eq!(Theme::global(cx).font_family.as_ref(), "Fixture UI");
-        assert_eq!(Theme::global(cx).mono_font_family.as_ref(), "Fixture Mono");
-        assert_eq!(Theme::global(cx).font_size, gpui_kit::px(20.));
-        assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
-        window.click("theme-dark", cx);
-        assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
-        assert_eq!(Theme::global(cx).font_family.as_ref(), "Fixture UI");
-        assert_eq!(Theme::global(cx).mono_font_family.as_ref(), "Fixture Mono");
-        assert_eq!(Theme::global(cx).font_size, gpui_kit::px(20.));
-        assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
+        for (control, expected_mode) in [
+            ("theme-dark", Some(ThemeMode::Dark)),
+            ("theme-light", Some(ThemeMode::Light)),
+            ("theme-system", None),
+            ("theme-dark", Some(ThemeMode::Dark)),
+        ] {
+            window.click(control, cx);
+            if let Some(mode) = expected_mode {
+                assert_eq!(Theme::global(cx).mode, mode);
+            }
+            assert_eq!(Theme::global(cx).font_family.as_ref(), "Fixture UI");
+            assert_eq!(Theme::global(cx).mono_font_family.as_ref(), "Fixture Mono");
+            assert_eq!(Theme::global(cx).font_size, gpui_kit::px(20.));
+            assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
+        }
     })
     .unwrap_or_else(|e| panic!("sizes: {e}"));
     let path = root.path().join("desktop-gpui/preferences.json");
