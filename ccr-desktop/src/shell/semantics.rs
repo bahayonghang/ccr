@@ -1,7 +1,7 @@
 //! Decorate the existing Button node; this builder is never rendered.
 use gpui_kit::component::{
     ActiveTheme, Disableable, Selectable,
-    button::{Button, ButtonRounded, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants},
 };
 use gpui_kit::{App, InteractiveElement, Interactivity, StatefulInteractiveElement, Styled};
 
@@ -68,14 +68,39 @@ fn states(button: Button, disabled: bool, busy: bool) -> Button {
         .0
 }
 
-/// Segmented options retain Kit keyboard/focus behavior but own their persistent
-/// selection colors rather than relying on the ghost variant's active palette.
-/// 选中项是浮起的实色 pill（轻阴影 + 主色 semibold），未选中项透明无边框；
-/// 禁用态保留不透明 control 边界与 muted 色，选中样式不得覆盖禁用色。
+/// Segmented options and platform text tabs retain Kit keyboard/focus behavior
+/// while owning their Gemini-style tonal selection fills (`hover < pressed < selected`).
+/// 选中项为主色调实色 tonal 填充 + 主色墨水，无投影、无边框；选中与未选中同一字重
+/// 以避免切换时文字宽度跳动；禁用态保留不透明 control 边界与 muted 色，选中样式不得覆盖禁用色。
 pub fn tab(button: Button, selected: bool, disabled: bool, cx: &App) -> Button {
     let colors = crate::theme::tab_colors(cx.theme().mode);
-    let raised = selected && !disabled;
-    let button = button
+    let custom = if disabled {
+        ButtonCustomVariant::new(cx)
+            .color(cx.theme().input)
+            .foreground(cx.theme().muted_foreground)
+            .hover(cx.theme().muted)
+            .active(cx.theme().muted)
+    } else {
+        ButtonCustomVariant::new(cx)
+            .color(gpui_kit::transparent_black())
+            .foreground(if selected {
+                colors.selected_foreground
+            } else {
+                colors.foreground
+            })
+            .hover(if selected {
+                colors.selected
+            } else {
+                colors.hover
+            })
+            .active(if selected {
+                colors.selected
+            } else {
+                colors.pressed
+            })
+    };
+    button
+        .custom(custom)
         .selected(selected)
         .toggled(selected)
         .border_1()
@@ -99,16 +124,7 @@ pub fn tab(button: Button, selected: bool, disabled: bool, cx: &App) -> Button {
         } else {
             gpui_kit::transparent_black()
         })
-        .font_weight(if selected {
-            gpui_kit::FontWeight::SEMIBOLD
-        } else {
-            gpui_kit::FontWeight::NORMAL
-        });
-    if raised {
-        button.shadow(vec![colors.selected_shadow])
-    } else {
-        button
-    }
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
 }
 
 #[cfg(test)]
@@ -171,5 +187,189 @@ mod tests {
         })
         .unwrap();
         assert_eq!(clicks.get(), 0);
+    }
+
+    struct TabHarness {
+        active: usize,
+        disabled_clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for TabHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let disabled_clicks = self.disabled_clicks.clone();
+            let mut capsule = super::super::page_header::capsule(cx);
+            for (index, (id, label)) in [
+                ("tab-overview", "Overview"),
+                ("tab-monitoring", "Global Monitoring"),
+                ("tab-window", "90D"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut item = tab(
+                    button(Button::new(id).label(label).ghost(), false, false, cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.active = index;
+                            cx.notify();
+                        }),
+                    ),
+                    self.active == index,
+                    false,
+                    cx,
+                );
+                assert!(
+                    item.style().box_shadow.is_none(),
+                    "tonal tab {id} must not carry a drop shadow"
+                );
+                capsule = capsule.child(item);
+            }
+            let mut disabled_selected = tab(
+                button(
+                    Button::new("tab-disabled-selected")
+                        .label("Disabled")
+                        .ghost()
+                        .on_click(move |_, _, _| {
+                            disabled_clicks.set(disabled_clicks.get() + 1);
+                        }),
+                    true,
+                    false,
+                    cx,
+                ),
+                true,
+                true,
+                cx,
+            );
+            assert!(
+                disabled_selected.style().box_shadow.is_none(),
+                "disabled tab must not carry a drop shadow"
+            );
+            div()
+                .flex()
+                .flex_col()
+                .gap(gpui_kit::px(8.))
+                .child(capsule)
+                .child(disabled_selected)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn tonal_tab_selection_keeps_option_widths_stable_and_disabled_tab_opaque(
+        cx: &mut TestAppContext,
+    ) {
+        let disabled_clicks = Rc::new(Cell::new(0));
+        let shared = disabled_clicks.clone();
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| TabHarness {
+                    active: 0,
+                    disabled_clicks: shared,
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            for preference in [
+                crate::theme::Preference::Light,
+                crate::theme::Preference::Dark,
+            ] {
+                window.blur(cx);
+                crate::theme::apply(preference, window, cx);
+                window.render_frame(cx);
+                let ids = ["tab-overview", "tab-monitoring", "tab-window"];
+                let initial_widths: Vec<_> = ids
+                    .iter()
+                    .map(|id| window.find(*id).bounds().size.width)
+                    .collect();
+
+                for target in ids {
+                    window.click(target, cx);
+                    window.render_frame(cx);
+                    let current_widths: Vec<_> = ids
+                        .iter()
+                        .map(|id| window.find(*id).bounds().size.width)
+                        .collect();
+                    assert_eq!(
+                        current_widths, initial_widths,
+                        "switching selection to {target} must not jitter tab widths"
+                    );
+                }
+
+                // 选中项应绘制实色 tonal 填充、无可见边框；禁用+选中项保留 muted 背景与不透明 control 边框。
+                let tabs = crate::theme::tab_colors(cx.theme().mode);
+                let selected_bounds = window
+                    .find("tab-window")
+                    .bounds()
+                    .scale(window.scale_factor());
+                let quads = window.painted_quads();
+                assert!(
+                    quads.iter().any(|quad| {
+                        quad.bounds == selected_bounds
+                            && quad.background == gpui_kit::Background::from(tabs.selected)
+                    }),
+                    "missing selected tonal quad"
+                );
+                assert!(
+                    !quads.iter().any(|quad| {
+                        quad.bounds == selected_bounds
+                            && quad.border_widths.left.as_f32() > 0.
+                            && quad.border_color.a > 0.
+                    }),
+                    "unfocused selected tonal tab must not paint a visible border"
+                );
+
+                // 键盘焦点独立于选中态：选中项获焦时保留 tonal 填充并绘出独立焦点环。
+                for _ in 0..4 {
+                    window.focus_next(cx);
+                    window.render_frame(cx);
+                    if window.find("tab-window").focused() == Some(true) {
+                        break;
+                    }
+                }
+                assert_eq!(window.find("tab-window").focused(), Some(true));
+                let focused_quads = window.painted_quads();
+                let focus_ring_found = focused_quads.iter().any(|quad| {
+                    quad.border_widths.left.as_f32() > 0.
+                        && quad.bounds.left() < selected_bounds.left()
+                        && quad.bounds.top() < selected_bounds.top()
+                });
+                assert!(
+                    focus_ring_found,
+                    "selected tab keeps independent focus ring"
+                );
+                assert!(
+                    focused_quads.iter().any(|quad| {
+                        quad.bounds == selected_bounds
+                            && quad.background == gpui_kit::Background::from(tabs.selected)
+                    }),
+                    "focused selected tab preserves tonal fill"
+                );
+
+                let disabled_node = window.find("tab-disabled-selected");
+                assert_eq!(disabled_node.focused(), None);
+                let disabled_bounds = disabled_node.bounds().scale(window.scale_factor());
+                assert!(
+                    focused_quads.iter().any(|quad| {
+                        quad.bounds == disabled_bounds
+                            && quad.background == gpui_kit::Background::from(cx.theme().muted)
+                    }),
+                    "disabled selected tab lost muted background"
+                );
+                let disabled_border = focused_quads
+                    .iter()
+                    .find(|quad| {
+                        quad.bounds == disabled_bounds && quad.border_widths.left.as_f32() > 0.
+                    })
+                    .unwrap_or_else(|| panic!("disabled selected tab missing control border quad"));
+                assert_eq!(disabled_border.border_color, cx.theme().input);
+                assert_eq!(disabled_border.border_color.a, 1.);
+
+                window.click("tab-disabled-selected", cx);
+            }
+            window.remove_window();
+        })
+        .unwrap();
+        assert_eq!(disabled_clicks.get(), 0);
     }
 }

@@ -7,7 +7,7 @@ use super::semantics;
 use crate::theme::{self, Tone};
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Selectable, Sizable,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     input::Input,
 };
 use gpui_kit::{
@@ -98,19 +98,47 @@ pub fn identity(platform_id: &str, label: impl Into<SharedString>, cx: &App) -> 
 
 /// Decorates a toggleable filter chip: a 28px pill reporting its pressed state.
 ///
-/// 未选时透明底加 hairline 边；选中时是 tab-selected 浮起面加主色文字。禁用态保留
-/// muted 色，选中样式不得覆盖禁用色，否则忙碌或不可选的 chip 看起来仍可操作。
+/// 未选时透明底加 hairline 边，hover / pressed 步进至主色调 tonal 填充；选中时为主色调实色
+/// tonal 填充加主色墨水，无投影、无边框，且与未选中同一字重；禁用态保留透明底、muted 文字
+/// 与 hairline 边，选中样式不得覆盖禁用色，否则忙碌或不可选的 chip 看起来仍可操作。
 pub fn filter_chip(button: Button, pressed: bool, disabled: bool, cx: &App) -> Button {
     let colors = cx.theme();
     let tabs = theme::tab_colors(colors.mode);
-    let raised = pressed && !disabled;
-    let button = semantics::button(button.ghost().xsmall(), disabled, false, cx)
+    let active = pressed && !disabled;
+    let custom = ButtonCustomVariant::new(cx)
+        .color(if active {
+            transparent_black()
+        } else {
+            colors.border
+        })
+        .foreground(if disabled {
+            colors.muted_foreground
+        } else if pressed {
+            tabs.selected_foreground
+        } else {
+            tabs.foreground
+        })
+        .hover(if disabled {
+            transparent_black()
+        } else if pressed {
+            tabs.selected
+        } else {
+            tabs.hover
+        })
+        .active(if disabled {
+            transparent_black()
+        } else if pressed {
+            tabs.selected
+        } else {
+            tabs.pressed
+        });
+    semantics::button(button.custom(custom).xsmall(), disabled, false, cx)
         .selected(pressed)
         .toggled(pressed)
         .h(crate::theme::text_size(theme::FILTER_CHIP_HEIGHT))
         .px(px(theme::CONTROL_GAP + 4.))
         .border_1()
-        .bg(if raised {
+        .bg(if active {
             tabs.selected
         } else {
             transparent_black()
@@ -122,21 +150,12 @@ pub fn filter_chip(button: Button, pressed: bool, disabled: bool, cx: &App) -> B
         } else {
             tabs.foreground
         })
-        .border_color(if raised {
+        .border_color(if active {
             transparent_black()
         } else {
             colors.border
         })
-        .font_weight(if pressed {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        });
-    if raised {
-        button.shadow(vec![tabs.selected_shadow])
-    } else {
-        button
-    }
+        .font_weight(FontWeight::MEDIUM)
 }
 
 /// Decorates a search input with its prefix icon and fixed width. The caller
@@ -399,5 +418,130 @@ mod tests {
         })
         .unwrap();
         assert_eq!(clicks.action.get(), 1);
+    }
+
+    struct ChipToggleHarness {
+        selected: bool,
+        disabled_clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for ChipToggleHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let disabled_clicks = self.disabled_clicks.clone();
+            let mut toggle = filter_chip(
+                Button::new("chip-toggle")
+                    .label("Claude Code")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selected = !this.selected;
+                        cx.notify();
+                    })),
+                self.selected,
+                false,
+                cx,
+            );
+            assert!(
+                toggle.style().box_shadow.is_none(),
+                "tonal filter chip must not carry a drop shadow"
+            );
+            let mut disabled_pressed = filter_chip(
+                Button::new("chip-disabled-pressed")
+                    .label("Codex")
+                    .on_click(move |_, _, _| {
+                        disabled_clicks.set(disabled_clicks.get() + 1);
+                    }),
+                true,
+                true,
+                cx,
+            );
+            assert!(
+                disabled_pressed.style().box_shadow.is_none(),
+                "disabled filter chip must not carry a drop shadow"
+            );
+            div()
+                .flex()
+                .gap(px(theme::CONTROL_GAP))
+                .child(toggle)
+                .child(disabled_pressed)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn filter_chip_tonal_selection_keeps_width_stable_and_omits_shadow(cx: &mut TestAppContext) {
+        let disabled_clicks = Rc::new(Cell::new(0));
+        let shared = disabled_clicks.clone();
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| ChipToggleHarness {
+                    selected: false,
+                    disabled_clicks: shared,
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            for preference in [theme::Preference::Light, theme::Preference::Dark] {
+                theme::apply(preference, window, cx);
+                window.render_frame(cx);
+                let width_before = window.find("chip-toggle").bounds().size.width;
+                window.click("chip-toggle", cx);
+                window.render_frame(cx);
+                let width_selected = window.find("chip-toggle").bounds().size.width;
+                assert_eq!(
+                    width_selected, width_before,
+                    "selecting filter chip must not change its width"
+                );
+                let tabs = theme::tab_colors(cx.theme().mode);
+                let chip_bounds = window
+                    .find("chip-toggle")
+                    .bounds()
+                    .scale(window.scale_factor());
+                let quads = window.painted_quads();
+                assert!(
+                    quads.iter().any(|quad| {
+                        quad.bounds == chip_bounds
+                            && quad.background == gpui_kit::Background::from(tabs.selected)
+                    }),
+                    "missing tonal fill on selected filter chip"
+                );
+                assert!(
+                    !quads.iter().any(|quad| {
+                        quad.bounds == chip_bounds
+                            && quad.border_widths.left.as_f32() > 0.
+                            && quad.border_color.a > 0.
+                    }),
+                    "unfocused selected filter chip must not paint a visible border"
+                );
+
+                // 禁用+pressed 的 chip 不得绘制 tonal 选中底色，保留 hairline 边并不可交互。
+                let disabled_node = window.find("chip-disabled-pressed");
+                assert_eq!(disabled_node.focused(), None);
+                let disabled_bounds = disabled_node.bounds().scale(window.scale_factor());
+                assert!(
+                    !quads.iter().any(|quad| {
+                        quad.bounds == disabled_bounds
+                            && quad.background == gpui_kit::Background::from(tabs.selected)
+                    }),
+                    "disabled pressed chip must not use selected tonal fill"
+                );
+                let disabled_border = quads
+                    .iter()
+                    .find(|quad| {
+                        quad.bounds == disabled_bounds && quad.border_widths.left.as_f32() > 0.
+                    })
+                    .unwrap_or_else(|| panic!("disabled pressed chip missing hairline border"));
+                assert_eq!(disabled_border.border_color, cx.theme().border);
+                window.click("chip-disabled-pressed", cx);
+
+                // 切回未选中，确保下一主题循环从同一初始态开始且宽度一致。
+                window.click("chip-toggle", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("chip-toggle").bounds().size.width, width_before);
+            }
+            window.remove_window();
+        })
+        .unwrap();
+        assert_eq!(disabled_clicks.get(), 0);
     }
 }

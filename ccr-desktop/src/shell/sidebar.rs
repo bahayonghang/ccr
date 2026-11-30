@@ -3,7 +3,6 @@ use super::{Destination, Lens, Shell};
 use crate::{locales::text, theme};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{ActiveTheme, IconNamed};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
     Styled, WeakEntity, Window, div, px,
@@ -209,20 +208,13 @@ fn brand_header(
         )
 }
 
-// 导航项构建放在独立函数中，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
-fn nav_button(
-    shell: WeakEntity<Shell>,
-    id: &'static str,
+// 平台图标默认中性，hover / 选中时显示平台身份色；非平台图标选中时为主色。
+fn nav_icon_colors(
     destination: Destination,
     selected: bool,
-    en: &'static str,
-    zh: &'static str,
     cx: &gpui_kit::App,
-) -> impl IntoElement {
+) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
     let colors = cx.theme();
-    let settings = destination == Destination::Settings;
-    let nav = theme::nav_colors(colors.mode);
-    // 平台图标默认中性，hover / 选中时显示平台身份色；非平台图标选中时为主色。
     let identity = destination
         .platform()
         .map(|p| theme::platform_color(p.short_name(), colors.mode));
@@ -236,6 +228,23 @@ fn nav_button(
     } else {
         colors.sidebar_foreground
     });
+    (icon_ink, icon_hover)
+}
+
+// 导航项构建放在独立函数中，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
+fn nav_button(
+    shell: WeakEntity<Shell>,
+    id: &'static str,
+    destination: Destination,
+    selected: bool,
+    en: &'static str,
+    zh: &'static str,
+    cx: &gpui_kit::App,
+) -> gpui_kit::base::Button {
+    let colors = cx.theme();
+    let settings = destination == Destination::Settings;
+    let nav = theme::nav_colors(colors.mode);
+    let (icon_ink, icon_hover) = nav_icon_colors(destination, selected, cx);
     let mut copy = div()
         .flex_1()
         .min_w_0()
@@ -286,19 +295,14 @@ fn nav_button(
         } else {
             gpui_kit::transparent_black()
         })
-        .when(selected, |el| el.shadow(vec![nav.rim.clone()]))
         .text_color(if selected {
             colors.primary
         } else {
             colors.sidebar_foreground
         })
-        .font_weight(if selected {
-            gpui_kit::FontWeight::SEMIBOLD
-        } else {
-            gpui_kit::FontWeight::NORMAL
-        })
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
         .hover(|style| style.bg(if selected { nav.selected } else { nav.hover }))
-        .active(|style| style.bg(nav.pressed))
+        .active(|style| style.bg(if selected { nav.selected } else { nav.pressed }))
         .focus_visible(|style| style.border_color(colors.ring))
         .child(
             div()
@@ -340,4 +344,134 @@ fn section_title(en: &'static str, zh: &'static str, cx: &gpui_kit::App) -> impl
         .text_color(cx.theme().muted_foreground)
         .child(text(cx, en, zh))
         .child(div().flex_1().h(px(1.)).bg(cx.theme().border))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{ConfigSource, Services};
+    use ccr_app::runtime::RuntimeOwner;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+    use std::time::Duration;
+
+    #[gpui_kit::test]
+    fn sidebar_tonal_selection_omits_rim_shadow_and_keeps_platform_icon_rule(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+        let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+        let (handle, shell) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    Shell::new_with_preferences(
+                        Services::new(
+                            owner.handle(),
+                            ConfigSource::Fixture {
+                                profiles: root.path().join("missing.toml"),
+                                registry: root.path().join("registry.toml"),
+                                delay: Duration::ZERO,
+                            },
+                        ),
+                        Ok(Default::default()),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap_or_else(|e| panic!("window: {e}"))
+        });
+        cx.update_window(handle, |_, window, cx| {
+            let weak = shell.downgrade();
+            for preference in [theme::Preference::Light, theme::Preference::Dark] {
+                theme::apply(preference, window, cx);
+                window.render_frame(cx);
+                let mode = cx.theme().mode;
+                let colors = cx.theme();
+
+                // 侧栏选中项不带内高光或投影。
+                for (selected, dest, id, en, zh) in [
+                    (
+                        true,
+                        Destination::Dashboard,
+                        "probe-dashboard",
+                        "Overview",
+                        "运行概览",
+                    ),
+                    (
+                        false,
+                        Destination::ClaudeCode,
+                        "probe-claude",
+                        "Claude Code",
+                        "Claude Code",
+                    ),
+                    (
+                        true,
+                        Destination::ClaudeCode,
+                        "probe-claude-sel",
+                        "Claude Code",
+                        "Claude Code",
+                    ),
+                ] {
+                    let mut row = nav_button(weak.clone(), id, dest, selected, en, zh, cx);
+                    assert!(
+                        row.style().box_shadow.is_none(),
+                        "sidebar nav_button ({id}) must not carry rim or drop shadow"
+                    );
+                }
+
+                // 平台图标默认中性、hover 或选中时显示平台身份色；非平台图标选中时为主色。
+                let claude_identity = theme::platform_color("claude", mode);
+                assert_eq!(
+                    nav_icon_colors(Destination::ClaudeCode, false, cx),
+                    (colors.muted_foreground, claude_identity)
+                );
+                assert_eq!(
+                    nav_icon_colors(Destination::ClaudeCode, true, cx),
+                    (claude_identity, claude_identity)
+                );
+                assert_eq!(
+                    nav_icon_colors(Destination::Dashboard, false, cx),
+                    (colors.muted_foreground, colors.sidebar_foreground)
+                );
+                assert_eq!(
+                    nav_icon_colors(Destination::Dashboard, true, cx),
+                    (colors.primary, colors.primary)
+                );
+
+                // 点击切换侧栏目的地后，新选中项绘出 tonal tint 且无未聚焦边框。
+                window.click("nav-claude-code", cx);
+                window.render_frame(cx);
+                let nav = theme::nav_colors(mode);
+                let claude_bounds = window
+                    .find("nav-claude-code")
+                    .bounds()
+                    .scale(window.scale_factor());
+                let quads = window.painted_quads();
+                assert!(
+                    quads.iter().any(|quad| {
+                        quad.bounds == claude_bounds
+                            && quad.background == gpui_kit::Background::from(nav.selected)
+                    }),
+                    "missing tonal tint on selected sidebar row"
+                );
+                assert!(
+                    !quads.iter().any(|quad| {
+                        quad.bounds == claude_bounds
+                            && quad.border_widths.left.as_f32() > 0.
+                            && quad.border_color.a > 0.
+                    }),
+                    "unfocused selected sidebar row must not paint a visible border"
+                );
+
+                window.click("nav-dashboard", cx);
+                window.render_frame(cx);
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("sidebar tonal test: {e}"));
+        owner.shutdown();
+    }
 }
