@@ -1,8 +1,10 @@
 //! Heading row: title with the embedded lens, range capsule, refresh and status line.
-use super::{Node, OverviewView};
+use super::{
+    Node, OverviewView,
+    model::{HeaderModel, OverviewReadModel},
+};
 use crate::{
-    locales::{is_chinese, service_error, text},
-    runtime::insights::WorkbenchReport,
+    locales::{service_error, text},
     shell::{badge, page_header, semantics},
     theme::{self, Tone},
 };
@@ -13,23 +15,22 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 use gpui_kit::{
-    App, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder, px,
+    App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 
 impl OverviewView {
-    fn status_text(&self, cx: &mut Context<Self>) -> String {
+    fn status_text(&self, model: Option<&OverviewReadModel>, cx: &App) -> SharedString {
         if matches!(
             self.requests.environment(),
             ccr_app::runtime::EnvironmentId::Ssh(_)
         ) {
-            return if self.loading {
+            return SharedString::new_static(if self.loading {
                 text(
                     cx,
                     "Reading current SSH environment…",
                     "正在读取当前 SSH 环境…",
                 )
-                .into()
             } else {
                 self.error
                     .map(|error| service_error(cx, error))
@@ -40,112 +41,43 @@ impl OverviewView {
                             "SSH 只读会话快照与远端配置事实",
                         )
                     })
-                    .into()
+            });
+        }
+        let Some(model) = model else {
+            let state = if self.loading {
+                Some(text(cx, "Reading local usage…", "正在读取本机用量…"))
+            } else {
+                self.error.map(|error| service_error(cx, error))
             };
-        }
-        let state = if self.loading {
-            Some(text(cx, "Reading local usage…", "正在读取本机用量…"))
-        } else {
-            self.error.map(|error| service_error(cx, error))
+            return SharedString::new_static(
+                state.unwrap_or_else(|| text(cx, "Usage has not been read yet.", "尚未读取用量。")),
+            );
         };
-        let Some(report) = self.report.as_ref() else {
-            return state
-                .unwrap_or_else(|| text(cx, "Usage has not been read yet.", "尚未读取用量。"))
-                .into();
-        };
-        let zone = self.zone();
-        let window = if is_chinese(cx) {
+        if self.loading {
+            model.header.loading_status.clone()
+        } else if let Some(error) = self.error {
             format!(
-                "本机用量 · 截至 {}{zone} 的 {} 日",
-                report.as_of, report.window_days
+                "{} · {} {}",
+                service_error(cx, error),
+                model.header.last_report_prefix,
+                model.header.window_status
             )
+            .into()
         } else {
-            format!(
-                "Local usage · {} days ending {}{zone}",
-                report.window_days, report.as_of
-            )
-        };
-        match state {
-            Some(message) => format!(
-                "{message} · {} {window}",
-                text(cx, "Last report:", "上次报告：")
-            ),
-            None => window,
+            model.header.window_status.clone()
         }
     }
 
-    /// Last successful import from any source, or why there is no time to show.
-    ///
-    /// llmusage 只记录“成功”的同步时间；失败的同步仍可能导入了部分数据，所以这里
-    /// 只陈述成功时间，不据此推断哪些日期“未导入”。
-    pub(super) fn sync_line(&self, report: &WorkbenchReport, cx: &App) -> String {
-        match (&report.freshness.local, &report.last_sync_at) {
-            (Some(local), _) if is_chinese(cx) => {
-                format!("上次成功同步（任意来源）{local}{}", self.zone())
-            }
-            (Some(local), _) => format!("Last successful sync (any source) {local}{}", self.zone()),
-            (None, Some(_)) => text(
-                cx,
-                "Sync time unreadable (any source)",
-                "同步时间不可读（任意来源）",
-            )
-            .into(),
-            (None, None) => text(
-                cx,
-                "No successful sync recorded (any source)",
-                "未记录成功同步（任意来源）",
-            )
-            .into(),
-        }
-    }
-
-    // 过期时圆点旁必须有文字说明它标记的是什么；无障碍标签同样写明。
-    fn last_sync(&self, cx: &App) -> Option<Node> {
-        let report = self.report.as_ref()?;
-        let line = self.sync_line(report, cx);
-        let stale = report.freshness.stale;
-        let description = if stale && report.freshness.local.is_some() {
-            format!(
-                "{line}{}",
-                text(
-                    cx,
-                    ". Newer usage may be missing until a sync succeeds",
-                    "。同步成功前，较新的用量可能缺失"
-                )
-            )
-        } else {
-            line.clone()
-        };
-        let row = div()
-            .id("overview-last-sync")
-            .test_support()
-            .role(gpui_kit::Role::Label)
-            .aria_label(description.clone())
-            .flex()
-            .items_center()
-            .gap(px(theme::CONTROL_GAP))
-            .text_size(crate::theme::text_size(theme::META_SIZE))
-            .text_color(cx.theme().muted_foreground)
-            .child("·");
-        let row = if stale {
-            row.child(
-                badge::dot(theme::tone_colors(Tone::Warning, cx.theme().mode).ink)
-                    .id("overview-last-sync-stale")
-                    .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
-                    .test_support(),
-            )
-        } else {
-            row
-        };
-        Some(row.child(line))
-    }
-
-    pub(super) fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn header(
+        &self,
+        model: Option<&OverviewReadModel>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let remote = matches!(
             self.requests.environment(),
             ccr_app::runtime::EnvironmentId::Ssh(_)
         );
-        let status = self.status_text(cx);
+        let status = self.status_text(model, cx);
         let ink = if self.error.is_some() {
             cx.theme().warning
         } else {
@@ -217,7 +149,7 @@ impl OverviewView {
                     .gap(px(theme::CONTROL_GAP))
                     .child(badge::dot(if self.error.is_some() {
                         ink
-                    } else if self.report.is_some() && !self.loading {
+                    } else if model.is_some() && !self.loading {
                         cx.theme().primary
                     } else {
                         cx.theme().input
@@ -232,7 +164,7 @@ impl OverviewView {
                             .text_color(ink)
                             .child(status),
                     )
-                    .children(self.last_sync(cx))
+                    .children(model.map(|model| last_sync(&model.header, cx)))
                     .when(self.fixture, |row| {
                         row.child(
                             div()
@@ -270,4 +202,31 @@ impl OverviewView {
         }
         group
     }
+}
+
+// 过期时圆点旁必须有文字说明它标记的是什么；无障碍标签同样写明。
+fn last_sync(header: &HeaderModel, cx: &App) -> Node {
+    let description = header.sync_description.clone();
+    let row = div()
+        .id("overview-last-sync")
+        .test_support()
+        .role(gpui_kit::Role::Label)
+        .aria_label(description.clone())
+        .flex()
+        .items_center()
+        .gap(px(theme::CONTROL_GAP))
+        .text_size(crate::theme::text_size(theme::META_SIZE))
+        .text_color(cx.theme().muted_foreground)
+        .child("·");
+    let row = if header.stale {
+        row.child(
+            badge::dot(theme::tone_colors(Tone::Warning, cx.theme().mode).ink)
+                .id("overview-last-sync-stale")
+                .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
+                .test_support(),
+        )
+    } else {
+        row
+    };
+    row.child(header.sync_line.clone())
 }

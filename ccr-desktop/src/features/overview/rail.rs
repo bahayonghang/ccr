@@ -1,11 +1,10 @@
 //! Right rail: next actions, the seven-day comparison and the data source summary.
-use super::{Geometry, Node, OverviewLink, OverviewView, activity, chart::day_total, panel};
-use crate::{
-    locales::{is_chinese, text},
-    runtime::insights::{SessionScope, WorkbenchReport},
-    shell::badge,
-    theme,
+use super::{
+    Geometry, Node, OverviewLink, OverviewView, activity,
+    model::{DataSourceModel, OverviewReadModel},
+    panel,
 };
+use crate::{locales::text, shell::badge, theme};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::{
@@ -15,7 +14,7 @@ use gpui_kit::{
 impl OverviewView {
     pub(super) fn rail(
         &self,
-        report: Option<&WorkbenchReport>,
+        model: Option<&OverviewReadModel>,
         geometry: Geometry,
         cx: &mut Context<Self>,
     ) -> Node {
@@ -32,11 +31,11 @@ impl OverviewView {
         };
         let rail = rail.child(self.actions(cx));
         // 对比来自报告：还没读到报告时不画，也不铺 0。
-        let rail = match report {
-            Some(report) => rail.child(activity::week_panel(report, cx)),
+        let rail = match model {
+            Some(model) => rail.child(activity::week_panel(model.week.as_ref(), cx)),
             None => rail,
         };
-        rail.child(self.data_source(report, cx))
+        rail.child(self.data_source(model, cx))
     }
 
     fn actions(&self, cx: &mut Context<Self>) -> Node {
@@ -85,7 +84,7 @@ impl OverviewView {
     /// Data source summary from state already in this view; no extra query.
     /// This panel takes the column's spare height: readings stay at the top and
     /// the coverage footer stays at the bottom.
-    fn data_source(&self, report: Option<&WorkbenchReport>, cx: &App) -> Node {
+    fn data_source(&self, model: Option<&OverviewReadModel>, cx: &App) -> Node {
         let configured = self.requests.configured();
         let mut section = panel("overview-data-source", cx)
             .flex_1()
@@ -121,8 +120,8 @@ impl OverviewView {
                 "隔离演示",
             )));
         }
-        match report {
-            Some(report) => self.report_source(section, report, cx),
+        match model {
+            Some(model) => report_source(section, model, cx),
             None => section.child(muted_line(
                 text(
                     cx,
@@ -133,27 +132,20 @@ impl OverviewView {
             )),
         }
     }
+}
 
-    fn report_source(&self, section: Node, report: &WorkbenchReport, cx: &App) -> Node {
-        let zone = self.zone();
-        let section = section
-            .child(muted_line(
-                if is_chinese(cx) {
-                    format!("报告截至 {}{zone}", report.as_of)
-                } else {
-                    format!("Report as of {}{zone}", report.as_of)
-                },
-                cx,
-            ))
-            .child(muted_line(self.sync_line(report, cx), cx));
-        // 成功同步已过期才提示较新用量可能缺失；没有成功记录时上一行已写明。
-        let section = if report.freshness.stale && report.freshness.local.is_some() {
-            section.child(stale_note(cx))
-        } else {
-            section
-        };
-        section.child(source_footer(report, cx))
-    }
+fn report_source(section: Node, model: &OverviewReadModel, cx: &App) -> Node {
+    let source = &model.source;
+    let section = section
+        .child(muted_line(source.report_as_of_line.clone(), cx))
+        .child(muted_line(model.header.sync_line.clone(), cx));
+    // 成功同步已过期才提示较新用量可能缺失；没有成功记录时上一行已写明。
+    let section = if source.show_stale_note {
+        section.child(stale_note(cx))
+    } else {
+        section
+    };
+    section.child(source_footer(source, cx))
 }
 
 fn muted_line(line: impl Into<gpui_kit::SharedString>, cx: &App) -> gpui_kit::Div {
@@ -177,29 +169,15 @@ fn stale_note(cx: &App) -> Node {
 }
 
 // 脚注贴面板底部：吸收的高度只表现为读数与脚注之间的间距。
-fn source_footer(report: &WorkbenchReport, cx: &App) -> gpui_kit::Div {
-    let active = report.days.iter().filter(|day| day_total(day) > 0).count();
-    let coverage = if report.days.is_empty() {
-        text(cx, "Daily breakdown unavailable", "逐日明细不可用").to_string()
-    } else if is_chinese(cx) {
-        format!("图表来源在 {} 日中有 {active} 日活跃", report.days.len())
-    } else {
-        format!(
-            "Chart sources active on {active} of {} days",
-            report.days.len()
-        )
-    };
+fn source_footer(source: &DataSourceModel, cx: &App) -> gpui_kit::Div {
     let footer = div()
         .mt_auto()
         .pt(px(theme::CONTROL_GAP))
         .flex()
         .flex_col()
         .gap(px(theme::CONTROL_GAP))
-        .child(muted_line(coverage, cx));
-    if matches!(
-        report.session_scope,
-        SessionScope::Unindexed | SessionScope::Unavailable
-    ) {
+        .child(muted_line(source.coverage_line.clone(), cx));
+    if source.show_archive_unknown_note {
         footer.child(muted_line(
             text(
                 cx,

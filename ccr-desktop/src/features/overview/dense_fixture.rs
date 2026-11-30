@@ -530,7 +530,7 @@ fn write_native_preferences(root: &Path, spec: &NativePreferencesSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::overview::activity::{heat_bucket, heat_thresholds};
+    use crate::features::overview::model::{heat_bucket, heat_thresholds};
     use crate::runtime::insights::InsightsRequests;
     use ccr_app::runtime::{Completion, Platform, RequestKey, TaskEvent};
     use std::collections::BTreeSet;

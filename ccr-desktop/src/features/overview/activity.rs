@@ -1,23 +1,24 @@
 //! Activity panel (53-week request heat map) and the seven-day comparison.
-use super::{Geometry, Node, compact_count, grouped, panel};
+use super::{
+    Geometry, Node,
+    model::{
+        HEAT_DAYS, HEAT_WEEKS, HeatCellModel, HeatModel, HeatReadingModel, WeekChangeKind,
+        WeekModel, WeekRowModel,
+    },
+    panel,
+};
 use crate::{
     locales::{is_chinese, text},
-    runtime::insights::{SessionScope, WorkbenchReport},
     shell::badge,
     theme::{self, Tone},
 };
-use ccr_app::usage::home::HomeInsightsSnapshot;
-use chrono::NaiveDate;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, tooltip::Tooltip};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, ThemeMode, tooltip::Tooltip};
 use gpui_kit::{
     AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, div, px, relative,
 };
-use std::collections::BTreeMap;
 
-const HEAT_WEEKS: usize = 53;
-const HEAT_DAYS: usize = 7;
 /// 网格最宽时的周列总宽；用作“滚到最新一周”的偏移，超出部分由布局钳制。
 pub(super) const HEAT_MAX_SCROLL: f32 =
     HEAT_WEEKS as f32 * (theme::HEATMAP_CELL_MAX + theme::HEATMAP_GAP);
@@ -55,109 +56,22 @@ impl Geometry {
     }
 }
 
-/// Parsed heat-map dates. `None` from [`HeatGrid::new`] means the snapshot's
-/// report dates are unreadable, which the panel states instead of guessing.
-pub(super) struct HeatGrid {
-    start: NaiveDate,
-    as_of: NaiveDate,
-    /// 53 周窗口内有请求的日期；摘要与网格同一口径。
-    days: BTreeMap<NaiveDate, i64>,
-    thresholds: [f64; 3],
-}
-
-impl HeatGrid {
-    pub(super) fn new(activity: &HomeInsightsSnapshot) -> Option<Self> {
-        let parse = |value: &str| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok();
-        let days = activity
-            .daily
-            .iter()
-            .filter(|day| day.requests > 0)
-            .map(|day| Some((parse(&day.date)?, day.requests)))
-            .collect::<Option<BTreeMap<_, _>>>()?;
-        let thresholds = heat_thresholds(days.values().copied().collect());
-        Some(Self {
-            start: parse(&activity.trend_start)?,
-            as_of: parse(&activity.as_of)?,
-            days,
-            thresholds,
-        })
-    }
-
-    pub(super) fn longest_streak(&self) -> u32 {
-        let (mut longest, mut run) = (0, 0);
-        let mut previous: Option<NaiveDate> = None;
-        for day in self.days.keys() {
-            run = if previous.and_then(|day| day.succ_opt()) == Some(*day) {
-                run + 1
-            } else {
-                1
-            };
-            longest = longest.max(run);
-            previous = Some(*day);
-        }
-        longest
-    }
-
-    /// Most requested day; ties resolve to the earlier day.
-    pub(super) fn busiest(&self) -> Option<(NaiveDate, i64)> {
-        let mut best: Option<(NaiveDate, i64)> = None;
-        for (day, requests) in &self.days {
-            if best.is_none_or(|(_, top)| *requests > top) {
-                best = Some((*day, *requests));
-            }
-        }
-        best
-    }
-}
-
-/// 线性插值四分位（与 Tauri 概览同一算法），只统计非零日。
-pub(super) fn heat_thresholds(mut values: Vec<i64>) -> [f64; 3] {
-    values.sort_unstable();
-    [0.25, 0.5, 0.75].map(|quantile| {
-        let last = values.len().saturating_sub(1);
-        let position = last as f64 * quantile;
-        let lower = position.floor() as usize;
-        let upper = (lower + 1).min(last);
-        match (values.get(lower), values.get(upper)) {
-            (Some(low), Some(high)) => {
-                *low as f64 + (*high - *low) as f64 * (position - lower as f64)
-            }
-            _ => 0.,
-        }
-    })
-}
-
-pub(super) fn heat_bucket(requests: i64, thresholds: [f64; 3]) -> u8 {
-    let value = requests as f64;
-    if requests <= 0 {
-        0
-    } else if value <= thresholds[0] {
-        1
-    } else if value <= thresholds[1] {
-        2
-    } else if value <= thresholds[2] {
-        3
-    } else {
-        4
-    }
-}
-
 /// Activity panel. The caller builds it only once a report exists.
 pub(super) fn activity_panel(
-    report: &WorkbenchReport,
+    heat: Option<&HeatModel>,
     geometry: Geometry,
     scroll: &ScrollHandle,
     cx: &App,
 ) -> Node {
     let frame = panel("overview-activity", cx).flex_1();
-    let grid = report.activity.as_ref().and_then(|activity| {
-        let grid = HeatGrid::new(activity)?;
-        Some((activity, grid))
-    });
-    match grid {
-        Some((activity, grid)) => frame
-            .child(activity_title(activity, cx))
-            .child(activity_body(activity, &grid, geometry, scroll, cx)),
+    match heat {
+        Some(heat) => frame
+            .child(badge::section_heading(
+                text(cx, "Activity", "活动"),
+                Some(heat.scope_label.clone()),
+                cx,
+            ))
+            .child(activity_body(heat, geometry, scroll, cx)),
         None => frame
             .child(badge::section_heading(
                 text(cx, "Activity", "活动"),
@@ -185,30 +99,14 @@ fn activity_unavailable(cx: &App) -> Node {
     .flex_1()
 }
 
-fn activity_title(activity: &HomeInsightsSnapshot, cx: &App) -> Div {
-    let scope = activity_scope(&activity.trend_start, is_chinese(cx));
-    badge::section_heading(text(cx, "Activity", "活动"), Some(scope.into()), cx)
-}
-
-/// Scope label of the heat map. The window starts a year back, so the date
-/// keeps its year: "since 11-03" would read as this month.
-pub(super) fn activity_scope(trend_start: &str, chinese: bool) -> String {
-    if chinese {
-        format!("最近 53 周 · 自 {trend_start} 起")
-    } else {
-        format!("Last 53 weeks · since {trend_start}")
-    }
-}
-
 fn activity_body(
-    activity: &HomeInsightsSnapshot,
-    grid: &HeatGrid,
+    heat: &HeatModel,
     geometry: Geometry,
     scroll: &ScrollHandle,
     cx: &App,
 ) -> AnyElement {
     // 53 周内没有记录：直接写明，网格不铺 0 格。
-    if grid.days.is_empty() {
+    if heat.is_empty {
         let message = text(cx, "No requests in the last 53 weeks", "最近 53 周没有请求");
         return div()
             .id("overview-activity-empty")
@@ -219,17 +117,15 @@ fn activity_body(
             .child(message)
             .into_any_element();
     }
-    let readings = summary_readings(activity, grid, cx);
-    let sentence = summary_sentence(&readings, cx);
     let beside = geometry.summary_beside();
     // 图例紧贴网格并与网格右缘对齐（同一列），不再沉到面板底部悬空。
     let map = div()
         .flex()
         .flex_col()
         .gap(px(theme::CONTROL_GAP))
-        .child(heatmap(grid, geometry, sentence, scroll, cx))
+        .child(heatmap(heat, geometry, scroll, cx))
         .child(legend(geometry.heat_cell(), cx));
-    let details = summary(readings, geometry, cx);
+    let details = summary(&heat.readings, geometry, cx);
     let block = div()
         .id("overview-activity-block")
         .test_support()
@@ -263,14 +159,9 @@ fn activity_body(
         .into_any_element()
 }
 
-fn heatmap(
-    grid: &HeatGrid,
-    geometry: Geometry,
-    sentence: String,
-    scroll: &ScrollHandle,
-    cx: &App,
-) -> Node {
+fn heatmap(heat: &HeatModel, geometry: Geometry, scroll: &ScrollHandle, cx: &App) -> Node {
     let cell = geometry.heat_cell();
+    let mode = cx.theme().mode;
     let mut weeks = div()
         .id("overview-heat-weeks")
         .test_support()
@@ -282,67 +173,53 @@ fn heatmap(
         // 竖向滚轮只滚整页，不顺带横移网格。
         .restrict_scroll_to_axis()
         .track_scroll(scroll);
-    let mut dates = grid.start.iter_days();
-    for _ in 0..HEAT_WEEKS {
-        weeks = weeks.child(heat_week(grid, &mut dates, cell, cx));
+    for week_cells in heat.cells.as_chunks::<HEAT_DAYS>().0 {
+        weeks = weeks.child(heat_week(week_cells, cell, mode));
     }
     // 星期标签列在滚动区之外，横滚时始终可见。
     div()
         .id("overview-heatmap")
         .test_support()
         .role(Role::Group)
-        .aria_label(sentence)
+        .aria_label(heat.summary_sentence.clone())
         .min_w_0()
         .flex()
         .child(weekday_labels(cell, cx))
         .child(weeks)
 }
 
-fn heat_week(
-    grid: &HeatGrid,
-    dates: &mut impl Iterator<Item = NaiveDate>,
-    cell: f32,
-    cx: &App,
-) -> Div {
+fn heat_week(cells: &[HeatCellModel], cell: f32, mode: ThemeMode) -> Div {
     let mut column = div()
         .flex_shrink_0()
         .flex()
         .flex_col()
         .gap(px(theme::HEATMAP_GAP));
-    for date in dates.take(HEAT_DAYS) {
-        column = column.child(heat_day(grid, date, cell, cx));
+    for day in cells {
+        column = column.child(heat_day(day, cell, mode));
     }
     column
 }
 
 // 只有有记录的格子带 id 和 tooltip：371 格里多数是静态色块，不进入无障碍树。
-fn heat_day(grid: &HeatGrid, date: NaiveDate, cell: f32, cx: &App) -> AnyElement {
-    let mode = cx.theme().mode;
+fn heat_day(day: &HeatCellModel, cell: f32, mode: ThemeMode) -> AnyElement {
     let base = div()
         .flex_shrink_0()
         .size(px(cell))
         .rounded(px(theme::CHART_BAR_RADIUS));
-    // 晚于报告日的格子只占位，不画。
-    if date > grid.as_of {
-        return base.into_any_element();
+    match day {
+        HeatCellModel::Future => base.into_any_element(),
+        HeatCellModel::Empty => base.bg(theme::heat_level(0, mode)).into_any_element(),
+        HeatCellModel::Active { level, id, detail } => {
+            let detail = detail.clone();
+            base.id(id.clone())
+                .test_support()
+                .role(Role::Label)
+                .aria_label(detail.clone())
+                .bg(theme::heat_level(*level, mode))
+                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+                .into_any_element()
+        }
     }
-    let Some(requests) = grid.days.get(&date).copied() else {
-        return base.bg(theme::heat_level(0, mode)).into_any_element();
-    };
-    let detail: SharedString = format!(
-        "{date} · {} {}",
-        grouped(requests),
-        text(cx, "requests", "次请求")
-    )
-    .into();
-    let level = heat_bucket(requests, grid.thresholds);
-    base.id(SharedString::from(format!("overview-heat-{date}")))
-        .test_support()
-        .role(Role::Label)
-        .aria_label(detail.clone())
-        .bg(theme::heat_level(level, mode))
-        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
-        .into_any_element()
 }
 
 fn weekday_labels(cell: f32, cx: &App) -> Div {
@@ -405,72 +282,7 @@ fn legend(cell: f32, cx: &App) -> Node {
     row.child(div().ml(px(4.)).child(text(cx, "More", "多")))
 }
 
-struct Reading {
-    id: &'static str,
-    label: &'static str,
-    value: String,
-    /// 带单位的完整读法，写入无障碍标签与摘要句。
-    spoken: String,
-}
-
-fn day_count(value: u32, cx: &App) -> String {
-    match (value, is_chinese(cx)) {
-        (_, true) => format!("{value} 天"),
-        (1, false) => "1 day".into(),
-        (_, false) => format!("{value} days"),
-    }
-}
-
-/// 摘要全部取 53 周内的 `daily`，与网格同一口径；当前连续本身就截止到报告日。
-fn summary_readings(activity: &HomeInsightsSnapshot, grid: &HeatGrid, cx: &App) -> Vec<Reading> {
-    let plain = |id, label: &'static str, value: String| Reading {
-        id,
-        label,
-        spoken: value.clone(),
-        value,
-    };
-    let mut readings = vec![
-        plain(
-            "overview-activity-active-days",
-            text(cx, "Active days", "活跃天数"),
-            grouped(grid.days.len() as i64),
-        ),
-        plain(
-            "overview-activity-current-streak",
-            text(cx, "Current streak", "当前连续"),
-            day_count(activity.current_streak, cx),
-        ),
-        plain(
-            "overview-activity-longest-streak",
-            text(cx, "Longest streak", "最长连续"),
-            day_count(grid.longest_streak(), cx),
-        ),
-    ];
-    if let Some((day, requests)) = grid.busiest() {
-        readings.push(Reading {
-            id: "overview-activity-busiest",
-            label: text(cx, "Busiest day", "最忙日"),
-            value: format!("{day} · {}", grouped(requests)),
-            spoken: format!(
-                "{day} · {} {}",
-                grouped(requests),
-                text(cx, "requests", "次请求")
-            ),
-        });
-    }
-    readings
-}
-
-fn summary_sentence(readings: &[Reading], cx: &App) -> String {
-    let body = readings
-        .iter()
-        .map(|reading| format!("{} {}", reading.label, reading.spoken))
-        .collect::<Vec<_>>()
-        .join(text(cx, "; ", "；"));
-    format!("{}{body}", text(cx, "Last 53 weeks: ", "最近 53 周："))
-}
-
-fn summary(readings: Vec<Reading>, geometry: Geometry, cx: &App) -> Node {
+fn summary(readings: &[HeatReadingModel], geometry: Geometry, cx: &App) -> Node {
     // 网格右侧或很窄时 2×2，其余一行四格。
     let share = if geometry.summary_beside() || geometry.heat_scrolls() {
         0.5
@@ -490,14 +302,13 @@ fn summary(readings: Vec<Reading>, geometry: Geometry, cx: &App) -> Node {
     summary
 }
 
-fn summary_reading(reading: Reading, share: f32, cx: &App) -> Node {
-    let description = format!("{}: {}", reading.label, reading.spoken);
+fn summary_reading(reading: &HeatReadingModel, share: f32, cx: &App) -> Node {
     div()
         .id(reading.id)
         .test_support()
         .role(Role::Label)
-        .aria_label(description.clone())
-        .aria_value(description)
+        .aria_label(reading.description.clone())
+        .aria_value(reading.description.clone())
         .w(relative(share))
         .flex()
         .flex_col()
@@ -512,58 +323,13 @@ fn summary_reading(reading: Reading, share: f32, cx: &App) -> Node {
             div()
                 .font_features(theme::tabular_figures())
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .child(reading.value),
+                .child(reading.value.clone()),
         )
-}
-
-/// Period-over-period change, never a division by zero.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WeekChange {
-    /// 前期为 0、本期不为 0：没有可比的基数。
-    New,
-    Same,
-    Up(i64),
-    Down(i64),
-}
-
-pub(super) fn week_change(current: i64, previous: i64) -> WeekChange {
-    if current == previous {
-        return WeekChange::Same;
-    }
-    if previous <= 0 {
-        return WeekChange::New;
-    }
-    let percent = ((current - previous).abs() as f64 / previous as f64 * 100.).round() as i64;
-    if current > previous {
-        WeekChange::Up(percent)
-    } else {
-        WeekChange::Down(percent)
-    }
-}
-
-// 四舍五入到 0 的非零变化写“<1%”，不能和持平混淆。
-fn percent_text(percent: i64) -> String {
-    if percent == 0 {
-        "<1%".into()
-    } else {
-        format!("{}%", grouped(percent))
-    }
-}
-
-fn change_spoken(change: WeekChange, cx: &App) -> String {
-    match change {
-        WeekChange::New => text(cx, "new", "新增").into(),
-        WeekChange::Same => text(cx, "no change", "持平").into(),
-        WeekChange::Up(percent) => format!("{} {}", text(cx, "up", "上升"), percent_text(percent)),
-        WeekChange::Down(percent) => {
-            format!("{} {}", text(cx, "down", "下降"), percent_text(percent))
-        }
-    }
 }
 
 /// Seven-day comparison. Sessions follow the honesty rule: an unknown count is
 /// named as unknown and never drawn as zero.
-pub(super) fn week_panel(report: &WorkbenchReport, cx: &App) -> Node {
+pub(super) fn week_panel(week: Option<&WeekModel>, cx: &App) -> Node {
     let frame = panel("overview-week", cx)
         .flex_shrink_0()
         .gap(px(theme::CONTROL_GAP))
@@ -574,7 +340,7 @@ pub(super) fn week_panel(report: &WorkbenchReport, cx: &App) -> Node {
             None,
             cx,
         ));
-    let Some(activity) = report.activity.as_ref() else {
+    let Some(week) = week else {
         return frame.child(
             div()
                 .id("overview-week-unavailable")
@@ -583,27 +349,7 @@ pub(super) fn week_panel(report: &WorkbenchReport, cx: &App) -> Node {
                 .child(text(cx, "Comparison unavailable", "对比不可用")),
         );
     };
-    let (current, previous) = (&activity.last_7_days, &activity.previous_7_days);
-    let sessions = session_state(report, activity, cx).map_or_else(
-        || {
-            week_row(
-                "overview-week-sessions",
-                text(cx, "Sessions", "会话"),
-                current.sessions,
-                previous.sessions,
-                cx,
-            )
-        },
-        |state| {
-            week_state_row(
-                "overview-week-sessions",
-                text(cx, "Sessions", "会话"),
-                state,
-                cx,
-            )
-        },
-    );
-    let table = div()
+    let mut table = div()
         .id("overview-week-table")
         .test_support()
         .role(Role::Table)
@@ -611,39 +357,11 @@ pub(super) fn week_panel(report: &WorkbenchReport, cx: &App) -> Node {
         .flex()
         .flex_col()
         .gap(px(theme::CONTROL_GAP))
-        .child(week_header(cx))
-        .child(week_row(
-            "overview-week-requests",
-            text(cx, "Requests", "请求"),
-            current.requests,
-            previous.requests,
-            cx,
-        ))
-        .child(sessions)
-        .child(week_row(
-            "overview-week-active-days",
-            text(cx, "Active days", "活跃天数"),
-            current.active_days,
-            previous.active_days,
-            cx,
-        ));
-    frame.child(table)
-}
-
-/// 会话计数未知的原因；`None` 表示计数可信。
-fn session_state(
-    report: &WorkbenchReport,
-    activity: &HomeInsightsSnapshot,
-    cx: &App,
-) -> Option<&'static str> {
-    match report.session_scope {
-        SessionScope::Unavailable => Some(text(cx, "Unavailable", "不可用")),
-        SessionScope::Unindexed => Some(text(cx, "Not indexed", "未索引")),
-        SessionScope::Window | SessionScope::AllHistory if !activity.sessions_indexed => {
-            Some(text(cx, "Not indexed", "未索引"))
-        }
-        SessionScope::Window | SessionScope::AllHistory => None,
+        .child(week_header(cx));
+    for row in &week.rows {
+        table = table.child(week_row(row, cx));
     }
+    frame.child(table)
 }
 
 fn value_cell(content: impl IntoElement) -> Div {
@@ -669,79 +387,67 @@ fn week_header(cx: &App) -> Div {
         .child(value_cell(text(cx, "Change", "变化")))
 }
 
-// 七位数以上才压缩，避免撑破 56px 列；精确值保留在行的无障碍标签里。
-fn week_count(value: i64) -> String {
-    if value.abs() >= 1_000_000 {
-        compact_count(value)
-    } else {
-        grouped(value)
+fn week_row(row: &WeekRowModel, cx: &App) -> Node {
+    match row {
+        WeekRowModel::Numeric {
+            id,
+            label,
+            description,
+            current_text,
+            previous_text,
+            change_kind,
+            change_text,
+        } => div()
+            .id(*id)
+            .test_support()
+            .role(Role::Row)
+            .aria_label(description.clone())
+            .aria_value(description.clone())
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(*label),
+            )
+            .child(value_cell(current_text.clone()))
+            .child(value_cell(previous_text.clone()))
+            .child(change_cell(*change_kind, change_text.clone(), cx)),
+        WeekRowModel::State {
+            id,
+            label,
+            state,
+            description,
+        } => div()
+            .id(*id)
+            .test_support()
+            .role(Role::Row)
+            .aria_label(description.clone())
+            .aria_value(description.clone())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(4.))
+            .child(div().text_color(cx.theme().muted_foreground).child(*label))
+            .child(
+                div()
+                    .text_color(cx.theme().secondary_foreground)
+                    .child(*state),
+            ),
     }
 }
 
-fn week_row(id: &'static str, label: &'static str, current: i64, previous: i64, cx: &App) -> Node {
-    let change = week_change(current, previous);
-    let description = format!(
-        "{label}: {} {}, {} {}, {}",
-        text(cx, "last 7 days", "近 7 日"),
-        grouped(current),
-        text(cx, "prior 7 days", "前 7 日"),
-        grouped(previous),
-        change_spoken(change, cx),
-    );
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::Row)
-        .aria_label(description.clone())
-        .aria_value(description)
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(cx.theme().muted_foreground)
-                .child(label),
-        )
-        .child(value_cell(week_count(current)))
-        .child(value_cell(week_count(previous)))
-        .child(change_cell(change, cx))
-}
-
-fn week_state_row(id: &'static str, label: &'static str, state: &'static str, cx: &App) -> Node {
-    let description = format!("{label}: {state}");
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::Row)
-        .aria_label(description.clone())
-        .aria_value(description)
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(4.))
-        .child(div().text_color(cx.theme().muted_foreground).child(label))
-        .child(
-            div()
-                .text_color(cx.theme().secondary_foreground)
-                .child(state),
-        )
-}
-
 // 变化方向只用形状表达，墨色保持中性，不用红绿暗示好坏。
-fn change_cell(change: WeekChange, cx: &App) -> Div {
+fn change_cell(kind: WeekChangeKind, text: SharedString, cx: &App) -> Div {
     let ink = theme::tone_colors(Tone::Neutral, cx.theme().mode).ink;
     let arrow = |name: IconName| Icon::new(name).size(px(theme::META_SIZE)).text_color(ink);
     let cell = value_cell(div()).text_color(ink);
-    match change {
-        WeekChange::New => cell.child(text(cx, "new", "新增")),
-        WeekChange::Same => cell.child("= 0%"),
-        WeekChange::Up(percent) => cell
-            .child(arrow(IconName::ArrowUp))
-            .child(percent_text(percent)),
-        WeekChange::Down(percent) => cell
-            .child(arrow(IconName::ArrowDown))
-            .child(percent_text(percent)),
+    match kind {
+        WeekChangeKind::New | WeekChangeKind::Same => cell.child(text),
+        WeekChangeKind::Up => cell.child(arrow(IconName::ArrowUp)).child(text),
+        WeekChangeKind::Down => cell.child(arrow(IconName::ArrowDown)).child(text),
     }
 }

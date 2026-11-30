@@ -1,11 +1,11 @@
 //! Rendered Overview contracts in Kit's headless harness; native pixels stay out of scope.
-use super::activity::{
-    HeatGrid, WeekChange, activity_scope, heat_bucket, heat_thresholds, week_change,
+use super::model::{
+    ExactRow, ExactRowModel, HeatCellModel, HeatModel, LeadersModel, OverviewReadModel, WeekChange,
+    activity_scope, build_exact_rows, exact_rows, format_average, heat_bucket, heat_thresholds,
+    latest_record, path_leaf, peak, trimmed_start, week_change,
 };
-use super::chart::{ExactRow, latest_record, trimmed_start};
-use super::insights::{Leaders, leader_rows, path_leaf, peak};
-use super::kpis::format_average;
 use super::*;
+use crate::locales::Language;
 use crate::runtime::{
     ConfigSource, Services,
     insights::{InsightsPaths, SessionScope, SyncFreshness, WorkbenchDay, WorkbenchPlatform},
@@ -230,11 +230,11 @@ fn latest_record_names_the_last_active_day_only_before_trailing_gaps() {
     assert_eq!(latest_record(&[]), None);
     // 热力图起点在一年前：口径保留年份。
     assert_eq!(
-        activity_scope("2025-11-03", false),
+        activity_scope("2025-11-03", Language::English).as_ref(),
         "Last 53 weeks · since 2025-11-03"
     );
     assert_eq!(
-        activity_scope("2025-11-03", true),
+        activity_scope("2025-11-03", Language::Chinese).as_ref(),
         "最近 53 周 · 自 2025-11-03 起"
     );
 }
@@ -243,8 +243,9 @@ fn latest_record_names_the_last_active_day_only_before_trailing_gaps() {
 fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
     use ExactRow::{Day, Quiet};
     assert_eq!(exact_rows(&[]), Vec::new());
+    let sample = days(&[0, 0, 2, 0, 0, 0, 5, 0]);
     assert_eq!(
-        exact_rows(&days(&[0, 0, 2, 0, 0, 0, 5, 0])),
+        exact_rows(&sample),
         vec![
             Quiet { first: 7, last: 7 },
             Day(6),
@@ -252,6 +253,38 @@ fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
             Day(2),
             Quiet { first: 0, last: 1 },
         ]
+    );
+    let built = build_exact_rows(&sample, Language::English);
+    assert_eq!(built.len(), 5);
+    assert_eq!(
+        built[0],
+        ExactRowModel::Quiet {
+            id: "overview-exact-quiet-d7".into(),
+            description: "d7 · no records".into(),
+        }
+    );
+    assert_eq!(
+        built[1],
+        ExactRowModel::Day {
+            id: "overview-exact-d6".into(),
+            description: "d6: Claude Code 5; Codex 0; Antigravity 0; OpenCode 0; Chart total 5"
+                .into(),
+            cells: [
+                "d6".into(),
+                "5".into(),
+                "0".into(),
+                "0".into(),
+                "0".into(),
+                "5".into()
+            ],
+        }
+    );
+    assert_eq!(
+        built[2],
+        ExactRowModel::Quiet {
+            id: "overview-exact-quiet-d3".into(),
+            description: "d3 – d5 · no records (3 days)".into(),
+        }
     );
     assert_eq!(exact_rows(&days(&[1, 2])), vec![Day(1), Day(0)]);
     assert_eq!(
@@ -316,18 +349,35 @@ fn heat_levels_split_active_days_by_quartile() {
 
 #[test]
 fn activity_summary_reads_only_the_53_week_window() {
-    let grid = HeatGrid::new(&activity_fixture()).unwrap_or_else(|| panic!("fixture grid"));
-    assert_eq!(grid.longest_streak(), 4);
+    let heat = HeatModel::build(&activity_fixture(), Language::English)
+        .unwrap_or_else(|| panic!("fixture heat model"));
+    assert_eq!(heat.active_days, 5);
+    assert_eq!(heat.longest_streak, 4);
     assert_eq!(
-        grid.busiest(),
+        heat.busiest,
         Some((
             NaiveDate::from_ymd_opt(2026, 11, 4).unwrap_or_else(|| panic!("fixture date")),
             20
         ))
     );
+    assert_eq!(heat.thresholds, [5., 7., 9.]);
+    assert_eq!(heat.cells.len(), 53 * 7);
+    let active_cells: Vec<_> = heat
+        .cells
+        .iter()
+        .filter_map(|cell| match cell {
+            HeatCellModel::Active { level, id, detail } => {
+                Some((*level, id.as_ref(), detail.as_ref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(active_cells.len(), 5);
+    assert!(active_cells.contains(&(3, "overview-heat-2026-11-06", "2026-11-06 · 9 requests")));
+    assert!(active_cells.contains(&(4, "overview-heat-2026-11-04", "2026-11-04 · 20 requests")));
     let mut unreadable = activity_fixture();
     unreadable.trend_start = "not a date".into();
-    assert!(HeatGrid::new(&unreadable).is_none());
+    assert!(HeatModel::build(&unreadable, Language::English).is_none());
 }
 
 #[test]
@@ -344,21 +394,54 @@ fn week_change_never_divides_by_zero() {
 #[test]
 fn leaders_rank_real_requests_and_shorten_project_paths() {
     let activity = activity_fixture();
-    let models = leader_rows(&activity, Leaders::Models);
-    assert_eq!(models.len(), 8);
-    assert_eq!(models[0].label, "model-0");
-    let projects = leader_rows(&activity, Leaders::Projects);
-    assert_eq!(projects[0].label, "thesis");
-    assert_eq!(projects[0].full, r"D:\Documents\thesis");
-    assert_eq!(projects[1].label, "site");
+    let leaders = LeadersModel::build(&activity, Language::English);
+    assert_eq!(leaders.models.rows.len(), 8);
+    assert_eq!(leaders.models.rows[0].label.as_ref(), "model-0");
+    assert_eq!(leaders.projects.rows[0].label.as_ref(), "thesis");
+    assert_eq!(
+        leaders.projects.rows[0].full.as_ref(),
+        r"D:\Documents\thesis"
+    );
+    assert_eq!(leaders.projects.rows[1].label.as_ref(), "site");
     // 只有会话、没有请求的来源不进请求排行；已知来源用平台显示名。
-    let agents = leader_rows(&activity, Leaders::Agents);
-    assert_eq!(agents.len(), 1);
-    assert_eq!(agents[0].label, "Kimi");
+    assert_eq!(leaders.agents.rows.len(), 1);
+    assert_eq!(leaders.agents.rows[0].label.as_ref(), "Kimi");
     assert_eq!(path_leaf("plain"), "plain");
     assert_eq!(path_leaf("/"), "/");
     assert_eq!(peak(&[0, 3, 3, 1]), Some((1, 3)));
     assert_eq!(peak(&[0, 0]), None);
+}
+
+#[test]
+fn read_model_builds_complete_english_and_chinese_projections() {
+    let report = WorkbenchReport {
+        freshness: SyncFreshness {
+            local: Some("11-05 14:34".into()),
+            stale: true,
+        },
+        ..report_fixture(Some(activity_fixture()))
+    };
+    let en = OverviewReadModel::build(&report, Language::English, "");
+    let zh = OverviewReadModel::build(&report, Language::Chinese, "");
+
+    assert_eq!(
+        en.header.window_status.as_ref(),
+        "Local usage · 7 days ending 2026-11-06"
+    );
+    assert_eq!(
+        zh.header.window_status.as_ref(),
+        "本机用量 · 截至 2026-11-06 的 7 日"
+    );
+    assert!(en.header.sync_description.contains("Last successful sync"));
+    assert!(zh.header.sync_description.contains("上次成功同步"));
+    assert!(!zh.header.sync_description.contains("Last successful sync"));
+
+    let en_heat = en.heat.as_ref().unwrap_or_else(|| panic!("en heat"));
+    let zh_heat = zh.heat.as_ref().unwrap_or_else(|| panic!("zh heat"));
+    assert!(en_heat.summary_sentence.starts_with("Last 53 weeks: "));
+    assert!(zh_heat.summary_sentence.starts_with("最近 53 周："));
+    assert!(!zh_heat.summary_sentence.contains("requests"));
+    assert!(!zh_heat.summary_sentence.contains("days"));
 }
 
 #[gpui_kit::test]
@@ -982,7 +1065,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| {
-            this.report = Some(Arc::new(WorkbenchReport {
+            this.show_report(Arc::new(WorkbenchReport {
                 as_of: "2026-11-06".into(),
                 window_days: 7,
                 requests: 1002,
@@ -1079,7 +1162,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                         opencode: 0,
                     })
                     .collect();
-                this.report = Some(Arc::new(report));
+                this.show_report(Arc::new(report));
                 this.scroll.set_offset(Default::default());
                 this.exact_scroll.set_offset(Default::default());
                 cx.notify();
@@ -1172,7 +1255,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 opencode: 0,
             })
             .collect();
-            this.report = Some(Arc::new(report));
+            this.show_report(Arc::new(report));
             this.show_exact = false;
             this.scroll.set_offset(Default::default());
             this.exact_scroll.set_offset(Default::default());
@@ -1281,7 +1364,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
     .unwrap_or_else(|e| panic!("overview folded exact rows: {e}"));
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| {
-            this.report = Some(seeded);
+            this.show_report(seeded);
             this.scroll.set_offset(Default::default());
             cx.notify();
         });
@@ -1294,13 +1377,14 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             ),
         ] {
             view.update(cx, |this, cx| {
-                let Some(report) = this.report.as_mut() else {
+                let Some(current) = this.report.as_deref() else {
                     panic!("expected the seeded overview report");
                 };
-                let report = Arc::make_mut(report);
+                let mut report = current.clone();
                 report.session_scope = scope;
                 report.session_count = None;
                 report.sessions_indexed = false;
+                this.show_report(Arc::new(report));
                 cx.notify();
             });
             window.render_frame(cx);
@@ -1349,4 +1433,413 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
     })
     .unwrap_or_else(|e| panic!("overview failed read: {e}"));
     owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn repeated_renders_with_same_report_and_language_build_model_once(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+
+        // 模拟多次滚动、通知、展开精确值和切换洞察标签：同一报告与语言绝不重建模型。
+        for offset in [-40., -120., -240., 0.] {
+            view.update(cx, |this, cx| {
+                this.scroll.set_offset(gpui_kit::point(px(0.), px(offset)));
+                cx.notify();
+            });
+            window.render_frame(cx);
+        }
+        window.click("overview-exact-toggle", cx);
+        window.render_frame(cx);
+        window.click("overview-dist-weekday", cx);
+        window.render_frame(cx);
+        window.click("overview-leaders-projects", cx);
+        window.render_frame(cx);
+        window.click("overview-leaders-agents", cx);
+        window.render_frame(cx);
+        window.click("overview-exact-toggle", cx);
+        window.render_frame(cx);
+
+        assert_eq!(
+            view.read(cx).model_build_count(),
+            1,
+            "same report & language must never rebuild OverviewReadModel across renders"
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("repeated renders: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_global(Language::English);
+        let report = WorkbenchReport {
+            freshness: SyncFreshness {
+                local: Some("11-05 14:34".into()),
+                stale: true,
+            },
+            ..report_fixture(Some(activity_fixture()))
+        };
+        show(&view, report, window, cx);
+        window.click("overview-exact-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_eq!(
+            window.find("overview-heat-2026-11-06").label(),
+            Some("2026-11-06 · 9 requests")
+        );
+        assert_eq!(
+            window.find("overview-heatmap").label(),
+            Some(
+                "Last 53 weeks: Active days 5; Current streak 4 days; \
+                 Longest streak 4 days; Busiest day 2026-11-04 · 20 requests"
+            )
+        );
+        assert_eq!(
+            window.find("overview-exact-quiet-11-06").value(),
+            Some("11-06 · no records")
+        );
+        assert_eq!(
+            window.find("overview-dist-caption").label(),
+            Some("Peak 14:00 · 40 requests · All history")
+        );
+        assert_eq!(
+            window.find("overview-leader-0").label(),
+            Some("model-0 · 100 requests")
+        );
+
+        // 切至中文：模型仅重建一次，且所有本地化文案全部替换为中文，不残留旧英文。
+        cx.set_global(Language::Chinese);
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 2);
+
+        assert_eq!(
+            window.find("overview-status").label(),
+            Some("本机用量 · 截至 2026-11-06 的 7 日")
+        );
+        assert_eq!(
+            window.find("overview-last-sync").label(),
+            Some("上次成功同步（任意来源）11-05 14:34。同步成功前，较新的用量可能缺失")
+        );
+        assert_eq!(
+            window.find("overview-chart-since").label(),
+            Some("自 11-02 起")
+        );
+        assert_eq!(
+            window.find("overview-chart-latest").label(),
+            Some("· 最新记录 11-05")
+        );
+        assert_eq!(
+            window.find("overview-heat-2026-11-06").label(),
+            Some("2026-11-06 · 9 次请求")
+        );
+        assert_eq!(
+            window.find("overview-heatmap").label(),
+            Some(
+                "最近 53 周：活跃天数 5；当前连续 4 天；\
+                 最长连续 4 天；最忙日 2026-11-04 · 20 次请求"
+            )
+        );
+        assert_eq!(
+            window.find("overview-activity-active-days").value(),
+            Some("活跃天数: 5")
+        );
+        assert_eq!(
+            window.find("overview-activity-busiest").value(),
+            Some("最忙日: 2026-11-04 · 20 次请求")
+        );
+        assert_eq!(
+            window.find("overview-week-requests").value(),
+            Some("请求: 近 7 日 120, 前 7 日 100, 上升 20%")
+        );
+        assert_eq!(
+            window.find("overview-exact-quiet-11-06").value(),
+            Some("11-06 · 无记录")
+        );
+        assert_eq!(
+            window.find("overview-dist-caption").label(),
+            Some("峰值 14:00 · 40 次请求 · 全历史")
+        );
+        assert_eq!(
+            window.find("overview-dist-bar-14").label(),
+            Some("14:00 · 40 次请求")
+        );
+        assert_eq!(
+            window.find("overview-leader-0").label(),
+            Some("model-0 · 100 次请求")
+        );
+
+        let zh_snapshot_text: Vec<String> = gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .flat_map(|node| {
+                [
+                    node.label().map(str::to_string),
+                    node.value().map(str::to_string),
+                ]
+            })
+            .flatten()
+            .collect();
+        for stale_en in [
+            "Last 53 weeks",
+            "requests",
+            "Peak ",
+            "Last successful sync",
+            "no records",
+            "latest record",
+            "Longest streak",
+            "Busiest day",
+        ] {
+            assert!(
+                !zh_snapshot_text.iter().any(|text| text.contains(stale_en)),
+                "stale English copy {stale_en:?} remained after switching to Chinese: {zh_snapshot_text:?}"
+            );
+        }
+
+        // 中文下再次渲染不再重建。
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 2);
+
+        // 切回英文：重建一次并清除旧中文文案。
+        cx.set_global(Language::English);
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 3);
+        assert_eq!(
+            window.find("overview-heat-2026-11-06").label(),
+            Some("2026-11-06 · 9 requests")
+        );
+        assert_eq!(
+            window.find("overview-heatmap").label(),
+            Some(
+                "Last 53 weeks: Active days 5; Current streak 4 days; \
+                 Longest streak 4 days; Busiest day 2026-11-04 · 20 requests"
+            )
+        );
+        let en_snapshot_text: Vec<String> = gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .flat_map(|node| {
+                [
+                    node.label().map(str::to_string),
+                    node.value().map(str::to_string),
+                ]
+            })
+            .flatten()
+            .collect();
+        for stale_zh in ["次请求", "最近 53 周", "峰值 ", "上次成功同步", "无记录"] {
+            assert!(
+                !en_snapshot_text.iter().any(|text| text.contains(stale_zh)),
+                "stale Chinese copy {stale_zh:?} remained after switching to English: {en_snapshot_text:?}"
+            );
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("language switch: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_global(Language::English);
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 120")
+        );
+        assert_eq!(
+            window.find("overview-heat-2026-11-06").label(),
+            Some("2026-11-06 · 9 requests")
+        );
+
+        // 触发刷新期间保留上次报告而不重建模型，状态栏显示预计算的 loading 文案。
+        window.click("overview-refresh", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_eq!(
+            window.find("overview-status").label(),
+            Some("Reading local usage… · Last report: Local usage · 7 days ending 2026-11-06")
+        );
+
+        // 刷新得到新 7D 报告：重建并彻底替换旧读数。
+        let mut refreshed_activity = activity_fixture();
+        refreshed_activity.daily[4].requests = 42;
+        let refreshed = WorkbenchReport {
+            requests: 456,
+            tokens: 9_876,
+            ..report_fixture(Some(refreshed_activity))
+        };
+        view.update(cx, |this, cx| {
+            this.task = None;
+            this.gate.clear();
+            this.loading = false;
+            this.show_report(Arc::new(refreshed));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 2);
+        assert_eq!(
+            window.find("overview-status").label(),
+            Some("Local usage · 7 days ending 2026-11-06")
+        );
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 456")
+        );
+        assert_eq!(
+            window.find("overview-total-tokens").value(),
+            Some("Tokens: 9,876")
+        );
+        assert_eq!(
+            window.find("overview-heat-2026-11-06").label(),
+            Some("2026-11-06 · 42 requests")
+        );
+
+        // 切换到 30D：立即清空旧报告与缓存模型，不显示旧读数。
+        window.click("overview-window-30", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).days, 30);
+        assert!(window.try_find("overview-total-requests").is_none());
+        assert!(window.try_find("overview-heatmap").is_none());
+        assert_eq!(view.read(cx).model_build_count(), 2);
+
+        let report_30 = WorkbenchReport {
+            window_days: 30,
+            requests: 2_345,
+            tokens: 55_000,
+            ..report_fixture(Some(activity_fixture()))
+        };
+        view.update(cx, |this, cx| {
+            this.task = None;
+            this.gate.clear();
+            this.loading = false;
+            this.show_report(Arc::new(report_30));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 3);
+        assert_eq!(
+            window.find("overview-status").label(),
+            Some("Local usage · 30 days ending 2026-11-06")
+        );
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 2,345")
+        );
+
+        // 切换到 90D：再次清空旧缓存并随新报告重建。
+        window.click("overview-window-90", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).days, 90);
+        assert!(window.try_find("overview-total-requests").is_none());
+        assert_eq!(view.read(cx).model_build_count(), 3);
+
+        let report_90 = WorkbenchReport {
+            window_days: 90,
+            requests: 8_910,
+            tokens: 123_456,
+            ..report_fixture(Some(activity_fixture()))
+        };
+        view.update(cx, |this, cx| {
+            this.task = None;
+            this.gate.clear();
+            this.loading = false;
+            this.show_report(Arc::new(report_90));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 4);
+        assert_eq!(
+            window.find("overview-status").label(),
+            Some("Local usage · 90 days ending 2026-11-06")
+        );
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 8,910")
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("range switch: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn switching_theme_updates_colors_without_rebuilding_read_model(cx: &mut TestAppContext) {
+    use gpui_kit::component::{Theme, ThemeMode};
+
+    let stage = Stage::boot(cx);
+    cx.update(theme::init);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        theme::apply(theme::Preference::Light, window, cx);
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
+        let light = view
+            .read(cx)
+            .last_rendered_theme_colors()
+            .unwrap_or_else(|| panic!("expected rendered theme colors in light mode"));
+        assert_eq!(light.mode, ThemeMode::Light);
+        assert_eq!(light.panel_bg, cx.theme().background);
+        assert_eq!(
+            light.heat_sample,
+            theme::heat_level(light.heat_sample_level, ThemeMode::Light)
+        );
+        assert_eq!(
+            light.series_sample,
+            theme::chart_series("codex", ThemeMode::Light)
+        );
+
+        // 切换到深色主题：不重建模型，颜色立即更新。
+        theme::apply(theme::Preference::Dark, window, cx);
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).model_build_count(),
+            1,
+            "theme switch must not rebuild OverviewReadModel"
+        );
+        assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
+        let dark = view
+            .read(cx)
+            .last_rendered_theme_colors()
+            .unwrap_or_else(|| panic!("expected rendered theme colors in dark mode"));
+        assert_eq!(dark.mode, ThemeMode::Dark);
+        assert_eq!(dark.panel_bg, cx.theme().background);
+        assert_eq!(
+            dark.heat_sample,
+            theme::heat_level(dark.heat_sample_level, ThemeMode::Dark)
+        );
+        assert_eq!(
+            dark.series_sample,
+            theme::chart_series("codex", ThemeMode::Dark)
+        );
+        assert_ne!(dark.panel_bg, light.panel_bg);
+        assert_ne!(dark.heat_sample, light.heat_sample);
+        assert_ne!(dark.series_sample, light.series_sample);
+
+        // 切回浅色主题：仍然零重建并恢复浅色 token。
+        theme::apply(theme::Preference::Light, window, cx);
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        let back_to_light = view
+            .read(cx)
+            .last_rendered_theme_colors()
+            .unwrap_or_else(|| panic!("expected rendered theme colors back in light mode"));
+        assert_eq!(back_to_light, light);
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("theme switch: {e}"));
+    stage.owner.shutdown();
 }
