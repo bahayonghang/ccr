@@ -7,7 +7,8 @@
 | 阶段 | 源码提交 | Release 二进制 SHA-256 (`ccr-desktop/target/release/ccr-gpui.exe`) | 观察条件 |
 | --- | --- | --- | --- |
 | 初轮复核（#255 基线） | `9302aa34` | `2FF0A08952F5A3F7727DAAC67B2860A01A18826EBFB402E9F0BE0F129A5240A0` | Windows 11，简体中文，120 DPI（125% 缩放），物理屏 2560×1440；1280×800（1600×1000 物理 px）与 960×640（1200×800 物理 px）× 浅 / 深 |
-| Token 细调后终检（#256） | `d7c79f35` | `7EB2FE842B91ADF516847041F0E8CFF5E6FE4155BE2E56E455AD07F6EA08B9AE` | 同上；同一二进制覆盖全部 4 组矩阵与交互态 |
+| 首轮 Token 细调（#256） | `d7c79f35` | `7EB2FE842B91ADF516847041F0E8CFF5E6FE4155BE2E56E455AD07F6EA08B9AE` | 同上；覆盖全部 4 组矩阵与交互态（深色侧栏三态与全部深色/会话/设置/平台卡片截图来自此构建） |
+| 独立复核修复终检（#256） | `1f42f70a` | `24F7DC10561F2AEBC1B4DDAA374EA2E5856FD1AA7A577958A3BA0BF48BFCFE88` | 同上；浅色 `sparkline_neutral` 细调后重拍 `overview-1280-light.webp` 与 `overview-960-light.webp` 并通过全量门禁 |
 
 - **隔离合成夹具**：通过仓库内 `prepare_profile_account_fixture` 生成 Claude / Codex / Grok 各 27 项合成配置方案与合成账户，叠加独立 365 天合成 `llmusage.db`（schema v19，4 平台来源，30 日共 511 次请求 / 1.9M Token，53 周共 280 活跃天，最近同步为当日 `sync`/`success`）及独立 `archive.db` + 307 份合成 JSONL 会话文件（`pi-jsonl` 与 `codex-rollout`）。全程通过 5 个显式 CLI 路径启动，未读取任何本机用户配置、凭据或个人历史数据，采证后已清理临时夹具目录。
 - **截图方式**：Win32 `PrintWindow(hwnd, hdc, PW_CLIENTONLY | PW_RENDERFULLCONTENT)` 后台捕获真实 DirectX 客户区像素（启动后等待 ≥2.4s 确保光斑 SVG 解码与数据加载完成），全部存档图为无损 WebP；详细像素与构建指纹见 [measurements.json](measurements.json)。
@@ -59,7 +60,7 @@
 5. **键盘焦点顺序与状态观察**：**运行了**（`F6` / `Tab` 实测侧栏焦点环、胶囊外焦点环与设置页 tab 焦点环，实测侧栏 hover / pressed、会话运行中 disabled 态「正在索引」与错误态/警告态标签）。
 6. **系统 reduced-motion 与高对比模式切换**：**没运行**（GPUI 当前版本未暴露系统 reduced-motion / high-contrast 查询 API，本轮未切换 Windows 系统辅助功能开关；应用本身不启用持续装饰动画，已在 Known Gaps 明示）。
 7. **`slop_check.mjs` 机械门禁与人工走查**：**机械门禁未运行（exit 2，不记作通过）**。在工作树内以脚本真实路径运行 `node "<design-atlas>/scripts/slop_check.mjs" ccr-desktop/src --design ccr-desktop/DESIGN.md --json` 返回 `exit 2`，stderr 输出 `slop_check: no scannable files in .../ccr-desktop/src; the mechanical gates did not run`（注：Windows 下通过 junction 路径直接执行该脚本时，因脚本尾行 `pathToFileURL(resolve(process.argv[1])).href === import.meta.url` 未解符号链接会空退 0，已用 `realpath` 验证其真实返回码确为 2）。已按 `anti-slop.md` §3 与 §6 完成人工走查（见下）。
-8. **独立 fresh-context 复核（`review-prompt.md`）**：**待协调者派发独立异构复核代理执行**（本报告不冒充独立复核，后续若复核指出问题将按规程回修重拍）。
+8. **独立 fresh-context 复核（`review-prompt.md`）**：**运行了**（由协调者派发独立异构只读代理 `rev-blue-design`（`Gemini 4 Hydrogen (High)`）、`rev-blue-std`、`rev-blue-spec` 执行，逐条结论与处置见第 4 节）。
 
 ### 源码颜色字面量人工核查（`implementation-gpui.md` §3 / Gates 7a, 48）
 
@@ -129,12 +130,33 @@
 - `DA7 · 全部截图 · pass` — 除品牌图标外全部标题、数字与标注均为实时矢量文本渲染。
 - `DA8 · 全部截图 · pass` — 全部界面图标统一 Lucide 单线风格并跟随 `text_color` 语义色，16px/12px 渲染清晰无细节糊团。
 
-## 4. 自动化门禁与未实测边界
+## 4. 独立新鲜上下文复核与代码审查（Review）
 
-在工作树根目录对 `d7c79f35` 同源源码运行完整隔离构建门禁（`ccr-desktop/scripts/desktop.py` 绕过 `mbx` shim 并校验 workspace-local `ccr-desktop/target`）：
+本轮由协调者派发三名独立新鲜上下文只读审查代理完成（**非自检，独立复核**）：
+- **独立设计复核（`design-atlas` Native window variant）**：`rev-blue-design`（`Gemini 4 Hydrogen (High)`）— 针对 `d7c79f35` 原生截图、合同与源码给出 verdict `fix`（5 条具体问题）。
+- **规格对齐审查**：`rev-blue-spec` — verdict `CHANGES_NEEDED`（1 条次要合同同步问题：`DESIGN.md:346-348` 侧栏 pill 描述仍为旧 70% reading）。
+- **代码规范与架构审查**：`rev-blue-std` — verdict `CHANGES_NEEDED`（同上 1 条 `DESIGN.md:346-348` 合同同步问题 + 1 条 Fowler 重复代码建议：`native_shell.rs:125-147` 字体保留断言重复 4 次）。
+
+### `rev-blue-design` 全部 5 条原话发现与处置台账
+
+1. `Sidebar #shell-nav-routes (overview-960-light.webp, overview-960-dark.webp; shell/mod.rs:1264-1292, theme.rs:40) · At the 960×640 minimum window, the "用量" navigation row under "工具" is sliced horizontally in half at the top border of the pinned "设置" footer because the 12 routes and 3 group headings overflow 640px height without a visible scroll cue · Tighten sidebar row/group vertical spacing at short viewport heights or add a clear scroll affordance so all 13 destinations render unclipped at 960×640`
+   - **处置**：`OUT_OF_SCOPE_NOTED`（既有 960×640 侧栏布局/密度问题，按 #253 Out of Scope「页面布局、密度、组件形状、交互与文案」与 #256 AC #3「发现的问题只在 token 层细调」不在本工单改动布局代码，登记留档待后续布局工单跟进）。
+2. `Overview #overview-platform-band (all 4 overview screenshots; overview/platforms.rs:30-40, 81-103) · Because GPUI clips overflow rectangularly, the full-width 2px top identity stripes on the first ("Claude Code") and last ("OpenCode") cells poke square corners into the panel's 12px rounded outer corners · Inset each cell's 2px top bar horizontally inside cell padding or round the outer top corners of the first and last cell bars to 11px`
+   - **处置**：`OUT_OF_SCOPE_NOTED`（既有平台带组件圆角裁剪几何问题，按 #253 Out of Scope 与 #256 AC #3 留档，不跨出 token 层改组件布局）。
+3. `Overview #overview-platform-band Antigravity sparkline (overview-1280-light.webp, overview-960-light.webp; theme.rs:192-194, 274, 376) · In Light mode, Antigravity's peak color (#617081) and sparkline_neutral (#5A6878) share nearly identical hue and lightness, making peak and non-peak bars visually indistinguishable · Separate peak vs non-peak sparkline encoding with a distinct lighter neutral step (still ≥3:1 on #FFFFFF) or an explicit peak indicator`
+   - **处置**：**`fixed`（`1f42f70a`）** — 浅色 `theme::sparkline_neutral` 由 `#5A6878`（对 `#FFFFFF` 5.70:1，但与 Antigravity `#617081` 对比仅 `1.12:1`、最大通道差 9）调整为更浅的冷灰 **`#8792A1`**（对 `#FFFFFF` 实测 **3.16:1 ≥ 3:1**，且相对 Antigravity `#617081` 明度高出 **1.61:1**、最大通道差 38）；新增单测守卫并同步 `DESIGN.md:159`；重建 release（SHA-256 `24F7DC10561F2AEBC1B4DDAA374EA2E5856FD1AA7A577958A3BA0BF48BFCFE88`）后重拍 `overview-1280-light.webp` 与 `overview-960-light.webp`，像素实测 Antigravity 单元格内峰值 `#617081` 与非峰值 `#8792A1` 清晰分离。
+4. `Overview status line #overview-last-sync (all 4 overview screenshots; overview/header.rs:124-141, 212-242) · Combining an 8px-gapped "·" inside #overview-last-sync with the outer 8px flex gap creates double-wide spacing before "上次成功同步", and "隔离演示" renders with no "·" delimiter · Use uniform single middot delimiters and consistent spacing across all status-line segments including "隔离演示"`
+   - **处置**：`OUT_OF_SCOPE_NOTED`（既有页头状态行组件排版与文案分隔问题，按 #253 Out of Scope 与 #256 AC #3 留档，不在本工单改视图组件）。
+5. `Contract vs tokens (DESIGN.md:6, 346-348; theme.rs:343-355, 664, 690) · DESIGN.md:346-348 specifies a 70% reading pill for sidebar selection/hover instead of the implemented 68% light reading / dark overlay (theme.rs:343-355), and frontmatter secondary: "#FFFFFF" drifts from c.secondary/c.button_secondary mapped to p.elevated (#F3F6FB) · Align DESIGN.md:346-348 and frontmatter secondary (or theme.rs:664, 690) so the contract and tokens match`
+   - **处置**：**`fixed`（`1f42f70a`）** — 同步 `ccr-desktop/DESIGN.md:6` `secondary: "#F3F6FB"`（匹配 `theme.rs:664, 690` 的 `p.elevated`），同步 `DESIGN.md:346-350` 为 68%/35%/96% 及 `light reading #FFFFFF / dark overlay #202C42`（同步覆盖 `rev-blue-spec` #19 与 `rev-blue-std` #20 的合同一致发现）。
+- **附：`rev-blue-std` Fowler 建议（`native_shell.rs:125-147`）**：**`fixed`（`1f42f70a`）** — 将 4 组重复字体保留断言收拢为循环表校验。
+
+## 5. 自动化门禁与未实测边界
+
+在工作树根目录对终检提交 `1f42f70a` 运行完整隔离构建门禁（`ccr-desktop/scripts/desktop.py` 绕过 `mbx` shim 并校验 workspace-local `ccr-desktop/target`）：
 
 - `just gpui-test-ui`：通过（**46 passed, 0 failed, 1 ignored** — `shell::environment` 24 通过，`native_shell` 20 通过 / 1 按原标记忽略，`native_ui` 2 通过）。
-- `just gpui-ci`：通过（`fmt-check`、`check`、`clippy`、Python 脚本与 AccessKit 回归 16 项通过、Rust 全套测试 **520 passed, 0 failed, 7 ignored**［库单测 496/4、`native_shell` 20/1、`native_ui` 2/0、`profile_account_fixture` 0/1、`runtime_shutdown` 2/1］、`desktop-build` release 构建完成，最终产物 SHA-256 `1C06E7DF18CAA2866F0628022ADCEA1DB85ACEDAD7515DF05730F4C10A69FD0B`；与截屏构建 `7EB2FE84...` 对应同一份 `d7c79f35` 源码，差异仅来自链接时间戳与构建路径元数据）。
+- `just gpui-ci`：通过（`fmt-check`、`check`、`clippy`、Python 脚本与 AccessKit 回归 16 项通过、Rust 全套测试 **520 passed, 0 failed, 7 ignored**［库单测 496/4、`native_shell` 20/1、`native_ui` 2/0、`profile_account_fixture` 0/1、`runtime_shutdown` 2/1］、`desktop-build` release 构建完成，最终产物 SHA-256 `24F7DC10561F2AEBC1B4DDAA374EA2E5856FD1AA7A577958A3BA0BF48BFCFE88`）。
 - **未实测矩阵（明确不记为通过）**：
   - **DPI 缩放矩阵**：本轮仅实测 Windows 120 DPI（125%）；100% / 150% / 200% DPI 及跨显示器动态 DPI 迁移未实测。
   - **其他操作系统**：macOS 与 Linux 原生窗口渲染未实测。

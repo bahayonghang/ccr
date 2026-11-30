@@ -14,6 +14,19 @@
       "note": "Inverted luminance: nav pills darkened below chrome; pressed vs selected max channel diff = 2/255"
     }
   },
+  "review_fix_final": {
+    "commit": "1f42f70a6289b3a5852cf6cc1f3fa49bd8a2a902",
+    "release_sha256": "24F7DC10561F2AEBC1B4DDAA374EA2E5856FD1AA7A577958A3BA0BF48BFCFE88",
+    "light_sparkline_neutral": {
+      "before": "#5A6878",
+      "before_vs_antigravity_contrast": 1.12,
+      "after": "#8792A1",
+      "after_vs_reading_contrast": 3.16,
+      "after_vs_antigravity_contrast": 1.61,
+      "antigravity_peak": "#617081",
+      "recaptured": ["overview-1280-light.webp", "overview-960-light.webp"]
+    }
+  },
   "post_tune": {
     "commit": "d7c79f35ec14fde691d5cf55de0f53f7f0acda90",
     "release_sha256": "7EB2FE842B91ADF516847041F0E8CFF5E6FE4155BE2E56E455AD07F6EA08B9AE",
