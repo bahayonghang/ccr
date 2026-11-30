@@ -10,13 +10,17 @@ use crate::theme;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
 use gpui_kit::{
-    App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder, px,
+    App, InteractiveElement, IntoElement, ParentElement, ScrollHandle, StatefulInteractiveElement,
+    Styled, div, prelude::FluentBuilder, px,
 };
 
 /// Platforms with daily records get a sparkline cell; the rest share one
 /// compact "Other sources" cell with their reason (never zero-filled).
-pub(super) fn render_platforms(band: &PlatformBandModel, cx: &App) -> gpui_kit::AnyElement {
+pub(super) fn render_platforms(
+    band: &PlatformBandModel,
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> gpui_kit::AnyElement {
     let mut container = div()
         .id("overview-platform-band")
         .test_support()
@@ -27,7 +31,10 @@ pub(super) fn render_platforms(band: &PlatformBandModel, cx: &App) -> gpui_kit::
         .rounded(px(theme::PANEL_RADIUS))
         .border_1()
         .border_color(cx.theme().border)
-        .overflow_x_scroll();
+        .overflow_x_scroll()
+        // 竖向滚轮只滚整页，不顺带横移平台带。
+        .restrict_scroll_to_axis()
+        .track_scroll(scroll);
     for (index, platform) in band.recorded.iter().enumerate() {
         container = container.child(platform_cell(platform, index > 0, cx));
     }

@@ -73,6 +73,7 @@ pub struct OverviewView {
     pending: Option<OverviewLink>,
     show_exact: bool,
     scroll: ScrollHandle,
+    platform_scroll: ScrollHandle,
     exact_scroll: ScrollHandle,
     exact_rows: Vec<(FocusHandle, Subscription)>,
     heat_scroll: ScrollHandle,
@@ -106,6 +107,7 @@ impl OverviewView {
             pending: None,
             show_exact: false,
             scroll: ScrollHandle::new(),
+            platform_scroll: ScrollHandle::new(),
             exact_scroll: ScrollHandle::new(),
             exact_rows: Vec::new(),
             heat_scroll: ScrollHandle::new(),
@@ -284,6 +286,7 @@ impl OverviewView {
         self.report_revision = self.report_revision.wrapping_add(1);
         self.read_model = None;
         self.error = None;
+        self.platform_scroll.set_offset(Default::default());
         self.heat_scroll
             .set_offset(point(px(-activity::HEAT_MAX_SCROLL), px(0.)));
     }
@@ -452,7 +455,7 @@ impl Render for OverviewView {
         if let Some(model) = model_ref {
             root = root.child(kpis::render_kpis(&model.kpis, geometry.stacked, cx));
             if let Some(band) = model.platforms.as_ref() {
-                root = root.child(platforms::render_platforms(band, cx));
+                root = root.child(platforms::render_platforms(band, &self.platform_scroll, cx));
             }
         }
         root = root.child(self.lower(model_ref, geometry, cx));

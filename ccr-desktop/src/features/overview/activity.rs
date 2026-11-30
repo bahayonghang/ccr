@@ -15,9 +15,11 @@ use crate::{
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, ThemeMode, tooltip::Tooltip};
 use gpui_kit::{
-    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, div, px, relative,
+    AnyElement, App, Bounds, Canvas, Corners, Div, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, canvas, div, fill, point, px, relative, size,
 };
+use std::sync::Arc;
 
 /// 网格最宽时的周列总宽；用作“滚到最新一周”的偏移，超出部分由布局钳制。
 pub(super) const HEAT_MAX_SCROLL: f32 =
@@ -162,20 +164,38 @@ fn activity_body(
 fn heatmap(heat: &HeatModel, geometry: Geometry, scroll: &ScrollHandle, cx: &App) -> Node {
     let cell = geometry.heat_cell();
     let mode = cx.theme().mode;
-    let mut weeks = div()
+    let step = cell + theme::HEATMAP_GAP;
+    let grid_w = HEAT_WEEKS as f32 * cell + (HEAT_WEEKS - 1) as f32 * theme::HEATMAP_GAP;
+    let grid_h = HEAT_DAYS as f32 * cell + (HEAT_DAYS - 1) as f32 * theme::HEATMAP_GAP;
+    // 53×7 中的无记录格合并到单个 canvas 绘制，未来占位格不生成元素；
+    // 仅保留有记录格为定位元素，维持稳定 id、tooltip 与无障碍名称。
+    let mut grid = div().relative().flex_shrink_0().w(px(grid_w)).h(px(grid_h));
+    if !heat.empty_cells.is_empty() {
+        grid = grid.child(empty_cells_canvas(
+            Arc::clone(&heat.empty_cells),
+            cell,
+            theme::heat_level(0, mode),
+        ));
+    }
+    for (index, day_cell) in heat.cells.iter().enumerate() {
+        if let HeatCellModel::Active { level, id, detail } = day_cell {
+            let week = index / HEAT_DAYS;
+            let day = index % HEAT_DAYS;
+            let origin = point(px(week as f32 * step), px(day as f32 * step));
+            grid = grid.child(active_heat_cell(origin, cell, *level, id, detail, mode));
+        }
+    }
+    let weeks = div()
         .id("overview-heat-weeks")
         .test_support()
         .flex_1()
         .min_w_0()
         .flex()
-        .gap(px(theme::HEATMAP_GAP))
         .overflow_x_scroll()
         // 竖向滚轮只滚整页，不顺带横移网格。
         .restrict_scroll_to_axis()
-        .track_scroll(scroll);
-    for week_cells in heat.cells.as_chunks::<HEAT_DAYS>().0 {
-        weeks = weeks.child(heat_week(week_cells, cell, mode));
-    }
+        .track_scroll(scroll)
+        .child(grid);
     // 星期标签列在滚动区之外，横滚时始终可见。
     div()
         .id("overview-heatmap")
@@ -188,47 +208,68 @@ fn heatmap(heat: &HeatModel, geometry: Geometry, scroll: &ScrollHandle, cx: &App
         .child(weeks)
 }
 
-fn heat_week(cells: &[HeatCellModel], cell: f32, mode: ThemeMode) -> Div {
-    let mut column = div()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap(px(theme::HEATMAP_GAP));
-    for day in cells {
-        column = column.child(heat_day(day, cell, mode));
-    }
-    column
+fn empty_cells_canvas(empty_cells: Arc<[(u8, u8)]>, cell: f32, empty_color: Hsla) -> Canvas<()> {
+    let step = cell + theme::HEATMAP_GAP;
+    let cell_size = size(px(cell), px(cell));
+    let radii = Corners::all(px(theme::CHART_BAR_RADIUS));
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let clip = window.content_mask().bounds;
+            if !bounds.intersects(&clip) {
+                return;
+            }
+            for &(week, day) in empty_cells.iter() {
+                let cell_bounds = Bounds::new(
+                    point(
+                        bounds.origin.x + px(f32::from(week) * step),
+                        bounds.origin.y + px(f32::from(day) * step),
+                    ),
+                    cell_size,
+                );
+                if cell_bounds.intersects(&clip) {
+                    window.paint_quad(fill(cell_bounds, empty_color).corner_radii(radii));
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 // 只有有记录的格子带 id 和 tooltip：371 格里多数是静态色块，不进入无障碍树。
-fn heat_day(day: &HeatCellModel, cell: f32, mode: ThemeMode) -> AnyElement {
-    let base = div()
-        .flex_shrink_0()
+fn active_heat_cell(
+    origin: Point<Pixels>,
+    cell: f32,
+    level: u8,
+    id: &SharedString,
+    detail: &SharedString,
+    mode: ThemeMode,
+) -> Node {
+    let tooltip_text = detail.clone();
+    div()
+        .absolute()
+        .left(origin.x)
+        .top(origin.y)
         .size(px(cell))
-        .rounded(px(theme::CHART_BAR_RADIUS));
-    match day {
-        HeatCellModel::Future => base.into_any_element(),
-        HeatCellModel::Empty => base.bg(theme::heat_level(0, mode)).into_any_element(),
-        HeatCellModel::Active { level, id, detail } => {
-            let detail = detail.clone();
-            base.id(id.clone())
-                .test_support()
-                .role(Role::Label)
-                .aria_label(detail.clone())
-                .bg(theme::heat_level(*level, mode))
-                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
-                .into_any_element()
-        }
-    }
+        .rounded(px(theme::CHART_BAR_RADIUS))
+        .id(id.clone())
+        .test_support()
+        .role(Role::Label)
+        .aria_label(detail.clone())
+        .bg(theme::heat_level(level, mode))
+        .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
 }
 
-fn weekday_labels(cell: f32, cx: &App) -> Div {
+fn weekday_labels(cell: f32, cx: &App) -> Node {
     let names = if is_chinese(cx) {
         ["周一", "周三", "周五"]
     } else {
         ["Mon", "Wed", "Fri"]
     };
     let mut column = div()
+        .id("overview-heat-weekdays")
+        .test_support()
         .flex_shrink_0()
         .w(px(theme::HEATMAP_LABEL_WIDTH))
         .flex()

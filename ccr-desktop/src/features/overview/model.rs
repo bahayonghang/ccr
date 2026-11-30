@@ -13,6 +13,7 @@ use ccr_app::usage::home::HomeInsightsSnapshot;
 use chrono::NaiveDate;
 use gpui_kit::SharedString;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub(super) const HEAT_WEEKS: usize = 53;
 pub(super) const HEAT_DAYS: usize = 7;
@@ -770,6 +771,9 @@ pub(super) struct HeatModel {
     pub(super) scope_label: SharedString,
     pub(super) is_empty: bool,
     pub(super) cells: Vec<HeatCellModel>,
+    /// Precomputed `(week, day)` grid coordinates for `HeatCellModel::Empty` cells,
+    /// shared via `Arc` so the merged canvas layer avoids per-render allocations.
+    pub(super) empty_cells: Arc<[(u8, u8)]>,
     pub(super) readings: Vec<HeatReadingModel>,
     pub(super) summary_sentence: SharedString,
     #[cfg(test)]
@@ -801,6 +805,7 @@ impl HeatModel {
                 scope_label,
                 is_empty: true,
                 cells: Vec::new(),
+                empty_cells: Arc::from([]),
                 readings: Vec::new(),
                 summary_sentence: SharedString::new_static(""),
                 #[cfg(test)]
@@ -825,7 +830,8 @@ impl HeatModel {
         );
         let requests_word = pick(language, "requests", "次请求");
         let mut cells = Vec::with_capacity(HEAT_WEEKS * HEAT_DAYS);
-        for date in start.iter_days().take(HEAT_WEEKS * HEAT_DAYS) {
+        let mut empty_cells = Vec::with_capacity(HEAT_WEEKS * HEAT_DAYS);
+        for (index, date) in start.iter_days().take(HEAT_WEEKS * HEAT_DAYS).enumerate() {
             if date > as_of {
                 cells.push(HeatCellModel::Future);
             } else if let Some(&requests) = days.get(&date) {
@@ -836,6 +842,7 @@ impl HeatModel {
                     detail: format!("{date} · {} {requests_word}", grouped(requests)).into(),
                 });
             } else {
+                empty_cells.push(((index / HEAT_DAYS) as u8, (index % HEAT_DAYS) as u8));
                 cells.push(HeatCellModel::Empty);
             }
         }
@@ -843,6 +850,7 @@ impl HeatModel {
             scope_label,
             is_empty: false,
             cells,
+            empty_cells: Arc::from(empty_cells),
             readings,
             summary_sentence,
             #[cfg(test)]
