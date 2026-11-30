@@ -62,8 +62,10 @@ colors:
   platform-opencode-dark: "#C9B6A8"
   platform-kimi-dark: "#D775AE"
   platform-pi-dark: "#AC88E7"
-  # 状态标签与热力图由 ink/primary 按 alpha 预合成到 surface，结果不透明：
-  # 标签 fill light 10% / dark 18%，装饰 edge light 24% / dark 32%；热力图 1-4 档 25/45/70/100%。
+  # 状态标签、热力图与 tonal tab 填充由 ink/primary 按 alpha 预合成到 surface，结果不透明：
+  # 标签 fill light 10% / dark 18%，装饰 edge light 24% / dark 32%；热力图 1-4 档 25/45/70/100%；
+  # 分段胶囊 / 平台 tab / 筛选 chip tonal 填充（hover/pressed/selected）：light 5/9/13%（#F4F8FB / #EBF2F8 / #E2ECF5），dark 6/11/16%（#1E2B3B / #243346 / #293B50）；
+  # 侧栏行 tonal tint（叠于 chrome，不算第二层材质）：light 2/4/6%，dark 6/11/16%。
 typography:
   h1:
     fontFamily: "platform-system"
@@ -123,7 +125,7 @@ spacing:
 
 reading 是列表/输入的实色工作区，chrome 是侧栏导轨的半透明材质，sheet 是主纸面的半透明材质，elevated 是纸面的实色参照色，overlay 是实色弹层；neutral 仍是实色中性色阶，供页内 hover/读数井使用。使用色阶与空间分区，border-subtle 仅装饰分隔；需要表达控件边界时必须用 border-control。focus 独立取 light #0A1F3D、dark #A9D2FF。Kit 组件按钮将该色以 50% 透明度画在背景上，状态栏等自绘控件使用实色边框。两种绘制路径均以最终可见的焦点环达到 3:1 为准。
 
-装饰 hairline 使用 border-subtle 的 light 24% / dark 35% alpha；需要辨识的输入与 tab 边界仍使用不透明 border-control。分段控件是内容宽度胶囊：tab-well 半透明凹槽容器加 1px highlight 亮边，选中项为浮起的实色 pill（light surface / dark overlay、轻阴影、primary semibold 文字），未选中项透明无边框；避免 ghost 的 selected 与纸面同色。选中文字对选中面至少 4.5:1；选中面与凹槽的色差很小，选中态由浮起阴影、主色文字、字重与 toggled 语义共同表达，不只靠颜色。
+装饰 hairline 使用 border-subtle 的 light 24% / dark 35% alpha；需要辨识的输入与禁用 tab 边界仍使用不透明 border-control。分段控件是内容宽度胶囊：tab-well 半透明凹槽容器加 1px highlight 亮边，内部选项与平台文字 tab、筛选 chip 统一采用 Gemini 式主色调 tonal 填充——以 primary 预合成到不透明 reading（`surface`）上的实色填充（light hover 5% `#F4F8FB` / pressed 9% `#EBF2F8` / selected 13% `#E2ECF5`；dark hover 6% `#1E2B3B` / pressed 11% `#243346` / selected 16% `#293B50`），不增加半透明材质层；选中项无投影、无边框，配 primary 墨水，未选中项透明无边框，hover / pressed / 选中的 tonal 强度单调递增。选中与未选中保持同一字重（500），切换时不引起文字宽度跳动；禁用态保持不透明 border-control 边界与 muted 填充/文字，选中样式不覆盖禁用色。主色墨水与正文在三态 tonal 填充上均 ≥4.5:1，独立焦点环（含 Kit 半透明外环与 2px 实色环）≥3:1；选中态由 tonal 填充、主色墨水与 toggled 语义共同表达。
 
 状态语调（`theme::tone_colors`）共 neutral / success / warning / danger / info 五种，ink 分别取辅助文字与对应状态色。fill 是 ink 在 light 10% / dark 18%、edge 是 ink 在 light 24% / dark 32% 预合成到 reading 的不透明色，不构成额外半透明层，所以标签放在阅读面或纸面上文字都只落在 fill 上：ink 对 fill ≥4.5:1。标签不是控件，由文字识别状态，edge 与 hairline 同属装饰描边，不适用控件边界 3:1；描边加重会让标签读作可点击的描边按钮，削弱“直角标签不可点、pill 可点”的形状区分。平台身份色覆盖 claude / codex / grok / antigravity（gemini）/ opencode / kimi（kimi_code）/ pi，omp 及其他未列来源回落 muted；基础身份色用于 8px 圆点、2px 细线与图表系列。下文的配置方案卡和 Antigravity 工作台卡使用独立的平台卡片色板。活动热力图（`theme::heat_level`）共 5 档：0 档是实色 neutral 格，1–4 档是 primary 以 25/45/70/100% 预合成到 reading 的不透明色，对 reading 的对比度逐档递增，第 4 档 ≥3:1。
 
@@ -311,7 +313,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 材质是**应用自绘静态场景上的半透明分层材质**。160° 两色线性渐变上叠两张径向渐变图。光心分别在视口的 (12%, 18%) 和 (88%, 85%)，半径取短边的 35%。每个主题缓存两张单帧图，同色从中心向外降至全透明。侧栏与纸面直接合成到这片低频场景上。原生取样以同坐标的场景 RGB 和填充 alpha 计算预期面色，每通道允许 2/255，涵盖场景读回到 8 位和混合写回的取整。这个误差预算只适用于本项合成测量。材质的使用条件如下。
 
 1. 半透明材质背后只能是场景（渐变与光斑），不能有文字、图标、图片、列表等高频内容。
-2. 不叠玻璃：侧栏 chrome 与主纸面 sheet 是并列兄弟，不互相嵌套；页内分段凹槽只是同一纸面上的浅色 tint，不是第二层材质。
+2. 不叠玻璃：侧栏 chrome 与主纸面 sheet 是并列兄弟，不互相嵌套；页内分段凹槽与侧栏行 tonal 选中态都只是所在面上的浅色 tint（分段胶囊 / 平台 tab / 筛选 chip 为预合成到 reading 的实色 tonal 填充），不是第二层材质。
 3. 承载正文的阅读面（表格、列表、输入、弹层、代码/导出区）一律实色。
 
 scene 提供静态光场。chrome 是侧栏填充（light 白 58% / dark #10192B 58%），sheet 是主纸面填充（light 白 76% / dark #141E2E 84%）。两者都有 1px highlight 亮边（light 白 80% / dark 白 8%）与 inset 0 1px 顶部高光。共同框架的两层投影按“纵向位移 / GPUI blur_radius / spread_radius”分别为 20/48/21 和 2/6/3 逻辑像素（light 5% + 3%，dark 30% + 18%）。扩展源矩形使四边均能通过后端的预裁剪。绘制时按设备像素裁出圆角框架外部的不相交区域，保留四角投影和面内透色。
@@ -324,7 +326,7 @@ scene 提供静态光场。chrome 是侧栏填充（light 白 58% / dark #10192B
 
 ## Shapes
 
-主/次按钮均 pill，输入 8px，列表可选背景 4px，内容面板 12px，框架 20px（仅外层，侧栏左角 + 纸面右角）。分段胶囊容器 20px 角（单行即 pill，换行时与内侧 pill 同心），内部选项均为 pill。形状区分可点与不可点：非交互的状态标签是 4px 角矩形，交互的筛选 chip 是 pill；虚线空态面板 8px。图标使用一个集合，优先 Kit 的 Lucide 资源；品牌独立复用仓库生成的蓝色 CCR mark，不重绘或染色。实际依赖/资源开销在构建时记录。主操作不使用 emoji 图标。
+主/次按钮均 pill，输入 8px，列表可选背景 4px，内容面板 12px，框架 20px（仅外层，侧栏左角 + 纸面右角）。分段胶囊容器 20px 角（单行即 pill，换行时与内侧 pill 同心），内部选项、平台文字 tab、筛选 chip 与侧栏行均为 pill，选中态统一使用无投影、无边框的主色调 tonal 填充与主色墨水（选中与未选中同一字重）。形状区分可点与不可点：非交互的状态标签是 4px 角矩形，交互的筛选 chip 是 pill；虚线空态面板 8px。图标使用一个集合，优先 Kit 的 Lucide 资源；品牌独立复用仓库生成的蓝色 CCR mark，不重绘或染色。实际依赖/资源开销在构建时记录。主操作不使用 emoji 图标。
 
 保留克制与柔和控件；数据列表不用 pill 包每一项。只有语义独立的弹层使用 8px 外角。
 
@@ -344,11 +346,14 @@ Group headings use the 12px muted role and a hairline; a group sits 12px
 below the previous row and its first row 4px below the heading. The brand row
 has 12px of breathing room above the first destination. The rail has 12px
 padding and 4px row gaps. Settings stays pinned above a 12px version line,
-separated from the routes by a hairline. Selection is a lifted translucent pill (68%, using light reading `#FFFFFF` /
-dark overlay `#202C42`, matching `tab_selected`) with an inset top highlight,
-primary text and icon and semibold weight, without an opaque border. Hover uses
-a 35% pill, pressed uses a 96% pill, and keyboard focus keeps an independent
-2px ring, so all states differ monotonically.
+separated from the routes by a hairline. Selection uses a Gemini-style primary
+tonal tint over `chrome` (treated as a tint like `tab-well`, not a second glass
+layer: light 6% / dark 16%), with primary text and icon, no drop shadow, no
+inset highlight rim, and no opaque border. Hover (light 2% / dark 6%), pressed
+(light 4% / dark 11%), and selected (light 6% / dark 16%) increase monotonically
+in tonal strength, both selected and unselected rows share the same medium
+weight (`500`) so labels never shift width, and keyboard focus keeps an
+independent 2px ring.
 Platform icons are neutral by default and show their identity color only on
 hover or selection; non-platform icons turn primary when selected.
 
@@ -391,7 +396,7 @@ The status bar keeps the actual environment/source label, a matching state dot,
 four numbered route shortcuts and a local HH:mm clock refreshed every 30 seconds.
 The status bar names the sole current execution environment. Local displays Ready. Its dot and text show not connected, connecting, connected, unreachable, host key approval required, or credentials missing. Connection failure retains the selected SSH host; it never exposes local destination data. The source configuration indicator inside local Overview still means configured, not successful data retrieval.
 
-平台目的地固定捕获的平台与环境。唯一 h1 为当前 tab 名，平台作为小号上下文；页头只含当前页动作。导航是按任务分组的文字 tab，选中项使用 reading pill、primary 文字与 toggled 语义，组间 16px 与装饰 hairline，组名只作无障碍名称。
+平台目的地固定捕获的平台与环境。唯一 h1 为当前 tab 名，平台作为小号上下文；页头只含当前页动作。导航是按任务分组的文字 tab，选中项使用无投影、无边框的主色调实色 tonal 填充（light 13% `#E2ECF5` / dark 16% `#293B50`，hover / pressed / 选中单调递增，与未选中同为 500 字重）、primary 墨水与 toggled 语义，组间 16px 与装饰 hairline，组名只作无障碍名称。
 
 组名「连接与设置」「定制」「活动」只作无障碍名称，页面不另画组标题。各平台只列出自己有的 tab，顺序固定：
 
@@ -484,7 +489,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 - **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；focus 显示 2px 环；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
 - **输入**：14px 文本、8px 角、border-control；focus/invalid 分别使用 focus/danger 与文字。支持组合输入、选区、复制粘贴、撤销与系统编辑键。密码遮蔽默认开启，明文不得进入截图或日志。
-- **导航**：当前选中以半透明浮起 pill（浅色 reading `#FFFFFF` / 深色 overlay `#202C42`，hover 35% / selected 68% / pressed 96%，与分段胶囊共用 `tab_selected` 基准色）、内顶高光、主色与字重表达，没有粗侧边条或不透明边框。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
+- **导航**：当前选中以侧栏 `chrome` 上的主色调 tonal tint（light hover 2% / pressed 4% / selected 6%；dark hover 6% / pressed 11% / selected 16%，不算第二层材质）加主色墨水表达，无投影、无内顶高光、无粗侧边条与不透明边框；选中与未选中保持同一字重（500），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
 - **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
 - **任务反馈**：queued/running/cancel_requested/terminal 状态可见。页内进度文本与可恢复错误优先，toast 不作为唯一结果渠道。取消请求不得立即写“已取消”。
 - **确认**：只用于不可逆/敏感操作的业务确认，列明对象和后果；普通导航与展开不用弹窗。确认区域挂载后将初始焦点转入真实决策按钮，即使此前焦点在侧栏；取消或离页后的延迟回调不得重新抢焦点。Tab/Shift+Tab 留在决定子树，Esc 返回安全状态，焦点回到触发者。测试须覆盖从外部焦点真实打开的路径，不能手动把焦点塞进确认框后声称初始转移通过。
@@ -492,7 +497,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 - **精确值行焦点**：Overview 精确值表默认收起；展开后最新在上，每段连续全零日（含单日）折叠为一行“MM-DD – MM-DD · no records (N days)”/“MM-DD – MM-DD · N 日无记录”，折叠行与日期行同样可聚焦。焦点句柄与显示行按同一顺序一一对应，第 i 个显示行对应表格第 i+1 个子项（表头为第 0 项）。真实行焦点始终显示预留的 2px ring 边框，跟随逻辑 focus，不由最后一次输入模态隐藏。Tab/Shift+Tab 同时 reveal 表格与外层页面中的当前行；UIA focused 或 headless bounds 通过不能替代原生可见边框验收。
 - **状态**：empty 说明原因并给已有下一步；loading 保留布局；error 显示可重试原因；unsupported 与未接入明确区分。演示 fixture 必须带“演示数据”标识，生产无伪造数字。
 - **状态标签（`badge::tag`）**：不可交互的 4px 角矩形，22px 高，12/500，1px edge，单行不换行；颜色只来自 `theme::tone_colors` 的五种语调，不用 Kit 的 Tag/Badge。文字本身传达状态，颜色不单独表意。只在异常或需要强调的状态上出现，不给每个列表项都套标签。
-- **筛选 chip（`badge::filter_chip`）**：可交互的 28px pill，12/400，toggled 语义表达选中，并沿用 `semantics::button` 的 disabled 与 tab stop。未选：透明底加 control border、辅助文字；选中：tab-selected 浮起面、轻阴影、primary semibold（600）；禁用：透明底、muted 文字、hairline 边，选中样式不得覆盖禁用色。不可选的来源由页面再加虚线边。点击后立即切换，无动画。
+- **筛选 chip（`badge::filter_chip`）**：可交互的 28px pill，12/500（选中与未选中同一字重，切换不跳动），toggled 语义表达选中，并沿用 `semantics::button` 的 disabled 与 tab stop。未选：透明底加 hairline 边、辅助文字，hover / pressed 步进至主色调 tonal 填充；选中：与分段胶囊共用主色调实色 tonal 填充（light 13% / dark 16%）、primary 墨水、无投影、无边框；禁用：透明底、muted 文字、hairline 边，选中样式不得覆盖禁用色。不可选的来源由页面再加虚线边。点击后立即切换，无动画。
 - **身份圆点（`badge::dot` / `hollow_dot` / `identity`）**：8px 实心圆，圆点旁必须有名称或状态文字。`hollow_dot` 是 1px 描边空心圆，表示 missing / not-read。`identity` 是身份圆点加平台名，身份色范围见 Colors。
 - **搜索框（`badge::search_field`）**：前缀 16px muted 的 search 图标，必须有 placeholder，固定宽 300px（合同范围 280–320px），8px 角；窄容器内不超出父宽。id 与 aria 由调用方给定。
 - **工具栏**：一行，筛选在左、操作在右，空间不足时换行，不出现全宽按钮。
