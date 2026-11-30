@@ -26,7 +26,7 @@ impl PlatformCard {
             Platform::Codex => (0x73aff4, 0x204f84, 0xa4d0ff),
             Platform::Grok => (0xa99bbb, 0x493e59, 0xd9cdea),
             Platform::Gemini => (0x60c9b4, 0x165c56, 0x96e8d9),
-            _ => (0x9ca8a8, 0x414f53, 0xc9d6d6),
+            _ => (0x96a4b8, 0x3d4b5c, 0xc3cdd9),
         };
         let p = palette(mode);
         let ink = if dark { night_ink } else { day_ink };

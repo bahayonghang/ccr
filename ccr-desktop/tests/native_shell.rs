@@ -123,9 +123,28 @@ async fn font_controls_select_independent_families_and_sizes_and_restore_after_r
         assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
         window.click("settings-nav-appearance", cx);
         window.click("theme-dark", cx);
+        assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
         assert_eq!(Theme::global(cx).font_family.as_ref(), "Fixture UI");
         assert_eq!(Theme::global(cx).mono_font_family.as_ref(), "Fixture Mono");
         assert_eq!(Theme::global(cx).font_size, gpui_kit::px(20.));
+        assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
+        window.click("theme-light", cx);
+        assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
+        assert_eq!(Theme::global(cx).font_family.as_ref(), "Fixture UI");
+        assert_eq!(Theme::global(cx).mono_font_family.as_ref(), "Fixture Mono");
+        assert_eq!(Theme::global(cx).font_size, gpui_kit::px(20.));
+        assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
+        window.click("theme-system", cx);
+        assert_eq!(Theme::global(cx).font_family.as_ref(), "Fixture UI");
+        assert_eq!(Theme::global(cx).mono_font_family.as_ref(), "Fixture Mono");
+        assert_eq!(Theme::global(cx).font_size, gpui_kit::px(20.));
+        assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
+        window.click("theme-dark", cx);
+        assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
+        assert_eq!(Theme::global(cx).font_family.as_ref(), "Fixture UI");
+        assert_eq!(Theme::global(cx).mono_font_family.as_ref(), "Fixture Mono");
+        assert_eq!(Theme::global(cx).font_size, gpui_kit::px(20.));
+        assert_eq!(Theme::global(cx).mono_font_size, gpui_kit::px(15.));
     })
     .unwrap_or_else(|e| panic!("sizes: {e}"));
     let path = root.path().join("desktop-gpui/preferences.json");
@@ -285,7 +304,7 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
         );
         assert_eq!(
             Theme::global(cx).colors.background,
-            gpui_kit::Hsla::from(gpui_kit::rgb(0x1d292c))
+            gpui_kit::Hsla::from(gpui_kit::rgb(0x18222f))
         );
         assert_eq!(
             gpui_kit::base::Theme::global(cx).tokens.colors,
@@ -293,13 +312,17 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
         );
         assert_eq!(
             Theme::global(cx).primary,
-            gpui_kit::Hsla::from(gpui_kit::rgb(0x85d5b1))
+            gpui_kit::Hsla::from(gpui_kit::rgb(0x82c0ff))
         );
         window.click("theme-light", cx);
         assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
         assert_eq!(
             Theme::global(cx).colors.background,
             gpui_kit::Hsla::from(gpui_kit::rgb(0xffffff))
+        );
+        assert_eq!(
+            Theme::global(cx).primary,
+            gpui_kit::Hsla::from(gpui_kit::rgb(0x1f6cb0))
         );
         assert_eq!(
             gpui_kit::base::Theme::global(cx).tokens.colors,

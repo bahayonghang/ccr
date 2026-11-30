@@ -223,67 +223,67 @@ pub struct Palette {
 pub fn palette(mode: ThemeMode) -> Palette {
     if mode.is_dark() {
         Palette {
-            field: [0x102b26, 0x25213d],
+            field: [0x0e1a2b, 0x1a1c38],
             material: MaterialTokens {
-                glows: [0x1f4a40, 0x3a2f66],
+                glows: [0x1c3a63, 0x2f2c66],
                 glow_alpha: 0.5,
-                chrome: (0x1d292c, 0.55),
-                sheet: (0x172225, 0.86),
+                chrome: (0x18233a, 0.55),
+                sheet: (0x141e2e, 0.84),
                 highlight: (0xffffff, 0.08),
-                tab_well: (0x10191b, 0.6),
+                tab_well: (0x0e1520, 0.6),
                 shadow_alpha: [0.30, 0.18],
             },
-            surface: 0x1d292c,
-            neutral: 0x10191b,
-            elevated: 0x172225,
-            overlay: 0x233033,
-            text: 0xf0f8f5,
-            secondary_text: 0xc5d5d0,
-            muted: 0x9fafa9,
-            subtle: 0x35474a,
-            control: 0x737b86,
-            focus: 0x9ce0c3,
-            primary: 0x85d5b1,
-            primary_hover: 0x9ce0c3,
-            primary_active: 0x70c49f,
-            on_primary: 0x10191b,
+            surface: 0x18222f,
+            neutral: 0x0e1520,
+            elevated: 0x141e2b,
+            overlay: 0x1f2a38,
+            text: 0xeaf0f7,
+            secondary_text: 0xc3cdd9,
+            muted: 0x9daaba,
+            subtle: 0x33415a,
+            control: 0x717c8b,
+            focus: 0xa9d2ff,
+            primary: 0x82c0ff,
+            primary_hover: 0x9dceff,
+            primary_active: 0x6ab0f5,
+            on_primary: 0x0b1524,
             output: 0xb9a4f4,
             success: 0x86efac,
             warning: 0xfcd34d,
             danger: 0xfca5a5,
-            info: 0x9bc4f5,
+            info: 0x6fd6e6,
         }
     } else {
         Palette {
-            field: [0xe7f6f1, 0xede7f8],
+            field: [0xe8f1ff, 0xecebfb],
             material: MaterialTokens {
-                glows: [0xbfeadb, 0xd9cdf5],
+                glows: [0xc7dcfb, 0xd9d6f6],
                 glow_alpha: 0.55,
                 chrome: (0xffffff, 0.58),
                 sheet: (0xffffff, 0.76),
                 highlight: (0xffffff, 0.8),
-                tab_well: (0xe7f1ee, 0.7),
+                tab_well: (0xe8eef6, 0.7),
                 shadow_alpha: [0.05, 0.03],
             },
             surface: 0xffffff,
-            neutral: 0xe7f1ee,
-            elevated: 0xf2f7f5,
-            overlay: 0xe3ece8,
-            text: 0x1e2932,
-            secondary_text: 0x404e59,
-            muted: 0x5c6b76,
-            subtle: 0xcedbd5,
-            control: 0x787f89,
-            focus: 0x002015,
-            primary: 0x156f4e,
-            primary_hover: 0x146a4a,
-            primary_active: 0x0f5d40,
+            neutral: 0xe8eef6,
+            elevated: 0xf3f6fb,
+            overlay: 0xe4ecf5,
+            text: 0x1b2633,
+            secondary_text: 0x3d4b5c,
+            muted: 0x5a6878,
+            subtle: 0xccd6e3,
+            control: 0x76808d,
+            focus: 0x0a1f3d,
+            primary: 0x1f6cb0,
+            primary_hover: 0x1c64a4,
+            primary_active: 0x175893,
             on_primary: 0xffffff,
             output: 0x6d4bd6,
             success: 0x166534,
             warning: 0x92400e,
             danger: 0xb91c1c,
-            info: 0x245cb3,
+            info: 0x0e6d7a,
         }
     }
 }
@@ -557,11 +557,11 @@ pub fn material(mode: ThemeMode, viewport: Size<Pixels>) -> Material {
     let m = p.material;
     let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
     let radius = width.min(height).max(1.) * 0.35;
-    let [mint, lavender] = glow_images(mode);
+    let [sky, periwinkle] = glow_images(mode);
     let black = Hsla::from(rgb(0));
     Material {
         scene: field(mode),
-        glows: [(mint, 0.12, 0.18), (lavender, 0.88, 0.85)].map(|(image, x, y)| Glow {
+        glows: [(sky, 0.12, 0.18), (periwinkle, 0.88, 0.85)].map(|(image, x, y)| Glow {
             origin: point(px(width * x - radius), px(height * y - radius)),
             diameter: px(radius * 2.),
             image: image.clone(),
@@ -862,9 +862,9 @@ mod tests {
         for (mode, peaks) in [
             (
                 ThemeMode::Light,
-                [[219u8, 234, 191, 140], [245, 205, 217, 140]],
+                [[251u8, 220, 199, 140], [246, 214, 217, 140]],
             ),
-            (ThemeMode::Dark, [[64, 74, 31, 128], [102, 47, 58, 128]]),
+            (ThemeMode::Dark, [[99, 58, 28, 128], [102, 44, 47, 128]]),
         ] {
             let scene = material(mode, size(px(1280.), px(800.)));
             for (glow, peak) in scene.glows.iter().zip(peaks) {
@@ -1098,6 +1098,7 @@ mod tests {
                 Platform::Codex,
                 Platform::Grok,
                 Platform::Gemini,
+                Platform::OpenCode,
             ] {
                 let card = platform_card::PlatformCard::new(platform, mode);
                 for scene in scene_samples(mode) {
@@ -1199,6 +1200,65 @@ mod tests {
             let nav = nav_colors(mode);
             assert!(nav.hover.a < nav.selected.a && nav.selected.a < nav.pressed.a);
             assert!(nav.rim.inset);
+        }
+    }
+
+    fn hue_degrees(color: u32) -> f64 {
+        let hsla = Hsla::from(rgb(color));
+        (f64::from(hsla.h) * 360.).rem_euclid(360.)
+    }
+
+    fn hue_distance(a: f64, b: f64) -> f64 {
+        let delta = (a - b).abs().rem_euclid(360.);
+        delta.min(360. - delta)
+    }
+
+    #[test]
+    fn primary_and_field_stay_in_blue_hue_family_and_info_separates_from_primary() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let p = palette(mode);
+            for (role, color) in [
+                ("primary", p.primary),
+                ("primary_hover", p.primary_hover),
+                ("primary_active", p.primary_active),
+                ("field_start", p.field[0]),
+                ("glow_primary", p.material.glows[0]),
+            ] {
+                let hue = hue_degrees(color);
+                assert!(
+                    (200.0..=235.0).contains(&hue),
+                    "{mode:?} {role} #{color:06x} hue {hue:.1}° escaped blue range 200°..=235°"
+                );
+            }
+            let field_mid = over(p.field[0], p.field[1], 0.5);
+            let mid_hue = hue_degrees(field_mid);
+            assert!(
+                (200.0..=235.0).contains(&mid_hue),
+                "{mode:?} field_mid #{field_mid:06x} hue {mid_hue:.1}° escaped blue range 200°..=235°"
+            );
+            let field_end_hue = hue_degrees(p.field[1]);
+            assert!(
+                (230.0..=250.0).contains(&field_end_hue),
+                "{mode:?} field_end #{:06x} hue {field_end_hue:.1}° escaped periwinkle range 230°..=250°",
+                p.field[1]
+            );
+            let primary_hue = hue_degrees(p.primary);
+            let info_hue = hue_degrees(p.info);
+            let info_sep = hue_distance(info_hue, primary_hue);
+            assert!(
+                info_sep >= 18.0,
+                "{mode:?} info #{:06x} ({info_hue:.1}°) too close to primary #{:06x} ({primary_hue:.1}°): {info_sep:.1}° < 18°",
+                p.info,
+                p.primary
+            );
+            let success_hue = hue_degrees(p.success);
+            let success_sep = hue_distance(info_hue, success_hue);
+            assert!(
+                success_sep >= 35.0,
+                "{mode:?} info #{:06x} ({info_hue:.1}°) drifted toward success #{:06x} ({success_hue:.1}°): {success_sep:.1}° < 35°",
+                p.info,
+                p.success
+            );
         }
     }
 }
