@@ -1,7 +1,7 @@
 # GPUI 运行概览滚动性能基线与归因分析（#260 / #261）
 
-> 关联 Spec：[Spec #260](https://github.com/bahayonghang/ccr/issues/260) · Ticket：[概览滚动 01 #261](https://github.com/bahayonghang/ccr/issues/261)  
-> 阶段：修复前基线（Pre-fix Baseline）· 采集类型：**Windows 11 原生 Release 实测**  
+> 关联 Spec：[Spec #260](https://github.com/bahayonghang/ccr/issues/260) · Tickets：[01 #261](https://github.com/bahayonghang/ccr/issues/261) · [02 #262](https://github.com/bahayonghang/ccr/issues/262) · [03 #263](https://github.com/bahayonghang/ccr/issues/263) · [04 #264](https://github.com/bahayonghang/ccr/issues/264) · [05 #265](https://github.com/bahayonghang/ccr/issues/265) · [06 #266](https://github.com/bahayonghang/ccr/issues/266) · [07 #267](https://github.com/bahayonghang/ccr/issues/267)  
+> 阶段：修复前基线 → 分阶段对照 → 最终原生复测与视觉验收（`#267` 性能门禁 **`GATE_FAILED`**，视觉验收 **PASS**）· 采集类型：**Windows 11 原生 Release 实测**  
 > 路径脱敏说明：所有夹具目录均位于仓库与个人目录之外的「隔离临时目录」，以下文档与代码均不包含真实用户数据或本机系统用户名。
 
 ---
@@ -76,7 +76,7 @@ $env:CCR_GPUI_FRAME_DIAGNOSTICS = "1"
 
 ### 2.3 诊断 A/B 开关零开销边界
 
-实现文件：[`ccr-desktop/src/frame_diagnostics.rs`](../../ccr-desktop/src/frame_diagnostics.rs)（`DIAG_DISABLE_ENV_VAR = "CCR_GPUI_DIAG_DISABLE"`），挂载点：[`ccr-desktop/src/shell/mod.rs`](../../ccr-desktop/src/shell/mod.rs)、[`ccr-desktop/src/features/overview/header.rs`](../../ccr-desktop/src/features/overview/header.rs)、[`ccr-desktop/src/features/overview/mod.rs`](../../ccr-desktop/src/features/overview/mod.rs)。
+实现文件：[`ccr-desktop/src/frame_diagnostics.rs`](../../ccr-desktop/src/frame_diagnostics.rs)（`DIAG_DISABLE_ENV_VAR = "CCR_GPUI_DIAG_DISABLE"`），挂载点：[`ccr-desktop/src/shell/mod.rs`](../../ccr-desktop/src/shell/mod.rs)、[`ccr-desktop/src/shell/sidebar.rs`](../../ccr-desktop/src/shell/sidebar.rs)、[`ccr-desktop/src/shell/status.rs`](../../ccr-desktop/src/shell/status.rs)、[`ccr-desktop/src/features/overview/header.rs`](../../ccr-desktop/src/features/overview/header.rs)、[`ccr-desktop/src/features/overview/mod.rs`](../../ccr-desktop/src/features/overview/mod.rs)。
 
 - 当 `CCR_GPUI_FRAME_DIAGNOSTICS` 未开启时，`frame_diagnostics::overrides()` 在 `if !enabled()` 直接短路返回全 `false`，不读取 `CCR_GPUI_DIAG_DISABLE` 环境变量、不分配内存、不改变默认外观与行为（已由单测 `diag_overrides_require_diagnostics_enabled_and_parse_known_layers` 覆盖）。
 - A/B 消融保持页面几何尺寸不变（如禁用 `chrome` 时保留等宽侧栏与 28px 状态栏占位、禁用 `material` 时保留 `inset` 与边框宽度），保证同口径对比。
@@ -275,4 +275,96 @@ $env:CCR_GPUI_FRAME_DIAGNOSTICS = "1"
 - 90D 收起 · 热力图：`samples=30 p50=13.91ms p95=15.47ms max=16.21ms` / `samples=41 p50=13.94ms p95=16.00ms max=16.30ms` / `samples=41 p50=13.79ms p95=14.64ms max=15.09ms` / `samples=41 p50=13.81ms p95=16.11ms max=17.82ms` / `samples=41 p50=13.73ms p95=14.86ms max=15.31ms`
 - 90D 收起 · 洞察行：`samples=30 p50=14.30ms p95=15.77ms max=15.97ms` / `samples=41 p50=14.63ms p95=16.38ms max=19.40ms` / `samples=41 p50=14.00ms p95=15.25ms max=16.16ms` / `samples=41 p50=13.98ms p95=15.54ms max=16.31ms` / `samples=41 p50=14.10ms p95=15.44ms max=16.17ms`
 - 90D 精确值表展开 · KPI：`samples=27 p50=25.53ms p95=33.29ms max=33.43ms` / `samples=36 p50=24.66ms p95=34.19ms max=36.44ms` / `samples=40 p50=22.88ms p95=26.22ms max=27.66ms` / `samples=41 p50=23.38ms p95=24.92ms max=26.01ms` / `samples=41 p50=22.43ms p95=24.16ms max=26.61ms` / `samples=40 p50=23.69ms p95=25.71ms max=29.06ms` / `samples=41 p50=22.47ms p95=25.98ms max=27.02ms`
+
+> 注（`gpui-pre 0.3.9` `LensBar` 缓存边界）：工具栏挂载的 `LensBar`（平台页与非嵌入式目的地）通过 `Shell::toolbar()` 以 `.cached(...)` 隔离并已由无头集成测试验证零重渲染；嵌入式 `LensBar`（运行概览等 4 个页面）位于纵滚容器 `overview-root` 内部，而 `gpui-pre` 的 `ViewElementCacheKey` 以 `bounds` 为键，滚动期间 `bounds.origin.y` 每帧变化，因此嵌入式位置无法从 `.cached()` 获益（且仅含 2 个胶囊按钮，每帧成本极小）。
+
+---
+
+## 8. Stage 04（#262 + #263 + #264 热力图静态格合并绘制与横轴锁定）实测对照
+
+> 关联提交：`d817431edcb6ad91c36bef7a6e170af30afe56db`（`perf(概览): ⚡ 合并热力图静态格绘制并锁定横向容器滚轮轴向 #264`）  
+> Release 构建：`ccr-desktop/target/release/ccr-gpui.exe`（62,565,376 字节，SHA-256 `bf7e9b731b7440207464c4ae2d09aa1ec8cd5d7a55d9ade009b68fdf859c8956`），同机 Windows 11 Build 26300、120 DPI、空载 CPU 采集。
+
+### 8.1 Stage 04 vs Stage 03 / 基线对比
+
+| 场景（1280 × 800, 14px, 浅色中文） | 基线 #261 (p50 / p95 / max) | Stage 03 #263 (p50 / p95) | Stage 04 #264 (p50 / p95 / max) | 相对 Stage 03 / 基线变化 |
+| --- | --- | --- | --- | --- |
+| 7D · 收起 · KPI 带 | 8.73 / 9.64 / 11.25 ms | 8.24 / 9.41 ms | **7.26** / 8.07 / 8.98 ms（236 样本） | -0.98 ms / **-1.47 ms (-16.8%)** |
+| 7D · 收起 · 热力图 | 9.38 / 10.70 / 11.46 ms | 8.29 / 9.21 ms | **7.35** / 8.06 / 10.19 ms（195 样本） | -0.94 ms / **-2.03 ms (-21.6%)** |
+| 7D · 收起 · 洞察行 | 8.87 / 9.50 / 10.16 ms | 8.36 / 9.41 ms | **7.43** / 8.36 / 10.57 ms（195 样本） | -0.93 ms / **-1.44 ms (-16.2%)** |
+| 90D · 收起 · KPI 带 | 14.14 / 15.20 / 16.22 ms | 14.56 / 16.19 ms | **12.87** / 14.05 / 16.94 ms（235 样本） | -1.69 ms / **-1.27 ms (-9.0%)** |
+| 90D · 收起 · 热力图 | 14.20 / 15.11 / 16.48 ms | 13.81 / 15.47 ms | **12.47** / 13.34 / 14.86 ms（195 样本） | -1.34 ms / **-1.73 ms (-12.2%)** |
+| 90D · 收起 · 洞察行 | 14.11 / 15.09 / 17.07 ms | 14.10 / 15.54 ms | **13.18** / 14.39 / 16.60 ms（194 样本） | -0.92 ms / **-0.93 ms (-6.6%)** |
+| 90D · 精确值表展开 · KPI 带 | 23.31 / 25.24 / 28.29 ms | 23.38 / 25.98 ms | **22.10** / 24.15 / 29.36 ms（276 样本） | -1.28 ms / **-1.21 ms (-5.2%)** |
+
+> 归因说明：取消 53 个周列 flex 容器并把 L0 空格合并进单次 `Canvas` 绘制后，7D 与 90D 均回收约 `0.9–1.7 ms`（在密集夹具 365 天中有 344 天为保留独立元素的活跃格、仅 21 天为 L0 空格的极端高压下仍可见显著下降，普通稀疏用户数据上收益会更大）。
+
+### 8.2 Stage 04 逐窗原始探针输出（空载 CPU）
+
+- 7D 收起 · KPI：`samples=31 p50=6.93ms p95=8.83ms max=8.98ms` / `samples=41 p50=7.26ms p95=7.82ms max=7.92ms` / `samples=41 p50=6.77ms p95=7.75ms max=7.82ms` / `samples=41 p50=7.21ms p95=7.69ms max=7.92ms` / `samples=41 p50=7.41ms p95=8.16ms max=8.43ms` / `samples=41 p50=7.34ms p95=8.07ms max=8.14ms`（尾窗 `samples=6 p50=8.00ms p95=8.33ms max=8.33ms`）
+- 7D 收起 · 热力图：`samples=31 p50=7.51ms p95=8.06ms max=8.51ms` / `samples=41 p50=7.74ms p95=8.83ms max=10.19ms` / `samples=41 p50=7.35ms p95=8.33ms max=8.86ms` / `samples=41 p50=7.26ms p95=7.83ms max=8.16ms` / `samples=41 p50=7.24ms p95=7.71ms max=7.84ms`（尾窗 `samples=7 p50=6.50ms p95=7.11ms max=7.11ms`）
+- 7D 收起 · 洞察行：`samples=31 p50=7.43ms p95=8.36ms max=8.40ms` / `samples=41 p50=7.22ms p95=8.44ms max=8.51ms` / `samples=41 p50=7.22ms p95=7.95ms max=8.30ms` / `samples=41 p50=7.60ms p95=7.98ms max=10.57ms` / `samples=41 p50=7.44ms p95=8.49ms max=8.78ms`（尾窗 `samples=7 p50=7.74ms p95=8.78ms max=8.78ms`）
+- 90D 收起 · KPI：`samples=30 p50=13.00ms p95=14.05ms max=14.43ms` / `samples=41 p50=12.86ms p95=13.61ms max=14.51ms` / `samples=41 p50=12.79ms p95=14.34ms max=16.94ms` / `samples=41 p50=13.10ms p95=14.24ms max=14.89ms` / `samples=41 p50=12.73ms p95=13.85ms max=14.03ms` / `samples=41 p50=12.87ms p95=13.77ms max=14.45ms`（尾窗 `samples=7 p50=12.85ms p95=13.42ms max=13.42ms`）
+- 90D 收起 · 热力图：`samples=31 p50=12.38ms p95=13.34ms max=13.52ms` / `samples=41 p50=12.47ms p95=13.75ms max=14.86ms` / `samples=41 p50=12.44ms p95=13.14ms max=13.54ms` / `samples=41 p50=12.47ms p95=13.29ms max=13.70ms` / `samples=41 p50=12.66ms p95=13.64ms max=14.30ms`（尾窗 `samples=7 p50=12.27ms p95=14.22ms max=14.22ms`）
+- 90D 收起 · 洞察行：`samples=30 p50=13.00ms p95=14.80ms max=16.60ms` / `samples=41 p50=13.39ms p95=14.66ms max=15.33ms` / `samples=41 p50=13.61ms p95=14.21ms max=14.56ms` / `samples=41 p50=13.18ms p95=14.27ms max=14.34ms` / `samples=41 p50=12.98ms p95=14.39ms max=15.10ms`（尾窗 `samples=8 p50=13.01ms p95=14.04ms max=14.04ms`）
+- 90D 精确值表展开 · KPI：`samples=31 p50=22.48ms p95=25.20ms max=29.36ms` / `samples=40 p50=22.10ms p95=23.83ms max=27.18ms` / `samples=41 p50=21.97ms p95=24.02ms max=25.21ms` / `samples=41 p50=22.17ms p95=25.09ms max=26.04ms` / `samples=41 p50=21.97ms p95=23.45ms max=24.91ms` / `samples=41 p50=22.01ms p95=24.15ms max=24.77ms` / `samples=41 p50=22.20ms p95=24.92ms max=26.94ms`（尾窗 `samples=6 p50=23.80ms p95=27.57ms max=27.57ms`）
+
+---
+
+## 9. Final（#267 终版全阶段汇总、门禁判定与后续 Spec 建议）
+
+> 最终提交：`9c759a37`（合入 `#261–#266` 与双轴代码审查返修，移除生产路径 `OverviewProbe` 中间层并加固滚动轴向与 tonal 对比度）  
+> Release 构建：`ccr-desktop/target/release/ccr-gpui.exe`（62,541,312 字节，SHA-256 `2dd3080568ef664d3d24fa5ab3141caf77254507538106c1caac7a203d04a8b2`），同机 Windows 11 Build 26300、120 DPI、热稳定空载 CPU 采集。
+
+### 9.1 全阶段汇总对照表（VERIFIED，1280 × 800, 120 DPI, 40 ticks/s）
+
+| 场景（14px, 浅色中文） | 基线 #261 (p50 / p95 / max) | Stage 02 #262 (p50 / p95) | Stage 03 #263 (p50 / p95) | Stage 04 #264 (p50 / p95) | **Final #267 (`9c759a37`) (p50 / p95 / max)** | 相对基线变化 (p50 / p95) | 门槛判定（p95≤8 / max≤16.7） |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **7D · 收起 · KPI 带** | 8.73 / 9.64 / 11.25 ms | 9.16 / 9.95 ms | 8.24 / 9.41 ms | 7.26 / 8.07 ms | **7.28 / 7.89 / 11.89 ms**（242 样本） | **-16.6% / -18.2%** | **PASS**（p95 ≤ 8 & max ≤ 16.7） |
+| **7D · 收起 · 热力图** | 9.38 / 10.70 / 11.46 ms | 9.39 / 10.25 ms | 8.29 / 9.21 ms | 7.35 / 8.06 ms | **7.30 / 7.86 / 9.07 ms**（202 样本） | **-22.2% / -26.5%** | **PASS**（p95 ≤ 8 & max ≤ 16.7） |
+| **7D · 收起 · 洞察行** | 8.87 / 9.50 / 10.16 ms | 10.02 / 12.22 ms | 8.36 / 9.41 ms | 7.43 / 8.36 ms | **7.33 / 8.05 / 8.91 ms**（203 样本） | **-17.4% / -15.3%** | p95 超 +0.05 ms（max PASS） |
+| **7D · 展开 · KPI 带** | 9.67 / 10.53 / 12.17 ms | — | — | — | **8.23 / 8.76 / 10.13 ms**（282 样本） | **-14.9% / -16.8%** | p95 超 +0.76 ms（max PASS） |
+| **90D · 收起 · KPI 带** | 14.14 / 15.20 / 16.22 ms | 15.38 / 16.58 ms | 14.56 / 16.19 ms | 12.87 / 14.05 ms | **12.77 / 13.76 / 16.07 ms**（242 样本） | **-9.7% / -9.5%** | **p95 超 +5.76 ms**（max PASS） |
+| **90D · 收起 · 热力图** | 14.20 / 15.11 / 16.48 ms | 14.16 / 14.94 ms | 13.81 / 15.47 ms | 12.47 / 13.34 ms | **12.66 / 13.50 / 15.58 ms**（203 样本） | **-10.8% / -10.7%** | **p95 超 +5.50 ms**（max PASS） |
+| **90D · 收起 · 洞察行** | 14.11 / 15.09 / 17.07 ms | 14.55 / 15.99 ms | 14.10 / 15.54 ms | 13.18 / 14.39 ms | **12.64 / 13.92 / 14.68 ms**（202 样本） | **-10.4% / -7.8%** | **p95 超 +5.92 ms**（max PASS） |
+| **90D · 展开 · KPI 带** | 23.31 / 25.24 / 28.29 ms | 24.37 / 26.27 ms | 23.38 / 25.98 ms | 22.10 / 24.15 ms | **21.76 / 23.86 / 25.33 ms**（282 样本） | **-6.6% / -5.5%** | **p95 与 max 双超限** |
+
+> 补充对照记录：在 6 分钟 Release thin-LTO 编译刚结束、笔记本尚未热回落的即时试跑中，同二进制测得 7D KPI p50 `8.17 ms` / 90D KPI p50 `13.88 ms`；在完成截图并热稳定空载后复采，稳定复现上述表格结果（且与审查前 `d48fe4ab` 空载运行 `7.28 / 7.53 / 7.56 ms` 与 `13.17 / 13.08 / 13.00 ms` 一致，移除 `OverviewProbe` 后 7D 与 90D 进一步略有改善）。所有 8 个场景中 `body_pixel_diff_mid = 0.3149–0.3809`、`sidebar_pixel_diff_mid = 0.0000`。
+
+### 9.2 Final（`9c759a37`）逐窗原始探针输出
+
+- **7D · 收起 · KPI 带（242 样本）**：`samples=26 p50=7.33ms p95=8.08ms max=8.47ms` / `samples=41 p50=7.28ms p95=7.68ms max=7.96ms` / `samples=41 p50=7.28ms p95=7.70ms max=7.72ms` / `samples=41 p50=7.41ms p95=8.37ms max=8.81ms` / `samples=41 p50=7.28ms p95=7.92ms max=8.53ms` / `samples=41 p50=7.16ms p95=7.48ms max=11.89ms` / `samples=11 p50=7.34ms p95=7.89ms max=7.89ms`
+- **7D · 收起 · 热力图（202 样本）**：`samples=26 p50=7.22ms p95=7.98ms max=8.13ms` / `samples=41 p50=7.19ms p95=7.56ms max=7.75ms` / `samples=41 p50=7.34ms p95=7.86ms max=8.22ms` / `samples=41 p50=7.23ms p95=7.77ms max=9.07ms` / `samples=41 p50=7.30ms p95=7.80ms max=8.36ms` / `samples=12 p50=7.31ms p95=8.10ms max=8.10ms`
+- **7D · 收起 · 洞察行（203 样本）**：`samples=27 p50=7.33ms p95=7.96ms max=8.24ms` / `samples=41 p50=7.13ms p95=8.05ms max=8.08ms` / `samples=41 p50=7.33ms p95=8.21ms max=8.91ms` / `samples=41 p50=7.17ms p95=7.64ms max=7.96ms` / `samples=41 p50=6.99ms p95=7.89ms max=8.04ms` / `samples=12 p50=7.95ms p95=8.57ms max=8.57ms`
+- **7D · 精确值表展开 · KPI 带（282 样本）**：`samples=26 p50=8.52ms p95=8.91ms max=9.18ms` / `samples=41 p50=8.04ms p95=8.37ms max=8.56ms` / `samples=41 p50=8.03ms p95=8.60ms max=8.67ms` / `samples=41 p50=7.91ms p95=9.00ms max=9.35ms` / `samples=41 p50=8.25ms p95=9.12ms max=10.13ms` / `samples=41 p50=8.23ms p95=8.69ms max=8.76ms` / `samples=41 p50=8.26ms p95=8.76ms max=9.24ms` / `samples=10 p50=8.08ms p95=8.63ms max=8.63ms`
+- **90D · 收起 · KPI 带（242 样本）**：`samples=26 p50=12.97ms p95=13.76ms max=13.78ms` / `samples=41 p50=12.77ms p95=14.40ms max=16.07ms` / `samples=41 p50=12.66ms p95=13.26ms max=13.36ms` / `samples=41 p50=12.81ms p95=14.01ms max=14.79ms` / `samples=41 p50=12.59ms p95=13.33ms max=13.39ms` / `samples=41 p50=12.70ms p95=13.31ms max=13.68ms` / `samples=11 p50=13.42ms p95=14.60ms max=14.60ms`
+- **90D · 收起 · 热力图（203 样本）**：`samples=26 p50=12.74ms p95=13.55ms max=15.58ms` / `samples=42 p50=12.46ms p95=13.07ms max=13.30ms` / `samples=41 p50=12.19ms p95=12.93ms max=13.01ms` / `samples=41 p50=12.32ms p95=13.50ms max=13.76ms` / `samples=41 p50=12.83ms p95=13.35ms max=14.14ms` / `samples=12 p50=12.66ms p95=15.19ms max=15.19ms`
+- **90D · 收起 · 洞察行（202 样本）**：`samples=26 p50=12.75ms p95=14.56ms max=14.68ms` / `samples=41 p50=12.64ms p95=13.62ms max=13.75ms` / `samples=41 p50=12.28ms p95=13.92ms max=13.99ms` / `samples=41 p50=12.39ms p95=13.58ms max=13.98ms` / `samples=41 p50=12.94ms p95=13.92ms max=14.49ms` / `samples=12 p50=12.52ms p95=13.71ms max=13.71ms`
+- **90D · 精确值表展开 · KPI 带（282 样本）**：`samples=26 p50=21.38ms p95=23.90ms max=25.07ms` / `samples=41 p50=21.60ms p95=23.05ms max=24.65ms` / `samples=41 p50=21.89ms p95=24.15ms max=24.98ms` / `samples=41 p50=21.41ms p95=22.31ms max=22.99ms` / `samples=41 p50=22.12ms p95=23.86ms max=25.33ms` / `samples=41 p50=21.56ms p95=23.57ms max=23.83ms` / `samples=41 p50=21.79ms p95=23.35ms max=24.32ms` / `samples=10 p50=21.76ms p95=23.86ms max=23.86ms`
+
+### 9.3 门禁结论（`GATE_FAILED`）与后续 Spec 建议
+
+- **结论**：按 Spec `#260` 与 `#267` 约定，持续滚轮门槛为 **7D 与 90D 均满足稳态 `p95 ≤ 8.0 ms && max ≤ 16.7 ms`**。本轮实施使 7D KPI/热力图降至 `p95 7.86–7.89 ms`、全部 6 组收起场景的 `max` 全部压入 `16.7 ms` 以内，但 **90D 收起 `p95` 仍在 `13.50–13.92 ms`**（超限 `+5.50..+5.92 ms`）、7D 洞察行 `p95 8.05 ms`、90D 展开精确值表 `p95 23.86 ms / max 25.33 ms`，因此如实标注 **`GATE_FAILED`**，保持 `#267` 与 `#260` 打开，不宣称性能目标已达成。
+- **结构性原因（VERIFIED）**：`#261` 四层联合消融已提前证实，即使同时关闭 `chrome + heatmap + insights + material`，90D 基线仍高达 `p50 9.09 ms / p95 9.69 ms`（相对 7D 净增 `+5.17 ms`），且在密集夹具中 344 个活跃热力格（Spec `#264` 要求保留独立 id/tooltip/a11y 元素）与首屏外洞察行每帧仍进入全页 Taffy 布局/绘制树。上述结构项均超出 `#260` 的明确范围边界（禁止页面虚拟化与替换图表为非交互节点）。
+- **后续 Spec 拆分建议**：
+  1. **逐日堆叠图 + 平台带 Sparkline 画布化（预计回收 ~4.5–5.2 ms on 90D）**：将 90D 逐日堆叠柱图（~450 个带 tooltip 闭包的 div 节点）与 4 路 90D sparkline（360 个柱体 div）改由单次 `Canvas` 批量绘制，指针悬停时按 `bounds` 反算日期索引驱动单个动态 tooltip 浮层，键盘阅读走现有精确值表。
+  2. **热力图全格单画布 + 命中测试（预计密集数据下再回收 ~1.5–2.0 ms）**：在保持容器摘要 `aria_label` 与悬浮日期 tooltip 不变的前提下，将 344 个活跃格一并合入 `Canvas` 绘制，通过鼠标命中坐标按需渲染当前格 tooltip（或键盘聚焦进入摘要/明细视图）。
+  3. **精确值表虚拟化（预计 90D 展开态回收 ~8–9 ms）**：将 `overview-exact-table` 改为 `uniform_list` 虚拟行列表，保持 `max_h(240px)` 下恒定 O(可见行数) 布局成本。
+  4. **洞察行与大卡片子树缓存 / 视口裁剪（预计回收 ~0.9–1.2 ms）**：在 `gpui-pre` 下为不随横向变化的卡片引入固定局部坐标隔离或滚出视口时的轻量占位高度，同时补采 Windows PresentMon / PIX 的 GPU 侧帧耗时对照（当前 `material` GPU 侧为 `NOT_PROVEN`）。
+
+---
+
+## 10. #267 原生视觉验收矩阵与截图索引（VERIFIED，视觉项全部通过）
+
+归档目录：[`gpui-overview-scroll-260/`](./gpui-overview-scroll-260/)（共 22 张 Windows 11 Release `PrintWindow` 原生 WebP 截图，修复前 6 张对应基线 `a17b0e3e`，修复后 16 张对应终版 `9c759a37`）。
+
+| 验收维度 | 覆盖截图 | 实测结论 |
+| --- | --- | --- |
+| **1280×800 浅色中文 · 首页（失焦 / 获焦对照）** | [`before-overview-1280-light-zh.webp`](./gpui-overview-scroll-260/before-overview-1280-light-zh.webp) → [`after-overview-1280-light-zh.webp`](./gpui-overview-scroll-260/after-overview-1280-light-zh.webp) / [`after-overview-1280-light-zh-focus.webp`](./gpui-overview-scroll-260/after-overview-1280-light-zh-focus.webp) | **PASS**：`运行概览` 与 `7D` 胶囊由浮起白底+外阴影改为实色 tonal `#E0EAF4` + 主色字、无边框无投影；启动时 `focus_main` 落在 `运行概览` 上显示独立焦点环，失焦后焦点环消失 |
+| **1280×800 深色英文 / 浅色英文 / 深色中文** | [`before-overview-1280-dark-en.webp`](./gpui-overview-scroll-260/before-overview-1280-dark-en.webp) → [`after-overview-1280-dark-en.webp`](./gpui-overview-scroll-260/after-overview-1280-dark-en.webp) · [`after-overview-1280-light-en.webp`](./gpui-overview-scroll-260/after-overview-1280-light-en.webp) · [`after-overview-1280-dark-zh.webp`](./gpui-overview-scroll-260/after-overview-1280-dark-zh.webp) | **PASS**：双主题、中英文下侧栏选中行、分段胶囊、分组无 hairline 与间距均清晰无裁切 |
+| **960×640 最小窗口 · 浅中 / 深英** | [`before-overview-960-light-zh.webp`](./gpui-overview-scroll-260/before-overview-960-light-zh.webp) → [`after-overview-960-light-zh.webp`](./gpui-overview-scroll-260/after-overview-960-light-zh.webp) · [`after-overview-960-dark-en.webp`](./gpui-overview-scroll-260/after-overview-960-dark-en.webp) | **PASS**：侧栏分组紧凑合理，`设置` 顶部 hairline 固定在 `CCR 7.5.1` 上方且修复了旧图 `用量` 半裁切；平台带第 5 列按设计横向滚动 |
+| **53 周热力图与洞察行（滚至中下屏）** | [`after-heatmap-1280-light-zh.webp`](./gpui-overview-scroll-260/after-heatmap-1280-light-zh.webp) · [`after-heatmap-1280-dark-en.webp`](./gpui-overview-scroll-260/after-heatmap-1280-dark-en.webp) · [`after-heatmap-960-light-zh.webp`](./gpui-overview-scroll-260/after-heatmap-960-light-zh.webp) · [`after-heatmap-960-dark-en.webp`](./gpui-overview-scroll-260/after-heatmap-960-dark-en.webp) | **PASS**：合并绘制后的 L0 空格与 1–4 档活跃格对齐无偏移，星期标签、图例、摘要及 `按小时/模型` 胶囊在宽窄与深浅主题均清晰 |
+| **分段胶囊页（MCP 管理）与平台文字 tab（Claude Code）** | [`before-mcp-1280-light-zh.webp`](./gpui-overview-scroll-260/before-mcp-1280-light-zh.webp) → [`after-mcp-1280-light-zh.webp`](./gpui-overview-scroll-260/after-mcp-1280-light-zh.webp)；[`before-platform-1280-light-zh.webp`](./gpui-overview-scroll-260/before-platform-1280-light-zh.webp) → [`after-platform-1280-light-zh.webp`](./gpui-overview-scroll-260/after-platform-1280-light-zh.webp)；[`before-platform-960-dark-en.webp`](./gpui-overview-scroll-260/before-platform-960-dark-en.webp) → [`after-platform-960-dark-en.webp`](./gpui-overview-scroll-260/after-platform-960-dark-en.webp) | **PASS**：`MCP 管理` 与 `工作台/Workbench` 均统一为无阴影无边框 tonal 填充，平台身份色图标规则保持不变 |
+| **独立键盘焦点环（浅 / 深）** | [`after-platform-1280-light-zh-focus.webp`](./gpui-overview-scroll-260/after-platform-1280-light-zh-focus.webp) · [`after-platform-1280-dark-en-focus.webp`](./gpui-overview-scroll-260/after-platform-1280-dark-en-focus.webp) | **PASS**：Tab 聚焦至 `Grok` 时呈现独立 2px 高对比度焦点环，与 `Claude Code` 的 tonal 选中态清晰区分 |
+
 
