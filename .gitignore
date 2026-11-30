@@ -212,3 +212,5 @@ ccr-ui/src-tauri/bin/
 /.trellis/research/archive/2026-10/10-12-tui-profile-workbench/research/render-cells/grok-zh-latte-200x50.json
 /.trellis/research/archive/2026-10/10-12-tui-profile-workbench/research/render-cells/grok-zh-mocha-200x50.json
 /.trellis/research/archive/2026-11/10-17-gpui-desktop/research/migration-inventory.json
+
+reports/
