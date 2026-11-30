@@ -17,6 +17,7 @@ impl Shell {
             Err(_) => {
                 self.preferences_failed = true;
                 self.reveal_preferences_after_save = false;
+                self.notify_chrome(cx);
                 cx.notify();
             }
         }
@@ -50,6 +51,7 @@ impl Shell {
             Err(_) => {
                 self.preferences_failed = true;
                 self.reveal_preferences_after_save = false;
+                self.notify_chrome(cx);
                 cx.notify();
             }
         }
@@ -85,6 +87,7 @@ impl Shell {
                 self.reveal_preferences_after_save = false;
             }
         }
+        self.notify_chrome(cx);
         cx.notify();
     }
 
@@ -106,6 +109,7 @@ impl Shell {
         cx.set_menus(vec![gpui_kit::Menu::new("CCR").items([
             gpui_kit::MenuItem::action(text(cx, "Quit CCR", "退出 CCR"), close::Quit),
         ])]);
+        self.notify_chrome(cx);
         cx.refresh_windows();
     }
 
@@ -147,6 +151,7 @@ impl Shell {
                                     this.reveal_preferences_after_save = false;
                                 }
                             }
+                            this.notify_chrome(cx);
                             cx.notify();
                         });
                     });

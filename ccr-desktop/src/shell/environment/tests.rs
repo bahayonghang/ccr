@@ -2428,3 +2428,86 @@ async fn ssh_resource_and_mcp_tabs_reach_current_environment_controls(cx: &mut T
         .runtime
         .shutdown_after(fixture.services.disconnect_ssh());
 }
+
+#[gpui_kit::test]
+async fn cached_status_bar_updates_when_switching_between_local_and_ssh_environments(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new(true).await;
+    fixture.preferences(false);
+    let (handle, shell) = fixture.open(cx);
+    ready(cx, handle, &shell).await;
+
+    // 预热非刷新绘制缓存，再通过真实 SSH 环境切换验证 notify_chrome 主动失效状态栏与侧栏缓存。
+    let before = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("environment-current-name").label(),
+                Some("Local")
+            );
+            assert_eq!(
+                window.find("environment-current-state").label(),
+                Some("Ready")
+            );
+            window.draw(cx).clear(cx);
+            let counts = shell.read(cx).chrome_render_counts(cx);
+            shell.update(cx, |this, cx| {
+                this.request_environment(EnvironmentId::Ssh(fixture.host.id.clone()), window, cx)
+            });
+            window.draw(cx).clear(cx);
+            counts
+        })
+        .unwrap();
+
+    let after_connecting = cx
+        .update_window(handle, |_, _, cx| shell.read(cx).chrome_render_counts(cx))
+        .unwrap();
+    assert!(
+        after_connecting.status > before.status,
+        "status bar cache did not invalidate on SSH switch without window.refresh()"
+    );
+
+    wait_resource_ui(cx, handle, |window, _| {
+        window
+            .try_find("environment-current-name")
+            .and_then(|n| n.label().map(str::to_string))
+            == Some("Build fixture".to_string())
+            && window
+                .try_find("environment-current-state")
+                .and_then(|n| n.label().map(str::to_string))
+                == Some("Connected".to_string())
+    });
+
+    // 切回本地并确认状态栏缓存同步恢复。
+    let before_local = cx
+        .update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let counts = shell.read(cx).chrome_render_counts(cx);
+            shell.update(cx, |this, cx| {
+                this.request_environment(EnvironmentId::Local("local".into()), window, cx)
+            });
+            window.draw(cx).clear(cx);
+            counts
+        })
+        .unwrap();
+    wait_resource_ui(cx, handle, |window, _| {
+        window
+            .try_find("environment-current-name")
+            .and_then(|n| n.label().map(str::to_string))
+            == Some("Local".to_string())
+            && window
+                .try_find("environment-current-state")
+                .and_then(|n| n.label().map(str::to_string))
+                == Some("Ready".to_string())
+    });
+    let after_local = cx
+        .update_window(handle, |_, _, cx| shell.read(cx).chrome_render_counts(cx))
+        .unwrap();
+    assert!(after_local.status > before_local.status);
+
+    fixture
+        .runtime
+        .shutdown_after(fixture.services.disconnect_ssh());
+}

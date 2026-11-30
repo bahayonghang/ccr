@@ -9,7 +9,10 @@
 //! - 上下文行（其余 lens 目的地）：页面承载多个 lens 实体，外壳在页面上方渲染
 //!   “可选平台名 + 胶囊”，页面自己的标题紧随其下。
 use super::{Destination, Lens, Shell, semantics};
-use crate::{locales::text, theme};
+use crate::{
+    locales::{Language, text},
+    theme,
+};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme,
@@ -17,7 +20,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    Pixels, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas,
+    div, px,
+};
+use std::{
+    cell::Cell,
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    rc::Rc,
 };
 
 /// 分组文字 tab 之间的目标间距（逻辑像素）。
@@ -41,16 +51,48 @@ pub(crate) fn capsule(cx: &App) -> Div {
         .bg(tabs.background)
 }
 
+/// Layout key that uniquely determines the natural height of a toolbar-mounted [`LensBar`].
+/// Any change in viewport width, typography, language, or mode forces an uncached measurement
+/// frame so `.cached(style)` never clips or collapses to 0×0.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ToolbarLayoutKey {
+    platform_mode: bool,
+    wide: bool,
+    viewport_width_bits: u32,
+    font_size_bits: u32,
+    font_family_hash: u64,
+    language: Language,
+}
+
+impl ToolbarLayoutKey {
+    pub(super) fn for_window(platform_mode: bool, window: &Window, cx: &App) -> Self {
+        let viewport_width = window.viewport_size().width;
+        let theme = cx.theme();
+        let mut hasher = DefaultHasher::new();
+        theme.font_family.hash(&mut hasher);
+        Self {
+            platform_mode,
+            wide: viewport_width > px(1600.),
+            viewport_width_bits: f32::from(viewport_width).to_bits(),
+            font_size_bits: f32::from(theme.font_size).to_bits(),
+            font_family_hash: hasher.finish(),
+            language: *cx.global::<Language>(),
+        }
+    }
+}
+
 /// 页头行：可选上下文标签 + 胶囊。
 pub(crate) fn row(
     id: &'static str,
     context: Option<SharedString>,
     capsule: Div,
     cx: &App,
-) -> AnyElement {
+) -> impl ParentElement + IntoElement {
     let mut row = div()
         .id(id)
         .test_support()
+        .relative()
+        .w_full()
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -66,7 +108,7 @@ pub(crate) fn row(
                 .child(context),
         );
     }
-    row.child(capsule).into_any_element()
+    row.child(capsule)
 }
 
 /// Shell-owned lens capsule that an embedding page renders inside its own
@@ -81,6 +123,8 @@ pub(crate) struct LensBar {
     scroll: gpui_kit::ScrollHandle,
     revealed: Option<(Destination, Lens)>,
     reveal_width: Option<gpui_kit::Pixels>,
+    measured_toolbar_height: Rc<Cell<Option<(ToolbarLayoutKey, Pixels)>>>,
+    renders: usize,
 }
 
 impl LensBar {
@@ -92,7 +136,18 @@ impl LensBar {
             scroll: gpui_kit::ScrollHandle::new(),
             revealed: None,
             reveal_width: None,
+            measured_toolbar_height: Rc::new(Cell::new(None)),
+            renders: 0,
         }
+    }
+
+    pub(super) fn render_count(&self) -> usize {
+        self.renders
+    }
+
+    pub(super) fn measured_toolbar_height(&self, key: ToolbarLayoutKey) -> Option<Pixels> {
+        let (measured_key, height) = self.measured_toolbar_height.get()?;
+        (measured_key == key && height > px(0.)).then_some(height)
     }
 
     fn activate(
@@ -158,178 +213,32 @@ impl LensBar {
 
 impl Render for LensBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders = self.renders.wrapping_add(1);
         // 子视图在外壳 render 返回后才渲染，此时读取外壳不会重入借用。
         let state = self.shell.upgrade().map(|shell| {
             let shell = shell.read(cx);
-            (shell.destination, shell.lens, shell.lens_items(cx))
+            (
+                shell.destination,
+                shell.lens,
+                shell.lens_items(cx),
+                shell.toolbar_capsule(),
+            )
         });
         // 没有 lens 选项（如 SSH 环境）时不画空胶囊。
-        let Some((destination, current, Some(items))) = state else {
+        let Some((destination, current, Some(items), toolbar_capsule)) = state else {
             return div().into_any_element();
         };
         self.restore_focus(window, cx);
         if destination.platform().is_some() {
-            let active = items.iter().position(|item| item.1 == current).unwrap_or(0);
-            let mut navigation = div()
-                .id("platform-tab-scroll")
-                .test_support()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .overflow_x_scroll()
-                .track_scroll(&self.scroll)
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(
-                    move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                        let offset = match event.keystroke.key.as_str() {
-                            "left" => -1,
-                            "right" => 1,
-                            _ => return,
-                        };
-                        if let Some(shell) = this.shell.upgrade() {
-                            let shell = shell.read(cx);
-                            let items = shell.platform_items();
-                            let index = items
-                                .iter()
-                                .position(|item| item.1 == shell.lens)
-                                .unwrap_or(0);
-                            let next =
-                                (index as isize + offset).rem_euclid(items.len() as isize) as usize;
-                            this.activate(destination, items[next].1, next, window, cx);
-                            cx.stop_propagation();
-                        }
-                    },
-                ));
-            let group_key = |lens: Lens| match lens {
-                Lens::Primary => 0,
-                Lens::Profiles | Lens::Auth | Lens::Accounts | Lens::Providers | Lens::Models => 1,
-                Lens::Usage | Lens::Sessions => 3,
-                _ => 2,
-            };
-            let mut selected_child = 0;
-            let mut group_index = 0;
-            let mut start = 0;
-            while start < items.len() {
-                let key = group_key(items[start].1);
-                let end = (start + 1..items.len())
-                    .find(|index| group_key(items[*index].1) != key)
-                    .unwrap_or(items.len());
-                if start > 0 {
-                    // 组间距按合同为 16px：两侧 4px 容器间距 + 1px 分隔线之外的余量对半分成外边距。
-                    navigation = navigation.child(
-                        div()
-                            .flex_shrink_0()
-                            .mx(px((GROUP_GAP - 9.) / 2.))
-                            .w(px(1.))
-                            .h(px(16.))
-                            .bg(theme::hairline(cx.theme().mode)),
-                    );
-                }
-                let mut group = div()
-                    .id(format!("platform-tab-group-{key}"))
-                    .role(gpui_kit::Role::Group)
-                    .aria_label(match key {
-                        0 => text(cx, "Workbench", "工作台"),
-                        1 => text(cx, "Profiles, accounts and settings", "方案、账户与设置"),
-                        2 => text(cx, "Tools and resources", "工具与资源"),
-                        _ => text(cx, "Usage and sessions", "用量与会话"),
-                    })
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.));
-                for (index, (id, lens, en, zh)) in
-                    items.iter().copied().enumerate().take(end).skip(start)
-                {
-                    group = group.child(lens_tab(
-                        id,
-                        current == lens,
-                        text(cx, en, zh),
-                        cx,
-                        move |this, window, cx| this.activate(destination, lens, index, window, cx),
-                    ));
-                }
-                if (start..end).contains(&active) {
-                    selected_child = group_index * 2;
-                }
-                navigation = navigation.child(group);
-                group_index += 1;
-                start = end;
-            }
-            let width = window.viewport_size().width;
-            if self.revealed != Some((destination, current)) || self.reveal_width != Some(width) {
-                self.revealed = Some((destination, current));
-                self.reveal_width = Some(width);
-                self.scroll.scroll_to_item(selected_child);
-            }
-            let item = items[active];
-            let heading = div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .id("platform-tab-heading")
-                        .test_support()
-                        .aria_label(text(cx, item.2, item.3))
-                        .role(gpui_kit::Role::Heading)
-                        .aria_level(1)
-                        .text_size(crate::theme::text_size(theme::TITLE_SIZE))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(text(cx, item.2, item.3)),
-                )
-                .child(
-                    div()
-                        .text_size(crate::theme::text_size(theme::META_SIZE))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(crate::features::workbench::name(
-                            destination.platform().unwrap_or(super::Platform::Claude),
-                        )),
-                );
-            let wide = window.viewport_size().width > px(1600.);
-            let row = div()
-                .id("platform-context-navigation")
-                .test_support()
-                .flex_shrink_0()
-                .flex()
-                .gap(px(16.))
-                .px(px(theme::CONTENT_PADDING))
-                .pt(px(theme::SECTION_GAP));
-            let overflow = self.scroll.max_offset().x > px(0.);
-            let navigation = div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(navigation)
-                .children(overflow.then(|| {
-                    // 溢出提示要有稳定 ID 与可读名称，读屏与测试都不能只看到一个箭头字符。
-                    div()
-                        .id("platform-tab-overflow")
-                        .test_support()
-                        .role(gpui_kit::Role::Label)
-                        .aria_label(text(
-                            cx,
-                            "Tabs continue off-screen; scroll the tab row",
-                            "还有 tab 在可视区外，可横向滚动",
-                        ))
-                        .flex_shrink_0()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("↔")
-                }));
-            return if wide {
-                row.items_center()
-                    .child(heading)
-                    .child(navigation)
-                    .into_any_element()
-            } else {
-                row.flex_col()
-                    .child(heading)
-                    .child(navigation)
-                    .into_any_element()
-            };
+            let layout_key = ToolbarLayoutKey::for_window(true, window, cx);
+            return self.render_platform_header(
+                destination,
+                current,
+                items,
+                layout_key,
+                window,
+                cx,
+            );
         }
         let mut bar = capsule(cx).self_center().track_focus(&self.focus);
         for (index, (id, lens, en, zh)) in items.into_iter().enumerate() {
@@ -339,8 +248,213 @@ impl Render for LensBar {
                 }
             }));
         }
-        bar.into_any_element()
+        if toolbar_capsule {
+            let layout_key = ToolbarLayoutKey::for_window(false, window, cx);
+            row("lens-navigation", None, bar, cx)
+                .child(measure_toolbar_height(
+                    self.measured_toolbar_height.clone(),
+                    layout_key,
+                ))
+                .into_any_element()
+        } else {
+            bar.into_any_element()
+        }
     }
+}
+
+impl LensBar {
+    fn render_platform_header(
+        &mut self,
+        destination: Destination,
+        current: Lens,
+        items: Vec<super::LensItem>,
+        layout_key: ToolbarLayoutKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = items.iter().position(|item| item.1 == current).unwrap_or(0);
+        let mut navigation = div()
+            .id("platform-tab-scroll")
+            .test_support()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .overflow_x_scroll()
+            .track_scroll(&self.scroll)
+            .track_focus(&self.focus)
+            .on_key_down(
+                cx.listener(move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let offset = match event.keystroke.key.as_str() {
+                        "left" => -1,
+                        "right" => 1,
+                        _ => return,
+                    };
+                    if let Some(shell) = this.shell.upgrade() {
+                        let shell = shell.read(cx);
+                        let items = shell.platform_items();
+                        let index = items
+                            .iter()
+                            .position(|item| item.1 == shell.lens)
+                            .unwrap_or(0);
+                        let next =
+                            (index as isize + offset).rem_euclid(items.len() as isize) as usize;
+                        this.activate(destination, items[next].1, next, window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            );
+        let group_key = |lens: Lens| match lens {
+            Lens::Primary => 0,
+            Lens::Profiles | Lens::Auth | Lens::Accounts | Lens::Providers | Lens::Models => 1,
+            Lens::Usage | Lens::Sessions => 3,
+            _ => 2,
+        };
+        let mut selected_child = 0;
+        let mut group_index = 0;
+        let mut start = 0;
+        while start < items.len() {
+            let key = group_key(items[start].1);
+            let end = (start + 1..items.len())
+                .find(|index| group_key(items[*index].1) != key)
+                .unwrap_or(items.len());
+            if start > 0 {
+                // 组间距按合同为 16px：两侧 4px 容器间距 + 1px 分隔线之外的余量对半分成外边距。
+                navigation = navigation.child(
+                    div()
+                        .flex_shrink_0()
+                        .mx(px((GROUP_GAP - 9.) / 2.))
+                        .w(px(1.))
+                        .h(px(16.))
+                        .bg(theme::hairline(cx.theme().mode)),
+                );
+            }
+            let mut group = div()
+                .id(format!("platform-tab-group-{key}"))
+                .role(gpui_kit::Role::Group)
+                .aria_label(match key {
+                    0 => text(cx, "Workbench", "工作台"),
+                    1 => text(cx, "Profiles, accounts and settings", "方案、账户与设置"),
+                    2 => text(cx, "Tools and resources", "工具与资源"),
+                    _ => text(cx, "Usage and sessions", "用量与会话"),
+                })
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(4.));
+            for (index, (id, lens, en, zh)) in
+                items.iter().copied().enumerate().take(end).skip(start)
+            {
+                group = group.child(lens_tab(
+                    id,
+                    current == lens,
+                    text(cx, en, zh),
+                    cx,
+                    move |this, window, cx| this.activate(destination, lens, index, window, cx),
+                ));
+            }
+            if (start..end).contains(&active) {
+                selected_child = group_index * 2;
+            }
+            navigation = navigation.child(group);
+            group_index += 1;
+            start = end;
+        }
+        let width = window.viewport_size().width;
+        if self.revealed != Some((destination, current)) || self.reveal_width != Some(width) {
+            self.revealed = Some((destination, current));
+            self.reveal_width = Some(width);
+            self.scroll.scroll_to_item(selected_child);
+        }
+        let item = items[active];
+        let heading = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("platform-tab-heading")
+                    .test_support()
+                    .aria_label(text(cx, item.2, item.3))
+                    .role(gpui_kit::Role::Heading)
+                    .aria_level(1)
+                    .text_size(crate::theme::text_size(theme::TITLE_SIZE))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(text(cx, item.2, item.3)),
+            )
+            .child(
+                div()
+                    .text_size(crate::theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(crate::features::workbench::name(
+                        destination.platform().unwrap_or(super::Platform::Claude),
+                    )),
+            );
+        let wide = layout_key.wide;
+        let row = div()
+            .id("platform-context-navigation")
+            .test_support()
+            .relative()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .gap(px(16.))
+            .px(px(theme::CONTENT_PADDING))
+            .pt(px(theme::SECTION_GAP));
+        let overflow = self.scroll.max_offset().x > px(0.);
+        let navigation = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(navigation)
+            .children(overflow.then(|| {
+                // 溢出提示要有稳定 ID 与可读名称，读屏与测试都不能只看到一个箭头字符。
+                div()
+                    .id("platform-tab-overflow")
+                    .test_support()
+                    .role(gpui_kit::Role::Label)
+                    .aria_label(text(
+                        cx,
+                        "Tabs continue off-screen; scroll the tab row",
+                        "还有 tab 在可视区外，可横向滚动",
+                    ))
+                    .flex_shrink_0()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("↔")
+            }));
+        let measure = measure_toolbar_height(self.measured_toolbar_height.clone(), layout_key);
+        if wide {
+            row.items_center()
+                .child(heading)
+                .child(navigation)
+                .child(measure)
+                .into_any_element()
+        } else {
+            row.flex_col()
+                .child(heading)
+                .child(navigation)
+                .child(measure)
+                .into_any_element()
+        }
+    }
+}
+
+fn measure_toolbar_height(
+    measured: Rc<Cell<Option<(ToolbarLayoutKey, Pixels)>>>,
+    key: ToolbarLayoutKey,
+) -> gpui_kit::Canvas<()> {
+    canvas(
+        move |bounds, _, _| {
+            if bounds.size.height > px(0.) {
+                measured.set(Some((key, bounds.size.height)));
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 // 选项构建放在独立函数中，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。

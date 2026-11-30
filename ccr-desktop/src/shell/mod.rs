@@ -11,6 +11,7 @@ mod platform_navigation;
 mod preferences;
 pub(crate) mod semantics;
 mod settings;
+mod sidebar;
 mod status;
 pub(crate) mod window_state;
 use crate::{
@@ -23,10 +24,9 @@ use crate::{
 use ccr_app::runtime::Platform;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
-    ActiveTheme, IconNamed,
+    ActiveTheme,
     button::{Button, ButtonVariants},
 };
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
@@ -91,6 +91,40 @@ enum Lens {
     Monitoring,
 }
 
+/// Render counters for shell chrome and the overview page view, used by
+/// headless GPUI tests to assert scroll isolation and chrome state sync.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChromeRenderCounts {
+    pub sidebar: usize,
+    pub status: usize,
+    pub lens_bar: usize,
+    pub overview: usize,
+}
+
+/// Transparent wrapper that counts each `OverviewView` render without altering
+/// `features/overview` or adding a layout node.
+struct OverviewProbe {
+    view: Entity<crate::features::overview::OverviewView>,
+    renders: usize,
+}
+
+impl OverviewProbe {
+    fn new(view: Entity<crate::features::overview::OverviewView>) -> Self {
+        Self { view, renders: 0 }
+    }
+
+    fn render_count(&self) -> usize {
+        self.renders
+    }
+}
+
+impl Render for OverviewProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders = self.renders.wrapping_add(1);
+        self.view.clone()
+    }
+}
+
 pub struct Shell {
     configurations: Entity<ConfigurationApp>,
     converter: Entity<crate::features::converter::Converter>,
@@ -105,6 +139,7 @@ pub struct Shell {
     checkin: Entity<crate::features::checkin::CheckinView>,
     sync: Entity<crate::features::sync::SyncView>,
     overview: Entity<crate::features::overview::OverviewView>,
+    overview_probe: Entity<OverviewProbe>,
     workbench: Entity<crate::features::workbench::WorkbenchView>,
     environments: Entity<crate::features::environments::EnvironmentView>,
     remote: Entity<crate::features::environments::remote::RemoteView>,
@@ -132,8 +167,8 @@ pub struct Shell {
     fixture: bool,
     fixture_settings: bool,
     slow_fixture: bool,
-    brand: std::sync::Arc<gpui_kit::Image>,
-    clock: Entity<status::Clock>,
+    sidebar: Entity<sidebar::SidebarView>,
+    status_bar: Entity<status::StatusBarView>,
     /// 嵌入式目的地放进自己标题行的 lens 胶囊（外壳唯一拥有 lens 状态）。
     lens_bar: Entity<page_header::LensBar>,
     navigation_focus: FocusHandle,
@@ -147,6 +182,24 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// Returns the cumulative render counts of the isolated chrome views and overview page.
+    pub fn chrome_render_counts(&self, cx: &gpui_kit::App) -> ChromeRenderCounts {
+        ChromeRenderCounts {
+            sidebar: self.sidebar.read(cx).render_count(),
+            status: self.status_bar.read(cx).render_count(),
+            lens_bar: self.lens_bar.read(cx).render_count(),
+            overview: self.overview_probe.read(cx).render_count(),
+        }
+    }
+
+    /// Marks the cached chrome sibling views dirty when chrome-visible shell state changes.
+    /// Never call during ordinary page scrolling or `Shell::render`.
+    pub(super) fn notify_chrome(&self, cx: &mut Context<Self>) {
+        let app: &mut gpui_kit::App = cx;
+        app.notify(self.sidebar.entity_id());
+        app.notify(self.status_bar.entity_id());
+        app.notify(self.lens_bar.entity_id());
+    }
     #[cfg(test)]
     pub(crate) fn mcp_for_test(&self) -> Entity<crate::features::mcp::McpView> {
         self.mcp.clone()
@@ -194,6 +247,7 @@ impl Shell {
             if this.preference == Preference::System {
                 theme::apply(this.preference, window, cx);
                 theme::apply_typography(&this.typography, cx);
+                this.notify_chrome(cx);
                 cx.notify();
             }
         });
@@ -215,14 +269,20 @@ impl Shell {
                 // 原生事件回到 shell 后，复用统一的草稿与作业确认。
                 this.active_environment.menu = false;
                 this.active_environment.pending_request = Some(event.0.clone());
+                this.notify_chrome(cx);
                 cx.notify();
             },
         );
-        let remote_observation = cx.observe(&remote, |_, _, cx| cx.notify());
+        let remote_observation = cx.observe(&remote, |this, _, cx| {
+            this.notify_chrome(cx);
+            cx.notify();
+        });
         let window_bounds = cx.observe_window_bounds(window, |this, window, cx| {
             this.window_bounds_changed(window, cx);
         });
         let weak_shell = cx.weak_entity();
+        let sidebar = cx.new(|_| sidebar::SidebarView::new(weak_shell.clone()));
+        let status_bar = cx.new(|cx| status::StatusBarView::new(weak_shell.clone(), cx));
         let lens_bar = cx.new(|cx| page_header::LensBar::new(weak_shell, cx));
         let configurations =
             cx.new(|cx| ConfigurationApp::new_deferred(services.clone(), window, cx));
@@ -243,6 +303,9 @@ impl Shell {
                 this.go(Destination::Usage, Lens::Install, window, cx)
             },
         );
+        let overview =
+            cx.new(|cx| crate::features::overview::OverviewView::new(services.clone(), cx));
+        let overview_probe = cx.new(|_| OverviewProbe::new(overview.clone()));
         let mut shell = Self {
             active_environment: environment::ActiveEnvironment::new(services.clone(), window, cx),
             _environment_request: environment_request,
@@ -272,8 +335,8 @@ impl Shell {
             checkin: cx
                 .new(|cx| crate::features::checkin::CheckinView::new(services.clone(), window, cx)),
             sync: cx.new(|cx| crate::features::sync::SyncView::new(services.clone(), window, cx)),
-            overview: cx
-                .new(|cx| crate::features::overview::OverviewView::new(services.clone(), cx)),
+            overview,
+            overview_probe,
             workbench: cx
                 .new(|cx| crate::features::workbench::WorkbenchView::new(services.clone(), cx)),
             environments: cx.new(|cx| {
@@ -301,11 +364,8 @@ impl Shell {
                 std::env::var_os("CCR_FIXTURE_SETTINGS").is_some_and(|value| value == "1"),
             ),
             slow_fixture: services.is_slow_fixture(),
-            brand: std::sync::Arc::new(gpui_kit::Image::from_bytes(
-                gpui_kit::ImageFormat::Png,
-                include_bytes!("../../../ccr-ui/public/icons/icon.png").to_vec(),
-            )),
-            clock: cx.new(status::Clock::new),
+            sidebar,
+            status_bar,
             lens_bar,
             navigation_decision: None,
             navigation_generation: 0,
@@ -422,6 +482,7 @@ impl Shell {
                 enter: true,
                 return_focus: window.focused(cx),
             });
+            self.notify_chrome(cx);
             cx.notify();
             return;
         }
@@ -434,6 +495,7 @@ impl Shell {
         self.lens = lens;
         self.park(window, cx);
         self.activate(window, cx);
+        self.notify_chrome(cx);
         cx.notify();
     }
 
@@ -755,163 +817,6 @@ impl Shell {
         cx.notify();
     }
 
-    fn nav_button(
-        &self,
-        id: &'static str,
-        destination: Destination,
-        en: &'static str,
-        zh: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let selected = self.destination == destination;
-        let colors = cx.theme();
-        let settings = destination == Destination::Settings;
-        let nav = theme::nav_colors(colors.mode);
-        // 平台图标默认中性，hover / 选中时显示平台身份色；非平台图标选中时为主色。
-        let identity = destination
-            .platform()
-            .map(|p| theme::platform_color(p.short_name(), colors.mode));
-        let icon_ink = match (selected, identity) {
-            (true, Some(identity)) => identity,
-            (true, None) => colors.primary,
-            (false, _) => colors.muted_foreground,
-        };
-        let icon_hover = identity.unwrap_or(if selected {
-            colors.primary
-        } else {
-            colors.sidebar_foreground
-        });
-        let mut copy = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(3.))
-            .child(div().text_ellipsis().child(text(cx, en, zh)));
-        if settings {
-            let mode = if colors.mode.is_dark() {
-                text(cx, "Dark", "深色")
-            } else {
-                text(cx, "Light", "浅色")
-            };
-            let summary = format!("{mode} · {}", text(cx, "English", "中文"));
-            copy = copy.child(
-                div()
-                    .id("nav-settings-summary")
-                    .test_support()
-                    .aria_label(summary.clone())
-                    .text_size(crate::theme::text_size(theme::META_SIZE))
-                    .font_weight(gpui_kit::FontWeight::NORMAL)
-                    .text_color(colors.muted_foreground)
-                    .child(summary),
-            );
-        }
-        gpui_kit::base::Button::new(id)
-            .accessibility_label(text(cx, en, zh))
-            .aria_toggled(if selected {
-                gpui_kit::accesskit::Toggled::True
-            } else {
-                gpui_kit::accesskit::Toggled::False
-            })
-            .group(id)
-            .w_full()
-            .flex_shrink_0()
-            .h(theme::text_size(if settings {
-                50.
-            } else {
-                theme::NAV_ROW_HEIGHT
-            }))
-            .px(px(theme::CONTROL_GAP))
-            .rounded(px(theme::PILL_RADIUS))
-            // 2px 透明边框只为键盘焦点环预留位置，选中态不画边框。
-            .border_2()
-            .border_color(gpui_kit::transparent_black())
-            .bg(if selected {
-                nav.selected
-            } else {
-                gpui_kit::transparent_black()
-            })
-            .when(selected, |el| el.shadow(vec![nav.rim.clone()]))
-            .text_color(if selected {
-                colors.primary
-            } else {
-                colors.sidebar_foreground
-            })
-            .font_weight(if selected {
-                gpui_kit::FontWeight::SEMIBOLD
-            } else {
-                gpui_kit::FontWeight::NORMAL
-            })
-            .hover(|style| style.bg(if selected { nav.selected } else { nav.hover }))
-            .active(|style| style.bg(nav.pressed))
-            .focus_visible(|style| style.border_color(colors.ring))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_start()
-                    .gap(px(theme::CONTROL_GAP))
-                    .child(
-                        gpui_kit::svg()
-                            .path(destination.icon().path())
-                            .flex_shrink_0()
-                            .size(px(theme::NAV_ICON_SIZE))
-                            .text_color(icon_ink)
-                            .group_hover(id, |style| style.text_color(icon_hover)),
-                    )
-                    .child(copy),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.go(destination, Lens::Primary, window, cx)
-            }))
-    }
-
-    fn lens_button(
-        &self,
-        id: &'static str,
-        lens: Lens,
-        en: &'static str,
-        zh: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let destination = self.destination;
-        semantics::tab(
-            semantics::button(
-                Button::new(id).label(text(cx, en, zh)).ghost().on_click(
-                    cx.listener(move |this, _, window, cx| this.go(destination, lens, window, cx)),
-                ),
-                false,
-                false,
-                cx,
-            ),
-            self.lens == lens,
-            false,
-            cx,
-        )
-    }
-
-    fn section_title(
-        &self,
-        en: &'static str,
-        zh: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        // 与上一组间距 12px（8px + 列间距 4px），标题到首行 4px。
-        div()
-            .pt(px(theme::CONTROL_GAP))
-            .px(px(theme::CONTROL_GAP))
-            .line_height(gpui_kit::relative(1.))
-            .flex()
-            .items_center()
-            .gap(px(theme::CONTROL_GAP))
-            .text_size(crate::theme::text_size(theme::META_SIZE))
-            .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .text_color(cx.theme().muted_foreground)
-            .child(text(cx, en, zh))
-            .child(div().flex_1().h(px(1.)).bg(cx.theme().border))
-    }
-
     /// 嵌入式目的地：页面把外壳的 [`page_header::LensBar`] 放进自己的标题行。
     /// MCP 管理的两个 lens（MCP 管理 / 配置转换）都有嵌入槽；平台目的地不在此列，
     /// 它们由页头按任务分组渲染自己的文字 tab。
@@ -922,7 +827,18 @@ impl Shell {
         )
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// 非平台目的地但由外壳工具栏渲染 `#lens-navigation` 胶囊（如用量页或 SSH 未连接时的 MCP 管理）。
+    pub(super) fn toolbar_capsule(&self) -> bool {
+        self.platform().is_none()
+            && (!self.embeds_lens()
+                || (self.destination == Destination::McpManager
+                    && self.active_environment.is_ssh()
+                    && (self.active_environment.state != environment::ConnectionState::Connected
+                        || self.active_environment.switching)
+                    && self.lens == Lens::Primary))
+    }
+
+    fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.active_environment.is_ssh()
             && !self.independent_destination()
             && self.destination != Destination::Commands
@@ -932,23 +848,26 @@ impl Shell {
         {
             return None;
         }
-        if self.platform().is_some() {
-            return Some(self.lens_bar.clone().into_any_element());
-        }
-        if self.embeds_lens()
-            && !(self.destination == Destination::McpManager
-                && self.active_environment.is_ssh()
-                && (self.active_environment.state != environment::ConnectionState::Connected
-                    || self.active_environment.switching)
-                && self.lens == Lens::Primary)
-        {
+        let platform_mode = self.platform().is_some();
+        if !platform_mode && (!self.toolbar_capsule() || self.lens_items(cx).is_none()) {
             return None;
         }
-        let mut capsule = page_header::capsule(cx);
-        for (id, lens, en, zh) in self.lens_items(cx)? {
-            capsule = capsule.child(self.lens_button(id, lens, en, zh, cx));
+        let layout_key = page_header::ToolbarLayoutKey::for_window(platform_mode, window, cx);
+        if let Some(height) = self.lens_bar.read(cx).measured_toolbar_height(layout_key) {
+            Some(
+                self.lens_bar
+                    .clone()
+                    .cached(
+                        gpui_kit::StyleRefinement::default()
+                            .w_full()
+                            .h(height)
+                            .flex_shrink_0(),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            Some(self.lens_bar.clone().into_any_element())
         }
-        Some(page_header::row("lens-navigation", None, capsule, cx))
     }
 
     /// Lens options for the current destination: grouped platform tabs, or the
@@ -1119,7 +1038,7 @@ impl Shell {
             && self.lens == Lens::Primary
             && (self.platform().is_some() || self.destination == Destination::Dashboard)
         {
-            return self.overview.clone().into_any_element();
+            return self.overview_probe.clone().into_any_element();
         }
         match self.lens {
             Lens::Extensions => self.resources.clone().into_any_element(),
@@ -1134,7 +1053,7 @@ impl Shell {
             Lens::Files => self.resources.clone().into_any_element(),
             Lens::Accounts => self.platforms.clone().into_any_element(),
             Lens::Primary => match self.destination {
-                Destination::Dashboard => self.overview.clone().into_any_element(),
+                Destination::Dashboard => self.overview_probe.clone().into_any_element(),
                 Destination::AgentSessions | Destination::Usage => {
                     self.insights.clone().into_any_element()
                 }
@@ -1178,150 +1097,21 @@ impl Render for Shell {
         let material = theme::material(mode, window.viewport_size());
         let diag = crate::frame_diagnostics::overrides();
         let sidebar_width = theme::sidebar_width(window.viewport_size().width);
-        let chrome_bg = if diag.skip_material {
-            cx.theme().muted
-        } else {
-            material.chrome
-        };
         let sheet_bg = if diag.skip_material {
             cx.theme().background
         } else {
             material.sheet
         };
-        let mut navigation = div()
-            .id("shell-navigation")
-            .test_support()
-            .role(gpui_kit::Role::Navigation)
-            .aria_label(text(cx, "Navigation", "导航"))
-            .track_focus(&self.navigation_focus)
-            .tab_stop(false)
-            .on_key_down(
-                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    match event.keystroke.key.as_str() {
-                        "down" => {
-                            window.focus_next(cx);
-                            if !this.navigation_focus.contains_focused(window, cx) {
-                                window.focus(&this.navigation_focus, cx);
-                                window.focus_next(cx);
-                            }
-                        }
-                        "up" => {
-                            window.focus_prev(cx);
-                            if !this.navigation_focus.contains_focused(window, cx) {
-                                window.focus(&this.main_focus, cx);
-                                window.focus_prev(cx);
-                            }
-                        }
-                        _ => return,
-                    }
-                    cx.stop_propagation();
-                }),
-            )
-            .w(px(sidebar_width))
-            .flex_shrink_0()
-            .h_full()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .p(px(theme::NAV_PADDING))
-            .gap(px(theme::NAV_ROW_GAP))
-            // chrome 导轨：与纸面并列（不嵌套），左侧 20px 外角，右侧亮边即分隔线。
-            .bg(chrome_bg)
-            .rounded_l(px(theme::SHEET_RADIUS))
-            .border_1()
-            .border_color(if diag.skip_material {
-                cx.theme().border
-            } else {
-                material.highlight
-            });
-        if !diag.skip_material {
-            navigation = navigation.shadow(vec![material.rim.clone()]);
-        }
-        if !diag.skip_chrome {
-            navigation = navigation.child(
-                div()
-                    .h(px(theme::NAV_BRAND_HEIGHT))
-                    .mb(px(theme::CONTROL_GAP))
-                    .line_height(gpui_kit::relative(1.3))
-                    .flex()
-                    .items_center()
-                    .gap(px(theme::CONTROL_GAP))
-                    .child(
-                        div()
-                            .id("brand-mark")
-                            .test_support()
-                            .role(gpui_kit::Role::Image)
-                            .aria_label("CCR")
-                            .size(px(28.))
-                            .flex_shrink_0()
-                            .child(gpui_kit::img(self.brand.clone()).size_full()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(crate::theme::text_size(16.))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child("CCR"),
-                            )
-                            .child(
-                                div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .text_size(crate::theme::text_size(theme::META_SIZE))
-                                    .child(if self.fixture {
-                                        text(cx, "Demo data", "演示数据")
-                                    } else {
-                                        text(cx, "Workbench", "运行工作台")
-                                    }),
-                            ),
-                    ),
-            );
-            let items = Self::nav_items();
-            let (primary, pinned) = items.split_at(12);
-            let mut routes = div()
-                .id("shell-nav-routes")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(theme::NAV_ROW_GAP));
-            for (index, (id, destination, en, zh)) in primary.iter().copied().enumerate() {
-                if index == 1 {
-                    routes = routes.child(self.section_title("Configuration", "配置中心", cx));
-                } else if index == 3 {
-                    routes = routes.child(self.section_title("Platforms", "平台", cx));
-                } else if index == 8 {
-                    routes = routes.child(self.section_title("Tools", "工具", cx));
-                }
-                routes = routes.child(self.nav_button(id, destination, en, zh, cx));
-            }
-            navigation = navigation.child(routes);
-            for (id, destination, en, zh) in pinned.iter().copied() {
-                navigation = navigation.child(
-                    div()
-                        .flex_shrink_0()
-                        .border_t_1()
-                        .border_color(cx.theme().sidebar_border)
-                        .pt(px(theme::NAV_ROW_GAP))
-                        .child(self.nav_button(id, destination, en, zh, cx)),
-                );
-            }
-            navigation = navigation.child(
-                div()
-                    .flex_shrink_0()
-                    .px(px(theme::CONTROL_GAP))
-                    .text_size(crate::theme::text_size(theme::META_SIZE))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("CCR {}", env!("CARGO_PKG_VERSION"))),
-            );
-        }
+        let navigation = self.sidebar.clone().cached(
+            gpui_kit::StyleRefinement::default()
+                .w(px(sidebar_width))
+                .h_full()
+                .flex_shrink_0(),
+        );
         let tools = if diag.skip_chrome {
             None
         } else {
-            self.toolbar(cx)
+            self.toolbar(window, cx)
         };
         if let Some(id) = self.active_environment.pending_request.take() {
             self.request_environment(id, window, cx);
@@ -1344,27 +1134,12 @@ impl Render for Shell {
             page = page.child(tools);
         }
         let content = page.child(div().flex_1().min_h_0().child(body));
-        let status = self.environment_status(cx);
-        let mut status_bar = div()
-            .id("shell-status")
-            .test_support()
-            .role(gpui_kit::Role::Status)
-            .aria_label(status.clone())
-            .track_focus(&self.status_focus)
-            .tab_stop(true)
-            .h(px(theme::STATUS_HEIGHT))
-            .flex_shrink_0()
-            .px(px(theme::SECTION_GAP))
-            .flex()
-            .items_center()
-            .border_t_1()
-            .border_color(cx.theme().status_bar_border)
-            .focus(|style| style.border_color(cx.theme().ring))
-            .text_size(crate::theme::text_size(theme::META_SIZE))
-            .text_color(cx.theme().muted_foreground);
-        if !diag.skip_chrome {
-            status_bar = status_bar.child(self.status_contents(&status, cx));
-        }
+        let status_bar = self.status_bar.clone().cached(
+            gpui_kit::StyleRefinement::default()
+                .w_full()
+                .h(px(theme::STATUS_HEIGHT))
+                .flex_shrink_0(),
+        );
         let mut workspace = div()
             .id("application-sheet")
             .relative()

@@ -184,6 +184,7 @@ impl Shell {
                 enter: true,
                 return_focus: window.focused(cx),
             });
+            self.notify_chrome(cx);
             cx.notify();
             return;
         }
