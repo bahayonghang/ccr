@@ -1380,6 +1380,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sidebar_group_heading_muted_ink_contrasts_on_composited_chrome() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let p = palette(mode);
+            let m = p.material;
+            let samples = scene_samples(mode);
+            assert_eq!(samples.len(), 9, "expected 9 scene samples");
+            for (index, scene) in samples.into_iter().enumerate() {
+                let chrome = composite(scene, m.chrome);
+                let ratio = contrast(channels(p.muted), chrome);
+                assert!(
+                    ratio >= 4.5,
+                    "{mode:?} sample {index}: sidebar group heading muted #{:06x} on composited chrome {chrome:?} = {ratio:.3}:1 < 4.5:1",
+                    p.muted
+                );
+            }
+        }
+    }
+
     fn hue_degrees(color: u32) -> f64 {
         let hsla = Hsla::from(rgb(color));
         (f64::from(hsla.h) * 360.).rem_euclid(360.)

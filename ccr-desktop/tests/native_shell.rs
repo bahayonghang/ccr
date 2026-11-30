@@ -3799,3 +3799,273 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
     .unwrap_or_else(|e| panic!("chrome state sync: {e}"));
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairline(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{Bounds, ScrollDelta, point, px, size};
+
+    const GROUPS: [(&str, &str, &str, &str); 3] = [
+        (
+            "nav-group-configuration",
+            "Configuration",
+            "nav-dashboard",
+            "nav-agent-sessions",
+        ),
+        (
+            "nav-group-platforms",
+            "Platforms",
+            "nav-mcp-manager",
+            "nav-claude-code",
+        ),
+        ("nav-group-tools", "Tools", "nav-opencode", "nav-commands"),
+    ];
+    const HIERARCHY: [&str; 15] = [
+        "nav-dashboard",
+        "nav-group-configuration",
+        "nav-agent-sessions",
+        "nav-mcp-manager",
+        "nav-group-platforms",
+        "nav-claude-code",
+        "nav-codex",
+        "nav-grok",
+        "nav-antigravity",
+        "nav-opencode",
+        "nav-group-tools",
+        "nav-commands",
+        "nav-checkin",
+        "nav-sync",
+        "nav-usage",
+    ];
+
+    fn assert_group_layout(
+        window: &gpui_kit::Window,
+        cx: &gpui_kit::App,
+        viewport_tag: &str,
+        mode: ThemeMode,
+    ) {
+        let scale = window.scale_factor();
+        let nav_bounds = window.find("shell-navigation").bounds().scale(scale);
+        let quads = window.painted_quads();
+
+        // 所有分组与路由严格保持既有层次顺序。
+        let positions: Vec<_> = HIERARCHY
+            .iter()
+            .map(|id| (*id, window.find(*id).bounds()))
+            .collect();
+        for pair in positions.windows(2) {
+            let (prev_id, prev_bounds) = pair[0];
+            let (next_id, next_bounds) = pair[1];
+            assert!(
+                prev_bounds.bottom() < next_bounds.top(),
+                "{viewport_tag} {mode:?}: hierarchy broken between {prev_id} ({prev_bounds:?}) and {next_id} ({next_bounds:?})"
+            );
+        }
+
+        // 每个分组标题：无右侧 hairline、与导航图标列左对齐、组前 16px、标题到首行 4px。
+        for (heading_id, label, prev_id, first_id) in GROUPS {
+            let heading_node = window.find(heading_id);
+            assert_eq!(
+                heading_node.label(),
+                Some(label),
+                "{viewport_tag} {mode:?}: {heading_id} label changed"
+            );
+            let heading = heading_node.bounds();
+            let prev_row = window.find(prev_id).bounds();
+            let first_row = window.find(first_id).bounds();
+            let prev_icon = window.find(format!("{prev_id}-content")).bounds();
+            let first_icon = window.find(format!("{first_id}-content")).bounds();
+
+            let icon_inset = f32::from(first_icon.left()) - f32::from(first_row.left());
+            assert!(
+                (icon_inset - 10.0).abs() <= 0.5,
+                "{viewport_tag} {mode:?}: {first_id} icon column inset expected 10px, got {icon_inset:.2}px"
+            );
+            let left_delta = (f32::from(heading.left()) - f32::from(first_icon.left())).abs();
+            assert!(
+                left_delta <= 0.5,
+                "{viewport_tag} {mode:?}: {heading_id} left {:.2} misaligned with {first_id} icon column {:.2} (delta {left_delta:.2}px)",
+                f32::from(heading.left()),
+                f32::from(first_icon.left())
+            );
+            let prev_left_delta = (f32::from(heading.left()) - f32::from(prev_icon.left())).abs();
+            assert!(
+                prev_left_delta <= 0.5,
+                "{viewport_tag} {mode:?}: {heading_id} left {:.2} misaligned with {prev_id} icon column {:.2}",
+                f32::from(heading.left()),
+                f32::from(prev_icon.left())
+            );
+
+            let top_gap = f32::from(heading.top()) - f32::from(prev_row.bottom());
+            assert!(
+                (top_gap - 16.0).abs() <= 0.5,
+                "{viewport_tag} {mode:?}: {heading_id} top gap expected 16px, got {top_gap:.2}px (prev bottom {:.2}, heading top {:.2})",
+                f32::from(prev_row.bottom()),
+                f32::from(heading.top())
+            );
+            let bottom_gap = f32::from(first_row.top()) - f32::from(heading.bottom());
+            assert!(
+                (bottom_gap - 4.0).abs() <= 0.5,
+                "{viewport_tag} {mode:?}: {heading_id} bottom gap expected 4px, got {bottom_gap:.2}px (heading bottom {:.2}, first top {:.2})",
+                f32::from(heading.bottom()),
+                f32::from(first_row.top())
+            );
+
+            // 分组标题带内不得出现装饰性水平 hairline quad。
+            let band_top = f32::from(prev_row.bottom()) * scale;
+            let band_bottom = f32::from(first_row.top()) * scale;
+            let has_hairline = quads.iter().any(|quad| {
+                let b = quad.bounds;
+                let h = b.size.height.as_f32();
+                let w = b.size.width.as_f32();
+                b.left() >= nav_bounds.left()
+                    && b.right() <= nav_bounds.right()
+                    && w > 4. * scale
+                    && h > 0.
+                    && h <= 2.5 * scale
+                    && b.bottom().as_f32() > band_top
+                    && b.top().as_f32() < band_bottom
+            });
+            assert!(
+                !has_hairline,
+                "{viewport_tag} {mode:?}: {heading_id} still paints a decorative hairline quad"
+            );
+        }
+
+        // Settings 上方的分隔 hairline 与版本行保持不变。
+        let routes = window.find("shell-nav-routes").bounds();
+        let dock = window.find("shell-settings-dock").bounds();
+        let settings = window.find("nav-settings").bounds();
+        let version = window.find("shell-version").bounds();
+        let status = window.find("shell-status").bounds();
+        let sidebar = window.find("shell-navigation").bounds();
+
+        assert!(
+            routes.bottom() <= dock.top() + px(0.5),
+            "{viewport_tag} {mode:?}: routes overlap settings dock: {routes:?} {dock:?}"
+        );
+        assert!(
+            settings.bottom() <= version.top() + px(0.5),
+            "{viewport_tag} {mode:?}: settings overlaps version line: {settings:?} {version:?}"
+        );
+        assert!(
+            version.bottom() <= sidebar.bottom() + px(0.5),
+            "{viewport_tag} {mode:?}: version line clipped by sidebar: {version:?} {sidebar:?}"
+        );
+        assert!(
+            settings.bottom() <= status.top() || settings.right() <= status.left(),
+            "{viewport_tag} {mode:?}: settings overlaps status bar: {settings:?} {status:?}"
+        );
+        assert!(
+            window
+                .find("shell-version")
+                .label()
+                .is_some_and(|text| text.starts_with("CCR ")),
+            "{viewport_tag} {mode:?}: version line missing CCR prefix"
+        );
+        let dock_scaled = dock.scale(scale);
+        let has_settings_hairline = quads.iter().any(|quad| {
+            quad.bounds == dock_scaled
+                && quad.border_widths.top.as_f32() >= 0.5 * scale
+                && quad.border_color == Theme::global(cx).sidebar_border
+        });
+        assert!(
+            has_settings_hairline,
+            "{viewport_tag} {mode:?}: Settings dock lost its top hairline"
+        );
+    }
+
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+
+    for (viewport_tag, width, height) in [("1280x800", 1280., 800.), ("960x640", 960., 640.)] {
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(width), px(height)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        Shell::new(
+                            Services::new(
+                                owner.handle(),
+                                ConfigSource::Fixture {
+                                    profiles: root.path().join("profiles.toml"),
+                                    registry: root.path().join("config.toml"),
+                                    delay: Duration::ZERO,
+                                },
+                            ),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap_or_else(|e| panic!("window {viewport_tag}: {e}"))
+        });
+        wait_for_environment(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            for preference in [
+                ccr_gpui::theme::Preference::Light,
+                ccr_gpui::theme::Preference::Dark,
+            ] {
+                ccr_gpui::theme::apply(preference, window, cx);
+                window.render_frame(cx);
+                let mode = Theme::global(cx).mode;
+                assert_group_layout(window, cx, viewport_tag, mode);
+            }
+
+            if viewport_tag == "960x640" {
+                ccr_gpui::theme::apply(ccr_gpui::theme::Preference::Light, window, cx);
+                window.render_frame(cx);
+                let routes = window.find("shell-nav-routes").bounds();
+                let settings_before = window.find("nav-settings").bounds();
+                let version_before = window.find("shell-version").bounds();
+                let usage_before = window.find("nav-usage").bounds();
+
+                window.scroll(
+                    "nav-dashboard",
+                    ScrollDelta::Pixels(point(px(0.), px(-400.))),
+                    cx,
+                );
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+
+                let usage_after = window.find("nav-usage").bounds();
+                let tools_after = window.find("nav-group-tools").bounds();
+                assert!(
+                    usage_after.top() < usage_before.top(),
+                    "960x640 sidebar routes did not scroll vertically: before={usage_before:?} after={usage_after:?}"
+                );
+                assert!(
+                    tools_after.top() >= routes.top() - px(0.5)
+                        && usage_after.bottom() <= routes.bottom() + px(0.5),
+                    "960x640 scrolled Tools group outside routes viewport: routes={routes:?} tools={tools_after:?} usage={usage_after:?}"
+                );
+                assert_eq!(
+                    window.find("nav-settings").bounds(),
+                    settings_before,
+                    "960x640 scrolling routes moved pinned Settings dock"
+                );
+                assert_eq!(
+                    window.find("shell-version").bounds(),
+                    version_before,
+                    "960x640 scrolling routes moved pinned version line"
+                );
+                assert_group_layout(window, cx, "960x640-scrolled", Theme::global(cx).mode);
+            }
+
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("sidebar group headings {viewport_tag}: {e}"));
+    }
+    owner.shutdown();
+}

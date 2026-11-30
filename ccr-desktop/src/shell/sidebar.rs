@@ -107,6 +107,7 @@ impl Render for SidebarView {
             let (primary, pinned) = items.split_at(12);
             let mut routes = div()
                 .id("shell-nav-routes")
+                .test_support()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -115,11 +116,21 @@ impl Render for SidebarView {
                 .gap(px(theme::NAV_ROW_GAP));
             for (index, (id, destination, en, zh)) in primary.iter().copied().enumerate() {
                 if index == 1 {
-                    routes = routes.child(section_title("Configuration", "配置中心", cx));
+                    routes = routes.child(section_title(
+                        "nav-group-configuration",
+                        "Configuration",
+                        "配置中心",
+                        cx,
+                    ));
                 } else if index == 3 {
-                    routes = routes.child(section_title("Platforms", "平台", cx));
+                    routes = routes.child(section_title(
+                        "nav-group-platforms",
+                        "Platforms",
+                        "平台",
+                        cx,
+                    ));
                 } else if index == 8 {
-                    routes = routes.child(section_title("Tools", "工具", cx));
+                    routes = routes.child(section_title("nav-group-tools", "Tools", "工具", cx));
                 }
                 routes = routes.child(nav_button(
                     self.shell.clone(),
@@ -135,6 +146,8 @@ impl Render for SidebarView {
             for (id, destination, en, zh) in pinned.iter().copied() {
                 navigation = navigation.child(
                     div()
+                        .id("shell-settings-dock")
+                        .test_support()
                         .flex_shrink_0()
                         .border_t_1()
                         .border_color(cx.theme().sidebar_border)
@@ -150,13 +163,17 @@ impl Render for SidebarView {
                         )),
                 );
             }
+            let version = format!("CCR {}", env!("CARGO_PKG_VERSION"));
             navigation = navigation.child(
                 div()
+                    .id("shell-version")
+                    .test_support()
+                    .aria_label(version.clone())
                     .flex_shrink_0()
                     .px(px(theme::CONTROL_GAP))
                     .text_size(crate::theme::text_size(theme::META_SIZE))
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("CCR {}", env!("CARGO_PKG_VERSION"))),
+                    .child(version),
             );
         }
         navigation.into_any_element()
@@ -306,6 +323,8 @@ fn nav_button(
         .focus_visible(|style| style.border_color(colors.ring))
         .child(
             div()
+                .id(gpui_kit::SharedString::from(format!("{id}-content")))
+                .test_support()
                 .w_full()
                 .flex()
                 .items_center()
@@ -330,20 +349,42 @@ fn nav_button(
         })
 }
 
-fn section_title(en: &'static str, zh: &'static str, cx: &gpui_kit::App) -> impl IntoElement {
-    // 与上一组间距 12px（8px + 列间距 4px），标题到首行 4px。
+/// 导航按钮含 2px 透明焦点预留边框与 8px 水平内边距，图标列左缘距路由区左缘 10px。
+const NAV_ICON_INSET: f32 = theme::CONTROL_GAP + 2.;
+
+fn section_title_label(
+    id: &'static str,
+    label: &'static str,
+    cx: &gpui_kit::App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
-        .pt(px(theme::CONTROL_GAP))
-        .px(px(theme::CONTROL_GAP))
+        .id(id)
         .line_height(gpui_kit::relative(1.))
-        .flex()
-        .items_center()
-        .gap(px(theme::CONTROL_GAP))
         .text_size(crate::theme::text_size(theme::META_SIZE))
         .font_weight(gpui_kit::FontWeight::MEDIUM)
         .text_color(cx.theme().muted_foreground)
-        .child(text(cx, en, zh))
-        .child(div().flex_1().h(px(1.)).bg(cx.theme().border))
+        .child(label)
+}
+
+fn section_title(
+    id: &'static str,
+    en: &'static str,
+    zh: &'static str,
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
+    let label = text(cx, en, zh);
+    // 去掉右侧 hairline，用留白分组：组前 16px（容器行距 4px + 顶部内边距 12px），
+    // 标题到首行 4px（仅容器行距），文字左缘与导航图标列对齐（10px）。
+    div()
+        .flex_shrink_0()
+        .pt(px(theme::SECTION_GAP - theme::NAV_ROW_GAP))
+        .pl(px(NAV_ICON_INSET))
+        .pr(px(theme::CONTROL_GAP))
+        .child(
+            section_title_label(id, label, cx)
+                .test_support()
+                .aria_label(label),
+        )
 }
 
 #[cfg(test)]
@@ -472,6 +513,88 @@ mod tests {
             window.remove_window();
         })
         .unwrap_or_else(|e| panic!("sidebar tonal test: {e}"));
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_group_headings_use_quiet_muted_typography_and_preserve_locales(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+        let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    Shell::new_with_preferences(
+                        Services::new(
+                            owner.handle(),
+                            ConfigSource::Fixture {
+                                profiles: root.path().join("missing.toml"),
+                                registry: root.path().join("registry.toml"),
+                                delay: Duration::ZERO,
+                            },
+                        ),
+                        Ok(Default::default()),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap_or_else(|e| panic!("window: {e}"))
+        });
+        cx.update_window(handle, |_, window, cx| {
+            for preference in [theme::Preference::Light, theme::Preference::Dark] {
+                theme::apply(preference, window, cx);
+                let mode = cx.theme().mode;
+                let expected_muted: gpui_kit::Hsla =
+                    gpui_kit::rgb(theme::palette(mode).muted).into();
+                assert_eq!(cx.theme().muted_foreground, expected_muted);
+
+                let mut heading = section_title_label("probe-group", "Configuration", cx);
+                let style = heading.style();
+                assert_eq!(
+                    style.text.font_size,
+                    Some(gpui_kit::AbsoluteLength::Rems(theme::text_size(
+                        theme::META_SIZE
+                    )))
+                );
+                assert_eq!(style.text.font_weight, Some(gpui_kit::FontWeight::MEDIUM));
+                assert_eq!(style.text.color, Some(expected_muted));
+                assert!(style.background.is_none());
+                assert!(style.box_shadow.is_none());
+            }
+
+            // 中英文分组标题文案保持不变。
+            for (language, expected) in [
+                (
+                    crate::locales::Language::English,
+                    [
+                        ("nav-group-configuration", "Configuration"),
+                        ("nav-group-platforms", "Platforms"),
+                        ("nav-group-tools", "Tools"),
+                    ],
+                ),
+                (
+                    crate::locales::Language::Chinese,
+                    [
+                        ("nav-group-configuration", "配置中心"),
+                        ("nav-group-platforms", "平台"),
+                        ("nav-group-tools", "工具"),
+                    ],
+                ),
+            ] {
+                cx.set_global(language);
+                cx.refresh_windows();
+                window.render_frame(cx);
+                for (id, label) in expected {
+                    assert_eq!(window.find(id).label(), Some(label));
+                }
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("sidebar headings typography test: {e}"));
         owner.shutdown();
     }
 }
