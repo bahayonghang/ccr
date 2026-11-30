@@ -41,7 +41,7 @@ colors:
   scene-end-dark: "#1A1C38"
   scene-glow-sky-dark: "#1C3A6380"
   scene-glow-periwinkle-dark: "#2F2C6680"
-  chrome-dark: "#18233A8C"
+  chrome-dark: "#10192B94"
   sheet-dark: "#141E2ED6"
   highlight-dark: "#FFFFFF14"
   tab-well-dark: "#0E152099"
@@ -119,7 +119,7 @@ spacing:
 
 ## Colors
 
-主操作和链接使用蓝色（light #1F6CB0 / dark #82C0FF，取自 design-atlas `style:airy-glass` `sky` 色板），主操作有独立的对比文字色（light #FFFFFF / dark #0B1524）。明确输出使用紫色（light #6D4BD6 / dark #B9A4F4）。info 状态语调向青蓝偏移（light #0E6D7A / dark #6FD6E6），与主操作蓝拉开色相，避免状态标签被误读为按钮。选中背景保持克制的冷调蓝灰实色阶（light overlay #E4ECF5 / dark overlay #1F2A38），平台身份为小图标与文字，不给整个页面染色。success/warning/danger 仅表示真实状态，始终配文字或图标。上涨/下降不是成功/失败，不默认使用红绿。
+主操作和链接使用蓝色（light #1F6CB0 / dark #82C0FF，取自 design-atlas `style:airy-glass` `sky` 色板），主操作有独立的对比文字色（light #FFFFFF / dark #0B1524）。明确输出使用紫色（light #6D4BD6 / dark #B9A4F4）。info 状态语调向青蓝偏移（light #0E6D7A / dark #6FD6E6），与主操作蓝拉开色相，避免状态标签被误读为按钮。选中背景保持克制的冷调蓝灰实色阶（light overlay #E4ECF5 / dark overlay #202C42），平台身份为小图标与文字，不给整个页面染色。success/warning/danger 仅表示真实状态，始终配文字或图标。上涨/下降不是成功/失败，不默认使用红绿。
 
 reading 是列表/输入的实色工作区，chrome 是侧栏导轨的半透明材质，sheet 是主纸面的半透明材质，elevated 是纸面的实色参照色，overlay 是实色弹层；neutral 仍是实色中性色阶，供页内 hover/读数井使用。使用色阶与空间分区，border-subtle 仅装饰分隔；需要表达控件边界时必须用 border-control。focus 独立取 light #0A1F3D、dark #A9D2FF。Kit 组件按钮将该色以 50% 透明度画在背景上，状态栏等自绘控件使用实色边框。两种绘制路径均以最终可见的焦点环达到 3:1 为准。
 
@@ -313,7 +313,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 2. 不叠玻璃：侧栏 chrome 与主纸面 sheet 是并列兄弟，不互相嵌套；页内分段凹槽只是同一纸面上的浅色 tint，不是第二层材质。
 3. 承载正文的阅读面（表格、列表、输入、弹层、代码/导出区）一律实色。
 
-scene 提供静态光场。chrome 是侧栏填充（light 白 58% / dark #18233A 55%），sheet 是主纸面填充（light 白 76% / dark #141E2E 84%）。两者都有 1px highlight 亮边（light 白 80% / dark 白 8%）与 inset 0 1px 顶部高光。共同框架的两层投影按“纵向位移 / GPUI blur_radius / spread_radius”分别为 20/48/21 和 2/6/3 逻辑像素（light 5% + 3%，dark 30% + 18%）。扩展源矩形使四边均能通过后端的预裁剪。绘制时按设备像素裁出圆角框架外部的不相交区域，保留四角投影和面内透色。
+scene 提供静态光场。chrome 是侧栏填充（light 白 58% / dark #10192B 58%），sheet 是主纸面填充（light 白 76% / dark #141E2E 84%）。两者都有 1px highlight 亮边（light 白 80% / dark 白 8%）与 inset 0 1px 顶部高光。共同框架的两层投影按“纵向位移 / GPUI blur_radius / spread_radius”分别为 20/48/21 和 2/6/3 逻辑像素（light 5% + 3%，dark 30% + 18%）。扩展源矩形使四边均能通过后端的预裁剪。绘制时按设备像素裁出圆角框架外部的不相交区域，保留四角投影和面内透色。
 
 侧栏左侧 20px 外角、纸面右侧 20px 外角，并列组成一个 20px 圆角框架；侧栏右边的亮边就是两者的分隔线。GPUI 的 overflow mask 为矩形，不能用父纸面圆角假定子背景会被圆角裁剪：直接接触纸面右上角的配置阅读面使用内侧 19px 背景角；28px 状态区不绘制背景，保持父纸面及其 20px 底角可见。其余密集控件角度、布局和滚动所有者不变。转换结果用紫色可见标签标明输出，代码正文保留阅读文字色，错误/成功状态仍使用独立语义色。
 
@@ -482,7 +482,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 - **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；focus 显示 2px 环；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
 - **输入**：14px 文本、8px 角、border-control；focus/invalid 分别使用 focus/danger 与文字。支持组合输入、选区、复制粘贴、撤销与系统编辑键。密码遮蔽默认开启，明文不得进入截图或日志。
-- **导航**：当前选中以半透明 reading pill、内顶高光、主色与字重表达，没有粗侧边条或不透明边框。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
+- **导航**：当前选中以半透明浮起 pill（浅色 reading `#FFFFFF` / 深色 overlay `#202C42`，hover 35% / selected 68% / pressed 96%，与分段胶囊共用 `tab_selected` 基准色）、内顶高光、主色与字重表达，没有粗侧边条或不透明边框。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
 - **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
 - **任务反馈**：queued/running/cancel_requested/terminal 状态可见。页内进度文本与可恢复错误优先，toast 不作为唯一结果渠道。取消请求不得立即写“已取消”。
 - **确认**：只用于不可逆/敏感操作的业务确认，列明对象和后果；普通导航与展开不用弹窗。确认区域挂载后将初始焦点转入真实决策按钮，即使此前焦点在侧栏；取消或离页后的延迟回调不得重新抢焦点。Tab/Shift+Tab 留在决定子树，Esc 返回安全状态，焦点回到触发者。测试须覆盖从外部焦点真实打开的路径，不能手动把焦点塞进确认框后声称初始转移通过。

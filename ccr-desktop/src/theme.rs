@@ -227,7 +227,7 @@ pub fn palette(mode: ThemeMode) -> Palette {
             material: MaterialTokens {
                 glows: [0x1c3a63, 0x2f2c66],
                 glow_alpha: 0.5,
-                chrome: (0x18233a, 0.55),
+                chrome: (0x10192b, 0.58),
                 sheet: (0x141e2e, 0.84),
                 highlight: (0xffffff, 0.08),
                 tab_well: (0x0e1520, 0.6),
@@ -236,7 +236,7 @@ pub fn palette(mode: ThemeMode) -> Palette {
             surface: 0x18222f,
             neutral: 0x0e1520,
             elevated: 0x141e2b,
-            overlay: 0x1f2a38,
+            overlay: 0x202c42,
             text: 0xeaf0f7,
             secondary_text: 0xc3cdd9,
             muted: 0x9daaba,
@@ -339,10 +339,10 @@ fn alpha((color, alpha): (u32, f32)) -> Hsla {
     Hsla::from(rgb(color)).opacity(alpha)
 }
 
-/// Sidebar row fills: a translucent reading pill over chrome, never a border.
-pub const NAV_SELECTED_ALPHA: f32 = 0.7;
+/// Sidebar row fills: a lifted translucent pill over chrome (light reading / dark overlay), never a border.
+pub const NAV_SELECTED_ALPHA: f32 = 0.68;
 pub const NAV_HOVER_ALPHA: f32 = 0.35;
-pub const NAV_PRESSED_ALPHA: f32 = 0.85;
+pub const NAV_PRESSED_ALPHA: f32 = 0.96;
 
 pub struct NavColors {
     pub selected: Hsla,
@@ -352,11 +352,11 @@ pub struct NavColors {
 }
 
 pub fn nav_colors(mode: ThemeMode) -> NavColors {
-    let reading = Hsla::from(rgb(palette(mode).surface));
+    let pill = Hsla::from(rgb(tab_selected(mode)));
     NavColors {
-        selected: reading.opacity(NAV_SELECTED_ALPHA),
-        hover: reading.opacity(NAV_HOVER_ALPHA),
-        pressed: reading.opacity(NAV_PRESSED_ALPHA),
+        selected: pill.opacity(NAV_SELECTED_ALPHA),
+        hover: pill.opacity(NAV_HOVER_ALPHA),
+        pressed: pill.opacity(NAV_PRESSED_ALPHA),
         rim: rim(mode),
     }
 }
@@ -916,6 +916,7 @@ mod tests {
             let sheet: Vec<Rgb> = scene.iter().map(|s| composite(*s, m.sheet)).collect();
             assert_inks("chrome", &p, &chrome);
             assert_inks("sheet", &p, &sheet);
+            let nav_base = tab_selected(mode);
             for (label, alpha) in [
                 ("nav selected", NAV_SELECTED_ALPHA),
                 ("nav hover", NAV_HOVER_ALPHA),
@@ -923,9 +924,19 @@ mod tests {
             ] {
                 let pill: Vec<Rgb> = chrome
                     .iter()
-                    .map(|s| composite(*s, (p.surface, alpha)))
+                    .map(|s| composite(*s, (nav_base, alpha)))
                     .collect();
                 assert_inks(label, &p, &pill);
+            }
+            for s in &chrome {
+                let l_chrome = luminance(*s);
+                let l_hover = luminance(composite(*s, (nav_base, NAV_HOVER_ALPHA)));
+                let l_selected = luminance(composite(*s, (nav_base, NAV_SELECTED_ALPHA)));
+                let l_pressed = luminance(composite(*s, (nav_base, NAV_PRESSED_ALPHA)));
+                assert!(
+                    l_chrome < l_hover && l_hover < l_selected && l_selected < l_pressed,
+                    "{mode:?}: sidebar states must lift monotonically over chrome: {l_chrome:.4} < {l_hover:.4} < {l_selected:.4} < {l_pressed:.4}"
+                );
             }
             // 凹槽 tint 落在纸面或实色阅读面上。
             let mut well: Vec<Rgb> = sheet.iter().map(|s| composite(*s, m.tab_well)).collect();
@@ -1003,7 +1014,7 @@ mod tests {
                     surfaces.extend([chrome, sheet, composite(sheet, p.material.tab_well)]);
                     surfaces.extend(
                         [NAV_SELECTED_ALPHA, NAV_HOVER_ALPHA, NAV_PRESSED_ALPHA]
-                            .map(|a| composite(chrome, (p.surface, a))),
+                            .map(|a| composite(chrome, (tab_selected(mode), a))),
                     );
                 }
                 for color in [ring.border_color, Theme::global(cx).ring] {
