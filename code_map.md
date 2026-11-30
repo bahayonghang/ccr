@@ -1,6 +1,6 @@
 # Code Map
 
-Minimal navigation for this repository. Keep behavior rules in `AGENTS.md` / `CLAUDE.md`; this file is only for orientation and verification anchors.
+Minimal navigation for this repository. Keep behavior rules in `AGENTS.md`; this file is only for orientation and verification anchors.
 
 ## Top-level areas
 
