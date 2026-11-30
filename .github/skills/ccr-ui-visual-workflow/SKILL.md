@@ -24,7 +24,7 @@ This skill applies to Claude Code, Codex, Grok Build, Kimi Code, and OMP — not
    http://127.0.0.1:5173/
    ```
 
-4. Navigate to the relevant route, take screenshots when useful, and compare against the task's visual intent.
+4. Navigate to the relevant route, capture screenshots of key states (empty, populated, error), and open/inspect the actual PNGs directly for clipped text, broken alignment, or layout regressions before finishing.
 5. Iterate on React (`PascalCase.tsx`), CSS, i18n, and smoke tests until the route is visually coherent and functionally intact.
 6. Run the narrow verification for the changed surface. These gates are independent and may run in parallel:
 
