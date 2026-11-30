@@ -1,0 +1,208 @@
+{
+  "spec": "#253",
+  "ticket": "#256",
+  "os": "Windows 11 (2560x1440 physical, 120 DPI / 125% scaling)",
+  "capture_method": "Win32 PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)",
+  "pre_tune": {
+    "commit": "9302aa34774a96023c5402ab4dd29e010155d534",
+    "release_sha256": "2FF0A08952F5A3F7727DAAC67B2860A01A18826EBFB402E9F0BE0F129A5240A0",
+    "dark_sidebar_issue": {
+      "chrome_rgb": "#16243D",
+      "hover_rgb": "#172338",
+      "selected_rgb": "#172333",
+      "pressed_rgb": "#182231",
+      "note": "Inverted luminance: nav pills darkened below chrome; pressed vs selected max channel diff = 2/255"
+    }
+  },
+  "post_tune": {
+    "commit": "d7c79f35ec14fde691d5cf55de0f53f7f0acda90",
+    "release_sha256": "7EB2FE842B91ADF516847041F0E8CFF5E6FE4155BE2E56E455AD07F6EA08B9AE",
+    "gpui_ci_release_sha256": "1C06E7DF18CAA2866F0628022ADCEA1DB85ACEDAD7515DF05730F4C10A69FD0B",
+    "matrix": [
+      {
+        "logical": [
+          1280,
+          800
+        ],
+        "physical": [
+          1600,
+          1000
+        ],
+        "dpi": 120,
+        "themes": [
+          "light",
+          "dark"
+        ]
+      },
+      {
+        "logical": [
+          960,
+          640
+        ],
+        "physical": [
+          1200,
+          800
+        ],
+        "dpi": 120,
+        "themes": [
+          "light",
+          "dark"
+        ]
+      }
+    ],
+    "light_1280": {
+      "sidebar": {
+        "chrome": "#EFF6FE",
+        "hover": "#F5F9FE",
+        "selected": "#FAFCFF",
+        "pressed": "#FEFFFF"
+      },
+      "segmented_capsule": {
+        "selected_pill": "#FFFFFF",
+        "well": "#EDF2F9",
+        "max_channel_diff": 18
+      },
+      "focus_ring": {
+        "sidebar_nav": {
+          "ring": "#0A1F3D",
+          "bg": "#EEF5FE",
+          "contrast": 14.99
+        },
+        "kit_lens_outer": {
+          "ring": "#788598",
+          "bg": "#F9FBFF",
+          "contrast": 3.62
+        }
+      },
+      "platform_cards": {
+        "sheet": "#FAFBFF",
+        "sheet_hue_deg": 228.0,
+        "claude_tl_br": [
+          "#FAE7CD",
+          "#FEF9F4"
+        ],
+        "codex_tl_br": [
+          "#D6E7FB",
+          "#F7F9FF"
+        ],
+        "grok_tl_br": [
+          "#E5E2EB",
+          "#F9F9FA"
+        ]
+      },
+      "info_vs_primary": {
+        "primary_fill": "#1F6CB0",
+        "primary_hue_deg": 208.1,
+        "info_fill": "#E7F0F2",
+        "info_ink": "#0E6D7A",
+        "info_hue_deg": 187.2,
+        "hue_separation_deg": 20.9,
+        "info_ink_on_fill_contrast": 5.2
+      },
+      "heatmap_on_reading_ffffff": [
+        {
+          "level": 0,
+          "hex": "#E8EEF6",
+          "contrast": 1.17
+        },
+        {
+          "level": 1,
+          "hex": "#C7DAEB",
+          "contrast": 1.43
+        },
+        {
+          "level": 2,
+          "hex": "#9ABDDB",
+          "contrast": 1.97
+        },
+        {
+          "level": 3,
+          "hex": "#6298C8",
+          "contrast": 3.07
+        },
+        {
+          "level": 4,
+          "hex": "#1F6CB0",
+          "contrast": 5.48
+        }
+      ]
+    },
+    "dark_1280": {
+      "sidebar": {
+        "chrome": "#121E34",
+        "hover": "#172339",
+        "selected": "#1B283D",
+        "pressed": "#1F2B41"
+      },
+      "segmented_capsule": {
+        "selected_pill": "#202C42",
+        "well": "#101926",
+        "max_channel_diff": 28
+      },
+      "focus_ring": {
+        "sidebar_nav": {
+          "ring": "#A9D2FF",
+          "bg": "#122035",
+          "contrast": 10.4
+        },
+        "kit_lens_outer": {
+          "ring": "#5C7592",
+          "bg": "#131E2E",
+          "contrast": 3.52
+        }
+      },
+      "platform_cards": {
+        "sheet": "#141E2E",
+        "sheet_hue_deg": 217.0,
+        "claude_tl_br": [
+          "#363634",
+          "#1E2630"
+        ],
+        "codex_tl_br": [
+          "#25374B",
+          "#1B2735"
+        ],
+        "grok_tl_br": [
+          "#2D3343",
+          "#1E2634"
+        ]
+      },
+      "info_vs_primary": {
+        "primary_fill": "#82C0FF",
+        "primary_hue_deg": 210.2,
+        "info_fill": "#284250",
+        "info_ink": "#6FD6E6",
+        "info_hue_deg": 188.1,
+        "hue_separation_deg": 22.1,
+        "info_ink_on_fill_contrast": 6.26
+      },
+      "heatmap_on_reading_18222f": [
+        {
+          "level": 0,
+          "hex": "#0E1520",
+          "contrast": 1.14
+        },
+        {
+          "level": 1,
+          "hex": "#334A63",
+          "contrast": 1.76
+        },
+        {
+          "level": 2,
+          "hex": "#48698D",
+          "contrast": 2.81
+        },
+        {
+          "level": 3,
+          "hex": "#6291C1",
+          "contrast": 4.84
+        },
+        {
+          "level": 4,
+          "hex": "#82C0FF",
+          "contrast": 8.35
+        }
+      ]
+    }
+  }
+}
