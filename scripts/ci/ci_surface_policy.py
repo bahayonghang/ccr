@@ -47,7 +47,6 @@ SURFACE_PATHS: dict[str, tuple[str, ...]] = {
         ".github/skills/**",
         "skills/**",
         "AGENTS.md",
-        "CLAUDE.md",
         ".trellis/workflow.md",
         "docs/agents/harnesses.md",
         "docs/en/agents/harnesses.md",

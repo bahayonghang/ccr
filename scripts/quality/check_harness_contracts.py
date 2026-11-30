@@ -11,7 +11,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HARNESS_PAGES = ("docs/agents/harnesses.md", "docs/en/agents/harnesses.md")
 GATE_SKILL = ".github/skills/ccr-gate-recovery/SKILL.md"
-SHARED_FILES = ("AGENTS.md", "CLAUDE.md", *HARNESS_PAGES, GATE_SKILL)
+SHARED_FILES = ("AGENTS.md", *HARNESS_PAGES, GATE_SKILL)
 TOOLS = ("Claude Code", "Codex", "Grok Build", "Kimi Code", "OMP")
 PRE_APPROVAL = re.compile(r"before\b[^.;|。\n]{0,50}\bapprov(?:al|es|ed)\b|pre-approval|(?:审批|批准)(?:实施)?前", re.I)
 POST_APPROVAL = re.compile(r"after\b[^.;|。\n]{0,50}\bapprov(?:al|es|ed)\b|批准(?:实施)?(?:之)?后", re.I)
@@ -89,9 +89,7 @@ def check_contracts(root: Path) -> list[str]:
         except (OSError, UnicodeError, ValueError) as error:
             failures.append(f"HC001 {path}: shared file cannot be read ({error})")
 
-    if "CLAUDE.md" in texts:
-        prose, _ = markdown_parts(texts["CLAUDE.md"])
-        require(bool(re.search(r"^ {0,3}@AGENTS\.md[ \t]*$", prose, re.M)), "HC002", "CLAUDE.md", "keep a real standalone @AGENTS.md import outside code and comments")
+    require(not (root / "CLAUDE.md").exists(), "HC002", "CLAUDE.md", "use AGENTS.md as the single shared instruction entry; remove retired root CLAUDE.md")
 
     for path in ("AGENTS.md", GATE_SKILL):
         if path in texts:
@@ -136,7 +134,7 @@ def check_contracts(root: Path) -> list[str]:
         repair = next((line for line in text.splitlines() if "\x60just fmt\x60" in line and "\x60just version-sync\x60" in line), "")
         require(bool(re.search(r"may rewrite|会改文件", repair, re.I)), "HC008", path, "classify fmt and version-sync as file-changing repair commands")
 
-    for path in ("AGENTS.md", "CLAUDE.md", *HARNESS_PAGES, GATE_SKILL):
+    for path in ("AGENTS.md", *HARNESS_PAGES, GATE_SKILL):
         if path not in texts:
             continue
         text = texts[path]
@@ -144,7 +142,7 @@ def check_contracts(root: Path) -> list[str]:
         require(bool(re.search(r"separate[^.。\n]*(?:binding|export|generation)|独立[^。\n]*(?:绑定|生成)", text, re.I)), "HC005", path, "keep binding exports in the separate generation gate")
         commands = cargo_commands(text)
         require(not any(re.search(r"\bRUST_TEST_THREADS\s*=", example, re.I) for example in command_examples(text)), "HC005", path, "do not override default Rust test parallelism through environment assignments")
-        if path in ("CLAUDE.md", GATE_SKILL):
+        if path in ("AGENTS.md", GATE_SKILL):
             require(any("--workspace" in command and "--all-features" in command for command in commands), "HC005", path, "keep a direct workspace Rust test example")
         for command in commands:
             require(not re.search(r"--test-threads\b", command), "HC005", path, "do not override default Rust test parallelism")
@@ -162,9 +160,6 @@ def check_contracts(root: Path) -> list[str]:
         text = texts[GATE_SKILL]
         require(bool(PRE_APPROVAL.search(text)) and bool(POST_APPROVAL.search(text)) and "only authorized checks" in text and "approved files" in text and "self-fix" in text, "HC006", GATE_SKILL, "keep approval and file-scope limits for execution roles")
         require(all(word in text.lower() for word in ("native", "hosted", "local", "separate")), "HC007", GATE_SKILL, "keep native, hosted, and local evidence separate")
-    if "CLAUDE.md" in texts:
-        repair = next((line for line in texts["CLAUDE.md"].splitlines() if "\x60just fmt\x60" in line and "\x60just version-sync\x60" in line), "")
-        require("repair" in repair.lower() and "modify" in repair.lower(), "HC008", "CLAUDE.md", "describe the side effects of repair commands")
     return failures
 
 

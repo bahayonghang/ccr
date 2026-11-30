@@ -502,7 +502,7 @@ def speed_failures(workflows: dict[str, str]) -> list[str]:
 def check_relevance_failures(paths: dict[str, tuple[str, ...]]) -> list[str]:
     required = {
         "root": (
-            "AGENTS.md", "CLAUDE.md", ".trellis/workflow.md",
+            "AGENTS.md", ".trellis/workflow.md",
             ".github/skills/ccr-gate-recovery/SKILL.md",
             ".github/skills/ccr-ui-visual-workflow/SKILL.md",
             "skills/ccr-cli/SKILL.md",

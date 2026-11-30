@@ -1,6 +1,6 @@
 # Five harness entry files, load chains, and role permissions
 
-This page records Claude Code, Codex, Grok Build, Kimi Code, and OMP (Oh My Pi) entry files in this repo, the current integration (hooks vs pull), official capability sources, and the difference between a pre-approval read-only reviewer and post-approval implement / self-fix check. Product facts stay in root `AGENTS.md`. Do not copy user-global rules five times into the repo. This page is not a VitePress product-nav item; `AGENTS.md` / `CLAUDE.md` link here.
+This page records Claude Code, Codex, Grok Build, Kimi Code, and OMP (Oh My Pi) entry files in this repo, the current integration (hooks vs pull), official capability sources, and the difference between a pre-approval read-only reviewer and post-approval implement / self-fix check. Product facts stay in root `AGENTS.md`. Do not copy user-global rules five times into the repo. This page is not a VitePress product-nav item; `AGENTS.md` links here.
 
 Chinese: [harnesses](/agents/harnesses.md).
 
@@ -25,13 +25,13 @@ Record official capability, Git delivery, local generated configuration, and nat
 
 | Tool | Repo entry files | Current project integration | Official sources |
 |---|---|---|---|
-| Claude Code | `CLAUDE.md` (real `@AGENTS.md` import), `.claude/settings.json`, `.claude/hooks/`, `.claude/agents/`, `.claude/skills/` | SessionStart / PreToolUse / PostToolUse **hooks** inject Trellis context; three Trellis agents. Shared facts live only in `AGENTS.md`. | [memory / import](https://code.claude.com/docs/en/memory), [subagents](https://code.claude.com/docs/en/sub-agents) |
+| Claude Code | `AGENTS.md`, `.claude/settings.json`, `.claude/hooks/`, `.claude/agents/`, `.claude/skills/` | SessionStart / PreToolUse / PostToolUse **hooks** inject context; shared facts live only in `AGENTS.md` (the repo no longer maintains separate `CLAUDE.md` files). | [memory / import](https://code.claude.com/docs/en/memory), [subagents](https://code.claude.com/docs/en/sub-agents) |
 | Codex | `AGENTS.md`, `.codex/hooks.json`, `.codex/agents/`, `.agents/skills/`, `.codex/skills/` | **hooks** (SessionStart / UserPromptSubmit / SubagentStart). Files on disk do not prove the user enabled or trusted them. | [AGENTS.md](https://developers.openai.com/codex/guides/agents-md), [subagents](https://developers.openai.com/codex/subagents) |
 | Grok Build | `.grok/agents/`, `.grok/skills/`, `.grok/commands/trellis-*.md` | **This repo uses a pull prelude**; no project hooks installed. Official Grok supports [agents](https://docs.x.ai/build/features/subagents) and [hooks](https://docs.x.ai/build/features/hooks). | [subagents](https://docs.x.ai/build/features/subagents), [hooks](https://docs.x.ai/build/features/hooks), [compatibility](https://docs.x.ai/build/features/skills-plugins-marketplaces) |
 | Kimi Code | `.kimi-code/agents/`, `.kimi-code/skills/`, shared `.agents/skills/` | The audit machine has `trellis-implement`, `trellis-check`, and `trellis-research` project agents. They use pull context. Project hooks are absent. A fresh checkout without project agents can use a role with execution tools to load the matching skill and task documents explicitly. | [agents](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/agents), [hooks](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/hooks.html) |
 | OMP | `.omp/agents/`, `.omp/skills/`, `.omp/extensions/trellis/` | TypeScript **extension** injects task context (`prd.md` / `design.md` / `implement.md` when present, plus role jsonl). No project `settings.json`; OMP scans `.omp/`. | [task](https://github.com/can1357/oh-my-pi/blob/main/docs/tools/task.md), [context files](https://github.com/can1357/oh-my-pi/blob/main/docs/context-files.md) |
 
-Local Trellis files may be customized (see `.agents/skills/trellis-meta/references/local-architecture/generated-files.md`). Do not hand-edit `.trellis/.template-hashes.json` or upstream templates.
+The repository memory layer currently uses `mini-trellis` (managed scripts tracked in `.trellis/.mini-trellis-manifest.json`); when customizing local entries or specs, do not hand-edit the managed manifest or upstream templates.
 
 ## Shared skills and command side effects
 

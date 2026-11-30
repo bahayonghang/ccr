@@ -1,6 +1,6 @@
 # 五套 harness 入口、加载链与角色权限
 
-本页记录 Claude Code、Codex、Grok Build、Kimi Code、OMP（Oh My Pi）在本仓库的入口、当前集成方式、官方能力来源，以及审批前只读 reviewer 与批准后 implement / self-fix check 的区别。产品行为规则仍以根目录 `AGENTS.md` 为唯一事实来源；不要把用户全局规则复制五份进仓库。本页不进入 VitePress 产品导航，由 `AGENTS.md` / `CLAUDE.md` 链接。
+本页记录 Claude Code、Codex、Grok Build、Kimi Code、OMP（Oh My Pi）在本仓库的入口、当前集成方式、官方能力来源，以及审批前只读 reviewer 与批准后 implement / self-fix check 的区别。产品行为规则仍以根目录 `AGENTS.md` 为唯一事实来源；不要把用户全局规则复制五份进仓库。本页不进入 VitePress 产品导航，由 `AGENTS.md` 链接。
 
 English: [harnesses](/en/agents/harnesses.md).
 
@@ -25,13 +25,13 @@ Grok 内置 `plan` / `explore` 没有 shell/edit，不能承担需要跑测试�
 
 | 工具 | 仓库入口 | 当前项目集成 | 官方能力来源 |
 |---|---|---|---|
-| Claude Code | `CLAUDE.md`（真实 `@AGENTS.md` import）、`.claude/settings.json`、`.claude/hooks/`、`.claude/agents/`、`.claude/skills/` | SessionStart / PreToolUse / PostToolUse **hooks** 注入 Trellis 上下文；三个 Trellis agents。共享事实只维护在 `AGENTS.md`。 | [memory / import](https://code.claude.com/docs/en/memory)、[subagents](https://code.claude.com/docs/en/sub-agents) |
+| Claude Code | `AGENTS.md`、`.claude/settings.json`、`.claude/hooks/`、`.claude/agents/`、`.claude/skills/` | SessionStart / PreToolUse / PostToolUse **hooks** 注入上下文；共享事实只维护在 `AGENTS.md`（仓库不再单独维护 `CLAUDE.md`）。 | [memory / import](https://code.claude.com/docs/en/memory)、[subagents](https://code.claude.com/docs/en/sub-agents) |
 | Codex | `AGENTS.md`、`.codex/hooks.json`、`.codex/agents/`、`.agents/skills/`、`.codex/skills/` | **hooks**（SessionStart / UserPromptSubmit / SubagentStart）。文件存在不等于用户已启用/信任。 | [AGENTS.md](https://developers.openai.com/codex/guides/agents-md)、[subagents](https://developers.openai.com/codex/subagents) |
 | Grok Build | `.grok/agents/`、`.grok/skills/`、`.grok/commands/trellis-*.md` | **本仓库用手拉 prelude**，未安装项目 hooks。官方支持 [agents](https://docs.x.ai/build/features/subagents) 与 [hooks](https://docs.x.ai/build/features/hooks)。不要写成平台没有 agents/hooks。 | [subagents](https://docs.x.ai/build/features/subagents)、[hooks](https://docs.x.ai/build/features/hooks)、[compatibility](https://docs.x.ai/build/features/skills-plugins-marketplaces) |
 | Kimi Code | `.kimi-code/agents/`、`.kimi-code/skills/`、共享 `.agents/skills/` | 本机有 `trellis-implement`、`trellis-check`、`trellis-research` 项目 agents，使用 pull 上下文；未安装项目 hooks。新检出若尚无项目 agents，可由具备执行工具的角色显式加载对应技能与任务文档。 | [agents](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/agents)、[hooks](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/hooks.html) |
 | OMP | `.omp/agents/`、`.omp/skills/`、`.omp/extensions/trellis/` | TypeScript **extension** 自动注入任务上下文（存在时含 `prd.md` / `design.md` / `implement.md` 与角色 jsonl）。无项目 `settings.json`；扫描 `.omp/`。 | [task](https://github.com/can1357/oh-my-pi/blob/main/docs/tools/task.md)、[context files](https://github.com/can1357/oh-my-pi/blob/main/docs/context-files.md) |
 
-本地 Trellis 文件允许按 `.agents/skills/trellis-meta/references/local-architecture/generated-files.md` 定制：可改 workflow/spec/平台入口，不要手改 `.trellis/.template-hashes.json` 或上游模板。
+当前仓库记忆层已使用 `mini-trellis`（受管脚本由 `.trellis/.mini-trellis-manifest.json` 跟踪）；定制本地工作流、spec 或平台入口时，不要手改受管清单或上游模板。
 
 ## 共用技能与命令副作用
 

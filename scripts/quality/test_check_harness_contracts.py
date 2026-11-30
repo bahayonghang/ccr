@@ -12,13 +12,12 @@ from scripts.quality.check_harness_contracts import REPO_ROOT, check_contracts
 
 SHARED_FILES = (
     "AGENTS.md",
-    "CLAUDE.md",
     "docs/agents/harnesses.md",
     "docs/en/agents/harnesses.md",
     ".github/skills/ccr-gate-recovery/SKILL.md",
 )
-PAGES = SHARED_FILES[2:4]
-SKILL = SHARED_FILES[4]
+PAGES = SHARED_FILES[1:3]
+SKILL = SHARED_FILES[3]
 WORKSPACE_TEST = "cargo test --workspace --all-features -- --skip export_bindings"
 
 
@@ -70,24 +69,8 @@ class HarnessContractTests(unittest.TestCase):
                 (self.root / "AGENTS.md").write_bytes(content)
                 self.assert_failure("HC001", "AGENTS.md")
 
-    def test_import_must_be_real_and_target_agents(self) -> None:
-        invalid = (
-            "\x60@AGENTS.md\x60",
-            "\x60\x60\x60\n@AGENTS.md\n\x60\x60\x60",
-            "~~~markdown\n@AGENTS.md\n~~~",
-            "<!--\n@AGENTS.md\n-->",
-            "    @AGENTS.md",
-            "> @AGENTS.md",
-            "@MISSING.md",
-        )
-        for replacement in invalid:
-            with self.subTest(replacement=replacement):
-                self.replace("CLAUDE.md", "\n@AGENTS.md\n", f"\n{replacement}\n")
-                self.assert_failure("HC002", "CLAUDE.md")
-
-    def test_nested_fence_markers_do_not_expose_a_fake_import(self) -> None:
-        replacement = "\x60\x60\x60\x60markdown\n\x60\x60\x60\n@AGENTS.md\n\x60\x60\x60\n\x60\x60\x60\x60"
-        self.replace("CLAUDE.md", "\n@AGENTS.md\n", f"\n{replacement}\n")
+    def test_retired_root_claude_md_is_rejected(self) -> None:
+        (self.root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
         self.assert_failure("HC002", "CLAUDE.md")
 
     def test_bom_crlf_and_unrelated_prose_changes_are_supported(self) -> None:
@@ -138,7 +121,7 @@ class HarnessContractTests(unittest.TestCase):
                 self.assert_failure("HC004", path)
 
     def test_direct_rust_commands_reject_parallelism_overrides(self) -> None:
-        for path in ("CLAUDE.md", SKILL):
+        for path in ("AGENTS.md", SKILL):
             for command in (
                 WORKSPACE_TEST + " --test-threads=1",
                 WORKSPACE_TEST + " --test-threads 1",
@@ -150,7 +133,7 @@ class HarnessContractTests(unittest.TestCase):
                     self.assert_failure("HC005", path)
 
     def test_independent_thread_environment_assignments_are_rejected(self) -> None:
-        for path in ("CLAUDE.md", SKILL):
+        for path in ("AGENTS.md", SKILL):
             for assignment in (
                 "export RUST_TEST_THREADS=1",
                 "$env:RUST_TEST_THREADS = '1'",
@@ -165,7 +148,7 @@ class HarnessContractTests(unittest.TestCase):
 
     def test_workspace_and_package_commands_must_skip_binding_exports(self) -> None:
         for path, command in (
-            ("CLAUDE.md", WORKSPACE_TEST),
+            ("AGENTS.md", WORKSPACE_TEST),
             (SKILL, WORKSPACE_TEST),
             (SKILL, "cargo test -p <crate-name> -- --skip export_bindings"),
         ):
@@ -233,7 +216,6 @@ class HarnessContractTests(unittest.TestCase):
     def test_repair_commands_cannot_be_relabelled_read_only(self) -> None:
         for path, old, new in (
             ("AGENTS.md", "Keep repair commands", "Keep harmless commands"),
-            ("CLAUDE.md", "repair-oriented steps that may modify files", "read-only steps"),
             (PAGES[0], "**会改文件**", "**只读检查**"),
             (PAGES[1], "**May rewrite files**", "**Read-only checks**"),
         ):
@@ -248,7 +230,7 @@ class HarnessContractTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, encoding="utf-8", check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("native loading, trust, and account settings remain unverified", result.stdout)
-        self.replace("CLAUDE.md", "\n@AGENTS.md\n", "\n\x60@AGENTS.md\x60\n")
+        (self.root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
         result = subprocess.run([sys.executable, str(script), "--root", str(self.root)], capture_output=True, text=True, encoding="utf-8", check=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn("HC002 CLAUDE.md", result.stdout)
