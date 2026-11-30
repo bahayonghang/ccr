@@ -50,7 +50,7 @@ const LONG_MESSAGE_TARGET_BYTES: [usize; 6] = [
 /// 0-based index within the latest 100-message page that exceeds 256 KiB and gets clipped.
 pub(crate) const CLIPPED_MESSAGE_PAGE_INDEX: usize = 92;
 
-/// 0-based indices within the latest 100-message page with medium-length bodies (25..=120 lines)
+/// 0-based indices within the latest 100-message page with medium-length bodies (24..=120 lines)
 /// for folding threshold evaluation in follow-up tickets.
 pub(crate) const MEDIUM_MESSAGE_PAGE_INDICES: [usize; 8] = [8, 24, 42, 50, 62, 70, 82, 88];
 const MEDIUM_MESSAGE_LINE_COUNTS: [usize; 8] = [24, 36, 48, 60, 75, 90, 105, 120];

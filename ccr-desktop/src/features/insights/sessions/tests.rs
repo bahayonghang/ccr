@@ -954,6 +954,33 @@ fn mounted_message_count(window: &gpui_kit::Window) -> usize {
         .count()
 }
 
+fn assert_snapshots_exclude_body(
+    window: &gpui_kit::Window,
+    forbidden_global: &[&str],
+    context: &str,
+) {
+    for node in gpui_kit::base::test_support::snapshots(window) {
+        let is_transcript_node = node.path().last().is_some_and(|id| {
+            let s = id.to_string();
+            s == "session-transcript" || s.starts_with("session-message")
+        });
+        for field in [node.label(), node.value()].into_iter().flatten() {
+            for needle in forbidden_global {
+                assert!(
+                    !field.contains(needle),
+                    "{context}: body text ({needle}) leaked into accessibility snapshot: {field}"
+                );
+            }
+            if is_transcript_node {
+                assert!(
+                    !field.contains("[synthetic-msg-"),
+                    "{context}: message body text leaked into transcript node: {field}"
+                );
+            }
+        }
+    }
+}
+
 fn dispatch_wheel(
     window: &mut gpui_kit::Window,
     position: gpui_kit::Point<gpui_kit::Pixels>,
@@ -1528,34 +1555,23 @@ async fn transcript_keyboard_focus_and_scroll_keys_without_body_in_a11y(cx: &mut
             first_label.contains("User"),
             "expected localized role in message aria label, got: {first_label}"
         );
-        for node in gpui_kit::base::test_support::snapshots(window) {
-            let is_transcript_node = node.path().last().is_some_and(|id| {
-                let s = id.to_string();
-                s == "session-transcript" || s.starts_with("session-message:")
-            });
-            for field in [node.label(), node.value()].into_iter().flatten() {
-                assert!(
-                    !field.contains("[synthetic-msg-020]")
-                        && !field.contains("Synthetic heavy transcript")
-                        && !field.contains("重会话首页首条消息")
-                        && !field.contains("SYNTHETIC"),
-                    "transcript body text leaked into accessibility snapshot: {field}"
-                );
-                if is_transcript_node {
-                    assert!(
-                        !field.contains("[synthetic-msg-"),
-                        "message body text leaked into transcript node: {field}"
-                    );
-                }
-            }
-        }
+        assert_snapshots_exclude_body(
+            window,
+            &[
+                "[synthetic-msg-020]",
+                "Synthetic heavy transcript",
+                "重会话首页首条消息",
+                "SYNTHETIC",
+            ],
+            "transcript a11y",
+        );
         window.remove_window();
     })
     .unwrap();
     owner.shutdown();
 }
 
-/// 折叠阈值（> 24 行或 > 4 KiB，取先命中者）与 UTF-8 安全预览边界（≤ 12 行且 ≤ 2 KiB）。
+/// 折叠阈值（> 24 行或 > 4 KiB，取先命中者）与 UTF-8 安全预览边界（≤ 12 行且 ≤ 1 KiB）。
 #[test]
 fn oversized_message_threshold_and_preview_utf8_boundaries() {
     use super::state::{
@@ -1602,7 +1618,7 @@ fn oversized_message_threshold_and_preview_utf8_boundaries() {
     assert!(!preview.contains("line-25 ok"));
     assert!(m_lines.displayed_content(true).contains("line-25 ok"));
 
-    // 仅超字节数（单行无换行，多字节中文 + emoji 超过 4 KiB）：安全截断到有效 UTF-8 边界且 <= 2 KiB。
+    // 仅超字节数（单行无换行，多字节中文 + emoji 超过 4 KiB）：安全截断到有效 UTF-8 边界且 ≤ 1 KiB。
     let mut single_line_cjk = "中文工具输出🧪日志片段-".repeat(200);
     single_line_cjk.push_str("TAIL_MARKER_END");
     assert!(single_line_cjk.len() > FOLD_TRIGGER_BYTES);
@@ -2211,27 +2227,13 @@ async fn clipped_oversized_message_coexists_with_fold_toggle_without_body_leak(
             );
 
             // 检查折叠态下所有无障碍节点均不含该消息正文文本，且转录区节点不含任何消息体片段。
-            for node in gpui_kit::base::test_support::snapshots(window) {
-                let is_transcript_node = node.path().last().is_some_and(|id| {
-                    let s = id.to_string();
-                    s == "session-transcript" || s.starts_with("session-message")
-                });
-                for field in [node.label(), node.value()].into_iter().flatten() {
-                    assert!(
-                        !field.contains("[synthetic-msg-112]")
-                            && !field.contains("TRACE ccr::synthetic")
-                            && !field.contains("超长合成工具日志")
-                            && !field.contains("模块路径="),
-                        "message body text leaked into accessibility snapshot: {field}"
-                    );
-                    if is_transcript_node {
-                        assert!(
-                            !field.contains("[synthetic-msg-"),
-                            "message body text leaked into transcript node: {field}"
-                        );
-                    }
-                }
-            }
+            let clipped_forbidden = [
+                "[synthetic-msg-112]",
+                "TRACE ccr::synthetic",
+                "超长合成工具日志",
+                "模块路径=",
+            ];
+            assert_snapshots_exclude_body(window, &clipped_forbidden, "folded clipped message");
 
             // 展开后滚回该条顶部验证归档截断标记仍在，再滚到底部验证切换按钮转为收起态且无正文泄露。
             window.click(toggle_id.clone(), cx);
@@ -2256,27 +2258,7 @@ async fn clipped_oversized_message_coexists_with_fold_toggle_without_body_leak(
                 collapsed_label.contains(expected_collapse),
                 "expected localized collapse label, got: {collapsed_label}"
             );
-            for node in gpui_kit::base::test_support::snapshots(window) {
-                let is_transcript_node = node.path().last().is_some_and(|id| {
-                    let s = id.to_string();
-                    s == "session-transcript" || s.starts_with("session-message")
-                });
-                for field in [node.label(), node.value()].into_iter().flatten() {
-                    assert!(
-                        !field.contains("[synthetic-msg-112]")
-                            && !field.contains("TRACE ccr::synthetic")
-                            && !field.contains("超长合成工具日志")
-                            && !field.contains("模块路径="),
-                        "expanded message body text leaked into accessibility snapshot: {field}"
-                    );
-                    if is_transcript_node {
-                        assert!(
-                            !field.contains("[synthetic-msg-"),
-                            "expanded message body text leaked into transcript node: {field}"
-                        );
-                    }
-                }
-            }
+            assert_snapshots_exclude_body(window, &clipped_forbidden, "expanded clipped message");
             window.remove_window();
         })
         .unwrap();
@@ -2303,63 +2285,24 @@ async fn diagnose_e5_scroll_chain_matrix(cx: &mut TestAppContext) {
         (960., 640., 20_u8, true, false),
         (960., 640., 20_u8, true, true),
     ] {
-        let mut prefs = crate::runtime::preferences::DesktopPreferences::default();
-        prefs.typography.ui_size = ui_size;
-        prefs.language = if zh {
-            crate::locales::Language::Chinese
-        } else {
-            crate::locales::Language::English
+        let mut prefs = crate::runtime::preferences::DesktopPreferences {
+            language: if zh {
+                crate::locales::Language::Chinese
+            } else {
+                crate::locales::Language::English
+            },
+            ..Default::default()
         };
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            let (handle, shell) = gpui_kit::open_window(sized(width, height), cx, |window, cx| {
-                cx.new(|cx| Shell::new_with_preferences(services.clone(), Ok(prefs), window, cx))
-            })
-            .unwrap();
-            let insights = shell.read(cx).insights_view();
-            (handle, insights)
-        });
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            if width == 1280. && height == 800. && ui_size == 14 {
-                let nav = window.find("nav-agent-sessions").bounds();
-                println!(
-                    "LAYOUT_1280x800 nav-agent-sessions center=({:.1},{:.1}) rect=({:.1},{:.1},{:.1},{:.1})",
-                    f32::from(nav.center().x),
-                    f32::from(nav.center().y),
-                    f32::from(nav.left()),
-                    f32::from(nav.top()),
-                    f32::from(nav.right()),
-                    f32::from(nav.bottom())
-                );
-            }
-            window.click("nav-agent-sessions", cx);
-        })
-        .unwrap();
-        let wanted = row.clone();
-        cx.wait_for(handle, Duration::from_secs(10), move |window, _| {
-            window.try_find(wanted.clone()).is_some()
-        })
+        prefs.typography.ui_size = ui_size;
+        let (handle, _view) = open_shell_and_select_session(
+            cx,
+            services.clone(),
+            prefs,
+            width,
+            height,
+            open_detail.then_some(info.heavy_archive_id.as_str()),
+        )
         .await;
-        if open_detail {
-            cx.update_window(handle, |_, window, cx| {
-                window.render_frame(cx);
-                if width == 1280. && height == 800. && ui_size == 14 {
-                    let r0 = window.find(row.clone()).bounds();
-                    println!(
-                        "LAYOUT_1280x800 row0 center=({:.1},{:.1})",
-                        f32::from(r0.center().x),
-                        f32::from(r0.center().y)
-                    );
-                }
-                window.click(row.clone(), cx);
-            })
-            .unwrap();
-            cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
-                view.read(cx).session_detail().is_some()
-            })
-            .await;
-        }
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let target = if open_detail {
@@ -2373,8 +2316,24 @@ async fn diagnose_e5_scroll_chain_matrix(cx: &mut TestAppContext) {
             let body_bounds = window.find("session-body").bounds();
             let target_bounds = window.find(target).bounds();
             if width == 1280. && height == 800. && ui_size == 14 {
+                let nav = window.find("nav-agent-sessions").bounds();
+                let r0 = window.find(row.clone()).bounds();
                 let list_b = window.find("session-list").bounds();
                 let pane_b = window.find("session-pane").bounds();
+                println!(
+                    "LAYOUT_1280x800 nav-agent-sessions center=({:.1},{:.1}) rect=({:.1},{:.1},{:.1},{:.1})",
+                    f32::from(nav.center().x),
+                    f32::from(nav.center().y),
+                    f32::from(nav.left()),
+                    f32::from(nav.top()),
+                    f32::from(nav.right()),
+                    f32::from(nav.bottom())
+                );
+                println!(
+                    "LAYOUT_1280x800 row0 center=({:.1},{:.1})",
+                    f32::from(r0.center().x),
+                    f32::from(r0.center().y)
+                );
                 println!(
                     "LAYOUT_1280x800 list=({:.1},{:.1},{:.1},{:.1}) pane=({:.1},{:.1},{:.1},{:.1})",
                     f32::from(list_b.left()),
@@ -2396,15 +2355,7 @@ async fn diagnose_e5_scroll_chain_matrix(cx: &mut TestAppContext) {
             // Dispatch wheel at a visible point inside the intersection of target and page.
             let visible = target_bounds.intersect(&page_bounds);
             let position = visible.center();
-            window.dispatch_event(
-                gpui_kit::PlatformInput::ScrollWheel(gpui_kit::ScrollWheelEvent {
-                    position,
-                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
-                    modifiers: gpui_kit::Modifiers::default(),
-                    touch_phase: gpui_kit::TouchPhase::Moved,
-                }),
-                cx,
-            );
+            dispatch_wheel(window, position, -120., cx);
             window.render_frame(cx);
             let header_after = window.find("session-header").bounds().top();
             let inner_after = if open_detail {

@@ -495,6 +495,34 @@ fn message_card(
         .into_any_element()
 }
 
+fn fold_toggle_texts(
+    expanded: bool,
+    is_zh: bool,
+    clipped: bool,
+    line_count: usize,
+    size_label: &str,
+) -> (SharedString, SharedString) {
+    let (action, aria_action) = match (expanded, is_zh, clipped) {
+        (true, true, _) => ("收起", "收起消息"),
+        (true, false, _) => ("Collapse", "Collapse message"),
+        (false, true, true) => ("展开全文", "展开全文（归档保留部分）"),
+        (false, true, false) => ("展开全文", "展开全文"),
+        (false, false, true) => ("Expand full message", "Expand full archived message"),
+        (false, false, false) => ("Expand full message", "Expand full message"),
+    };
+    if is_zh {
+        (
+            format!("{action} · {line_count} 行 · {size_label}").into(),
+            format!("{aria_action}，共 {line_count} 行，{size_label}").into(),
+        )
+    } else {
+        (
+            format!("{action} · {line_count} lines · {size_label}").into(),
+            format!("{aria_action}, {line_count} lines, {size_label}").into(),
+        )
+    }
+}
+
 // 折叠切换条独立成帧：只承载动作与行数/大小规模说明，正文绝不进入按钮标签或无障碍名称。
 fn message_fold_bar(
     index: usize,
@@ -503,71 +531,13 @@ fn message_fold_bar(
     cx: &mut Context<InsightsView>,
 ) -> AnyElement {
     let ordinal = message.ordinal;
-    let is_zh = crate::locales::is_chinese(cx);
-    let label: SharedString = if expanded {
-        if is_zh {
-            format!("收起 · {} 行 · {}", message.line_count, message.size_label).into()
-        } else {
-            format!(
-                "Collapse · {} lines · {}",
-                message.line_count, message.size_label
-            )
-            .into()
-        }
-    } else if is_zh {
-        format!(
-            "展开全文 · {} 行 · {}",
-            message.line_count, message.size_label
-        )
-        .into()
-    } else {
-        format!(
-            "Expand full message · {} lines · {}",
-            message.line_count, message.size_label
-        )
-        .into()
-    };
-    let aria: SharedString = if expanded {
-        if is_zh {
-            format!(
-                "收起消息，共 {} 行，{}",
-                message.line_count, message.size_label
-            )
-            .into()
-        } else {
-            format!(
-                "Collapse message, {} lines, {}",
-                message.line_count, message.size_label
-            )
-            .into()
-        }
-    } else if message.clipped {
-        if is_zh {
-            format!(
-                "展开全文（归档保留部分），共 {} 行，{}",
-                message.line_count, message.size_label
-            )
-            .into()
-        } else {
-            format!(
-                "Expand full archived message, {} lines, {}",
-                message.line_count, message.size_label
-            )
-            .into()
-        }
-    } else if is_zh {
-        format!(
-            "展开全文，共 {} 行，{}",
-            message.line_count, message.size_label
-        )
-        .into()
-    } else {
-        format!(
-            "Expand full message, {} lines, {}",
-            message.line_count, message.size_label
-        )
-        .into()
-    };
+    let (label, aria) = fold_toggle_texts(
+        expanded,
+        crate::locales::is_chinese(cx),
+        message.clipped,
+        message.line_count,
+        message.size_label.as_ref(),
+    );
     let icon = if expanded {
         IconName::ChevronUp
     } else {
