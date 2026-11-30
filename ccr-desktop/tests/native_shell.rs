@@ -3384,3 +3384,775 @@ async fn usage_rankings_heatmap_and_records_share_scope_in_both_entries(cx: &mut
     .unwrap_or_else(|error| panic!("close: {error}"));
     owner.shutdown();
 }
+
+/// Ticket #263: scrolling Overview must re-render the page view without
+/// re-rendering the cached sidebar or status bar sibling views; scrolling a
+/// platform page must also keep the toolbar-mounted cached LensBar clean.
+#[gpui_kit::test]
+fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAppContext) {
+    use ccr_gpui::runtime::insights::InsightsPaths;
+    use ccr_usage::fixtures::{SeedBucket, create_projection_db, seed_bucket};
+    use chrono::Datelike;
+    use gpui_kit::{
+        InputEvent, MouseMoveEvent, ScrollDelta, ScrollWheelEvent, SharedString, point, px,
+    };
+
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    let paths = create_projection_db(&root.path().join("llmusage"));
+    let today = chrono::Local::now().date_naive();
+    let monday = today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()));
+    let oldest = monday - chrono::Duration::weeks(52);
+    let conn = rusqlite::Connection::open(&paths.db_path).unwrap_or_else(|e| panic!("db: {e}"));
+    // 填充多天与多来源记录，保证概览包含 KPI、平台带、热力图与洞察行，高度超出 800px 视口。
+    for offset in 0..14 {
+        let day = today - chrono::Duration::days(offset);
+        for (source, model, events) in [
+            ("claude", "claude-sonnet-4-5", 12 + offset),
+            ("codex", "gpt-5-codex", 8 + offset),
+        ] {
+            seed_bucket(
+                &conn,
+                &SeedBucket {
+                    source: source.into(),
+                    model: model.into(),
+                    hour_start: local_noon_bucket(day),
+                    event_count: events,
+                    total_tokens: events * 1000,
+                    cost_with_cache_usd: 0.25 * events as f64,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    seed_bucket(
+        &conn,
+        &SeedBucket {
+            source: "claude".into(),
+            model: "claude-sonnet-4-5".into(),
+            hour_start: local_noon_bucket(oldest),
+            ..Default::default()
+        },
+    );
+    drop(conn);
+
+    let services = Services::new(
+        owner.handle(),
+        ConfigSource::Fixture {
+            profiles: root.path().join("profiles.toml"),
+            registry: root.path().join("config.toml"),
+            delay: Duration::ZERO,
+        },
+    )
+    .with_insights_paths(InsightsPaths {
+        usage_root: root.path().join("llmusage"),
+        archive_db: root.path().join("missing-archive"),
+        provider_home: root.path().join("home"),
+    });
+    let (handle, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+                    point(px(0.), px(0.)),
+                    gpui_kit::size(px(1280.), px(800.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
+        )
+        .unwrap_or_else(|e| panic!("window: {e}"))
+    });
+    wait_for_environment(cx, handle);
+    let newest_id = SharedString::from(format!("overview-heat-{today}"));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        cx.run_until_parked();
+        let ready = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(newest_id.clone()).is_some()
+                    && window.try_find("overview-insights-row").is_some()
+            })
+            .unwrap_or_else(|e| panic!("overview ready: {e}"));
+        if ready {
+            break;
+        }
+        assert!(Instant::now() < deadline, "overview report timed out");
+        cx.executor().advance_clock(Duration::from_millis(10));
+        std::thread::yield_now();
+    }
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let overview_center = window.find("overview-root").bounds().center();
+        let heading_top_before = window.find("overview-heading").bounds().top();
+        // 先把指针落到内容区并完成一次非强制刷新的常规 draw，建立稳定的 cached view 状态。
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: overview_center,
+                pressed_button: None,
+                modifiers: Default::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+
+        let before = shell.read(cx).chrome_render_counts(cx);
+        assert!(before.sidebar > 0 && before.status > 0 && before.overview > 0);
+
+        for _ in 0..5 {
+            window.dispatch_event(
+                ScrollWheelEvent {
+                    position: overview_center,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            // 模拟真实运行帧绘制（不调用 window.refresh()），验证缓存命中。
+            window.draw(cx).clear(cx);
+        }
+
+        let after = shell.read(cx).chrome_render_counts(cx);
+        assert!(
+            after.overview > before.overview,
+            "overview page did not re-render on scroll: before={before:?} after={after:?}"
+        );
+        assert_eq!(
+            after.sidebar, before.sidebar,
+            "cached sidebar re-rendered during overview scroll: before={before:?} after={after:?}"
+        );
+        assert_eq!(
+            after.status, before.status,
+            "cached status bar re-rendered during overview scroll: before={before:?} after={after:?}"
+        );
+
+        // 确认滚轮事件确实推动了概览视口偏移，而非空滚。
+        window.render_frame(cx);
+        let heading_top_after = window.find("overview-heading").bounds().top();
+        assert!(
+            heading_top_after < heading_top_before,
+            "overview heading did not scroll upward: before={heading_top_before:?} after={heading_top_after:?}"
+        );
+
+        // 进一步验证工具栏挂载的平台 LensBar 在页面滚动时同样命中 cached view。
+        window.click("nav-claude-code", cx);
+        window.click("tool-platform-usage", cx);
+    })
+    .unwrap_or_else(|e| panic!("overview scroll isolation: {e}"));
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        cx.run_until_parked();
+        let ready = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("platform-context-navigation").is_some()
+                    && window.try_find("usage-toolbar").is_some()
+                    && window.try_find("usage-rank:claude-sonnet-4-5").is_some()
+            })
+            .unwrap_or_else(|e| panic!("platform usage ready: {e}"));
+        if ready {
+            break;
+        }
+        assert!(Instant::now() < deadline, "platform usage timed out");
+        cx.executor().advance_clock(Duration::from_millis(10));
+        std::thread::yield_now();
+    }
+
+    cx.update_window(handle, |_, window, cx| {
+        // 先完成测量与缓存预热（两帧常规 draw：第 1 帧写缓存，第 2 帧确认稳定）。
+        window.render_frame(cx);
+        let toolbar_bounds = window.find("usage-toolbar").bounds();
+        let toolbar_top_before = toolbar_bounds.top();
+        let scroll_point = point(
+            toolbar_bounds.center().x,
+            toolbar_bounds.bottom() + px(120.),
+        );
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: scroll_point,
+                pressed_button: None,
+                modifiers: Default::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+
+        let before = shell.read(cx).chrome_render_counts(cx);
+        for _ in 0..3 {
+            window.dispatch_event(
+                ScrollWheelEvent {
+                    position: scroll_point,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        }
+        let after = shell.read(cx).chrome_render_counts(cx);
+        assert_eq!(
+            after.sidebar, before.sidebar,
+            "sidebar re-rendered on platform page scroll: before={before:?} after={after:?}"
+        );
+        assert_eq!(
+            after.status, before.status,
+            "status bar re-rendered on platform page scroll: before={before:?} after={after:?}"
+        );
+        assert_eq!(
+            after.lens_bar, before.lens_bar,
+            "cached toolbar LensBar re-rendered on platform page scroll: before={before:?} after={after:?}"
+        );
+        window.render_frame(cx);
+        let toolbar_top_after = window.find("usage-toolbar").bounds().top();
+        assert!(
+            toolbar_top_after < toolbar_top_before,
+            "platform usage page did not scroll upward: before={toolbar_top_before:?} after={toolbar_top_after:?}"
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("platform toolbar scroll isolation: {e}"));
+    owner.shutdown();
+}
+
+/// Ticket #263: destination, lens, environment/status, language, and theme
+/// changes must invalidate and immediately synchronize the cached chrome views.
+#[gpui_kit::test]
+fn chrome_views_sync_after_destination_lens_environment_language_and_theme_changes(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{point, px};
+
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    let (handle, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+                    point(px(0.), px(0.)),
+                    gpui_kit::size(px(1280.), px(800.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                cx.new(|cx| {
+                    Shell::new(
+                        Services::new(
+                            owner.handle(),
+                            ConfigSource::Fixture {
+                                profiles: root.path().join("profiles.toml"),
+                                registry: root.path().join("config.toml"),
+                                delay: Duration::ZERO,
+                            },
+                        ),
+                        window,
+                        cx,
+                    )
+                })
+            },
+        )
+        .unwrap_or_else(|e| panic!("window: {e}"))
+    });
+
+    // 启动初期环境尚未加载完成时状态栏应呈现加载文案，加载完成后状态栏重渲染并同步为 Local · Ready。
+    let initial_status_count = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            shell.read(cx).chrome_render_counts(cx).status
+        })
+        .unwrap_or_else(|e| panic!("initial status: {e}"));
+    wait_for_environment(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::{
+            InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta,
+            ScrollWheelEvent,
+        };
+
+        // 不调用 window.refresh() 的真实指针点击：只有外壳显式 notify_chrome 时，cached chrome 视图计数才会增长。
+        let click_no_refresh =
+            |window: &mut gpui_kit::Window, id: &'static str, cx: &mut gpui_kit::App| {
+            let center = window.find(id).bounds().center();
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: center,
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: center,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: center,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        };
+
+        let after_env = shell.read(cx).chrome_render_counts(cx);
+        assert!(after_env.status > initial_status_count);
+        assert_eq!(
+            window.find("environment-current-name").label(),
+            Some("Local")
+        );
+        assert_eq!(
+            window.find("environment-current-state").label(),
+            Some("Ready")
+        );
+        assert!(
+            window
+                .find("shell-status")
+                .label()
+                .is_some_and(|label| label.contains("Local · Ready"))
+        );
+
+        // 先做一次常规无刷新绘制，确保所有 chrome cached view 都处于命中状态。
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+
+        // 1) 切换目的地：无 window.refresh() 下侧栏主动失效并同步选中态。
+        let before_dest = shell.read(cx).chrome_render_counts(cx);
+        click_no_refresh(window, "nav-mcp-manager", cx);
+        let after_dest = shell.read(cx).chrome_render_counts(cx);
+        assert!(
+            after_dest.sidebar > before_dest.sidebar,
+            "sidebar cache must invalidate on destination switch without window.refresh()"
+        );
+        assert_eq!(window.find("nav-mcp-manager").checked(), Some(true));
+        assert_eq!(window.find("nav-dashboard").checked(), Some(false));
+
+        // 2) 切换 lens（嵌入式 + 平台工具栏）：无 window.refresh() 下 LensBar 主动失效并同步。
+        let before_lens = shell.read(cx).chrome_render_counts(cx);
+        click_no_refresh(window, "tool-converter", cx);
+        assert_eq!(window.find("tool-converter").checked(), Some(true));
+        assert_eq!(window.find("tool-mcp").checked(), Some(false));
+        click_no_refresh(window, "nav-claude-code", cx);
+        let before_platform_lens = shell.read(cx).chrome_render_counts(cx);
+        click_no_refresh(window, "tool-profiles", cx);
+        let after_lens = shell.read(cx).chrome_render_counts(cx);
+        assert!(
+            after_lens.lens_bar > before_platform_lens.lens_bar
+                && after_lens.lens_bar > before_lens.lens_bar,
+            "cached LensBar must invalidate on lens switch without window.refresh()"
+        );
+        assert_eq!(window.find("nav-claude-code").checked(), Some(true));
+        assert_eq!(window.find("tool-profiles").checked(), Some(true));
+        assert_eq!(
+            window.find("platform-tab-heading").label(),
+            Some("Profiles")
+        );
+
+        // 3) 切换执行环境菜单：无 window.refresh() 下打开与关闭菜单都刷新状态栏缓存。
+        let before_menu = shell.read(cx).chrome_render_counts(cx);
+        click_no_refresh(window, "environment-switcher", cx);
+        let after_menu_open = shell.read(cx).chrome_render_counts(cx);
+        assert!(
+            after_menu_open.status > before_menu.status,
+            "status bar cache must invalidate when opening environment menu without window.refresh()"
+        );
+        assert!(window.try_find("environment-menu").is_some());
+        click_no_refresh(window, "environment-local", cx);
+        let after_menu = shell.read(cx).chrome_render_counts(cx);
+        assert!(
+            after_menu.status > after_menu_open.status,
+            "status bar cache must invalidate when closing environment menu without window.refresh()"
+        );
+        assert!(window.try_find("environment-menu").is_none());
+
+        // 4) 切换主题与语言：无 window.refresh() 下侧栏与状态栏缓存主动失效并同步全部文案。
+        click_no_refresh(window, "nav-settings", cx);
+        assert_eq!(window.find("nav-settings").checked(), Some(true));
+        assert_eq!(
+            window.find("nav-settings-summary").label(),
+            Some("Light · English")
+        );
+
+        let before_theme = shell.read(cx).chrome_render_counts(cx);
+        click_no_refresh(window, "theme-dark", cx);
+        let after_theme = shell.read(cx).chrome_render_counts(cx);
+        assert!(
+            after_theme.sidebar > before_theme.sidebar,
+            "sidebar cache must invalidate on theme switch without window.refresh()"
+        );
+        assert!(
+            after_theme.status > before_theme.status,
+            "status bar cache must invalidate on theme switch without window.refresh()"
+        );
+        assert_eq!(
+            window.find("nav-settings-summary").label(),
+            Some("Dark · English")
+        );
+
+        let settings_center = window.find("settings-body").bounds().center();
+        window.dispatch_event(
+            ScrollWheelEvent {
+                position: settings_center,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.draw(cx).clear(cx);
+        let before_lang = shell.read(cx).chrome_render_counts(cx);
+        click_no_refresh(window, "language-zh", cx);
+        let after_lang = shell.read(cx).chrome_render_counts(cx);
+        assert!(
+            after_lang.sidebar > before_lang.sidebar,
+            "sidebar cache must invalidate on language switch without window.refresh()"
+        );
+        assert!(
+            after_lang.status > before_lang.status,
+            "status bar cache must invalidate on language switch without window.refresh()"
+        );
+        assert_eq!(
+            window.find("nav-settings-summary").label(),
+            Some("深色 · 中文")
+        );
+        assert_eq!(window.find("nav-dashboard").label(), Some("运行概览"));
+        assert_eq!(
+            window.find("environment-current-name").label(),
+            Some("本地")
+        );
+        assert_eq!(
+            window.find("environment-current-state").label(),
+            Some("就绪")
+        );
+        assert!(
+            window
+                .find("shell-status")
+                .label()
+                .is_some_and(|label| label.contains("本地 · 就绪"))
+        );
+
+        click_no_refresh(window, "language-en", cx);
+        let settings_center = window.find("settings-body").bounds().center();
+        window.dispatch_event(
+            ScrollWheelEvent {
+                position: settings_center,
+                delta: ScrollDelta::Pixels(point(px(0.), px(10000.))),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.draw(cx).clear(cx);
+        click_no_refresh(window, "theme-light", cx);
+        assert_eq!(
+            window.find("nav-settings-summary").label(),
+            Some("Light · English")
+        );
+        assert_eq!(window.find("nav-dashboard").label(), Some("Overview"));
+        assert_eq!(
+            window.find("environment-current-name").label(),
+            Some("Local")
+        );
+        assert_eq!(
+            window.find("environment-current-state").label(),
+            Some("Ready")
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("chrome state sync: {e}"));
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairline(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{Bounds, ScrollDelta, point, px, size};
+
+    const GROUPS: [(&str, &str, &str, &str); 3] = [
+        (
+            "nav-group-configuration",
+            "Configuration",
+            "nav-dashboard",
+            "nav-agent-sessions",
+        ),
+        (
+            "nav-group-platforms",
+            "Platforms",
+            "nav-mcp-manager",
+            "nav-claude-code",
+        ),
+        ("nav-group-tools", "Tools", "nav-opencode", "nav-commands"),
+    ];
+    const HIERARCHY: [&str; 15] = [
+        "nav-dashboard",
+        "nav-group-configuration",
+        "nav-agent-sessions",
+        "nav-mcp-manager",
+        "nav-group-platforms",
+        "nav-claude-code",
+        "nav-codex",
+        "nav-grok",
+        "nav-antigravity",
+        "nav-opencode",
+        "nav-group-tools",
+        "nav-commands",
+        "nav-checkin",
+        "nav-sync",
+        "nav-usage",
+    ];
+
+    fn assert_group_layout(
+        window: &gpui_kit::Window,
+        cx: &gpui_kit::App,
+        viewport_tag: &str,
+        mode: ThemeMode,
+    ) {
+        let scale = window.scale_factor();
+        let nav_bounds = window.find("shell-navigation").bounds().scale(scale);
+        let quads = window.painted_quads();
+
+        // 所有分组与路由严格保持既有层次顺序。
+        let positions: Vec<_> = HIERARCHY
+            .iter()
+            .map(|id| (*id, window.find(*id).bounds()))
+            .collect();
+        for pair in positions.windows(2) {
+            let (prev_id, prev_bounds) = pair[0];
+            let (next_id, next_bounds) = pair[1];
+            assert!(
+                prev_bounds.bottom() < next_bounds.top(),
+                "{viewport_tag} {mode:?}: hierarchy broken between {prev_id} ({prev_bounds:?}) and {next_id} ({next_bounds:?})"
+            );
+        }
+
+        // 每个分组标题：无右侧 hairline、与导航图标列左对齐、组前 16px、标题到首行 4px。
+        for (heading_id, label, prev_id, first_id) in GROUPS {
+            let heading_node = window.find(heading_id);
+            assert_eq!(
+                heading_node.label(),
+                Some(label),
+                "{viewport_tag} {mode:?}: {heading_id} label changed"
+            );
+            let heading = heading_node.bounds();
+            let prev_row = window.find(prev_id).bounds();
+            let first_row = window.find(first_id).bounds();
+            let prev_icon = window.find(format!("{prev_id}-content")).bounds();
+            let first_icon = window.find(format!("{first_id}-content")).bounds();
+
+            let icon_inset = f32::from(first_icon.left()) - f32::from(first_row.left());
+            assert!(
+                (icon_inset - 10.0).abs() <= 0.5,
+                "{viewport_tag} {mode:?}: {first_id} icon column inset expected 10px, got {icon_inset:.2}px"
+            );
+            let left_delta = (f32::from(heading.left()) - f32::from(first_icon.left())).abs();
+            assert!(
+                left_delta <= 0.5,
+                "{viewport_tag} {mode:?}: {heading_id} left {:.2} misaligned with {first_id} icon column {:.2} (delta {left_delta:.2}px)",
+                f32::from(heading.left()),
+                f32::from(first_icon.left())
+            );
+            let prev_left_delta = (f32::from(heading.left()) - f32::from(prev_icon.left())).abs();
+            assert!(
+                prev_left_delta <= 0.5,
+                "{viewport_tag} {mode:?}: {heading_id} left {:.2} misaligned with {prev_id} icon column {:.2}",
+                f32::from(heading.left()),
+                f32::from(prev_icon.left())
+            );
+
+            let top_gap = f32::from(heading.top()) - f32::from(prev_row.bottom());
+            assert!(
+                (top_gap - 16.0).abs() <= 0.5,
+                "{viewport_tag} {mode:?}: {heading_id} top gap expected 16px, got {top_gap:.2}px (prev bottom {:.2}, heading top {:.2})",
+                f32::from(prev_row.bottom()),
+                f32::from(heading.top())
+            );
+            let bottom_gap = f32::from(first_row.top()) - f32::from(heading.bottom());
+            assert!(
+                (bottom_gap - 4.0).abs() <= 0.5,
+                "{viewport_tag} {mode:?}: {heading_id} bottom gap expected 4px, got {bottom_gap:.2}px (heading bottom {:.2}, first top {:.2})",
+                f32::from(heading.bottom()),
+                f32::from(first_row.top())
+            );
+
+            // 分组标题带内不得出现装饰性水平 hairline quad。
+            let band_top = f32::from(prev_row.bottom()) * scale;
+            let band_bottom = f32::from(first_row.top()) * scale;
+            let has_hairline = quads.iter().any(|quad| {
+                let b = quad.bounds;
+                let h = b.size.height.as_f32();
+                let w = b.size.width.as_f32();
+                b.left() >= nav_bounds.left()
+                    && b.right() <= nav_bounds.right()
+                    && w > 4. * scale
+                    && h > 0.
+                    && h <= 2.5 * scale
+                    && b.bottom().as_f32() > band_top
+                    && b.top().as_f32() < band_bottom
+            });
+            assert!(
+                !has_hairline,
+                "{viewport_tag} {mode:?}: {heading_id} still paints a decorative hairline quad"
+            );
+        }
+
+        // Settings 上方的分隔 hairline 与版本行保持不变。
+        let routes = window.find("shell-nav-routes").bounds();
+        let dock = window.find("shell-settings-dock").bounds();
+        let settings = window.find("nav-settings").bounds();
+        let version = window.find("shell-version").bounds();
+        let status = window.find("shell-status").bounds();
+        let sidebar = window.find("shell-navigation").bounds();
+
+        assert!(
+            routes.bottom() <= dock.top() + px(0.5),
+            "{viewport_tag} {mode:?}: routes overlap settings dock: {routes:?} {dock:?}"
+        );
+        assert!(
+            settings.bottom() <= version.top() + px(0.5),
+            "{viewport_tag} {mode:?}: settings overlaps version line: {settings:?} {version:?}"
+        );
+        assert!(
+            version.bottom() <= sidebar.bottom() + px(0.5),
+            "{viewport_tag} {mode:?}: version line clipped by sidebar: {version:?} {sidebar:?}"
+        );
+        assert!(
+            settings.bottom() <= status.top() || settings.right() <= status.left(),
+            "{viewport_tag} {mode:?}: settings overlaps status bar: {settings:?} {status:?}"
+        );
+        assert!(
+            window
+                .find("shell-version")
+                .label()
+                .is_some_and(|text| text.starts_with("CCR ")),
+            "{viewport_tag} {mode:?}: version line missing CCR prefix"
+        );
+        let dock_scaled = dock.scale(scale);
+        let has_settings_hairline = quads.iter().any(|quad| {
+            quad.bounds == dock_scaled
+                && quad.border_widths.top.as_f32() >= 0.5 * scale
+                && quad.border_color == Theme::global(cx).sidebar_border
+        });
+        assert!(
+            has_settings_hairline,
+            "{viewport_tag} {mode:?}: Settings dock lost its top hairline"
+        );
+    }
+
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+
+    for (viewport_tag, width, height) in [("1280x800", 1280., 800.), ("960x640", 960., 640.)] {
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(width), px(height)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        Shell::new(
+                            Services::new(
+                                owner.handle(),
+                                ConfigSource::Fixture {
+                                    profiles: root.path().join("profiles.toml"),
+                                    registry: root.path().join("config.toml"),
+                                    delay: Duration::ZERO,
+                                },
+                            ),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap_or_else(|e| panic!("window {viewport_tag}: {e}"))
+        });
+        wait_for_environment(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            for preference in [
+                ccr_gpui::theme::Preference::Light,
+                ccr_gpui::theme::Preference::Dark,
+            ] {
+                ccr_gpui::theme::apply(preference, window, cx);
+                window.render_frame(cx);
+                let mode = Theme::global(cx).mode;
+                assert_group_layout(window, cx, viewport_tag, mode);
+            }
+
+            if viewport_tag == "960x640" {
+                ccr_gpui::theme::apply(ccr_gpui::theme::Preference::Light, window, cx);
+                window.render_frame(cx);
+                let routes = window.find("shell-nav-routes").bounds();
+                let settings_before = window.find("nav-settings").bounds();
+                let version_before = window.find("shell-version").bounds();
+                let usage_before = window.find("nav-usage").bounds();
+
+                window.scroll(
+                    "nav-dashboard",
+                    ScrollDelta::Pixels(point(px(0.), px(-400.))),
+                    cx,
+                );
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+
+                let usage_after = window.find("nav-usage").bounds();
+                let tools_after = window.find("nav-group-tools").bounds();
+                assert!(
+                    usage_after.top() < usage_before.top(),
+                    "960x640 sidebar routes did not scroll vertically: before={usage_before:?} after={usage_after:?}"
+                );
+                assert!(
+                    tools_after.top() >= routes.top() - px(0.5)
+                        && usage_after.bottom() <= routes.bottom() + px(0.5),
+                    "960x640 scrolled Tools group outside routes viewport: routes={routes:?} tools={tools_after:?} usage={usage_after:?}"
+                );
+                assert_eq!(
+                    window.find("nav-settings").bounds(),
+                    settings_before,
+                    "960x640 scrolling routes moved pinned Settings dock"
+                );
+                assert_eq!(
+                    window.find("shell-version").bounds(),
+                    version_before,
+                    "960x640 scrolling routes moved pinned version line"
+                );
+                assert_group_layout(window, cx, "960x640-scrolled", Theme::global(cx).mode);
+            }
+
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("sidebar group headings {viewport_tag}: {e}"));
+    }
+    owner.shutdown();
+}

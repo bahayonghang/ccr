@@ -100,6 +100,7 @@ impl Shell {
         if restore {
             window.focus(&self.active_environment.trigger_focus, cx);
         }
+        self.notify_chrome(cx);
         cx.notify();
     }
     pub(super) fn toggle_environment_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -118,6 +119,7 @@ impl Shell {
             self.active_environment.menu_enter = true;
             self.active_environment.menu_generation += 1;
             self.remote.update(cx, |view, cx| view.refresh(cx));
+            self.notify_chrome(cx);
             cx.notify();
         }
     }
@@ -137,6 +139,7 @@ impl Shell {
                 .unwrap_or(&self.status_focus),
             cx,
         );
+        self.notify_chrome(cx);
         cx.notify();
     }
     fn environment_has_drafts(&self, cx: &gpui_kit::App) -> bool {
@@ -320,6 +323,7 @@ impl Shell {
             self.start_environment_action(SshAction::Connect(id.clone()), cx);
         } else {
             self.activate(window, cx);
+            self.notify_chrome(cx);
         }
     }
     fn watch_environment_connection(&mut self, cx: &mut Context<Self>) {
@@ -343,6 +347,7 @@ impl Shell {
                         if !this.active_environment.services.ssh_connected(&id) {
                             this.active_environment.state = ConnectionState::Unreachable;
                             this.active_environment.message = Some("ssh_not_connected");
+                            this.notify_chrome(cx);
                             cx.notify();
                             return false;
                         }
@@ -458,6 +463,7 @@ impl Shell {
                         this.active_environment.switching = false;
                         this.active_environment.state = ConnectionState::Unreachable;
                         this.active_environment.message = Some("ssh_busy");
+                        this.notify_chrome(cx);
                         cx.notify();
                     }
                 });
@@ -493,6 +499,7 @@ impl Shell {
                                     this.activate(window, cx);
                                 }
                             }
+                            this.notify_chrome(cx);
                             cx.notify();
                         });
                     });
@@ -500,6 +507,7 @@ impl Shell {
                 }
             }
         }));
+        self.notify_chrome(cx);
         cx.notify();
     }
     pub(super) fn start_environment_action(&mut self, action: SshAction, cx: &mut Context<Self>) {
@@ -588,6 +596,7 @@ impl Shell {
                                             this.active_environment.message = Some("ssh_cancelled");
                                         }
                                     }
+                                    this.notify_chrome(cx);
                                     cx.notify();
                                 });
                             });
@@ -597,6 +606,7 @@ impl Shell {
                 }));
             }
         }
+        self.notify_chrome(cx);
         cx.notify();
     }
     pub(super) fn environment_panel(

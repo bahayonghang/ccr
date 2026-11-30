@@ -1,11 +1,14 @@
 //! Below-the-fold insights: the request distribution and the leader boards.
-use super::{Node, OverviewView, compact_count, grouped, panel, platform_title};
+use super::{
+    Node, OverviewView,
+    model::{DistributionBarModel, DistributionModel, InsightsModel, LeaderRowModel, LeadersModel},
+    panel,
+};
 use crate::{
-    locales::{is_chinese, text},
+    locales::text,
     shell::{badge, page_header, semantics},
     theme,
 };
-use ccr_app::usage::home::HomeInsightsSnapshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme,
@@ -17,7 +20,6 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, px, relative, rgb,
 };
 
-const LEADER_LIMIT: usize = 8;
 /// 请求数列定宽，让各行比例条的右端对齐。
 const LEADER_COUNT_WIDTH: f32 = 64.;
 
@@ -37,12 +39,12 @@ pub(super) enum Leaders {
 impl OverviewView {
     pub(super) fn insights_row(
         &self,
-        activity: &HomeInsightsSnapshot,
+        insights: &InsightsModel,
         stacked: bool,
         cx: &mut Context<Self>,
     ) -> Node {
-        let distribution = self.distribution_panel(activity, cx);
-        let leaders = self.leaders_panel(activity, cx);
+        let distribution = self.distribution_panel(&insights.distribution, cx);
+        let leaders = self.leaders_panel(&insights.leaders, cx);
         let row = div()
             .id("overview-insights-row")
             .test_support()
@@ -58,7 +60,7 @@ impl OverviewView {
         }
     }
 
-    fn distribution_panel(&self, activity: &HomeInsightsSnapshot, cx: &mut Context<Self>) -> Node {
+    fn distribution_panel(&self, distribution: &DistributionModel, cx: &mut Context<Self>) -> Node {
         let selected = self.distribution;
         let tabs = page_header::capsule(cx)
             .self_center()
@@ -84,24 +86,20 @@ impl OverviewView {
                 tabs,
                 cx,
             ));
-        let (values, labels) = match selected {
-            Distribution::Hourly => (&activity.hourly, hour_labels()),
-            Distribution::Weekday => (&activity.weekday, weekday_labels(cx)),
+        let board = match selected {
+            Distribution::Hourly => distribution.hourly.as_ref(),
+            Distribution::Weekday => distribution.weekday.as_ref(),
         };
-        match peak(values) {
-            Some((index, value)) => {
-                let label = labels.get(index).map_or("", String::as_str);
-                let caption = peak_caption(label, value, cx);
-                frame
-                    .child(bars(values, &labels, index, value, cx))
-                    .child(ticks(&labels, selected, cx))
-                    .child(caption_line(caption, cx))
-            }
+        match board {
+            Some(board) => frame
+                .child(bars(&board.bars, cx))
+                .child(ticks(&board.ticks, cx))
+                .child(caption_line(board.peak_caption.clone(), cx)),
             None => frame.child(empty_distribution(cx)),
         }
     }
 
-    fn leaders_panel(&self, activity: &HomeInsightsSnapshot, cx: &mut Context<Self>) -> Node {
+    fn leaders_panel(&self, leaders: &LeadersModel, cx: &mut Context<Self>) -> Node {
         let selected = self.leaders;
         let tabs = page_header::capsule(cx)
             .self_center()
@@ -132,49 +130,40 @@ impl OverviewView {
             tabs,
             cx,
         ));
-        let rows = leader_rows(activity, selected);
-        if selected == Leaders::Projects && !activity.totals.project_attribution_complete {
-            frame = frame.child(caption_line(
-                text(
-                    cx,
-                    "Some usage has no project attribution; only attributed projects are listed.",
-                    "部分用量未归属项目；仅列出已归属的项目。",
-                )
-                .to_string(),
-                cx,
-            ));
+        let board = match selected {
+            Leaders::Models => &leaders.models,
+            Leaders::Projects => &leaders.projects,
+            Leaders::Agents => &leaders.agents,
+        };
+        if let Some(note) = board.partial_attribution_note.as_ref() {
+            frame = frame.child(caption_line(note.clone(), cx));
         }
-        let Some(top) = rows.first().map(|row| row.requests) else {
-            let empty =
-                if selected == Leaders::Projects && !activity.totals.project_attribution_complete {
-                    text(cx, "No attributed projects", "无已归属项目")
-                } else {
-                    text(cx, "No records", "暂无记录")
-                };
+        if board.rows.is_empty() {
             return frame.child(
                 div()
                     .id("overview-leaders-empty")
                     .test_support()
                     .role(Role::Label)
-                    .aria_label(empty)
+                    .aria_label(board.empty_message)
                     .text_color(cx.theme().muted_foreground)
-                    .child(empty),
+                    .child(board.empty_message),
             );
-        };
+        }
         let mut list = div()
             .id("overview-leaders-list")
             .test_support()
             .role(Role::List)
             .flex()
             .flex_col();
-        for (index, row) in rows.into_iter().enumerate() {
-            list = list.child(leader_row(index, row, top, cx));
+        for row in &board.rows {
+            list = list.child(leader_row(row, cx));
         }
         frame.child(list)
     }
 }
 
 // 选项构建放在独立函数中，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
+#[inline(never)]
 fn scope_tab(
     id: &'static str,
     label: &'static str,
@@ -212,39 +201,7 @@ fn panel_header(title: &'static str, scope: Option<&'static str>, tabs: Div, cx:
         .child(tabs)
 }
 
-fn hour_labels() -> Vec<String> {
-    (0..24).map(|hour| format!("{hour:02}:00")).collect()
-}
-
-fn weekday_labels(cx: &App) -> Vec<String> {
-    let names = if is_chinese(cx) {
-        ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-    } else {
-        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    };
-    names.map(String::from).to_vec()
-}
-
-/// The highest bucket; ties resolve to the earlier one. `None` when all are zero.
-pub(super) fn peak(values: &[i64]) -> Option<(usize, i64)> {
-    let mut best: Option<(usize, i64)> = None;
-    for (index, value) in values.iter().copied().enumerate() {
-        if value > 0 && best.is_none_or(|(_, top)| value > top) {
-            best = Some((index, value));
-        }
-    }
-    best
-}
-
-fn peak_caption(label: &str, value: i64, cx: &App) -> String {
-    if is_chinese(cx) {
-        format!("峰值 {label} · {} 次请求 · 全历史", grouped(value))
-    } else {
-        format!("Peak {label} · {} requests · All history", grouped(value))
-    }
-}
-
-fn caption_line(caption: String, cx: &App) -> Node {
+fn caption_line(caption: SharedString, cx: &App) -> Node {
     div()
         .id("overview-dist-caption")
         .test_support()
@@ -257,7 +214,9 @@ fn caption_line(caption: String, cx: &App) -> Node {
         .child(caption)
 }
 
-fn bars(values: &[i64], labels: &[String], peak_index: usize, max: i64, cx: &App) -> Node {
+fn bars(items: &[DistributionBarModel], cx: &App) -> Node {
+    let neutral = Hsla::from(rgb(theme::palette(cx.theme().mode).subtle));
+    let primary = cx.theme().primary;
     let mut plot = div()
         .id("overview-dist-bars")
         .test_support()
@@ -267,23 +226,17 @@ fn bars(values: &[i64], labels: &[String], peak_index: usize, max: i64, cx: &App
         .h(px(theme::DISTRIBUTION_HEIGHT))
         .border_b_1()
         .border_color(cx.theme().border);
-    for (index, value) in values.iter().copied().enumerate() {
-        let label = labels.get(index).map_or("", String::as_str);
-        plot = plot.child(bar(index, label, value, max, index == peak_index, cx));
+    for item in items {
+        plot = plot.child(bar(item, primary, neutral));
     }
     plot
 }
 
 // 整列都是悬停目标，矮柱也能读到 tooltip。
-fn bar(index: usize, label: &str, value: i64, max: i64, is_peak: bool, cx: &App) -> Node {
-    let detail: SharedString = format!(
-        "{label} · {} {}",
-        grouped(value),
-        text(cx, "requests", "次请求")
-    )
-    .into();
+fn bar(item: &DistributionBarModel, primary: Hsla, neutral: Hsla) -> Node {
+    let detail = item.detail.clone();
     let column = div()
-        .id(SharedString::from(format!("overview-dist-bar-{index}")))
+        .id(item.id.clone())
         .test_support()
         .role(Role::Label)
         .aria_label(detail.clone())
@@ -294,35 +247,29 @@ fn bar(index: usize, label: &str, value: i64, max: i64, is_peak: bool, cx: &App)
         .flex_col()
         .justify_end()
         .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx));
-    if value <= 0 {
+    let Some(height) = item.bar_height else {
         return column;
-    }
-    let neutral = Hsla::from(rgb(theme::palette(cx.theme().mode).subtle));
+    };
     column.child(
         div()
             .w_full()
-            .h(px(
-                (value as f32 / max as f32 * theme::DISTRIBUTION_HEIGHT).max(2.)
-            ))
+            .h(px(height))
             .rounded_t(px(theme::CHART_BAR_RADIUS))
-            .bg(if is_peak { cx.theme().primary } else { neutral }),
+            .bg(if item.is_peak { primary } else { neutral }),
     )
 }
 
-fn ticks(labels: &[String], selected: Distribution, cx: &App) -> Div {
+fn ticks(labels: &[Option<SharedString>], cx: &App) -> Div {
     let mut row = div()
         .flex()
         .gap(px(2.))
         .text_size(crate::theme::text_size(theme::META_SIZE))
         .text_color(cx.theme().muted_foreground);
-    for (index, label) in labels.iter().enumerate() {
-        // 24 小时每 6 小时标一次，星期逐日标注。
-        let marked = selected == Distribution::Weekday || index % 6 == 0;
+    for label in labels {
         let slot = div().flex_1().min_w_0().flex().justify_center();
-        row = row.child(if marked {
-            slot.child(div().flex_shrink_0().child(label.clone()))
-        } else {
-            slot
+        row = row.child(match label.as_ref() {
+            Some(label) => slot.child(div().flex_shrink_0().child(label.clone())),
+            None => slot,
         });
     }
     row
@@ -350,82 +297,10 @@ fn empty_distribution(cx: &App) -> Node {
         .child(message)
 }
 
-/// One ranked row. `label` is what the row shows and `full` is the unshortened
-/// name for its tooltip and accessible label.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct LeaderRow {
-    pub(super) label: String,
-    pub(super) full: String,
-    pub(super) requests: i64,
-}
-
-/// Top rows for one board. Rows without requests (a session-only agent, or a
-/// tokens-only model) are not ranked here instead of showing a zero.
-pub(super) fn leader_rows(activity: &HomeInsightsSnapshot, board: Leaders) -> Vec<LeaderRow> {
-    let rows: Vec<LeaderRow> = match board {
-        Leaders::Models => activity
-            .models
-            .iter()
-            .map(|row| LeaderRow {
-                label: row.label.clone(),
-                full: row.label.clone(),
-                requests: row.requests,
-            })
-            .collect(),
-        Leaders::Projects => activity
-            .projects
-            .iter()
-            .map(|row| LeaderRow {
-                label: path_leaf(&row.label).to_string(),
-                full: row.label.clone(),
-                requests: row.requests,
-            })
-            .collect(),
-        Leaders::Agents => activity
-            .agents
-            .iter()
-            .map(|row| {
-                let title = platform_title(&row.source);
-                LeaderRow {
-                    label: title.clone(),
-                    full: title,
-                    requests: row.requests,
-                }
-            })
-            .collect(),
-    };
-    rows.into_iter()
-        .filter(|row| row.requests > 0)
-        .take(LEADER_LIMIT)
-        .collect()
-}
-
-/// Last path segment of a project label, for either separator.
-pub(super) fn path_leaf(label: &str) -> &str {
-    let trimmed = label.trim_end_matches(['/', '\\']);
-    trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|leaf| !leaf.is_empty())
-        .unwrap_or(label)
-}
-
-fn leader_row(index: usize, row: LeaderRow, top: i64, cx: &App) -> Node {
-    let detail: SharedString = format!(
-        "{} · {} {}",
-        row.full,
-        grouped(row.requests),
-        text(cx, "requests", "次请求")
-    )
-    .into();
-    let count = if row.requests.abs() >= 10_000_000 {
-        compact_count(row.requests)
-    } else {
-        grouped(row.requests)
-    };
-    let share = (row.requests as f32 / top.max(1) as f32).clamp(0.01, 1.);
+fn leader_row(row: &LeaderRowModel, cx: &App) -> Node {
+    let detail = row.detail.clone();
     div()
-        .id(SharedString::from(format!("overview-leader-{index}")))
+        .id(row.id.clone())
         .test_support()
         .role(Role::ListItem)
         .aria_label(detail.clone())
@@ -434,15 +309,21 @@ fn leader_row(index: usize, row: LeaderRow, top: i64, cx: &App) -> Node {
         .flex()
         .items_center()
         .gap(px(theme::CONTROL_GAP))
-        .child(div().w(relative(0.4)).min_w_0().truncate().child(row.label))
-        .child(ratio_bar(share, cx))
+        .child(
+            div()
+                .w(relative(0.4))
+                .min_w_0()
+                .truncate()
+                .child(row.label.clone()),
+        )
+        .child(ratio_bar(row.share, cx))
         .child(
             div()
                 .flex_shrink_0()
                 .w(px(LEADER_COUNT_WIDTH))
                 .text_right()
                 .font_features(theme::tabular_figures())
-                .child(count),
+                .child(row.count_text.clone()),
         )
 }
 

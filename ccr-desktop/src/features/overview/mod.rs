@@ -6,15 +6,16 @@ mod chart;
 mod header;
 mod insights;
 mod kpis;
+mod model;
 mod platforms;
 mod rail;
 
 use crate::{
+    locales::Language,
     runtime::insights::{InsightsRequests, WorkbenchReport},
     theme,
 };
 use ccr_app::runtime::{AdmissionError, Completion, Platform, RequestKey, ResponseGate, TaskEvent};
-use chart::exact_rows;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
@@ -22,6 +23,8 @@ use gpui_kit::{
     Render, ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     div, point, px,
 };
+use model::OverviewReadModel;
+use std::sync::Arc;
 
 /// 带稳定测试 id 的节点（`test_support()` 包装后的有状态 div）。
 type Node = gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>>;
@@ -36,12 +39,29 @@ pub enum OverviewLink {
     Sessions,
 }
 
+struct CachedReadModel {
+    revision: u64,
+    language: Language,
+    model: Arc<OverviewReadModel>,
+}
+
+struct CachedSshKpis {
+    remote: Arc<crate::runtime::insights::remote::Overview>,
+    language: Language,
+    kpis: Arc<model::KpiBandModel>,
+}
+
 pub struct OverviewView {
     requests: InsightsRequests,
     fixture: bool,
     days: u16,
-    report: Option<std::sync::Arc<WorkbenchReport>>,
-    remote: Option<std::sync::Arc<crate::runtime::insights::remote::Overview>>,
+    report: Option<Arc<WorkbenchReport>>,
+    report_revision: u64,
+    read_model: Option<CachedReadModel>,
+    #[cfg(test)]
+    model_build_count: usize,
+    remote: Option<Arc<crate::runtime::insights::remote::Overview>>,
+    ssh_kpis: Option<CachedSshKpis>,
     remote_scope: Option<Platform>,
     loading: bool,
     error: Option<&'static str>,
@@ -51,6 +71,7 @@ pub struct OverviewView {
     pending: Option<OverviewLink>,
     show_exact: bool,
     scroll: ScrollHandle,
+    platform_scroll: ScrollHandle,
     exact_scroll: ScrollHandle,
     exact_rows: Vec<(FocusHandle, Subscription)>,
     heat_scroll: ScrollHandle,
@@ -59,6 +80,7 @@ pub struct OverviewView {
     focus: FocusHandle,
     /// 外壳拥有的 lens 胶囊，嵌入标题行（同一行单一 h1）。
     lens: Option<AnyView>,
+    renders: usize,
 }
 
 impl OverviewView {
@@ -70,7 +92,12 @@ impl OverviewView {
             error: (!requests.configured()).then_some(MISSING),
             requests,
             report: None,
+            report_revision: 0,
+            read_model: None,
+            #[cfg(test)]
+            model_build_count: 0,
             remote: None,
+            ssh_kpis: None,
             remote_scope: None,
             loading: false,
             generation: 0,
@@ -79,6 +106,7 @@ impl OverviewView {
             pending: None,
             show_exact: false,
             scroll: ScrollHandle::new(),
+            platform_scroll: ScrollHandle::new(),
             exact_scroll: ScrollHandle::new(),
             exact_rows: Vec::new(),
             heat_scroll: ScrollHandle::new(),
@@ -86,7 +114,13 @@ impl OverviewView {
             leaders: insights::Leaders::Models,
             focus: cx.focus_handle(),
             lens: None,
+            renders: 0,
         }
+    }
+
+    /// Returns the cumulative render count of this view for scroll-isolation tests.
+    pub fn render_count(&self) -> usize {
+        self.renders
     }
 
     pub fn embed_lens(&mut self, lens: AnyView) {
@@ -125,11 +159,12 @@ impl OverviewView {
         self.generation += 1;
         self.error = None;
         self.remote = None;
+        self.ssh_kpis = None;
         if matches!(
             self.requests.environment(),
             ccr_app::runtime::EnvironmentId::Ssh(_)
         ) {
-            self.report = None;
+            self.clear_report();
             self.loading = true;
             let key = RequestKey {
                 environment: self.requests.environment(),
@@ -179,7 +214,7 @@ impl OverviewView {
         }
         if !self.requests.configured() {
             self.loading = false;
-            self.report = None;
+            self.clear_report();
             self.error = Some(MISSING);
             cx.notify();
             return;
@@ -243,11 +278,19 @@ impl OverviewView {
         self.refresh(cx);
     }
 
+    fn clear_report(&mut self) {
+        self.report = None;
+        self.read_model = None;
+    }
+
     /// 接受新报告。热力图放不下时默认露出最新一周：偏移由布局钳制到可滚范围，
     /// 放得下时自然归零。
-    fn show_report(&mut self, report: std::sync::Arc<WorkbenchReport>) {
+    fn show_report(&mut self, report: Arc<WorkbenchReport>) {
         self.report = Some(report);
+        self.report_revision = self.report_revision.wrapping_add(1);
+        self.read_model = None;
         self.error = None;
+        self.platform_scroll.set_offset(Default::default());
         self.heat_scroll
             .set_offset(point(px(-activity::HEAT_MAX_SCROLL), px(0.)));
     }
@@ -257,8 +300,58 @@ impl OverviewView {
             return;
         }
         self.days = days;
-        self.report = None;
+        self.clear_report();
         self.refresh(cx);
+    }
+
+    fn ensure_read_model(&mut self, language: Language) -> Option<Arc<OverviewReadModel>> {
+        let Some(report) = self.report.as_deref() else {
+            self.read_model = None;
+            return None;
+        };
+        if let Some(cached) = self.read_model.as_ref()
+            && cached.revision == self.report_revision
+            && cached.language == language
+        {
+            return Some(Arc::clone(&cached.model));
+        }
+        let built = Arc::new(OverviewReadModel::build(report, language, self.zone()));
+        #[cfg(test)]
+        {
+            self.model_build_count += 1;
+        }
+        self.read_model = Some(CachedReadModel {
+            revision: self.report_revision,
+            language,
+            model: Arc::clone(&built),
+        });
+        Some(built)
+    }
+
+    fn ensure_ssh_kpis(
+        &mut self,
+        remote: &Arc<crate::runtime::insights::remote::Overview>,
+        report: &WorkbenchReport,
+        language: Language,
+    ) -> Arc<model::KpiBandModel> {
+        if let Some(cached) = self.ssh_kpis.as_ref()
+            && Arc::ptr_eq(&cached.remote, remote)
+            && cached.language == language
+        {
+            return Arc::clone(&cached.kpis);
+        }
+        let built = Arc::new(model::KpiBandModel::build(report, language));
+        self.ssh_kpis = Some(CachedSshKpis {
+            remote: Arc::clone(remote),
+            language,
+            kpis: Arc::clone(&built),
+        });
+        built
+    }
+
+    #[cfg(test)]
+    pub(super) fn model_build_count(&self) -> usize {
+        self.model_build_count
     }
 
     fn open(&mut self, link: OverviewLink, cx: &mut Context<Self>) {
@@ -275,12 +368,24 @@ impl OverviewView {
     }
 }
 
+fn current_language(cx: &App) -> Language {
+    cx.try_global::<Language>().copied().unwrap_or_default()
+}
+
 impl Render for OverviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let report = self.report.clone();
-        let report = report.as_deref();
-        let rows = report.map_or_else(Vec::new, |report| exact_rows(&report.days));
-        self.sync_exact_focus(rows.len(), window, cx);
+        self.renders = self.renders.wrapping_add(1);
+        let language = current_language(cx);
+        let model = self.ensure_read_model(language);
+        let model_ref = model.as_deref();
+        let exact_count = if self.show_exact {
+            model_ref.map_or(0, |model| model.chart.exact_rows.len())
+        } else {
+            0
+        };
+        if self.exact_rows.len() != exact_count {
+            self.sync_exact_focus(exact_count, window, cx);
+        }
         let geometry = Geometry::new(window.viewport_size());
         let mut root = div()
             .id("overview-root")
@@ -291,10 +396,12 @@ impl Render for OverviewView {
             .flex()
             .flex_col()
             .overflow_y_scroll()
+            // 仅响应纵轴滚轮，避免横向滚动平台带或热力图时事件冒泡带动整页纵滚。
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .p(px(geometry.padding))
             .gap(px(theme::SECTION_GAP))
-            .child(self.header(cx));
+            .child(self.header(model_ref, cx));
         if matches!(
             self.requests.environment(),
             ccr_app::runtime::EnvironmentId::Ssh(_)
@@ -306,10 +413,11 @@ impl Render for OverviewView {
                     "当前 SSH 环境 · llmusage 一致性只读快照。",
                 ),
             ));
-            if let Some(summary) = &self.remote {
+            if let Some(summary) = self.remote.clone() {
                 match &summary.usage {
                     Ok(report) => {
-                        root = root.child(self.kpis(report, geometry.stacked, cx));
+                        let ssh_kpis = self.ensure_ssh_kpis(&summary, report, language);
+                        root = root.child(kpis::render_kpis(&ssh_kpis, geometry.stacked, cx));
                     }
                     Err(error) => {
                         root = root.child(crate::locales::localized_line(cx, error.message()));
@@ -350,15 +458,18 @@ impl Render for OverviewView {
             }
             return root;
         }
-        if let Some(report) = report {
-            root = root.child(self.kpis(report, geometry.stacked, cx));
-            if let Some(band) = self.platforms(report, cx) {
-                root = root.child(band);
+        if let Some(model) = model_ref {
+            root = root.child(kpis::render_kpis(&model.kpis, geometry.stacked, cx));
+            if let Some(band) = model.platforms.as_ref() {
+                root = root.child(platforms::render_platforms(band, &self.platform_scroll, cx));
             }
         }
-        root = root.child(self.lower(report, &rows, geometry, cx));
-        match report.and_then(|report| report.activity.as_ref()) {
-            Some(activity) => root.child(self.insights_row(activity, geometry.stacked, cx)),
+        root = root.child(self.lower(model_ref, geometry, cx));
+        if crate::frame_diagnostics::skip_insights() {
+            return root;
+        }
+        match model_ref.and_then(|model| model.insights.as_ref()) {
+            Some(insights) => root.child(self.insights_row(insights, geometry.stacked, cx)),
             None => root,
         }
     }
@@ -368,8 +479,7 @@ impl OverviewView {
     /// 主列与右栏等高；窄宽时右栏排到主列之下，整页不横向滚动。
     fn lower(
         &self,
-        report: Option<&WorkbenchReport>,
-        rows: &[chart::ExactRow],
+        model: Option<&OverviewReadModel>,
         geometry: Geometry,
         cx: &mut Context<Self>,
     ) -> Node {
@@ -384,14 +494,13 @@ impl OverviewView {
         } else {
             row.items_stretch()
         };
-        let main = self.main_column(report, rows, geometry, cx);
-        row.child(main).child(self.rail(report, geometry, cx))
+        let main = self.main_column(model, geometry, cx);
+        row.child(main).child(self.rail(model, geometry, cx))
     }
 
     fn main_column(
         &self,
-        report: Option<&WorkbenchReport>,
-        rows: &[chart::ExactRow],
+        model: Option<&OverviewReadModel>,
         geometry: Geometry,
         cx: &mut Context<Self>,
     ) -> Node {
@@ -407,10 +516,13 @@ impl OverviewView {
         } else {
             column.flex_1()
         };
-        let column = column.child(self.usage_panel(report, rows, cx));
-        match report {
-            Some(report) => column.child(activity::activity_panel(
-                report,
+        let column = column.child(self.usage_panel(model, cx));
+        if crate::frame_diagnostics::skip_heatmap() {
+            return column.child(div().id("overview-activity").test_support().flex_1());
+        }
+        match model {
+            Some(model) => column.child(activity::activity_panel(
+                model.heat.as_ref(),
                 geometry,
                 &self.heat_scroll,
                 cx,
@@ -532,6 +644,9 @@ pub(super) fn format_usd(value: f64) -> String {
         format!("${value:.4}")
     }
 }
+
+#[cfg(test)]
+pub(crate) mod dense_fixture;
 
 #[cfg(test)]
 mod tests;

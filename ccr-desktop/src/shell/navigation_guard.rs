@@ -18,6 +18,7 @@ impl Shell {
             window.focus(&focus, cx);
         }
         self.navigation_generation += 1;
+        self.notify_chrome(cx);
         cx.notify();
     }
     pub(super) fn confirm_navigation(

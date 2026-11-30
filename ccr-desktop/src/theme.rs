@@ -310,62 +310,116 @@ pub fn hairline(mode: ThemeMode) -> Hsla {
     Hsla::from(rgb(palette(mode).subtle)).opacity(if mode.is_dark() { 0.35 } else { 0.24 })
 }
 
+/// Pre-composited primary-tonal fill ratios over the opaque reading surface (`surface`),
+/// ordered monotonically `hover < pressed < selected` and staying strictly darker than
+/// all composited `tab_well` samples in light mode (and lighter in dark mode).
+const LIGHT_TAB_HOVER_ALPHA: f32 = 0.10;
+const LIGHT_TAB_PRESSED_ALPHA: f32 = 0.12;
+const LIGHT_TAB_SELECTED_ALPHA: f32 = 0.14;
+const DARK_TAB_HOVER_ALPHA: f32 = 0.06;
+const DARK_TAB_PRESSED_ALPHA: f32 = 0.11;
+const DARK_TAB_SELECTED_ALPHA: f32 = 0.16;
+
 pub struct TabColors {
-    /// 胶囊凹槽：纸面上的浅 tint，不是第二层材质。
+    /// Capsule well tint over the sheet or reading surface (not a second glass layer).
     pub background: Hsla,
     pub rim: Hsla,
+    /// Solid primary-tonal fills pre-composited over `surface` (`hover < pressed < selected`),
+    /// without drop shadow or border.
+    pub hover: Hsla,
+    pub pressed: Hsla,
     pub selected: Hsla,
-    pub selected_shadow: BoxShadow,
     pub foreground: Hsla,
     pub selected_foreground: Hsla,
 }
 
+fn tab_tonal_alphas(mode: ThemeMode) -> [f32; 3] {
+    if mode.is_dark() {
+        [
+            DARK_TAB_HOVER_ALPHA,
+            DARK_TAB_PRESSED_ALPHA,
+            DARK_TAB_SELECTED_ALPHA,
+        ]
+    } else {
+        [
+            LIGHT_TAB_HOVER_ALPHA,
+            LIGHT_TAB_PRESSED_ALPHA,
+            LIGHT_TAB_SELECTED_ALPHA,
+        ]
+    }
+}
+
+/// `[hover, pressed, selected]`：主色预合成到不透明阅读面 `surface` 上的实色 tonal 填充。
+fn tab_tonal_rgb(mode: ThemeMode) -> [u32; 3] {
+    let p = palette(mode);
+    tab_tonal_alphas(mode).map(|alpha| over(p.surface, p.primary, alpha))
+}
+
 pub fn tab_colors(mode: ThemeMode) -> TabColors {
     let p = palette(mode);
+    let [hover, pressed, selected] = tab_tonal_rgb(mode).map(|color| Hsla::from(rgb(color)));
     TabColors {
         background: alpha(p.material.tab_well),
         rim: alpha(p.material.highlight),
-        selected: rgb(tab_selected(mode)).into(),
-        selected_shadow: BoxShadow::new(
-            px(0.),
-            px(1.),
-            Hsla::from(rgb(0)).opacity(if mode.is_dark() { 0.32 } else { 0.08 }),
-        )
-        .blur_radius(px(3.)),
+        hover,
+        pressed,
+        selected,
         foreground: rgb(p.secondary_text).into(),
         selected_foreground: rgb(p.primary).into(),
     }
 }
 
-/// 选中项是浮起的实色 pill：浅色用 reading 白，深色用更亮一阶的 overlay。
+/// Solid primary-tonal selection fill pre-composited over the opaque reading surface
+/// (no drop shadow, no border).
 pub fn tab_selected(mode: ThemeMode) -> u32 {
-    let p = palette(mode);
-    if mode.is_dark() { p.overlay } else { p.surface }
+    tab_tonal_rgb(mode)[2]
 }
 
 fn alpha((color, alpha): (u32, f32)) -> Hsla {
     Hsla::from(rgb(color)).opacity(alpha)
 }
 
-/// Sidebar row fills: a lifted translucent pill over chrome (light reading / dark overlay), never a border.
-pub const NAV_SELECTED_ALPHA: f32 = 0.68;
-pub const NAV_HOVER_ALPHA: f32 = 0.35;
-pub const NAV_PRESSED_ALPHA: f32 = 0.96;
+/// Sidebar row tonal tint ratios over translucent `chrome` (treated as a tint like
+/// `tab_well`, not a second glass layer), ordered monotonically `hover < pressed < selected`.
+/// Light `chrome` already lets 42% of the blue-periwinkle scene show through, so smaller
+/// primary tint ratios keep `primary` ink ≥ 4.5:1 across all 9 scene samples while landing
+/// in the same tonal family as solid `TabColors`.
+pub const LIGHT_NAV_HOVER_ALPHA: f32 = 0.02;
+pub const LIGHT_NAV_PRESSED_ALPHA: f32 = 0.04;
+pub const LIGHT_NAV_SELECTED_ALPHA: f32 = 0.06;
+pub const DARK_NAV_HOVER_ALPHA: f32 = 0.06;
+pub const DARK_NAV_PRESSED_ALPHA: f32 = 0.11;
+pub const DARK_NAV_SELECTED_ALPHA: f32 = 0.16;
 
 pub struct NavColors {
-    pub selected: Hsla,
     pub hover: Hsla,
     pub pressed: Hsla,
-    pub rim: BoxShadow,
+    pub selected: Hsla,
+}
+
+pub fn nav_alphas(mode: ThemeMode) -> [f32; 3] {
+    if mode.is_dark() {
+        [
+            DARK_NAV_HOVER_ALPHA,
+            DARK_NAV_PRESSED_ALPHA,
+            DARK_NAV_SELECTED_ALPHA,
+        ]
+    } else {
+        [
+            LIGHT_NAV_HOVER_ALPHA,
+            LIGHT_NAV_PRESSED_ALPHA,
+            LIGHT_NAV_SELECTED_ALPHA,
+        ]
+    }
 }
 
 pub fn nav_colors(mode: ThemeMode) -> NavColors {
-    let pill = Hsla::from(rgb(tab_selected(mode)));
+    let tint = Hsla::from(rgb(palette(mode).primary));
+    let [hover, pressed, selected] = nav_alphas(mode).map(|alpha| tint.opacity(alpha));
     NavColors {
-        selected: pill.opacity(NAV_SELECTED_ALPHA),
-        hover: pill.opacity(NAV_HOVER_ALPHA),
-        pressed: pill.opacity(NAV_PRESSED_ALPHA),
-        rim: rim(mode),
+        hover,
+        pressed,
+        selected,
     }
 }
 
@@ -918,6 +972,42 @@ mod tests {
         }
     }
 
+    fn assert_tonal_inks(label: &str, mode: ThemeMode, p: &Palette, surfaces: &[Rgb]) {
+        let to_rgb = |color: Hsla| {
+            let rgba = gpui_kit::Rgba::from(color);
+            [rgba.r, rgba.g, rgba.b].map(|c| f64::from(c) * 255.)
+        };
+        for surface in surfaces {
+            for (role, ink, minimum) in [
+                ("text", p.text, 7.),
+                ("secondary_text", p.secondary_text, 7.),
+                ("muted", p.muted, 4.5),
+                ("primary", p.primary, 4.5),
+            ] {
+                let ratio = contrast(channels(ink), *surface);
+                assert!(
+                    ratio >= minimum,
+                    "{mode:?} {label} {role} #{ink:06x} on {surface:?}: {ratio:.3} < {minimum}"
+                );
+            }
+            for id in [
+                "claude",
+                "codex",
+                "grok",
+                "antigravity",
+                "opencode",
+                "kimi",
+                "pi",
+            ] {
+                let ratio = contrast(to_rgb(platform_color(id, mode)), *surface);
+                assert!(
+                    ratio >= 3.,
+                    "{mode:?} {label} platform {id} on {surface:?}: {ratio:.3} < 3.0"
+                );
+            }
+        }
+    }
+
     #[test]
     fn composited_material_surfaces_preserve_every_ink_contrast() {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
@@ -928,32 +1018,109 @@ mod tests {
             let sheet: Vec<Rgb> = scene.iter().map(|s| composite(*s, m.sheet)).collect();
             assert_inks("chrome", &p, &chrome);
             assert_inks("sheet", &p, &sheet);
-            let nav_base = tab_selected(mode);
+            let [nav_hover, nav_pressed, nav_selected] = nav_alphas(mode);
             for (label, alpha) in [
-                ("nav selected", NAV_SELECTED_ALPHA),
-                ("nav hover", NAV_HOVER_ALPHA),
-                ("nav pressed", NAV_PRESSED_ALPHA),
+                ("nav hover", nav_hover),
+                ("nav pressed", nav_pressed),
+                ("nav selected", nav_selected),
             ] {
                 let pill: Vec<Rgb> = chrome
                     .iter()
-                    .map(|s| composite(*s, (nav_base, alpha)))
+                    .map(|s| composite(*s, (p.primary, alpha)))
                     .collect();
-                assert_inks(label, &p, &pill);
+                assert_tonal_inks(label, mode, &p, &pill);
             }
             for s in &chrome {
+                let c_hover = composite(*s, (p.primary, nav_hover));
+                let c_pressed = composite(*s, (p.primary, nav_pressed));
+                let c_selected = composite(*s, (p.primary, nav_selected));
                 let l_chrome = luminance(*s);
-                let l_hover = luminance(composite(*s, (nav_base, NAV_HOVER_ALPHA)));
-                let l_selected = luminance(composite(*s, (nav_base, NAV_SELECTED_ALPHA)));
-                let l_pressed = luminance(composite(*s, (nav_base, NAV_PRESSED_ALPHA)));
+                let l_hover = luminance(c_hover);
+                let l_pressed = luminance(c_pressed);
+                let l_selected = luminance(c_selected);
+                if mode.is_dark() {
+                    assert!(
+                        l_chrome < l_hover && l_hover < l_pressed && l_pressed < l_selected,
+                        "{mode:?}: dark sidebar tonal states must rise monotonically over chrome: {l_chrome:.4} < {l_hover:.4} < {l_pressed:.4} < {l_selected:.4}"
+                    );
+                } else {
+                    assert!(
+                        l_chrome > l_hover && l_hover > l_pressed && l_pressed > l_selected,
+                        "{mode:?}: light sidebar tonal states must deepen monotonically over chrome: {l_chrome:.4} > {l_hover:.4} > {l_pressed:.4} > {l_selected:.4}"
+                    );
+                }
+                let d_hover = contrast(*s, c_hover);
+                let d_pressed = contrast(*s, c_pressed);
+                let d_selected = contrast(*s, c_selected);
                 assert!(
-                    l_chrome < l_hover && l_hover < l_selected && l_selected < l_pressed,
-                    "{mode:?}: sidebar states must lift monotonically over chrome: {l_chrome:.4} < {l_hover:.4} < {l_selected:.4} < {l_pressed:.4}"
+                    d_hover < d_pressed && d_pressed < d_selected,
+                    "{mode:?}: sidebar tonal strength must increase monotonically: {d_hover:.4} < {d_pressed:.4} < {d_selected:.4}"
                 );
             }
-            // 凹槽 tint 落在纸面或实色阅读面上。
+            let [tab_hover, tab_pressed, tab_sel] = tab_tonal_rgb(mode).map(channels);
+            for (label, fill) in [
+                ("tab hover", tab_hover),
+                ("tab pressed", tab_pressed),
+                ("tab selected", tab_sel),
+            ] {
+                assert_tonal_inks(label, mode, &p, &[fill]);
+            }
+            let surface = channels(p.surface);
+            let (l_surface, l_hover, l_pressed, l_selected) = (
+                luminance(surface),
+                luminance(tab_hover),
+                luminance(tab_pressed),
+                luminance(tab_sel),
+            );
+            if mode.is_dark() {
+                assert!(
+                    l_surface < l_hover && l_hover < l_pressed && l_pressed < l_selected,
+                    "{mode:?}: dark tab tonal states must rise monotonically: {l_surface:.4} < {l_hover:.4} < {l_pressed:.4} < {l_selected:.4}"
+                );
+            } else {
+                assert!(
+                    l_surface > l_hover && l_hover > l_pressed && l_pressed > l_selected,
+                    "{mode:?}: light tab tonal states must deepen monotonically: {l_surface:.4} > {l_hover:.4} > {l_pressed:.4} > {l_selected:.4}"
+                );
+            }
+            assert!(
+                contrast(surface, tab_hover) < contrast(surface, tab_pressed)
+                    && contrast(surface, tab_pressed) < contrast(surface, tab_sel),
+                "{mode:?}: tab tonal contrast vs reading surface must increase monotonically"
+            );
+            for s in &sheet {
+                let l_sheet = luminance(*s);
+                if mode.is_dark() {
+                    assert!(l_sheet < l_hover && l_hover < l_pressed && l_pressed < l_selected);
+                } else {
+                    assert!(l_sheet > l_hover && l_hover > l_pressed && l_pressed > l_selected);
+                }
+            }
+            // 凹槽 tint 落在纸面或实色阅读面上；三态 tonal 填充相对凹槽同样必须单调递增，避免浅色下明度反转或 pressed 融进凹槽。
             let mut well: Vec<Rgb> = sheet.iter().map(|s| composite(*s, m.tab_well)).collect();
             well.push(composite(channels(p.surface), m.tab_well));
             assert_inks("tab well", &p, &well);
+            for w in &well {
+                let l_well = luminance(*w);
+                if mode.is_dark() {
+                    assert!(
+                        l_well < l_hover && l_hover < l_pressed && l_pressed < l_selected,
+                        "{mode:?}: dark tab tonal states must rise monotonically over tab_well: {l_well:.4} < {l_hover:.4} < {l_pressed:.4} < {l_selected:.4}"
+                    );
+                } else {
+                    assert!(
+                        l_well > l_hover && l_hover > l_pressed && l_pressed > l_selected,
+                        "{mode:?}: light tab tonal states must deepen monotonically over tab_well: {l_well:.4} > {l_hover:.4} > {l_pressed:.4} > {l_selected:.4}"
+                    );
+                }
+                let d_hover = contrast(*w, tab_hover);
+                let d_pressed = contrast(*w, tab_pressed);
+                let d_selected = contrast(*w, tab_sel);
+                assert!(
+                    d_hover < d_pressed && d_pressed < d_selected,
+                    "{mode:?}: tab tonal contrast vs tab_well must increase monotonically: {d_hover:.4} < {d_pressed:.4} < {d_selected:.4}"
+                );
+            }
         }
     }
 
@@ -1010,24 +1177,16 @@ mod tests {
                     })
                     .unwrap_or_else(|| panic!("missing outer focus ring"));
                 let p = palette(mode);
-                let mut surfaces = [
-                    p.surface,
-                    p.overlay,
-                    p.neutral,
-                    p.elevated,
-                    tab_selected(mode),
-                ]
-                .map(channels)
-                .to_vec();
+                let mut surfaces = [p.surface, p.overlay, p.neutral, p.elevated]
+                    .map(channels)
+                    .to_vec();
+                surfaces.extend(tab_tonal_rgb(mode).map(channels));
                 surfaces.push(composite(channels(p.surface), p.material.tab_well));
                 for scene in scene_samples(mode) {
                     let chrome = composite(scene, p.material.chrome);
                     let sheet = composite(scene, p.material.sheet);
                     surfaces.extend([chrome, sheet, composite(sheet, p.material.tab_well)]);
-                    surfaces.extend(
-                        [NAV_SELECTED_ALPHA, NAV_HOVER_ALPHA, NAV_PRESSED_ALPHA]
-                            .map(|a| composite(chrome, (tab_selected(mode), a))),
-                    );
+                    surfaces.extend(nav_alphas(mode).map(|a| composite(chrome, (p.primary, a))));
                 }
                 for color in [ring.border_color, Theme::global(cx).ring] {
                     let ink = gpui_kit::Rgba::from(color);
@@ -1223,18 +1382,44 @@ mod tests {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let p = palette(mode);
             let tabs = tab_colors(mode);
+            assert_eq!(tabs.hover.a, 1., "hover pill is solid");
+            assert_eq!(tabs.pressed.a, 1., "pressed pill is solid");
             assert_eq!(tabs.selected.a, 1., "selected pill is solid");
             assert!(
                 tabs.background.a < 1.,
                 "well is a tint, not a second material"
             );
-            assert!(!tabs.selected_shadow.inset && tabs.selected_shadow.color.a > 0.);
-            assert!(contrast(channels(p.primary), channels(tab_selected(mode))) >= 4.5);
+            for fill in tab_tonal_rgb(mode) {
+                assert!(contrast(channels(p.primary), channels(fill)) >= 4.5);
+            }
             assert_ne!(tab_selected(mode), p.material.tab_well.0);
+            assert_ne!(tab_selected(mode), p.surface);
             assert_eq!(hairline(mode).a, if mode.is_dark() { 0.35 } else { 0.24 });
             let nav = nav_colors(mode);
-            assert!(nav.hover.a < nav.selected.a && nav.selected.a < nav.pressed.a);
-            assert!(nav.rim.inset);
+            assert!(
+                nav.hover.a < nav.pressed.a
+                    && nav.pressed.a < nav.selected.a
+                    && nav.selected.a < 1.
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_group_heading_muted_ink_contrasts_on_composited_chrome() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let p = palette(mode);
+            let m = p.material;
+            let samples = scene_samples(mode);
+            assert_eq!(samples.len(), 9, "expected 9 scene samples");
+            for (index, scene) in samples.into_iter().enumerate() {
+                let chrome = composite(scene, m.chrome);
+                let ratio = contrast(channels(p.muted), chrome);
+                assert!(
+                    ratio >= 4.5,
+                    "{mode:?} sample {index}: sidebar group heading muted #{:06x} on composited chrome {chrome:?} = {ratio:.3}:1 < 4.5:1",
+                    p.muted
+                );
+            }
         }
     }
 

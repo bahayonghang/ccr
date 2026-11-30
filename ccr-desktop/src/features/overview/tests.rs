@@ -1,11 +1,11 @@
 //! Rendered Overview contracts in Kit's headless harness; native pixels stay out of scope.
-use super::activity::{
-    HeatGrid, WeekChange, activity_scope, heat_bucket, heat_thresholds, week_change,
+use super::model::{
+    ExactRow, ExactRowModel, HeatCellModel, HeatModel, LeadersModel, OverviewReadModel, WeekChange,
+    activity_scope, build_exact_rows, exact_rows, format_average, heat_bucket, heat_thresholds,
+    latest_record, path_leaf, peak, trimmed_start, week_change,
 };
-use super::chart::{ExactRow, latest_record, trimmed_start};
-use super::insights::{Leaders, leader_rows, path_leaf, peak};
-use super::kpis::format_average;
 use super::*;
+use crate::locales::Language;
 use crate::runtime::{
     ConfigSource, Services,
     insights::{InsightsPaths, SessionScope, SyncFreshness, WorkbenchDay, WorkbenchPlatform},
@@ -230,11 +230,11 @@ fn latest_record_names_the_last_active_day_only_before_trailing_gaps() {
     assert_eq!(latest_record(&[]), None);
     // 热力图起点在一年前：口径保留年份。
     assert_eq!(
-        activity_scope("2025-11-03", false),
+        activity_scope("2025-11-03", Language::English).as_ref(),
         "Last 53 weeks · since 2025-11-03"
     );
     assert_eq!(
-        activity_scope("2025-11-03", true),
+        activity_scope("2025-11-03", Language::Chinese).as_ref(),
         "最近 53 周 · 自 2025-11-03 起"
     );
 }
@@ -243,8 +243,9 @@ fn latest_record_names_the_last_active_day_only_before_trailing_gaps() {
 fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
     use ExactRow::{Day, Quiet};
     assert_eq!(exact_rows(&[]), Vec::new());
+    let sample = days(&[0, 0, 2, 0, 0, 0, 5, 0]);
     assert_eq!(
-        exact_rows(&days(&[0, 0, 2, 0, 0, 0, 5, 0])),
+        exact_rows(&sample),
         vec![
             Quiet { first: 7, last: 7 },
             Day(6),
@@ -252,6 +253,38 @@ fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
             Day(2),
             Quiet { first: 0, last: 1 },
         ]
+    );
+    let built = build_exact_rows(&sample, Language::English);
+    assert_eq!(built.len(), 5);
+    assert_eq!(
+        built[0],
+        ExactRowModel::Quiet {
+            id: "overview-exact-quiet-d7".into(),
+            description: "d7 · no records".into(),
+        }
+    );
+    assert_eq!(
+        built[1],
+        ExactRowModel::Day {
+            id: "overview-exact-d6".into(),
+            description: "d6: Claude Code 5; Codex 0; Antigravity 0; OpenCode 0; Chart total 5"
+                .into(),
+            cells: [
+                "d6".into(),
+                "5".into(),
+                "0".into(),
+                "0".into(),
+                "0".into(),
+                "5".into()
+            ],
+        }
+    );
+    assert_eq!(
+        built[2],
+        ExactRowModel::Quiet {
+            id: "overview-exact-quiet-d3".into(),
+            description: "d3 – d5 · no records (3 days)".into(),
+        }
     );
     assert_eq!(exact_rows(&days(&[1, 2])), vec![Day(1), Day(0)]);
     assert_eq!(
@@ -316,18 +349,42 @@ fn heat_levels_split_active_days_by_quartile() {
 
 #[test]
 fn activity_summary_reads_only_the_53_week_window() {
-    let grid = HeatGrid::new(&activity_fixture()).unwrap_or_else(|| panic!("fixture grid"));
-    assert_eq!(grid.longest_streak(), 4);
+    let heat = HeatModel::build(&activity_fixture(), Language::English)
+        .unwrap_or_else(|| panic!("fixture heat model"));
+    assert_eq!(heat.active_days, 5);
+    assert_eq!(heat.longest_streak, 4);
     assert_eq!(
-        grid.busiest(),
+        heat.busiest,
         Some((
             NaiveDate::from_ymd_opt(2026, 11, 4).unwrap_or_else(|| panic!("fixture date")),
             20
         ))
     );
+    assert_eq!(heat.thresholds, [5., 7., 9.]);
+    assert_eq!(heat.cells.len(), 53 * 7);
+    assert_eq!(heat.empty_cells.len(), 53 * 7 - 5 - 2);
+    assert!(heat.empty_cells.contains(&(0, 1)));
+    assert!(heat.empty_cells.contains(&(52, 0)));
+    assert!(!heat.empty_cells.contains(&(0, 0)));
+    assert!(!heat.empty_cells.contains(&(52, 4)));
+    assert!(!heat.empty_cells.contains(&(52, 5)));
+    assert!(!heat.empty_cells.contains(&(52, 6)));
+    let active_cells: Vec<_> = heat
+        .cells
+        .iter()
+        .filter_map(|cell| match cell {
+            HeatCellModel::Active { level, id, detail } => {
+                Some((*level, id.as_ref(), detail.as_ref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(active_cells.len(), 5);
+    assert!(active_cells.contains(&(3, "overview-heat-2026-11-06", "2026-11-06 · 9 requests")));
+    assert!(active_cells.contains(&(4, "overview-heat-2026-11-04", "2026-11-04 · 20 requests")));
     let mut unreadable = activity_fixture();
     unreadable.trend_start = "not a date".into();
-    assert!(HeatGrid::new(&unreadable).is_none());
+    assert!(HeatModel::build(&unreadable, Language::English).is_none());
 }
 
 #[test]
@@ -344,21 +401,54 @@ fn week_change_never_divides_by_zero() {
 #[test]
 fn leaders_rank_real_requests_and_shorten_project_paths() {
     let activity = activity_fixture();
-    let models = leader_rows(&activity, Leaders::Models);
-    assert_eq!(models.len(), 8);
-    assert_eq!(models[0].label, "model-0");
-    let projects = leader_rows(&activity, Leaders::Projects);
-    assert_eq!(projects[0].label, "thesis");
-    assert_eq!(projects[0].full, r"D:\Documents\thesis");
-    assert_eq!(projects[1].label, "site");
+    let leaders = LeadersModel::build(&activity, Language::English);
+    assert_eq!(leaders.models.rows.len(), 8);
+    assert_eq!(leaders.models.rows[0].label.as_ref(), "model-0");
+    assert_eq!(leaders.projects.rows[0].label.as_ref(), "thesis");
+    assert_eq!(
+        leaders.projects.rows[0].full.as_ref(),
+        r"D:\Documents\thesis"
+    );
+    assert_eq!(leaders.projects.rows[1].label.as_ref(), "site");
     // 只有会话、没有请求的来源不进请求排行；已知来源用平台显示名。
-    let agents = leader_rows(&activity, Leaders::Agents);
-    assert_eq!(agents.len(), 1);
-    assert_eq!(agents[0].label, "Kimi");
+    assert_eq!(leaders.agents.rows.len(), 1);
+    assert_eq!(leaders.agents.rows[0].label.as_ref(), "Kimi");
     assert_eq!(path_leaf("plain"), "plain");
     assert_eq!(path_leaf("/"), "/");
     assert_eq!(peak(&[0, 3, 3, 1]), Some((1, 3)));
     assert_eq!(peak(&[0, 0]), None);
+}
+
+#[test]
+fn read_model_builds_complete_english_and_chinese_projections() {
+    let report = WorkbenchReport {
+        freshness: SyncFreshness {
+            local: Some("11-05 14:34".into()),
+            stale: true,
+        },
+        ..report_fixture(Some(activity_fixture()))
+    };
+    let en = OverviewReadModel::build(&report, Language::English, "");
+    let zh = OverviewReadModel::build(&report, Language::Chinese, "");
+
+    assert_eq!(
+        en.header.window_status.as_ref(),
+        "Local usage · 7 days ending 2026-11-06"
+    );
+    assert_eq!(
+        zh.header.window_status.as_ref(),
+        "本机用量 · 截至 2026-11-06 的 7 日"
+    );
+    assert!(en.header.sync_description.contains("Last successful sync"));
+    assert!(zh.header.sync_description.contains("上次成功同步"));
+    assert!(!zh.header.sync_description.contains("Last successful sync"));
+
+    let en_heat = en.heat.as_ref().unwrap_or_else(|| panic!("en heat"));
+    let zh_heat = zh.heat.as_ref().unwrap_or_else(|| panic!("zh heat"));
+    assert!(en_heat.summary_sentence.starts_with("Last 53 weeks: "));
+    assert!(zh_heat.summary_sentence.starts_with("最近 53 周："));
+    assert!(!zh_heat.summary_sentence.contains("requests"));
+    assert!(!zh_heat.summary_sentence.contains("days"));
 }
 
 #[gpui_kit::test]
@@ -982,7 +1072,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| {
-            this.report = Some(Arc::new(WorkbenchReport {
+            this.show_report(Arc::new(WorkbenchReport {
                 as_of: "2026-11-06".into(),
                 window_days: 7,
                 requests: 1002,
@@ -1079,7 +1169,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                         opencode: 0,
                     })
                     .collect();
-                this.report = Some(Arc::new(report));
+                this.show_report(Arc::new(report));
                 this.scroll.set_offset(Default::default());
                 this.exact_scroll.set_offset(Default::default());
                 cx.notify();
@@ -1172,7 +1262,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 opencode: 0,
             })
             .collect();
-            this.report = Some(Arc::new(report));
+            this.show_report(Arc::new(report));
             this.show_exact = false;
             this.scroll.set_offset(Default::default());
             this.exact_scroll.set_offset(Default::default());
@@ -1281,7 +1371,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
     .unwrap_or_else(|e| panic!("overview folded exact rows: {e}"));
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| {
-            this.report = Some(seeded);
+            this.show_report(seeded);
             this.scroll.set_offset(Default::default());
             cx.notify();
         });
@@ -1294,13 +1384,14 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             ),
         ] {
             view.update(cx, |this, cx| {
-                let Some(report) = this.report.as_mut() else {
+                let Some(current) = this.report.as_deref() else {
                     panic!("expected the seeded overview report");
                 };
-                let report = Arc::make_mut(report);
+                let mut report = current.clone();
                 report.session_scope = scope;
                 report.session_count = None;
                 report.sessions_indexed = false;
+                this.show_report(Arc::new(report));
                 cx.notify();
             });
             window.render_frame(cx);
@@ -1349,4 +1440,1304 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
     })
     .unwrap_or_else(|e| panic!("overview failed read: {e}"));
     owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn repeated_renders_with_same_report_and_language_build_model_once(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+
+        // 模拟多次滚动、通知、展开精确值和切换洞察标签：同一报告与语言绝不重建模型。
+        for offset in [-40., -120., -240., 0.] {
+            view.update(cx, |this, cx| {
+                this.scroll.set_offset(gpui_kit::point(px(0.), px(offset)));
+                cx.notify();
+            });
+            window.render_frame(cx);
+        }
+        window.click("overview-exact-toggle", cx);
+        window.render_frame(cx);
+        window.click("overview-dist-weekday", cx);
+        window.render_frame(cx);
+        window.click("overview-leaders-projects", cx);
+        window.render_frame(cx);
+        window.click("overview-leaders-agents", cx);
+        window.render_frame(cx);
+        window.click("overview-exact-toggle", cx);
+        window.render_frame(cx);
+
+        assert_eq!(
+            view.read(cx).model_build_count(),
+            1,
+            "same report & language must never rebuild OverviewReadModel across renders"
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("repeated renders: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_global(Language::English);
+        let report = WorkbenchReport {
+            freshness: SyncFreshness {
+                local: Some("11-05 14:34".into()),
+                stale: true,
+            },
+            ..report_fixture(Some(activity_fixture()))
+        };
+        show(&view, report, window, cx);
+        window.click("overview-exact-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_eq!(
+            window.find("overview-heat-2026-11-06").label(),
+            Some("2026-11-06 · 9 requests")
+        );
+        assert_eq!(
+            window.find("overview-heatmap").label(),
+            Some(
+                "Last 53 weeks: Active days 5; Current streak 4 days; \
+                 Longest streak 4 days; Busiest day 2026-11-04 · 20 requests"
+            )
+        );
+        assert_eq!(
+            window.find("overview-exact-quiet-11-06").value(),
+            Some("11-06 · no records")
+        );
+        assert_eq!(
+            window.find("overview-dist-caption").label(),
+            Some("Peak 14:00 · 40 requests · All history")
+        );
+        assert_eq!(
+            window.find("overview-leader-0").label(),
+            Some("model-0 · 100 requests")
+        );
+
+        // 切至中文：模型仅重建一次，且所有本地化文案全部替换为中文，不残留旧英文。
+        cx.set_global(Language::Chinese);
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 2);
+
+        assert_eq!(
+            window.find("overview-status").label(),
+            Some("本机用量 · 截至 2026-11-06 的 7 日")
+        );
+        assert_eq!(
+            window.find("overview-last-sync").label(),
+            Some("上次成功同步（任意来源）11-05 14:34。同步成功前，较新的用量可能缺失")
+        );
+        assert_eq!(
+            window.find("overview-chart-since").label(),
+            Some("自 11-02 起")
+        );
+        assert_eq!(
+            window.find("overview-chart-latest").label(),
+            Some("· 最新记录 11-05")
+        );
+        assert_eq!(
+            window.find("overview-heat-2026-11-06").label(),
+            Some("2026-11-06 · 9 次请求")
+        );
+        assert_eq!(
+            window.find("overview-heatmap").label(),
+            Some(
+                "最近 53 周：活跃天数 5；当前连续 4 天；\
+                 最长连续 4 天；最忙日 2026-11-04 · 20 次请求"
+            )
+        );
+        assert_eq!(
+            window.find("overview-activity-active-days").value(),
+            Some("活跃天数: 5")
+        );
+        assert_eq!(
+            window.find("overview-activity-busiest").value(),
+            Some("最忙日: 2026-11-04 · 20 次请求")
+        );
+        assert_eq!(
+            window.find("overview-week-requests").value(),
+            Some("请求: 近 7 日 120, 前 7 日 100, 上升 20%")
+        );
+        assert_eq!(
+            window.find("overview-exact-quiet-11-06").value(),
+            Some("11-06 · 无记录")
+        );
+        assert_eq!(
+            window.find("overview-dist-caption").label(),
+            Some("峰值 14:00 · 40 次请求 · 全历史")
+        );
+        assert_eq!(
+            window.find("overview-dist-bar-14").label(),
+            Some("14:00 · 40 次请求")
+        );
+        assert_eq!(
+            window.find("overview-leader-0").label(),
+            Some("model-0 · 100 次请求")
+        );
+
+        let zh_snapshot_text: Vec<String> = gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .flat_map(|node| {
+                [
+                    node.label().map(str::to_string),
+                    node.value().map(str::to_string),
+                ]
+            })
+            .flatten()
+            .collect();
+        for stale_en in [
+            "Last 53 weeks",
+            "requests",
+            "Peak ",
+            "Last successful sync",
+            "no records",
+            "latest record",
+            "Longest streak",
+            "Busiest day",
+        ] {
+            assert!(
+                !zh_snapshot_text.iter().any(|text| text.contains(stale_en)),
+                "stale English copy {stale_en:?} remained after switching to Chinese: {zh_snapshot_text:?}"
+            );
+        }
+
+        // 中文下再次渲染不再重建。
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 2);
+
+        // 切回英文：重建一次并清除旧中文文案。
+        cx.set_global(Language::English);
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 3);
+        assert_eq!(
+            window.find("overview-heat-2026-11-06").label(),
+            Some("2026-11-06 · 9 requests")
+        );
+        assert_eq!(
+            window.find("overview-heatmap").label(),
+            Some(
+                "Last 53 weeks: Active days 5; Current streak 4 days; \
+                 Longest streak 4 days; Busiest day 2026-11-04 · 20 requests"
+            )
+        );
+        let en_snapshot_text: Vec<String> = gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .flat_map(|node| {
+                [
+                    node.label().map(str::to_string),
+                    node.value().map(str::to_string),
+                ]
+            })
+            .flatten()
+            .collect();
+        for stale_zh in ["次请求", "最近 53 周", "峰值 ", "上次成功同步", "无记录"] {
+            assert!(
+                !en_snapshot_text.iter().any(|text| text.contains(stale_zh)),
+                "stale Chinese copy {stale_zh:?} remained after switching to English: {en_snapshot_text:?}"
+            );
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("language switch: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_global(Language::English);
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 120")
+        );
+        assert_eq!(
+            window.find("overview-heat-2026-11-06").label(),
+            Some("2026-11-06 · 9 requests")
+        );
+
+        // 触发刷新期间保留上次报告而不重建模型，状态栏显示预计算的 loading 文案。
+        window.click("overview-refresh", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_eq!(
+            window.find("overview-status").label(),
+            Some("Reading local usage… · Last report: Local usage · 7 days ending 2026-11-06")
+        );
+
+        // 刷新得到新 7D 报告：重建并彻底替换旧读数。
+        let mut refreshed_activity = activity_fixture();
+        refreshed_activity.daily[4].requests = 42;
+        let refreshed = WorkbenchReport {
+            requests: 456,
+            tokens: 9_876,
+            ..report_fixture(Some(refreshed_activity))
+        };
+        view.update(cx, |this, cx| {
+            this.task = None;
+            this.gate.clear();
+            this.loading = false;
+            this.show_report(Arc::new(refreshed));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 2);
+        assert_eq!(
+            window.find("overview-status").label(),
+            Some("Local usage · 7 days ending 2026-11-06")
+        );
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 456")
+        );
+        assert_eq!(
+            window.find("overview-total-tokens").value(),
+            Some("Tokens: 9,876")
+        );
+        assert_eq!(
+            window.find("overview-heat-2026-11-06").label(),
+            Some("2026-11-06 · 42 requests")
+        );
+
+        // 切换到 30D：立即清空旧报告与缓存模型，不显示旧读数。
+        window.click("overview-window-30", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).days, 30);
+        assert!(window.try_find("overview-total-requests").is_none());
+        assert!(window.try_find("overview-heatmap").is_none());
+        assert_eq!(view.read(cx).model_build_count(), 2);
+
+        let report_30 = WorkbenchReport {
+            window_days: 30,
+            requests: 2_345,
+            tokens: 55_000,
+            ..report_fixture(Some(activity_fixture()))
+        };
+        view.update(cx, |this, cx| {
+            this.task = None;
+            this.gate.clear();
+            this.loading = false;
+            this.show_report(Arc::new(report_30));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 3);
+        assert_eq!(
+            window.find("overview-status").label(),
+            Some("Local usage · 30 days ending 2026-11-06")
+        );
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 2,345")
+        );
+
+        // 切换到 90D：再次清空旧缓存并随新报告重建。
+        window.click("overview-window-90", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).days, 90);
+        assert!(window.try_find("overview-total-requests").is_none());
+        assert_eq!(view.read(cx).model_build_count(), 3);
+
+        let report_90 = WorkbenchReport {
+            window_days: 90,
+            requests: 8_910,
+            tokens: 123_456,
+            ..report_fixture(Some(activity_fixture()))
+        };
+        view.update(cx, |this, cx| {
+            this.task = None;
+            this.gate.clear();
+            this.loading = false;
+            this.show_report(Arc::new(report_90));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 4);
+        assert_eq!(
+            window.find("overview-status").label(),
+            Some("Local usage · 90 days ending 2026-11-06")
+        );
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 8,910")
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("range switch: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn switching_theme_updates_colors_without_rebuilding_read_model(cx: &mut TestAppContext) {
+    use gpui_kit::component::{Theme, ThemeMode};
+
+    let stage = Stage::boot(cx);
+    cx.update(theme::init);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        let assert_painted_mode =
+            |window: &Window, active: ThemeMode, stale: ThemeMode, cx: &App| {
+                let quads = window.painted_quads();
+                let panel_bg = gpui_kit::Background::from(cx.theme().background);
+                let kpi_bounds = window
+                    .find("overview-kpis")
+                    .bounds()
+                    .scale(window.scale_factor());
+                assert!(
+                    quads
+                        .iter()
+                        .any(|q| q.bounds == kpi_bounds && q.background == panel_bg),
+                    "KPI panel did not paint {active:?} background"
+                );
+
+                let active_series =
+                    gpui_kit::Background::from(theme::chart_series("codex", active));
+                let stale_series = gpui_kit::Background::from(theme::chart_series("codex", stale));
+                assert!(
+                    quads.iter().any(|q| q.background == active_series),
+                    "daily chart did not paint {active:?} codex series color"
+                );
+                assert!(
+                    !quads.iter().any(|q| q.background == stale_series),
+                    "stale {stale:?} codex series color remained after switching to {active:?}"
+                );
+
+                let active_heat = gpui_kit::Background::from(theme::heat_level(4, active));
+                let stale_heat = gpui_kit::Background::from(theme::heat_level(4, stale));
+                assert!(
+                    quads.iter().any(|q| q.background == active_heat),
+                    "heatmap did not paint {active:?} L4 fill"
+                );
+                assert!(
+                    !quads.iter().any(|q| q.background == stale_heat),
+                    "stale {stale:?} heatmap L4 fill remained after switching to {active:?}"
+                );
+            };
+
+        theme::apply(theme::Preference::Light, window, cx);
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
+        assert_painted_mode(window, ThemeMode::Light, ThemeMode::Dark, cx);
+
+        // 切换到深色主题：不重建模型，真实绘制的面板、图表系列与热力图色块立即更新。
+        theme::apply(theme::Preference::Dark, window, cx);
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).model_build_count(),
+            1,
+            "theme switch must not rebuild OverviewReadModel"
+        );
+        assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
+        assert_painted_mode(window, ThemeMode::Dark, ThemeMode::Light, cx);
+
+        // 切回浅色主题：仍然零重建并恢复浅色绘制结果。
+        theme::apply(theme::Preference::Light, window, cx);
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_painted_mode(window, ThemeMode::Light, ThemeMode::Dark, cx);
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("theme switch: {e}"));
+    stage.owner.shutdown();
+}
+
+/// Mirrors `Shell`'s sheet width for a viewport so headless Overview tests exercise
+/// real horizontal overflow (`1040×800` heatmap scroll and narrow platform-band scroll)
+/// without booting a full SQLite shell.
+struct ShellFramedOverview {
+    overview: Entity<OverviewView>,
+}
+
+impl Render for ShellFramedOverview {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let sheet_w = f32::from(viewport.width)
+            - theme::sidebar_width(viewport.width)
+            - 2. * theme::scene_inset(viewport)
+            - theme::SHEET_RIM;
+        div()
+            .size_full()
+            .flex()
+            .child(div().w(px(sheet_w)).h_full().child(self.overview.clone()))
+    }
+}
+
+impl Stage {
+    fn open_framed(
+        &self,
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> (AnyWindowHandle, Entity<OverviewView>) {
+        let root = self.root.path();
+        let services = Services::new(
+            self.owner.handle(),
+            ConfigSource::Fixture {
+                profiles: root.join("profiles.toml"),
+                registry: root.join("config.toml"),
+                delay: Duration::ZERO,
+            },
+        )
+        .with_insights_paths(InsightsPaths {
+            usage_root: root.join("missing-usage"),
+            archive_db: root.join("missing-archive"),
+            provider_home: root.join("home"),
+        });
+        cx.update(|cx| {
+            let mut overview_entity: Option<Entity<OverviewView>> = None;
+            let (handle, _) = gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+                        gpui_kit::point(px(0.), px(0.)),
+                        gpui_kit::size(px(width), px(height)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                cx,
+                |_, cx| {
+                    let overview = cx.new(|cx| OverviewView::new(services, cx));
+                    overview_entity = Some(overview.clone());
+                    cx.new(|_| ShellFramedOverview { overview })
+                },
+            )
+            .unwrap_or_else(|e| panic!("framed overview window: {e}"));
+            let overview = overview_entity
+                .unwrap_or_else(|| panic!("framed overview entity was not constructed"));
+            (handle, overview)
+        })
+    }
+}
+
+fn multi_platform_report(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
+    let recorded = |id: &str, requests: i64| WorkbenchPlatform {
+        id: id.into(),
+        requests,
+        tokens: requests * 100,
+        requests_by_day: vec![1, 2, 0, requests, 2, 1, 0],
+    };
+    WorkbenchReport {
+        platforms: vec![
+            recorded("claude", 24),
+            recorded("codex", 18),
+            recorded("antigravity", 12),
+            recorded("opencode", 9),
+            WorkbenchPlatform {
+                id: "grok".into(),
+                requests: 5,
+                tokens: 500,
+                requests_by_day: Vec::new(),
+            },
+        ],
+        ..report_fixture(activity)
+    }
+}
+
+fn dispatch_wheel(
+    window: &mut Window,
+    position: gpui_kit::Point<Pixels>,
+    delta: gpui_kit::ScrollDelta,
+    cx: &mut gpui_kit::App,
+) {
+    window.dispatch_event(
+        gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: gpui_kit::Modifiers::default(),
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        gpui_kit::PlatformInput::ScrollWheel(gpui_kit::ScrollWheelEvent {
+            position,
+            delta,
+            modifiers: gpui_kit::Modifiers::default(),
+            touch_phase: gpui_kit::TouchPhase::Moved,
+        }),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn vertical_wheel_over_platform_band_scrolls_page_without_horizontal_drift(
+    cx: &mut TestAppContext,
+) {
+    let stage = Stage::boot(cx);
+    // 960×640 下内容宽 743px，5 个平台格最小总宽 790px，平台带横向溢出且整页纵向溢出。
+    let (handle, view) = stage.open_framed(cx, 960., 640.);
+    cx.update_window(handle, |_, window, cx| {
+        show(
+            &view,
+            multi_platform_report(Some(activity_fixture())),
+            window,
+            cx,
+        );
+        assert!(
+            view.read(cx).scroll.max_offset().y > px(0.),
+            "overview-root must overflow vertically at 960x640"
+        );
+        assert!(
+            view.read(cx).platform_scroll.max_offset().x > px(0.),
+            "platform_scroll must overflow horizontally at 960x640"
+        );
+        assert_eq!(view.read(cx).platform_scroll.offset().x, px(0.));
+        let band = window.find("overview-platform-band").bounds();
+        let other = window.find("overview-other-sources").bounds();
+        assert!(
+            other.right() > band.right(),
+            "platform band must overflow horizontally at 960x640: {other:?} vs {band:?}"
+        );
+        let codex_left_before = window.find("overview-codex-requests").bounds().left();
+        let page_y_before = view.read(cx).scroll.offset().y;
+
+        dispatch_wheel(
+            window,
+            band.center(),
+            gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+            cx,
+        );
+        window.render_frame(cx);
+
+        assert!(
+            view.read(cx).scroll.offset().y < page_y_before,
+            "vertical line wheel over platform band must scroll overview-root vertically"
+        );
+        assert_eq!(
+            view.read(cx).platform_scroll.offset().x,
+            px(0.),
+            "vertical line wheel over platform band must leave platform_scroll.x at 0"
+        );
+        assert_eq!(
+            window.find("overview-codex-requests").bounds().left(),
+            codex_left_before,
+            "vertical line wheel over platform band must not drift horizontally"
+        );
+
+        let page_y_mid = view.read(cx).scroll.offset().y;
+        let band_mid = window.find("overview-platform-band").bounds();
+        dispatch_wheel(
+            window,
+            band_mid.center(),
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-80.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            view.read(cx).scroll.offset().y < page_y_mid,
+            "vertical pixel wheel over platform band must continue scrolling overview-root"
+        );
+        assert_eq!(
+            view.read(cx).platform_scroll.offset().x,
+            px(0.),
+            "vertical pixel wheel over platform band must leave platform_scroll.x at 0"
+        );
+
+        // 横向滚轮仍然可以横向滚动平台带，且不冒泡带动整页纵向滚动。
+        view.update(cx, |this, cx| {
+            this.scroll.set_offset(Default::default());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let page_y_before_h = view.read(cx).scroll.offset().y;
+        let band_reset = window.find("overview-platform-band").bounds();
+        dispatch_wheel(
+            window,
+            band_reset.center(),
+            gpui_kit::ScrollDelta::Pixels(point(px(-40.), px(0.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            view.read(cx).platform_scroll.offset().x < px(0.),
+            "horizontal wheel over platform band must still scroll platform band"
+        );
+        assert_eq!(
+            view.read(cx).scroll.offset().y,
+            page_y_before_h,
+            "horizontal wheel over platform band must not scroll overview-root vertically"
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("platform band vertical wheel: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn vertical_wheel_over_heatmap_scrolls_page_without_horizontal_drift(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    // 1040×800 下主列 459px，热力图格子 8px（528px > 397px）横向溢出且整页纵向溢出。
+    let (handle, view) = stage.open_framed(cx, 1040., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        assert!(
+            view.read(cx).heat_scroll.max_offset().x > px(0.),
+            "heatmap must overflow horizontally at 1040x800"
+        );
+        assert!(
+            view.read(cx).scroll.max_offset().y > px(0.),
+            "overview-root must overflow vertically at 1040x800"
+        );
+        let heat_x_before = view.read(cx).heat_scroll.offset().x;
+        assert!(
+            heat_x_before < px(0.),
+            "heatmap must open revealed on the latest week: offset.x={heat_x_before:?}"
+        );
+
+        // 确保热力图处于窗口可见区域内再派发滚轮事件。
+        let root_bounds = window.find("overview-root").bounds();
+        let weeks_bounds = window.find("overview-heat-weeks").bounds();
+        if weeks_bounds.bottom() > root_bounds.bottom() {
+            let needed = weeks_bounds.bottom() - root_bounds.bottom() + px(24.);
+            view.update(cx, |this, cx| {
+                this.scroll.set_offset(point(px(0.), -needed));
+                cx.notify();
+            });
+            window.render_frame(cx);
+        }
+        let weeks = window.find("overview-heat-weeks").bounds();
+        let root_now = window.find("overview-root").bounds();
+        let target = point(
+            weeks.center().x,
+            weeks
+                .center()
+                .y
+                .clamp(root_now.top() + px(8.), root_now.bottom() - px(8.)),
+        );
+        let page_y_before = view.read(cx).scroll.offset().y;
+
+        dispatch_wheel(
+            window,
+            target,
+            gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+            cx,
+        );
+        window.render_frame(cx);
+
+        assert_eq!(
+            view.read(cx).heat_scroll.offset().x,
+            heat_x_before,
+            "vertical wheel over heatmap must leave heat_scroll.x unchanged"
+        );
+        assert!(
+            view.read(cx).scroll.offset().y < page_y_before,
+            "vertical wheel over heatmap must scroll overview-root vertically"
+        );
+
+        // 横向滚轮仍然可以向较早周横向滚动热力图，且不冒泡带动整页纵向滚动。
+        let page_y_before_h = view.read(cx).scroll.offset().y;
+        let weeks_after = window.find("overview-heat-weeks").bounds();
+        let target_h = point(
+            weeks_after.center().x,
+            weeks_after
+                .center()
+                .y
+                .clamp(root_now.top() + px(8.), root_now.bottom() - px(8.)),
+        );
+        dispatch_wheel(
+            window,
+            target_h,
+            gpui_kit::ScrollDelta::Pixels(point(px(48.), px(0.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            view.read(cx).heat_scroll.offset().x > heat_x_before,
+            "horizontal wheel over heatmap must still scroll horizontally"
+        );
+        assert_eq!(
+            view.read(cx).scroll.offset().y,
+            page_y_before_h,
+            "horizontal wheel over heatmap must not scroll overview-root vertically"
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("heatmap vertical wheel: {e}"));
+    stage.owner.shutdown();
+}
+
+fn approx_eq(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 0.75
+}
+
+fn scroll_heatmap_into_view(
+    view: &Entity<OverviewView>,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    let root = window.find("overview-root").bounds();
+    let map = window.find("overview-heatmap").bounds();
+    if map.bottom() > root.bottom() || map.top() < root.top() {
+        let shift = map.top() - root.top() - px(32.);
+        view.update(cx, |this, cx| {
+            let current_y = this.scroll.offset().y;
+            this.scroll.set_offset(point(px(0.), current_y - shift));
+            cx.notify();
+        });
+        window.render_frame(cx);
+    }
+}
+
+fn count_heat_quads_in_weeks(
+    window: &Window,
+    weeks: gpui_kit::Bounds<Pixels>,
+    cell: f32,
+    color: gpui_kit::Hsla,
+) -> usize {
+    let scale = window.scale_factor();
+    let bg = gpui_kit::Background::from(color);
+    let side = cell * scale;
+    let radius = theme::CHART_BAR_RADIUS * scale;
+    let min_x = f32::from(weeks.left()) * scale - 1.;
+    let max_x = f32::from(weeks.right()) * scale + 1.;
+    let min_y = f32::from(weeks.top()) * scale - 1.;
+    let max_y = f32::from(weeks.bottom()) * scale + 1.;
+    window
+        .painted_quads()
+        .into_iter()
+        .filter(|quad| {
+            quad.background == bg
+                && approx_eq(quad.bounds.size.width.as_f32(), side)
+                && approx_eq(quad.bounds.size.height.as_f32(), side)
+                && approx_eq(quad.corner_radii.top_left.as_f32(), radius)
+                && approx_eq(quad.corner_radii.bottom_right.as_f32(), radius)
+                && quad.bounds.left().as_f32() >= min_x
+                && quad.bounds.right().as_f32() <= max_x
+                && quad.bounds.top().as_f32() >= min_y
+                && quad.bounds.bottom().as_f32() <= max_y
+        })
+        .count()
+}
+
+fn has_heat_quad_at(
+    window: &Window,
+    left: Pixels,
+    top: Pixels,
+    cell: f32,
+    color: Option<gpui_kit::Hsla>,
+) -> bool {
+    let scale = window.scale_factor();
+    let x = f32::from(left) * scale;
+    let y = f32::from(top) * scale;
+    let side = cell * scale;
+    let radius = theme::CHART_BAR_RADIUS * scale;
+    window.painted_quads().into_iter().any(|quad| {
+        approx_eq(quad.bounds.origin.x.as_f32(), x)
+            && approx_eq(quad.bounds.origin.y.as_f32(), y)
+            && approx_eq(quad.bounds.size.width.as_f32(), side)
+            && approx_eq(quad.bounds.size.height.as_f32(), side)
+            && approx_eq(quad.corner_radii.top_left.as_f32(), radius)
+            && approx_eq(quad.corner_radii.bottom_right.as_f32(), radius)
+            && color.is_none_or(|expected| quad.background == gpui_kit::Background::from(expected))
+    })
+}
+
+const FIXTURE_ACTIVE_CELLS: [(&str, usize, usize, u8, &str); 5] = [
+    (
+        "overview-heat-2025-11-03",
+        0,
+        0,
+        1,
+        "2025-11-03 · 1 requests",
+    ),
+    (
+        "overview-heat-2026-11-03",
+        52,
+        1,
+        1,
+        "2026-11-03 · 5 requests",
+    ),
+    (
+        "overview-heat-2026-11-04",
+        52,
+        2,
+        4,
+        "2026-11-04 · 20 requests",
+    ),
+    (
+        "overview-heat-2026-11-05",
+        52,
+        3,
+        2,
+        "2026-11-05 · 7 requests",
+    ),
+    (
+        "overview-heat-2026-11-06",
+        52,
+        4,
+        3,
+        "2026-11-06 · 9 requests",
+    ),
+];
+
+#[gpui_kit::test]
+fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::ThemeMode;
+
+    let stage = Stage::boot(cx);
+    cx.update(theme::init);
+    for (width, height, cell, scrolls) in [
+        (1280., 800., 9., false),
+        (960., 640., 10., false),
+        (1040., 800., 8., true),
+    ] {
+        let (handle, view) = stage.open_framed(cx, width, height);
+        cx.update_window(handle, |_, window, cx| {
+            theme::apply(theme::Preference::Light, window, cx);
+            show(&view, report_fixture(Some(activity_fixture())), window, cx);
+            let geometry = Geometry::new(window.viewport_size());
+            assert_eq!(geometry.heat_cell(), cell, "cell size at {width}x{height}");
+            assert_eq!(
+                geometry.heat_scrolls(),
+                scrolls,
+                "scroll flag at {width}x{height}"
+            );
+
+            // 无障碍与稳定 id 合同：仅 5 个有记录格入树，容器仍读 53 周摘要句。
+            assert_eq!(
+                heat_cell_ids(window),
+                5,
+                "active a11y count at {width}x{height}"
+            );
+            let map_node = window.find("overview-heatmap");
+            assert_eq!(map_node.role(), Some(gpui_kit::Role::Group));
+            assert_eq!(
+                map_node.label(),
+                Some(
+                    "Last 53 weeks: Active days 5; Current streak 4 days; \
+                     Longest streak 4 days; Busiest day 2026-11-04 · 20 requests"
+                )
+            );
+
+            // 把热力图滚进视口以验证全部绘制出的 L0 与活跃格 quad。
+            scroll_heatmap_into_view(&view, window, cx);
+
+            let map = window.find("overview-heatmap").bounds();
+            let weekdays = window.find("overview-heat-weekdays").bounds();
+            let weeks = window.find("overview-heat-weeks").bounds();
+            assert_eq!(weekdays.left(), map.left());
+            assert_eq!(weekdays.size.width, px(theme::HEATMAP_LABEL_WIDTH));
+            assert_eq!(weeks.left(), weekdays.right());
+
+            let step = cell + theme::HEATMAP_GAP;
+            let offset_x = view.read(cx).heat_scroll.offset().x;
+            let max_x = view.read(cx).heat_scroll.max_offset().x;
+            if scrolls {
+                assert!(
+                    max_x > px(0.),
+                    "expected horizontal overflow at {width}x{height}"
+                );
+                assert_eq!(
+                    offset_x, -max_x,
+                    "initial render at {width}x{height} must reveal latest week"
+                );
+            } else {
+                assert_eq!(
+                    max_x,
+                    px(0.),
+                    "unexpected horizontal overflow at {width}x{height}"
+                );
+                assert_eq!(offset_x, px(0.));
+            }
+
+            // 所有 5 个活跃格精确落位在 (weeks.left + offset_x + week*step, weeks.top + day*step)。
+            for (id, week, day, level, detail) in FIXTURE_ACTIVE_CELLS {
+                let node = window.find(id);
+                assert_eq!(node.role(), Some(gpui_kit::Role::Label), "{id}");
+                assert_eq!(node.label(), Some(detail), "{id}");
+                let bounds = node.bounds();
+                let expected_left = weeks.left() + offset_x + px(week as f32 * step);
+                let expected_top = weeks.top() + px(day as f32 * step);
+                assert_eq!(
+                    bounds.left(),
+                    expected_left,
+                    "{id} left at {width}x{height}"
+                );
+                assert_eq!(bounds.top(), expected_top, "{id} top at {width}x{height}");
+                assert_eq!(
+                    bounds.size.width,
+                    px(cell),
+                    "{id} width at {width}x{height}"
+                );
+                assert_eq!(
+                    bounds.size.height,
+                    px(cell),
+                    "{id} height at {width}x{height}"
+                );
+                if bounds.right() > weeks.left() && bounds.left() < weeks.right() {
+                    assert!(
+                        has_heat_quad_at(
+                            window,
+                            expected_left,
+                            expected_top,
+                            cell,
+                            Some(theme::heat_level(level, ThemeMode::Light)),
+                        ),
+                        "missing painted active quad for {id} (L{level}) at {width}x{height}"
+                    );
+                }
+            }
+
+            // 未来占位格 (week=52, day=5/6) 不绘制任何色块。
+            for future_day in [5_usize, 6] {
+                let left = weeks.left() + offset_x + px(52. * step);
+                let top = weeks.top() + px(future_day as f32 * step);
+                assert!(
+                    !has_heat_quad_at(window, left, top, cell, None),
+                    "future cell (52, {future_day}) must not paint a quad at {width}x{height}"
+                );
+            }
+
+            // L0 静态空格 (52, 0) 精确落位；非横滚视口下 364 个空格全部绘制。
+            let l0_color = theme::heat_level(0, ThemeMode::Light);
+            assert!(
+                has_heat_quad_at(
+                    window,
+                    weeks.left() + offset_x + px(52. * step),
+                    weeks.top(),
+                    cell,
+                    Some(l0_color),
+                ),
+                "missing painted L0 quad at (52, 0) for {width}x{height}"
+            );
+            if !scrolls {
+                assert_eq!(
+                    count_heat_quads_in_weeks(window, weeks, cell, l0_color),
+                    364,
+                    "expected all 364 empty L0 quads at {width}x{height}"
+                );
+                assert!(
+                    has_heat_quad_at(
+                        window,
+                        weeks.left(),
+                        weeks.top() + px(step),
+                        cell,
+                        Some(l0_color)
+                    ),
+                    "missing painted L0 quad at (0, 1) for {width}x{height}"
+                );
+            } else {
+                // 1040 宽：初始露出最新一周（周 52 贴右缘，周 0 在左缘之外）。
+                let newest = window.find("overview-heat-2026-11-06").bounds();
+                let oldest = window.find("overview-heat-2025-11-03").bounds();
+                assert_eq!(newest.right(), weeks.right());
+                assert!(oldest.left() < weeks.left());
+
+                // 横向滚回最旧一周：星期标签列原地不动，周 0 进入视口并画出 L0 空格。
+                view.update(cx, |this, cx| {
+                    this.heat_scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                });
+                window.render_frame(cx);
+
+                assert_eq!(
+                    window.find("overview-heat-weekdays").bounds(),
+                    weekdays,
+                    "weekday labels must remain pinned while heatmap scrolls horizontally"
+                );
+                assert_eq!(window.find("overview-heat-weeks").bounds(), weeks);
+                assert_eq!(
+                    window.find("overview-heat-2025-11-03").bounds().left(),
+                    weeks.left()
+                );
+                assert!(
+                    has_heat_quad_at(
+                        window,
+                        weeks.left(),
+                        weeks.top() + px(step),
+                        cell,
+                        Some(l0_color),
+                    ),
+                    "missing painted L0 quad at (0, 1) after scrolling 1040x800 to week 0"
+                );
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("heatmap geometry {width}x{height}: {e}"));
+    }
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn heatmap_theme_switch_updates_canvas_and_active_quad_fills_immediately(cx: &mut TestAppContext) {
+    use gpui_kit::component::ThemeMode;
+
+    let stage = Stage::boot(cx);
+    cx.update(theme::init);
+    let (handle, view) = stage.open_framed(cx, 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        theme::apply(theme::Preference::Light, window, cx);
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        scroll_heatmap_into_view(&view, window, cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+
+        let cell = 9.;
+        let step = cell + theme::HEATMAP_GAP;
+        let weeks = window.find("overview-heat-weeks").bounds();
+        let light_l0 = theme::heat_level(0, ThemeMode::Light);
+        let dark_l0 = theme::heat_level(0, ThemeMode::Dark);
+        assert_ne!(light_l0, dark_l0);
+
+        let assert_theme_quads =
+            |window: &Window, active_mode: ThemeMode, other_mode: ThemeMode| {
+                let active_l0 = theme::heat_level(0, active_mode);
+                let stale_l0 = theme::heat_level(0, other_mode);
+                assert_eq!(
+                    count_heat_quads_in_weeks(window, weeks, cell, active_l0),
+                    364,
+                    "expected 364 canvas L0 quads in {active_mode:?}"
+                );
+                assert_eq!(
+                    count_heat_quads_in_weeks(window, weeks, cell, stale_l0),
+                    0,
+                    "stale L0 quads from {other_mode:?} remained after switching to {active_mode:?}"
+                );
+                for (id, week, day, level, _) in FIXTURE_ACTIVE_CELLS {
+                    let left = weeks.left() + px(week as f32 * step);
+                    let top = weeks.top() + px(day as f32 * step);
+                    assert!(
+                        has_heat_quad_at(
+                            window,
+                            left,
+                            top,
+                            cell,
+                            Some(theme::heat_level(level, active_mode)),
+                        ),
+                        "active cell {id} (L{level}) did not paint {active_mode:?} fill"
+                    );
+                }
+            };
+
+        assert_theme_quads(window, ThemeMode::Light, ThemeMode::Dark);
+
+        // 切到深色主题：不重建读模型，L0 画布与所有活跃格色块立即切换。
+        theme::apply(theme::Preference::Dark, window, cx);
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_theme_quads(window, ThemeMode::Dark, ThemeMode::Light);
+
+        // 切回浅色主题：再次即时恢复。
+        theme::apply(theme::Preference::Light, window, cx);
+        view.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).model_build_count(), 1);
+        assert_theme_quads(window, ThemeMode::Light, ThemeMode::Dark);
+
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("heatmap theme switch: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn expanded_exact_table_wheel_isolates_scrollable_axis_from_page(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open_framed(cx, 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        // 30D 多日明细会超出精确值表 240px 最大高度，纵滚应只滚表内而不冒泡带动整页。
+        let mut many_days = report_fixture(Some(activity_fixture()));
+        many_days.window_days = 30;
+        many_days.days = (1..=25)
+            .map(|day| WorkbenchDay {
+                label: format!("10-{day:02}"),
+                claude: 3,
+                codex: 2,
+                antigravity: 1,
+                opencode: 1,
+            })
+            .collect();
+        show(&view, many_days, window, cx);
+        window.click("overview-exact-toggle", cx);
+        window.render_frame(cx);
+        assert!(
+            view.read(cx).exact_scroll.max_offset().y > px(0.),
+            "30D exact table must overflow vertically"
+        );
+        let root_bounds = window.find("overview-root").bounds();
+        let table_bounds = window.find("overview-exact-table").bounds();
+        if table_bounds.bottom() > root_bounds.bottom() {
+            let needed = table_bounds.bottom() - root_bounds.bottom() + px(16.);
+            view.update(cx, |this, cx| {
+                this.scroll.set_offset(point(px(0.), -needed));
+                cx.notify();
+            });
+            window.render_frame(cx);
+        }
+        let table_visible = window.find("overview-exact-table").bounds();
+        let root_now = window.find("overview-root").bounds();
+        let target = point(
+            table_visible.center().x,
+            table_visible
+                .center()
+                .y
+                .clamp(root_now.top() + px(8.), root_now.bottom() - px(8.)),
+        );
+        let page_y_before = view.read(cx).scroll.offset().y;
+        dispatch_wheel(
+            window,
+            target,
+            gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            view.read(cx).exact_scroll.offset().y < px(0.),
+            "vertical wheel over overflowing exact table must scroll table"
+        );
+        assert_eq!(
+            view.read(cx).scroll.offset().y,
+            page_y_before,
+            "vertical wheel over overflowing exact table must not double-scroll overview-root"
+        );
+
+        // 非溢出（短列表）精确值表上纵滚时，应继续滚动外层整页。
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        view.update(cx, |this, cx| {
+            this.scroll.set_offset(Default::default());
+            this.exact_scroll.set_offset(Default::default());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).exact_scroll.max_offset().y,
+            px(0.),
+            "short 7D exact table should not overflow vertically"
+        );
+        let root_short = window.find("overview-root").bounds();
+        let short_bounds = window.find("overview-exact-table").bounds();
+        if short_bounds.bottom() > root_short.bottom() {
+            let needed = short_bounds.bottom() - root_short.bottom() + px(16.);
+            view.update(cx, |this, cx| {
+                this.scroll.set_offset(point(px(0.), -needed));
+                cx.notify();
+            });
+            window.render_frame(cx);
+        }
+        let short_table = window.find("overview-exact-table").bounds();
+        let root_short_now = window.find("overview-root").bounds();
+        let target_short = point(
+            short_table.center().x,
+            short_table
+                .center()
+                .y
+                .clamp(root_short_now.top() + px(8.), root_short_now.bottom() - px(8.)),
+        );
+        let page_y_short = view.read(cx).scroll.offset().y;
+        dispatch_wheel(
+            window,
+            target_short,
+            gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            view.read(cx).scroll.offset().y < page_y_short,
+            "vertical wheel over non-overflowing exact table should scroll overview-root: before={page_y_short:?} after={:?} target={target_short:?} root={root_short_now:?}",
+            view.read(cx).scroll.offset().y
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("exact table wheel isolation: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn active_heatmap_cell_hover_paints_tooltip_while_empty_cell_does_not(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    cx.update(theme::init);
+    let (handle, view) = stage.open_framed(cx, 1280., 800.);
+    let (empty_center, active_center) = cx
+        .update_window(handle, |_, window, cx| {
+            theme::apply(theme::Preference::Light, window, cx);
+            show(&view, report_fixture(Some(activity_fixture())), window, cx);
+            scroll_heatmap_into_view(&view, window, cx);
+            let cell = 9.;
+            let step = cell + theme::HEATMAP_GAP;
+            let weeks = window.find("overview-heat-weeks").bounds();
+            let empty_center = point(
+                weeks.left() + px(52. * step + cell * 0.5),
+                weeks.top() + px(cell * 0.5),
+            );
+            let active_center = window.find("overview-heat-2026-11-06").bounds().center();
+            (empty_center, active_center)
+        })
+        .unwrap_or_else(|e| panic!("heatmap tooltip setup: {e}"));
+
+    // 悬停在合并绘制的 L0 空格上不会触发 tooltip 弹层。
+    cx.update_window(handle, |_, window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: empty_center,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap_or_else(|e| panic!("hover empty cell: {e}"));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    let empty_popover_count = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let popover = gpui_kit::Background::from(cx.theme().popover);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == popover)
+                .count()
+        })
+        .unwrap_or_else(|e| panic!("empty tooltip check: {e}"));
+
+    // 悬停在有记录的活跃热力格上会延迟弹出 Tooltip 弹层。
+    cx.update_window(handle, |_, window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: active_center,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap_or_else(|e| panic!("hover active cell: {e}"));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let popover = gpui_kit::Background::from(cx.theme().popover);
+        let active_popover_count = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == popover)
+            .count();
+        assert!(
+            active_popover_count > empty_popover_count,
+            "hovering active heatmap cell must paint tooltip popover: active={active_popover_count}, empty={empty_popover_count}"
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("active tooltip check: {e}"));
+    stage.owner.shutdown();
 }

@@ -72,6 +72,7 @@ impl ConfigurationApp {
                 .flex_1()
                 .min_w_0()
                 .overflow_x_scroll()
+                .restrict_scroll_to_axis()
                 .gap(px(4.));
             for (index, value) in values.into_iter().enumerate() {
                 let selected = if provider {

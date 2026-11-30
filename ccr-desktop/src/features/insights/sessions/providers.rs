@@ -63,7 +63,7 @@ pub(super) fn providers(
         .items_center()
         .gap(px(theme::CONTROL_GAP));
     if narrow {
-        row = row.overflow_x_scroll();
+        row = row.overflow_x_scroll().restrict_scroll_to_axis();
     } else {
         row = row.flex_wrap();
     }
