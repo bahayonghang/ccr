@@ -311,19 +311,21 @@ pub fn hairline(mode: ThemeMode) -> Hsla {
 }
 
 /// Pre-composited primary-tonal fill ratios over the opaque reading surface (`surface`),
-/// ordered monotonically `hover < pressed < selected`.
-const LIGHT_TAB_HOVER_ALPHA: f32 = 0.05;
-const LIGHT_TAB_PRESSED_ALPHA: f32 = 0.09;
-const LIGHT_TAB_SELECTED_ALPHA: f32 = 0.13;
+/// ordered monotonically `hover < pressed < selected` and staying strictly darker than
+/// all composited `tab_well` samples in light mode (and lighter in dark mode).
+const LIGHT_TAB_HOVER_ALPHA: f32 = 0.10;
+const LIGHT_TAB_PRESSED_ALPHA: f32 = 0.12;
+const LIGHT_TAB_SELECTED_ALPHA: f32 = 0.14;
 const DARK_TAB_HOVER_ALPHA: f32 = 0.06;
 const DARK_TAB_PRESSED_ALPHA: f32 = 0.11;
 const DARK_TAB_SELECTED_ALPHA: f32 = 0.16;
 
 pub struct TabColors {
-    /// 胶囊凹槽：纸面上的浅 tint，不是第二层材质。
+    /// Capsule well tint over the sheet or reading surface (not a second glass layer).
     pub background: Hsla,
     pub rim: Hsla,
-    /// 主色预合成到阅读面上的实色 tonal 填充（hover < pressed < selected，无投影、无边框）。
+    /// Solid primary-tonal fills pre-composited over `surface` (`hover < pressed < selected`),
+    /// without drop shadow or border.
     pub hover: Hsla,
     pub pressed: Hsla,
     pub selected: Hsla,
@@ -367,7 +369,8 @@ pub fn tab_colors(mode: ThemeMode) -> TabColors {
     }
 }
 
-/// 选中项为主色预合成到不透明阅读面上的实色 tonal 填充（无投影、无边框）。
+/// Solid primary-tonal selection fill pre-composited over the opaque reading surface
+/// (no drop shadow, no border).
 pub fn tab_selected(mode: ThemeMode) -> u32 {
     tab_tonal_rgb(mode)[2]
 }
@@ -1093,10 +1096,31 @@ mod tests {
                     assert!(l_sheet > l_hover && l_hover > l_pressed && l_pressed > l_selected);
                 }
             }
-            // 凹槽 tint 落在纸面或实色阅读面上。
+            // 凹槽 tint 落在纸面或实色阅读面上；三态 tonal 填充相对凹槽同样必须单调递增，避免浅色下明度反转或 pressed 融进凹槽。
             let mut well: Vec<Rgb> = sheet.iter().map(|s| composite(*s, m.tab_well)).collect();
             well.push(composite(channels(p.surface), m.tab_well));
             assert_inks("tab well", &p, &well);
+            for w in &well {
+                let l_well = luminance(*w);
+                if mode.is_dark() {
+                    assert!(
+                        l_well < l_hover && l_hover < l_pressed && l_pressed < l_selected,
+                        "{mode:?}: dark tab tonal states must rise monotonically over tab_well: {l_well:.4} < {l_hover:.4} < {l_pressed:.4} < {l_selected:.4}"
+                    );
+                } else {
+                    assert!(
+                        l_well > l_hover && l_hover > l_pressed && l_pressed > l_selected,
+                        "{mode:?}: light tab tonal states must deepen monotonically over tab_well: {l_well:.4} > {l_hover:.4} > {l_pressed:.4} > {l_selected:.4}"
+                    );
+                }
+                let d_hover = contrast(*w, tab_hover);
+                let d_pressed = contrast(*w, tab_pressed);
+                let d_selected = contrast(*w, tab_sel);
+                assert!(
+                    d_hover < d_pressed && d_pressed < d_selected,
+                    "{mode:?}: tab tonal contrast vs tab_well must increase monotonically: {d_hover:.4} < {d_pressed:.4} < {d_selected:.4}"
+                );
+            }
         }
     }
 

@@ -163,6 +163,7 @@ impl OverviewView {
 }
 
 // 选项构建放在独立函数中，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
+#[inline(never)]
 fn scope_tab(
     id: &'static str,
     label: &'static str,

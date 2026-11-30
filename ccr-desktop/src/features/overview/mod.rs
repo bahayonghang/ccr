@@ -45,14 +45,10 @@ struct CachedReadModel {
     model: Arc<OverviewReadModel>,
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct RenderedThemeColors {
-    pub(super) mode: gpui_kit::component::ThemeMode,
-    pub(super) panel_bg: gpui_kit::Hsla,
-    pub(super) heat_sample_level: u8,
-    pub(super) heat_sample: gpui_kit::Hsla,
-    pub(super) series_sample: gpui_kit::Hsla,
+struct CachedSshKpis {
+    remote: Arc<crate::runtime::insights::remote::Overview>,
+    language: Language,
+    kpis: Arc<model::KpiBandModel>,
 }
 
 pub struct OverviewView {
@@ -62,8 +58,10 @@ pub struct OverviewView {
     report: Option<Arc<WorkbenchReport>>,
     report_revision: u64,
     read_model: Option<CachedReadModel>,
+    #[cfg(test)]
     model_build_count: usize,
     remote: Option<Arc<crate::runtime::insights::remote::Overview>>,
+    ssh_kpis: Option<CachedSshKpis>,
     remote_scope: Option<Platform>,
     loading: bool,
     error: Option<&'static str>,
@@ -82,8 +80,7 @@ pub struct OverviewView {
     focus: FocusHandle,
     /// 外壳拥有的 lens 胶囊，嵌入标题行（同一行单一 h1）。
     lens: Option<AnyView>,
-    #[cfg(test)]
-    last_rendered_theme_colors: Option<RenderedThemeColors>,
+    renders: usize,
 }
 
 impl OverviewView {
@@ -97,8 +94,10 @@ impl OverviewView {
             report: None,
             report_revision: 0,
             read_model: None,
+            #[cfg(test)]
             model_build_count: 0,
             remote: None,
+            ssh_kpis: None,
             remote_scope: None,
             loading: false,
             generation: 0,
@@ -115,9 +114,13 @@ impl OverviewView {
             leaders: insights::Leaders::Models,
             focus: cx.focus_handle(),
             lens: None,
-            #[cfg(test)]
-            last_rendered_theme_colors: None,
+            renders: 0,
         }
+    }
+
+    /// Returns the cumulative render count of this view for scroll-isolation tests.
+    pub fn render_count(&self) -> usize {
+        self.renders
     }
 
     pub fn embed_lens(&mut self, lens: AnyView) {
@@ -156,6 +159,7 @@ impl OverviewView {
         self.generation += 1;
         self.error = None;
         self.remote = None;
+        self.ssh_kpis = None;
         if matches!(
             self.requests.environment(),
             ccr_app::runtime::EnvironmentId::Ssh(_)
@@ -312,7 +316,10 @@ impl OverviewView {
             return Some(Arc::clone(&cached.model));
         }
         let built = Arc::new(OverviewReadModel::build(report, language, self.zone()));
-        self.model_build_count += 1;
+        #[cfg(test)]
+        {
+            self.model_build_count += 1;
+        }
         self.read_model = Some(CachedReadModel {
             revision: self.report_revision,
             language,
@@ -321,14 +328,30 @@ impl OverviewView {
         Some(built)
     }
 
-    #[cfg(test)]
-    pub(super) fn model_build_count(&self) -> usize {
-        self.model_build_count
+    fn ensure_ssh_kpis(
+        &mut self,
+        remote: &Arc<crate::runtime::insights::remote::Overview>,
+        report: &WorkbenchReport,
+        language: Language,
+    ) -> Arc<model::KpiBandModel> {
+        if let Some(cached) = self.ssh_kpis.as_ref()
+            && Arc::ptr_eq(&cached.remote, remote)
+            && cached.language == language
+        {
+            return Arc::clone(&cached.kpis);
+        }
+        let built = Arc::new(model::KpiBandModel::build(report, language));
+        self.ssh_kpis = Some(CachedSshKpis {
+            remote: Arc::clone(remote),
+            language,
+            kpis: Arc::clone(&built),
+        });
+        built
     }
 
     #[cfg(test)]
-    pub(super) fn last_rendered_theme_colors(&self) -> Option<RenderedThemeColors> {
-        self.last_rendered_theme_colors
+    pub(super) fn model_build_count(&self) -> usize {
+        self.model_build_count
     }
 
     fn open(&mut self, link: OverviewLink, cx: &mut Context<Self>) {
@@ -351,6 +374,7 @@ fn current_language(cx: &App) -> Language {
 
 impl Render for OverviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders = self.renders.wrapping_add(1);
         let language = current_language(cx);
         let model = self.ensure_read_model(language);
         let model_ref = model.as_deref();
@@ -362,26 +386,6 @@ impl Render for OverviewView {
         if self.exact_rows.len() != exact_count {
             self.sync_exact_focus(exact_count, window, cx);
         }
-        #[cfg(test)]
-        {
-            let mode = cx.theme().mode;
-            let heat_sample_level = model_ref
-                .and_then(|model| model.heat.as_ref())
-                .and_then(|heat| {
-                    heat.cells.iter().find_map(|cell| match cell {
-                        model::HeatCellModel::Active { level, .. } => Some(*level),
-                        _ => None,
-                    })
-                })
-                .unwrap_or(0);
-            self.last_rendered_theme_colors = Some(RenderedThemeColors {
-                mode,
-                panel_bg: cx.theme().background,
-                heat_sample_level,
-                heat_sample: theme::heat_level(heat_sample_level, mode),
-                series_sample: theme::chart_series("codex", mode),
-            });
-        }
         let geometry = Geometry::new(window.viewport_size());
         let mut root = div()
             .id("overview-root")
@@ -392,6 +396,8 @@ impl Render for OverviewView {
             .flex()
             .flex_col()
             .overflow_y_scroll()
+            // 仅响应纵轴滚轮，避免横向滚动平台带或热力图时事件冒泡带动整页纵滚。
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .p(px(geometry.padding))
             .gap(px(theme::SECTION_GAP))
@@ -407,10 +413,10 @@ impl Render for OverviewView {
                     "当前 SSH 环境 · llmusage 一致性只读快照。",
                 ),
             ));
-            if let Some(summary) = &self.remote {
+            if let Some(summary) = self.remote.clone() {
                 match &summary.usage {
                     Ok(report) => {
-                        let ssh_kpis = model::KpiBandModel::build(report, language);
+                        let ssh_kpis = self.ensure_ssh_kpis(&summary, report, language);
                         root = root.child(kpis::render_kpis(&ssh_kpis, geometry.stacked, cx));
                     }
                     Err(error) => {

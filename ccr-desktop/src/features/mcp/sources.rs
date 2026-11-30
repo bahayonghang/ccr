@@ -26,7 +26,8 @@ impl McpView {
             .flex()
             .items_center()
             .gap(px(theme::CONTROL_GAP))
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis();
         for (index, note) in catalog.notes.iter().enumerate() {
             if self.source_in_scope(note.source) {
                 strip = strip.child(source_chip(index, note.source, note.state, cx));

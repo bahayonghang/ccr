@@ -101,30 +101,6 @@ pub struct ChromeRenderCounts {
     pub overview: usize,
 }
 
-/// Transparent wrapper that counts each `OverviewView` render without altering
-/// `features/overview` or adding a layout node.
-struct OverviewProbe {
-    view: Entity<crate::features::overview::OverviewView>,
-    renders: usize,
-}
-
-impl OverviewProbe {
-    fn new(view: Entity<crate::features::overview::OverviewView>) -> Self {
-        Self { view, renders: 0 }
-    }
-
-    fn render_count(&self) -> usize {
-        self.renders
-    }
-}
-
-impl Render for OverviewProbe {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.renders = self.renders.wrapping_add(1);
-        self.view.clone()
-    }
-}
-
 pub struct Shell {
     configurations: Entity<ConfigurationApp>,
     converter: Entity<crate::features::converter::Converter>,
@@ -139,7 +115,6 @@ pub struct Shell {
     checkin: Entity<crate::features::checkin::CheckinView>,
     sync: Entity<crate::features::sync::SyncView>,
     overview: Entity<crate::features::overview::OverviewView>,
-    overview_probe: Entity<OverviewProbe>,
     workbench: Entity<crate::features::workbench::WorkbenchView>,
     environments: Entity<crate::features::environments::EnvironmentView>,
     remote: Entity<crate::features::environments::remote::RemoteView>,
@@ -188,7 +163,7 @@ impl Shell {
             sidebar: self.sidebar.read(cx).render_count(),
             status: self.status_bar.read(cx).render_count(),
             lens_bar: self.lens_bar.read(cx).render_count(),
-            overview: self.overview_probe.read(cx).render_count(),
+            overview: self.overview.read(cx).render_count(),
         }
     }
 
@@ -305,7 +280,6 @@ impl Shell {
         );
         let overview =
             cx.new(|cx| crate::features::overview::OverviewView::new(services.clone(), cx));
-        let overview_probe = cx.new(|_| OverviewProbe::new(overview.clone()));
         let mut shell = Self {
             active_environment: environment::ActiveEnvironment::new(services.clone(), window, cx),
             _environment_request: environment_request,
@@ -336,7 +310,6 @@ impl Shell {
                 .new(|cx| crate::features::checkin::CheckinView::new(services.clone(), window, cx)),
             sync: cx.new(|cx| crate::features::sync::SyncView::new(services.clone(), window, cx)),
             overview,
-            overview_probe,
             workbench: cx
                 .new(|cx| crate::features::workbench::WorkbenchView::new(services.clone(), cx)),
             environments: cx.new(|cx| {
@@ -852,7 +825,8 @@ impl Shell {
         if !platform_mode && (!self.toolbar_capsule() || self.lens_items(cx).is_none()) {
             return None;
         }
-        let layout_key = page_header::ToolbarLayoutKey::for_window(platform_mode, window, cx);
+        let layout_key =
+            page_header::ToolbarLayoutKey::for_window(self.destination, platform_mode, window, cx);
         if let Some(height) = self.lens_bar.read(cx).measured_toolbar_height(layout_key) {
             Some(
                 self.lens_bar
@@ -1038,7 +1012,7 @@ impl Shell {
             && self.lens == Lens::Primary
             && (self.platform().is_some() || self.destination == Destination::Dashboard)
         {
-            return self.overview_probe.clone().into_any_element();
+            return self.overview.clone().into_any_element();
         }
         match self.lens {
             Lens::Extensions => self.resources.clone().into_any_element(),
@@ -1053,7 +1027,7 @@ impl Shell {
             Lens::Files => self.resources.clone().into_any_element(),
             Lens::Accounts => self.platforms.clone().into_any_element(),
             Lens::Primary => match self.destination {
-                Destination::Dashboard => self.overview_probe.clone().into_any_element(),
+                Destination::Dashboard => self.overview.clone().into_any_element(),
                 Destination::AgentSessions | Destination::Usage => {
                     self.insights.clone().into_any_element()
                 }

@@ -3676,6 +3676,49 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
         .unwrap_or_else(|e| panic!("initial status: {e}"));
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::{
+            InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta,
+            ScrollWheelEvent,
+        };
+
+        // 不调用 window.refresh() 的真实指针点击：只有外壳显式 notify_chrome 时，cached chrome 视图计数才会增长。
+        let click_no_refresh =
+            |window: &mut gpui_kit::Window, id: &'static str, cx: &mut gpui_kit::App| {
+            let center = window.find(id).bounds().center();
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: center,
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: center,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: center,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        };
+
         let after_env = shell.read(cx).chrome_render_counts(cx);
         assert!(after_env.status > initial_status_count);
         assert_eq!(
@@ -3693,23 +3736,35 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
                 .is_some_and(|label| label.contains("Local · Ready"))
         );
 
-        // 1) 切换目的地：侧栏选中态（aria_toggled）更新且计数增加。
+        // 先做一次常规无刷新绘制，确保所有 chrome cached view 都处于命中状态。
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+
+        // 1) 切换目的地：无 window.refresh() 下侧栏主动失效并同步选中态。
         let before_dest = shell.read(cx).chrome_render_counts(cx);
-        window.click("nav-mcp-manager", cx);
+        click_no_refresh(window, "nav-mcp-manager", cx);
         let after_dest = shell.read(cx).chrome_render_counts(cx);
-        assert!(after_dest.sidebar > before_dest.sidebar);
+        assert!(
+            after_dest.sidebar > before_dest.sidebar,
+            "sidebar cache must invalidate on destination switch without window.refresh()"
+        );
         assert_eq!(window.find("nav-mcp-manager").checked(), Some(true));
         assert_eq!(window.find("nav-dashboard").checked(), Some(false));
 
-        // 2) 切换 lens（嵌入式 + 平台工具栏）：LensBar 计数增加且选中态同步。
+        // 2) 切换 lens（嵌入式 + 平台工具栏）：无 window.refresh() 下 LensBar 主动失效并同步。
         let before_lens = shell.read(cx).chrome_render_counts(cx);
-        window.click("tool-converter", cx);
+        click_no_refresh(window, "tool-converter", cx);
         assert_eq!(window.find("tool-converter").checked(), Some(true));
         assert_eq!(window.find("tool-mcp").checked(), Some(false));
-        window.click("nav-claude-code", cx);
-        window.click("tool-profiles", cx);
+        click_no_refresh(window, "nav-claude-code", cx);
+        let before_platform_lens = shell.read(cx).chrome_render_counts(cx);
+        click_no_refresh(window, "tool-profiles", cx);
         let after_lens = shell.read(cx).chrome_render_counts(cx);
-        assert!(after_lens.lens_bar > before_lens.lens_bar);
+        assert!(
+            after_lens.lens_bar > before_platform_lens.lens_bar
+                && after_lens.lens_bar > before_lens.lens_bar,
+            "cached LensBar must invalidate on lens switch without window.refresh()"
+        );
         assert_eq!(window.find("nav-claude-code").checked(), Some(true));
         assert_eq!(window.find("tool-profiles").checked(), Some(true));
         assert_eq!(
@@ -3717,17 +3772,25 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
             Some("Profiles")
         );
 
-        // 3) 切换执行环境菜单：打开与关闭菜单都刷新状态栏（更新 menu_was_open 闭包状态）。
+        // 3) 切换执行环境菜单：无 window.refresh() 下打开与关闭菜单都刷新状态栏缓存。
         let before_menu = shell.read(cx).chrome_render_counts(cx);
-        window.click("environment-switcher", cx);
+        click_no_refresh(window, "environment-switcher", cx);
+        let after_menu_open = shell.read(cx).chrome_render_counts(cx);
+        assert!(
+            after_menu_open.status > before_menu.status,
+            "status bar cache must invalidate when opening environment menu without window.refresh()"
+        );
         assert!(window.try_find("environment-menu").is_some());
-        window.click("environment-local", cx);
-        assert!(window.try_find("environment-menu").is_none());
+        click_no_refresh(window, "environment-local", cx);
         let after_menu = shell.read(cx).chrome_render_counts(cx);
-        assert!(after_menu.status > before_menu.status);
+        assert!(
+            after_menu.status > after_menu_open.status,
+            "status bar cache must invalidate when closing environment menu without window.refresh()"
+        );
+        assert!(window.try_find("environment-menu").is_none());
 
-        // 4) 切换主题与语言：侧栏设置摘要、侧栏文案、状态栏文案同步更新且缓存计数递增。
-        window.click("nav-settings", cx);
+        // 4) 切换主题与语言：无 window.refresh() 下侧栏与状态栏缓存主动失效并同步全部文案。
+        click_no_refresh(window, "nav-settings", cx);
         assert_eq!(window.find("nav-settings").checked(), Some(true));
         assert_eq!(
             window.find("nav-settings-summary").label(),
@@ -3735,25 +3798,43 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
         );
 
         let before_theme = shell.read(cx).chrome_render_counts(cx);
-        window.click("theme-dark", cx);
+        click_no_refresh(window, "theme-dark", cx);
         let after_theme = shell.read(cx).chrome_render_counts(cx);
-        assert!(after_theme.sidebar > before_theme.sidebar);
-        assert!(after_theme.status > before_theme.status);
+        assert!(
+            after_theme.sidebar > before_theme.sidebar,
+            "sidebar cache must invalidate on theme switch without window.refresh()"
+        );
+        assert!(
+            after_theme.status > before_theme.status,
+            "status bar cache must invalidate on theme switch without window.refresh()"
+        );
         assert_eq!(
             window.find("nav-settings-summary").label(),
             Some("Dark · English")
         );
 
-        window.scroll(
-            "settings-body",
-            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+        let settings_center = window.find("settings-body").bounds().center();
+        window.dispatch_event(
+            ScrollWheelEvent {
+                position: settings_center,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+                ..Default::default()
+            }
+            .to_platform_input(),
             cx,
         );
+        window.draw(cx).clear(cx);
         let before_lang = shell.read(cx).chrome_render_counts(cx);
-        window.click("language-zh", cx);
+        click_no_refresh(window, "language-zh", cx);
         let after_lang = shell.read(cx).chrome_render_counts(cx);
-        assert!(after_lang.sidebar > before_lang.sidebar);
-        assert!(after_lang.status > before_lang.status);
+        assert!(
+            after_lang.sidebar > before_lang.sidebar,
+            "sidebar cache must invalidate on language switch without window.refresh()"
+        );
+        assert!(
+            after_lang.status > before_lang.status,
+            "status bar cache must invalidate on language switch without window.refresh()"
+        );
         assert_eq!(
             window.find("nav-settings-summary").label(),
             Some("深色 · 中文")
@@ -3774,13 +3855,19 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
                 .is_some_and(|label| label.contains("本地 · 就绪"))
         );
 
-        window.click("language-en", cx);
-        window.scroll(
-            "settings-body",
-            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(10000.))),
+        click_no_refresh(window, "language-en", cx);
+        let settings_center = window.find("settings-body").bounds().center();
+        window.dispatch_event(
+            ScrollWheelEvent {
+                position: settings_center,
+                delta: ScrollDelta::Pixels(point(px(0.), px(10000.))),
+                ..Default::default()
+            }
+            .to_platform_input(),
             cx,
         );
-        window.click("theme-light", cx);
+        window.draw(cx).clear(cx);
+        click_no_refresh(window, "theme-light", cx);
         assert_eq!(
             window.find("nav-settings-summary").label(),
             Some("Light · English")

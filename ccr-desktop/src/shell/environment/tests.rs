@@ -2468,6 +2468,10 @@ async fn cached_status_bar_updates_when_switching_between_local_and_ssh_environm
         after_connecting.status > before.status,
         "status bar cache did not invalidate on SSH switch without window.refresh()"
     );
+    assert!(
+        after_connecting.sidebar > before.sidebar,
+        "sidebar cache did not invalidate on SSH switch without window.refresh()"
+    );
 
     wait_resource_ui(cx, handle, |window, _| {
         window
@@ -2480,18 +2484,27 @@ async fn cached_status_bar_updates_when_switching_between_local_and_ssh_environm
                 == Some("Connected".to_string())
     });
 
-    // 切回本地并确认状态栏缓存同步恢复。
-    let before_local = cx
+    // 切回本地并在调用 wait_resource_ui（含 window.refresh()）之前，直接用非刷新 draw 验证缓存主动失效。
+    let (before_local, after_local) = cx
         .update_window(handle, |_, window, cx| {
             window.draw(cx).clear(cx);
-            let counts = shell.read(cx).chrome_render_counts(cx);
+            let before = shell.read(cx).chrome_render_counts(cx);
             shell.update(cx, |this, cx| {
                 this.request_environment(EnvironmentId::Local("local".into()), window, cx)
             });
             window.draw(cx).clear(cx);
-            counts
+            let after = shell.read(cx).chrome_render_counts(cx);
+            (before, after)
         })
         .unwrap();
+    assert!(
+        after_local.status > before_local.status,
+        "status bar cache did not invalidate when returning to Local without window.refresh()"
+    );
+    assert!(
+        after_local.sidebar > before_local.sidebar,
+        "sidebar cache did not invalidate when returning to Local without window.refresh()"
+    );
     wait_resource_ui(cx, handle, |window, _| {
         window
             .try_find("environment-current-name")
@@ -2502,10 +2515,6 @@ async fn cached_status_bar_updates_when_switching_between_local_and_ssh_environm
                 .and_then(|n| n.label().map(str::to_string))
                 == Some("Ready".to_string())
     });
-    let after_local = cx
-        .update_window(handle, |_, _, cx| shell.read(cx).chrome_render_counts(cx))
-        .unwrap();
-    assert!(after_local.status > before_local.status);
 
     fixture
         .runtime

@@ -150,6 +150,7 @@ impl OverviewView {
     }
 
     fn exact_table(&self, chart: &DailyChartModel, cx: &Context<Self>) -> impl IntoElement {
+        let exact_scroll = self.exact_scroll.clone();
         let mut table = div()
             .id("overview-exact-table")
             .test_support()
@@ -163,6 +164,15 @@ impl OverviewView {
             .overflow_x_scroll()
             .overflow_y_scroll()
             .track_scroll(&self.exact_scroll)
+            .on_scroll_wheel(move |event, _, cx| {
+                // 内层精确值表在对应方向存在溢出时截断滚轮冒泡，避免与外层 overview-root 双层同向滚动。
+                let max = exact_scroll.max_offset();
+                let delta = event.delta.pixel_delta(px(20.));
+                let vertical = delta.y.abs() >= delta.x.abs();
+                if (vertical && max.y > px(0.)) || (!vertical && max.x > px(0.)) {
+                    cx.stop_propagation();
+                }
+            })
             .font_features(theme::tabular_figures());
         let mut header = div().flex().min_w(px(640.)).py(px(4.));
         for (index, label) in [

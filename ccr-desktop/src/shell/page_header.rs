@@ -56,6 +56,7 @@ pub(crate) fn capsule(cx: &App) -> Div {
 /// frame so `.cached(style)` never clips or collapses to 0×0.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ToolbarLayoutKey {
+    destination: Destination,
     platform_mode: bool,
     wide: bool,
     viewport_width_bits: u32,
@@ -65,12 +66,18 @@ pub(super) struct ToolbarLayoutKey {
 }
 
 impl ToolbarLayoutKey {
-    pub(super) fn for_window(platform_mode: bool, window: &Window, cx: &App) -> Self {
+    pub(super) fn for_window(
+        destination: Destination,
+        platform_mode: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
         let viewport_width = window.viewport_size().width;
         let theme = cx.theme();
         let mut hasher = DefaultHasher::new();
         theme.font_family.hash(&mut hasher);
         Self {
+            destination,
             platform_mode,
             wide: viewport_width > px(1600.),
             viewport_width_bits: f32::from(viewport_width).to_bits(),
@@ -230,7 +237,7 @@ impl Render for LensBar {
         };
         self.restore_focus(window, cx);
         if destination.platform().is_some() {
-            let layout_key = ToolbarLayoutKey::for_window(true, window, cx);
+            let layout_key = ToolbarLayoutKey::for_window(destination, true, window, cx);
             return self.render_platform_header(
                 destination,
                 current,
@@ -249,7 +256,7 @@ impl Render for LensBar {
             }));
         }
         if toolbar_capsule {
-            let layout_key = ToolbarLayoutKey::for_window(false, window, cx);
+            let layout_key = ToolbarLayoutKey::for_window(destination, false, window, cx);
             row("lens-navigation", None, bar, cx)
                 .child(measure_toolbar_height(
                     self.measured_toolbar_height.clone(),
@@ -263,6 +270,7 @@ impl Render for LensBar {
 }
 
 impl LensBar {
+    #[inline(never)]
     fn render_platform_header(
         &mut self,
         destination: Destination,
@@ -281,6 +289,7 @@ impl LensBar {
             .items_center()
             .gap(px(4.))
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .track_focus(&self.focus)
             .on_key_down(
@@ -458,6 +467,7 @@ fn measure_toolbar_height(
 }
 
 // 选项构建放在独立函数中，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
+#[inline(never)]
 fn lens_tab(
     id: &'static str,
     selected: bool,

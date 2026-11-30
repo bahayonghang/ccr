@@ -116,6 +116,7 @@ impl Render for StatusBarView {
     }
 }
 
+#[inline(never)]
 fn status_contents(
     shell: &WeakEntity<Shell>,
     clock: &Entity<Clock>,

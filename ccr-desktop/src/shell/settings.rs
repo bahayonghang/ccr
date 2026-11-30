@@ -252,14 +252,7 @@ impl Shell {
         for section in Section::ALL {
             let active = self.settings_nav.active == section;
             nav = nav.child(
-                control(section.nav_id(), section.label(cx), active, cx)
-                    .role(gpui_kit::Role::Tab)
-                    .aria_selected(active)
-                    .min_h(px(40.))
-                    .justify_start()
-                    .px(px(theme::SECTION_GAP))
-                    .rounded(px(theme::INPUT_RADIUS))
-                    .border_color(gpui_kit::transparent_black())
+                settings_tab(section.nav_id(), section.label(cx), active, cx)
                     .child(Icon::new(section.icon()).size(px(16.)))
                     .child(
                         div()
@@ -854,6 +847,49 @@ fn hint(label: &'static str, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .text_size(crate::theme::text_size(theme::META_SIZE))
         .child(label)
+}
+
+fn settings_tab(id: &'static str, label: &'static str, selected: bool, cx: &App) -> Control {
+    let colors = cx.theme();
+    let tabs = theme::tab_colors(colors.mode);
+    Control::new(id)
+        .accessibility_label(label)
+        .role(gpui_kit::Role::Tab)
+        .aria_selected(selected)
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .flex()
+        .items_center()
+        .justify_start()
+        .gap(px(theme::CONTROL_GAP))
+        .min_h(px(40.))
+        .px(px(theme::SECTION_GAP))
+        .rounded(px(theme::PILL_RADIUS))
+        .border_2()
+        .border_color(gpui_kit::transparent_black())
+        .bg(if selected {
+            tabs.selected
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .text_color(if selected {
+            tabs.selected_foreground
+        } else {
+            tabs.foreground
+        })
+        .font_weight(FontWeight::MEDIUM)
+        .hover(move |s| s.bg(if selected { tabs.selected } else { tabs.hover }))
+        .active(move |s| {
+            s.bg(if selected {
+                tabs.selected
+            } else {
+                tabs.pressed
+            })
+        })
+        .focus_visible(|s| s.border_color(colors.ring))
 }
 
 fn control(id: &'static str, label: &'static str, selected: bool, cx: &App) -> Control {

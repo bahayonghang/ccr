@@ -180,6 +180,7 @@ impl Render for SidebarView {
     }
 }
 
+#[inline(never)]
 fn brand_header(
     brand: std::sync::Arc<gpui_kit::Image>,
     fixture: bool,
@@ -249,6 +250,7 @@ fn nav_icon_colors(
 }
 
 // 导航项构建放在独立函数中，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
+#[inline(never)]
 fn nav_button(
     shell: WeakEntity<Shell>,
     id: &'static str,
@@ -366,6 +368,7 @@ fn section_title_label(
         .child(label)
 }
 
+#[inline(never)]
 fn section_title(
     id: &'static str,
     en: &'static str,

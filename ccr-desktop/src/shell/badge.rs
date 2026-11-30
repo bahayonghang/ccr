@@ -98,9 +98,11 @@ pub fn identity(platform_id: &str, label: impl Into<SharedString>, cx: &App) -> 
 
 /// Decorates a toggleable filter chip: a 28px pill reporting its pressed state.
 ///
-/// 未选时透明底加 hairline 边，hover / pressed 步进至主色调 tonal 填充；选中时为主色调实色
-/// tonal 填充加主色墨水，无投影、无边框，且与未选中同一字重；禁用态保留透明底、muted 文字
-/// 与 hairline 边，选中样式不得覆盖禁用色，否则忙碌或不可选的 chip 看起来仍可操作。
+/// Unselected chips keep a transparent fill and hairline border while stepping
+/// through primary-tonal hover and pressed fills; selected chips use a solid
+/// primary-tonal fill with primary ink, no shadow, no border, and the same
+/// medium weight (`500`). Disabled chips keep a transparent fill, muted ink,
+/// and hairline border even when selected so non-interactive state is preserved.
 pub fn filter_chip(button: Button, pressed: bool, disabled: bool, cx: &App) -> Button {
     let colors = cx.theme();
     let tabs = theme::tab_colors(colors.mode);

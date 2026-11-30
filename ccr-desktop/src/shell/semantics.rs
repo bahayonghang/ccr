@@ -70,8 +70,10 @@ fn states(button: Button, disabled: bool, busy: bool) -> Button {
 
 /// Segmented options and platform text tabs retain Kit keyboard/focus behavior
 /// while owning their Gemini-style tonal selection fills (`hover < pressed < selected`).
-/// 选中项为主色调实色 tonal 填充 + 主色墨水，无投影、无边框；选中与未选中同一字重
-/// 以避免切换时文字宽度跳动；禁用态保留不透明 control 边界与 muted 色，选中样式不得覆盖禁用色。
+/// Selected items render a solid primary-tonal fill and primary ink with no drop
+/// shadow and no border, keeping a constant medium weight (`500`) across states so
+/// option widths never jitter; disabled items retain an opaque control border and
+/// muted colors even when selected.
 pub fn tab(button: Button, selected: bool, disabled: bool, cx: &App) -> Button {
     let colors = crate::theme::tab_colors(cx.theme().mode);
     let custom = if disabled {
@@ -329,10 +331,28 @@ mod tests {
                 }
                 assert_eq!(window.find("tab-window").focused(), Some(true));
                 let focused_quads = window.painted_quads();
+                let ring_pad = gpui_kit::px(12.).scale(window.scale_factor());
+                let ring_rgb = gpui_kit::Rgba::from(cx.theme().ring);
                 let focus_ring_found = focused_quads.iter().any(|quad| {
-                    quad.border_widths.left.as_f32() > 0.
+                    let is_tight_ring = quad.border_widths.left.as_f32() > 0.
+                        && quad.border_color.a > 0.
                         && quad.bounds.left() < selected_bounds.left()
                         && quad.bounds.top() < selected_bounds.top()
+                        && quad.bounds.right() > selected_bounds.right()
+                        && quad.bounds.bottom() > selected_bounds.bottom()
+                        && quad.bounds.size.width <= selected_bounds.size.width + ring_pad
+                        && quad.bounds.size.height <= selected_bounds.size.height + ring_pad;
+                    if !is_tight_ring {
+                        return false;
+                    }
+                    let q_rgb = gpui_kit::Rgba::from(quad.border_color);
+                    let matches_ring = (q_rgb.r - ring_rgb.r).abs() < 0.02
+                        && (q_rgb.g - ring_rgb.g).abs() < 0.02
+                        && (q_rgb.b - ring_rgb.b).abs() < 0.02;
+                    let absent_unfocused = !quads.iter().any(|prev| {
+                        prev.bounds == quad.bounds && prev.border_color == quad.border_color
+                    });
+                    matches_ring && absent_unfocused
                 });
                 assert!(
                     focus_ring_found,

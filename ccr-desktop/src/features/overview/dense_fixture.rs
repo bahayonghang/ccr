@@ -298,15 +298,14 @@ fn seed_usage_buckets(
         let date = trend_start + Duration::days(day_idx as i64);
         let days_ago = (as_of - date).num_days();
 
-        // Keep 100% of the recent 90 days active across all 4 primary sources, while
-        // leaving ~1/13 quiet L0 days earlier in the 53-week window so all 5 heat levels exist.
+        // 最近 90 天保持 4 个主平台全部有记录，53 周早期保留约 1/13 的 L0 静默日以覆盖全部 5 档色阶。
         if days_ago >= 90 && day_idx % 13 == 6 {
             quiet_heat_days += 1;
             continue;
         }
         active_heat_days += 1;
 
-        // Four clearly separated non-zero daily magnitude tiers so Q1 < Q2 < Q3 < max.
+        // 构造 4 档明显分离的非零日请求量级，确保四分位阈值 Q1 < Q2 < Q3 < max。
         let tier = (day_idx * 7 + (day_idx / 7) * 3) % 10;
         let base_events: i64 = match tier {
             0..=2 => 4 + (day_idx % 3) as i64,
@@ -465,9 +464,9 @@ fn seed_session_archive(archive_db: &Path, root: &Path, as_of: NaiveDate) -> usi
 
     let platforms = ["claude", "codex", "grok", "opencode"];
     let offsets_days: [i64; 36] = [
-        0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, // 14 in last 7 days
-        7, 8, 9, 9, 10, 11, 11, 12, 13, 13, // 10 in prior 7 days
-        15, 18, 22, 26, 31, 38, 45, 54, 63, 72, 81, 88, // 12 across 30D/90D
+        0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, // 近 7 日 14 条会话
+        7, 8, 9, 9, 10, 11, 11, 12, 13, 13, // 前 7 日 10 条会话
+        15, 18, 22, 26, 31, 38, 45, 54, 63, 72, 81, 88, // 30D/90D 区间 12 条会话
     ];
 
     for (index, days_ago) in offsets_days.iter().copied().enumerate() {

@@ -1788,26 +1788,52 @@ fn switching_theme_updates_colors_without_rebuilding_read_model(cx: &mut TestApp
     cx.update(theme::init);
     let (handle, view) = stage.open(cx, 1280., 1600.);
     cx.update_window(handle, |_, window, cx| {
+        let assert_painted_mode =
+            |window: &Window, active: ThemeMode, stale: ThemeMode, cx: &App| {
+                let quads = window.painted_quads();
+                let panel_bg = gpui_kit::Background::from(cx.theme().background);
+                let kpi_bounds = window
+                    .find("overview-kpis")
+                    .bounds()
+                    .scale(window.scale_factor());
+                assert!(
+                    quads
+                        .iter()
+                        .any(|q| q.bounds == kpi_bounds && q.background == panel_bg),
+                    "KPI panel did not paint {active:?} background"
+                );
+
+                let active_series =
+                    gpui_kit::Background::from(theme::chart_series("codex", active));
+                let stale_series = gpui_kit::Background::from(theme::chart_series("codex", stale));
+                assert!(
+                    quads.iter().any(|q| q.background == active_series),
+                    "daily chart did not paint {active:?} codex series color"
+                );
+                assert!(
+                    !quads.iter().any(|q| q.background == stale_series),
+                    "stale {stale:?} codex series color remained after switching to {active:?}"
+                );
+
+                let active_heat = gpui_kit::Background::from(theme::heat_level(4, active));
+                let stale_heat = gpui_kit::Background::from(theme::heat_level(4, stale));
+                assert!(
+                    quads.iter().any(|q| q.background == active_heat),
+                    "heatmap did not paint {active:?} L4 fill"
+                );
+                assert!(
+                    !quads.iter().any(|q| q.background == stale_heat),
+                    "stale {stale:?} heatmap L4 fill remained after switching to {active:?}"
+                );
+            };
+
         theme::apply(theme::Preference::Light, window, cx);
         show(&view, report_fixture(Some(activity_fixture())), window, cx);
         assert_eq!(view.read(cx).model_build_count(), 1);
         assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
-        let light = view
-            .read(cx)
-            .last_rendered_theme_colors()
-            .unwrap_or_else(|| panic!("expected rendered theme colors in light mode"));
-        assert_eq!(light.mode, ThemeMode::Light);
-        assert_eq!(light.panel_bg, cx.theme().background);
-        assert_eq!(
-            light.heat_sample,
-            theme::heat_level(light.heat_sample_level, ThemeMode::Light)
-        );
-        assert_eq!(
-            light.series_sample,
-            theme::chart_series("codex", ThemeMode::Light)
-        );
+        assert_painted_mode(window, ThemeMode::Light, ThemeMode::Dark, cx);
 
-        // 切换到深色主题：不重建模型，颜色立即更新。
+        // 切换到深色主题：不重建模型，真实绘制的面板、图表系列与热力图色块立即更新。
         theme::apply(theme::Preference::Dark, window, cx);
         view.update(cx, |_, cx| cx.notify());
         window.render_frame(cx);
@@ -1817,34 +1843,14 @@ fn switching_theme_updates_colors_without_rebuilding_read_model(cx: &mut TestApp
             "theme switch must not rebuild OverviewReadModel"
         );
         assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
-        let dark = view
-            .read(cx)
-            .last_rendered_theme_colors()
-            .unwrap_or_else(|| panic!("expected rendered theme colors in dark mode"));
-        assert_eq!(dark.mode, ThemeMode::Dark);
-        assert_eq!(dark.panel_bg, cx.theme().background);
-        assert_eq!(
-            dark.heat_sample,
-            theme::heat_level(dark.heat_sample_level, ThemeMode::Dark)
-        );
-        assert_eq!(
-            dark.series_sample,
-            theme::chart_series("codex", ThemeMode::Dark)
-        );
-        assert_ne!(dark.panel_bg, light.panel_bg);
-        assert_ne!(dark.heat_sample, light.heat_sample);
-        assert_ne!(dark.series_sample, light.series_sample);
+        assert_painted_mode(window, ThemeMode::Dark, ThemeMode::Light, cx);
 
-        // 切回浅色主题：仍然零重建并恢复浅色 token。
+        // 切回浅色主题：仍然零重建并恢复浅色绘制结果。
         theme::apply(theme::Preference::Light, window, cx);
         view.update(cx, |_, cx| cx.notify());
         window.render_frame(cx);
         assert_eq!(view.read(cx).model_build_count(), 1);
-        let back_to_light = view
-            .read(cx)
-            .last_rendered_theme_colors()
-            .unwrap_or_else(|| panic!("expected rendered theme colors back in light mode"));
-        assert_eq!(back_to_light, light);
+        assert_painted_mode(window, ThemeMode::Light, ThemeMode::Dark, cx);
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("theme switch: {e}"));
@@ -2041,12 +2047,13 @@ fn vertical_wheel_over_platform_band_scrolls_page_without_horizontal_drift(
             "vertical pixel wheel over platform band must leave platform_scroll.x at 0"
         );
 
-        // 横向滚轮仍然可以横向滚动平台带。
+        // 横向滚轮仍然可以横向滚动平台带，且不冒泡带动整页纵向滚动。
         view.update(cx, |this, cx| {
             this.scroll.set_offset(Default::default());
             cx.notify();
         });
         window.render_frame(cx);
+        let page_y_before_h = view.read(cx).scroll.offset().y;
         let band_reset = window.find("overview-platform-band").bounds();
         dispatch_wheel(
             window,
@@ -2058,6 +2065,11 @@ fn vertical_wheel_over_platform_band_scrolls_page_without_horizontal_drift(
         assert!(
             view.read(cx).platform_scroll.offset().x < px(0.),
             "horizontal wheel over platform band must still scroll platform band"
+        );
+        assert_eq!(
+            view.read(cx).scroll.offset().y,
+            page_y_before_h,
+            "horizontal wheel over platform band must not scroll overview-root vertically"
         );
         window.remove_window();
     })
@@ -2126,7 +2138,8 @@ fn vertical_wheel_over_heatmap_scrolls_page_without_horizontal_drift(cx: &mut Te
             "vertical wheel over heatmap must scroll overview-root vertically"
         );
 
-        // 横向滚轮仍然可以向较早周横向滚动热力图。
+        // 横向滚轮仍然可以向较早周横向滚动热力图，且不冒泡带动整页纵向滚动。
+        let page_y_before_h = view.read(cx).scroll.offset().y;
         let weeks_after = window.find("overview-heat-weeks").bounds();
         let target_h = point(
             weeks_after.center().x,
@@ -2145,6 +2158,11 @@ fn vertical_wheel_over_heatmap_scrolls_page_without_horizontal_drift(cx: &mut Te
         assert!(
             view.read(cx).heat_scroll.offset().x > heat_x_before,
             "horizontal wheel over heatmap must still scroll horizontally"
+        );
+        assert_eq!(
+            view.read(cx).scroll.offset().y,
+            page_y_before_h,
+            "horizontal wheel over heatmap must not scroll overview-root vertically"
         );
         window.remove_window();
     })
@@ -2525,5 +2543,201 @@ fn heatmap_theme_switch_updates_canvas_and_active_quad_fills_immediately(cx: &mu
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("heatmap theme switch: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn expanded_exact_table_wheel_isolates_scrollable_axis_from_page(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open_framed(cx, 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        // 30D 多日明细会超出精确值表 240px 最大高度，纵滚应只滚表内而不冒泡带动整页。
+        let mut many_days = report_fixture(Some(activity_fixture()));
+        many_days.window_days = 30;
+        many_days.days = (1..=25)
+            .map(|day| WorkbenchDay {
+                label: format!("10-{day:02}"),
+                claude: 3,
+                codex: 2,
+                antigravity: 1,
+                opencode: 1,
+            })
+            .collect();
+        show(&view, many_days, window, cx);
+        window.click("overview-exact-toggle", cx);
+        window.render_frame(cx);
+        assert!(
+            view.read(cx).exact_scroll.max_offset().y > px(0.),
+            "30D exact table must overflow vertically"
+        );
+        let root_bounds = window.find("overview-root").bounds();
+        let table_bounds = window.find("overview-exact-table").bounds();
+        if table_bounds.bottom() > root_bounds.bottom() {
+            let needed = table_bounds.bottom() - root_bounds.bottom() + px(16.);
+            view.update(cx, |this, cx| {
+                this.scroll.set_offset(point(px(0.), -needed));
+                cx.notify();
+            });
+            window.render_frame(cx);
+        }
+        let table_visible = window.find("overview-exact-table").bounds();
+        let root_now = window.find("overview-root").bounds();
+        let target = point(
+            table_visible.center().x,
+            table_visible
+                .center()
+                .y
+                .clamp(root_now.top() + px(8.), root_now.bottom() - px(8.)),
+        );
+        let page_y_before = view.read(cx).scroll.offset().y;
+        dispatch_wheel(
+            window,
+            target,
+            gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            view.read(cx).exact_scroll.offset().y < px(0.),
+            "vertical wheel over overflowing exact table must scroll table"
+        );
+        assert_eq!(
+            view.read(cx).scroll.offset().y,
+            page_y_before,
+            "vertical wheel over overflowing exact table must not double-scroll overview-root"
+        );
+
+        // 非溢出（短列表）精确值表上纵滚时，应继续滚动外层整页。
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        view.update(cx, |this, cx| {
+            this.scroll.set_offset(Default::default());
+            this.exact_scroll.set_offset(Default::default());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).exact_scroll.max_offset().y,
+            px(0.),
+            "short 7D exact table should not overflow vertically"
+        );
+        let root_short = window.find("overview-root").bounds();
+        let short_bounds = window.find("overview-exact-table").bounds();
+        if short_bounds.bottom() > root_short.bottom() {
+            let needed = short_bounds.bottom() - root_short.bottom() + px(16.);
+            view.update(cx, |this, cx| {
+                this.scroll.set_offset(point(px(0.), -needed));
+                cx.notify();
+            });
+            window.render_frame(cx);
+        }
+        let short_table = window.find("overview-exact-table").bounds();
+        let root_short_now = window.find("overview-root").bounds();
+        let target_short = point(
+            short_table.center().x,
+            short_table
+                .center()
+                .y
+                .clamp(root_short_now.top() + px(8.), root_short_now.bottom() - px(8.)),
+        );
+        let page_y_short = view.read(cx).scroll.offset().y;
+        dispatch_wheel(
+            window,
+            target_short,
+            gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            view.read(cx).scroll.offset().y < page_y_short,
+            "vertical wheel over non-overflowing exact table should scroll overview-root: before={page_y_short:?} after={:?} target={target_short:?} root={root_short_now:?}",
+            view.read(cx).scroll.offset().y
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("exact table wheel isolation: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn active_heatmap_cell_hover_paints_tooltip_while_empty_cell_does_not(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    cx.update(theme::init);
+    let (handle, view) = stage.open_framed(cx, 1280., 800.);
+    let (empty_center, active_center) = cx
+        .update_window(handle, |_, window, cx| {
+            theme::apply(theme::Preference::Light, window, cx);
+            show(&view, report_fixture(Some(activity_fixture())), window, cx);
+            scroll_heatmap_into_view(&view, window, cx);
+            let cell = 9.;
+            let step = cell + theme::HEATMAP_GAP;
+            let weeks = window.find("overview-heat-weeks").bounds();
+            let empty_center = point(
+                weeks.left() + px(52. * step + cell * 0.5),
+                weeks.top() + px(cell * 0.5),
+            );
+            let active_center = window.find("overview-heat-2026-11-06").bounds().center();
+            (empty_center, active_center)
+        })
+        .unwrap_or_else(|e| panic!("heatmap tooltip setup: {e}"));
+
+    // 悬停在合并绘制的 L0 空格上不会触发 tooltip 弹层。
+    cx.update_window(handle, |_, window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: empty_center,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap_or_else(|e| panic!("hover empty cell: {e}"));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    let empty_popover_count = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let popover = gpui_kit::Background::from(cx.theme().popover);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == popover)
+                .count()
+        })
+        .unwrap_or_else(|e| panic!("empty tooltip check: {e}"));
+
+    // 悬停在有记录的活跃热力格上会延迟弹出 Tooltip 弹层。
+    cx.update_window(handle, |_, window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: active_center,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap_or_else(|e| panic!("hover active cell: {e}"));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let popover = gpui_kit::Background::from(cx.theme().popover);
+        let active_popover_count = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == popover)
+            .count();
+        assert!(
+            active_popover_count > empty_popover_count,
+            "hovering active heatmap cell must paint tooltip popover: active={active_popover_count}, empty={empty_popover_count}"
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("active tooltip check: {e}"));
     stage.owner.shutdown();
 }
