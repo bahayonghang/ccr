@@ -1,5 +1,6 @@
 pub mod app;
 pub mod features;
+pub mod frame_diagnostics;
 pub mod locales;
 pub mod probe;
 pub mod runtime;
@@ -172,6 +173,7 @@ pub fn run() {
         });
     // GPUI quit observers have a 200ms platform budget. The owner remains alive
     // outside the event loop and joins all started work before process return.
+    frame_diagnostics::flush();
     let services = ssh_cleanup.lock().unwrap_or_else(|p| p.into_inner()).take();
     owner.shutdown_after(async move {
         if let Some(services) = services {

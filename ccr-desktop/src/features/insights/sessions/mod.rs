@@ -3,6 +3,8 @@
 //! 版式：页头 → 提供方 chip → 工具栏 → 操作反馈 → 主体。主体在窗口宽度 ≥ `SPLIT_WIDTH`
 //! 时为列表 | pane（3:2），否则单列：废纸篓打开时显示在列表上方，打开详情时 drill-in。
 mod header;
+#[cfg(test)]
+pub(crate) mod heavy_fixture;
 mod list;
 mod pane;
 mod providers;

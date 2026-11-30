@@ -1155,6 +1155,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame_start = crate::frame_diagnostics::begin_frame();
         window.set_rem_size(cx.theme().font_size);
         if self.overview.read(cx).has_pending() {
             let shell = cx.weak_entity();
@@ -1402,14 +1403,19 @@ impl Render for Shell {
             .child(frame_shadow::outside_frame(material.shadow))
             .child(navigation)
             .child(workspace);
-        div()
+        let root = div()
             .id("ccr-shell")
             .relative()
             .size_full()
             .p(material.inset)
             .bg(material.scene)
             .children(material.glows.iter().map(scene_glow))
-            .child(frame)
+            .child(frame);
+        if let Some(started_at) = frame_start {
+            root.child(crate::frame_diagnostics::end_frame_marker(started_at))
+        } else {
+            root
+        }
     }
 }
 

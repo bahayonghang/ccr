@@ -892,3 +892,198 @@ fn many_session_rows_scroll_inside_the_content_sized_panel(cx: &mut TestAppConte
     .unwrap();
     owner.shutdown();
 }
+
+/// 合成重会话 fixture 可直接在完整 Shell 中打开，首页呈现 100 条消息且决策控件在折叠线以上。
+#[gpui_kit::test]
+async fn heavy_session_fixture_opens_in_shell_with_100_messages_and_visible_controls(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, info) = super::heavy_fixture::build_in_tempdir(2);
+    let row = SharedString::from(format!("insights-row:{}", info.heavy_archive_id));
+    let (handle, view) = open_shell(cx, services, 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-agent-sessions", cx);
+    })
+    .unwrap();
+    let wanted = row.clone();
+    cx.wait_for(handle, Duration::from_secs(10), move |window, _| {
+        window.try_find(wanted.clone()).is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(row.clone(), cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx).session_detail().is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let detail = view.read(cx).session_detail().unwrap();
+        assert_eq!(detail.page.messages.len(), 100);
+        assert!(detail.page.has_older);
+        assert!(window.find("session-transcript").visible());
+        let pane = window.find("session-pane").bounds();
+        for id in [
+            "session-detail-title",
+            "session-export",
+            "session-older-messages",
+        ] {
+            let bounds = window.find(id).bounds();
+            assert!(bounds.left() >= pane.left() && bounds.right() <= pane.right());
+            assert!(bounds.bottom() <= px(800.), "{id} below the fold");
+        }
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+/// 诊断工具：在多种窗口尺寸与字号下对内层滚动容器投递滚轮事件，观测外层 `session-page` 是否发生双层滚动链（E5）。
+#[gpui_kit::test]
+#[ignore = "diagnostic E5 scroll-chain matrix probe"]
+async fn diagnose_e5_scroll_chain_matrix(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, info) = super::heavy_fixture::build_in_tempdir(25);
+    let row = SharedString::from(format!("insights-row:{}", info.heavy_archive_id));
+    for (width, height, ui_size, zh, open_detail) in [
+        (1280., 800., 14_u8, true, true),
+        (1280., 800., 20_u8, true, true),
+        (1280., 640., 14_u8, true, true),
+        (1280., 640., 20_u8, true, true),
+        (1200., 640., 14_u8, true, true),
+        (1200., 640., 20_u8, true, true),
+        (960., 640., 14_u8, true, false),
+        (960., 640., 14_u8, true, true),
+        (960., 640., 20_u8, true, false),
+        (960., 640., 20_u8, true, true),
+    ] {
+        let mut prefs = crate::runtime::preferences::DesktopPreferences::default();
+        prefs.typography.ui_size = ui_size;
+        prefs.language = if zh {
+            crate::locales::Language::Chinese
+        } else {
+            crate::locales::Language::English
+        };
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let (handle, shell) = gpui_kit::open_window(sized(width, height), cx, |window, cx| {
+                cx.new(|cx| Shell::new_with_preferences(services.clone(), Ok(prefs), window, cx))
+            })
+            .unwrap();
+            let insights = shell.read(cx).insights_view();
+            (handle, insights)
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            if width == 1280. && height == 800. && ui_size == 14 {
+                let nav = window.find("nav-agent-sessions").bounds();
+                println!(
+                    "LAYOUT_1280x800 nav-agent-sessions center=({:.1},{:.1}) rect=({:.1},{:.1},{:.1},{:.1})",
+                    f32::from(nav.center().x),
+                    f32::from(nav.center().y),
+                    f32::from(nav.left()),
+                    f32::from(nav.top()),
+                    f32::from(nav.right()),
+                    f32::from(nav.bottom())
+                );
+            }
+            window.click("nav-agent-sessions", cx);
+        })
+        .unwrap();
+        let wanted = row.clone();
+        cx.wait_for(handle, Duration::from_secs(10), move |window, _| {
+            window.try_find(wanted.clone()).is_some()
+        })
+        .await;
+        if open_detail {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                if width == 1280. && height == 800. && ui_size == 14 {
+                    let r0 = window.find(row.clone()).bounds();
+                    println!(
+                        "LAYOUT_1280x800 row0 center=({:.1},{:.1})",
+                        f32::from(r0.center().x),
+                        f32::from(r0.center().y)
+                    );
+                }
+                window.click(row.clone(), cx);
+            })
+            .unwrap();
+            cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+                view.read(cx).session_detail().is_some()
+            })
+            .await;
+        }
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let target = if open_detail {
+                "session-pane"
+            } else {
+                "session-cards"
+            };
+            let page_bounds = window.find("session-page").bounds();
+            let body_bounds = window.find("session-body").bounds();
+            let target_bounds = window.find(target).bounds();
+            if width == 1280. && height == 800. && ui_size == 14 {
+                let list_b = window.find("session-list").bounds();
+                let pane_b = window.find("session-pane").bounds();
+                println!(
+                    "LAYOUT_1280x800 list=({:.1},{:.1},{:.1},{:.1}) pane=({:.1},{:.1},{:.1},{:.1})",
+                    f32::from(list_b.left()),
+                    f32::from(list_b.top()),
+                    f32::from(list_b.right()),
+                    f32::from(list_b.bottom()),
+                    f32::from(pane_b.left()),
+                    f32::from(pane_b.top()),
+                    f32::from(pane_b.right()),
+                    f32::from(pane_b.bottom()),
+                );
+            }
+            let header_before = window.find("session-header").bounds().top();
+            let inner_before = if open_detail {
+                window.find("session-detail-title").bounds().top()
+            } else {
+                window.find(row.clone()).bounds().top()
+            };
+            // Dispatch wheel at a visible point inside the intersection of target and page.
+            let visible = target_bounds.intersect(&page_bounds);
+            let position = visible.center();
+            window.dispatch_event(
+                gpui_kit::PlatformInput::ScrollWheel(gpui_kit::ScrollWheelEvent {
+                    position,
+                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    touch_phase: gpui_kit::TouchPhase::Moved,
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+            let header_after = window.find("session-header").bounds().top();
+            let inner_after = if open_detail {
+                window.find("session-detail-title").bounds().top()
+            } else {
+                window
+                    .try_find(row.clone())
+                    .map(|node| node.bounds().top())
+                    .unwrap_or(px(-9999.))
+            };
+            let header_delta = f32::from(header_after) - f32::from(header_before);
+            let inner_delta = f32::from(inner_after) - f32::from(inner_before);
+            let overflow = f32::from(body_bounds.bottom()) - f32::from(page_bounds.bottom());
+            println!(
+                "E5_MATRIX {width}x{height} ui={ui_size}px target={target} vis=({:.0},{:.0}) overflow={overflow:.1} header_dy={header_delta:.1} inner_dy={inner_delta:.1} double_scrolled={}",
+                f32::from(position.x),
+                f32::from(position.y),
+                header_delta.abs() > 0.5 && (inner_delta - header_delta).abs() > 0.5
+            );
+            window.remove_window();
+        })
+        .unwrap();
+    }
+    owner.shutdown();
+}
