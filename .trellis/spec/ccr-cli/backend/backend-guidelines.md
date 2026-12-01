@@ -122,7 +122,7 @@ Codex Auth plaintext import must return the service error after printing its fai
 - Minimum workflow postconditions (checked after downstream CLI exits zero):
   - `trellis`: `<cwd>/.trellis/workflow.md` and `<cwd>/.trellis/scripts/task.py` are files.
   - `mini-trellis`: `<cwd>/.trellis/.mini-trellis-manifest.json` and `<cwd>/.trellis/scripts/add_session.py` are files, and `<cwd>/AGENTS.md` is a valid UTF-8 file containing `Managed by mini-trellis.` inside a closed `<!-- TRELLIS:START -->...<!-- TRELLIS:END -->` managed block.
-- Fixed ignore rules, in this order: `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.omp/`, `.grok/`, `ref/`. They do not vary with the selected workflow engine or platforms. `.agents/` is the shared Codex directory. `.trellis/` stays tracked. Kimi stays off both menus and is not an ignore rule. A file that only has the older four rules (`.agents/`, `.claude/`, `.codex/`, `ref/`) gains `.cursor/`, `.omp/`, and `.grok/` on the next run. Source: Grok session `01a1c998-2fde-7572-910a-b5d6808135e4` (2026-11-11, user accepted the init fix and asked to commit); implemented by `PROJECT_IGNORE_RULES` in `crates/ccr-cli/src/commands/project/gitignore.rs` and stated in `docs/reference/commands/project-init.md`.
+- Fixed ignore rules, in this order: `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.omp/`, `.grok/`, `ref/`, `skills-lock.json`. They do not vary with the selected workflow engine or platforms. `.agents/` is the shared Codex directory, and `skills-lock.json` is the local skills lockfile. `.trellis/` stays tracked. Kimi stays off both menus and is not an ignore rule. A file that only has the older four rules (`.agents/`, `.claude/`, `.codex/`, `ref/`) or seven rules (without `skills-lock.json`) gains the missing entries on the next run. Source: Grok session `01a1c998-2fde-7572-910a-b5d6808135e4` (2026-11-11, user accepted the init fix and asked to commit) and user-approved plan (2026-11-30, adding `skills-lock.json`); implemented by `PROJECT_IGNORE_RULES` in `crates/ccr-cli/src/commands/project/gitignore.rs` and stated in `docs/reference/commands/project-init.md`.
 
 ### 3. Contracts
 
@@ -135,7 +135,7 @@ Codex Auth plaintext import must return the service error after printing its fai
      - `-y` mode resolves the engine (`explicit.unwrap_or(Trellis)`), validates `validate_markers_for_target`, strictly reads `git config user.name` with the resolved Git binary (`ExternalCommandError` on spawn failure, `ValidationError` (90) on non-zero exit or blank stdout), selects all supported platforms for that engine (`5` for `trellis`, `4` for `mini-trellis`), and prints confirmation lines.
      - Same-engine markers classify the run as `WorkflowInitMode::Reinit` (`幂等更新`); `Uninitialized` classifies as `WorkflowInitMode::Fresh` (`首次初始化`).
   3. `[3/4] 执行 <trellis|mini-trellis> 初始化`: resolve the selected engine binary on `PATH`, wrap inherited `stdin`/`stdout`/`stderr` output between start/end boundary lines (`┌─ 外部工具输出 (<cmd>) ──...` / `└─ 外部工具执行完毕 ──...` on non-dumb TTY; `--- 开始执行 <cmd> ---` / `--- <cmd> 执行结束 ---` when captured or `TERM=dumb`), and require both exit code `0` and the engine's minimum postcondition before continuing.
-  4. `[4/4] 准备 ref/ 目录与 .gitignore 忽略规则`: keep an existing `ref/` directory, fail with `FileIoError` (51) if `ref` is a file/non-directory without touching `.gitignore`, or create a missing `ref/` directory (even when `.gitignore` is already complete). Merge only missing rules from the fixed seven-rule list while preserving existing text and LF/CRLF line endings, skipping the write when unchanged and using `AtomicWriter` when updated.
+  4. `[4/4] 准备 ref/ 目录与 .gitignore 忽略规则`: keep an existing `ref/` directory, fail with `FileIoError` (51) if `ref` is a file/non-directory without touching `.gitignore`, or create a missing `ref/` directory (even when `.gitignore` is already complete). Merge only missing rules from the fixed eight-rule list while preserving existing text and LF/CRLF line endings, skipping the write when unchanged and using `AtomicWriter` when updated.
 - Terminal capability adaptation (`WizardCapabilities` / `WizardThemeKind`):
   - `dialoguer` uses the custom `ColorfulTheme` only on styled non-dumb TTY stderr (evaluated per stream without coupling to `stdout`, ignoring empty `NO_COLOR=""`), falling back to `SimpleTheme` under non-TTY, non-empty `NO_COLOR`, `CLICOLOR=0`, or `TERM=dumb`.
   - After stage 4 succeeds, render a 6-row summary table (`Git 仓库`, `工作流引擎`, `宿主平台`, `开发者`, `ref/ 目录`, `.gitignore`) via `new_utf8_table()` (or ASCII `new_table()` under `TERM=dumb`) with `ContentArrangement::Dynamic`, preserving TTY width before `force_no_tty()` and omitting cell ANSI styling whenever `!caps.style`, while keeping `...` truncation.
@@ -158,11 +158,11 @@ Codex Auth plaintext import must return the service error after printing its fai
 - Selected workflow exits zero but misses any minimum postcondition artifact (including unreadable/non-UTF-8 or unclosed managed-block `AGENTS.md`) -> `ValidationError` (90, `<Trellis|mini-trellis> 阶段` / `缺少最低工作流文件`); do not create `ref/` or write `.gitignore`.
 - `ref` is a file (or non-directory) -> `FileIoError` (51, `ref/ 阶段`); do not write `.gitignore`.
 - `.gitignore` read/write fails -> `FileIoError` (51, `.gitignore 阶段`); keep completed Git, workflow, and `ref/` results.
-- All seven fixed rules already exist -> success without rewriting `.gitignore` (`.gitignore 已包含全部项目忽略规则，跳过写入`), while still creating a missing `ref/` directory.
+- All eight fixed rules already exist -> success without rewriting `.gitignore` (`.gitignore 已包含全部项目忽略规则，跳过写入`), while still creating a missing `ref/` directory.
 
 ### 5. Good/Base/Bad Cases
 
-- Good: interactive `ccr project init` defaults to `mini-trellis` (4 platforms without Grok), prompts for manual developer input without prefilling `git config user.name`, wraps `mini-trellis init` output, validates manifest + `add_session.py` + managed `AGENTS.md`, creates `ref/`, atomically merges the 7 ignore rules, and prints the 6-row summary card plus `mini-trellis doctor` next steps.
+- Good: interactive `ccr project init` defaults to `mini-trellis` (4 platforms without Grok), prompts for manual developer input without prefilling `git config user.name`, wraps `mini-trellis init` output, validates manifest + `add_session.py` + managed `AGENTS.md`, creates `ref/`, atomically merges the 8 ignore rules, and prints the 6-row summary card plus `mini-trellis doctor` next steps.
 - Good: `ccr -y project init` preserves backward compatibility with `trellis`, `git config user.name`, all 5 flags, and trailing `--yes`; `ccr -y project init --workflow mini-trellis` runs `mini-trellis` with its 4 flags and `--yes`.
 - Good: running `--workflow trellis` (or bare `-y`) inside an existing `mini-trellis` repo fails preflight with exit code 90 and `mini-trellis uninstall` guidance before `trellis init` can silently corrupt `AGENTS.md` and hooks.
 - Good: a monorepo child reports the parent Git root, skips nested `git init`, and scopes workflow files, `ref/`, and `.gitignore` to the child directory.
@@ -174,11 +174,11 @@ Codex Auth plaintext import must return the service error after printing its fai
 ### 6. Tests Required
 
 - `cargo test -p ccr-cli commands::project -- --skip export_bindings --test-threads=1`
-  - Assert dual-engine defaults, argv ordering (`5` vs `4` platforms, middle-flag removal, trailing `--yes`, no `--grok` for `mini-trellis`, no `-s`), four-state workspace fingerprint detection and conflict hints, engine-specific minimum postconditions, `.gitignore` seven-rule idempotent merging (LF/CRLF, legacy four-rule upgrade), and capability-aware rendering (`NO_COLOR`, captured pipe, `TERM=dumb` ASCII table, `...` truncation, zero ANSI).
+  - Assert dual-engine defaults, argv ordering (`5` vs `4` platforms, middle-flag removal, trailing `--yes`, no `--grok` for `mini-trellis`, no `-s`), four-state workspace fingerprint detection and conflict hints, engine-specific minimum postconditions, `.gitignore` eight-rule idempotent merging (LF/CRLF, legacy four-rule and seven-rule upgrade), and capability-aware rendering (`NO_COLOR`, captured pipe, `TERM=dumb` ASCII table, `...` truncation, zero ANSI).
 - `cargo test -p ccr --test commands project_init -- --skip export_bindings --test-threads=1`
   - Assert end-to-end stage order, cwd isolation, parent-worktree reuse, `-y` default `trellis` (5 flags) and `--workflow mini-trellis` (4 flags), cross-engine & mixed preflight exit-90 blocks, missing binary (75) and missing postcondition (90) boundaries, `ref/` preservation/conflict (51), `.gitignore` mtime preservation when complete, summary card & engine-specific next steps, failure-tail suppression, and pipe/`NO_COLOR`/`TERM=dumb` degradation.
 - `cargo test -p ccr --test commands help -- --skip export_bindings --test-threads=1`
-  - Assert `ccr project init --help` and `ccr help project init` parity, `--workflow` values (`trellis`, `mini-trellis`), interactive vs `-y` defaults, 5 vs 4 platform sets (Grok exclusion for `mini-trellis`), the 7 fixed `.gitignore` rules, and `ccr init` separation.
+  - Assert `ccr project init --help` and `ccr help project init` parity, `--workflow` values (`trellis`, `mini-trellis`), interactive vs `-y` defaults, 5 vs 4 platform sets (Grok exclusion for `mini-trellis`), the 8 fixed `.gitignore` rules, and `ccr init` separation.
 - Run `cd docs && bun run audit && bun run build` (or `just docs-check`), `just version-check`, `just fmt-check`, and `just lint-strict`.
 
 ### 7. Wrong vs Correct
@@ -204,7 +204,7 @@ let (git, git_outcome) = ensure_git_repository(&root)?;          // detects pare
 let request = resolve_workflow_request(auto_yes, workflow, &git, &root)?; // fingerprint guard + 5/4 platforms
 run_workflow_init(&root, &request, stdout_caps)?;                // bounded TTY output + engine postcondition
 let ref_outcome = ensure_ref_dir(&root)?;                        // keep directory, reject file
-let gitignore_outcome = ensure_project_gitignore(&root)?;        // 7-rule merge + no-op + AtomicWriter
+let gitignore_outcome = ensure_project_gitignore(&root)?;        // 8-rule merge + no-op + AtomicWriter
 println!("{}", render_summary_table(&summary, stdout_caps));     // Dynamic + new_utf8_table / new_table in dumb mode
 ColorOutput::success(&final_ready_message(request.workflow));
 print_next_steps(next_steps_for_engine(request.workflow), stdout_caps);

@@ -665,7 +665,7 @@ mod tests {
             "已新建",
             ".gitignore",
             "已更新",
-            ".agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/",
+            ".agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/、skills-lock.json",
         ] {
             assert!(
                 utf8_output.contains(expected),
@@ -742,7 +742,9 @@ mod tests {
             assert!(width <= 120, "line width {width} > 120: {line}");
         }
         assert!(
-            rendered_120.contains(".agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/"),
+            rendered_120.contains(
+                ".agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/、skills-lock.json"
+            ),
             "{rendered_120}"
         );
 

@@ -5,10 +5,17 @@ use ccr_core::core::logging::ColorOutput;
 use std::fs;
 use std::path::Path;
 
-// 五项平台的本地目录，加上 Codex 共用的 `.agents/` 和本地 `ref/`。
+// 五项平台的本地目录，加上 Codex 共用的 `.agents/`、本地 `ref/` 和技能锁文件 `skills-lock.json`。
 // 不随本次勾选或所选引擎变化。`.trellis/` 要入库，不在此列。
-pub(crate) const PROJECT_IGNORE_RULES: [&str; 7] = [
-    ".agents/", ".claude/", ".codex/", ".cursor/", ".omp/", ".grok/", "ref/",
+pub(crate) const PROJECT_IGNORE_RULES: [&str; 8] = [
+    ".agents/",
+    ".claude/",
+    ".codex/",
+    ".cursor/",
+    ".omp/",
+    ".grok/",
+    "ref/",
+    "skills-lock.json",
 ];
 
 pub(crate) fn ensure_ref_dir(root: &Path) -> Result<RefDirOutcome> {
@@ -140,7 +147,10 @@ mod tests {
     fn merge_creates_rules_for_empty_file() {
         assert_eq!(
             merge_project_ignore_rules(""),
-            Some(".agents/\n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\nref/\n".into())
+            Some(
+                ".agents/\n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\nref/\nskills-lock.json\n"
+                    .into()
+            )
         );
     }
 
@@ -148,7 +158,10 @@ mod tests {
     fn merge_preserves_existing_content_and_adds_line_boundary() {
         assert_eq!(
             merge_project_ignore_rules("target/"),
-            Some("target/\n.agents/\n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\nref/\n".into())
+            Some(
+                "target/\n.agents/\n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\nref/\nskills-lock.json\n"
+                    .into()
+            )
         );
     }
 
@@ -156,7 +169,10 @@ mod tests {
     fn merge_only_adds_missing_rules() {
         assert_eq!(
             merge_project_ignore_rules("target/\n.agents/\n.codex/\n"),
-            Some("target/\n.agents/\n.codex/\n.claude/\n.cursor/\n.omp/\n.grok/\nref/\n".into())
+            Some(
+                "target/\n.agents/\n.codex/\n.claude/\n.cursor/\n.omp/\n.grok/\nref/\nskills-lock.json\n"
+                    .into()
+            )
         );
     }
 
@@ -164,7 +180,10 @@ mod tests {
     fn merge_appends_platform_dirs_and_ref_when_only_original_agent_rules_exist() {
         assert_eq!(
             merge_project_ignore_rules(".agents/\n.claude/\n.codex/\n"),
-            Some(".agents/\n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\nref/\n".into())
+            Some(
+                ".agents/\n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\nref/\nskills-lock.json\n"
+                    .into()
+            )
         );
     }
 
@@ -172,7 +191,23 @@ mod tests {
     fn merge_appends_cursor_omp_and_grok_onto_legacy_four_rules() {
         assert_eq!(
             merge_project_ignore_rules(".agents/\n.claude/\n.codex/\nref/\n"),
-            Some(".agents/\n.claude/\n.codex/\nref/\n.cursor/\n.omp/\n.grok/\n".into())
+            Some(
+                ".agents/\n.claude/\n.codex/\nref/\n.cursor/\n.omp/\n.grok/\nskills-lock.json\n"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn merge_appends_skills_lock_onto_legacy_seven_rules() {
+        assert_eq!(
+            merge_project_ignore_rules(
+                ".agents/\n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\nref/\n"
+            ),
+            Some(
+                ".agents/\n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\nref/\nskills-lock.json\n"
+                    .into()
+            )
         );
     }
 
@@ -181,7 +216,7 @@ mod tests {
         assert_eq!(
             merge_project_ignore_rules("target/\r\n.agents/\r\n"),
             Some(
-                "target/\r\n.agents/\r\n.claude/\r\n.codex/\r\n.cursor/\r\n.omp/\r\n.grok/\r\nref/\r\n"
+                "target/\r\n.agents/\r\n.claude/\r\n.codex/\r\n.cursor/\r\n.omp/\r\n.grok/\r\nref/\r\nskills-lock.json\r\n"
                     .into()
             )
         );
@@ -189,8 +224,7 @@ mod tests {
 
     #[test]
     fn merge_is_unchanged_when_all_rules_exist_with_surrounding_whitespace() {
-        let existing =
-            "target/\n  .agents/  \n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\n  ref/  \n";
+        let existing = "target/\n  .agents/  \n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\n  ref/  \n\n  skills-lock.json  \n";
         assert_eq!(merge_project_ignore_rules(existing), None);
     }
 
@@ -198,7 +232,7 @@ mod tests {
     fn gitignore_ready_message_lists_every_rule() {
         assert_eq!(
             gitignore_ready_message(),
-            ".gitignore 已包含 .agents/、.claude/、.codex/、.cursor/、.omp/、.grok/ 和 ref/"
+            ".gitignore 已包含 .agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/ 和 skills-lock.json"
         );
     }
 }

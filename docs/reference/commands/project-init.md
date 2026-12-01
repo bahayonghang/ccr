@@ -1,6 +1,6 @@
 # `project init` - 初始化项目工作流
 
-`ccr project init` 以四段式终端向导在当前工作目录中依次准备 Git 仓库、项目工作流引擎（`mini-trellis` 或 `trellis`）、被忽略的本地 `ref/` 目录以及固定 7 条 Agent `.gitignore` 规则，并在收尾展示结构化状态摘要卡与后续命令引导。它不会修改 CCR 的用户级配置；用户级平台配置库由 `ccr <claude|codex|grok> profile init`（见 [`claude`](./claude)、[`codex`](./codex)、[`grok`](./grok)）管理。
+`ccr project init` 以四段式终端向导在当前工作目录中依次准备 Git 仓库、项目工作流引擎（`mini-trellis` 或 `trellis`）、被忽略的本地 `ref/` 目录以及固定 8 条 Agent `.gitignore` 规则，并在收尾展示结构化状态摘要卡与后续命令引导。它不会修改 CCR 的用户级配置；用户级平台配置库由 `ccr <claude|codex|grok> profile init`（见 [`claude`](./claude)、[`codex`](./codex)、[`grok`](./grok)）管理。
 
 ## 用法
 
@@ -93,7 +93,7 @@ mini-trellis init -u <开发者用户名> --claude --codex --cursor --omp [--yes
 - `ref` 已是普通文件（或非目录条目）时，返回文件 I/O 错误（退出码 `51`），且不修改 `.gitignore`。
 - `ref/` 不存在时，创建该目录。
 
-随后无论本次选择了哪套工作流引擎或勾选了哪些平台，CCR 都会在保留现有内容、注释、顺序与 LF/CRLF 换行风格的前提下，按序补充缺失的固定 7 条规则：
+随后无论本次选择了哪套工作流引擎或勾选了哪些平台，CCR 都会在保留现有内容、注释、顺序与 LF/CRLF 换行风格的前提下，按序补充缺失的固定 8 条规则：
 
 ```text
 .agents/
@@ -103,9 +103,10 @@ mini-trellis init -u <开发者用户名> --claude --codex --cursor --omp [--yes
 .omp/
 .grok/
 ref/
+skills-lock.json
 ```
 
-`.cursor/`、`.omp/`、`.grok/` 对应各宿主平台的本地目录，`.agents/` 是 Codex 与跨宿主技能共用目录；`.trellis/` 属于需要纳入版本控制的工作流与规格资产，不在忽略列表中。7 条规则均已存在时跳过写入，保持 `.gitignore` 字节与时间戳不变（但缺失的 `ref/` 目录仍会补建）；存在缺失规则时通过原子写入更新，旧版仅含 4 条规则的 `.gitignore` 会在再次运行时自动补齐 `.cursor/`、`.omp/` 与 `.grok/`。
+`.cursor/`、`.omp/`、`.grok/` 对应各宿主平台的本地目录，`.agents/` 是 Codex 与跨宿主技能共用目录，`skills-lock.json` 为本地技能锁文件；`.trellis/` 属于需要纳入版本控制的工作流与规格资产，不在忽略列表中。8 条规则均已存在时跳过写入，保持 `.gitignore` 字节与时间戳不变（但缺失的 `ref/` 目录仍会补建）；存在缺失规则时通过原子写入更新，旧版仅含 4 条或 7 条规则的 `.gitignore` 会在再次运行时自动补齐缺失项。
 
 ### 结果摘要卡与终端降级
 

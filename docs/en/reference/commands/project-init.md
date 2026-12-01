@@ -1,6 +1,6 @@
 # `project init` - Initialize A Project Workflow
 
-`ccr project init` runs a four-stage terminal wizard in the current working directory to prepare a Git repository, a project workflow engine (`mini-trellis` or `trellis`), an ignored local `ref/` directory, and the seven fixed Agent `.gitignore` rules, finishing with a structured status summary card and next-step commands. It does not modify user-level CCR configuration; user-level platform catalogs are initialized with `ccr <claude|codex|grok> profile init` (see [`claude`](./claude), [`codex`](./codex), and [`grok`](./grok)).
+`ccr project init` runs a four-stage terminal wizard in the current working directory to prepare a Git repository, a project workflow engine (`mini-trellis` or `trellis`), an ignored local `ref/` directory, and the eight fixed Agent `.gitignore` rules, finishing with a structured status summary card and next-step commands. It does not modify user-level CCR configuration; user-level platform catalogs are initialized with `ccr <claude|codex|grok> profile init` (see [`claude`](./claude), [`codex`](./codex), and [`grok`](./grok)).
 
 ## Usage
 
@@ -93,7 +93,7 @@ Once minimum workflow artifacts are verified:
 - A regular file (or non-directory entry) at `ref` fails with exit code `51` and leaves `.gitignore` untouched.
 - A missing `ref/` directory is created.
 
-Regardless of which workflow engine or platforms were selected, CCR preserves existing `.gitignore` content, comments, ordering, and LF/CRLF line endings while appending any missing entries from the fixed seven-rule baseline:
+Regardless of which workflow engine or platforms were selected, CCR preserves existing `.gitignore` content, comments, ordering, and LF/CRLF line endings while appending any missing entries from the fixed eight-rule baseline:
 
 ```text
 .agents/
@@ -103,9 +103,10 @@ Regardless of which workflow engine or platforms were selected, CCR preserves ex
 .omp/
 .grok/
 ref/
+skills-lock.json
 ```
 
-`.cursor/`, `.omp/`, and `.grok/` cover local host directories, and `.agents/` is the shared Codex and cross-agent skills directory; `.trellis/` holds tracked workflow and spec assets and stays out of `.gitignore`. When all seven rules already exist, `.gitignore` is not rewritten (though a missing `ref/` directory is still created). Updates use atomic writes, never duplicate rules, and upgrade older four-rule files with `.cursor/`, `.omp/`, and `.grok/`.
+`.cursor/`, `.omp/`, and `.grok/` cover local host directories, `.agents/` is the shared Codex and cross-agent skills directory, and `skills-lock.json` is the local skills lockfile; `.trellis/` holds tracked workflow and spec assets and stays out of `.gitignore`. When all eight rules already exist, `.gitignore` is not rewritten (though a missing `ref/` directory is still created). Updates use atomic writes, never duplicate rules, and upgrade older four-rule or seven-rule files with any missing entries.
 
 ### Summary Card And Terminal Adaptation
 

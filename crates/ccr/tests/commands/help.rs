@@ -351,13 +351,24 @@ fn help_subcommand_supports_project_init_path() {
         "expected mini-trellis Grok exclusion note in:\n{help_command}"
     );
 
-    // 4. 固定 7 条 .gitignore 规则
+    // 4. 固定 8 条 .gitignore 规则
     for rule in [
-        ".agents/", ".claude/", ".codex/", ".cursor/", ".omp/", ".grok/", "ref/",
+        ".agents/",
+        ".claude/",
+        ".codex/",
+        ".cursor/",
+        ".omp/",
+        ".grok/",
+        "ref/",
+        "skills-lock.json",
     ] {
         assert!(
             help_command.contains(rule),
             "missing ignore rule {rule} in:\n{help_command}"
+        );
+        assert!(
+            project_help.contains(rule),
+            "missing ignore rule {rule} in:\n{project_help}"
         );
     }
 }
