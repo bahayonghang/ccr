@@ -10,9 +10,10 @@ use crate::theme;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
 use gpui_kit::{
-    App, InteractiveElement, IntoElement, ParentElement, ScrollHandle, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder, px,
+    App, Bounds, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    StatefulInteractiveElement, Styled, canvas, div, fill, point, prelude::FluentBuilder, px, size,
 };
+use std::sync::Arc;
 
 /// Platforms with daily records get a sparkline cell; the rest share one
 /// compact "Other sources" cell with their reason (never zero-filled).
@@ -159,16 +160,15 @@ fn other_sources(
 }
 
 fn sparkline(
-    bars: &[SparklineBarModel],
+    bars: &Arc<[SparklineBarModel]>,
     compact_gap: bool,
     ink: gpui_kit::Hsla,
     cx: &App,
 ) -> gpui_kit::Div {
     let row = div()
         .h(px(theme::SPARK_HEIGHT))
-        .flex()
+        .w_full()
         .min_w_0()
-        .items_end()
         .border_b_1()
         .border_color(cx.theme().border);
     if bars.is_empty() {
@@ -176,15 +176,38 @@ fn sparkline(
         return row.border_dashed();
     }
     let subtle = theme::sparkline_neutral(cx.theme().mode);
-    let mut row = row.gap(px(if compact_gap { 0. } else { 1. }));
-    for bar in bars {
-        row = row.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h(px(bar.height))
-                .bg(if bar.is_peak { ink } else { subtle }),
-        );
-    }
-    row
+    let bars = Arc::clone(bars);
+    row.child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let clip = window.content_mask().bounds;
+                if !bounds.intersects(&clip) || bars.is_empty() {
+                    return;
+                }
+                let count = bars.len();
+                let gap = if compact_gap { 0. } else { 1. };
+                let total_gap = gap * count.saturating_sub(1) as f32;
+                let width = f32::from(bounds.size.width);
+                let bar_w = ((width - total_gap) / count as f32).max(0.);
+                if bar_w <= 0. {
+                    return;
+                }
+                let step = bar_w + gap;
+                let bottom = bounds.bottom();
+                for (index, bar) in bars.iter().enumerate() {
+                    if bar.height <= 0. {
+                        continue;
+                    }
+                    let x = bounds.origin.x + px(index as f32 * step);
+                    let h = px(bar.height);
+                    let bar_bounds = Bounds::new(point(x, bottom - h), size(px(bar_w), h));
+                    if bar_bounds.intersects(&clip) {
+                        window.paint_quad(fill(bar_bounds, if bar.is_peak { ink } else { subtle }));
+                    }
+                }
+            },
+        )
+        .size_full(),
+    )
 }

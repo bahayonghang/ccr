@@ -373,15 +373,13 @@ fn activity_summary_reads_only_the_53_week_window() {
         .cells
         .iter()
         .filter_map(|cell| match cell {
-            HeatCellModel::Active { level, id, detail } => {
-                Some((*level, id.as_ref(), detail.as_ref()))
-            }
+            HeatCellModel::Active { level, detail } => Some((*level, detail.as_ref())),
             _ => None,
         })
         .collect();
     assert_eq!(active_cells.len(), 5);
-    assert!(active_cells.contains(&(3, "overview-heat-2026-11-06", "2026-11-06 · 9 requests")));
-    assert!(active_cells.contains(&(4, "overview-heat-2026-11-04", "2026-11-04 · 20 requests")));
+    assert!(active_cells.contains(&(3, "2026-11-06 · 9 requests")));
+    assert!(active_cells.contains(&(4, "2026-11-04 · 20 requests")));
     let mut unreadable = activity_fixture();
     unreadable.trend_start = "not a date".into();
     assert!(HeatModel::build(&unreadable, Language::English).is_none());
@@ -459,23 +457,60 @@ fn heatmap_cell_size_and_summary_side_follow_the_viewport(cx: &mut TestAppContex
         cx.update_window(handle, |_, window, cx| {
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
             assert_eq!(Geometry::new(window.viewport_size()).heat_cell(), cell);
-            let friday = window.find("overview-heat-2026-11-06");
-            assert_eq!(friday.bounds().size.width, px(cell));
-            assert_eq!(friday.bounds().size.height, px(cell));
-            assert_eq!(friday.label(), Some("2026-11-06 · 9 requests"));
-            // 周一在上：同一周的周二到周五同列逐行向下；窗口第一格是首周周一。
-            let tuesday = window.find("overview-heat-2026-11-03").bounds();
-            assert_eq!(tuesday.left(), friday.bounds().left());
-            assert_eq!(
-                friday.bounds().top() - tuesday.top(),
-                px(3. * (cell + theme::HEATMAP_GAP))
-            );
-            let first = window.find("overview-heat-2025-11-03").bounds();
+            let step = cell + theme::HEATMAP_GAP;
+            let expected_w = 53. * cell + 52. * theme::HEATMAP_GAP;
+            let expected_h = 7. * cell + 6. * theme::HEATMAP_GAP;
             let map = window.find("overview-heatmap").bounds();
-            assert_eq!(first.top(), map.top());
-            assert_eq!(first.left(), map.left() + px(theme::HEATMAP_LABEL_WIDTH));
-            // 只有记录日进入快照：5 个记录日，其余格子没有 id。
-            assert_eq!(heat_cell_ids(window), 5);
+            let grid = window.find("overview-heat-grid").bounds();
+            assert_eq!(grid.size.width, px(expected_w));
+            assert_eq!(grid.size.height, px(expected_h));
+            assert_eq!(grid.top(), map.top());
+            assert_eq!(grid.left(), map.left() + px(theme::HEATMAP_LABEL_WIDTH));
+            // 纯单画布渲染：不生成逐格无障碍/布局节点，由容器摘要与画布 O(1) 悬停命中承载。
+            assert_eq!(heat_cell_ids(window), 0);
+            let heat_model = view
+                .read(cx)
+                .read_model
+                .as_ref()
+                .and_then(|cached| cached.model.heat.as_ref())
+                .unwrap_or_else(|| panic!("heat model"));
+            // 周一在上：同一周的周二 (52, 1) 与周五 (52, 4) 同列间隔 3 格，首周周一在 (0, 0)。
+            let friday_hit = activity::hit_heat_cell(
+                &heat_model.cells,
+                cell,
+                grid,
+                point(
+                    grid.left() + px(52. * step + cell * 0.5),
+                    grid.top() + px(4. * step + cell * 0.5),
+                ),
+            );
+            assert_eq!(
+                friday_hit.as_ref().map(|(_, text)| text.as_ref()),
+                Some("2026-11-06 · 9 requests")
+            );
+            let tuesday_hit = activity::hit_heat_cell(
+                &heat_model.cells,
+                cell,
+                grid,
+                point(
+                    grid.left() + px(52. * step + cell * 0.5),
+                    grid.top() + px(1. * step + cell * 0.5),
+                ),
+            );
+            assert_eq!(
+                tuesday_hit.as_ref().map(|(_, text)| text.as_ref()),
+                Some("2026-11-03 · 5 requests")
+            );
+            let first_hit = activity::hit_heat_cell(
+                &heat_model.cells,
+                cell,
+                grid,
+                point(grid.left() + px(cell * 0.5), grid.top() + px(cell * 0.5)),
+            );
+            assert_eq!(
+                first_hit.as_ref().map(|(_, text)| text.as_ref()),
+                Some("2025-11-03 · 1 requests")
+            );
             let summary = window.find("overview-activity-summary").bounds();
             if beside {
                 assert!(summary.left() >= map.right(), "{summary:?} vs {map:?}");
@@ -525,6 +560,28 @@ fn heat_cell_ids(window: &Window) -> usize {
                 .is_some_and(|id| id.to_string().starts_with("overview-heat-20"))
         })
         .count()
+}
+
+fn heat_cell_hit_detail(
+    view: &Entity<OverviewView>,
+    window: &Window,
+    cx: &gpui_kit::App,
+    week: usize,
+    day: usize,
+) -> Option<String> {
+    let cell = Geometry::new(window.viewport_size()).heat_cell();
+    let step = cell + theme::HEATMAP_GAP;
+    let grid = window.find("overview-heat-grid").bounds();
+    let heat = view
+        .read(cx)
+        .read_model
+        .as_ref()
+        .and_then(|cached| cached.model.heat.as_ref())?;
+    let center = point(
+        grid.left() + px(week as f32 * step + cell * 0.5),
+        grid.top() + px(day as f32 * step + cell * 0.5),
+    );
+    activity::hit_heat_cell(&heat.cells, cell, grid, center).map(|(_, text)| text.to_string())
 }
 
 #[gpui_kit::test]
@@ -605,7 +662,7 @@ fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut Test
         };
         show(&view, degraded(SessionScope::Unavailable), window, cx);
         assert!(window.find("overview-activity").visible());
-        assert!(window.try_find("overview-heat-2026-11-06").is_some());
+        assert!(window.try_find("overview-heat-grid").is_some());
         assert!(window.try_find("overview-insights-row").is_some());
         assert_eq!(
             window.find("overview-week-sessions").value(),
@@ -800,7 +857,7 @@ fn chinese_copy_keeps_scopes_and_freshness(cx: &mut TestAppContext) {
             Some("· 最新记录 11-05")
         );
         assert_eq!(
-            window.find("overview-heat-2026-11-06").label(),
+            heat_cell_hit_detail(&view, window, cx, 52, 4).as_deref(),
             Some("2026-11-06 · 9 次请求")
         );
         assert_eq!(
@@ -1312,8 +1369,22 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             window.find("overview-chart-since").label(),
             Some("since 11-01")
         );
-        assert!(window.try_find("overview-day-10-31").is_none());
-        assert!(window.try_find("overview-day-11-01").is_some());
+        let plotted_labels: Vec<&str> = view
+            .read(cx)
+            .read_model
+            .as_ref()
+            .map(|cached| {
+                cached
+                    .model
+                    .chart
+                    .days
+                    .iter()
+                    .map(|day| day.label.as_ref())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(!plotted_labels.contains(&"10-31"));
+        assert_eq!(plotted_labels.first().copied(), Some("11-01"));
         view.update(cx, |this, cx| this.focus_main(window, cx));
         for _ in 0..10 {
             window.render_frame(cx);
@@ -1498,7 +1569,7 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
         window.render_frame(cx);
         assert_eq!(view.read(cx).model_build_count(), 1);
         assert_eq!(
-            window.find("overview-heat-2026-11-06").label(),
+            heat_cell_hit_detail(&view, window, cx, 52, 4).as_deref(),
             Some("2026-11-06 · 9 requests")
         );
         assert_eq!(
@@ -1544,7 +1615,7 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
             Some("· 最新记录 11-05")
         );
         assert_eq!(
-            window.find("overview-heat-2026-11-06").label(),
+            heat_cell_hit_detail(&view, window, cx, 52, 4).as_deref(),
             Some("2026-11-06 · 9 次请求")
         );
         assert_eq!(
@@ -1620,7 +1691,7 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
         window.render_frame(cx);
         assert_eq!(view.read(cx).model_build_count(), 3);
         assert_eq!(
-            window.find("overview-heat-2026-11-06").label(),
+            heat_cell_hit_detail(&view, window, cx, 52, 4).as_deref(),
             Some("2026-11-06 · 9 requests")
         );
         assert_eq!(
@@ -1665,7 +1736,7 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
             Some("Requests: 120")
         );
         assert_eq!(
-            window.find("overview-heat-2026-11-06").label(),
+            heat_cell_hit_detail(&view, window, cx, 52, 4).as_deref(),
             Some("2026-11-06 · 9 requests")
         );
 
@@ -1708,7 +1779,7 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
             Some("Tokens: 9,876")
         );
         assert_eq!(
-            window.find("overview-heat-2026-11-06").label(),
+            heat_cell_hit_detail(&view, window, cx, 52, 4).as_deref(),
             Some("2026-11-06 · 42 requests")
         );
 
@@ -2309,11 +2380,11 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                 "scroll flag at {width}x{height}"
             );
 
-            // 无障碍与稳定 id 合同：仅 5 个有记录格入树，容器仍读 53 周摘要句。
+            // 纯单画布无障碍合同：不生成逐格节点，容器仍读 53 周摘要句。
             assert_eq!(
                 heat_cell_ids(window),
-                5,
-                "active a11y count at {width}x{height}"
+                0,
+                "pure canvas heatmap must not emit per-cell nodes at {width}x{height}"
             );
             let map_node = window.find("overview-heatmap");
             assert_eq!(map_node.role(), Some(gpui_kit::Role::Group));
@@ -2331,13 +2402,19 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
             let map = window.find("overview-heatmap").bounds();
             let weekdays = window.find("overview-heat-weekdays").bounds();
             let weeks = window.find("overview-heat-weeks").bounds();
+            let grid = window.find("overview-heat-grid").bounds();
             assert_eq!(weekdays.left(), map.left());
             assert_eq!(weekdays.size.width, px(theme::HEATMAP_LABEL_WIDTH));
             assert_eq!(weeks.left(), weekdays.right());
 
             let step = cell + theme::HEATMAP_GAP;
+            let expected_grid_w = 53. * cell + 52. * theme::HEATMAP_GAP;
+            let expected_grid_h = 7. * cell + 6. * theme::HEATMAP_GAP;
+            assert_eq!(grid.size.width, px(expected_grid_w));
+            assert_eq!(grid.size.height, px(expected_grid_h));
             let offset_x = view.read(cx).heat_scroll.offset().x;
             let max_x = view.read(cx).heat_scroll.max_offset().x;
+            assert_eq!(grid.left(), weeks.left() + offset_x);
             if scrolls {
                 assert!(
                     max_x > px(0.),
@@ -2356,31 +2433,28 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                 assert_eq!(offset_x, px(0.));
             }
 
-            // 所有 5 个活跃格精确落位在 (weeks.left + offset_x + week*step, weeks.top + day*step)。
+            // 所有 5 个活跃格精确绘制在 (weeks.left + offset_x + week*step, weeks.top + day*step)，且命中测试一致。
+            let heat_model = view
+                .read(cx)
+                .read_model
+                .as_ref()
+                .and_then(|cached| cached.model.heat.as_ref())
+                .unwrap_or_else(|| panic!("heat model"));
             for (id, week, day, level, detail) in FIXTURE_ACTIVE_CELLS {
-                let node = window.find(id);
-                assert_eq!(node.role(), Some(gpui_kit::Role::Label), "{id}");
-                assert_eq!(node.label(), Some(detail), "{id}");
-                let bounds = node.bounds();
                 let expected_left = weeks.left() + offset_x + px(week as f32 * step);
                 let expected_top = weeks.top() + px(day as f32 * step);
-                assert_eq!(
-                    bounds.left(),
-                    expected_left,
-                    "{id} left at {width}x{height}"
-                );
-                assert_eq!(bounds.top(), expected_top, "{id} top at {width}x{height}");
-                assert_eq!(
-                    bounds.size.width,
-                    px(cell),
-                    "{id} width at {width}x{height}"
+                let center = point(
+                    expected_left + px(cell * 0.5),
+                    expected_top + px(cell * 0.5),
                 );
                 assert_eq!(
-                    bounds.size.height,
-                    px(cell),
-                    "{id} height at {width}x{height}"
+                    activity::hit_heat_cell(&heat_model.cells, cell, grid, center)
+                        .as_ref()
+                        .map(|(_, text)| text.as_ref()),
+                    Some(detail),
+                    "{id} hit test at {width}x{height}"
                 );
-                if bounds.right() > weeks.left() && bounds.left() < weeks.right() {
+                if expected_left + px(cell) > weeks.left() && expected_left < weeks.right() {
                     assert!(
                         has_heat_quad_at(
                             window,
@@ -2434,12 +2508,10 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                 );
             } else {
                 // 1040 宽：初始露出最新一周（周 52 贴右缘，周 0 在左缘之外）。
-                let newest = window.find("overview-heat-2026-11-06").bounds();
-                let oldest = window.find("overview-heat-2025-11-03").bounds();
-                assert_eq!(newest.right(), weeks.right());
-                assert!(oldest.left() < weeks.left());
+                assert_eq!(grid.right(), weeks.right());
+                assert!(grid.left() < weeks.left());
 
-                // 横向滚回最旧一周：星期标签列原地不动，周 0 进入视口并画出 L0 空格。
+                // 横向滚回最旧一周：星期标签列原地不动，周 0 进入视口并画出 L0 与首周活跃格。
                 view.update(cx, |this, cx| {
                     this.heat_scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
@@ -2453,8 +2525,18 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                 );
                 assert_eq!(window.find("overview-heat-weeks").bounds(), weeks);
                 assert_eq!(
-                    window.find("overview-heat-2025-11-03").bounds().left(),
+                    window.find("overview-heat-grid").bounds().left(),
                     weeks.left()
+                );
+                assert!(
+                    has_heat_quad_at(
+                        window,
+                        weeks.left(),
+                        weeks.top(),
+                        cell,
+                        Some(theme::heat_level(1, ThemeMode::Light)),
+                    ),
+                    "missing painted active quad at (0, 0) after scrolling 1040x800 to week 0"
                 );
                 assert!(
                     has_heat_quad_at(
@@ -2675,7 +2757,10 @@ fn active_heatmap_cell_hover_paints_tooltip_while_empty_cell_does_not(cx: &mut T
                 weeks.left() + px(52. * step + cell * 0.5),
                 weeks.top() + px(cell * 0.5),
             );
-            let active_center = window.find("overview-heat-2026-11-06").bounds().center();
+            let active_center = point(
+                weeks.left() + px(52. * step + cell * 0.5),
+                weeks.top() + px(4. * step + cell * 0.5),
+            );
             (empty_center, active_center)
         })
         .unwrap_or_else(|e| panic!("heatmap tooltip setup: {e}"));
@@ -2739,5 +2824,205 @@ fn active_heatmap_cell_hover_paints_tooltip_while_empty_cell_does_not(cx: &mut T
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("active tooltip check: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn daily_chart_canvas_hover_hits_segment_and_day_and_updates_theme_colors(cx: &mut TestAppContext) {
+    use gpui_kit::component::ThemeMode;
+
+    let stage = Stage::boot(cx);
+    cx.update(theme::init);
+    let (handle, view) = stage.open_framed(cx, 1280., 800.);
+    let (segment_pos, day_top_pos, quiet_day_pos) = cx
+        .update_window(handle, |_, window, cx| {
+            theme::apply(theme::Preference::Light, window, cx);
+            let mut report = report_fixture(Some(activity_fixture()));
+            report.days = vec![
+                WorkbenchDay {
+                    label: "11-04".into(),
+                    claude: 20,
+                    codex: 10,
+                    antigravity: 0,
+                    opencode: 0,
+                },
+                WorkbenchDay {
+                    label: "11-05".into(),
+                    claude: 0,
+                    codex: 0,
+                    antigravity: 0,
+                    opencode: 0,
+                },
+            ];
+            show(&view, report, window, cx);
+            let bars = window.find("overview-chart-bars").bounds();
+            let chart_model = &view
+                .read(cx)
+                .read_model
+                .as_ref()
+                .unwrap_or_else(|| panic!("chart model"))
+                .model
+                .chart;
+            let col0_x = bars.left() + bars.size.width * 0.25;
+            let col1_x = bars.left() + bars.size.width * 0.75;
+            // 底段是 Claude Code（20/30 高度），顶部空白区位于整日柱上方（11-04 满高，测试 11-05 空列与 11-04 底段）。
+            let segment_pos = point(col0_x, bars.bottom() - px(10.));
+            let day_top_pos = point(col0_x, bars.top() + px(10.));
+            let quiet_day_pos = point(col1_x, bars.center().y);
+
+            let seg_hit = chart::hit_daily_chart(
+                &chart_model.days,
+                chart_model.compact_gap,
+                bars,
+                segment_pos,
+            );
+            assert_eq!(
+                seg_hit.as_ref().map(|(_, text)| text.as_ref()),
+                Some("11-04 · Claude Code: 20 requests")
+            );
+            let top_seg_hit = chart::hit_daily_chart(
+                &chart_model.days,
+                chart_model.compact_gap,
+                bars,
+                day_top_pos,
+            );
+            assert_eq!(
+                top_seg_hit.as_ref().map(|(_, text)| text.as_ref()),
+                Some("11-04 · Codex: 10 requests")
+            );
+            let quiet_hit = chart::hit_daily_chart(
+                &chart_model.days,
+                chart_model.compact_gap,
+                bars,
+                quiet_day_pos,
+            );
+            assert_eq!(
+                quiet_hit.as_ref().map(|(_, text)| text.as_ref()),
+                Some("11-05 · 0 requests")
+            );
+
+            // 主题切换不重建读模型，并立即更新画布中绘制的系列色块。
+            let light_claude =
+                gpui_kit::Background::from(theme::chart_series("claude", ThemeMode::Light));
+            let dark_claude =
+                gpui_kit::Background::from(theme::chart_series("claude", ThemeMode::Dark));
+            assert!(
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .any(|q| q.background == light_claude),
+                "expected Light claude series quad in daily chart canvas"
+            );
+            theme::apply(theme::Preference::Dark, window, cx);
+            view.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).model_build_count(), 1);
+            assert!(
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .any(|q| q.background == dark_claude),
+                "expected Dark claude series quad after theme switch"
+            );
+            theme::apply(theme::Preference::Light, window, cx);
+            view.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+            (segment_pos, day_top_pos, quiet_day_pos)
+        })
+        .unwrap_or_else(|e| panic!("chart canvas setup: {e}"));
+
+    // 悬停到逐日图柱段并在 500ms 后弹出真实 Tooltip 弹层，滚轮触发时自动关闭。
+    let _ = (day_top_pos, quiet_day_pos);
+    cx.update_window(handle, |_, window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: segment_pos,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap_or_else(|e| panic!("hover chart segment: {e}"));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let popover = gpui_kit::Background::from(cx.theme().popover);
+        let visible_popovers = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == popover)
+            .count();
+        assert!(
+            visible_popovers > 0,
+            "hovering daily chart canvas segment must paint tooltip popover"
+        );
+        dispatch_wheel(
+            window,
+            segment_pos,
+            gpui_kit::ScrollDelta::Lines(point(0., -1.)),
+            cx,
+        );
+        window.render_frame(cx);
+        let after_wheel_popovers = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == popover)
+            .count();
+        assert_eq!(
+            after_wheel_popovers, 0,
+            "wheel scroll must dismiss active chart canvas tooltip"
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("chart tooltip check: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open_framed(cx, 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        let start =
+            chrono::NaiveDate::from_ymd_opt(2026, 8, 1).unwrap_or_else(|| panic!("fixture date"));
+        let mut report = report_fixture(Some(activity_fixture()));
+        report.window_days = 90;
+        report.days = (0..90)
+            .map(|index| WorkbenchDay {
+                label: (start + chrono::Duration::days(i64::from(index)))
+                    .format("%m-%d")
+                    .to_string(),
+                claude: 4,
+                codex: 3,
+                antigravity: 2,
+                opencode: 1,
+            })
+            .collect();
+        show(&view, report, window, cx);
+        window.click("overview-exact-toggle", cx);
+        window.render_frame(cx);
+        let mounted_exact_rows = gpui_kit::base::test_support::snapshots(window)
+            .iter()
+            .filter(|node| {
+                node.path().last().is_some_and(|id| {
+                    let name = id.to_string();
+                    name.starts_with("overview-exact-")
+                        && name != "overview-exact-toggle"
+                        && name != "overview-exact-table"
+                        && name != "overview-exact-rows"
+                })
+            })
+            .count();
+        assert!(
+            mounted_exact_rows > 0 && mounted_exact_rows <= 12,
+            "expected virtualized 90D exact table to mount only visible rows (1..=12), got {mounted_exact_rows}"
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("exact virtualization check: {e}"));
     stage.owner.shutdown();
 }

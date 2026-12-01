@@ -1,6 +1,7 @@
 //! Activity panel (53-week request heat map) and the seven-day comparison.
 use super::{
     Geometry, Node,
+    hover_tooltip::HoverTooltipController,
     model::{
         HEAT_DAYS, HEAT_WEEKS, HeatCellModel, HeatModel, HeatReadingModel, WeekChangeKind,
         WeekModel, WeekRowModel,
@@ -13,12 +14,13 @@ use crate::{
     theme::{self, Tone},
 };
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, ThemeMode, tooltip::Tooltip};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, ThemeMode};
 use gpui_kit::{
-    AnyElement, App, Bounds, Canvas, Corners, Div, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, canvas, div, fill, point, px, relative, size,
+    AnyElement, App, Bounds, Canvas, Corners, Div, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, canvas,
+    div, fill, point, px, relative, size,
 };
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// 网格最宽时的周列总宽；用作“滚到最新一周”的偏移，超出部分由布局钳制。
@@ -63,6 +65,7 @@ pub(super) fn activity_panel(
     heat: Option<&HeatModel>,
     geometry: Geometry,
     scroll: &ScrollHandle,
+    tooltip: &HoverTooltipController,
     cx: &App,
 ) -> Node {
     let frame = panel("overview-activity", cx).flex_1();
@@ -73,7 +76,7 @@ pub(super) fn activity_panel(
                 Some(heat.scope_label.clone()),
                 cx,
             ))
-            .child(activity_body(heat, geometry, scroll, cx)),
+            .child(activity_body(heat, geometry, scroll, tooltip, cx)),
         None => frame
             .child(badge::section_heading(
                 text(cx, "Activity", "活动"),
@@ -105,6 +108,7 @@ fn activity_body(
     heat: &HeatModel,
     geometry: Geometry,
     scroll: &ScrollHandle,
+    tooltip: &HoverTooltipController,
     cx: &App,
 ) -> AnyElement {
     // 53 周内没有记录：直接写明，网格不铺 0 格。
@@ -125,7 +129,7 @@ fn activity_body(
         .flex()
         .flex_col()
         .gap(px(theme::CONTROL_GAP))
-        .child(heatmap(heat, geometry, scroll, cx))
+        .child(heatmap(heat, geometry, scroll, tooltip, cx))
         .child(legend(geometry.heat_cell(), cx));
     let details = summary(&heat.readings, geometry, cx);
     let block = div()
@@ -161,30 +165,32 @@ fn activity_body(
         .into_any_element()
 }
 
-fn heatmap(heat: &HeatModel, geometry: Geometry, scroll: &ScrollHandle, cx: &App) -> Node {
+fn heatmap(
+    heat: &HeatModel,
+    geometry: Geometry,
+    scroll: &ScrollHandle,
+    tooltip: &HoverTooltipController,
+    cx: &App,
+) -> Node {
     let cell = geometry.heat_cell();
     let mode = cx.theme().mode;
-    let step = cell + theme::HEATMAP_GAP;
     let grid_w = HEAT_WEEKS as f32 * cell + (HEAT_WEEKS - 1) as f32 * theme::HEATMAP_GAP;
     let grid_h = HEAT_DAYS as f32 * cell + (HEAT_DAYS - 1) as f32 * theme::HEATMAP_GAP;
-    // 53×7 中的无记录格合并到单个 canvas 绘制，未来占位格不生成元素；
-    // 仅保留有记录格为定位元素，维持稳定 id、tooltip 与无障碍名称。
-    let mut grid = div().relative().flex_shrink_0().w(px(grid_w)).h(px(grid_h));
-    if !heat.empty_cells.is_empty() {
-        grid = grid.child(empty_cells_canvas(
-            Arc::clone(&heat.empty_cells),
+    // 53×7 全部色块（含 L0 空格与 1–4 档活跃格）由单个 canvas 一次绘制，悬停 tooltip 由单容器
+    // O(1) 坐标命中驱动，不再为数百个有记录格逐一生成布局/无障碍节点；读屏由容器摘要句承载。
+    let grid = div()
+        .id("overview-heat-grid")
+        .test_support()
+        .relative()
+        .flex_shrink_0()
+        .w(px(grid_w))
+        .h(px(grid_h))
+        .child(heat_cells_canvas(
+            Arc::clone(&heat.cells),
             cell,
-            theme::heat_level(0, mode),
+            mode,
+            tooltip.clone(),
         ));
-    }
-    for (index, day_cell) in heat.cells.iter().enumerate() {
-        if let HeatCellModel::Active { level, id, detail } = day_cell {
-            let week = index / HEAT_DAYS;
-            let day = index % HEAT_DAYS;
-            let origin = point(px(week as f32 * step), px(day as f32 * step));
-            grid = grid.child(active_heat_cell(origin, cell, *level, id, detail, mode));
-        }
-    }
     let weeks = div()
         .id("overview-heat-weeks")
         .test_support()
@@ -208,57 +214,84 @@ fn heatmap(heat: &HeatModel, geometry: Geometry, scroll: &ScrollHandle, cx: &App
         .child(weeks)
 }
 
-fn empty_cells_canvas(empty_cells: Arc<[(u8, u8)]>, cell: f32, empty_color: Hsla) -> Canvas<()> {
+pub(super) fn hit_heat_cell(
+    cells: &[HeatCellModel],
+    cell: f32,
+    bounds: Bounds<Pixels>,
+    position: Point<Pixels>,
+) -> Option<(u64, SharedString)> {
+    let step = cell + theme::HEATMAP_GAP;
+    let rel_x = f32::from(position.x - bounds.origin.x);
+    let rel_y = f32::from(position.y - bounds.origin.y);
+    if rel_x < 0. || rel_y < 0. {
+        return None;
+    }
+    let week = (rel_x / step).floor() as usize;
+    let day = (rel_y / step).floor() as usize;
+    if week >= HEAT_WEEKS || day >= HEAT_DAYS {
+        return None;
+    }
+    let in_cell_x = rel_x - week as f32 * step;
+    let in_cell_y = rel_y - day as f32 * step;
+    if in_cell_x > cell || in_cell_y > cell {
+        return None;
+    }
+    let index = week * HEAT_DAYS + day;
+    match cells.get(index) {
+        Some(HeatCellModel::Active { detail, .. }) => Some((index as u64, detail.clone())),
+        _ => None,
+    }
+}
+
+fn heat_cells_canvas(
+    cells: Arc<[HeatCellModel]>,
+    cell: f32,
+    mode: ThemeMode,
+    tooltip: HoverTooltipController,
+) -> Canvas<(gpui_kit::Hitbox, Bounds<Pixels>)> {
     let step = cell + theme::HEATMAP_GAP;
     let cell_size = size(px(cell), px(cell));
     let radii = Corners::all(px(theme::CHART_BAR_RADIUS));
+    let palette = [0, 1, 2, 3, 4].map(|level| theme::heat_level(level, mode));
+    let prepaint_tooltip = tooltip.clone();
     canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
+        move |bounds, window, _| prepaint_tooltip.prepaint(bounds, window),
+        move |bounds, (hitbox, visible_bounds), window, _| {
+            let hit_cells = Arc::clone(&cells);
+            tooltip.register_listeners(
+                bounds,
+                visible_bounds,
+                hitbox,
+                Rc::new(move |bounds, pos| hit_heat_cell(&hit_cells, cell, bounds, pos)),
+                window,
+            );
             let clip = window.content_mask().bounds;
             if !bounds.intersects(&clip) {
                 return;
             }
-            for &(week, day) in empty_cells.iter() {
+            for (index, day_cell) in cells.iter().enumerate() {
+                let color = match day_cell {
+                    HeatCellModel::Future => continue,
+                    HeatCellModel::Empty => palette[0],
+                    HeatCellModel::Active { level, .. } => palette[usize::from(*level).min(4)],
+                };
+                let week = index / HEAT_DAYS;
+                let day = index % HEAT_DAYS;
                 let cell_bounds = Bounds::new(
                     point(
-                        bounds.origin.x + px(f32::from(week) * step),
-                        bounds.origin.y + px(f32::from(day) * step),
+                        bounds.origin.x + px(week as f32 * step),
+                        bounds.origin.y + px(day as f32 * step),
                     ),
                     cell_size,
                 );
                 if cell_bounds.intersects(&clip) {
-                    window.paint_quad(fill(cell_bounds, empty_color).corner_radii(radii));
+                    window.paint_quad(fill(cell_bounds, color).corner_radii(radii));
                 }
             }
         },
     )
     .absolute()
     .size_full()
-}
-
-// 只有有记录的格子带 id 和 tooltip：371 格里多数是静态色块，不进入无障碍树。
-fn active_heat_cell(
-    origin: Point<Pixels>,
-    cell: f32,
-    level: u8,
-    id: &SharedString,
-    detail: &SharedString,
-    mode: ThemeMode,
-) -> Node {
-    let tooltip_text = detail.clone();
-    div()
-        .absolute()
-        .left(origin.x)
-        .top(origin.y)
-        .size(px(cell))
-        .rounded(px(theme::CHART_BAR_RADIUS))
-        .id(id.clone())
-        .test_support()
-        .role(Role::Label)
-        .aria_label(detail.clone())
-        .bg(theme::heat_level(level, mode))
-        .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
 }
 
 fn weekday_labels(cell: f32, cx: &App) -> Node {

@@ -1328,7 +1328,7 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
     use ccr_gpui::runtime::insights::InsightsPaths;
     use ccr_usage::fixtures::{SeedBucket, create_projection_db, seed_bucket};
     use chrono::Datelike;
-    use gpui_kit::{SharedString, px};
+    use gpui_kit::px;
 
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
@@ -1349,8 +1349,6 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
         );
     }
     drop(conn);
-    let newest_id = SharedString::from(format!("overview-heat-{today}"));
-    let oldest_id = SharedString::from(format!("overview-heat-{oldest}"));
     cx.update(gpui_kit::init);
     // 宽、高、主列宽、右栏宽、格子：与 Geometry 的公式和真实外壳同时一致。
     for (width, height, main, rail, cell) in [
@@ -1393,7 +1391,7 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
             let ready = cx
                 .update_window(handle, |_, window, cx| {
                     window.render_frame(cx);
-                    window.try_find(newest_id.clone()).is_some()
+                    window.try_find("overview-heat-grid").is_some()
                 })
                 .unwrap_or_else(|e| panic!("overview: {e}"));
             if ready {
@@ -1408,14 +1406,16 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
             let rail_box = window.find("overview-rail").bounds();
             assert_eq!(main_box.size.width, px(main), "main at {width}");
             assert_eq!(rail_box.size.width, px(rail), "rail at {width}");
-            let newest = window.find(newest_id.clone()).bounds();
-            assert_eq!(newest.size.width, px(cell), "cell at {width}");
             let weeks = window.find("overview-heat-weeks").bounds();
-            let first = window.find(oldest_id.clone()).bounds();
-            // 格子撑不下时只在面板内横滚：默认露出最新一周，最旧一周滚到左侧之外，
+            let grid = window.find("overview-heat-grid").bounds();
+            let expected_w = 53. * cell + 52. * ccr_gpui::theme::HEATMAP_GAP;
+            let expected_h = 7. * cell + 6. * ccr_gpui::theme::HEATMAP_GAP;
+            assert_eq!(grid.size.width, px(expected_w), "grid width at {width}");
+            assert_eq!(grid.size.height, px(expected_h), "grid height at {width}");
+            // 格子撑不下时只在面板内横滚：默认露出最新一周（右缘对齐视口），最旧一周滚到左侧之外，
             // 主列宽度不受影响。放得下时两端都在视口内。
-            assert!(newest.right() <= weeks.right(), "{newest:?} vs {weeks:?}");
-            assert_eq!(first.left() < weeks.left(), width == 1100., "{first:?}");
+            assert!(grid.right() <= weeks.right(), "{grid:?} vs {weeks:?}");
+            assert_eq!(grid.left() < weeks.left(), width == 1100., "{grid:?}");
             assert!(
                 weeks.right() <= window.find("overview-activity").bounds().right(),
                 "{weeks:?}"
@@ -3393,9 +3393,7 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
     use ccr_gpui::runtime::insights::InsightsPaths;
     use ccr_usage::fixtures::{SeedBucket, create_projection_db, seed_bucket};
     use chrono::Datelike;
-    use gpui_kit::{
-        InputEvent, MouseMoveEvent, ScrollDelta, ScrollWheelEvent, SharedString, point, px,
-    };
+    use gpui_kit::{InputEvent, MouseMoveEvent, ScrollDelta, ScrollWheelEvent, point, px};
 
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
@@ -3466,14 +3464,13 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
         .unwrap_or_else(|e| panic!("window: {e}"))
     });
     wait_for_environment(cx, handle);
-    let newest_id = SharedString::from(format!("overview-heat-{today}"));
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         cx.run_until_parked();
         let ready = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                window.try_find(newest_id.clone()).is_some()
+                window.try_find("overview-heat-grid").is_some()
                     && window.try_find("overview-insights-row").is_some()
             })
             .unwrap_or_else(|e| panic!("overview ready: {e}"));

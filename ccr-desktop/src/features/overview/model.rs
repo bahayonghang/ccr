@@ -353,7 +353,7 @@ pub(super) struct InlineMetricModel {
 pub(super) struct RecordedPlatformModel {
     pub(super) platform_id: SharedString,
     pub(super) title: SharedString,
-    pub(super) sparkline_bars: Vec<SparklineBarModel>,
+    pub(super) sparkline_bars: Arc<[SparklineBarModel]>,
     pub(super) sparkline_compact_gap: bool,
     pub(super) requests: InlineMetricModel,
     pub(super) tokens: InlineMetricModel,
@@ -432,7 +432,7 @@ fn build_recorded_platform(
         platform_id: SharedString::from(platform.id.clone()),
         title: platform_title(&platform.id).into(),
         sparkline_compact_gap: platform.requests_by_day.len() > 30,
-        sparkline_bars,
+        sparkline_bars: Arc::from(sparkline_bars),
         requests: InlineMetricModel {
             id: format!("overview-{}-requests", platform.id).into(),
             label: requests_label,
@@ -477,17 +477,16 @@ pub(super) struct LegendSeriesModel {
 
 /// Single stacked source segment inside a daily request bar.
 pub(super) struct ChartSegmentModel {
-    pub(super) id: SharedString,
     pub(super) series_id: &'static str,
     pub(super) height: f32,
     pub(super) is_top: bool,
     pub(super) detail: SharedString,
 }
 
-/// Precomputed daily bar column and axis tick marker.
+/// Precomputed daily bar column.
 pub(super) struct ChartDayModel {
-    pub(super) id: SharedString,
-    pub(super) tick_label: Option<SharedString>,
+    #[cfg(test)]
+    pub(super) label: SharedString,
     pub(super) detail: SharedString,
     pub(super) segments: Vec<ChartSegmentModel>,
 }
@@ -524,11 +523,12 @@ pub(super) struct DailyChartModel {
     pub(super) latest_label: Option<SharedString>,
     pub(super) legend: Vec<LegendSeriesModel>,
     pub(super) compact_gap: bool,
-    pub(super) days: Vec<ChartDayModel>,
+    pub(super) days: Arc<[ChartDayModel]>,
+    pub(super) axis_ticks: Vec<SharedString>,
     pub(super) empty_message: Option<&'static str>,
     pub(super) other_requests_note: Option<SharedString>,
     pub(super) days_empty: bool,
-    pub(super) exact_rows: Vec<ExactRowModel>,
+    pub(super) exact_rows: Arc<[ExactRowModel]>,
 }
 
 fn day_values(day: &WorkbenchDay) -> [i64; 4] {
@@ -666,13 +666,17 @@ fn build_daily_chart(report: &WorkbenchReport, language: Language) -> DailyChart
     let count = visible.len();
     let buckets = if count <= 7 { count } else { 6 };
     let requests_word = pick(language, "requests", "请求");
-    let days = visible
+    let mut axis_ticks = Vec::with_capacity(buckets);
+    let days: Vec<ChartDayModel> = visible
         .iter()
         .enumerate()
         .map(|(index, day)| {
             let values = day_values(day);
             let total: i64 = values.iter().sum();
             let marked = (0..buckets).any(|i| (2 * i + 1) * count / (2 * buckets) == index);
+            if marked {
+                axis_ticks.push(SharedString::from(day.label.clone()));
+            }
             let detail: SharedString =
                 format!("{} · {} {requests_word}", day.label, grouped(total)).into();
             let mut segments = Vec::new();
@@ -687,7 +691,6 @@ fn build_daily_chart(report: &WorkbenchReport, language: Language) -> DailyChart
                             grouped(value)
                         );
                         segments.push(ChartSegmentModel {
-                            id: format!("overview-day-{}-{id}", day.label).into(),
                             series_id: id,
                             height: (value as f32 / max as f32 * theme::OVERVIEW_CHART_HEIGHT)
                                 .max(2.),
@@ -699,8 +702,8 @@ fn build_daily_chart(report: &WorkbenchReport, language: Language) -> DailyChart
                 }
             }
             ChartDayModel {
-                id: format!("overview-day-{}", day.label).into(),
-                tick_label: marked.then(|| SharedString::from(day.label.clone())),
+                #[cfg(test)]
+                label: SharedString::from(day.label.clone()),
                 detail,
                 segments,
             }
@@ -734,11 +737,12 @@ fn build_daily_chart(report: &WorkbenchReport, language: Language) -> DailyChart
         latest_label,
         legend,
         compact_gap: count > 30,
-        days,
+        days: Arc::from(days),
+        axis_ticks,
         empty_message,
         other_requests_note,
         days_empty: report.days.is_empty(),
-        exact_rows: build_exact_rows(&report.days, language),
+        exact_rows: Arc::from(build_exact_rows(&report.days, language)),
     }
 }
 
@@ -749,12 +753,8 @@ pub(super) enum HeatCellModel {
     Future,
     /// 报告窗口内无请求：绘制 0 档色块，不进入无障碍树。
     Empty,
-    /// 报告窗口内有请求：保留稳定 id、色阶档位与本地化详情。
-    Active {
-        level: u8,
-        id: SharedString,
-        detail: SharedString,
-    },
+    /// 报告窗口内有请求：保留色阶档位与本地化详情（全格由单画布绘制，悬停按坐标命中）。
+    Active { level: u8, detail: SharedString },
 }
 
 /// Preformatted summary reading item next to or beneath the heat map.
@@ -770,9 +770,9 @@ pub(super) struct HeatReadingModel {
 pub(super) struct HeatModel {
     pub(super) scope_label: SharedString,
     pub(super) is_empty: bool,
-    pub(super) cells: Vec<HeatCellModel>,
-    /// Precomputed `(week, day)` grid coordinates for `HeatCellModel::Empty` cells,
-    /// shared via `Arc` so the merged canvas layer avoids per-render allocations.
+    pub(super) cells: Arc<[HeatCellModel]>,
+    /// Precomputed `(week, day)` grid coordinates for `HeatCellModel::Empty` cells.
+    #[cfg(test)]
     pub(super) empty_cells: Arc<[(u8, u8)]>,
     pub(super) readings: Vec<HeatReadingModel>,
     pub(super) summary_sentence: SharedString,
@@ -804,7 +804,8 @@ impl HeatModel {
             return Some(Self {
                 scope_label,
                 is_empty: true,
-                cells: Vec::new(),
+                cells: Arc::from([]),
+                #[cfg(test)]
                 empty_cells: Arc::from([]),
                 readings: Vec::new(),
                 summary_sentence: SharedString::new_static(""),
@@ -830,26 +831,31 @@ impl HeatModel {
         );
         let requests_word = pick(language, "requests", "次请求");
         let mut cells = Vec::with_capacity(HEAT_WEEKS * HEAT_DAYS);
+        #[cfg(test)]
         let mut empty_cells = Vec::with_capacity(HEAT_WEEKS * HEAT_DAYS);
-        for (index, date) in start.iter_days().take(HEAT_WEEKS * HEAT_DAYS).enumerate() {
+        for date in start.iter_days().take(HEAT_WEEKS * HEAT_DAYS) {
             if date > as_of {
                 cells.push(HeatCellModel::Future);
             } else if let Some(&requests) = days.get(&date) {
                 let level = heat_bucket(requests, thresholds);
                 cells.push(HeatCellModel::Active {
                     level,
-                    id: format!("overview-heat-{date}").into(),
                     detail: format!("{date} · {} {requests_word}", grouped(requests)).into(),
                 });
             } else {
-                empty_cells.push(((index / HEAT_DAYS) as u8, (index % HEAT_DAYS) as u8));
+                #[cfg(test)]
+                {
+                    let index = cells.len();
+                    empty_cells.push(((index / HEAT_DAYS) as u8, (index % HEAT_DAYS) as u8));
+                }
                 cells.push(HeatCellModel::Empty);
             }
         }
         Some(Self {
             scope_label,
             is_empty: false,
-            cells,
+            cells: Arc::from(cells),
+            #[cfg(test)]
             empty_cells: Arc::from(empty_cells),
             readings,
             summary_sentence,
@@ -1243,7 +1249,7 @@ pub(super) struct DistributionBarModel {
 /// Precomputed active request distribution (Hourly or Weekday).
 pub(super) struct DistributionBoardModel {
     pub(super) peak_caption: SharedString,
-    pub(super) bars: Vec<DistributionBarModel>,
+    pub(super) bars: Arc<[DistributionBarModel]>,
     pub(super) ticks: Vec<Option<SharedString>>,
 }
 
@@ -1339,7 +1345,7 @@ fn build_distribution_board(
     }
     .into();
     let requests_word = pick(language, "requests", "次请求");
-    let bars = values
+    let bars: Vec<DistributionBarModel> = values
         .iter()
         .copied()
         .enumerate()
@@ -1362,7 +1368,7 @@ fn build_distribution_board(
         .collect();
     Some(DistributionBoardModel {
         peak_caption,
-        bars,
+        bars: Arc::from(bars),
         ticks,
     })
 }

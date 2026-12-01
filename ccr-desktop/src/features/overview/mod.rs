@@ -4,6 +4,7 @@ use ccr_app::runtime::EnvironmentId;
 mod activity;
 mod chart;
 mod header;
+mod hover_tooltip;
 mod insights;
 mod kpis;
 mod model;
@@ -72,9 +73,13 @@ pub struct OverviewView {
     show_exact: bool,
     scroll: ScrollHandle,
     platform_scroll: ScrollHandle,
-    exact_scroll: ScrollHandle,
+    exact_scroll: chart::ExactScrollHandle,
+    exact_x_scroll: ScrollHandle,
     exact_rows: Vec<(FocusHandle, Subscription)>,
     heat_scroll: ScrollHandle,
+    chart_tooltip: hover_tooltip::HoverTooltipController,
+    heat_tooltip: hover_tooltip::HoverTooltipController,
+    dist_tooltip: hover_tooltip::HoverTooltipController,
     distribution: insights::Distribution,
     leaders: insights::Leaders,
     focus: FocusHandle,
@@ -85,6 +90,7 @@ pub struct OverviewView {
 
 impl OverviewView {
     pub fn new(services: crate::runtime::Services, cx: &mut Context<Self>) -> Self {
+        chart::bind_exact_table_keys(cx);
         let requests = InsightsRequests::new(&services);
         Self {
             fixture: services.is_fixture(),
@@ -107,9 +113,13 @@ impl OverviewView {
             show_exact: false,
             scroll: ScrollHandle::new(),
             platform_scroll: ScrollHandle::new(),
-            exact_scroll: ScrollHandle::new(),
+            exact_scroll: chart::ExactScrollHandle::new(),
+            exact_x_scroll: ScrollHandle::new(),
             exact_rows: Vec::new(),
             heat_scroll: ScrollHandle::new(),
+            chart_tooltip: hover_tooltip::HoverTooltipController::default(),
+            heat_tooltip: hover_tooltip::HoverTooltipController::default(),
+            dist_tooltip: hover_tooltip::HoverTooltipController::default(),
             distribution: insights::Distribution::Hourly,
             leaders: insights::Leaders::Models,
             focus: cx.focus_handle(),
@@ -138,6 +148,7 @@ impl OverviewView {
         self.generation += 1;
         self.loading = false;
         self.pending = None;
+        self.clear_hover_tooltips();
         cx.notify();
     }
 
@@ -278,9 +289,16 @@ impl OverviewView {
         self.refresh(cx);
     }
 
+    fn clear_hover_tooltips(&self) {
+        self.chart_tooltip.clear();
+        self.heat_tooltip.clear();
+        self.dist_tooltip.clear();
+    }
+
     fn clear_report(&mut self) {
         self.report = None;
         self.read_model = None;
+        self.clear_hover_tooltips();
     }
 
     /// 接受新报告。热力图放不下时默认露出最新一周：偏移由布局钳制到可滚范围，
@@ -290,6 +308,9 @@ impl OverviewView {
         self.report_revision = self.report_revision.wrapping_add(1);
         self.read_model = None;
         self.error = None;
+        self.clear_hover_tooltips();
+        self.exact_scroll.set_offset(Default::default());
+        self.exact_x_scroll.set_offset(Default::default());
         self.platform_scroll.set_offset(Default::default());
         self.heat_scroll
             .set_offset(point(px(-activity::HEAT_MAX_SCROLL), px(0.)));
@@ -316,6 +337,7 @@ impl OverviewView {
             return Some(Arc::clone(&cached.model));
         }
         let built = Arc::new(OverviewReadModel::build(report, language, self.zone()));
+        self.clear_hover_tooltips();
         #[cfg(test)]
         {
             self.model_build_count += 1;
@@ -525,6 +547,7 @@ impl OverviewView {
                 model.heat.as_ref(),
                 geometry,
                 &self.heat_scroll,
+                &self.heat_tooltip,
                 cx,
             )),
             None => column,

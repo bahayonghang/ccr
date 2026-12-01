@@ -1,6 +1,7 @@
 //! Below-the-fold insights: the request distribution and the leader boards.
 use super::{
     Node, OverviewView,
+    hover_tooltip::HoverTooltipController,
     model::{DistributionBarModel, DistributionModel, InsightsModel, LeaderRowModel, LeadersModel},
     panel,
 };
@@ -16,9 +17,12 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 use gpui_kit::{
-    App, Context, Div, Hsla, InteractiveElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, px, relative, rgb,
+    App, Bounds, Context, Corners, Div, Hsla, InteractiveElement, ParentElement, Pixels, Point,
+    Role, SharedString, StatefulInteractiveElement, Styled, canvas, div, fill, point, px, relative,
+    rgb, size,
 };
+use std::rc::Rc;
+use std::sync::Arc;
 
 /// 请求数列定宽，让各行比例条的右端对齐。
 const LEADER_COUNT_WIDTH: f32 = 64.;
@@ -68,14 +72,20 @@ impl OverviewView {
                 "overview-dist-hourly",
                 text(cx, "Hourly", "按小时"),
                 selected == Distribution::Hourly,
-                |this| this.distribution = Distribution::Hourly,
+                |this| {
+                    this.distribution = Distribution::Hourly;
+                    this.dist_tooltip.clear();
+                },
                 cx,
             ))
             .child(scope_tab(
                 "overview-dist-weekday",
                 text(cx, "Weekday", "按星期"),
                 selected == Distribution::Weekday,
-                |this| this.distribution = Distribution::Weekday,
+                |this| {
+                    this.distribution = Distribution::Weekday;
+                    this.dist_tooltip.clear();
+                },
                 cx,
             ));
         let frame = panel("overview-distribution", cx)
@@ -92,7 +102,7 @@ impl OverviewView {
         };
         match board {
             Some(board) => frame
-                .child(bars(&board.bars, cx))
+                .child(bars(&board.bars, &self.dist_tooltip, cx))
                 .child(ticks(&board.ticks, cx))
                 .child(caption_line(board.peak_caption.clone(), cx)),
             None => frame.child(empty_distribution(cx)),
@@ -214,49 +224,119 @@ fn caption_line(caption: SharedString, cx: &App) -> Node {
         .child(caption)
 }
 
-fn bars(items: &[DistributionBarModel], cx: &App) -> Node {
+const DIST_BAR_GAP: f32 = 2.;
+
+fn hit_dist_bar(
+    items: &[DistributionBarModel],
+    bounds: Bounds<Pixels>,
+    position: Point<Pixels>,
+) -> Option<(u64, SharedString)> {
+    let count = items.len();
+    if count == 0 {
+        return None;
+    }
+    let width = f32::from(bounds.size.width);
+    let total_gap = DIST_BAR_GAP * count.saturating_sub(1) as f32;
+    let col_w = ((width - total_gap) / count as f32).max(0.);
+    if col_w <= 0. {
+        return None;
+    }
+    let step = col_w + DIST_BAR_GAP;
+    let rel_x = f32::from(position.x - bounds.origin.x);
+    if rel_x < 0. || rel_x > width {
+        return None;
+    }
+    let index = ((rel_x / step).floor() as usize).min(count - 1);
+    let in_col_x = rel_x - index as f32 * step;
+    if in_col_x > col_w {
+        return None;
+    }
+    items
+        .get(index)
+        .map(|item| (index as u64, item.detail.clone()))
+}
+
+fn bars(items: &Arc<[DistributionBarModel]>, tooltip: &HoverTooltipController, cx: &App) -> Node {
     let neutral = Hsla::from(rgb(theme::palette(cx.theme().mode).subtle));
     let primary = cx.theme().primary;
+    let radii = Corners {
+        top_left: px(theme::CHART_BAR_RADIUS),
+        top_right: px(theme::CHART_BAR_RADIUS),
+        bottom_left: px(0.),
+        bottom_right: px(0.),
+    };
+    let paint_items = Arc::clone(items);
+    let prepaint_tooltip = tooltip.clone();
+    let paint_tooltip = tooltip.clone();
+    let bars_canvas = canvas(
+        move |bounds, window, _| prepaint_tooltip.prepaint(bounds, window),
+        move |bounds, (hitbox, visible_bounds), window, _| {
+            let hit_items = Arc::clone(&paint_items);
+            paint_tooltip.register_listeners(
+                bounds,
+                visible_bounds,
+                hitbox,
+                Rc::new(move |bounds, pos| hit_dist_bar(&hit_items, bounds, pos)),
+                window,
+            );
+            let clip = window.content_mask().bounds;
+            if !bounds.intersects(&clip) || paint_items.is_empty() {
+                return;
+            }
+            let count = paint_items.len();
+            let total_gap = DIST_BAR_GAP * count.saturating_sub(1) as f32;
+            let col_w = ((f32::from(bounds.size.width) - total_gap) / count as f32).max(0.);
+            if col_w <= 0. {
+                return;
+            }
+            let step = col_w + DIST_BAR_GAP;
+            let bottom = bounds.bottom();
+            for (index, item) in paint_items.iter().enumerate() {
+                let Some(height) = item.bar_height else {
+                    continue;
+                };
+                let x = bounds.origin.x + px(index as f32 * step);
+                let h = px(height);
+                let bar_bounds = Bounds::new(point(x, bottom - h), size(px(col_w), h));
+                if bar_bounds.intersects(&clip) {
+                    window.paint_quad(
+                        fill(bar_bounds, if item.is_peak { primary } else { neutral })
+                            .corner_radii(radii),
+                    );
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full();
+
     let mut plot = div()
         .id("overview-dist-bars")
         .test_support()
+        .relative()
         .flex()
         .items_end()
-        .gap(px(2.))
+        .gap(px(DIST_BAR_GAP))
         .h(px(theme::DISTRIBUTION_HEIGHT))
         .border_b_1()
-        .border_color(cx.theme().border);
-    for item in items {
-        plot = plot.child(bar(item, primary, neutral));
+        .border_color(cx.theme().border)
+        .child(bars_canvas);
+    for item in items.iter() {
+        plot = plot.child(bar_a11y_slot(item));
     }
     plot
 }
 
-// 整列都是悬停目标，矮柱也能读到 tooltip。
-fn bar(item: &DistributionBarModel, primary: Hsla, neutral: Hsla) -> Node {
-    let detail = item.detail.clone();
-    let column = div()
+// 整列保留轻量无障碍占位，实际柱体绘制与悬停 tooltip 由单画布承载。
+fn bar_a11y_slot(item: &DistributionBarModel) -> Node {
+    div()
         .id(item.id.clone())
         .test_support()
         .role(Role::Label)
-        .aria_label(detail.clone())
+        .aria_label(item.detail.clone())
         .flex_1()
         .min_w_0()
         .h_full()
-        .flex()
-        .flex_col()
-        .justify_end()
-        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx));
-    let Some(height) = item.bar_height else {
-        return column;
-    };
-    column.child(
-        div()
-            .w_full()
-            .h(px(height))
-            .rounded_t(px(theme::CHART_BAR_RADIUS))
-            .bg(if item.is_peak { primary } else { neutral }),
-    )
 }
 
 fn ticks(labels: &[Option<SharedString>], cx: &App) -> Div {
