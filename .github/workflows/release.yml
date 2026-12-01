@@ -210,6 +210,7 @@ jobs:
   # 🖥️ Tauri 桌面应用构建
   build-tauri:
     name: Build Tauri ${{ matrix.platform }}
+    needs: [build-and-release]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -270,17 +271,27 @@ jobs:
         working-directory: ccr-ui
         run: bun install --frozen-lockfile
 
+      - name: Resolve existing GitHub Release ID
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq '.id')"
+          if [ -z "$release_id" ]; then
+            echo "Failed to resolve GitHub Release ID for ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+          echo "id=${release_id}" >> "$GITHUB_OUTPUT"
+
       - name: Build Tauri app
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: ccr-ui
-          tagName: ${{ github.ref_name }}
-          releaseName: 'CCR ${{ github.ref_name }}'
-          releaseBody: 'See the release notes for details.'
-          releaseDraft: false
-          prerelease: false
+          releaseId: ${{ steps.release.outputs.id }}
+          uploadUpdaterJson: false
 
   # 📢 发布后汇总
   post-release:
