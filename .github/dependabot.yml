@@ -25,6 +25,10 @@ updates:
         patterns:
           - "vitest"
           - "@vitest/*"
+      typescript-eslint:
+        patterns:
+          - "typescript-eslint"
+          - "@typescript-eslint/*"
     # typescript-eslint 8.x 仅支持 typescript <6.1.0（见 typescript-eslint/typescript-eslint#10940），
     # 待上游支持 TS >=7.1 后移除此忽略。
     ignore:
