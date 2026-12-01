@@ -20,6 +20,16 @@ updates:
     schedule:
       interval: monthly
     labels: [dependencies, frontend]
+    groups:
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
+    # typescript-eslint 8.x 仅支持 typescript <6.1.0（见 typescript-eslint/typescript-eslint#10940），
+    # 待上游支持 TS >=7.1 后移除此忽略。
+    ignore:
+      - dependency-name: "typescript"
+        versions: [">=7.0.0"]
   - package-ecosystem: npm
     directory: /ccr-vscode
     schedule:
