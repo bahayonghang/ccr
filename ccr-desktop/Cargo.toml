@@ -39,7 +39,7 @@ chrono = "=0.4.45"
 dirs = "=6.0.0"
 rusqlite = { version = "=0.41.1", features = ["bundled", "functions"] }
 serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
-sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+sysinfo = { version = "=0.40.3", default-features = false, features = ["system"] }
 tokio = { version = "=1.53.3", features = ["rt", "sync", "time", "macros"] }
 tokio-util = { version = "0.7.19", features = ["rt"] }
 toml = "=1.1.8"

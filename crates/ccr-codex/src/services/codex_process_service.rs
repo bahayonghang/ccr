@@ -185,13 +185,13 @@ trait ProcessBackend {
 }
 
 struct SysinfoProcessBackend {
-    system: System,
+    system: Option<System>,
 }
 
 impl Default for SysinfoProcessBackend {
     fn default() -> Self {
         Self {
-            system: System::new(),
+            system: System::new().ok(),
         }
     }
 }
@@ -199,7 +199,11 @@ impl Default for SysinfoProcessBackend {
 impl ProcessBackend for SysinfoProcessBackend {
     fn discover(&mut self) -> Result<ProcessDiscovery, CodexProcessDiscoveryIssue> {
         let (current_pid, current_owner) = self.refresh_all()?;
-        let mut discovery = collect_process_discovery(&self.system, current_pid, &current_owner);
+        let system = self
+            .system
+            .as_ref()
+            .ok_or(CodexProcessDiscoveryIssue::CurrentProcessUnavailable)?;
+        let mut discovery = collect_process_discovery(system, current_pid, &current_owner);
         discovery
             .targets
             .sort_by_key(|process| (process.identity.pid, process.identity.start_time));
@@ -207,6 +211,11 @@ impl ProcessBackend for SysinfoProcessBackend {
     }
 
     fn signal(&mut self, target: &TrackedProcess, stage: CodexSignalStage) -> SignalAttempt {
+        let Some(system) = self.system.as_mut() else {
+            return SignalAttempt::DiscoveryUnavailable(
+                CodexProcessDiscoveryIssue::CurrentProcessUnavailable,
+            );
+        };
         let current_pid = match get_current_pid() {
             Ok(pid) => pid,
             Err(_) => {
@@ -217,17 +226,17 @@ impl ProcessBackend for SysinfoProcessBackend {
         };
         let target_pid = Pid::from_u32(target.identity.pid);
         let pids = [current_pid, target_pid];
-        self.system.refresh_processes_specifics(
+        system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&pids),
             false,
             process_refresh_kind(),
         );
 
-        let current_owner = match current_process_owner(&self.system, current_pid) {
+        let current_owner = match current_process_owner(system, current_pid) {
             Ok(owner) => owner,
             Err(issue) => return SignalAttempt::DiscoveryUnavailable(issue),
         };
-        let Some(process) = self.system.process(target_pid) else {
+        let Some(process) = system.process(target_pid) else {
             return SignalAttempt::NoLongerTarget;
         };
         if target_pid == current_pid
@@ -257,14 +266,14 @@ impl ProcessBackend for SysinfoProcessBackend {
 
 impl SysinfoProcessBackend {
     fn refresh_all(&mut self) -> Result<(Pid, Uid), CodexProcessDiscoveryIssue> {
+        let system = self
+            .system
+            .as_mut()
+            .ok_or(CodexProcessDiscoveryIssue::CurrentProcessUnavailable)?;
         let current_pid =
             get_current_pid().map_err(|_| CodexProcessDiscoveryIssue::CurrentProcessUnavailable)?;
-        self.system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            process_refresh_kind(),
-        );
-        let current_owner = current_process_owner(&self.system, current_pid)?;
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh_kind());
+        let current_owner = current_process_owner(system, current_pid)?;
         Ok((current_pid, current_owner))
     }
 }
@@ -1044,12 +1053,16 @@ mod tests {
 
         let mut target = None;
         for _ in 0..50 {
-            backend.system.refresh_processes_specifics(
+            let system = backend
+                .system
+                .as_mut()
+                .expect("sysinfo system should initialize on Windows");
+            system.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&pids),
                 true,
                 process_refresh_kind(),
             );
-            if let Some(process) = backend.system.process(child_pid)
+            if let Some(process) = system.process(child_pid)
                 && is_codex_app_server(process.cmd())
             {
                 target = Some(TrackedProcess {
@@ -1080,18 +1093,27 @@ mod tests {
         assert!(child.wait_for_exit(), "controlled fixture should exit");
 
         for _ in 0..50 {
-            backend.system.refresh_processes_specifics(
+            let system = backend
+                .system
+                .as_mut()
+                .expect("sysinfo system should initialize on Windows");
+            system.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&[child_pid]),
                 true,
                 process_refresh_kind(),
             );
-            if backend.system.process(child_pid).is_none() {
+            if system.process(child_pid).is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(
-            backend.system.process(child_pid).is_none(),
+            backend
+                .system
+                .as_ref()
+                .expect("sysinfo system should initialize on Windows")
+                .process(child_pid)
+                .is_none(),
             "targeted refresh should remove the exited controlled fixture"
         );
     }

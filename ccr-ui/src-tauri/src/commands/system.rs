@@ -372,7 +372,8 @@ pub async fn get_system_info() -> Result<SystemInfo, String> {
 
         const BYTES_PER_GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-        let mut sys = System::new_all();
+        let mut sys =
+            System::new_all().map_err(|e| format!("Failed to initialize system info: {e}"))?;
         sys.refresh_cpu_usage();
         std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
         sys.refresh_cpu_usage();
@@ -382,7 +383,7 @@ pub async fn get_system_info() -> Result<SystemInfo, String> {
         let cpu_usage = if cpu_cores == 0 {
             0.0
         } else {
-            sys.cpus().iter().map(|cpu| cpu.cpu_usage()).sum::<f32>() / cpu_cores as f32
+            sys.cpus().iter().map(|cpu| cpu.usage()).sum::<f32>() / cpu_cores as f32
         };
 
         let total_memory_bytes = sys.total_memory();
@@ -398,14 +399,14 @@ pub async fn get_system_info() -> Result<SystemInfo, String> {
         } else {
             (used_memory_bytes as f64 / total_memory_bytes as f64) * 100.0
         };
-        let os_name = System::name().unwrap_or_else(|| "Unknown".to_string());
+        let os_name = System::name().unwrap_or_else(|_| "Unknown".to_string());
 
         Ok::<_, String>(SystemInfo {
-            hostname: System::host_name().unwrap_or_else(|| "Unknown".to_string()),
+            hostname: System::host_name().unwrap_or_else(|_| "Unknown".to_string()),
             os: os_name.clone(),
             os_name,
-            os_version: System::os_version().unwrap_or_else(|| "Unknown".to_string()),
-            kernel_version: System::kernel_version().unwrap_or_else(|| "Unknown".to_string()),
+            os_version: System::os_version().unwrap_or_else(|_| "Unknown".to_string()),
+            kernel_version: System::kernel_version().unwrap_or_else(|_| "Unknown".to_string()),
             arch: std::env::consts::ARCH.to_string(),
             cpu_brand: sys
                 .cpus()
@@ -422,7 +423,7 @@ pub async fn get_system_info() -> Result<SystemInfo, String> {
             total_memory_mb: total_memory_bytes / 1024 / 1024,
             total_swap_gb,
             used_swap_gb,
-            uptime_seconds: System::uptime(),
+            uptime_seconds: System::uptime().unwrap_or(0),
             ccr_version: env!("CARGO_PKG_VERSION").to_string(),
         })
     })
