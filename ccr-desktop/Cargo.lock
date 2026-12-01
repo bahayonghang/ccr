@@ -1035,7 +1035,7 @@ dependencies = [
  "ccr-types",
  "ccr-usage",
  "chrono",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "keyring",
  "keyring-core",
  "reqwest",
@@ -1069,7 +1069,7 @@ dependencies = [
  "ccr-db",
  "ccr-types",
  "chrono",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "futures",
  "once_cell",
  "reqwest",
@@ -1102,7 +1102,7 @@ dependencies = [
  "colored",
  "comfy-table",
  "dialoguer",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "filetime",
  "fs4",
  "futures",
@@ -1143,7 +1143,7 @@ dependencies = [
  "ccr-core",
  "ccr-types",
  "chrono",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "filetime",
  "futures",
  "indexmap",
@@ -1167,7 +1167,7 @@ dependencies = [
  "ccr-core",
  "ccr-types",
  "chrono",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "indexmap",
  "rusqlite",
  "serde",
@@ -1185,7 +1185,7 @@ dependencies = [
  "blake3",
  "chrono",
  "colored",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "fs4",
  "indexmap",
  "r2d2",
@@ -1215,7 +1215,7 @@ dependencies = [
  "ccr-core",
  "ccr-types",
  "chrono",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "indexmap",
  "once_cell",
  "r2d2",
@@ -1275,7 +1275,7 @@ dependencies = [
  "ccr-config",
  "ccr-core",
  "chrono",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "reqwest",
  "serde",
  "serde_json",
@@ -1294,7 +1294,7 @@ dependencies = [
  "ccr-core",
  "ccr-types",
  "chrono",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "r2d2",
  "r2d2_sqlite",
  "rayon",
@@ -1320,7 +1320,7 @@ dependencies = [
  "chrono",
  "colored",
  "comfy-table",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "reqwest_dav",
  "serde",
  "serde_json",
@@ -1346,7 +1346,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "chrono-tz",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "iana-time-zone",
  "rusqlite",
  "serde",
@@ -2196,6 +2196,15 @@ name = "dirs"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e"
+dependencies = [
+ "dirs-sys 0.5.0",
+]
+
+[[package]]
+name = "dirs"
+version = "7.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f"
 dependencies = [
  "dirs-sys 0.5.0",
 ]

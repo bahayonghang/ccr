@@ -70,12 +70,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "allocator-api2"
-version = "0.2.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -668,7 +662,7 @@ dependencies = [
  "ccr-types",
  "ccr-usage",
  "chrono",
- "dirs",
+ "dirs 7.0.0",
  "keyring",
  "keyring-core",
  "reqwest",
@@ -702,7 +696,7 @@ dependencies = [
  "ccr-db",
  "ccr-types",
  "chrono",
- "dirs",
+ "dirs 7.0.0",
  "futures",
  "once_cell",
  "reqwest",
@@ -735,7 +729,7 @@ dependencies = [
  "colored",
  "comfy-table",
  "dialoguer",
- "dirs",
+ "dirs 7.0.0",
  "filetime",
  "fs4",
  "futures",
@@ -777,7 +771,7 @@ dependencies = [
  "ccr-core",
  "ccr-types",
  "chrono",
- "dirs",
+ "dirs 7.0.0",
  "filetime",
  "futures",
  "indexmap 2.14.1",
@@ -801,7 +795,7 @@ dependencies = [
  "ccr-core",
  "ccr-types",
  "chrono",
- "dirs",
+ "dirs 7.0.0",
  "indexmap 2.14.1",
  "rusqlite",
  "serde",
@@ -819,7 +813,7 @@ dependencies = [
  "blake3",
  "chrono",
  "colored",
- "dirs",
+ "dirs 7.0.0",
  "fs4",
  "indexmap 2.14.1",
  "r2d2",
@@ -849,7 +843,7 @@ dependencies = [
  "ccr-core",
  "ccr-types",
  "chrono",
- "dirs",
+ "dirs 7.0.0",
  "indexmap 2.14.1",
  "once_cell",
  "r2d2",
@@ -893,7 +887,7 @@ dependencies = [
  "ccr-types",
  "ccr-usage",
  "chrono",
- "dirs",
+ "dirs 7.0.0",
  "fs4",
  "lru",
  "moka",
@@ -930,7 +924,7 @@ dependencies = [
  "ccr-config",
  "ccr-core",
  "chrono",
- "dirs",
+ "dirs 7.0.0",
  "reqwest",
  "serde",
  "serde_json",
@@ -949,7 +943,7 @@ dependencies = [
  "ccr-core",
  "ccr-types",
  "chrono",
- "dirs",
+ "dirs 7.0.0",
  "r2d2",
  "r2d2_sqlite",
  "rayon",
@@ -975,7 +969,7 @@ dependencies = [
  "chrono",
  "colored",
  "comfy-table",
- "dirs",
+ "dirs 7.0.0",
  "reqwest_dav",
  "serde",
  "serde_json",
@@ -1009,7 +1003,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "chrono-tz",
- "dirs",
+ "dirs 7.0.0",
  "iana-time-zone",
  "rusqlite",
  "serde",
@@ -1748,6 +1742,15 @@ name = "dirs"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e"
+dependencies = [
+ "dirs-sys",
+]
+
+[[package]]
+name = "dirs"
+version = "7.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f"
 dependencies = [
  "dirs-sys",
 ]
@@ -2758,8 +2761,6 @@ version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f467dd6dccf739c208452f8014c75c18bb8301b050ad1cfb27153803edb0f51"
 dependencies = [
- "allocator-api2",
- "equivalent",
  "foldhash 0.2.0",
 ]
 
@@ -3491,9 +3492,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lru"
-version = "0.18.3"
+version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d317b4b9eb398e6acce275758ec6125535505e7a146fb1a9b8bda2451b0ff4c"
+checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
 dependencies = [
  "hashbrown 0.17.0",
 ]
@@ -6401,7 +6402,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "cookie",
- "dirs",
+ "dirs 6.0.0",
  "dunce",
  "embed_plist",
  "getrandom 0.3.4",
@@ -6451,7 +6452,7 @@ checksum = "bc9ce40b16101cb6ea63d3e221567affd1c3a9205f95d7bc574941a10636b632"
 dependencies = [
  "anyhow",
  "cargo_toml",
- "dirs",
+ "dirs 6.0.0",
  "glob",
  "heck 0.5.0",
  "json-patch",
@@ -7112,7 +7113,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "045979e3f037cd18ad1cb2a419dfda133c5c29c9f3453370079f2255d46c257e"
 dependencies = [
  "crossbeam-channel",
- "dirs",
+ "dirs 6.0.0",
  "libappindicator",
  "muda",
  "objc2",
@@ -8313,7 +8314,7 @@ dependencies = [
  "block2",
  "cookie",
  "crossbeam-channel",
- "dirs",
+ "dirs 6.0.0",
  "dom_query",
  "dpi",
  "dunce",

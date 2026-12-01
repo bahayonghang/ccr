@@ -93,7 +93,7 @@ rusqlite = { version = "0.41.1", features = ["bundled"] }
 async-trait = "0.1.92"
 
 # Home directory detection
-dirs = "6.0.0"
+dirs = "7.0.0"
 
 # TOML parsing (for slash commands). Matches workspace toml 1.1.
 toml = "1.1.4"
@@ -106,7 +106,7 @@ tempfile = "3.27.0"
 
 # Error handling
 thiserror = "2.0.20"
-lru = "0.18.3"
+lru = "0.19.0"
 notify = "8.2.0"
 
 # Lock-free 配置快照（供同步 tray/回调读取 AppState 偏好）

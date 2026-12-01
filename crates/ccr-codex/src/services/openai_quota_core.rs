@@ -1382,6 +1382,7 @@ mod tests {
     fn quota_cache_expires_stale_entry() {
         let now = Instant::now();
 
+        // 读取会按传入的 now 清整张表。把时钟拨到未来会删掉并行用例刚写入的条目。
         OpenAiQuotaCore::write_cached_quota(
             Some("acc-expired"),
             Some("user@example.com"),
