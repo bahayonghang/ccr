@@ -78,15 +78,15 @@ fn average_cpu(values: &[f32]) -> Option<f32> {
 }
 fn collect(cancelled: &impl Fn() -> bool) -> Result<Report, Error> {
     use sysinfo::{MINIMUM_CPU_UPDATE_INTERVAL, System};
-    if !sysinfo::IS_SUPPORTED_SYSTEM {
-        return Err(Error::Unsupported);
-    }
     if cancelled() {
         return Err(Error::Interrupted);
     }
     // new_all/refresh_all would enumerate processes. Refresh only these two
     // host categories; CPU usage needs two observations, just like Tauri.
-    let mut system = System::new();
+    let mut system = System::new().map_err(|err| match err {
+        sysinfo::Error::Unsupported => Error::Unsupported,
+        _ => Error::Unavailable,
+    })?;
     system.refresh_cpu_usage();
     let first = Instant::now();
     while first.elapsed() < MINIMUM_CPU_UPDATE_INTERVAL {
@@ -110,23 +110,23 @@ fn collect(cancelled: &impl Fn() -> bool) -> Result<Report, Error> {
     let values = system
         .cpus()
         .iter()
-        .map(|cpu| cpu.cpu_usage())
+        .map(|cpu| cpu.usage())
         .collect::<Vec<_>>();
-    let uptime = sysinfo::System::uptime();
+    let uptime = System::uptime().ok().filter(|&value| value > 0);
     Ok(Report {
         sampled_at: Utc::now(),
         cpu_sample_ms,
-        hostname: text(System::host_name()),
-        os_name: text(System::name()),
-        os_version: text(System::os_version()),
-        kernel_version: text(System::kernel_version()),
+        hostname: text(System::host_name().ok()),
+        os_name: text(System::name().ok()),
+        os_version: text(System::os_version().ok()),
+        kernel_version: text(System::kernel_version().ok()),
         arch: std::env::consts::ARCH.into(),
         cpu_brand: text(system.cpus().first().map(|cpu| cpu.brand().into())),
         logical_cpus: (!values.is_empty()).then_some(values.len()),
         cpu_usage_percent: average_cpu(&values),
         memory: Memory::measured(system.total_memory(), system.used_memory()),
         swap: Memory::measured(system.total_swap(), system.used_swap()),
-        uptime_seconds: (uptime > 0).then_some(uptime),
+        uptime_seconds: uptime,
     })
 }
 

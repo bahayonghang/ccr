@@ -1629,7 +1629,9 @@ impl CodexAuthService {
 
         // 缓存过期，重新扫描
         use sysinfo::System;
-        let mut sys = System::new();
+        let Ok(mut sys) = System::new() else {
+            return Vec::new();
+        };
         sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
 
         let pids: Vec<u32> = sys
