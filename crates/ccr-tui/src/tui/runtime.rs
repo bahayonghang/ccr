@@ -4,7 +4,10 @@
 use ccr_core::core::error::{CcrError, Result};
 use crossterm::{
     cursor::{MoveTo, Show},
-    event::{DisableMouseCapture, EnableMouseCapture, KeyCode, KeyModifiers},
+    event::{
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        KeyCode, KeyModifiers,
+    },
     execute,
     terminal::{
         Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
@@ -110,8 +113,8 @@ impl TerminalSessionMode {
         if !stdin_is_tty || !stdout_is_tty {
             return Err(CcrError::UiError(
                 crate::tui_text!(
-                    "The TUI requires an interactive terminal.\nRun `ccr` directly in a terminal, or use `ccr list` / `ccr current` instead.",
-                    "TUI 需要交互式终端。\n建议：直接在终端中运行 `ccr`，或改用 `ccr list` / `ccr current`。"
+                    "The TUI requires an interactive terminal.\nRun `ccr` directly in a terminal, or use `ccr current` or `ccr <claude|codex|grok> profile list` instead.",
+                    "TUI 需要交互式终端。\n建议：直接在终端中运行 `ccr`，或改用 `ccr current` 或 `ccr <claude|codex|grok> profile list`。"
                 )
                 .to_string(),
             ));
@@ -121,8 +124,8 @@ impl TerminalSessionMode {
         if term.eq_ignore_ascii_case("dumb") {
             return Err(CcrError::UiError(
                 crate::tui_text!(
-                    "The current terminal lacks the capabilities required by the TUI (TERM=dumb).\nUse a terminal with ANSI and cursor control support, or use `ccr list` / `ccr current` instead.",
-                    "当前终端能力不足（TERM=dumb），无法启动 TUI。\n建议：使用支持 ANSI 和光标控制的终端，或改用 `ccr list` / `ccr current`。"
+                    "The current terminal lacks the capabilities required by the TUI (TERM=dumb).\nUse a terminal with ANSI and cursor control support, or use `ccr current` or `ccr <claude|codex|grok> profile list` instead.",
+                    "当前终端能力不足（TERM=dumb），无法启动 TUI。\n建议：使用支持 ANSI 和光标控制的终端，或改用 `ccr current` 或 `ccr <claude|codex|grok> profile list`。"
                 )
                 .to_string(),
             ));
@@ -155,6 +158,7 @@ struct TerminalSetupState {
     raw_mode_enabled: bool,
     alternate_screen_enabled: bool,
     mouse_capture_enabled: bool,
+    bracketed_paste_enabled: bool,
 }
 
 /// Contract for any TUI view — implement this to plug into the unified runtime.
@@ -172,6 +176,26 @@ pub trait TuiApp {
     /// Return `true` if the UI needs a redraw (e.g. toast expired).
     fn on_tick(&mut self) -> bool {
         false
+    }
+
+    /// Drain ready results after every event without advancing tick-based timers.
+    fn poll_background(&mut self) -> bool {
+        false
+    }
+
+    /// Keep completion polling bounded while background work is outstanding.
+    fn has_pending_work(&self) -> bool {
+        false
+    }
+
+    /// Exit intent is independent of on_tick's redraw result.
+    fn ready_to_exit(&self) -> bool {
+        false
+    }
+
+    /// Bracketed paste. The default ignores it so views without an editor stay unchanged.
+    fn handle_paste(&mut self, _text: String) -> Result<bool> {
+        Ok(false)
     }
 
     /// Render the current state to the frame.
@@ -233,6 +257,10 @@ impl TerminalGuard {
             state.mouse_capture_enabled = true;
         }
 
+        if execute!(terminal.backend_mut(), EnableBracketedPaste).is_ok() {
+            state.bracketed_paste_enabled = true;
+        }
+
         if mode.clear_on_enter {
             terminal
                 .clear()
@@ -247,6 +275,11 @@ impl TerminalGuard {
         state: &mut TerminalSetupState,
         clear_on_exit: bool,
     ) {
+        if state.bracketed_paste_enabled {
+            let _ = execute!(writer, DisableBracketedPaste);
+            state.bracketed_paste_enabled = false;
+        }
+
         if state.mouse_capture_enabled {
             let _ = execute!(writer, DisableMouseCapture);
             state.mouse_capture_enabled = false;
@@ -289,53 +322,84 @@ pub fn run_loop<A: TuiApp>(
     draw_frame(guard, app)?;
 
     loop {
-        match event_handler.poll_event()? {
-            Event::Key(key) => {
-                // Ctrl+T 中央拦截: 切换 Mocha/Latte 主题并重绘,避免与各页小写键位冲突。
-                if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && matches!(key.code, KeyCode::Char('t') | KeyCode::Char('T'))
-                {
-                    if let Err(error) = super::theme::toggle_theme_and_persist() {
-                        tracing::warn!(
-                            "Theme changed for this session, but could not save it: {error}"
-                        );
-                    }
-                    draw_frame(guard, app)?;
-                    continue;
-                }
-                if app.handle_key(key)? {
-                    return Ok(());
-                }
-                draw_frame(guard, app)?;
+        let event = event_handler.poll_event(app.has_pending_work())?;
+        let mut effect = process_event(app, event, || {
+            if let Err(error) = super::theme::toggle_theme_and_persist() {
+                tracing::warn!("Theme changed for this session, but could not save it: {error}");
             }
-            Event::Mouse(mouse) => {
-                // 只处理可操作的鼠标事件，忽略移动/拖拽等高频无效事件
-                if matches!(
-                    mouse.kind,
-                    crossterm::event::MouseEventKind::Down(_)
-                        | crossterm::event::MouseEventKind::ScrollUp
-                        | crossterm::event::MouseEventKind::ScrollDown
-                ) {
-                    if app.handle_mouse(mouse)? {
-                        return Ok(());
-                    }
-                    draw_frame(guard, app)?;
-                }
-            }
-            Event::Resize => {
-                guard
-                    .terminal_mut()
-                    .clear()
-                    .map_err(|e| ccr_core::core::error::CcrError::IoError(io::Error::other(e)))?;
-                draw_frame(guard, app)?;
-            }
-            Event::Tick => {
-                if app.on_tick() {
-                    draw_frame(guard, app)?;
-                }
-            }
+        })?;
+        if event_handler.take_tick_due() {
+            effect.redraw |= app.on_tick();
+            effect.exit |= app.ready_to_exit();
+        }
+        if effect.exit {
+            return Ok(());
+        }
+        if effect.clear {
+            guard
+                .terminal_mut()
+                .clear()
+                .map_err(|e| ccr_core::core::error::CcrError::IoError(io::Error::other(e)))?;
+        }
+        if effect.redraw {
+            draw_frame(guard, app)?;
         }
     }
+}
+
+struct EventEffect {
+    redraw: bool,
+    clear: bool,
+    exit: bool,
+}
+
+fn process_event<A: TuiApp>(
+    app: &mut A,
+    event: Event,
+    toggle_theme: impl FnOnce(),
+) -> Result<EventEffect> {
+    let mut effect = EventEffect {
+        redraw: false,
+        clear: false,
+        exit: false,
+    };
+    match event {
+        Event::Key(key) => {
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(key.code, KeyCode::Char('t') | KeyCode::Char('T'))
+            {
+                toggle_theme();
+            } else {
+                effect.exit = app.handle_key(key)?;
+            }
+            effect.redraw = true;
+        }
+        Event::Mouse(mouse)
+            if matches!(
+                mouse.kind,
+                crossterm::event::MouseEventKind::Down(_)
+                    | crossterm::event::MouseEventKind::ScrollUp
+                    | crossterm::event::MouseEventKind::ScrollDown
+            ) =>
+        {
+            effect.exit = app.handle_mouse(mouse)?;
+            effect.redraw = true;
+        }
+        Event::Resize => {
+            effect.clear = true;
+            effect.redraw = true;
+        }
+        Event::Paste(text) => {
+            effect.exit = app.handle_paste(text)?;
+            effect.redraw = true;
+        }
+        _ => {}
+    }
+    // Every event reaches the same completion/timer tail, including Ctrl+T and
+    // ignored mouse motion. Continuous input cannot starve finished workers.
+    effect.redraw |= app.poll_background();
+    effect.exit |= app.ready_to_exit();
+    Ok(effect)
 }
 
 fn draw_frame<A: TuiApp>(guard: &mut TerminalGuard, app: &mut A) -> Result<()> {
@@ -350,6 +414,71 @@ fn draw_frame<A: TuiApp>(guard: &mut TerminalGuard, app: &mut A) -> Result<()> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct EventFixture {
+        pumps: usize,
+        keys: usize,
+        exit_pending: bool,
+        completed: bool,
+    }
+
+    impl TuiApp for EventFixture {
+        fn handle_key(&mut self, _: crossterm::event::KeyEvent) -> Result<bool> {
+            self.keys += 1;
+            Ok(false)
+        }
+        fn poll_background(&mut self) -> bool {
+            self.pumps += 1;
+            false
+        }
+        fn ready_to_exit(&self) -> bool {
+            self.exit_pending && self.completed
+        }
+        fn render(&mut self, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn event_tail_pumps_continuous_keys_theme_resize_and_idle_without_extra_redraws() {
+        use crossterm::event::KeyEvent;
+        let mut app = EventFixture::default();
+        for _ in 0..1000 {
+            let effect = process_event(
+                &mut app,
+                Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+                || {},
+            )
+            .unwrap();
+            assert!(effect.redraw);
+        }
+        let mut toggles = 0;
+        process_event(
+            &mut app,
+            Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)),
+            || {
+                toggles += 1;
+            },
+        )
+        .unwrap();
+        let resize = process_event(&mut app, Event::Resize, || {}).unwrap();
+        assert!(resize.clear);
+        assert_eq!(toggles, 1);
+        assert_eq!(app.keys, 1000);
+        assert_eq!(app.pumps, 1002);
+        assert!(!process_event(&mut app, Event::Tick, || {}).unwrap().redraw);
+    }
+
+    #[test]
+    fn deferred_exit_finishes_on_completion_without_an_extra_key() {
+        let mut app = EventFixture {
+            exit_pending: true,
+            ..Default::default()
+        };
+        assert!(!process_event(&mut app, Event::Tick, || {}).unwrap().exit);
+        app.completed = true;
+        assert!(process_event(&mut app, Event::Tick, || {}).unwrap().exit);
+        assert_eq!(app.keys, 0);
+    }
 
     #[test]
     fn detect_defaults_to_fullscreen_when_terminal_is_normal() {
@@ -420,9 +549,25 @@ mod tests {
         crate::tui::i18n::set_language(ccr_cli::managers::TuiLanguage::SimplifiedChinese);
 
         let err = TerminalSessionMode::from_env(Some("dumb"), None, None, true, true).unwrap_err();
-        assert!(err.to_string().contains("当前终端能力不足"));
+        let zh_msg = err.to_string();
+        assert!(zh_msg.contains("当前终端能力不足"));
+        assert!(zh_msg.contains("ccr current"));
+        assert!(zh_msg.contains("profile list"));
+        assert!(!zh_msg.contains("ccr list"), "{zh_msg}");
+
+        let non_tty_zh =
+            TerminalSessionMode::from_env(Some("xterm-256color"), None, None, false, true)
+                .unwrap_err()
+                .to_string();
+        assert!(!non_tty_zh.contains("ccr list"), "{non_tty_zh}");
 
         crate::tui::i18n::set_language(ccr_cli::managers::TuiLanguage::English);
+        let en_msg = TerminalSessionMode::from_env(Some("dumb"), None, None, true, true)
+            .unwrap_err()
+            .to_string();
+        assert!(en_msg.contains("ccr current"));
+        assert!(en_msg.contains("profile list"));
+        assert!(!en_msg.contains("ccr list"), "{en_msg}");
     }
 
     #[test]
@@ -432,12 +577,20 @@ mod tests {
             raw_mode_enabled: false,
             alternate_screen_enabled: true,
             mouse_capture_enabled: true,
+            bracketed_paste_enabled: true,
         };
 
         TerminalGuard::restore_terminal(&mut buffer, &mut state, false);
 
         assert!(!state.alternate_screen_enabled);
         assert!(!state.mouse_capture_enabled);
+        assert!(!state.bracketed_paste_enabled);
+        assert!(
+            buffer
+                .windows(b"\x1b[?2004l".len())
+                .any(|window| window == b"\x1b[?2004l"),
+            "restore must disable bracketed paste"
+        );
         assert!(!buffer.is_empty());
     }
 
@@ -451,6 +604,12 @@ mod tests {
         assert!(!state.raw_mode_enabled);
         assert!(!state.alternate_screen_enabled);
         assert!(!state.mouse_capture_enabled);
+        assert!(!state.bracketed_paste_enabled);
+        assert!(
+            !buffer
+                .windows(b"\x1b[?2004l".len())
+                .any(|window| window == b"\x1b[?2004l")
+        );
         assert!(!buffer.is_empty());
     }
 }

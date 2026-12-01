@@ -8,6 +8,9 @@ description = "CCR checkin business domain facade"
 license = "MIT"
 repository = "https://github.com/bahayonghang/ccr"
 
+[features]
+test-support = []
+
 [dependencies]
 ccr-core = { path = "../ccr-core" }
 ccr-db = { path = "../ccr-db" }
@@ -21,6 +24,7 @@ reqwest = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -30,6 +34,3 @@ futures = { workspace = true }
 [lib]
 name = "ccr_checkin"
 path = "src/lib.rs"
-
-[dev-dependencies]
-tempfile = { workspace = true }

@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ✨ 新功能
+
+- `ccr claude profile edit`、`ccr codex profile edit` 和 `ccr grok profile edit` 可一次修改多个字段、改名，或从标准输入替换密钥。编辑当前生效的 profile 会在同一次操作里重新应用运行时；`--no-apply` 只改存储。
+
+### 🔧 改进
+
+- `profile set-field` 改为走同一编辑用例。写入会校验 catalog 版本；编辑当前生效的 profile 会重新应用运行时。Grok 写入 `api_key` 时会移除 `env_key`，写入 `env_key` 时会移除 `api_key`。
+
+---
+
+## [7.5.1] - 2026-11-09
+
+### ✨ 新功能
+
+- TUI 在应用或重新应用 profile、解绑，以及 Claude / Codex 账号切换和退出登录前弹出确认。默认取消，只有 `y` 会写入。再按一次 `Enter` / `Space` 或 `o` 会取消对应确认。Grok Auth 仍使用原来的确认框。
+
+---
+
+## [7.5.0] - 2026-10-17
+
+### ✨ 新功能
+
+- Claude、Codex、Grok、Gemini、Droid 的 provider 目录从各自的 `profiles.toml` 迁到 `profiles.db`。切换、列表、编辑、排序、导入导出和同步都读写这份库；切换次数按原 TOML 导入，成功激活后再单独加一。
+
+---
+
+## [7.4.1] - 2026-10-12
+
+### 🔧 改进
+
+- 应用图标改为蓝色汇流标记：两条路线收到顶部的生效点。桌面、网页、文档和 VS Code 使用同一标记。
+
+### 📦 依赖更新
+
+- 将前端嵌套 `handlebars` 钉到 `4.7.10`，清掉 GHSA-xw65-4hp5-5hc7、GHSA-8r5x-fm3f-whwj、GHSA-p8wg-vrv2-v86f。
+
 ---
 
 ## [7.3.0] - 2026-09-02

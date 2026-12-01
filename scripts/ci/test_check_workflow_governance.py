@@ -10,6 +10,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.common import REPO_ROOT
 from scripts.ci.ci_surface_policy import SURFACE_PATHS, is_relevant, path_matches
@@ -19,6 +20,7 @@ from scripts.ci.check_workflow_governance import (
     EXPECTED_BUN_WORKFLOWS,
     EXPECTED_NODE_WORKFLOW_INPUTS,
     MSRV_RUST_TOOLCHAIN,
+    NO_RUST_WORKFLOWS,
     NODE_TOOLCHAIN,
     bun_version_inputs,
     canonical_bun_version,
@@ -34,9 +36,26 @@ from scripts.ci.check_workflow_governance import (
     recipe_block,
     rust_toolchain_inputs,
     setup_node_version_inputs,
+    speed_failures,
     workflow_event_values,
     workflow_job_block,
 )
+
+
+def _bash_executable() -> str | None:
+    if sys.platform != "win32":
+        return shutil.which("bash")
+
+    # Windows' PATH may resolve bash to the WSL launcher instead of Git Bash.
+    git = shutil.which("git")
+    if git is not None:
+        exec_path = subprocess.check_output(
+            [git, "--exec-path"], text=True, encoding="utf-8", timeout=10,
+        ).strip()
+        bash = Path(exec_path).parents[2] / "bin" / "bash.exe"
+        if bash.is_file():
+            return str(bash)
+    raise RuntimeError("Git for Windows Bash is required for shell execution probes")
 
 
 def _workflow_step_fields(text: str, needle: str) -> dict[str, str]:
@@ -240,6 +259,28 @@ updates:
                     manifest.write_bytes(original)
 
 
+class BashExecutableTests(unittest.TestCase):
+    def test_windows_uses_git_bash_when_path_starts_with_wsl(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ccr-bash-test-") as temporary:
+            root = Path(temporary)
+            git = root / "Git" / "cmd" / "git.exe"
+            bash = root / "Git" / "bin" / "bash.exe"
+            bash.parent.mkdir(parents=True)
+            bash.touch()
+            executables = {"bash": str(root / "System32" / "bash.exe"), "git": str(git)}
+            with (
+                patch.object(sys, "platform", "win32"),
+                patch.object(shutil, "which", side_effect=executables.get) as which,
+                patch.object(subprocess, "check_output", return_value=str(root / "Git" / "mingw64" / "libexec" / "git-core")) as query,
+            ):
+                self.assertEqual(_bash_executable(), str(bash))
+                which.assert_called_once_with("git")
+                self.assertEqual(query.call_args.args[0], [str(git), "--exec-path"])
+                bash.unlink()
+                with self.assertRaisesRegex(RuntimeError, "Git for Windows Bash"):
+                    _bash_executable()
+
+
 class ReadonlyAggregateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -252,7 +293,7 @@ class ReadonlyAggregateTests(unittest.TestCase):
         }
 
     def run_body(self, platform: str, recipe: str, stub: str) -> subprocess.CompletedProcess[str]:
-        shell = shutil.which("pwsh" if platform == "windows" else "bash")
+        shell = shutil.which("pwsh") if platform == "windows" else _bash_executable()
         if shell is None:
             self.skipTest(f"{platform} recipe probe requires its shell, not the product toolchain")
         block = recipe_block(self.source, recipe)
@@ -260,7 +301,6 @@ class ReadonlyAggregateTests(unittest.TestCase):
         body = textwrap.dedent("\n".join(block.splitlines()[2:]))
         body = body.replace("{{CARGO_AUDIT_VERSION}}", "0.22.2").replace("{{RUST_TOOLCHAIN}}", DEVELOPMENT_RUST_TOOLCHAIN)
         script = stub + "\n" + body
-        # stdin avoids a second expansion through Windows' legacy WSL bash.exe -c.
         args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script] if platform == "windows" else ["--noprofile", "--norc", "-s"]
         result = subprocess.run(
             [shell, *args], input=None if platform == "windows" else script.encode("utf-8"), cwd=REPO_ROOT,
@@ -354,6 +394,9 @@ just() {{
             "python3 scripts/quality/check_harness_contracts.py",
             "node --test scripts/quality/check-copilot-assets.test.mjs",
             "node scripts/quality/check-copilot-assets.mjs",
+            "-m unittest scripts.quality.test_check_ccr_cli_skill",
+            "python scripts/quality/check_ccr_cli_skill.py",
+            "python3 scripts/quality/check_ccr_cli_skill.py",
             "cargo audit --file Cargo.lock",
             "cargo audit --file ccr-ui/src-tauri/Cargo.lock",
             "just _ensure-cargo-audit-{{os()}}",
@@ -383,7 +426,7 @@ just() {{
     def test_hosted_checks_and_runtime_prerequisites_cannot_be_omitted(self) -> None:
         self.assertEqual(hosted_gate_failures(self.workflows, "1.4.0"), [])
         required = {
-            "ci.yml": ("bun-version: 1.4.0", "node-version: 24.20.0", "run: just omp-check", "run: just harness-check", "run: just copilot-check", "cargo audit --file Cargo.lock", "cargo audit --file ccr-ui/src-tauri/Cargo.lock"),
+            "ci.yml": ("bun-version: 1.4.0", "node-version: 24.20.0", "run: just omp-check", "run: just harness-check", "run: just copilot-check", "run: just skill-pack-check", "cargo audit --file Cargo.lock", "cargo audit --file ccr-ui/src-tauri/Cargo.lock"),
             "frontend-ci.yml": ("run: just frontend-check", "run: just frontend-coverage", "run: just frontend-audit", "CCR_SKIP_ICON_GENERATION: '1'"),
             "vscode-ci.yml": ("run: just vscode-ci",),
         }
@@ -503,6 +546,27 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
             )
         )
         self.assertFalse(path_matches("README.md", SURFACE_PATHS["frontend"]))
+        self.assertFalse(is_relevant("frontend", ["ccr-ui/README.md", "docs/README.md"]))
+        self.assertFalse(is_relevant("root", ["README.md", "docs/guide/quick-start.md"]))
+        self.assertFalse(is_relevant("frontend", ["docs/index.md", "docs/guide/quick-start.md"]))
+        self.assertFalse(is_relevant("tauri", ["docs/guide/quick-start.md"]))
+        self.assertFalse(is_relevant("vscode", ["docs/index.md", "ccr-vscode/README.md"]))
+        self.assertTrue(is_relevant("frontend", ["docs/.vitepress/config.mjs"]))
+        self.assertTrue(is_relevant("frontend", ["docs/package.json"]))
+        self.assertTrue(is_relevant("root", ["docs/agents/harnesses.md"]))
+        self.assertTrue(is_relevant("root", ["skills/ccr-cli/SKILL.md"]))
+        self.assertTrue(is_relevant("root", ["skills/ccr-cli/README.md"]))
+        self.assertTrue(is_relevant("root", ["./skills/ccr-cli/README.md"]))
+        self.assertTrue(is_relevant("root", ["./.github/copilot-instructions.md"]))
+        self.assertFalse(is_relevant("root", ["./README.md"]))
+        self.assertFalse(is_relevant("root", [".skills/README.md"]))
+        self.assertFalse(is_relevant("frontend", ["skills/ccr-cli/README.md"]))
+        self.assertFalse(is_relevant("vscode", ["skills/ccr-cli/SKILL.md"]))
+        self.assertTrue(is_relevant("frontend", ["ccr-ui/README.md", "ccr-ui/src/App.tsx"]))
+        self.assertTrue(is_relevant("frontend", ["scripts/ci/frontend_check.py"]))
+        self.assertTrue(is_relevant("frontend", ["scripts/ci/install_prebuilt_tool.sh"]))
+        self.assertTrue(is_relevant("vscode", ["scripts/ci/install_prebuilt_tool.py"]))
+        self.assertFalse(is_relevant("vscode", ["scripts/ci/frontend_check.py"]))
 
     def test_relevance_is_true_when_any_changed_path_matches(self) -> None:
         self.assertTrue(
@@ -544,7 +608,7 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
         )
         self.assertEqual(step.get("shell"), "bash")
 
-        bash = shutil.which("bash")
+        bash = _bash_executable()
         if bash is None:
             self.skipTest(
                 "bash is not available to probe GitHub pipefail semantics"
@@ -735,11 +799,14 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
                 workflow.replace(msrv_job, "", 1) if name == "ci.yml" else workflow
             )
             with self.subTest(workflow=name):
-                self.assertTrue(rust_toolchain_inputs(ordinary_workflow))
-                self.assertEqual(
-                    set(rust_toolchain_inputs(ordinary_workflow)),
-                    {DEVELOPMENT_RUST_TOOLCHAIN},
-                )
+                if name in NO_RUST_WORKFLOWS:
+                    self.assertEqual(rust_toolchain_inputs(ordinary_workflow), [])
+                else:
+                    self.assertEqual(
+                        set(rust_toolchain_inputs(ordinary_workflow)),
+                        {DEVELOPMENT_RUST_TOOLCHAIN},
+                    )
+        self.assertEqual(speed_failures(workflows), [])
 
         root_required = workflow_job_block(workflows["ci.yml"], "root-required")
         self.assertIn("workspace-msrv", root_required)
@@ -787,20 +854,25 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
             (self.ROOT / "ccr-ui" / "scripts" / "check-generated-bindings.mjs").is_file()
         )
 
-    def test_quality_workflows_are_pull_request_only(self) -> None:
+    def test_quality_workflows_push_main_without_cancelling_it(self) -> None:
         for name in ("ci.yml", "frontend-ci.yml", "tauri-rust-ci.yml", "vscode-ci.yml"):
             workflow = (self.ROOT / ".github" / "workflows" / name).read_text(
                 encoding="utf-8"
             )
             self.assertEqual(
                 workflow_event_values(workflow, "push", "branches"),
-                set(),
-                msg=f"{name} must not trigger on branch push",
+                {"main"},
+                msg=f"{name} must run every main commit and no other branch push",
             )
             self.assertEqual(
                 workflow_event_values(workflow, "pull_request", "branches"),
                 {"main", "develop", "dev"},
             )
+            self.assertIn(
+                "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+                workflow,
+            )
+            self.assertNotIn("pull_request:\n    paths:", workflow)
 
     def test_react_smoke_coverage_threshold_is_seventy_percent(self) -> None:
         smoke_config = (self.ROOT / "ccr-ui" / "vitest.smoke.config.ts").read_text(

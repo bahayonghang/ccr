@@ -16,6 +16,12 @@ mod grok_profile;
 #[path = "commands/grok_auth.rs"]
 mod grok_auth;
 
+#[path = "commands/output_presentation.rs"]
+mod output_presentation;
+
+#[path = "commands/output_presentation_rollout.rs"]
+mod output_presentation_rollout;
+
 #[path = "commands/claude_profile.rs"]
 mod claude_profile;
 
@@ -30,6 +36,9 @@ mod legacy_routing;
 
 #[path = "commands/platform_profile_surface.rs"]
 mod platform_profile_surface;
+
+#[path = "commands/profile_exchange.rs"]
+mod profile_exchange;
 
 #[path = "commands/project_init.rs"]
 mod project_init;
@@ -47,4 +56,17 @@ mod sync_content;
 mod env;
 pub(crate) fn setup_ccr_test_env() -> env::CcrIntegrationTestEnv {
     env::CcrIntegrationTestEnv::new()
+}
+
+fn command_tempdir() -> std::io::Result<tempfile::TempDir> {
+    // macOS reports a temporary directory under the /var symlink. These fixtures
+    // need physical paths for guarded file access and rendered directory assertions.
+    #[cfg(unix)]
+    {
+        tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)
+    }
+    #[cfg(not(unix))]
+    {
+        tempfile::tempdir()
+    }
 }

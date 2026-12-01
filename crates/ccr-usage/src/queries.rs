@@ -40,8 +40,28 @@ pub struct OverviewPayload {
     pub last_24h_events: i64,
     pub total_cost_usd: f64,
     pub cache_efficiency: f64,
+    /// Latest successful sync, sync --rebuild or hook-run across all sources.
+    /// The run log has no source attribution; this is independent of the usage filter.
     pub last_sync_at: Option<String>,
     pub last_export_at: Option<String>,
+}
+
+/// The range's recorded estimate and the certainty of its pricing coverage.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RecordedCost {
+    Unavailable,
+    Partial(f64),
+    /// The bucket has several pricing statuses and cannot establish coverage.
+    Mixed(f64),
+    Known(f64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UsagePeriodSummary {
+    pub recorded_cost: RecordedCost,
+    pub tokens: i64,
+    pub requests: i64,
+    pub active_days: i64,
 }
 
 // 上 wire 的投影 DTO（被 ccr-ui Tauri 命令直接返回或嵌入响应体）在 ts feature 下

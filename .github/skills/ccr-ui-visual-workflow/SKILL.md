@@ -24,7 +24,7 @@ This skill applies to Claude Code, Codex, Grok Build, Kimi Code, and OMP — not
    http://127.0.0.1:5173/
    ```
 
-4. Navigate to the relevant route, take screenshots when useful, and compare against the task's visual intent.
+4. Navigate to the relevant route, capture screenshots of key states (empty, populated, error), and open/inspect the actual PNGs directly for clipped text, broken alignment, or layout regressions before finishing.
 5. Iterate on React (`PascalCase.tsx`), CSS, i18n, and smoke tests until the route is visually coherent and functionally intact.
 6. Run the narrow verification for the changed surface. These gates are independent and may run in parallel:
 
@@ -36,8 +36,8 @@ This skill applies to Claude Code, Codex, Grok Build, Kimi Code, and OMP — not
 
 ## Visual Direction
 
-- Follow `ccr-ui/AGENTS.md` and `ccr-ui/DESIGN.md` (market terminal). Do not redefine tokens in this skill.
-- Avoid reintroducing heavy glassmorphism, purple-led generic SaaS styling, anime/catgirl/NEKO, or `guofeng` visual language.
+- Follow `ccr-ui/AGENTS.md` and `ccr-ui/DESIGN.md` (airy-glass workbench). Do not redefine tokens in this skill.
+- Use the approved single app sheet over a mint-to-lavender field; keep reading surfaces and overlays solid. Avoid nested glass, anime/catgirl/NEKO and `guofeng` branches.
 - Optimize for advanced AI CLI users: dense information, clear readiness states, safe next actions, and fast scanning.
 
 ## Tauri Boundary

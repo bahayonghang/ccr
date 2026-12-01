@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use ccr_app::environments::ProcessHostTrust;
 use ccr_core::core::AtomicWriter;
 use ccr_db::database::DbPool;
 use ccr_db::services::log_persistence::{LogPersistenceService, LogStorageConfig};
@@ -100,6 +101,8 @@ impl Default for TrayPanelPlacementState {
 
 /// Tauri managed state —— 通过 `app.manage(AppState::try_new(...)?)` 注册。
 pub struct AppState {
+    pub(crate) fixture: Option<Arc<crate::fixture::FixtureLayout>>,
+    preferences_path: Option<PathBuf>,
     /// SQLite 连接池（来自 ccr-db）
     pub db_pool: DbPool,
 
@@ -127,7 +130,11 @@ pub struct AppState {
     /// SSH 密码缓存（仅内存，不持久化）
     pub ssh_password_cache: RwLock<HashMap<String, SshPasswordEntry>>,
 
+    /// Hosts confirmed by this process. A previous known_hosts file is not enough.
+    pub(crate) ssh_process_trust: Mutex<ProcessHostTrust>,
+
     pub monitoring_logs: LogPersistenceService,
+    pub(crate) benchmark_s2: std::sync::OnceLock<Arc<crate::benchmark_s2::Adapter>>,
 
     /// 签到任务快照
     pub checkin_jobs: RwLock<HashMap<String, CheckinJobSnapshot>>,
@@ -312,6 +319,15 @@ impl AppState {
         usage_db_pool: DbPool,
         llmusage: LlmusageRuntime,
     ) -> Result<Self, String> {
+        Self::try_new_with_fixture(db_pool, usage_db_pool, llmusage, None)
+    }
+
+    pub(crate) fn try_new_with_fixture(
+        db_pool: DbPool,
+        usage_db_pool: DbPool,
+        llmusage: LlmusageRuntime,
+        fixture: Option<Arc<crate::fixture::FixtureLayout>>,
+    ) -> Result<Self, String> {
         // HTTP/2 经 reqwest "http2" feature + native-tls ALPN 自动协商（见 Cargo.toml），
         // 签到等外部请求的指纹更接近真实浏览器；ccr-checkin 自建 client 同样受益于该 feature。
         //
@@ -323,7 +339,11 @@ impl AppState {
             .cookie_store(true)
             .timeout(Duration::from_secs(30))
             .no_proxy();
-        if let Some(proxy_url) = ccr_checkin::resolve_checkin_proxy_url() {
+        if let Some(proxy_url) = fixture
+            .is_none()
+            .then(ccr_checkin::resolve_checkin_proxy_url)
+            .flatten()
+        {
             match reqwest::Proxy::all(&proxy_url) {
                 Ok(proxy) => {
                     tracing::info!("共享 HTTP client 已启用代理（与 WAF WebView 出口对齐）");
@@ -338,23 +358,52 @@ impl AppState {
             .build()
             .map_err(|e| format!("failed to build reqwest client: {e}"))?;
 
-        let settings = DesktopShellPreferences::load_or_quarantine_corrupt();
+        let preferences_path = match &fixture {
+            Some(layout) => Some(layout.path("preferences/desktop-shell.json")?),
+            None => DesktopShellPreferences::default_path().ok(),
+        };
+        let settings = if fixture.is_some() {
+            preferences_path
+                .as_deref()
+                .map(DesktopShellPreferences::load_or_quarantine_corrupt_at)
+                .unwrap_or_default()
+        } else {
+            DesktopShellPreferences::load_or_quarantine_corrupt()
+        };
+        let mut env_registry = EnvironmentRegistry::new();
+        if let Some(layout) = &fixture {
+            env_registry.register(Arc::new(
+                crate::platform::local::LocalEnvironment::from_fixture(layout.clone()),
+            ));
+        }
 
         let cache = MokaCache::builder()
             .max_capacity(DEFAULT_CACHE_MAX_ENTRIES as u64)
             .build();
 
+        let monitoring_logs = if fixture.is_some() {
+            LogPersistenceService::with_db(
+                LogStorageConfig::default(),
+                ccr_db::database::DbAccess::Pool(db_pool.clone()),
+            )
+        } else {
+            LogPersistenceService::new(LogStorageConfig::default())
+        };
         Ok(Self {
+            fixture,
+            preferences_path,
             db_pool,
             usage_db_pool,
             llmusage: Arc::new(llmusage),
             http_client,
             cache,
             inflight_cache_keys: RwLock::new(HashMap::new()),
-            env_registry: RwLock::new(EnvironmentRegistry::new()),
+            env_registry: RwLock::new(env_registry),
             ssh_runtime_states: RwLock::new(HashMap::new()),
             ssh_password_cache: RwLock::new(HashMap::new()),
-            monitoring_logs: LogPersistenceService::new(LogStorageConfig::default()),
+            ssh_process_trust: Mutex::new(ProcessHostTrust::default()),
+            monitoring_logs,
+            benchmark_s2: Default::default(),
             checkin_jobs: RwLock::new(HashMap::new()),
             usage_import_jobs: RwLock::new(UsageImportJobs::default()),
             session_index_jobs: RwLock::new(HashMap::new()),
@@ -391,8 +440,21 @@ impl AppState {
         self.settings.store(Arc::new(next.clone()));
 
         let to_save = next.clone();
+        let path = if self.fixture.is_some() {
+            Some(
+                self.preferences_path
+                    .clone()
+                    .ok_or("desktop_preferences_path_unavailable")?,
+            )
+        } else {
+            None
+        };
         std::thread::spawn(move || {
-            if let Err(error) = to_save.save() {
+            let result = match path {
+                Some(path) => DesktopShellPreferences::save_to_path(&path, &to_save),
+                None => to_save.save(),
+            };
+            if let Err(error) = result {
                 tracing::warn!("[state] 持久化桌面壳层偏好失败: {error}");
             }
         });

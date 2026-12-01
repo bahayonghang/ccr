@@ -17,6 +17,17 @@ use rusqlite::{Connection, params};
 
 use crate::AppPaths;
 
+/// Set a synthetic schema version without moving usage SQL into consumer tests.
+pub fn set_schema_version(paths: &AppPaths, version: i64) {
+    Connection::open(&paths.db_path)
+        .expect("fixture DB")
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+            [version.to_string()],
+        )
+        .expect("fixture schema version");
+}
+
 /// Creates `llmusage.db` under `root` with the full projection schema and
 /// returns the matching [`AppPaths`]. The database starts empty; use the
 /// `seed_*` helpers to insert rows.
@@ -328,6 +339,35 @@ mod tests {
     use crate::{
         DB_BACKED_FEATURES, Dashboard, DbCapabilities, LogsQuery, QueryFilter, SourceKind,
     };
+
+    #[test]
+    fn freshness_includes_successful_rebuild_and_excludes_failed_imports() {
+        let temp = tempfile::TempDir::new().expect("fixture");
+        let paths = create_projection_db(temp.path());
+        let conn = Connection::open(&paths.db_path).expect("open");
+        for (command, status, at) in [
+            ("sync", "success", "2026-07-01T10:00:00Z"),
+            ("sync --rebuild", "success", "2026-07-02T10:00:00Z"),
+            ("sync --rebuild", "failed", "2026-07-03T10:00:00Z"),
+        ] {
+            conn.execute(
+                "INSERT INTO run_log(command,status,finished_at) VALUES (?1,?2,?3)",
+                params![command, status, at],
+            )
+            .expect("insert");
+        }
+        drop(conn);
+        let dashboard = Dashboard::open(paths).expect("dashboard");
+        for source in [None, Some(SourceKind::Claude), Some(SourceKind::Codex)] {
+            let result = dashboard
+                .overview(&QueryFilter {
+                    source,
+                    ..Default::default()
+                })
+                .expect("overview");
+            assert_eq!(result.last_sync_at.as_deref(), Some("2026-07-02T10:00:00Z"));
+        }
+    }
 
     #[test]
     fn fixture_schema_supports_every_db_backed_feature_and_overview_query() {

@@ -6,7 +6,7 @@ use super::log_writer::{
 use crate::utils::mask_sensitive;
 use colored::*;
 use std::fmt as std_fmt;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use tracing::field::{Field, Visit};
@@ -26,26 +26,132 @@ static LOG_GUARDS: OnceLock<Mutex<Vec<WorkerGuard>>> = OnceLock::new();
 
 pub struct ColorOutput;
 
+/// Semantic state for a human-readable CLI message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputStatus {
+    Success,
+    Warning,
+    Error,
+    Step,
+    Skipped,
+}
+
+struct OutputCapabilities {
+    symbols: bool,
+    style: bool,
+}
+
+impl OutputCapabilities {
+    fn for_target(is_terminal: bool) -> Self {
+        let dumb = std::env::var("TERM").is_ok_and(|term| term == "dumb");
+        // Force permits styling a redirected stream. colored owns color precedence.
+        let force = std::env::var("CLICOLOR_FORCE").is_ok_and(|value| value != "0");
+        Self {
+            symbols: is_terminal && !dumb,
+            style: !dumb
+                && (is_terminal || force)
+                && colored::control::SHOULD_COLORIZE.should_colorize(),
+        }
+    }
+}
+
+fn format_status(status: OutputStatus, msg: &str, capabilities: OutputCapabilities) -> String {
+    let (marker, label) = match (status, capabilities.symbols) {
+        (OutputStatus::Success, true) => ("✓", ""),
+        (OutputStatus::Warning, true) => ("!", " 警告:"),
+        (OutputStatus::Error, true) => ("×", " 错误:"),
+        (OutputStatus::Step, true) => ("→", ""),
+        (OutputStatus::Skipped, true) => ("-", " 跳过:"),
+        (OutputStatus::Success, false) => ("成功:", ""),
+        (OutputStatus::Warning, false) => ("警告:", ""),
+        (OutputStatus::Error, false) => ("错误:", ""),
+        (OutputStatus::Step, false) => ("进度:", ""),
+        (OutputStatus::Skipped, false) => ("跳过:", ""),
+    };
+    let marker = if capabilities.style {
+        match status {
+            OutputStatus::Success => marker.green().bold().to_string(),
+            OutputStatus::Warning => marker.yellow().bold().to_string(),
+            OutputStatus::Error => marker.red().bold().to_string(),
+            OutputStatus::Step => marker.cyan().bold().to_string(),
+            OutputStatus::Skipped => marker.to_string(),
+        }
+    } else {
+        marker.to_string()
+    };
+    format!("{marker}{label} {msg}")
+}
+
+fn format_key_value(key: &str, value: &str, indent: usize, style: bool) -> String {
+    let padding = " ".repeat(indent);
+    let key = if style {
+        key.bold().to_string()
+    } else {
+        key.to_string()
+    };
+    let mut lines = value.split('\n');
+    let mut output = format!("{padding}{key}: {}", lines.next().unwrap_or_default());
+    for line in lines {
+        output.push_str(&format!("\n{padding}  {line}"));
+    }
+    output
+}
+
 #[allow(dead_code)]
 impl ColorOutput {
+    /// Configure colored once at CLI startup for terminals without ANSI support.
+    pub fn configure_cli_output() {
+        if std::env::var("TERM").is_ok_and(|term| term == "dumb") {
+            colored::control::set_override(false);
+        }
+    }
+
+    /// Format a status without selecting an output stream.
+    ///
+    /// `is_terminal` describes the stream that will receive the message.
+    pub fn format_status(status: OutputStatus, msg: &str, is_terminal: bool) -> String {
+        format_status(status, msg, OutputCapabilities::for_target(is_terminal))
+    }
+
     pub fn success(msg: &str) {
-        println!("{} {}", "[OK]".green().bold(), msg.green());
+        println!(
+            "{}",
+            Self::format_status(OutputStatus::Success, msg, io::stdout().is_terminal())
+        );
     }
 
     pub fn info(msg: &str) {
-        println!("{} {}", "[INFO]".blue().bold(), msg);
+        println!("{msg}");
     }
 
     pub fn warning(msg: &str) {
-        println!("{} {}", "[WARN]".yellow().bold(), msg.yellow());
+        println!(
+            "{}",
+            Self::format_status(OutputStatus::Warning, msg, io::stdout().is_terminal())
+        );
+    }
+
+    /// Emit a CLI flag/surface deprecation notice to `stderr` without touching
+    /// file logging or polluting `--json` payloads on `stdout`.
+    pub fn deprecation_warning(msg: &str) {
+        eprintln!(
+            "{}",
+            Self::format_status(OutputStatus::Warning, msg, io::stderr().is_terminal())
+        );
     }
 
     pub fn error(msg: &str) {
-        eprintln!("{} {}", "[ERR]".red().bold(), msg.red());
+        eprintln!(
+            "{}",
+            Self::format_status(OutputStatus::Error, msg, io::stderr().is_terminal())
+        );
     }
 
     pub fn step(msg: &str) {
-        println!("{} {}", "[STEP]".cyan().bold(), msg.cyan());
+        println!(
+            "{}",
+            Self::format_status(OutputStatus::Step, msg, io::stdout().is_terminal())
+        );
     }
 
     pub fn title(msg: &str) {
@@ -73,14 +179,20 @@ impl ColorOutput {
     }
 
     pub fn key_value(key: &str, value: &str, indent: usize) {
-        let padding = " ".repeat(indent);
-        println!("{}{}: {}", padding, key.bold(), value);
+        println!(
+            "{}",
+            format_key_value(
+                key,
+                value,
+                indent,
+                OutputCapabilities::for_target(io::stdout().is_terminal()).style,
+            )
+        );
     }
 
     pub fn key_value_sensitive(key: &str, value: &str, indent: usize) {
-        let padding = " ".repeat(indent);
         let masked = Self::mask_sensitive(value);
-        println!("{}{}: {}", padding, key.bold(), masked.dimmed());
+        Self::key_value(key, &masked, indent);
     }
 
     pub fn current_marker() -> String {
@@ -145,6 +257,9 @@ impl ColorOutput {
 }
 
 fn get_log_dir() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("CCR_ROOT").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(root).join("logs"));
+    }
     dirs::home_dir().map(|home| home.join(".ccr").join("logs"))
 }
 
@@ -288,6 +403,10 @@ fn store_worker_guard(guard: WorkerGuard) {
 
 fn build_file_writer() -> Option<NonBlocking> {
     let log_dir = get_log_dir()?;
+    build_file_writer_at(log_dir)
+}
+
+fn build_file_writer_at(log_dir: PathBuf) -> Option<NonBlocking> {
     if std::fs::create_dir_all(&log_dir).is_err() {
         return None;
     }
@@ -309,6 +428,16 @@ fn build_env_filter() -> EnvFilter {
 }
 
 pub fn init_logger() {
+    init_logger_with_writer(build_file_writer());
+}
+
+/// Initializes the normal logger at an explicitly captured directory, without
+/// consulting CCR_ROOT or the operating-system home directory.
+pub fn init_logger_at(log_dir: &std::path::Path) {
+    init_logger_with_writer(build_file_writer_at(log_dir.to_path_buf()));
+}
+
+fn init_logger_with_writer(file_writer: Option<NonBlocking>) {
     let _ = LogTracer::init();
     super::log_bridge::ensure_log_bridge_queue();
     let _ = current_log_correlation_id();
@@ -323,7 +452,7 @@ pub fn init_logger() {
         .with_line_number(false)
         .with_span_events(FmtSpan::NONE)
         .with_ansi(true);
-    let file_layer = build_file_writer().map(|writer| {
+    let file_layer = file_writer.map(|writer| {
         fmt::layer()
             .fmt_fields(RedactingFormat)
             .with_target(true)
@@ -380,6 +509,27 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     #[test]
+    fn log_dir_uses_nonempty_ccr_root() {
+        let mut env = TestLogEnv::new();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("custom-ccr");
+        env.set_env("CCR_ROOT", root.as_os_str());
+
+        assert_eq!(get_log_dir(), Some(root.join("logs")));
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn empty_or_unset_log_root_retains_system_home_fallback() {
+        let mut env = TestLogEnv::new();
+        let expected = dirs::home_dir().map(|home| home.join(".ccr/logs"));
+        env.remove_env("CCR_ROOT");
+        assert_eq!(get_log_dir(), expected);
+        env.set_env("CCR_ROOT", OsStr::new(""));
+        assert_eq!(get_log_dir(), expected);
+    }
+
+    #[test]
     fn test_resolve_log_filter_precedence() {
         let mut env = TestLogEnv::new();
 
@@ -422,9 +572,81 @@ mod tests {
         ColorOutput::success("Success message");
         ColorOutput::info("Info message");
         ColorOutput::warning("Warning message");
+        ColorOutput::deprecation_warning("Deprecation message");
         ColorOutput::error("Error message");
         ColorOutput::step("Step message");
         ColorOutput::separator();
+    }
+
+    #[test]
+    fn deprecation_warning_does_not_initialize_or_create_log_dir() {
+        let mut env = TestLogEnv::new();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("deprecation-no-logs");
+        env.set_env("CCR_ROOT", root.as_os_str());
+
+        ColorOutput::deprecation_warning("soft deprecated option");
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn status_words_and_symbols_keep_distinct_meanings() {
+        for (status, terminal, plain) in [
+            (OutputStatus::Success, "✓ message", "成功: message"),
+            (OutputStatus::Warning, "! 警告: message", "警告: message"),
+            (OutputStatus::Error, "× 错误: message", "错误: message"),
+            (OutputStatus::Step, "→ message", "进度: message"),
+            (OutputStatus::Skipped, "- 跳过: message", "跳过: message"),
+        ] {
+            for (symbols, expected) in [(true, terminal), (false, plain)] {
+                assert_eq!(
+                    format_status(
+                        status,
+                        "message",
+                        OutputCapabilities {
+                            symbols,
+                            style: false,
+                        },
+                    ),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn status_keeps_empty_long_and_multiline_message_content() {
+        for msg in [
+            "".to_string(),
+            "内容".repeat(256),
+            "first\nsecond".to_string(),
+        ] {
+            assert_eq!(
+                format_status(
+                    OutputStatus::Success,
+                    &msg,
+                    OutputCapabilities {
+                        symbols: false,
+                        style: false,
+                    },
+                ),
+                format!("成功: {msg}")
+            );
+        }
+    }
+
+    #[test]
+    fn fields_indent_each_continuation_and_keep_empty_lines() {
+        assert_eq!(
+            format_key_value("描述", "first\nsecond\n\nfourth\n", 2, false),
+            "  描述: first\n    second\n    \n    fourth\n    "
+        );
+        assert_eq!(format_key_value("邮箱", "", 0, false), "邮箱: ");
+        let long_value = "a".repeat(256);
+        assert_eq!(
+            format_key_value("路径", &long_value, 2, false),
+            format!("  路径: {long_value}")
+        );
     }
 
     #[test]

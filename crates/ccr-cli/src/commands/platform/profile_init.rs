@@ -1,11 +1,14 @@
 use crate::models::{Platform, PlatformPaths};
-use ccr_config::{parse_profiles_from_str, register_platform_if_missing};
+use ccr_config::{
+    ConfigManager, migrate_catalogs, parse_profiles_from_str, register_platform_if_missing,
+};
 use ccr_core::core::error::{CcrError, Result};
 use ccr_core::core::logging::ColorOutput;
-use ccr_core::core::{BackupPolicy, VersionedWriteOutcome, WriteOptions, write_guarded_versioned};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::thread;
+use std::time::Duration;
 
 #[derive(Serialize)]
 struct ProfileInitOutput<'a> {
@@ -23,9 +26,9 @@ pub(super) struct ProfileFileEnsured {
     pub registered: bool,
 }
 
-/// 确保 profiles.toml 存在（不存在时创建），并注册平台
+/// 确保平台目录库存在（不存在时从模板写入），并注册平台。
 ///
-/// 纯逻辑函数，不输出到终端。调用方负责根据返回值决定输出内容。
+/// 不创建活的 `profiles.toml`。模板仍是交换用 TOML。
 pub(super) fn ensure_profiles_file(
     platform: Platform,
     platform_name: &str,
@@ -34,35 +37,90 @@ pub(super) fn ensure_profiles_file(
     let paths = PlatformPaths::new(platform)?;
     paths.ensure_directories()?;
 
-    // 模板来自仓库 examples；运行时仍先解析，避免写出损坏的内嵌配置。
     parse_profiles_from_str(template).map_err(|error| {
         CcrError::ConfigError(format!("内置 {platform_name} profiles 模板无效: {error}"))
     })?;
 
-    let created = if paths.profiles_file.exists() {
-        false
-    } else {
-        matches!(
-            write_guarded_versioned(
-                &paths.profiles_file,
-                template.as_bytes(),
-                "",
-                &WriteOptions {
-                    secret: true,
-                    backup: BackupPolicy::None,
-                    ..Default::default()
-                },
-            )?,
-            VersionedWriteOutcome::Written
-        )
-    };
+    let manager = ConfigManager::new(&paths.profiles_file);
+    // 并发初始化时，先创建的一方会留下尚未写入 document 的库文件。
+    // 空 token 不能覆盖已有 revision，等到目录可读后再读一次。
+    let created = ensure_catalog(&paths, &manager, template)?;
     let registered = register_platform_if_missing(platform_name, platform.display_name())?;
 
     Ok(ProfileFileEnsured {
-        path: paths.profiles_file,
+        path: paths.profiles_db(),
         created,
         registered,
     })
+}
+
+const ENSURE_ATTEMPTS: u32 = 40;
+const ENSURE_PAUSE: Duration = Duration::from_millis(25);
+
+fn ensure_catalog(paths: &PlatformPaths, manager: &ConfigManager, template: &str) -> Result<bool> {
+    let mut last_error = None;
+    for attempt in 0..ENSURE_ATTEMPTS {
+        match ensure_catalog_once(paths, manager, template) {
+            Ok(created) => return Ok(created),
+            Err(error) if catalog_init_pending(&error) && attempt + 1 < ENSURE_ATTEMPTS => {
+                last_error = Some(error);
+                thread::sleep(ENSURE_PAUSE);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| CcrError::ConfigError("配置目录尚未完成迁移".into())))
+}
+
+fn ensure_catalog_once(
+    paths: &PlatformPaths,
+    manager: &ConfigManager,
+    template: &str,
+) -> Result<bool> {
+    if catalog_exists(paths)? {
+        return Ok(false);
+    }
+    match manager.replace_toml(template, "") {
+        Ok(_) => Ok(true),
+        Err(error) => {
+            let conflict = matches!(
+                &error,
+                CcrError::ValidationError(message) if message.contains("配置版本冲突")
+            );
+            if (conflict || catalog_init_pending(&error)) && catalog_exists_now(paths)? {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+fn catalog_init_pending(error: &CcrError) -> bool {
+    let message = error.to_string();
+    message.contains("配置目录尚未完成迁移")
+        || message.contains("读取配置目录失败")
+        || message.contains("创建文件失败")
+}
+
+fn catalog_exists_now(paths: &PlatformPaths) -> Result<bool> {
+    match catalog_exists(paths) {
+        Ok(exists) => Ok(exists),
+        Err(error) if catalog_init_pending(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn catalog_exists(paths: &PlatformPaths) -> Result<bool> {
+    let manager = ConfigManager::new(&paths.profiles_file);
+    match manager.canonical_toml() {
+        Ok(catalog) => Ok(catalog.is_some()),
+        Err(error) if error.to_string().contains("配置尚未迁移") => {
+            migrate_catalogs()?;
+            Ok(manager.canonical_toml()?.is_some())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Initializes one platform's profile directory and copy-ready template.
@@ -97,9 +155,9 @@ pub async fn platform_profile_init_command(
     ColorOutput::title(&format!("初始化 {} Profiles", platform.display_name()));
     println!();
     if ensured.created {
-        ColorOutput::success(&format!("已创建 profiles 模板: {profiles_file}"));
+        ColorOutput::success(&format!("已创建 profiles 目录: {profiles_file}"));
     } else {
-        ColorOutput::info(&format!("profiles 文件已存在，保持不变: {profiles_file}"));
+        ColorOutput::info(&format!("profiles 目录已存在，保持不变: {profiles_file}"));
     }
     if ensured.registered {
         ColorOutput::success(&format!("已注册平台: {platform_name}"));
@@ -107,12 +165,10 @@ pub async fn platform_profile_init_command(
         ColorOutput::info(&format!("平台已注册: {platform_name}"));
     }
 
-    println!();
-    ColorOutput::info("下一步:");
-    println!("  1. 编辑模板: {profiles_file}");
-    println!("  2. 或创建 profile: ccr {platform_name} profile create --help");
-    println!("  3. 查看 profiles: ccr {platform_name} profile list");
-    println!("  4. 激活 profile: ccr {platform_name} profile switch <name>");
+    crate::commands::common::print_next_steps(&[(
+        "查看 profiles",
+        &format!("ccr {platform_name} profile list"),
+    )]);
     Ok(())
 }
 
@@ -161,5 +217,42 @@ mod tests {
     #[test]
     fn grok_example_and_docs_mirror_are_identical() {
         assert_eq!(GROK_TEMPLATE.as_bytes(), GROK_DOCS_TEMPLATE.as_bytes());
+    }
+
+    #[test]
+    fn ensure_profiles_file_writes_the_catalog_and_not_live_toml() {
+        let _home = crate::test_support::TestHome::new();
+        let paths = PlatformPaths::new(Platform::Claude).unwrap();
+        let first = ensure_profiles_file(Platform::Claude, "claude", CLAUDE_TEMPLATE).unwrap();
+        assert!(first.created);
+        assert!(first.path.ends_with("profiles.db"));
+        assert!(paths.profiles_db().is_file());
+        assert!(!paths.profiles_file.exists());
+        let loaded = ConfigManager::new(&paths.profiles_file).load().unwrap();
+        assert!(!loaded.sections.is_empty());
+
+        let second = ensure_profiles_file(Platform::Claude, "claude", CLAUDE_TEMPLATE).unwrap();
+        assert!(!second.created);
+        assert!(!paths.profiles_file.exists());
+    }
+
+    #[test]
+    fn concurrent_ensure_profiles_file_keeps_one_catalog() {
+        let _home = crate::test_support::TestHome::new();
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    ensure_profiles_file(Platform::Grok, "grok", GROK_TEMPLATE).unwrap()
+                })
+            })
+            .collect();
+        let results: Vec<_> = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect();
+        assert_eq!(results.iter().filter(|item| item.created).count(), 1);
+        let paths = PlatformPaths::new(Platform::Grok).unwrap();
+        assert!(paths.profiles_db().is_file());
+        assert!(!paths.profiles_file.exists());
     }
 }

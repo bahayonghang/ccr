@@ -3,10 +3,13 @@
 
 #![allow(clippy::unused_async)]
 
+use crate::application::profile_export::export_legacy_flat_catalog;
+use crate::commands::platform::profile_exchange_cmd::write_secret_export_file;
+use crate::models::Platform;
 use crate::services::ConfigService;
 use ccr_core::core::error::{CcrError, Result};
-use ccr_core::core::logging::ColorOutput;
-use std::fs;
+use ccr_core::core::logging::{ColorOutput, OutputStatus};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 /// 📤 导出配置到文件
@@ -20,43 +23,81 @@ use std::path::{Path, PathBuf};
 /// 参数:
 /// - output: 输出文件路径(默认: `ccs_config_export_<timestamp>.toml`)
 /// - include_secrets: 是否包含 API 密钥等敏感信息
-pub async fn export_command(output: Option<String>, include_secrets: bool) -> Result<()> {
+pub async fn export_command(
+    output: Option<String>,
+    include_secrets: bool,
+    platform: &str,
+    stdout: bool,
+) -> Result<()> {
+    let parsed_platform = platform
+        .parse::<Platform>()
+        .ok()
+        .filter(|p| p.supports_auth_profile());
+
+    if stdout {
+        let (mut content, _, warnings) = if let Some(p) = parsed_platform {
+            export_legacy_flat_catalog(p, include_secrets)?
+        } else {
+            ConfigService::for_platform(platform)?.export_config_with_warnings(include_secrets)?
+        };
+        for warning in &warnings {
+            let formatted = ColorOutput::format_status(
+                OutputStatus::Warning,
+                warning,
+                std::io::stderr().is_terminal(),
+            );
+            eprintln!("{formatted}");
+        }
+        if !content.ends_with('\n') {
+            content.push('\n');
+        }
+        let mut out = std::io::stdout().lock();
+        out.write_all(content.as_bytes())
+            .map_err(|error| CcrError::FileIoError(format!("写入标准输出失败: {error}")))?;
+        return Ok(());
+    }
+
     ColorOutput::title("导出配置");
     println!();
 
-    let config_service = ConfigService::with_default()?;
-
     // 加载当前配置
     ColorOutput::step("步骤 1/3: 读取配置");
-    let config = config_service.load_config()?;
-    ColorOutput::success(&format!("已加载配置,共 {} 个配置节", config.sections.len()));
+    let (content, section_count, warnings) = if let Some(p) = parsed_platform {
+        export_legacy_flat_catalog(p, include_secrets)?
+    } else {
+        ConfigService::for_platform(platform)?.export_config_with_warnings(include_secrets)?
+    };
+    ColorOutput::success(&format!("已加载配置,共 {} 个配置节", section_count));
+    for warning in &warnings {
+        ColorOutput::warning(warning);
+    }
     println!();
 
     // 确定输出路径
     ColorOutput::step("步骤 2/3: 准备导出");
     let output_path = determine_output_path(output)?;
-    ColorOutput::info(&format!("导出路径: {}", output_path.display()));
+    ColorOutput::key_value("导出路径", &output_path.display().to_string(), 2);
     println!();
 
     // 导出配置
     ColorOutput::step("步骤 3/3: 写入文件");
-    export_to_file(&config_service, &output_path, include_secrets)?;
+    export_to_file(&content, &output_path)?;
 
     println!();
     ColorOutput::separator();
     println!();
-    ColorOutput::success("✓ 配置导出成功");
-    ColorOutput::info(&format!("导出文件: {}", output_path.display()));
+    ColorOutput::success("配置导出成功");
+    ColorOutput::key_value("导出文件", &output_path.display().to_string(), 2);
 
     if include_secrets {
         println!();
-        ColorOutput::warning("⚠ 已包含敏感信息(API密钥)");
-        ColorOutput::info("提示: 请妥善保管导出文件,避免泄露");
-        ColorOutput::info("提示: 使用 --no-secrets 参数可导出不含密钥的配置");
+        ColorOutput::warning("已包含敏感信息(API密钥)");
+        ColorOutput::info("请妥善保管导出文件,避免泄露");
+        ColorOutput::info("使用 --no-secrets 参数可导出不含密钥的配置");
     } else {
         println!();
-        ColorOutput::info("✓ 敏感信息已移除");
-        ColorOutput::info("提示: 不使用 --no-secrets 可导出完整配置(包含密钥)");
+        ColorOutput::info("敏感信息已移除");
+        ColorOutput::info("不使用 --no-secrets 可导出完整配置(包含密钥)");
     }
 
     Ok(())
@@ -73,17 +114,13 @@ fn determine_output_path(output: Option<String>) -> Result<PathBuf> {
     }
 }
 
-/// 导出到文件
-fn export_to_file(
-    config_service: &ConfigService,
-    output_path: &Path,
-    include_secrets: bool,
-) -> Result<()> {
-    let content = config_service.export_config(include_secrets)?;
-
-    fs::write(output_path, content)
-        .map_err(|e| CcrError::FileIoError(format!("写入文件失败: {}", e)))?;
-
+/// 导出到文件（符号链接检查 + 0600 原子写入）
+fn export_to_file(content: &str, output_path: &Path) -> Result<()> {
+    let mut normalized = content.to_string();
+    if !normalized.ends_with('\n') {
+        normalized.push('\n');
+    }
+    write_secret_export_file(output_path, normalized.as_bytes())?;
     ColorOutput::success(&format!("已导出到: {}", output_path.display()));
     Ok(())
 }

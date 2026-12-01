@@ -5,27 +5,124 @@
 > Coordination: the executable guards referenced here are the current smoke suite; `08-22-test-contract-rebuild`
 > extends them to the full 19-document contract set (this document is co-owned with that task per its Notes).
 
-## Palette World Notes (value-level history; contracts and thresholds unchanged)
+## Native GPUI companion (2026-11-07)
 
-- `09-03-theme-token-world` replaced the palette **values** under the unchanged token names and value domains
-  (direction: 行情终端 / warm-black phosphor terminal, impeccable seed `19fe1fa0`):
-  - Neutral ramps warmed in both themes: light `#e9e4d8 / #f2eee3 / #faf7ec / #ddd5c2` (warm paper),
-    dark `#100f0c / #171410 / #1f1b14 / #2a251b` (warm black); text and border tracks warmed with them.
-  - The `clay` **accent key** now resolves to terminal amber — light `#8f650e`, dark `#f0a32b` — at all four
-    definition points (`:root`, `[data-theme='dark']`, `[data-accent='clay']`, `[data-theme='dark'][data-accent='clay']`).
-    The key was deliberately NOT renamed to `amber`: `amber → clay` already exists in the accent migration map,
-    and reintroducing an `amber` value would collide with stored-value migration. The name/color mismatch is
-    intentional and documented here.
-  - Semantic colors aligned to terminal semantics (dark: success `#5fa05a`, warning `#d9c05a`, danger `#cc5b45`,
-    info `#7d94b0`; light warning `#a07c1e` to keep hue distance from the amber accent).
-  - Antigravity platform color adopted at its four consumer surfaces (nav swatch, nav icon, platform card,
-    usage chart segment + legend): they reference `--color-platform-antigravity` instead of the Gemini blue.
-    `--color-platform-antigravity` stays layer-1 only (no `@theme inline` entry), so consumers use the
-    arbitrary-value pattern (`text-[color:var(--color-platform-antigravity)]`), same as OpenCode.
-  - Boot loader in `ccr-ui/index.html` recolored to the new world (light base `#e9e4d8`, dark base `#100f0c`,
-    dark spinner amber `#f0a32b`); the boot IIFE migration maps/whitelists are untouched.
-  - Contrast thresholds were NOT lowered to make this palette pass; all values above clear the locked gates.
+The CSS contracts below apply to `ccr-ui`. The independent GPUI client owns
+its design in `ccr-desktop/DESIGN.md` and its only token layer in
+`ccr-desktop/src/theme.rs`; do not introduce CSS variables or a second theme owner there.
 
+- `theme::hairline(mode)` is a decorative alpha separator; controls still use
+  `Palette::control` / Kit `input` for a meaningful boundary.
+- `theme::PANEL_RADIUS` is 12px. Inputs stay 8px; the outer sheet stays 20px.
+- Material (2026-11-07, task `11-07-gpui-airy-glass-material`): `theme::Material`
+  replaces the former opaque `solid_sheet`. Translucency is valid only because
+  everything behind it is the app-painted static low-frequency scene (gradient +
+  two glows drawn as transparent circles with large same-color blur shadows;
+  GPUI 0.3.9 has no radial gradient or backdrop sampling). Three rules:
+  only the scene may sit behind translucent material; the sidebar chrome and the
+  sheet are siblings, never stacked; tables, inputs, popovers and code stay solid.
+  The nav selection pill and tab well are the only documented translucent layers
+  on top of chrome/sheet. Do not use OS Mica/Acrylic/`Blurred` as a substitute.
+- Contrast tests for translucent surfaces must assert on **composited** colors:
+  both field ends, the midpoint, each glow peak, and each again under the frame
+  shadow, in light and dark. Raise surface opacity rather than darkening ink when
+  a pair fails.
+- `theme::tab_colors(mode)` / `theme::tab_selected` and
+  `shell::semantics::tab(button, selected, disabled, cx)` own the capsule tabs:
+  translucent well + highlight rim, solid selected pill with a light shadow and
+  primary ink, unselected transparent without border. Apply `tab` after the
+  ordinary button decorator. `TAB_RADIUS`, `TOOLBAR_HEIGHT` and
+  `TabColors::border` no longer exist.
+- A lens bar moved between parents (shell row ↔ page heading via `LensBar` /
+  `embed_lens`) loses Kit button focus, which is keyed by tree position. Keep a
+  stable focus handle and restore it on the next frame only if the destination
+  and lens are unchanged; drive that frame with `simulate_next_frame` in tests.
+- Production code must not name `gpui_kit::base::test_support::*` types: the
+  library only gets `test-support` via dev-dependency unification, so tests,
+  `desktop-check` and `desktop-lint` pass while `desktop-build` fails. Use
+  `gpui_kit::base::ObservedElement<_>` for `.test_support()` return types, and
+  treat `desktop-ci` (which includes the release build) as the gate, not the
+  four sub-recipes alone.
+- Pass the same disabled condition as the button decorator; selected styles
+  must preserve disabled colors rather than make a busy selector look enabled.
+- Do not rely solely on `Button::ghost().selected(true)` for selection:
+  Kit uses `secondary_active`, which previously matched the opaque sheet and
+  made the selected state disappear. Keep toggled accessibility state and
+  keyboard/focus behavior alongside the visible selected fill, ink and border.
+- Validate both theme palettes with native token contrast tests and rendered
+  selector switching/focus tests (`desktop-test`, `desktop-test-ui`). These
+  checks do not establish native pixels, OS accessibility or visual acceptance.
+- Overview exact-value rows use GPUI `.focus(...)` for the reserved 2px ring.
+  `.focus_visible(...)` additionally gates on last-input Keyboard; a MouseMove
+  can hide the ring while logical/UIA focus remains. Preserve the row's visible
+  focus independently of that modality and verify it on the actual build in
+  light/dark. Headless focus/bounds assertions do not prove painted borders.
+  Rows are newest-first and consecutive all-zero days fold into one focusable
+  row; focus handles map to displayed rows, not report days.
+- Selector builder additions can enlarge debug render stack frames even on
+  branches that return early. Windows UI threads have 1 MiB; the unchanged
+  `features::environments::tests::environment_views_fit_native_windows_stack_with_isolated_locks`
+  guard runs 27 core flows at that size with poisoned ambient locks. Isolate
+  overflowing builder blocks in private helpers and recheck the exact failing
+  child plus the full guard; do not raise `RUST_MIN_STACK`, skip children or
+  rely on the larger default test stack.
+- Status tags (2026-11-08, task `11-07-gpui-overview-sessions-mcp-redesign`):
+  `theme::Tone` (Neutral/Success/Warning/Danger/Info) and `tone_colors(tone, mode)`
+  own tag colours. Fill and edge are the ink pre-composited over the reading
+  surface (light 10%/24%, dark 18%/32%), so a tag stays opaque and never adds a
+  translucent layer to the material stack. Contract: ink on fill ≥4.5:1 for every
+  tone in both modes. The edge is decorative because a tag is not a control. It
+  only has to outline the fill more clearly than the fill itself
+  (`contrast(edge, reading) > contrast(fill, reading)`). Do not raise the edge
+  to the 3:1 control-boundary bar: a heavy outline makes a 4px tag read as an
+  outlined button and erases the shape split (4px rectangle means status, pill
+  means filter chip or button). Build tags, dots and filter chips through
+  `shell::badge` only. Kit `Tag`/`Badge` read Kit theme colours and radii from
+  outside `theme.rs`.
+- Heat map: `heat_level(level, mode)`. Level 0 is the neutral cell; levels 1–4
+  are primary over reading at 25/45/70/100%. Contrast against reading strictly
+  increases from level 0 to level 4, level 4 is ≥3:1, values above 4 clamp to 4,
+  and every cell is opaque. Bucket thresholds are linear-interpolated quartiles
+  of the non-zero days, the same algorithm the Tauri overview uses. They are not
+  fixed request counts.
+- Platform identity colours cover claude, codex, grok, antigravity/gemini,
+  opencode, kimi/kimi_code `(0xa3467f, 0xd775ae)` and pi `(0x7b56b0, 0xac88e7)`. Each needs
+  ≥3:1 graphic contrast on reading; omp stays `muted`. Guards:
+  `status_tones_keep_text_contrast_wherever_a_tag_is_placed`,
+  `heat_levels_climb_from_a_quiet_zero_cell_to_a_legible_peak`,
+  `platform_identities_keep_graphic_contrast_and_omp_stays_muted`.
+- Page geometry that depends on the content width (for example the Overview
+  rail and heat-map cell maths) derives it from `theme::sidebar_width`,
+  `scene_inset` and `content_padding`, the same helpers the shell lays out with.
+  A page must not keep its own copy of those constants: if it does, the computed
+  widths drift from the painted ones whenever the shell changes.
+- MCP and Sessions split columns own only the 3:2 size, with no padding or
+  border. Their list reading panels hug short content and cap long content at
+  the column height (`min_h_0`, internal vertical scrolling). Unselected panes
+  and empty trash also hug content; real details/editors/transcripts fill the
+  pane. Do not put unconditional `flex_1` on a shared reading-panel builder.
+  Guards: `many_mcp_entries_scroll_inside_the_content_sized_panel`,
+  `many_session_rows_scroll_inside_the_content_sized_panel`, and the existing
+  split-window tests assert the short/long/empty geometries.
+- Header/toolbar ghost actions use `semantics::ghost_button(button, disabled,
+  busy, cx)`: disabled keeps transparent fill/border, muted ink, disabled/busy
+  accessibility state and no tab stop. The global `semantics::button` keeps its
+  existing filled disabled treatment. Guard:
+  `disabled_ghost_button_keeps_its_disabled_semantics`.
+- Overview neutral sparkline bars use `theme::sparkline_neutral(mode)` with
+  graphic contrast ≥3:1 against reading in both themes; do not use a low-alpha
+  decorative hairline color for data marks.
+
+## Current palette and material world (2026-10-26)
+
+- Approved task `10-26-ccr-ui-airy-glass` replaces the former market-terminal appearance with the `style:airy-glass` CCR adaptation. See `ccr-ui/DESIGN.md` for the four solid reading palettes and parent task `design.md` for the frozen behavior boundaries.
+- The existing `clay` accent key resolves to action green (light #156f4e, dark #85d5b1), including all four root/dark/accent definition points. Preserve `amber → clay` and every other persisted migration, value domain and default. Output purple is a separate secondary role; error/warning and categorical identities remain independent.
+- AG01 is the dedicated governance owner for eight layer-1 names: `--surface-app-field-start`, `--surface-app-field-end`, `--surface-app-sheet-bg`, `--surface-app-sheet-solid`, `--surface-app-sheet-blur`, `--surface-app-sheet-border`, `--surface-app-sheet-shadow`, `--surface-app-sheet-radius`. No new Tailwind namespace or theme provider. Record token name-set differences in AG01 evidence.
+- Only the non-scrolling app sheet consumes its dedicated translucent/blur aliases. Shared shell/card/workspace/status/modal roles stay opaque. Reusing shared shell/workspace blur for the paper would silently blur unrelated sticky controls and data panels.
+- Contrast floors remain primary ≥12, secondary ≥7, muted ≥4.5 across base/elevated/surface/overlay and the actual composited paper. The all-role guard prevents apparently passing surface-only swatches from hiding weak overlay chips. Calibrate light ink and dark overlay together, retaining dark elevation order. Control/state boundaries require ≥3 where meaningful. User custom accents retain their existing heuristic contrast behavior, not a universal WCAG guarantee.
+- The sole filter lives on `.layout-shell::before`, not the actual layout container: filtering the container would create a containing block for fixed mobile navigation. Runtime counters must include generated `::before`/`::after` surfaces and exclude hidden/offscreen elements. Count-only DOM element queries can falsely report zero.
+- After changing CDP media emulation, wait until both `matchMedia` and computed sheet styles reflect the request. CDP command completion alone can precede renderer style application; a stale immediate sample is a harness race, not valid fallback evidence. Preserve the initial failed sample when correcting the harness.
+- First-paint `index.html`, critical CSS, flavor previews and macOS window background mirror the palette; bootstrap storage/font/native gating logic stays unchanged. Native mock tests do not prove macOS device rendering.
 
 ## Registered Scale Extensions
 
@@ -265,18 +362,18 @@ root.style.removeProperty('--font-sans')
 ### 1. Scope / Trigger
 
 - Trigger: adding/removing a `backdrop-filter` surface, or wiring a component to `.glass-floating` / `.glass-chrome` / `.glass-inline` in `ccr-ui/src/styles/utilities/utilities.css`.
-- Chrome and inline tiers are opaque (solid background + `blur: none`); only the floating tier keeps real blur (`blur(12px)`, bg ≥ 88% opacity, no `saturate()`).
+- All legacy tiers, including floating, are opaque with `blur: none`. Only the dedicated app-sheet role uses `blur(20px) saturate(1.15)`; it is not a floating-tier recipe.
 
 ### 2. Signatures
 
 - Tier tokens (defined per flavor in `tokens.css`): `--material-glass-floating-{bg,blur,border,highlight,shadow}`, `-chrome-`, `-inline-`.
 - Utility classes: `ccr-ui/src/styles/utilities/utilities.css` → `.glass-floating`, `.glass-chrome`, `.glass-inline`.
-- Legacy tokens `--glass-blur-*` / `--glass-bg-*` / `--liquid-glass-*` are `deprecated` (comment-tagged) and intentionally kept at their old, thin values.
+- Legacy tokens `--glass-blur-*` / `--glass-bg-*` / `--liquid-glass-*` are `deprecated` (comment-tagged) and kept for compatibility but must not produce a second blurred surface.
 
 ### 3. Contracts
 
-- Budget: at most 1 `backdrop-filter` element on screen at once (floating only); never nest glass inside glass; never put glass inside a scrolling content area.
-- Tier assignment is fixed by role: `floating` = modal/command-palette/floating panel (≤1 on screen), `chrome` = sidebar/topbar (opaque), `inline` = sticky in-page toolbars (opaque).
+- Budget: at most 1 visible computed `backdrop-filter`, on the non-scrolling app sheet only. Never blur a scrolling content row or nested surface.
+- Tier assignment: floating = solid modal/command palette, chrome = solid sidebar/topbar, inline = solid sticky toolbar. The dedicated sheet is the only translucent role. At width <960 CSS px, reduced transparency, or no backdrop-filter support, sheet alpha=1 and blur=none; preserve higher-specificity flavor resets.
 - Ordinary content cards/workspaces are **not** glass: they map to `--surface-card-*` / `--surface-workspace-*` (opaque). If a component needs depth, use elevation (border + shadow), not transparency.
 - Every place a tier's `background`/`blur` is set must have a matching reset inside the `prefers-reduced-transparency: reduce` block, including inside flavor-range overrides.
 - Don't repoint legacy `--glass-*`/`--liquid-glass-*` tokens to the new material recipes; migrate call-sites to the tier classes/tokens explicitly, one component at a time.
@@ -284,10 +381,10 @@ root.style.removeProperty('--font-sans')
 
 ### 4. Validation & Error Matrix
 
-- New `backdrop-filter` usage outside the floating tier -> breaks the ≤1 budget.
+- New `backdrop-filter` outside the app sheet -> breaks the material role contract, even if only one is visible.
 - Glass applied to a scrollable list/table row -> forbidden regardless of tier.
 - `prefers-reduced-transparency` block updates shared tokens but a flavor override sets its own copy at higher specificity -> glass survives the preference for that flavor; extend the flavor-range reset assertions.
-- Re-adding `saturate()` to a glass blur recipe -> forbidden.
+- `saturate()` on any surface other than the app sheet, or blur animation -> forbidden.
 
 ### 5. Tests Required
 

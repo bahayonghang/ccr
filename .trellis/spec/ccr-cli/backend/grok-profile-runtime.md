@@ -18,7 +18,7 @@
 - `GrokPlatform::safe_base_url_for_display(&str) -> String`
 - Cross-process operation lock resource: `grok_profile_operation`
 - Runtime path: `$GROK_HOME/config.toml`, default `~/.grok/config.toml`
-- CCR profile path: `<CCR_ROOT>/platforms/grok/profiles.toml`
+- CCR profile catalog path: `<CCR_ROOT>/platforms/grok/profiles.db` (legacy migration path: `<CCR_ROOT>/platforms/grok/profiles.toml`)
 
 ## 3. Contracts
 
@@ -206,6 +206,26 @@ platform.validate_profile(&profile)?;
 The decoder preserves patch semantics; the domain validator retains the
 third-party required-model invariant.
 
+## Scenario: same-name re-apply
+
+### 1. Scope / Trigger
+
+- Trigger: `GrokPlatform::update_profile_versioned_with_policy` when the edited profile is already `Active`.
+- `update_profile_versioned` keeps `ApplyPolicy::IfRenamed` and does not re-apply a same-name edit.
+
+### 2. Contracts
+
+- `ApplyPolicy::IfCurrent` saves the profile, then calls `apply_profile_locked` for a same-name active edit. Apply failure returns `GrokProfileUpdateOutcome::UpdatedApplyFailed` and does not pretend the runtime changed. The catalog edit remains, matching `RenameApplyFailed`.
+- `ApplyPolicy::Never` does not rewrite `config.toml`. Renaming the active profile with `Never` is rejected before the catalog write.
+- Disabling an `Active` profile is rejected before the write for `IfCurrent` and `Never`.
+- After a successful destination apply, rename cleanup may delete the source even when both profiles share a runtime shape. The destination pointer is the activation authority. Ordinary `delete_profile` still fail-closes on runtime equality.
+
+### 3. Wrong vs Correct
+
+Wrong: treat `UpdatedApplyFailed` as a successful edit, or delete the source while the runtime still names it and the pointer has not moved.
+
+Correct: return `UpdatedApplyFailed` with the saved name, and delete the source only after the destination apply has moved the pointer.
+
 ## Scenario: Grok CLI Profile Surface
 
 ### 1. Scope / Trigger
@@ -216,9 +236,9 @@ third-party required-model invariant.
 ### 2. Signatures
 
 - `Commands::Grok { action: Option<GrokAction> }`
-- `GrokProfileAction::{Current,List,Switch,Create,SetField,Enable,Disable,Delete,Off}`
-- Create-only fields: `api_backend: Option<String>`, `api_key: Option<String>`,
-  `env_key: Option<String>`, `context_window: Option<u64>`, and
+- `GrokProfileAction::{Help,Open,Init,Current,List,Switch,Create,SetField,Edit,Export,Import,Enable,Disable,Delete,Off}` (`SetField` is `hide = true`; the 13 public actions match Claude and Codex)
+- Create fields: `api_backend: Option<String>`, `api_key_stdin: bool` (visible alias `auth-token-stdin`), hidden legacy `api_key: Option<String>` (hidden alias `auth-token`),
+  `env_key: Option<String>`, `context_window: Option<u64>`,
   `supports_backend_search: Option<bool>`, and
   `reasoning_effort: Option<String>`.
 - Editable platform-data fields: `api_backend`, `api_key`, `env_key`,
@@ -226,8 +246,9 @@ third-party required-model invariant.
 
 ### 3. Contracts
 
-- The supported command path is `ccr grok profile ...`; retired
-  `ccr platform switch/profile` commands continue to return migration errors.
+- The supported command path is `ccr grok profile ...`; the deprecated
+  `ccr platform switch/current/info/init/profile` subcommands have been removed
+  from the Clap parser tree (returning Clap unknown-subcommand errors).
 - `api_backend` persists as a lowercase string, `api_key` as one non-empty
   string, `env_key` as one environment-variable-name string, `context_window`
   as a positive integer (integer JSON, whole-number JSON floats from the Tauri

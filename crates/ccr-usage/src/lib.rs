@@ -7,11 +7,12 @@
 mod capabilities;
 mod db;
 mod error;
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures;
 mod insights;
 mod paths;
 mod queries;
+pub mod snapshot;
 mod source;
 mod timezone;
 
@@ -22,7 +23,7 @@ pub use capabilities::{
 };
 pub use db::{
     Dashboard, DiagnosticsPayload, LogsPage, LogsQuery, QueryFilter, ReportTimezone,
-    SourceDiagnostics, build_filter, open_dashboard,
+    SourceDiagnostics, SourceProjection, UsageRecordContext, build_filter, open_dashboard,
 };
 pub use error::UsageError;
 pub use insights::{
@@ -33,7 +34,7 @@ pub use paths::{AppPaths, discover_llmusage_paths};
 pub use queries::{
     DailyTrendDto, HeatmapPoint, HomeOverviewPayload, HomeOverviewPlatformStats,
     HomeOverviewSeriesItem, HomeOverviewSummary, ModelBreakdown, OverviewPayload, ProjectBreakdown,
-    ProviderBreakdownDto, SourceBreakdownDto, TaggedProviderBreakdown, TokenSummary,
-    UsageRecordDto, generated_at,
+    ProviderBreakdownDto, RecordedCost, SourceBreakdownDto, TaggedProviderBreakdown, TokenSummary,
+    UsagePeriodSummary, UsageRecordDto, generated_at,
 };
 pub use source::{SourceKind, canonical_source_id, parse_source_filter, platform_scope_label};

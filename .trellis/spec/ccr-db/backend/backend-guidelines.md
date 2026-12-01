@@ -30,6 +30,15 @@ Use `rusqlite` and `r2d2_sqlite` through `DbPool`. Pool construction and PRAGMAs
 
 The Tauri app initializes `~/.ccr-ui/ccr-ui.db` through `initialize_app_pool()`: one pool (max_size=8) is created, migrations run once, and the SAME instance is registered as `GLOBAL_POOL` and returned for `AppState.db_pool`. Never open a second pool on `ccr-ui.db`. Usage archive uses a separate pool via `create_usage_archive_pool()`.
 
+Explicit embedding/fixture initialization uses `initialize_app_pool_at(path,
+migration_home)`, which refuses an already-bound global pool and returns that
+same newly registered instance. `create_app_pool_at` creates an independent
+captured pool without registration. `create_usage_archive_pool_at(path,
+migration_home, legacy_ui_path)` keeps the archive separate and passes both
+legacy roots to the existing migration owner without resolving HOME. Preserve
+ordinary wrapper behavior; exercise process-global registration in an isolated
+subprocess instead of resetting the singleton or serializing the full suite.
+
 Repository/manager code reaches the database either through the global-path free functions `with_connection`/`transaction`, or through an injected `DbAccess` handle (`Global` | `Pool(DbPool)`, same `DbError` surface). Managers that need unit tests should take `DbAccess` (constructor keeps a `Global` default so callers don't change); see `ccr-checkin` `AccountManager::with_db` for the pilot pattern.
 
 Usage archive storage lives under `~/.ccr/analytics/usage.db`, honoring `CCR_DATA_DIR`/`CCR_ROOT`. Desktop UI state uses `~/.ccr-ui/ccr-ui.db`.
@@ -204,4 +213,78 @@ not merely that a backfill loop returned.
 
 ```rust
 // 加载定价表
+```
+
+## Scenario: Checked monitoring persistence and failed COMMIT
+
+### 1. Scope / Trigger
+
+- Changing `LogPersistenceService`, its checked monitoring consumers, or
+  `log_repo::insert_logs_batch`.
+
+### 2. Signatures
+
+- `LogPersistenceService::with_db(config, DbAccess)` captures the database for
+  every operation; `new(config)` retains the ordinary Global default.
+- `append_entry_checked(&MonitoringEntry) -> LogPersistenceTicket` and
+  `force_flush_checked() -> LogFlushReceipt` supplement the existing unit APIs.
+- `LogPersistenceTicket::{entry_id, state}` identifies one submitted entry;
+  states are Buffered, Attempting, Committed and Failed with an attempted flag.
+
+### 3. Contracts
+
+- Queue admission is not persistence. A ticket becomes Committed only after
+  the repository's successful COMMIT. Pool checkout failure is not a database
+  attempt; a transaction error is an attempted failure.
+- Ordinary append/flush calls can flush mixed ordinary/checked batches. They
+  must update the same per-entry tickets. Consumers attribute their own IDs,
+  not the whole mixed batch receipt, and account each terminal ticket once.
+- A flush receipt's remaining buffer is not proof that another drained batch
+  has finished. Retain and join real I/O before declaring a run terminal.
+- Preserve threshold, capacity, failure-drop and INSERT OR REPLACE behavior.
+  Pending tickets fail when their owner drops; already terminal results stay
+  terminal. Captured Pool access never falls back to Global.
+- On INSERT **or COMMIT** error, attempt ROLLBACK before returning the original
+  SQLite error. A failed COMMIT may leave the pooled connection in a transaction.
+  Rollback remains best effort; do not claim recovery from catastrophic I/O.
+
+### 4. Validation & Error Matrix
+
+- Pool unavailable -> Failed(attempted=false), zero committed.
+- Transaction/COMMIT error -> Failed(attempted=true), zero committed; failed
+  rows cannot leak into a later successful batch.
+- Ordinary caller flushes a mixed batch -> checked tickets still resolve.
+- Flush still executing -> Attempting remains observable until actual I/O ends.
+
+### 5. Good/Base/Bad Cases
+
+- Good: caller retains its ticket through ordinary threshold flush and counts
+  Committed once after successful COMMIT.
+- Base: ordinary unit callers keep their existing behavior and signature.
+- Bad: count an append invocation, a drained buffer or the whole mixed receipt
+  as the checked run's durable rows.
+
+### 6. Tests Required
+
+- `cargo test -p ccr-db log_persistence -- --skip export_bindings`, default
+  parallelism: mixed threshold/unit final flush, failure/drop, isolated Global
+  failure, and real owned SQLite lock with Attempting until joined I/O.
+- `checked_commit_failure_rolls_back_before_reusing_the_connection`: a temporary
+  DELETE-journal database plus a reader lock forces real COMMIT BUSY; assert the
+  original error, restored autocommit, failed IDs absent and later batch clean.
+- Strict all-target/all-feature Clippy and affected desktop adapter checks.
+
+### 7. Wrong vs Correct
+
+```rust
+// Wrong: COMMIT can fail while the transaction is still active.
+conn.execute_batch("COMMIT")?;
+```
+
+```rust
+// Correct: preserve the original error and release the failed transaction.
+if let Err(error) = conn.execute_batch("COMMIT") {
+    let _ = conn.execute_batch("ROLLBACK");
+    return Err(error);
+}
 ```

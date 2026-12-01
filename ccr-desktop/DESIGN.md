@@ -1,0 +1,582 @@
+---
+name: CCR GPUI Desktop
+description: 轻盈玻璃原生工作台，静态天青至长春花蓝紫光场、并列的半透明导轨与纸面、实色阅读面与清晰的蓝色操作。
+colors:
+  primary: "#1F6CB0"
+  secondary: "#F3F6FB"
+  surface: "#FFFFFF"
+  neutral: "#E8EEF6"
+  elevated: "#F3F6FB"
+  text: "#1B2633"
+  text-muted: "#5A6878"
+  border-subtle: "#CCD6E3"
+  border-control: "#76808D"
+  focus: "#0A1F3D"
+  success: "#166534"
+  warning: "#92400E"
+  danger: "#B91C1C"
+  primary-dark: "#82C0FF"
+  secondary-dark: "#141E2B"
+  surface-dark: "#18222F"
+  neutral-dark: "#0E1520"
+  elevated-dark: "#141E2B"
+  text-dark: "#EAF0F7"
+  text-muted-dark: "#9DAABA"
+  border-subtle-dark: "#33415A"
+  border-control-dark: "#717C8B"
+  focus-dark: "#A9D2FF"
+  success-dark: "#86EFAC"
+  warning-dark: "#FCD34D"
+  danger-dark: "#FCA5A5"
+  # 材质：仅覆盖应用自绘的静态低频场景；8 位十六进制末两位为 alpha。
+  scene-start: "#E8F1FF"
+  scene-end: "#ECEBFB"
+  scene-glow-sky: "#C7DCFB8C"
+  scene-glow-periwinkle: "#D9D6F68C"
+  chrome: "#FFFFFF94"
+  sheet: "#FFFFFFC2"
+  highlight: "#FFFFFFCC"
+  tab-well: "#E8EEF6B3"
+  scene-start-dark: "#0E1A2B"
+  scene-end-dark: "#1A1C38"
+  scene-glow-sky-dark: "#1C3A6380"
+  scene-glow-periwinkle-dark: "#2F2C6680"
+  chrome-dark: "#10192B94"
+  sheet-dark: "#141E2ED6"
+  highlight-dark: "#FFFFFF14"
+  tab-well-dark: "#0E152099"
+  info: "#0E6D7A"
+  info-dark: "#6FD6E6"
+  # 平台身份：只用于 8px 圆点、2px 细线与图表系列；omp 等未列来源回落 text-muted。
+  platform-claude: "#A15840"
+  platform-codex: "#547458"
+  platform-grok: "#726985"
+  platform-antigravity: "#617081"
+  platform-opencode: "#735F52"
+  platform-kimi: "#A3467F"
+  platform-pi: "#7B56B0"
+  platform-claude-dark: "#E3987B"
+  platform-codex-dark: "#89BD91"
+  platform-grok-dark: "#B9ABD7"
+  platform-antigravity-dark: "#A9C1DC"
+  platform-opencode-dark: "#C9B6A8"
+  platform-kimi-dark: "#D775AE"
+  platform-pi-dark: "#AC88E7"
+  # 状态标签、热力图与 tonal tab 填充由 ink/primary 按 alpha 预合成到 surface，结果不透明：
+  # 标签 fill light 10% / dark 18%，装饰 edge light 24% / dark 32%；热力图 1-4 档 25/45/70/100%；
+  # 分段胶囊 / 平台 tab / 筛选 chip tonal 填充（hover/pressed/selected）：light 5/9/13%（#F4F8FB / #EBF2F8 / #E2ECF5），dark 6/11/16%（#1E2B3B / #243346 / #293B50）；
+  # 侧栏行 tonal tint（叠于 chrome，不算第二层材质）：light 2/4/6%，dark 6/11/16%。
+typography:
+  h1:
+    fontFamily: "platform-system"
+    fontSize: 20px
+    fontWeight: 600
+    lineHeight: 1.3
+  body-md:
+    fontFamily: "platform-system"
+    fontSize: 14px
+    fontWeight: 400
+    lineHeight: 1.5
+  label-caps:
+    fontFamily: "platform-monospace"
+    fontSize: 12px
+    fontWeight: 400
+    lineHeight: 1.5
+  display-kpi:
+    fontFamily: "platform-system"
+    fontSize: 32px
+    fontWeight: 600
+    lineHeight: 1.2
+    fontFeature: "tnum"
+  numeric-md:
+    fontFamily: "platform-system"
+    fontSize: 24px
+    fontWeight: 500
+    lineHeight: 1.2
+    fontFeature: "tnum"
+  sourceScale: "12/14/16/20/24/32"
+  weights: "400, 500, 600"
+rounded:
+  sm: 4px
+  md: 8px
+  panel: 12px
+  pill: 9999px
+  capsule: 20px
+  surface: 20px
+spacing:
+  sm: 4px
+  md: 8px
+  sourceScale: "4/8/12/16/24/32"
+---
+<!-- design-md: entry=style:airy-glass; palette=sky (primary blue #1F6CB0 / #82C0FF); adaptation=.trellis/tasks/10-17-gpui-desktop/research/airy-glass-plan.md -->
+<!-- customized: CCR native app shell, system fonts and CJK fallback, light/dark semantic contrast, compact data layouts, keyboard/IME states, event-driven performance budgets; palette customized in-place (without apply --force to preserve page contracts): primary blue taken from design-atlas style:airy-glass sky palette (#1F6CB0 light / #82C0FF dark), while the scene field endpoint replaces sky's pale green (#E5F3E7 / #0B1F10) with periwinkle blue-purple (#ECEBFB / #1A1C38) to maintain a unified cool blue-glass family matching the blue CCR mark without green cast, and info shifts to cyan-blue (#0E6D7A / #6FD6E6) for hue separation from primary. -->
+
+## Overview
+
+视觉主张：静态 160deg 天青至长春花蓝紫光场之上，并列漂浮半透明侧栏导轨与带亮边的纸面；表格、输入和弹层等阅读面保持实色，由文字层级和对齐关系建立秩序。内容主张：先定位环境与平台，再显示真实状态，最后在当前上下文完成操作。交互主张：键盘与高频动作即时响应，指针按压给出短反馈，没有装饰性持续动画。
+
+用户是同时管理多个 AI CLI 平台、配置和用量的桌面开发者。设计签名是清晰的主列表与详情区、等宽数据列和克制的蓝色主操作，不用市场终端琥珀条或同形指标卡墙。原有 Tauri DESIGN.md 不变，新目录是独立产品设计根。
+
+采用已批准的 style:airy-glass 增量合同，与 Tauri 共享工作台语言；保留原生系统字体和密度。主题默认跟随系统，用户可选 light/dark；两主题均必须验收。生产栈为 GPUI，样式策略是 Rust 语义 token -> GPUI Kit Theme，不使用 CSS/Tailwind 或第二主题系统。
+
+## Colors
+
+主操作和链接使用蓝色（light #1F6CB0 / dark #82C0FF，取自 design-atlas `style:airy-glass` `sky` 色板），主操作有独立的对比文字色（light #FFFFFF / dark #0B1524）。明确输出使用紫色（light #6D4BD6 / dark #B9A4F4）。info 状态语调向青蓝偏移（light #0E6D7A / dark #6FD6E6），与主操作蓝拉开色相，避免状态标签被误读为按钮。选中背景保持克制的冷调蓝灰实色阶（light overlay #E4ECF5 / dark overlay #202C42），平台身份为小图标与文字，不给整个页面染色。success/warning/danger 仅表示真实状态，始终配文字或图标。上涨/下降不是成功/失败，不默认使用红绿。
+
+reading 是列表/输入的实色工作区，chrome 是侧栏导轨的半透明材质，sheet 是主纸面的半透明材质，elevated 是纸面的实色参照色，overlay 是实色弹层；neutral 仍是实色中性色阶，供页内 hover/读数井使用。使用色阶与空间分区，border-subtle 仅装饰分隔；需要表达控件边界时必须用 border-control。focus 独立取 light #0A1F3D、dark #A9D2FF。Kit 组件按钮将该色以 50% 透明度画在背景上，状态栏等自绘控件使用实色边框。两种绘制路径均以最终可见的焦点环达到 3:1 为准。
+
+装饰 hairline 使用 border-subtle 的 light 24% / dark 35% alpha；需要辨识的输入与禁用 tab 边界仍使用不透明 border-control。分段控件是内容宽度胶囊：tab-well 半透明凹槽容器加 1px highlight 亮边，内部选项与平台文字 tab、筛选 chip 及全局设置左侧分页 tab 统一采用 Gemini 式主色调 tonal 填充——以 primary 预合成到不透明 reading（`surface`）上的实色填充（light hover 10% `#E9F0F7` / pressed 12% `#E4EDF6` / selected 14% `#E0EAF4`；dark hover 6% `#1E2B3B` / pressed 11% `#243346` / selected 16% `#293B50`），不增加半透明材质层；选中项无投影、无边框，配 primary 墨水，未选中项透明无边框，hover / pressed / 选中的 tonal 强度在 `surface`、`sheet` 与全部 `tab-well` 合成样本上均单调递增。选中与未选中保持同一字重（500），切换时不引起文字宽度跳动；禁用态保持不透明 border-control 边界与 muted 填充/文字，选中样式不覆盖禁用色。主色墨水与正文在三态 tonal 填充上均 ≥4.5:1，独立焦点环（含 Kit 半透明外环与 2px 实色环）≥3:1；选中态由 tonal 填充、主色墨水与 toggled 语义共同表达。
+
+状态语调（`theme::tone_colors`）共 neutral / success / warning / danger / info 五种，ink 分别取辅助文字与对应状态色。fill 是 ink 在 light 10% / dark 18%、edge 是 ink 在 light 24% / dark 32% 预合成到 reading 的不透明色，不构成额外半透明层，所以标签放在阅读面或纸面上文字都只落在 fill 上：ink 对 fill ≥4.5:1。标签不是控件，由文字识别状态，edge 与 hairline 同属装饰描边，不适用控件边界 3:1；描边加重会让标签读作可点击的描边按钮，削弱“直角标签不可点、pill 可点”的形状区分。平台身份色覆盖 claude / codex / grok / antigravity（gemini）/ opencode / kimi（kimi_code）/ pi，omp 及其他未列来源回落 muted；基础身份色用于 8px 圆点、2px 细线与图表系列。下文的配置方案卡和 Antigravity 工作台卡使用独立的平台卡片色板。活动热力图（`theme::heat_level`）共 5 档：0 档是实色 neutral 格，1–4 档是 primary 以 25/45/70/100% 预合成到 reading 的不透明色，对 reading 的对比度逐档递增，第 4 档 ≥3:1。
+
+半透明面按合成后的颜色验收。分别在渐变两端和中点叠加无光斑、天青峰值及长春花蓝紫峰值，计算正文 ≥12:1、次要正文 ≥7:1、弱化文字、主色和状态文字 ≥4.5:1、关键控件边界与焦点 ≥3:1。外阴影只覆盖框架之外。禁用文字保留可读对比度，通过禁用交互、图标与语义状态降低强调，不统一透明化整组内容。语义色中的绿色/橙色已调暗以满足浅色正文对比度；主操作蓝来自 design-atlas `style:airy-glass` `sky` 色板，光场末端由 `sky` 淡绿（浅 `#E5F3E7` / 深 `#0B1F10`）改为长春花蓝紫（浅 `#ECEBFB` / 深 `#1A1C38`）以保持单一蓝色族并消除绿底，冷调蓝灰中性阶与微调后的浅色 overlay（`#E4ECF5`）共同守住全部合成对比度门槛。
+
+## Typography
+
+| 角色 | 字号 / 字重 | 用法 |
+| --- | --- | --- |
+| 页面标题 | 20 / 600 | 页面主标题，每屏一个 |
+| 分区标题 | 16 / 600 | 列表或编辑分区 |
+| 正文/控件 | 14 / 400 或 500 | 文案、按钮、输入 |
+| 元信息/数据 | 12 / 400 | 时间、版本、辅助信息 |
+| 主要数值 | 24 / 500 | 仅有明确分析价值时使用 |
+| 主读数 | 32 / 600 | 运行概览 KPI 带中的成本，每屏最多一个 |
+
+Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系统 fallback；macOS 用系统 UI 字体与 PingFang；Linux 用可用系统 sans 与 Noto CJK fallback。读数与精确值表的数字使用系统 UI 字体并开启 OpenType `tnum`（`theme::tabular_figures()`），不用带斜杠零的 mono；Windows 上 Segoe UI Variable 的“1”默认是比例宽，`tnum` 后与其他数字同宽，已用真实 DirectWrite 整形确认（`.trellis/tasks/11-07-gpui-airy-glass-material/research/numeric-font-probe.md`），原生像素与 macOS/Linux 未验收。代码、路径与命令文本仍用系统 mono（Consolas / Menlo / DejaVu Sans Mono 等）。GPUI 字体选择不是 CSS 字符串，按 OS 和可用字体配置 text system，再实测 CJK fallback。
+
+使用系统字体是为避免启动字体下载和大字体资源；不打包商业字体。标签不强制英文大写；中文不加宽字距。20px 标题字距 -0.012em，14px 正文字距 0。数值右对齐，label 左对齐；无数量时显示“暂无数据”或不适用状态，不能用假零填充。
+
+全局设置允许分别选择界面字体、代码/等宽用途字体及各自字号。默认沿用系统 UI 14px 与 mono 12px；界面基准范围 12–20px，mono 范围 11–20px，步长 1。正文、标题、元信息与读数按界面基准保持原比例；代码/日志/路径与源码编辑区使用独立 mono 字号。固定/虚拟数据行容纳两套字号，实际行高与虚拟列表步幅保持一致；图标和窗口几何不随文字等比放大。
+
+两个可搜索字体下拉共享 GPUI text system 本机可用家族目录，每进程缓存一次，不在 render 中枚举，不下载字体。不将目录宣称为完整等宽分类；代码用途保留对齐预览。缺失字体保留请求值并明确提示系统回退。四项偏好独立写入 GPUI 偏好文件，旧版缺字段沿用默认；主题切换、系统明暗变化与窗口保存不得重置它们。恢复默认只作用于字体和字号，保存失败明确说明本会话生效但未保存。字体目录、实际 face、CJK fallback 与 tnum 效果分别验证，不以请求字体日志代替真实渲染证据。
+
+## Layout
+
+默认窗口 1280×800 logical px，最小 960×640。无营销 hero、插画背景或页脚 CTA。侧栏 216px，页内分段胶囊行无边框、无固定高度，底部任务状态区 28px；主内容 padding 24px，窄窗 16px。间距来自 4/8/12/16/24/32。
+
+侧栏上方是产品名和工作台状态，功能分组为运行概览、配置中心、平台、工具、设置。默认首页是运行概览：先看本机是否已连上用量库和会话归档，再看该窗口内已经读到的请求、token、成本和会话，最后是可执行的下一步。平台井只在读取成功后出现；某个来源没有记录就显示无记录，库不存在或查询失败时不铺零值。会话未索引写“未索引”，不把归档里的未知写成 0。工作台初次进入使用浅色，让天青到长春花蓝紫的场景成为第一眼；设置里仍可改回跟随系统或深色。这些读数井是实色，不是嵌套玻璃，也不是营销卡片墙。
+
+运行概览自上而下：
+
+1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（Overview / Monitoring）在左，整页作用的 7D/30D/90D 范围胶囊与刷新在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写新鲜度 `Last successful sync MM-DD HH:mm / 上次成功同步 MM-DD HH:mm`（报告时区）。llmusage 只记录成功的同步；失败的同步仍可能导入部分数据，所以只陈述成功时间，不据此推断哪些日期“未导入”。最后一次成功同步的本地日期早于报告截止日，或没有成功记录（写“未记录成功同步”）时算过期，文字旁加 warning 圆点，有成功记录时说明“同步成功前，较新的用量可能缺失”；无成功记录时只显示圆点和“未记录成功同步”。圆点 tooltip 使用对应的新鲜度说明。刷新为 refresh-cw 图标加文字的 ghost 按钮；安装动作写“安装或更新 llmusage”。平台 sparkline 非峰值柱使用中性冷灰（浅色 #8792A1 / 深色 muted #9DAABA），对阅读面对比度 ≥3:1 且浅色与各平台峰值色（含 Antigravity #617081）保持 ≥1.5:1 明度分离。
+2. **KPI 带**：一张实色面板内 4 栏，以 hairline 分隔，不做同形卡片墙。成本为主读数（32/600），请求、Token、会话为 24/500；12px muted 标签在上，12px 说明在下，只用已有数据（窗口天数、全历史）；派生的“日均 = 总量 ÷ 窗口天数”必须标“日均 / avg”。成本不可用显示“–”与原因，会话未索引/不可用显示文字状态（16px）与原因。窄宽（< 1040）改为 2×2。
+3. **平台带**：只有存在逐日记录的平台单独成格（2px 身份色顶线、中性 sparkline、峰值身份色、请求/Token 读数）；无记录或无逐日明细的来源合并为一格“其他来源”，逐行写“名称 · 原因”，有总数时保留真实总数，不铺 0。窄宽横向滚动，不换行；滚轮按轴隔离，竖向滚轮落于平台带仍只滚整页、横向滚轮不带动整页纵滚。
+4. **主列 + 右栏**：右栏宽 = 内容宽 × 24%，取 8 的倍数后限制在 280–360px，主列占其余宽度。主列依次是逐日请求图（含可展开的精确值表，图表面板不伸展；表内存在轴向溢出时该方向滚轮留在表内不双层滚动整页）与活动面板；右栏依次是下一步操作、近 7 日对比、数据源（配置状态、报告截止、上次同步、过期说明、图表来源活跃日覆盖）。等高规则：两列 stretch，每列只有最后一个面板吸收多余高度（活动 / 数据源）：活动面板的内容块垂直居中，数据源内容顶对齐、脚注贴底，吸收的高度只表现为面板内部间距，不形成死区。全部来自同一次报告，不新增查询。
+5. **首屏之下的洞察行**：请求分布（Hourly / Weekday 胶囊）与排行（Models / Projects / Agents 胶囊，前 8）两个面板 1:1 等高。
+
+窄宽（< 1040）整页单列：内容 padding 16px，KPI 2×2，右栏排到主列之下，洞察行堆叠，平台带与热力图各自在面板内横滚，整页不横向滚动。
+
+运行概览的模块规则：
+
+- **活动面板**：标题“Activity”，口径“Last 53 weeks · since YYYY-MM-DD”（起点在一年前，保留年份，避免被读成本月）。53 周 × 7 天网格，周一在上，只标周一/周三/周五；晚于报告截止日的格子不画。格子 = clamp(floor((主列宽 − 2 边框 − 32 内边距 − 28 星期标签列 − 52×2 格间距) / 53), 8, 14)，算出小于 8 时取 8 并在面板内横滚，星期标签列固定不动，默认露出最新一周，竖向滚轮仍只滚整页。色阶用 `theme::heat_level`，按非零日的四分位分 1–4 档。全部 53×7 色块合并在单个 `Canvas` 内一次绘制（不生成逐格布局/无障碍节点），鼠标悬停在有记录格上时按坐标 O(1) 命中显示 tooltip（`YYYY-MM-DD · N requests`），空格与未来格不弹 tooltip。摘要写活跃天、当前连续、最长连续、最忙日，与网格同一 53 周口径；热力图宽 + 200 不超过面板内宽时放在网格右侧，否则放在下方。图例 Less ▢▢▢▢▢ More 紧贴网格下方并与网格右缘对齐（堆叠时摘要排在图例之后）。活动面板为与右栏等高吸收的余量均分在内容块上下（内容块垂直居中），不让图例沉底悬空、也不在面板底部留一整块空白。网格容器的无障碍标签就是摘要句。53 周内没有记录时写“No requests in the last 53 weeks”，不铺 0 格；投影读取失败时用虚线空态面板说明原因。
+- **近 7 日对比**：行是 Requests / Sessions / Active days，列是 Last 7、Prior 7、Change（近 7 日 / 前 7 日 / 变化），表头同一句式。变化用中性墨色的上下箭头或“=”加百分比，不用红绿；前期为 0 而本期不为 0 时写“new”，不出现除零。会话归档不可用写“不可用”，未索引写“未索引”，都不写 0。
+- **请求分布**：Hourly（24 柱）/ Weekday（7 柱，周一在前）胶囊，高度 160px，中性柱加 primary 峰值柱，说明写“Peak 14:00 · N requests · All history”。全为 0 时画虚线基线加文字。
+- **排行**：Models / Projects / Agents 胶囊，取请求数大于 0 的前 8 行。名称单行省略并带 tooltip；Projects 显示路径末段，Agents 用平台显示名。行高 28px，比例条中性底、primary 填充，以当前榜首为满格；数字 tnum 右对齐。无行时写“No records”。
+- **口径**：KPI 与逐日图跟随页面范围胶囊；活动面板标 53 周；分布与排行标 All history；对比固定是近 7 日与前 7 日。不同口径的读数必须写明，不能放在同一口径标题下。全平台聚合数据不用平台身份色。
+
+主列表与详情默认 3:2，列表至少 360px，详情至少 320px；空间不足时详情转为内容区内单页 drill-in，带明确返回操作，不把普通溢出塞进 modal。列表行单行 36px / 两行 56–60px，表头 32px，表格独立滚动；不要让整个窗口横向滚动。分页与 virtualization 必须保留键盘选择和 stable ID。
+
+MCP 管理页自上而下：
+
+1. **页头一行**：左侧是唯一 h1“MCP 管理”和外壳 lens 胶囊（MCP Manager / Configuration converter）；右侧是“重新读取”（ghost，refresh-cw）和“添加服务器”（primary，plus），空间不足时整组换行。下一行是 12px muted 描述，只写一句。平台内 MCP 不带全局胶囊，平台 tab 与唯一 h1 由外壳承载。
+2. **工具栏**：左侧是 `badge::search_field`，placeholder 写“Search name or command / 搜索名称或命令”，按名称或命令做不区分大小写的子串匹配；其后是平台胶囊“All n | Claude Code n | Codex n | Antigravity n”。右侧是“预设”（star）和“批量与同步”（gallery-vertical-end）两个 ghost 按钮。平台计数在搜索之前按 catalog 计算，只列有条目的平台，项目文件来源计入 Claude Code。平台胶囊与搜索取交集，两者都过滤掉全部条目时，用虚线空态说明，并给出“清除搜索与平台”。平台作用域下不显示平台胶囊。
+3. **来源健康条**：每个来源文件一个不可交互的 22px、4px 角 chip，内容是“指示符 + 短名 · 读数”。完整原句同时作为 aria label 和 tooltip；窄宽时在条内横向滚动。
+   - 有条目：success 实心圆点加条目数。
+   - 空：muted 实心圆点加“none”。
+   - 未找到：空心圆点。
+   - 未读取：空心圆点加虚线边；Grok 写“not listed”。
+   - Invalid：triangle-alert，warning 语调；Unreadable：circle-alert，danger 语调。
+4. **主体**：窗口宽度 ≥ `SPLIT_WIDTH`（1200）时，列表与 pane 按 3:2 并排，间距 16，列表 ≥ `LIST_MIN_WIDTH`（360），pane ≥ `DETAIL_MIN_WIDTH`（320）。外层列只负责尺寸，不带内边距和描边，实色阅读面板放在列内；列表与空态按内容收紧，超过可用高度时面板内滚动，实际详情继续填满。原因是 flex 基准为 0 时，taffy 会把条目自身的 padding + border 抬进基准，比例就不再是 3:2。
+   - catalog 没有条目时，宽窗也只放列表列的空态面板，不并排第二块空面板。
+   - pane 的内容按优先级决定：批量 > 编辑器 > 来源选择 > 预设 > 选中详情 > 空态。宽窗未选中时，pane 是虚线空态，汇总 catalog 读到的条数。不自动选中第一项；筛选让选中项不可见时，详情随之消失。
+   - 窄窗 drill-in：pane 有内容时只渲染 pane，否则只渲染列表。进入 pane 后，焦点在下一帧移到 pane 的第一个控件。详情顶部有“返回列表”，返回后焦点回到原来的行。预设与来源选择用标题旁的“取消”，编辑器与批量用各自的关闭按钮。离页或重新读取后，延迟的焦点回调不再执行。
+5. **列表行**：56px 两行（`MCP_ROW_HEIGHT`），左侧 16px 传输图标：square-terminal 表示 stdio，globe 表示只有 URL。
+   - 第一行：14/500 名称，单行省略并带 tooltip；右侧是平台身份圆点加平台名。
+   - 第二行：12px muted。先是命令（mono，省略并带 tooltip），只有 URL 时写“URL set (hidden)”；再接作用域“User”或“Project · 末段目录名”，完整项目键放在 tooltip。参数不显示。
+   - 标签只在异常时出现：Disabled 表示 `disabled = true` 或 `enabled = false`，warning 语调，带 ban 图标；Read-only 表示这里不能写入的旧来源，neutral 语调，带 eye 图标。
+   - 行的 aria label 是“平台 · 名称 [· disabled in the file] · 作用域 · 传输 [· read-only here]”。
+6. **详情**：
+   - 头部：40px 方块（primary 10% 底）里放传输图标；眉题是“平台 · 来源文件 · 作用域”（12 muted）；名称 20/600。
+   - 操作行：“复制到…”、“编辑”、“删除”统一无图标，删除用 danger 文字，可换行。只读来源不给操作，只显示 eye 图标和一句说明。
+   - 键值网格：标签在上，值在下；两列，窄时单列。字段依次是 Transport、Source、Command（mono，占整行，因为常是长路径；放在半宽单元格里会折成多行，把后续字段挤到折叠线以下）、URL（Set (hidden) / Not set）、Arguments（Set (hidden) / Not set）、Scope（项目键用 mono 并占整行）、State。State 写文件里 disabled / enabled 的原文，只有原文用 mono；未设置时用正文字体写“文件中未设置”。
+7. **pane 内的其他内容**：
+   - 预设行 56px：名称加一行描述和标签，单行省略，tooltip 补全；需要密钥时，用 warning 标签写出环境变量名。
+   - 来源选择：“目标来源”和“项目目录”都有可见字段标签；项目目录输入框的 placeholder 是“Absolute path (optional) / 绝对路径（可选）”。
+   - 批量：两种模式是 `semantics::tab` 胶囊。预设、来源、目标和“替换已有条目”都是 `badge::filter_chip`，未选中时有 control border；预设组上方显示 12px muted“预设”，替换开关归入“选项”组。选项行可换行。顶部说明是 12px muted 辅助句；替换开关的后果写在下方一句 muted 辅助文字里。“返回 MCP 列表”放在批量标题行右侧，较矮的分栏 pane 里也不会落到折叠线以下；确认区挂载时不显示它，返回由确认区的“继续编辑”承担。
+   - 决策控件放在可变高度内容之前。编辑器的确认与保存，放在补丁文本区和表单之前；批量的“检查批量更改”、确认区与结果状态，放在设置选项和逐行列表之前。这样在 1280×800 的分栏 pane 里，主按钮和确认区的初始焦点都在视口内。
+8. **诚实与掩码**：
+   - 本页不启动服务器，也不推断进程状态，不出现 Running / Connected 一类徽章。计数只来自 catalog，未读取与不列出的来源照实写。
+   - URL 值、args 值、env/header 的键名和值，不出现在列表、详情、aria label、tooltip 或快照里。
+   - 编辑器补丁初值是 `{}`。URL、env/header 值输入框和批量凭据输入框保持 masked，批量凭据保存后清空。跨源复制得到的草稿不带凭据。
+
+Agent 会话页自上而下：
+
+1. **页头一行**：左侧直接是唯一 h1“Agent 会话 / Agent sessions”和一句 12px muted 描述。右侧依次是索引状态标签、“CCR 废纸篓”（仅 Codex 不是 NotInstalled 时显示；ghost，inbox）和“刷新索引”（primary，refresh-cw）。两颗按钮都是默认尺寸、图标加文字，与 MCP 管理页页头一致；空间不足时整组换行。
+   - 索引状态标签是 `badge::tag`，带 `role=Status`。Running 用 info 语调，写“Indexing…”；Finished 用 success 语调，写“Indexed · parsed X / upserted Y”；Failed 和 Interrupted 用 danger 语调，并写出原因。Idle 不显示标签。
+2. **提供方 chip**：每个会话家族一个 `badge::filter_chip`，可多选；窗口宽度低于 1200 时单行横向滚动，宽窗可换行。最近一次成功读取的提供方状态保留到下一次成功读取，列表失败不隐藏筛选。没有选中任何 chip 时表示全部提供方。chip 内容是“指示符 + 名称 · 读数”，完整句子同时作为 aria label：
+   - Available：平台身份圆点，读数是来源数（tnum），比如“Codex · 3 sources”。
+   - NoData：muted 实心圆点，写“no files”。可选。
+   - NotInstalled：空心圆点加虚线边，写“not installed”。disabled。
+   - Error：circle-alert，danger 语调，写“unreadable”；tooltip 是提供方报告的 `error_category`，不含路径或正文。disabled。
+   - 平台作用域（Claude / Codex 工作台的会话 tab）锁定为该家族，不渲染 chip，改为一行 muted 文字“Showing Claude sessions / 只显示 Claude 会话”。
+3. **工具栏**：左侧是 `badge::search_field`，placeholder 与 aria label 写“Search title, session ID or path / 搜索标题、会话 ID 或路径”；其后是两组互斥的 `semantics::tab` 胶囊：记录完整度“All records | Full record | Partial | Locked”（全部记录 | 完整记录 | 部分 | 锁定），来源状态“All sources | Live | Missing | Deleted”（全部来源 | 现存 | 缺失 | 已删除），两组有对应的 aria group label。与筛选胶囊共享一行的是 tnum 的本页计数，写“100 on this page · older available”；列表请求在途时改写“Reading the archive…”。
+   - 搜索按 Enter 立即查询；输入后防抖 300ms 再查询，每次输入让旧的防抖 token 过期，过期 token 到期后不执行。
+   - 筛选变化（chip、胶囊、搜索）回到第一页，并关闭已打开的会话。
+4. **操作反馈**：导出、克隆、移入或恢复的运行、失败与结果，在工具栏下方以一组 12px 文字陈述，带 `role=Status`。失败用 danger 墨色。空闲且没有结果时不渲染。
+5. **主体**：窗口宽度 ≥ `SPLIT_WIDTH`（1200）时，列表与 pane 按 3:2 并排，间距 16，列表 ≥ `LIST_MIN_WIDTH`（360），pane ≥ `DETAIL_MIN_WIDTH`（320）。外层列只负责尺寸，不带内边距和描边，实色阅读面板放在列内，列表与空态按内容收紧、长列表限制在列高内，实际内容 pane 填满，原因同 MCP 管理页。1280×800 下列表约 576px、pane 约 384px。
+   - pane 的内容按优先级决定：废纸篓 > 打开的会话 > 空态。宽窗未打开会话时，pane 是虚线空态，只汇总本页列出的行数。不自动打开第一行。
+   - 没有可列出的会话、也没有打开的内容时，宽窗只放列表列，不并排一块空 pane。
+   - 窄窗：打开会话时只保留页头和 pane（drill-in），不渲染提供方 chip 和工具栏，pane 顶部是“返回列表”；返回后 chip 和工具栏恢复。焦点在下一帧移到 pane 的第一个控件，返回后焦点回到列表，选中行不变。离页、刷新或又打开别的会话后，延迟的焦点回调不再执行。
+   - 窄窗打开废纸篓时，废纸篓按内容高度排在列表上方，列表保留 320px，整页纵向滚动。搜索框在工具栏里，废纸篓打开时宽窗与窄窗都可见、可点。
+6. **列表**：`uniform_list` 放在 12px 实色面板内，行高 60px（`TWO_LINE_ROW_HEIGHT`），行底 hairline。列表容器是 `role=ListBox`，获得焦点后上下键移动选中，Enter 打开；点击直接打开。行是 `role=ListBoxOption`，带 `aria_selected`、位置与总数；行 id 仍是 `insights-row:{archive_id}`。
+   - 第一行：平台身份圆点；14/500 标题，单行省略并带 tooltip（无标题时用 session id）；右侧 12px tnum 更新时间 `MM-DD HH:mm`。
+   - 第二行：12px muted。“平台 · 变体 · N messages · N tools”（无工具调用时省略工具数）不收缩、不省略；其后的“· 项目路径”是唯一可伸缩的部分（mono，单行省略，带 tooltip），摘要放不下时路径整段让出。
+   - 标签只在异常时出现：Partial / Locked 用 warning 语调，未知完整度用 neutral 语调；来源 Missing 用 warning，Deleted 用 neutral。完整记录与现存来源不加标签。
+   - 底部翻页条：有 `next_cursor` 时显示 `insights-next`“Older sessions / 更早的会话”；不在第一页时显示“Newest sessions / 最新的会话”。两者都不适用时不渲染翻页条。翻页保留已打开的会话。
+   - 没有行时用虚线空态陈述原因：读取失败写原因；未索引给出“刷新索引”；筛选无匹配写“这不代表提供方没有会话”，并在有筛选时给出“清除搜索与筛选”。不铺 0。
+7. **会话 pane**：
+   - 结构拆分为**上方固定决策区**与**下方虚拟化消息列表**；`session-pane` 在详情态不再整体滚动，由下方虚拟化消息列表填满剩余高度并独占转录滚动。
+   - **固定决策区（始终挂载，不随消息列表滚动）**：窄窗 drill-in 的“返回列表”按钮；头部（16/600 标题，单行省略并带 tooltip；下面是 mono session id 和“平台 · 变体” neutral 标签；右侧是 Codex 活跃会话的“导出 Markdown / 克隆会话 / 移入 CCR 废纸篓”，可换行；其他提供方不给操作）；克隆与移入的确认区（保留初始焦点进入取消、Tab 陷阱与 Esc 关闭合同）；完整度为 partial 或 locked 时的 warning 提示条（triangle-alert）；导出预览（保存与复制，预览框保留 `240px` 最大高度上限，打开时仅预览框在上限内按可用高度收缩，保证确认区与翻页按钮不落到折叠线以下、也不与转录区重叠）；读取状态与“显示 X / Y 条消息 · Z 次工具 / X of Y messages shown · Z tools”（不重复平台与变体），后跟“Earlier messages / 更早的消息”。
+   - **虚拟化消息列表与正文共享**：消息列表使用 GPUI 可变高度 `list` + `ListState`，只挂载可见附近条目，条目稳定 id 为 `session-message:{ordinal}`。打开新会话、点击“更早的消息”翻页或刷新时重置 `ListState` 并回到顶部；同页普通重渲染保持当前滚动位置。详情到达时，视图侧一次性将消息正文转为 `SharedString`，render 仅克隆引用计数，不改动存储层公开类型。
+   - **超长消息默认折叠与展开锚点**：单条消息超过阈值（按显式行数与字节数取先命中者：**`> 24` 行或 `> 4 KiB`**，依据 #257/#258 实测数据确定）时默认折叠，详情到达时一次性预计算折叠预览 `SharedString`（前 **`≤ 12` 行且 `≤ 1 KiB`**，在安全 UTF-8 字符边界截断并附省略号）、总行数与大小文本，render 零切分与零正文分配。折叠态在正文下方给出稳定 id `session-message-toggle:{ordinal}` 的小型 ghost 披露按钮（中英文「展开全文 · N 行 · X KiB / Expand full message · N lines · X KiB」↔「收起 · N 行 · X KiB / Collapse · N lines · X KiB」），支持 Tab / Enter / Space 键盘操作、可见焦点环与 `expanded` 语义，按钮的 `aria_label` 只描述动作与规模（行/大小），消息正文绝不进入 aria label、tooltip 或日志。展开状态按 `ordinal` 保存在视图侧：同页普通重渲染保留，切换会话、点击“更早的消息”翻页、刷新、变更筛选或离页（`suspend`）时清空。展开或收起时仅在 `ListState` 中重新测量该条目（`remeasure_items`），不改变远端条目的虚拟化挂载范围；在当前视口内原地展开保持顶部锚点不变，从展开后的超长消息内部滚到底部点击“收起”时将锚点对回该条顶部，始终停留在当前消息附近而不跳回列表顶部。归档已截断（`clipped == true`）的超长消息同时保留头部 warning 墨色的“Clipped in archive / 归档中已截断”提示，并在折叠按钮旁附 muted 说明“Expands archived copy only / 仅展开归档保留部分”，清晰区分存储层截断与视图层折叠。
+   - **视觉、滚动所有权与键盘导航**：消息块以 hairline 分隔，不嵌套带边框卡片；角色名使用 muted 墨色并本地化为用户/助手/工具/系统，未知角色保留原文；头部依次是角色图标（user、bot；工具等其他角色用 square-terminal）、角色名、mono 工具名，右侧是时间，没有时间时写 `#序号`；归档截断时用 warning 墨色写“Clipped in archive / 归档中已截断”。内层可滚动区域（虚拟化转录列表、可滚动的左侧会话列表、导出预览框与宽窗非空废纸篓）在滚轮冒泡时停止传播，外层 `session-page` 仅在内容确实溢出时滚动，不形成双层滚动链。转录区为 `role=List`，可经 Tab 获得焦点并带可见焦点环，支持 `PageUp` / `PageDown` / 方向键 / `Home` / `End` 滚动；条目为 `role=ListItem`，仅角色、工具名、截断状态与时间/`#序号`进入无障碍标签，消息正文绝不进入 aria label 或 tooltip。
+8. **CCR 废纸篓**：由页头“CCR 废纸篓”打开或重新读取，宽窗占据 pane。面板标题“CCR trash (Codex)”，右侧是 `session-trash-close`“关闭”；关闭后 pane 回到打开的会话或空态。
+   - 恢复确认放在翻页与行之前；确认区挂载后，初始焦点进入“取消”，Tab 留在决定子树，Esc 返回并把焦点还给触发者（例如搜索框）。确认区挂载时，下面的行与翻页都 disabled。
+   - 每页 6 行，行之间用 hairline。空废纸篓用虚线空态。
+9. **诚实与掩码**：
+   - 只陈述索引给出的数据：不编造会话数，不显示 Running 一类推断出的进程状态；完整度只用索引里的 full / partial / locked。
+   - 会话正文只在 pane 内渲染，不进入 aria label、tooltip 或日志。离页时清除正文、导出预览、在途列表与详情请求和搜索防抖。
+   - 列表与详情是两条请求，`RequestKey.environment` 分别为 `insights-explicit` 与 `insights-detail`，各自带 gate 与 generation：快速连续打开两行时只显示后一行；列表刷新或筛选变化会丢弃在途的详情请求。Workbench 渲染器与用量页仍走单 snapshot 路径。
+
+### 用量分析（分阶段实施）
+
+- 侧栏「用量」与平台目的地的「用量」tab 共用「概览 / 明细 / 记录」。前者可切换全部或单一来源，后者固定本平台。每处只显示一个页面标题。日期、来源、筛选和刷新集中在紧凑工具栏。同步范围在独立菜单中确认。
+- 概览用一张实色阅读面承载四项读数。记录费用（llmusage 估算、USD）用 32/600，Token、请求、活跃天数用次一级读数。默认最近 30 个日历日，含今天。数据范围、时区和同步状态跟随页头。费用、Token、请求共用一张可切换的逐日趋势，另有可展开的精确值。Token 构成与排行在其后。
+- 周期变化与紧邻之前的等长区间比较，显示实际区间和中性方向，今日未结束时明确标注。全局全部来源优先展示来源排行，单一来源或平台内优先模型。活动热力图标明自身的滚动日期区间。
+- 窄窗读数改为 2×2，图表、构成和排行垂直排列，工具栏可换行。长表和热力图在自身区域处理溢出。读数遵循既有 tnum、图表颜色与可见焦点约定。Windows 验收覆盖两个入口、默认和最小窗口及核心键盘操作。[用量重设计规格 #228](https://github.com/bahayonghang/ccr/issues/228)
+
+- 用量明细保留来源、模型、提供商和项目的完整排行及精确值。热力图独立使用滚动 366 个日历日，保留其他筛选。方向键可按天或周读取，Home / End 到首尾。记录按游标翻页，展开后用 Esc 返回选中行，变更报表筛选后回到第一页。[排行、热力图与记录 #232](https://github.com/bahayonghang/ccr/issues/232)
+
+Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 960×640 深色中文或英文样例覆盖日期与来源、组合筛选、费用状态、逐日精确值、上一周期、排行热力图、记录分页与焦点返回。合成同步覆盖确认、离页后恢复观察、取消清理及部分完成。受控 SSH 验证缺库与读取失败的区别。真实 SSH、生产导入及其他系统未在本轮实测。[用量重设计 #228](https://github.com/bahayonghang/ccr/issues/228)
+
+### 签到管理（Windows 原生已验收）
+
+从侧栏进入「签到管理」，即使当前执行环境为 SSH，仍使用本机应用存储。页头说明作用域，四个分段呈现账户、提供商、签到记录和导入导出。Windows 验收覆盖首次手动开户和多账户日常操作，以及两种尺寸、浅深主题的首屏对照。[原生验收与截图](../.trellis/research/archive/2026-11/gpui-checkin-245/native.md) · [签到工作台规格 #245](https://github.com/bahayonghang/ccr/issues/245)
+
+- **首次使用。** 页头标明「本机签到」。无数据库和已有空库分别说明；没有提供商时，主动作是「添加提供商」，已有提供商时改为「添加账户」。打开或取消表单、预览及取消导入均只读。首次保存提供商或预览后明确提交导入时，才建立本机库。读取失败就地重试，筛选无匹配时可清除条件。已有账户但无余额快照时只用一行说明。
+- **日常签到。** 有账户时把「一键签到」和「刷新余额」放在页头右侧，本地重读使用次级动作。其下是一条实色余额摘要，每种已知币种各占一行，余额、总额度、已消耗以等宽数字右对齐，附覆盖范围与快照时间。真实零保留数值，缺失和不可用用文字表示。
+- **账户与记录。** 账户、提供商、签到记录、导入导出使用现有分段控件。账户工具栏放名称搜索、提供商筛选和添加入口。行内显示启停、上次签到与已存余额，当前行可打开详情、月历和趋势。批量结果列出每个账户的实际状态。导入预览与覆盖风险在确认处可读。
+- **窗口与焦点。** 1280×800 默认字号下，主动作、分段和首批账户行或开户空态同屏。宽窗按需打开所选对象的详情，960×640 采用单列，工具栏换行。返回列表时保留筛选、位置与有效焦点。
+- **授权开户。** 本期通过手动开户完成账户操作。签到 OAuth 仍待提供商正式公开协议证明系统浏览器授权可交回签到凭据；该项保持独立开放。[OAuth 开户 #251](https://github.com/bahayonghang/ccr/issues/251) · [主工作台原生验收 #252](https://github.com/bahayonghang/ccr/issues/252)
+
+### 同步工作台
+
+- 页头集中显示当前执行环境和 WebDAV 状态。重读配置、保存和显式连接测试各自独立；保留共享忙碌锁，结果、草稿和确认归属原执行环境。
+- 主区用实色阅读面和紧凑行，按 CCR、Claude Code、Codex 展示五项配置资产，其后为普通同步文件夹。借用 Tauri 的资产分组和详情侧栏；视图内按钮按内容宽度排布。宽窗按需显示所选对象的详情、表单或结果，空详情释放宽度。960×640 窄窗采用单列并保留焦点返回。1280×800 默认字体下，首屏能看到 WebDAV 摘要、五项资产和普通文件夹入口。
+- 仅显式远端检查产生状态短条。标出已确认存在、缺失、未知的数量，文字可独立理解；图例和读数参考 Tauri 用量图表。无适用探测快照时用状态文字。传输方向、作用范围、加密方式、覆盖与备份风险在相关决定处可见。
+- 单项与全部资产共用传输面板。选定方向后核对执行环境、脱敏 WebDAV 目标、实际资产及后果。覆盖与明文 v1 导入独立且默认关闭。口令仅用于本次操作，离开、取消或提交时清空。结果回到当前环境的最近操作区，取消把焦点还给发起按钮。
+- Windows 原生验收覆盖默认与最小逻辑窗口的浅深主题，以及设置、资产检查、传输确认和焦点返回。[Windows 验收记录](../.trellis/research/archive/2026-11/gpui-sync-234/native.md) · [同步重设计规格 #234](https://github.com/bahayonghang/ccr/issues/234)
+
+### 命令工作台
+
+> 状态：已验收。[Windows 验收记录](../.trellis/research/archive/2026-11/gpui-command-239/native.md) · [命令工作台重设计规格 #239](https://github.com/bahayonghang/ccr/issues/239)。借用 Tauri「命令面板 / 命令编排 / 实时运行账本」的三块结构，按本文件的材质、密度与诚实规则重排。
+
+- **一页承载**：侧栏「命令」只有一个页面，不再有「收藏命令 / 最近命令」外壳 tab，也不再有手填收藏表单。页头左侧是唯一 h1「命令」和一句 12px muted 描述；右侧依次是当前执行环境、「N 条可运行」和任务状态三个 `badge::tag`。空闲时不显示任务状态标签；运行中用 info 语调，结束后用对应状态语调。合成进程 fixture 的 warning 句仍在页头下方。
+- **分栏**：窗口宽度 ≥ `SPLIT_WIDTH`（1200）时，列表列宽为内容宽 × 34%，取 8 的倍数，并限制在 320–400px；工作列占其余宽度，两列间距 16，外层列不带内边距和描边。工作列依次放「命令编排」与「运行账本」两块 12px 实色阅读面板，间距 16；账本吸收剩余高度。窄于 1200 时用 drill-in：默认只显示列表；载入命令后只显示工作列（支持纵向滚动），顶部有「返回列表」。返回后焦点回到原行。任务运行中返回列表时，列表顶部显示一行状态，写「正在运行 ccr 命令 · 查看账本」。
+- **列表面板**：自上而下依次是三段内容。
+  - `semantics::tab` 胶囊「目录 n | 收藏 n | 最近 n」。
+  - `badge::search_field`，placeholder 写「Search name or description / 搜索命令名或说明」。
+  - 仅在目录中显示单选 `badge::filter_chip`：「可运行 n | 全部 n | 仅预览 n | 需专用页面 n」，默认是「可运行」。计数在搜索之前按 catalog 计算。`executable` 为真的命令归入可运行；`preview_only` 与 `interactive` 归入仅预览；`typed_only` 归入需专用页面。
+  - 列表用 `uniform_list`，行高 56px，容器是 `role=ListBox`。上下键移动选中，Enter 或点击把命令载入编排区；行 id 稳定。
+  - 目录行第一行是 mono 14/500 命令名。异常时才在右侧加 4px 角标签：仅预览和需专用页面用 neutral，`requires_confirmation` 用 danger「需确认」。第二行是 12px muted 的 title · description，单行省略并带 tooltip。
+  - 收藏行第一行是显示名，第二行是 mono `ccr 命令 参数`（经脱敏展示）；行尾有 ghost「移除」。
+  - 最近行第一行是 mono `ccr 命令`（最近只记录命令名与结果，不保存参数），失败时加 danger「失败」标签。第二行是 tnum `MM-DD HH:mm · N ms · 成功/失败`。
+  - 最近分段的胶囊行右侧有 ghost「清空最近」。移除与清空沿用现有行内确认：显示对象与后果，初始焦点在「取消」，Esc 返回触发者。
+  - 载入收藏或最近行不切换分段；点击最近行载入命令名与空参数。行里的命令已不在目录或不可运行时，仍可载入，由编排区说明原因。
+  - 空态都用 `badge::empty_panel`：无收藏写「在编排区点“收藏”保存当前命令和参数」；无最近写「运行过的命令会出现在这里」；搜索无匹配时给出「清除搜索与筛选」。
+- **命令编排**：头部是 12px muted 眉题「命令编排」、mono 20/600 命令名和 14px muted description。右侧依次是 ghost「命令帮助」（circle-question-mark）、ghost「收藏 / 取消收藏」（star）和 primary「运行」（play），空间不足时换行。运行中「运行」原位换成「取消」：ghost，用 danger 文字，保持宽度。
+  - 下方是实色 neutral 预览井，mono 显示 `➜ ccr <命令> <参数>`，提示符用 muted。
+  - 参数是有可见标签「参数」的单行输入，按空格分词，并支持双引号。引号未闭合时，输入下方显示 danger 句，并禁用运行。输入下方用 12px muted 列出 catalog 声明的可用参数与必填位置参数，分词结果仍由后端白名单校验。
+  - 输入框内 Ctrl+Enter 等同「运行」。
+  - 不可运行的命令显示一行 neutral 说明（lock），写明原因：仅预览命令在终端运行，需专用页面的命令在对应页面完成。此时运行禁用；命令帮助请求同样受后端白名单约束。
+- **运行账本**：头部依次是眉题「运行账本」、16/600「输出」和 12px muted 副题。空闲时副题写「选择命令并运行后，任务状态与输出显示在这里」；有任务时写 `ccr 命令 参数 · 任务 <id 前 8 位> · 按通道分组`。右侧有 ghost「复制输出」和「清空」，「清空」在运行中禁用。
+  - 有任务时显示 4 栏读数，以 hairline 分隔：状态（tone 标签）、耗时（tnum 秒，未知写「–」）、退出码（未知写「–」）和输出行数。截断时追加「已丢弃 N 行」，并在日志上方显示 warning 句。
+  - 运行中显示一行 info 语调的「正在运行…」，`role=Status` 并以 polite 方式播报，不用脉冲动画。
+  - 日志是实色代码区，mono 字号，行高跟随 mono 行高并虚拟化。左侧 40px muted 通道栏写 `sys / out / err`，err 栏用 warning 墨色，正文保持阅读色并按单行省略加完整原文 tooltip。按 system → stdout → stderr 分组排列，副题已写明「按通道分组」，不冒充时间顺序。单行超过 8 KiB 时截断并加「…」。
+  - 运行中跟随到底部；用户向上滚动后停止跟随，回到底部后恢复。
+  - 观察失败时显示 danger 句和「重试」，替代旧的「刷新状态」。SSH 主机报告 Unavailable 时，在账本内给出「在此 SSH 主机安装 CCR」。
+  - 任务结束后，最近分段的计数与列表随之刷新。
+- **诚实与边界**：本页只运行 CCR 白名单命令，不提供其他客户端预览，也不展示前台「执行」入口。收藏和最近保存在此桌面，跨执行环境共享，列表本身不执行命令；收藏前提示不要在参数里保存凭据；最近只记录命令名与结果，不保存参数（静止存储不留凭据）。切换执行环境时，仅当参数与载入时不同才算草稿。Windows 原生验收覆盖 1280×800 与 960×640 的浅深主题，以及选择命令、收藏载入、运行、取消、帮助、清空最近确认与窄窗返回。[Windows 验收记录](../.trellis/research/archive/2026-11/gpui-command-239/native.md) · [命令工作台重设计规格 #239](https://github.com/bahayonghang/ccr/issues/239)
+
+## Elevation & Depth
+
+材质是**应用自绘静态场景上的半透明分层材质**。160° 两色线性渐变上叠两张径向渐变图。光心分别在视口的 (12%, 18%) 和 (88%, 85%)，半径取短边的 35%。每个主题缓存两张单帧图，同色从中心向外降至全透明。侧栏与纸面直接合成到这片低频场景上。原生取样以同坐标的场景 RGB 和填充 alpha 计算预期面色，每通道允许 2/255，涵盖场景读回到 8 位和混合写回的取整。这个误差预算只适用于本项合成测量。材质的使用条件如下。
+
+1. 半透明材质背后只能是场景（渐变与光斑），不能有文字、图标、图片、列表等高频内容。
+2. 不叠玻璃：侧栏 chrome 与主纸面 sheet 是并列兄弟，不互相嵌套；页内分段凹槽与侧栏行 tonal 选中态都只是所在面上的浅色 tint（分段胶囊 / 平台 tab / 筛选 chip 为预合成到 reading 的实色 tonal 填充），不是第二层材质。
+3. 承载正文的阅读面（表格、列表、输入、弹层、代码/导出区）一律实色。
+
+scene 提供静态光场。chrome 是侧栏填充（light 白 58% / dark #10192B 58%），sheet 是主纸面填充（light 白 76% / dark #141E2E 84%）。两者都有 1px highlight 亮边（light 白 80% / dark 白 8%）与 inset 0 1px 顶部高光。共同框架的两层投影按“纵向位移 / GPUI blur_radius / spread_radius”分别为 20/48/21 和 2/6/3 逻辑像素（light 5% + 3%，dark 30% + 18%）。扩展源矩形使四边均能通过后端的预裁剪。绘制时按设备像素裁出圆角框架外部的不相交区域，保留四角投影和面内透色。
+
+侧栏左侧 20px 外角、纸面右侧 20px 外角，并列组成一个 20px 圆角框架；侧栏右边的亮边就是两者的分隔线。GPUI 的 overflow mask 为矩形，不能用父纸面圆角假定子背景会被圆角裁剪：直接接触纸面右上角的配置阅读面使用内侧 19px 背景角；28px 状态区不绘制背景，保持父纸面及其 20px 底角可见。其余密集控件角度、布局和滚动所有者不变。转换结果用紫色可见标签标明输出，代码正文保留阅读文字色，错误/成功状态仍使用独立语义色。
+
+窗口 Blurred/Mica/Acrylic 是操作系统透出桌面的能力，本合同不使用。减少透明度/高对比偏好 API 未暴露，不声称系统设置联动已验证；elevated 保留为纸面实色参照色。
+
+外场景边距 = clamp(min(可用宽余量, 可用高余量)/8, 0, 20) logical px，余量相对最小窗口 960×640 计算：默认 1280×800 为 20px，最小窗口归零，保留密集操作空间。原 1040/1200 导航/详情断点不变。
+
+## Shapes
+
+主/次按钮均 pill，输入 8px，列表可选背景 4px，内容面板 12px，框架 20px（仅外层，侧栏左角 + 纸面右角）。分段胶囊容器 20px 角（单行即 pill，换行时与内侧 pill 同心），内部选项、平台文字 tab、筛选 chip 与侧栏行均为 pill，选中态统一使用无投影、无边框的主色调 tonal 填充与主色墨水（选中与未选中同一字重）。形状区分可点与不可点：非交互的状态标签是 4px 角矩形，交互的筛选 chip 是 pill；虚线空态面板 8px。图标使用一个集合，优先 Kit 的 Lucide 资源；品牌独立复用仓库生成的蓝色 CCR mark，不重绘或染色。实际依赖/资源开销在构建时记录。主操作不使用 emoji 图标。
+
+保留克制与柔和控件；数据列表不用 pill 包每一项。只有语义独立的弹层使用 8px 外角。
+
+## Components
+
+### 全局设置
+
+页头下方固定左侧 tab 导航，右侧一次只渲染选中的独立页面：外观（主题、字体与字号、语言）、工作台偏好、执行环境、诊断。tab 选择写入桌面偏好，执行环境入口直接打开该 tab；超高内容仅在页面内部纵向滚动，不再滚动定位或跟随高亮。保留稳定控件 id。短选项与字体控件按内容或有界宽度排布，不均分整屏。
+
+执行环境页保留本机与默认不探测的 WSL 结果。SSH 主机卡片显示名称、连接地址、认证方式、当前执行环境标记、连接状态和最近连接时间；操作横排并可换行。管理选中与当前执行环境分离，「设为当前」和「使用本地环境」均走外壳统一切换。当前 SSH 主机编辑、删除或修复凭据前，先显式切回本地，保存后再显式设为当前；测试使用独立临时连接。新建与编辑按连接、认证、远程主目录分组，认证用选项切换，凭据保存后清空且不回显。未保存草稿离页或跳 tab 先确认。远程设置通过平台设置 tab 管理，执行环境页只保留主机管理与次级 CLI 检测。诊断页只放本机托盘、窗口隐藏与恢复、系统通知能力与发送通知。
+
+### Platform workbench and navigation
+
+The sidebar keeps all 13 destinations. Each 32px row has one 16px Lucide icon,
+an 8px gap and a left-aligned label; all icons share one alignment column.
+Group headings omit the trailing hairline and group routes by whitespace: each
+heading uses 12px medium (`500`) muted ink (≥ 4.5:1 on composited `chrome`),
+left-aligns with the navigation icon column, sits 16px below the previous row
+(12px top padding plus the 4px row gap), and places its first row 4px below the
+heading. The brand row has 12px of breathing room above the first destination.
+The rail has 12px padding and 4px row gaps. Settings stays pinned above a 12px
+version line, separated from the routes by its top hairline. Selection uses a
+Gemini-style primary
+tonal tint over `chrome` (treated as a tint like `tab-well`, not a second glass
+layer: light 6% / dark 16%), with primary text and icon, no drop shadow, no
+inset highlight rim, and no opaque border. Hover (light 2% / dark 6%), pressed
+(light 4% / dark 11%), and selected (light 6% / dark 16%) increase monotonically
+in tonal strength, both selected and unselected rows share the same medium
+weight (`500`) so labels never shift width, and keyboard focus keeps an
+independent 2px ring.
+Platform icons are neutral by default and show their identity color only on
+hover or selection; non-platform icons turn primary when selected.
+
+Context tabs (lenses) render as a content-width segmented capsule, without a
+full-width bar, bottom border or fixed 48px height. There is exactly one h1
+per page, mounted in one of two ways:
+
+- **Embedded (Dashboard: Overview and Monitoring; MCP Manager: MCP Manager
+  and Configuration converter).** The shell owns the lens
+  state and a small `page_header::LensBar` view; it hands that view to the
+  page once, and the page renders it inside its own heading row, so the title
+  and the capsule share one line. The bar reads the shell's current
+  destination/lens at render time and calls the shell's `go` on click, so
+  keyboard order, `toggled` state, focus ring and test ids (`tool-overview`,
+  `tool-monitoring`, `tool-mcp`, `tool-converter`) are unchanged. The shell
+  renders no row above the page.
+  Switching lens moves the capsule to another page, and Kit keeps button focus
+  per element path, so the bar owns a stable focus anchor: after a keyboard
+  activation it returns focus to the activated option on the next frame, only
+  while the shell still shows that destination and lens.
+- **Platform destinations.** No capsule. The page header renders grouped text
+  tabs (Workbench │ Profiles · Accounts · Settings │ MCP · Instructions ·
+  Extensions │ Usage · Sessions), the single h1 is the current tab name and the
+  platform appears only as small muted context text. There is no cross-platform
+  selector and no second platform row; classification lives in toolbar filters.
+  The shell renders no row above the page. Group spacing is 16px with a
+  decorative hairline, group names are accessible names only, and narrow
+  windows scroll inside the tab row, revealing the selected tab, never wrapping
+  or shrinking type.
+- **Context row (remaining lens destinations).** Those pages host several lens
+  entities, so the shell still renders the capsule above the page with the
+  platform name as a muted context label; the page's own heading follows
+  directly below. A destination moves to the embedded form by giving every page
+  it hosts an `embed_lens` slot in its heading row and adding it to
+  `Shell::embeds_lens`.
+
+The brand row embeds the generated app PNG with its original colors and alpha;
+the Windows executable embeds the matching existing ICO as resource ID 1.
+The status bar keeps the actual environment/source label, a matching state dot,
+four numbered route shortcuts and a local HH:mm clock refreshed every 30 seconds.
+The status bar names the sole current execution environment. Local displays Ready. Its dot and text show not connected, connecting, connected, unreachable, host key approval required, or credentials missing. Connection failure retains the selected SSH host; it never exposes local destination data. The source configuration indicator inside local Overview still means configured, not successful data retrieval.
+
+平台目的地固定捕获的平台与环境。唯一 h1 为当前 tab 名，平台作为小号上下文；页头只含当前页动作。导航是按任务分组的文字 tab，选中项使用无投影、无边框的主色调实色 tonal 填充（light 13% `#E2ECF5` / dark 16% `#293B50`，hover / pressed / 选中单调递增，与未选中同为 500 字重）、primary 墨水与 toggled 语义，组间 16px 与装饰 hairline，组名只作无障碍名称。
+
+组名「连接与设置」「定制」「活动」只作无障碍名称，页面不另画组标题。各平台只列出自己有的 tab，顺序固定：
+
+- Claude：工作台 │ 配置方案·账户·设置 │ MCP·指令·扩展 │ 用量·会话
+- Codex：工作台 │ 配置方案·账户·设置·供应商·模型 │ MCP·指令·扩展 │ 用量·会话
+- Grok：工作台 │ 配置方案·账户·设置 │ 用量
+- Antigravity：工作台 │ 设置 │ MCP·指令·扩展 │ 用量
+- OpenCode：工作台 │ 设置·供应商 │ 指令·扩展 │ 用量
+
+平台 tab 的稳定 id 以 `platform_items` 为准：账户是 `tool-auth`，指令是 `tool-files`，设置是 `tool-settings`。`tool-accounts`、`tool-agents`、`tool-plugins`、`tool-slash-commands`、`tool-subscription` 不是平台 tab id。来源：Claude 会话 `fce481ba-17bb-4131-87d1-a167a8434b19` 第 45 轮，用户回复「按推荐」确认了该轮 Q9 与 Q11；`ccr-desktop/src/shell/platform_navigation.rs` 的 `platform_items` 与同文件测试已按此实现。
+
+大于 1600 逻辑宽嵌入标题行，否则放标题下一行；窄窗单行局部横滚，选中项自动 reveal，有可见溢出提示。没有跨平台选择或第二排平台导航，分类进入工具栏筛选。
+
+同一页不重复放与 tab 相同的导航按钮。状态所需下一步只在该状态旁出现一次。保持 Tab/方向键顺序、F6、真实焦点恢复与异步 generation；导航换行位置不改变实体所有者。嵌入 MCP/用量/会话在命令层重验平台作用域，全局能力不被共享布局改动删除。
+
+延迟导航焦点恢复须匹配导航代次、本地环境及当前 tab；用户已把焦点移到其他控件时不再恢复。离页后再返回同一 tab 也不能让旧代次回调生效。
+
+Codex has a separate local rolling-usage reading for five hours, seven days
+and all history, with an explicit UTC observation time. It is not account
+quota or the llmusage 30-day calendar report. An explicit read action explains
+that the domain scanner refreshes its derived cache. Missing sessions remain
+unknown; partial scan diagnostics and usage-record counts remain visible.
+
+Common Claude collection forms keep their save/review controls above the
+variable-height fields. Confirm/cancel stay visible inside the editor rather
+than falling beneath a tall form's clipped viewport.
+
+### Claude Code workbench
+
+工作台依次呈现接入事实、费用口径、费用 KPI、近 30 天趋势与模型/订阅、Token 与缓存。状态仅陈述捕获的当前运行方案、安全端点主机、模型、认证与凭据观测，不把文件发现说成网络可用。
+
+接入区为按内容高度收紧的摘要，标题与当前运行方案在左，刷新与详情开关在右；安全端点、模型、凭据观测及本机观测不证明网络可用的说明保持常显。供应商和认证方式在同一阅读面的可展开详情内，不使用独占整行的居中刷新按钮。长字段与较大字号可换行，保留现有安全主机掩码、未知/错误/在途和刷新 busy/disabled 语义。
+
+费用为记录的 API 价目估算，非账单；今日、本月截至今日、已导入全部历史各标窗口，历史给出已知起点。无今日行写“尚无已导入记录”，真实零与未知不同。同步时间明确是否全局，最新记录日独立，不推断数据完整。默认订阅不能冒充已保存设置。
+
+本月主读数 32/600，其余数值 24/500，缺失状态 16px，系统 UI 字体与 tnum。三栏实色 KPI 带用 hairline 分隔，不单独染本月背景；小于 1040 时两列、第三格跨两列。金额统一格式，非零小额保留阈值与精确值通道。
+
+宽窗主列加右栏，右栏为内容宽 24%，按 8px 对齐并限制 280 至 360px，列间 16px。主列为费用图与缓存，右栏为模型费用与订阅。小于 1200 单列顺序为状态、KPI、趋势、模型、订阅、缓存。内容按实际高度排布并可纵滚，不用空白面板拉伸填屏。
+
+逐日费用用 216px 柱图，保留日历位置与缺口；不补零，不跨缺口连线。`theme::chart_series` 提供颜色，图形对比至少 3:1，精确值表可在同面板展开，hover 与键盘焦点均可读。缓存使用同窗数据，输出包含推理且不重复加算；命中率是 token 比率，分母零显示不可计算。
+
+只有明确保存的订阅模式与有效正月费显示订阅价值比：本月截至今日记录费用除以整月月费，不按天折算，不称回本或实付节省。设置在原位展开，保存取消在字段之前，保留 CAS、失败草稿与离页清理。项目费用、工具费用和会话效率不在本轮首页。
+
+订阅摘要只有 subscription 模式显示套餐与月费；模式和已知套餐使用既有中英文文案，未知值保留原文。其他平台首页的费用摘要同样使用两位小数、真实零 `$0.00` 与非零小额 `<$0.01`；精确费用仍由既有明细通道提供。各平台首页刷新和配置页返回、刷新使用 ghost 禁用语义，刷新带 RefreshCw 图标。
+
+全局概览与用量页的成功同步时间明确标“任意来源”，不冒充当前筛选平台的新鲜度。概览项目榜和独立 Claude 观测页区分空数据、项目未归属与部分归属；不将缺失归属显示成 0 个项目。工具和已观测会话的缺失费用写“未记录”，真实零保持零；默认会话按调用数排列。热力图标明本地时间或 UTC，并按每条事件发生时的报告时区分桶。
+
+### Profiles 工作面
+
+Claude Code、Codex、Grok 的配置方案页优先支持在二三十个方案中比较并应用。目录按下列规则组织卡片、预览与领域操作。[规格 #220](https://github.com/bahayonghang/ccr/issues/220) · [运行状态 #221](https://github.com/bahayonghang/ccr/issues/221) · [卡片与应用 #222](https://github.com/bahayonghang/ccr/issues/222)
+
+页头沿用外壳的唯一标题。其下用一条按内容收紧的摘要写明当前执行环境、CCR 记录和运行文件核对结果；「解除当前方案」紧邻摘要，依据领域服务的准入结果，确认时说明该平台对运行覆盖与凭据的实际影响，保留已存方案。工具栏左边是 300px 本地化搜索、状态、筛选、排序及命中数／总数，右边是内容宽度的「新建方案」和次级管理。供应商与标签在筛选内分组，已选条件可单独清除。控件空间不足时换行。
+
+默认用整块可用宽度排 1–3 列紧凑卡片，卡间 12px、卡内 12–16px、12px 圆角。卡面材质见下段。首行是 17px 半粗平台色名称与相邻状态；下方用 12px 标签对齐供应商、安全主机（必要时含端口）、模型和配置的认证方式。少量业务标签与内容宽度的「应用」按钮放卡尾，多余标签以「+N」进入详情。模型缺省写「未指定」，按平台翻译认证方式；从环境或会话取凭据的方案显示其来源。卡面不重复平台名。卡片按字号增高，长名称和关键状态可读全。
+
+**平台卡片材质**。延续 Airy Glass 工作台。卡片左上方承接一片平台色光，斜向淡出至近实色的阅读底，顶部一道内亮边。Claude 用橙黄与栗棕字，Codex 用清蓝与深蓝字，Grok 用石墨紫灰，Antigravity 用极光青。暗色采用低明度色面和浅色墨；按钮有独立的浅填充、描边、按下态及 2px 焦点环。卡尾以细分隔收束，辅助字段及未指定值降低一阶，实值保留正文色；卡宽足够时成对排列字段。平台色只标识平台，运行状态用原有语义徽章。Antigravity 将此材质用于工作台现有的当前状态和近 30 天用量卡，两卡在宽窗并排，窄窗或大字号时换行；汇总读数在 460px 基准宽的阅读区内右对齐，保留刷新与无数据提示。[设计规格 #225](https://github.com/bahayonghang/ccr/issues/225) · [方案卡 #226](https://github.com/bahayonghang/ccr/issues/226) · [Antigravity #227](https://github.com/bahayonghang/ccr/issues/227) · [Windows 原生对照与对比度](../.trellis/research/archive/2026-11/gpui-platform-cards-225/native.md)
+
+CCR 标记、运行文件核对、方案启禁、界面选择是独立事实。状态用有文字的 4px 角非交互标签；运行匹配与禁用可同时出现，偏离用 warning，读取失败附安全原因。选中用加深的卡边，键盘位置用独立的 2px 焦点环，交互筛选沿用 pill。来源各有口径：
+
+- Claude 只读核对有效 CCR 标记指向的方案。API Key 用真实应用时的有效认证模式及完整托管 env 键集合，比对缺键、多键与值；用户自有字段不参与。订阅只说明 CCR 托管覆盖是否已清除。没有有效标记显示「无当前标记」，多个同形方案不反查或认领。读取时不修复旧目录或设置，凭据值不离开领域比对。
+- Codex 沿用运行配置匹配规则，匹配结果只说明配置一致。Grok 区分未激活、匹配、偏离与恢复基线缺失。读取中、无匹配、文件缺失、格式无效和不可读按实际原因显示；独立观测失败仍保留已读目录。Local/SSH 只取当前捕获环境的路径。以上结果均限于配置文件。
+
+首次不自动选卡，不留空详情栏。宽窗打开后才分出详情，空间不足时进入带返回的单页；返回恢复选择、筛选、滚动与原卡焦点。点击卡片或按键预览只打开详情；每张卡的独立按钮捕获该卡的目标，禁用项写「启用并应用」。编辑、复制、删除和导出由实际平台能力决定；删除用 danger。详情的凭据默认掩码，完整内容需独立确认。长目录保留稳定 ID、虚拟化与键盘导航。
+
+空集合与筛选无匹配分别陈述；名称、安全端点、模型、供应商、标签或启用状态的筛选不改变集合事实。筛掉选中项同时清除详情与动作目标；清除筛选恢复列表，不自动选择或应用方案。
+
+单项编辑在 pane，集合 TOML/导入/高级补丁用整页工作区。保存/确认/取消在可变字段前且滚动可达。字段只按真实平台能力出现；空凭据保留旧值，明确清除才清除。只提交 dirty keys，保留未知兄弟；CAS 失败留草稿，不能强制覆盖新版本。
+
+导入先预览冲突，同名默认保留；整组替换先备份再确认，提交重验 revision 与当前项保护。编辑、导入、恢复均不自动应用；反馈写“已保存，运行配置未更新”。明文不进 aria/tooltip/日志，实际离页清空；有未保存草稿先确认去留。
+
+敏感确认初始焦点到取消，双向 Tab 留在决定子树，Esc 还给触发者，底层行不可交互。晚回包与焦点回调按环境、平台、目标和 generation 校验。
+
+### 资源与能力边界
+
+账户、设置、指令局部重排，按对象、来源和实际作用域陈述。Claude 扩展新清单首期只读真实元数据，旧无效数组保留并标注，不自动迁移、删除、安装或执行。其他平台已有真实文件能力保留原 owner，不因共用外观降级或扩权。
+
+三个平台的账户 tab 已实现运行凭据与已保存账户两段首屏，Windows 夹具核验了选中、切换、取消和焦点返回。[原生验收记录](../.trellis/research/archive/2026-11/gpui-profiles-auth-220/native.md)
+
+先在紧凑的「运行凭据」摘要写明所选环境检测到的事实及匹配的已存账户名，再用一块实色阅读面展示「已保存账户」。两处分区标题 16/600，账户名为主文字，12px 说明给出来源。已检测但无账户匹配、未检测、无效、存储不支持与不可读分别显示；Grok 的已检测仅说明运行认证文件存在。账号行只展示安全投影提供的身份资料。[账户首页 #223](https://github.com/bahayonghang/ccr/issues/223) · [Codex 专项操作 #224](https://github.com/bahayonghang/ccr/issues/224)
+
+已保存账户保留单选 ListBox。行随字号容纳文字，以细线分隔；当前匹配账户在名称旁有「当前账户」文字徽章，选中用中性底，聚焦另有可见环。首次不自动选择；选中后出现针对该账户的切换、删除及平台支持的管理操作（重命名仅 Codex）。取消危险操作还焦到触发者，删除确认写出账户名。重读后只保留仍存在的选择，账户操作提交后清除选择。运行账户 A、选中 B 时，「保存当前登录」与「清除运行认证」仍作用于运行凭据；保存时才展开带标签的命名输入。Grok 保留已有账户命名和匹配语义。
+
+Codex 把 OAuth、添加 API 账户／导入、手动配额和回调诊断放到可发现的按需入口。首页收起长表单；展开说明目标、输入和后果，活动任务及终态反馈可找回。OAuth 的收到回调与提交是两个阶段；配额分运行、所选和全部账户，并显示查询时间、缺失、失败或历史数据。展开不会发起网络请求，沿用演示和 SSH 能力限制。草稿、敏感会话、确认与迟到结果沿用原有生命周期。账户 tab 只呈现凭据及账户来源；后台保留设置文档的 CAS 令牌，配置来源开关仍在设置 tab。 [Windows 窗口、键盘与隔离配额验收](../.trellis/research/archive/2026-11/gpui-profiles-auth-220/native.md)
+
+设置类页面按「运行设置」「供应商目录」「CCR 元数据」分组，组标题旁写来源文件名，下一行写实际作用域，不合并语义：运行设置是平台自己的用户级设置文件（Claude/Codex/Grok/OpenCode 设置与 OpenCode TUI），修改不改动已保存的配置方案或账户；Antigravity 的 Gemini 兼容旧版文件写明客户端是否读取未验证且此处只读。OpenCode 设置文件里的供应商条目单列为供应商目录，编辑条目不更改已选模型；Codex 供应商目录与模型列表由 CCR 保存，独立于平台运行设置，分别标为供应商目录与 CCR 元数据。设置类 tab 只显示设置那部分：不渲染凭据观测和已保存账户；没有账户 tab 的平台（OpenCode、Antigravity）也不写「不支持账户」占位。配置来源是设置 tab 的页内开关：打开后在设置表单之后展开只读来源清单，表单与保存仍在原位可用，不整页替换；展开区复用同一个来源视图，键盘激活后收起时焦点回到开关。展开区标题同样是 16/600 分区标题，页面唯一 h1 仍由外壳页头承载。
+
+发现、空结果、不可读、未接入、客户端加载未验证分别呈现。安装元数据或配置引用不等于运行加载。只读发现不隐式联网；无项目根不假装扫描了项目。生产 render 不读文件/SQLite、不创建 runtime 或进程，仍由共享服务后台提供有界快照。
+
+Claude 扩展的同名条目不合并：各来源下照常列出，在条目下方用辅助色小字写「同名“x”也见于：来源 · 位置」。比对只在同一命名空间内进行：子代理按 frontmatter `name`，技能（目录名）与旧命令（文件名）互比，插件按 `name@marketplace` 的 `@` 前名称。优先级只写研究票已列出的文档规则（技能优先于同名旧命令；同名子代理只加载其一但哪一个未写明），其余写「客户端生效未验证」。插件自带的子代理/技能/命令需要跟随安装路径，列为未接入。旧版 CCR 条目卡片默认提供「脱敏导出」（凭据形态的值与 `plugins[].config` 全部掩码），「导出完整副本（含凭据）」先确认；确认与临时输出紧跟该卡片，确认期间卡片动作禁用。临时输出只在本页显示，落盘只走「将当前输出保存到新文件…」，只写新文件；关闭或离页清空输出并作废在途读取与保存对话框。旧数组本身不写入。
+
+- **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；focus 显示 2px 环；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
+- **输入**：14px 文本、8px 角、border-control；focus/invalid 分别使用 focus/danger 与文字。支持组合输入、选区、复制粘贴、撤销与系统编辑键。密码遮蔽默认开启，明文不得进入截图或日志。
+- **导航**：当前选中以侧栏 `chrome` 上的主色调 tonal tint（light hover 2% / pressed 4% / selected 6%；dark hover 6% / pressed 11% / selected 16%，不算第二层材质）加主色墨水表达，无投影、无内顶高光、无粗侧边条与不透明边框；选中与未选中保持同一字重（500），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。分组标题去掉右侧 hairline，以留白分组（组前 16px、标题到首行 4px），使用 12px medium（500）muted 墨水（合成 `chrome` 对比度 ≥4.5:1）并与导航图标列左对齐；Settings 上方保留分隔 hairline 与 12px 版本行。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
+- **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
+- **任务反馈**：queued/running/cancel_requested/terminal 状态可见。页内进度文本与可恢复错误优先，toast 不作为唯一结果渠道。取消请求不得立即写“已取消”。
+- **确认**：只用于不可逆/敏感操作的业务确认，列明对象和后果；普通导航与展开不用弹窗。确认区域挂载后将初始焦点转入真实决策按钮，即使此前焦点在侧栏；取消或离页后的延迟回调不得重新抢焦点。Tab/Shift+Tab 留在决定子树，Esc 返回安全状态，焦点回到触发者。测试须覆盖从外部焦点真实打开的路径，不能手动把焦点塞进确认框后声称初始转移通过。
+- **图表**：有明确问题才显示；趋势用线、比较用条形。高度 160 至 240px（Overview 逐日图 216px），图例与 exact-value table 可达；低对比色必须有表格/文字通道。数据更新不播放入场动画。Overview 逐日图、平台带 sparkline 与请求分布柱图均采用单 `Canvas` 批量绘制以消除长窗口下数百布局/监听器开销；逐日图自动收紧到首个有数据日的前一天，标题旁标“since MM-DD / 自 MM-DD 起”，查询窗口仍写在页头状态行；整个窗口都没有记录时保留完整窗口的虚线基线。窗口末尾有无记录的日子时，标题旁再追加“· latest record MM-DD / · 最新记录 MM-DD”，只陈述最后一个有记录的日期，不推断末尾空白是没有用量还是尚未导入。堆叠段仅最上段 2px 圆角，段间 1px 阅读面间隙；系列色是平台身份色相、饱和度 ×0.72（`theme::chart_series`），图例使用同一函数，对阅读面图形对比度 ≥3:1；悬停按坐标 O(1) 命中分别展示单系列段与整日 tooltip，滚轮滚动时自动收起。
+- **精确值行焦点**：Overview 精确值表默认收起；展开后最新在上，每段连续全零日（含单日）折叠为一行“MM-DD – MM-DD · no records (N days)”/“MM-DD – MM-DD · N 日无记录”，折叠行与日期行同样可聚焦。表格体采用 `uniform_list` 虚拟化（仅挂载 `240px` 视口内的可见行，行高随当前界面字号等比缩放并固定步幅），通过 `OverviewExactRow` 上下文键位（`Tab` / `Shift+Tab`）实现全表跨虚拟视口连续焦点遍历并在首尾行平滑交回 `Root` 默认焦点链。真实行焦点始终显示预留的 2px ring 边框，跟随逻辑 focus，不由最后一次输入模态隐藏。Tab/Shift+Tab 同时 reveal 表格与外层页面中的当前行；UIA focused 或 headless bounds 通过不能替代原生可见边框验收。
+- **状态**：empty 说明原因并给已有下一步；loading 保留布局；error 显示可重试原因；unsupported 与未接入明确区分。演示 fixture 必须带“演示数据”标识，生产无伪造数字。
+- **状态标签（`badge::tag`）**：不可交互的 4px 角矩形，22px 高，12/500，1px edge，单行不换行；颜色只来自 `theme::tone_colors` 的五种语调，不用 Kit 的 Tag/Badge。文字本身传达状态，颜色不单独表意。只在异常或需要强调的状态上出现，不给每个列表项都套标签。
+- **筛选 chip（`badge::filter_chip`）**：可交互的 28px pill，12/500（选中与未选中同一字重，切换不跳动），toggled 语义表达选中，并沿用 `semantics::button` 的 disabled 与 tab stop。未选：透明底加 hairline 边、辅助文字，hover / pressed 步进至主色调 tonal 填充；选中：与分段胶囊共用主色调实色 tonal 填充（light 13% / dark 16%）、primary 墨水、无投影、无边框；禁用：透明底、muted 文字、hairline 边，选中样式不得覆盖禁用色。不可选的来源由页面再加虚线边。点击后立即切换，无动画。
+- **身份圆点（`badge::dot` / `hollow_dot` / `identity`）**：8px 实心圆，圆点旁必须有名称或状态文字。`hollow_dot` 是 1px 描边空心圆，表示 missing / not-read。`identity` 是身份圆点加平台名，身份色范围见 Colors。
+- **搜索框（`badge::search_field`）**：前缀 16px muted 的 search 图标，必须有 placeholder，固定宽 300px（合同范围 280–320px），8px 角；窄容器内不超出父宽。id 与 aria 由调用方给定。
+- **工具栏**：一行，筛选在左、操作在右，空间不足时换行，不出现全宽按钮。
+- **两行列表行**：定高 56–60px（MCP 56、Agent sessions 60），放在 12px 实色阅读面板内，行间 hairline 分隔，hover/selection 用中性色阶与 4px 角，不缩放。第一行是名称，第二行是 meta，数字 tnum，超长省略并有 tooltip；异常才显示状态标签。
+- **来源健康条**：每个来源一个 chip：状态圆点、短名、读数。未读取用虚线边，Invalid/Unreadable 用 warning/danger 语调；完整原句作为 aria label 与 tooltip。窄宽在条内横向滚动，不换行撑高。
+- **虚线空态面板（`badge::empty_panel`）**：1px dashed border-subtle，8px 角，居中排列 24px muted 图标、14/500 原因、12px muted 说明和可选下一步。下一步由调用方传入真实可聚焦控件，面板不伪造动作。
+- **分区标题（`badge::section_heading`）**：16/600 标题，同基线 12px muted 口径文字（如“All history”“Last 53 weeks”），让读数范围一眼可知。
+
+## Do's and Don'ts
+
+### Do
+
+- 用真实配置、真实任务和就绪原因建立首页信息层级。
+- 将 DB/扫描/网络移到后台，只更新相关 entity。
+- 用稳定 ID 虚拟化长列表，让滚动与后台导入并行。
+- 为每个操作实现键盘焦点、busy/disabled/error 与返回路径。
+- 在 light/dark、中文/英文、最小窗口及 DPI 变化下复核。
+
+### Don't
+
+- 不使用默认卡片墙、渐变文字、紫蓝霓虹或动态装饰背景；场景只用已批准的静态渐变与两个静态光斑。
+- 不叠玻璃，不把半透明材质盖在文字、图标、图片、列表等高频内容上；常规阅读面采用实色。平台卡片是局部例外，按「Profiles 工作面」的高不透明度渐变与细亮边绘制，仅承接下方纸面色。
+- 不开启窗口级 Mica/Acrylic/Blurred，不加 Glass 开关。
+- 不在 render 中读取文件/SQLite、创建 runtime、启动进程。
+- 不用每帧轮询、常驻 spinner 或隐藏页面刷新维持“活跃感”。
+- 不把平台色扩散到背景，不把变化值自动解释为成功/失败。
+- 不用浏览器 mock 截图声称 GPUI 原生 UI 已验证。
+
+## Responsive Behavior
+
+| 宽度 | 布局 |
+| --- | --- |
+| ≥ 1200px | 216px 侧栏 + list/detail，主区 padding 24px |
+| 1040 至 1199px | 侧栏保留，按可用宽度切到 list/detail drill-in |
+| 960 至 1039px | 184px 侧栏，主区 padding 16px，详情为单页 |
+| < 960px | 不支持作为桌面最小窗口，不缩字号硬挤 |
+
+分别验收 960×800、1280×640、960×640、1280×800，不只检查一个等比例缩小样本。测试 100/150/200% DPI 与跨显示器移动。键鼠桌面密集控件可为 32/36px 高，这是对 web 44px touch-target 默认的显式例外；触摸模式若未来进入范围需另做 44px 目标，不假称已有移动端支持。
+
+## Iteration Guide / Agent Prompt Guide
+
+1. 先改本文件，再改唯一 Rust token 层。新增角色不能偷偷复用不同含义 token。
+2. “实现配置列表：reading #FFFFFF、正文 #1B2633 14px/400、行高36px、选中 #E4ECF5/4px、数值等宽右对齐、主区padding24px、标题20px/600/-0.012em；采用虚拟化并提供键盘选择。”
+3. “实现深色任务区：背景 #18222F、正文 #EAF0F7 14px/400、辅助 #9DAABA 12px、控件边界 #717C8B、输入角8px；取消中与取消完成分开显示，不播放列表入场动画。”
+4. “实现保存按钮：蓝色底（light #1F6CB0 / dark #82C0FF）配独立对比文字（light #FFFFFF / dark #0B1524）14px/500、pill角、逻辑高度36px、水平padding16px、focus（light #0A1F3D / dark #A9D2FF）的2px环与2px间隔；pointer按压0.96，键盘无动画，loading保持宽度。”
+5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
+
+## Known Gaps and Native QA
+
+2026-12-01，运行概览滚动流畅度与 Gemini 式 tonal 选中态及侧栏无 hairline 分组改造（[父规格 #260](https://github.com/bahayonghang/ccr/issues/260) · `#261–#266` 与最终收口 [工单 #267](https://github.com/bahayonghang/ccr/issues/267)）在首轮 `#267` `GATE_FAILED` 归因基础上补齐四项局部画布/虚拟化改造（平台 sparkline 单 `Canvas`、逐日堆叠柱图单 `Canvas` + 容器级 O(1) 动态 tooltip + `≤7` 分桶刻度、精确值表 `uniform_list` 虚拟化与整行高度对齐视口 + 跨视口 `Tab`/`Shift+Tab` 焦点遍历、53 周热力图全格单 `Canvas` + O(1) 悬停 tooltip 与容器摘要句、分布柱图单 `Canvas` + 动态 tooltip），在 Windows 11 Build 26300 原生 Release 构建（SHA-256 `efb8d72d...`，120 DPI，`Segoe UI` 14px）完成全矩阵复测与视觉复核：
+- **性能门禁（VERIFIED，8/8 全部 PASS）**：同机同合成密集概览夹具、`1280×800` 40 ticks/s 持续滚轮（终版二进制 8 场景共 1,756 样本 / 46 采样窗，侧栏像素差全程 `0.0000`），全部 8 组场景均满足 `p95 ≤ 8.0 ms && max ≤ 16.7 ms` 门禁：7D 收起 p50 `5.74–6.04 ms` / p95 `6.46–7.95 ms` / max `9.17–9.86 ms`；7D 展开精确值表 p50 `6.69 ms` / p95 `7.51 ms` / max `8.93 ms`；90D 收起 p50 `6.21–6.48 ms` / p95 `7.18–7.50 ms` / max `8.14–10.09 ms`（较基线下降 `-54%..56%`）；90D 展开精确值表 p50 `6.71 ms` / p95 `7.37 ms` / max `11.25 ms`（较基线下降 `-71%`）；冷机空载同构复测（`bf6d8132...`）进一步稳定在 p50 `5.49–6.27 ms` / p95 `5.92–6.97 ms` / max `6.57–8.54 ms`。详见 [基线与全阶段实测报告](../.trellis/research/gpui-overview-scroll-260-baseline.md)。
+- **视觉验收（VERIFIED，通过）**：覆盖 `1280×800` 与 `960×640` × 浅/深主题 × 中/英文共 32 张原生截图（含首轮 22 张前后对照与本轮画布化/90D/虚拟化精确值表 10 张复核截图，归档于 `../.trellis/research/gpui-overview-scroll-260/`）。确认分段胶囊、平台文字 tab、侧栏行与设置左侧 tab 的 tonal 选中态均无投影、无不透明边框，浅色 `10%/12%/14%`（`#E9F0F7/#E4EDF6/#E0EAF4`）在 `surface`/`sheet`/`tab-well` 全部合成样本上严格单调递增且满足全部对比度门槛；独立键盘焦点环清晰可辨；侧栏分组标题已去 hairline 且与图标列左对齐；画布化后的 sparkline、7D/90D 逐日堆叠柱图、53 周热力图、分布柱图与虚拟化精确值表在深浅主题与宽窄视口均无几何偏移或裁切。
+- **本轮未实测矩阵（`NOT_PROVEN`，不记通过）**：100% / 150% / 200% DPI 与跨显示器 DPI 切换（本轮仅实测 Windows 120 DPI）、macOS / Linux 原生渲染、DirectX GPU 侧 PresentMon / PIX 帧耗时与 `material` GPU 合成开销、系统读屏器实机播报、系统高对比 / 减少动态偏好切换及中文 IME 原生输入。
+
+2026-11-30，蓝色轻盈毛玻璃改版（天青至长春花蓝紫光场、冷调蓝灰中性阶、`sky` 主操作蓝与青蓝 `info` 语调）已在 Windows 11 release 原生窗口完成 1280×800（1600×1000 物理 px）与 960×640（1200×800 物理 px）× 浅 / 深全矩阵复核，覆盖运行概览、53 周活动热力图、Agent 会话（含实时 `正在索引…` info 标签与主蓝按钮对照）、全局设置（含实时主题切换与焦点环）及 Claude / Codex / Grok / Antigravity 平台卡片。首轮（`9302aa34`）发现深色侧栏三态相对 `chrome` 存在明度倒挂，已在唯一 token 层（`d7c79f35`：深色 `chrome #10192B@58%`、`overlay #202C42`、`nav_colors` 复用 `tab_selected` 并补齐单调抬升单测）修复并重拍确认；随后独立新鲜上下文复核（`rev-blue-design` / `rev-blue-spec` / `rev-blue-std`）指出浅色 Antigravity sparkline 峰/非峰柱相近及合同细节漂移，已在 `1f42f70a` 将浅色 `sparkline_neutral` 细调为 `#8792A1`（对白 3.16:1，对 Antigravity `#617081` 1.61:1）、同步合同并重拍浅色概览确认（3 条既有布局/排版发现按 #253 范围边界记录于验收报告）。`design-atlas` 网页静态扫描器 `slop_check.mjs` 对纯 Rust 目录返回 exit 2（机械门禁未运行，不记作通过），已完成 `anti-slop.md` 第 3 节与第 6 节人工走查。**本轮未实测矩阵（不记通过）**：100% / 150% / 200% DPI 与跨显示器 DPI 切换矩阵（本轮仅实测 Windows 120 DPI）、macOS / Linux 原生渲染、系统读屏器实机播报、系统高对比 / 减少动态偏好切换、中文 IME 原生输入复测与连续拖窗帧耗时。[父规格 #253](https://github.com/bahayonghang/ccr/issues/253) · [原生验收工单 #256](https://github.com/bahayonghang/ccr/issues/256) · [Windows 原生截图、像素实测与 Anti-Slop 走查记录](../.trellis/research/gpui-blue-glass-253/native.md)
+
+2026-11-19，应用内毛玻璃的两项修正已分别验收，并在同一构建的 Windows 原生运行概览复核了组合效果。窗口使用中文 30 天演示数据，1280×800 逻辑像素，120 DPI。亮暗两组分别隔离了光斑和阴影，也在实际窗口验证了键盘切区、菜单关闭后的焦点返回。[父规格 #217](https://github.com/bahayonghang/ccr/issues/217) · [背景光斑 #218](https://github.com/bahayonghang/ccr/issues/218) · [侧栏与纸面 #219](https://github.com/bahayonghang/ccr/issues/219) · [前后图、像素剖面与逐项记录](../.trellis/research/archive/2026-11/gpui-airy-glass-217/native.md)
+
+03 已将语义 token 实现在 `src/theme.rs` 并通过 Kit Theme 同步 Base/Component；`src/shell/` 呈现已接入的 Local 配置、命令收藏/历史与会话内主题/语言设置。列表采用稳定领域 ID 的虚拟化，详情提供返回，F6/Tab 与编辑键分别处理。无持续装饰动画；按钮即时 pressed 色反馈，常用行操作不做缩放。
+
+01/02 已有 Windows 实际原生输入、读取筛选、错误恢复与正常退出证据；03 新外壳的原生核心验证另记任务 evidence。2026-10-18 用户明确不做窗口尺寸、缩放或 DPI 矩阵，该部分 user-deferred，不能记通过。保留设计最小窗口与自适应实现，并不以未运行矩阵阻止已批准后续工程。
+
+待分别验证：03 原生 light/dark、中英文、中文 IME、字体 fallback、焦点恢复、屏幕阅读器 role/name/state，以及 macOS/Linux 实际原生运行。按钮同节点 disabled/busy 标记已实现；现有 Kit snapshot/debug 接口不能完整观测这些 flags，不能以 None 或 headless 标签证明系统读屏已通过。03 的普通输入保留编辑能力；04 的 Inspect/导出临时区使用 readonly，并有实际控件输入抑制测试。确认决策按钮使用 Kit 原有 focus trap；这些 headless 结果不替代系统读屏验证。未检测到系统 reduced-motion API，应用不启用装饰性运动，键盘即时响应。
+
+当前不存在需要“换成真实内容”的业务占位数据；实施 fixture 只用于测试，生产数据应通过 ccr-app/领域 API 注入，不能在 view 中硬编码用户数、余额或认证成功。
+
+04 配置集与配置目录复用连续列表/详情工作面，编辑区在内容区展开，字段超长时独立滚动。破坏性操作显示对象、后果和确认/取消；源码、导出和转换使用明文提示与临时文本区，离开页面清除缓冲。Grok 的部分完成状态和 CAS 冲突持续显示在页内，不使用成功 toast 掩盖未完成阶段。草稿关闭后清除仅适用于该草稿的冲突恢复文案；已提交警告或部分完成结果保留，不随普通只读状态刷新丢失。04 的真实原生核心流程由父会话另行采集，本条实施说明不等于原生验收或性能通过。
+
+## 2026-10-27 视觉增量能力与证据边界
+
+唯一 theme.rs 映射 light/dark 的 field、sheet/base/reading/overlay、主次辅助文字、action、output 与状态角色。材质能力研究见 `.trellis/tasks/archive/2026-11/10-17-gpui-03-shell/research/airy-glass-capabilities.md`；2026-11-07 起由 `.trellis/tasks/11-07-gpui-airy-glass-material/design.md` 的“已知静态场景”论证取代实色降级，`theme::Material` 是材质唯一来源，合成对比度单测覆盖 light/dark 全部承载文字的半透明面。单测与 headless 绘制断言不等于原生像素验收。历史原生证据仍对应原构建，新增配色、焦点、弹层和核心业务需新构建实测；S1/S2、UIA/IME、macOS/Linux 与用户延期矩阵继续分别记录。
+
+### 本轮三页复核补充合同
+
+MCP 与会话的列表阅读面按内容收紧，超出列高时在面板内滚动（可滚动时截断滚轮向整页冒泡）；列保持 3:2，无 padding 或 border。未选详情与空废纸篓按内容收紧，背景在下方透出；会话详情采用上方固定决策区 + 下方虚拟化转录列表填满剩余高度并独占滚动（不向整页冒泡），宽窗非空废纸篓填满并独立滚动，窄窗废纸篓随整页滚动。MCP 与会话页头、工具栏的 ghost 禁用态透明且 muted。MCP 详情的复制、编辑、删除统一不用图标。会话工具栏搜索匹配标题、会话 ID 或路径；分段组标注“记录完整度”“来源状态”，首项为“全部记录”“全部来源”；本页计数与筛选胶囊共享一行。身份点对齐标题行。更早会话为带 ChevronRight 的 ghost 按钮。转录使用 hairline 分隔块，角色以 muted 墨色本地化（用户/助手/工具/系统），未知角色保留原文；计数合并为“显示 X / Y 条消息 · Z 次工具”，更早消息按钮紧随其后；单条消息超过 `> 24` 行或 `> 4 KiB` 时默认折叠为预计算的前 `≤ 12` 行且 `≤ 1 KiB` 预览，下方提供带行数/大小的「展开全文 / 收起」键盘可达切换按钮（与「归档中已截断」共存并注明仅展开归档保留部分），切换时仅重测该条并保持视口锚点。
+
+## #161 实施与证据边界（2026-11-10）
+
+上述为批准的生产设计合同；当前工作区已进入实现，完成情况逐项记录在 `.trellis/research/gpui-claude-redesign-161-implementation.md`。不能把本合同更新、cargo check 或旧构建截图记为重设计已验收。四个指定 release 原生场景须逐项实测。MSVC 链接器已恢复，测试与 release 构建可运行；原生截图只对应各自记录的构建。

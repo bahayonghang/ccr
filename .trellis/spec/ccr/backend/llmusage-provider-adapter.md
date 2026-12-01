@@ -109,6 +109,7 @@
 - `FeatureKey::ProviderBreakdown` requires schema `>= 14` and both provider columns. Existing non-provider features keep their existing minimum schema unless a provider filter is supplied.
 - Base projections support schema 10 and later by minimum version plus required table/column checks. Schema 13 changes persisted `gemini` to `antigravity`; schema 14 adds provider columns; schema 18 adds the event range index; schema 19 adds only an Activity covering index. Compatible future additive schemas remain readable and must never be migrated by CCR.
 - `SourceKind::Antigravity::storage_key(schema_version)` resolves to `gemini` for schema 10-12 and `antigravity` for schema 13+. SQL projections for source breakdown, logs, diagnostics, and home overview canonicalize returned legacy `gemini` values to `antigravity` before they reach Tauri or the frontend.
+- GPUI Usage Page enables `QueryFilter::for_usage_page` to resolve stored aliases through `SourceKind::parse_id`. The report, its previous period, the independent 366-day heatmap, and record pages use the same typed scope. The scoped source breakdown groups canonical identities before computing days and shares, and retains unrecognized identities verbatim. `Dashboard::source_breakdown` keeps its existing cross-source scope and legacy source labels.
 - The current source set is exactly `claude`, `codex`, `opencode`, `antigravity`, `kimi_code`, `pi`, `grok`, `zcode`, and `deepseek_harness`. Usage filtering and source-share denominators include all nine; unknown database sources may remain visible as raw labels but are not promoted into typed frontend filters.
 - `crates/ccr-usage` owns `Dashboard::provider_breakdown` and **all** usage SQL (overview, trends, model/provider/project/source breakdowns, heatmap, logs, diagnostics, home overview) for all CCR surfaces. Tauri and TUI code must delegate to this crate instead of duplicating any aggregation query; the Tauri adapter `Dashboard` is a thin wrapper that only maps `UsageError` to `LlmusageAdapterError`.
 - `Dashboard::open` opens one `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI` connection, registers the DST-aware SQLite function, reads schema/required columns once into an immutable capability snapshot, and reuses both for every section. Section feature gates must not reopen the database.
@@ -394,6 +395,7 @@ export const getHomeInsights = (): Promise<HomeInsightsResponse> => invoke('get_
 - Agent rows: one row per key. `requests` and `tokens` come from usage. `sessions` come from the session archive; the archive `platform` goes through the same `parse_id`. `unmapped = SourceKind::parse_id(&key).is_none()` on both sides. Rows are ordered by requests descending, then sessions descending, then key ascending.
 - `totals.agents` counts the usage sources with requests or tokens. `agents` is the union of usage keys and session keys, so `agents.length` can be larger than `totals.agents`. `totals.sessions` is the sum of all archive platform counts, including unmapped platforms.
 - `sessions_indexed` comes from `has_any_session_archive`. When it is `false`, every session count on the wire is `0`, and the frontend shows `—`.
+- The GPUI Overview consumes `WorkbenchReport` in `ccr-desktop/src/runtime/insights.rs`. Its 7D session count comes from `last_7_days.sessions`. Its 30D and 90D counts come from `totals.sessions` and are labeled all time. An empty index and a failed archive read both yield no count; only a successful snapshot with `sessions_indexed == false` establishes that the archive is unindexed. When the selected duration changes, remove the previous window's values before presenting new results. A retained same-window result carries its own report date and duration during refresh or failure.
 - Session windows reuse `InsightsUsageWindow.start_utc` and `end_utc` from the projection. Request counts and session counts therefore use the same zone and the same bounds. `created_at` is compared as a half-open `[start, end)` range of `DateTime<Utc>::to_rfc3339()` strings, the same format that `upsert_session_archive_entry` writes.
 - `projects` skips empty `project_hash` values. A project with an empty label uses its hash as the label. `totals.projects == projects.len()`. `projects` and `models` are ordered by requests descending, then key ascending.
 - `FeatureKey::Insights` (`"insights"`) requires `usage_bucket_30m.{source, model, hour_start, project_hash, project_label, event_count, total_tokens}` and is part of `DB_BACKED_FEATURES`.
@@ -431,6 +433,7 @@ export const getHomeInsights = (): Promise<HomeInsightsResponse> => invoke('get_
 - `cargo test -p ccr-db --all-features -- --test-threads=1`: `session_archive_counts_group_full_history_by_platform`, `session_archive_range_counts_use_half_open_utc_bounds`, and `session_archive_platform_counts_use_covering_platform_indexes` (asserts the two plans above and no `TEMP B-TREE`).
 - `cd ccr-ui && bun run tauri:test`: `services::home_insights::tests` (platform mapping and unknown rows; one row per unmapped key across usage and sessions; the as-of-day session in the last 7 days; unindexed sessions; cache round trip; missing DB error).
 - `just tauri-bindings-check` and `cd ccr-ui && bun run test:smoke -- tests/api/api-facade-coverage.smoke.test.ts`: the registry counts and the generated client stay in sync.
+- In `ccr-desktop/`, run `python scripts/desktop.py cargo test --locked overview_ranges_hide_stale_totals_and_preserve_exact_metrics` for duration changes, exact accessible values and rejected stale results. Run the `workbench_reads_seeded_usage` test filter for native session availability.
 
 ### 7. Wrong vs Correct
 
@@ -470,3 +473,13 @@ let key = SourceKind::parse_id(&platform.platform)
     .unwrap_or_else(|| platform.platform.clone());
 row_for(&mut rows, key).sessions += platform.session_count.max(0);
 ```
+
+## Successful import freshness
+
+`ccr-usage` includes successful `sync`, `sync --rebuild`, and `hook-run` run-log entries in global import freshness. Failed entries never advance it. This is global import evidence, not proof that a particular platform is complete. The Claude Workbench separately displays its latest observed record date. Regression fixtures cover successful rebuild after normal sync and a later failed rebuild.
+
+The run log has no source attribution. Filtering usage to Claude or Codex does not filter this timestamp; native Overview and Usage name it as the last successful sync from any source.
+
+## Project attribution completeness
+
+`InsightsPayload` and shared Home totals keep the existing attributed-project count and add `project_attribution_complete`. Empty usage is complete with count zero; usage with an empty or NULL project hash is incomplete. Mixed usage retains the count/list of attributed projects and marks partial coverage. No project count or path is inferred from sessions or a missing upstream cwd. Observer applies the same completeness query to its Claude-only usage filter; Home computes it with its existing project grouping, without another scan. Both native and Tauri distinguish unassigned projects from a real zero and qualify partial lists. The all-unattributed state must not say there are zero projects.

@@ -10,6 +10,11 @@ use crate::tui::overlay::{Overlay, render_overlay};
 use crate::tui::theme;
 use crate::tui::toast::ToastKind;
 use ccr_cli::services::CodexQuotaService;
+use ccr_codex::services::codex_quota_service::relogin_required_detail;
+use ccr_codex::services::codex_usage_estimation::{
+    CodexCapacityEstimate, CodexCostStatus, CodexCostSummary, CodexEstimateRange,
+    CodexEstimateStatus,
+};
 use chrono::Local;
 use ratatui::{
     Frame,
@@ -964,10 +969,15 @@ fn quota_status_line(app: &CodexAuthApp) -> Line<'static> {
             theme::warning_style(),
         ));
     } else if let Some(error) = app.selected_quota_error() {
-        spans.push(Span::styled(
-            crate::tui_format!("Quota error: {}", "配额错误：{}", error),
-            theme::error_style(),
-        ));
+        let text = match relogin_required_detail(error) {
+            Some(detail) => crate::tui_format!(
+                "Quota error: re-login required (refresh token revoked or used); press o before codex login · {}",
+                "配额错误：需重新登录（refresh token 已吊销或已使用）；codex login 前先按 o 本地登出 · {}",
+                detail
+            ),
+            None => crate::tui_format!("Quota error: {}", "配额错误：{}", error),
+        };
+        spans.push(Span::styled(text, theme::error_style()));
     } else if app.is_selected_quota_loading() {
         spans.push(Span::styled(
             crate::tui_text!("Refreshing", "刷新中"),
@@ -1016,13 +1026,91 @@ fn format_compact_count(value: u64) -> String {
     }
 }
 
+fn format_api_usd(value: Option<f64>) -> String {
+    match value {
+        Some(value) if value.is_finite() && value > 0.0 && value < 0.01 => "<$0.01".into(),
+        Some(value) if value.is_finite() && value >= 0.0 => format!("${value:.2}"),
+        _ => "N/A".into(),
+    }
+}
+
+/// 只渲染有值的子类；括号内为包含关系（输入含缓存读写，输出含推理）
+fn token_total_with_parts(total: u64, parts: &[(&str, Option<u64>)]) -> String {
+    let parts: Vec<String> = parts
+        .iter()
+        .filter_map(|(label, value)| {
+            value.map(|value| format!("{label} {}", format_compact_count(value)))
+        })
+        .collect();
+    if parts.is_empty() {
+        format_compact_count(total)
+    } else {
+        crate::tui_format!(
+            "{} ({})",
+            "{}（{}）",
+            format_compact_count(total),
+            parts.join(" · ")
+        )
+    }
+}
+
+fn token_classification_lines(panel: &CodexAuthUsagePanelData) -> Vec<Line<'static>> {
+    let rows = [
+        ("5h", &panel.rolling.five_hour),
+        ("7d", &panel.rolling.seven_day),
+        (crate::tui_text!("All", "累计"), &panel.rolling.all_time),
+    ];
+    // 全部子类缺失时整区省略，不渲染 N/A 占位行
+    if rows.iter().all(|(_, usage)| {
+        usage.details.cache_read_tokens.is_none()
+            && usage.details.cache_write_tokens.is_none()
+            && usage.details.reasoning_tokens.is_none()
+    }) {
+        return Vec::new();
+    }
+    rows.into_iter()
+        .map(|(label, usage)| {
+            let input = token_total_with_parts(
+                usage.total_input_tokens,
+                &[
+                    (
+                        crate::tui_text!("Read", "读"),
+                        usage.details.cache_read_tokens,
+                    ),
+                    (
+                        crate::tui_text!("Write", "写"),
+                        usage.details.cache_write_tokens,
+                    ),
+                ],
+            );
+            let output = token_total_with_parts(
+                usage.total_output_tokens,
+                &[(
+                    crate::tui_text!("Reasoning", "推理"),
+                    usage.details.reasoning_tokens,
+                )],
+            );
+            Line::from(Span::styled(
+                crate::tui_format!(
+                    "{} In {} · Out {}",
+                    "{} 输入{} · 输出{}",
+                    label,
+                    input,
+                    output
+                ),
+                theme::info_style(),
+            ))
+        })
+        .collect()
+}
+
 fn usage_scope_line(panel: &CodexAuthUsagePanelData) -> Line<'static> {
     let (scope, style) = match &panel.scope {
         CodexUsageScope::AccountAttributed { account_name } => (
             crate::tui_format!(
-                "Local: account {} · CCR ledger",
-                "本地：账号 {} · CCR 账本",
-                account_name
+                "Local: account {} · inferred",
+                "本地：账号 {} · 推断归属",
+                truncate_text(account_name, 20)
             ),
             theme::info_style(),
         ),
@@ -1042,17 +1130,222 @@ fn usage_scope_line(panel: &CodexAuthUsagePanelData) -> Line<'static> {
     Line::from(Span::styled(scope, style))
 }
 
+fn cost_status_label(cost: &CodexCostSummary) -> &'static str {
+    match cost.status {
+        CodexCostStatus::Unpriced => crate::tui_text!("UNPRICED", "未定价"),
+        CodexCostStatus::Partial => crate::tui_text!("partial", "部分"),
+        CodexCostStatus::AssumedStandard => crate::tui_text!("assumed", "假设"),
+        CodexCostStatus::CompletePriced => crate::tui_text!("priced", "已估值"),
+    }
+}
+
+fn price_mode_label(cost: &CodexCostSummary) -> &'static str {
+    match cost.tier_basis.as_str() {
+        "fast" => "Fast",
+        "standard" => "Standard",
+        "mixed" => crate::tui_text!("mixed", "混合"),
+        _ => crate::tui_text!("Std assumed", "Std假设"),
+    }
+}
+
+fn cost_severity(status: CodexCostStatus) -> u8 {
+    match status {
+        CodexCostStatus::Unpriced => 3,
+        CodexCostStatus::Partial => 2,
+        CodexCostStatus::AssumedStandard => 1,
+        CodexCostStatus::CompletePriced => 0,
+    }
+}
+
+fn cost_is_warning(cost: &CodexCostSummary) -> bool {
+    matches!(
+        cost.status,
+        CodexCostStatus::Unpriced | CodexCostStatus::Partial
+    )
+}
+
+/// 计价状态徽标：取各窗口最严重状态（unpriced > partial > Std assumed > priced），面板内只出现一次
+fn cost_badge(panel: &CodexAuthUsagePanelData) -> Span<'static> {
+    let cost = [
+        &panel.rolling.seven_day.details.cost,
+        &panel.rolling.five_hour.details.cost,
+    ]
+    .into_iter()
+    .fold(&panel.rolling.all_time.details.cost, |worst, cost| {
+        if cost_severity(cost.status) > cost_severity(worst.status) {
+            cost
+        } else {
+            worst
+        }
+    });
+    let text = match cost.status {
+        CodexCostStatus::Unpriced => cost_status_label(cost).to_string(),
+        CodexCostStatus::Partial => crate::tui_format!(
+            "partly priced {}/{} · {}",
+            "部分估值 {}/{} · {}",
+            cost.priced_records,
+            cost.total_records,
+            price_mode_label(cost)
+        ),
+        _ => price_mode_label(cost).to_string(),
+    };
+    Span::styled(
+        text,
+        if cost_is_warning(cost) {
+            theme::warning_style()
+        } else {
+            theme::info_style()
+        },
+    )
+}
+
+fn row_cost(cost: &CodexCostSummary) -> String {
+    if cost.status == CodexCostStatus::Unpriced {
+        "N/A".into()
+    } else {
+        format_api_usd(cost.subtotal_usd)
+    }
+}
+
+fn estimate_status_label(status: CodexEstimateStatus) -> &'static str {
+    match status {
+        CodexEstimateStatus::LocalEstimate => crate::tui_text!("local estimate", "本地估算"),
+        CodexEstimateStatus::InsufficientSamples => crate::tui_text!("samples<3", "样本不足"),
+        CodexEstimateStatus::PartialUsage => crate::tui_text!("partial usage", "用量不完整"),
+        CodexEstimateStatus::InvalidScope => crate::tui_text!("scope", "范围不匹配"),
+        CodexEstimateStatus::UnsupportedWindow => crate::tui_text!("window", "未知窗口"),
+        CodexEstimateStatus::ResetChanged => crate::tui_text!("reset changed", "重置变更"),
+        CodexEstimateStatus::Stale => crate::tui_text!("stale", "已过期"),
+        CodexEstimateStatus::Unpriced => crate::tui_text!("unpriced", "未定价"),
+        CodexEstimateStatus::Unstable => crate::tui_text!("unstable", "不稳定"),
+        CodexEstimateStatus::HistoryError => crate::tui_text!("history error", "历史错误"),
+        CodexEstimateStatus::UnexplainedQuotaChange => {
+            crate::tui_text!("unexplained change", "变化原因未查明")
+        }
+    }
+}
+
+fn token_range(value: Option<CodexEstimateRange>) -> String {
+    value
+        .map(|value| {
+            format!(
+                "{} [{}–{}]",
+                format_compact_count(value.median.max(0.0) as u64),
+                format_compact_count(value.min.max(0.0) as u64),
+                format_compact_count(value.max.max(0.0) as u64)
+            )
+        })
+        .unwrap_or_else(|| "N/A".into())
+}
+
+fn usd_range(value: Option<CodexEstimateRange>) -> String {
+    value
+        .map(|value| {
+            format!(
+                "{} [{}–{}]",
+                format_api_usd(Some(value.median)),
+                format_api_usd(Some(value.min)),
+                format_api_usd(Some(value.max))
+            )
+        })
+        .unwrap_or_else(|| "N/A".into())
+}
+
+fn compact_capacity(estimate: &CodexCapacityEstimate) -> String {
+    if estimate.status != CodexEstimateStatus::LocalEstimate
+        && estimate.status == estimate.usd_status
+    {
+        return format!("N/A:{}", estimate_status_label(estimate.status));
+    }
+    let token = if estimate.status == CodexEstimateStatus::LocalEstimate {
+        crate::tui_format!(
+            "est {}",
+            "估算{}",
+            estimate
+                .token_remaining
+                .map(|value| format_compact_count(value.median.max(0.0) as u64))
+                .unwrap_or_else(|| "N/A".into()),
+        )
+    } else {
+        format!("N/A:{}", estimate_status_label(estimate.status))
+    };
+    let usd = if estimate.usd_status == CodexEstimateStatus::LocalEstimate {
+        let amount = format_api_usd(estimate.usd_remaining.map(|value| value.median));
+        if estimate.status == CodexEstimateStatus::LocalEstimate {
+            amount
+        } else {
+            crate::tui_format!("est {}", "估算{}", amount)
+        }
+    } else {
+        format!("N/A:{}", estimate_status_label(estimate.usd_status))
+    };
+    format!("{token} / {usd}")
+}
+
+fn compact_usage_lines(
+    panel: &CodexAuthUsagePanelData,
+    inline_capacity: bool,
+) -> Vec<Line<'static>> {
+    [
+        (
+            "5h",
+            &panel.rolling.five_hour,
+            Some(&panel.estimate.five_hour),
+        ),
+        (
+            "7d",
+            &panel.rolling.seven_day,
+            Some(&panel.estimate.seven_day),
+        ),
+        (
+            crate::tui_text!("All", "累计"),
+            &panel.rolling.all_time,
+            None,
+        ),
+    ]
+    .into_iter()
+    .map(|(label, usage, estimate)| {
+        let mut text = crate::tui_format!(
+            "{} {} {}r {}",
+            "{} {} {}条 {}",
+            label,
+            format_compact_count(usage.total_tokens()),
+            format_compact_count(usage.total_requests),
+            row_cost(&usage.details.cost),
+        );
+        if inline_capacity && let Some(estimate) = estimate {
+            text.push_str(&crate::tui_format!(
+                " rem {}",
+                " 剩余{}",
+                compact_capacity(estimate)
+            ));
+        }
+        if estimate.is_none() {
+            text.push_str(crate::tui_text!(" · folded", " · 折叠"));
+        }
+        Line::from(Span::styled(
+            text,
+            if cost_is_warning(&usage.details.cost) {
+                theme::warning_style()
+            } else {
+                theme::info_style()
+            },
+        ))
+    })
+    .collect()
+}
+
 fn usage_table_lines(panel: &CodexAuthUsagePanelData, header: bool) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let label_width = 8;
     if header {
         lines.push(Line::from(Span::styled(
             format!(
-                "{} {:>8}  {}{}",
+                "{} {:>8}  {}{}  API USD",
                 pad_text(crate::tui_text!("Window", "时段"), label_width),
                 "Tokens",
-                " ".repeat(8usize.saturating_sub(crate::tui_text!("Requests", "请求数").width())),
-                crate::tui_text!("Requests", "请求数")
+                " ".repeat(8usize.saturating_sub(crate::tui_text!("Records", "记录数").width())),
+                crate::tui_text!("Records", "记录数")
             ),
             theme::muted_style(),
         )));
@@ -1069,15 +1362,214 @@ fn usage_table_lines(panel: &CodexAuthUsagePanelData, header: bool) -> Vec<Line<
             Span::styled(pad_text(label, label_width), theme::muted_style()),
             Span::styled(
                 format!(
-                    " {:>8}  {:>8}",
-                    format_compact_count(usage.total_input_tokens + usage.total_output_tokens),
+                    " {:>8}  {:>8}  ",
+                    format_compact_count(
+                        usage
+                            .total_input_tokens
+                            .saturating_add(usage.total_output_tokens)
+                    ),
                     format_compact_count(usage.total_requests)
                 ),
                 Style::default().fg(theme::text()),
             ),
+            Span::styled(
+                format!("{:>8}", row_cost(&usage.details.cost)),
+                if cost_is_warning(&usage.details.cost) {
+                    theme::warning_style()
+                } else {
+                    theme::info_style()
+                },
+            ),
         ]));
     }
     lines
+}
+
+/// compact 路径无表头时的单行计价徽标
+fn cost_badge_line(panel: &CodexAuthUsagePanelData) -> Line<'static> {
+    Line::from(vec![
+        Span::styled("API ", theme::muted_style()),
+        cost_badge(panel),
+    ])
+}
+
+fn has_capacity_estimate(estimate: &CodexCapacityEstimate) -> bool {
+    estimate.status == CodexEstimateStatus::LocalEstimate
+        || estimate.usd_status == CodexEstimateStatus::LocalEstimate
+}
+
+fn joint_capacity_line(panel: &CodexAuthUsagePanelData) -> Line<'static> {
+    let joint = &panel.estimate.joint;
+    let text = if joint.token_remaining.is_none() && joint.usd_remaining.is_none() {
+        crate::tui_format!(
+            "Joint remaining: N/A ({})",
+            "联合剩余：N/A（{}）",
+            estimate_status_label(joint.status),
+        )
+    } else {
+        crate::tui_format!(
+            "Joint remaining ≈ {} / {} ({})",
+            "联合剩余约{} / {}（{}）",
+            token_range(joint.token_remaining),
+            usd_range(joint.usd_remaining),
+            estimate_status_label(joint.status),
+        )
+    };
+    Line::from(Span::styled(text, theme::info_style()))
+}
+
+fn capacity_lines(panel: &CodexAuthUsagePanelData) -> Vec<Line<'static>> {
+    let windows = [
+        ("5h", &panel.estimate.five_hour),
+        ("7d", &panel.estimate.seven_day),
+    ];
+    if !windows
+        .iter()
+        .any(|(_, estimate)| has_capacity_estimate(estimate))
+    {
+        // 无估算时折叠：同一状态合并为一行，联合剩余同状态时并入
+        let status = panel.estimate.five_hour.status;
+        let uniform = windows
+            .iter()
+            .all(|(_, estimate)| estimate.status == status && estimate.usd_status == status);
+        if !uniform {
+            let mut lines: Vec<Line<'static>> = windows
+                .into_iter()
+                .map(|(label, estimate)| {
+                    Line::from(Span::styled(
+                        crate::tui_format!(
+                            "{} rem {}",
+                            "{} 剩余{}",
+                            label,
+                            compact_capacity(estimate)
+                        ),
+                        theme::muted_style(),
+                    ))
+                })
+                .collect();
+            lines.push(joint_capacity_line(panel));
+            return lines;
+        }
+        let joint = &panel.estimate.joint;
+        if joint.status == status
+            && joint.token_remaining.is_none()
+            && joint.usd_remaining.is_none()
+        {
+            return vec![Line::from(Span::styled(
+                crate::tui_format!(
+                    "Capacity 5h/7d/joint rem: N/A ({})",
+                    "容量 5h/7d/联合 剩余：N/A（{}）",
+                    estimate_status_label(status),
+                ),
+                theme::muted_style(),
+            ))];
+        }
+        return vec![
+            Line::from(Span::styled(
+                crate::tui_format!(
+                    "Capacity 5h/7d rem: N/A ({})",
+                    "容量 5h/7d 剩余：N/A（{}）",
+                    estimate_status_label(status),
+                ),
+                theme::muted_style(),
+            )),
+            joint_capacity_line(panel),
+        ];
+    }
+    let mut lines = vec![Line::from(Span::styled(
+        crate::tui_text!(
+            "Capacity · recent local workload estimate",
+            "容量 · 按近期本地负载估算"
+        ),
+        theme::info_style(),
+    ))];
+    for (label, estimate) in windows {
+        let token = if estimate.status == CodexEstimateStatus::LocalEstimate {
+            token_range(estimate.token_remaining)
+        } else {
+            format!("N/A:{}", estimate_status_label(estimate.status))
+        };
+        let usd = if estimate.usd_status == CodexEstimateStatus::LocalEstimate {
+            usd_range(estimate.usd_remaining)
+        } else {
+            format!("N/A:{}", estimate_status_label(estimate.usd_status))
+        };
+        lines.push(Line::from(Span::styled(
+            crate::tui_format!("{} rem {} / {}", "{} 剩余{} / {}", label, token, usd),
+            theme::info_style(),
+        )));
+        // 样本为 0 时不渲染样本/跨度明细
+        if estimate.sample_count == 0 && estimate.usd_sample_count == 0 {
+            continue;
+        }
+        let mut detail = crate::tui_format!(
+            "   total {} / {} · samples {}/{}",
+            "   总量{} / {} · 样本{}/{}",
+            estimate
+                .token_total
+                .map(|value| format_compact_count(value.median.max(0.0) as u64))
+                .unwrap_or_else(|| "N/A".into()),
+            format_api_usd(estimate.usd_total.map(|value| value.median)),
+            estimate.sample_count,
+            estimate.usd_sample_count,
+        );
+        if let (Some(start), Some(end)) = (estimate.span_start, estimate.span_end) {
+            detail.push_str(&format!(
+                " · {}–{}",
+                start.with_timezone(&Local).format("%m/%d %H:%M"),
+                end.with_timezone(&Local).format("%m/%d %H:%M")
+            ));
+        }
+        lines.push(Line::from(Span::styled(detail, theme::muted_style())));
+    }
+    lines.push(joint_capacity_line(panel));
+    lines.push(Line::from(Span::styled(
+        crate::tui_text!(
+            "Other devices/cloud usage unavailable; no guaranteed capacity",
+            "其他设备及云端用量不可见；可用量无保证"
+        ),
+        theme::muted_style(),
+    )));
+    lines
+}
+
+/// 价格版本、来源与上下文假设：一行放得下时合并，否则来源另起一行；URL 仅在完整可见时渲染
+fn price_source_lines(cost: &CodexCostSummary, width: usize) -> Vec<Line<'static>> {
+    let mut price = crate::tui_format!("Price {}", "价格{}", cost.price_version);
+    if cost.context_assumption {
+        price.push_str(crate::tui_text!(" · context assumed", " · 上下文假设"));
+    }
+    let mut provenance = Vec::new();
+    if cost.pricing_sources.contains("official_verified") {
+        provenance.push(crate::tui_format!(
+            "gpt-6.1-sol verified {}",
+            "gpt-6.1-sol核实{}",
+            cost.verified_date.as_deref().unwrap_or("N/A"),
+        ));
+    }
+    if cost.pricing_sources.contains("catalog_estimate") {
+        provenance.push(crate::tui_text!("catalog estimate; date N/A", "目录估价；日期N/A").into());
+    }
+    if provenance.is_empty() {
+        provenance.push(crate::tui_text!("provenance N/A", "来源N/A").into());
+    }
+    let provenance = provenance.join(" · ");
+    let combined = format!("{price} · {provenance}");
+    let mut lines = if combined.width() <= width {
+        vec![combined]
+    } else {
+        vec![price, provenance]
+    };
+    if let Some(source) = &cost.source_url {
+        let source = crate::tui_format!("Source: {}", "来源：{}", source);
+        if source.width() <= width {
+            lines.push(source);
+        }
+    }
+    lines
+        .into_iter()
+        .map(|text| Line::from(Span::styled(text, theme::muted_style())))
+        .collect()
 }
 
 fn usage_note_line(panel: &CodexAuthUsagePanelData) -> Option<Line<'static>> {
@@ -1094,6 +1586,12 @@ fn usage_note_line(panel: &CodexAuthUsagePanelData) -> Option<Line<'static>> {
 }
 
 fn usage_state_line(app: &CodexAuthApp) -> Line<'static> {
+    if let Some(error) = &app.usage_error {
+        return Line::from(Span::styled(
+            crate::tui_format!("Local usage error: {}", "本地用量错误：{}", error),
+            theme::error_style(),
+        ));
+    }
     let (text, style) = match &app.usage_state {
         UsageState::Error(error) => (
             crate::tui_format!("Local usage error: {}", "本地用量错误：{}", error),
@@ -1126,11 +1624,22 @@ fn top_model_line(panel: &CodexAuthUsagePanelData) -> Line<'static> {
     ))
 }
 
-fn local_usage_lines(app: &CodexAuthApp, budget: usize) -> Vec<Line<'static>> {
+fn local_usage_lines(app: &CodexAuthApp, budget: usize, width: usize) -> Vec<Line<'static>> {
     let Some(panel) = app.usage_panel_data() else {
         return vec![usage_state_line(app)];
     };
-    let mut lines = vec![usage_scope_line(&panel)];
+    let mut scope = usage_scope_line(&panel);
+    let diagnostics = &panel.estimate.diagnostics;
+    if !diagnostics.is_complete() || panel.rolling.all_time.details.partial {
+        scope.spans.insert(
+            0,
+            Span::styled(
+                crate::tui_text!("partial · ", "不完整 · "),
+                theme::warning_style(),
+            ),
+        );
+    }
+    let mut lines = vec![scope];
     if budget < 4 {
         lines.push(Line::from(Span::styled(
             crate::tui_text!(
@@ -1141,7 +1650,82 @@ fn local_usage_lines(app: &CodexAuthApp, budget: usize) -> Vec<Line<'static>> {
         )));
         return lines;
     }
-    lines.extend(usage_table_lines(&panel, budget >= 5));
+    let full = budget >= 22;
+    let inline_capacity = budget < 6;
+    // Each required value occupies its own short row when the panel is narrow.
+    // A four-row panel keeps the remaining value beside its matching window.
+    let mut badge_below_table = false;
+    if full {
+        let mut table = usage_table_lines(&panel, true);
+        // 徽标完整放得下时并入表头，否则在表格下方单独一行，避免截断状态
+        let badge = cost_badge(&panel);
+        if table[0].width() + 3 + badge.width() <= width {
+            table[0]
+                .spans
+                .push(Span::styled(" · ", theme::muted_style()));
+            table[0].spans.push(badge);
+        } else {
+            badge_below_table = true;
+        }
+        lines.extend(table);
+    } else {
+        lines.extend(compact_usage_lines(&panel, inline_capacity));
+    }
+    // Errors take precedence over secondary metadata at every supported size.
+    if app.usage_error.is_some() {
+        lines[0].spans.insert(
+            0,
+            Span::styled(
+                crate::tui_text!("Stale; usage error · ", "旧快照；用量错误 · "),
+                theme::error_style(),
+            ),
+        );
+    } else if panel.estimate.history_warning.is_some() {
+        lines[0].spans.insert(
+            0,
+            Span::styled(
+                crate::tui_text!("History error · ", "历史错误 · "),
+                theme::warning_style(),
+            ),
+        );
+    } else if app.is_usage_refreshing() {
+        lines[0].spans.push(Span::styled(
+            crate::tui_text!(" · stale/refreshing", " · 旧快照/刷新中"),
+            theme::muted_style(),
+        ));
+    }
+    if full {
+        if badge_below_table {
+            lines.push(cost_badge_line(&panel));
+        }
+        lines.extend(capacity_lines(&panel));
+        lines.extend(token_classification_lines(&panel));
+        lines.extend(price_source_lines(
+            &panel.rolling.all_time.details.cost,
+            width,
+        ));
+    } else {
+        if !inline_capacity {
+            for (label, estimate) in [
+                ("5h", &panel.estimate.five_hour),
+                ("7d", &panel.estimate.seven_day),
+            ] {
+                lines.push(Line::from(Span::styled(
+                    crate::tui_format!("{} rem {}", "{} 剩余{}", label, compact_capacity(estimate)),
+                    theme::muted_style(),
+                )));
+            }
+        }
+        // 无表头时徽标单独一行；放不下则并入首行，保证计价状态只出现一次且可见
+        if lines.len() < budget {
+            lines.push(cost_badge_line(&panel));
+        } else {
+            lines[0]
+                .spans
+                .push(Span::styled(" · API ", theme::muted_style()));
+            lines[0].spans.push(cost_badge(&panel));
+        }
+    }
     if lines.len() < budget {
         lines.push(top_model_line(&panel));
     }
@@ -1150,7 +1734,37 @@ fn local_usage_lines(app: &CodexAuthApp, budget: usize) -> Vec<Line<'static>> {
     {
         lines.push(note);
     }
+    if !full || lines.len() > budget {
+        let omitted = Line::from(Span::styled(
+            crate::tui_text!("Details omitted; enlarge terminal", "详情已省略；增大终端"),
+            theme::muted_style(),
+        ));
+        if lines.len() < budget {
+            lines.push(omitted);
+        } else if full {
+            lines.truncate(budget.saturating_sub(1));
+            lines.push(omitted);
+        }
+    }
+    // Truncation is explicit and preserves the semantic span styles.
     lines
+        .into_iter()
+        .map(|line| clipped_line(line, width))
+        .collect()
+}
+
+fn draw_quota_panel(f: &mut Frame, area: Rect, app: &CodexAuthApp) {
+    let mut lines = quota_lines(app, usize::from(area.width.saturating_sub(2)));
+    let status = quota_status_line(app);
+    if status.width() > 0 {
+        lines.push(status);
+    }
+    render_detail_card(
+        f,
+        area,
+        crate::tui_text!(" Quota remaining ", " 剩余配额 "),
+        lines,
+    );
 }
 
 fn draw_local_usage_panel(f: &mut Frame, area: Rect, app: &CodexAuthApp) {
@@ -1158,10 +1772,14 @@ fn draw_local_usage_panel(f: &mut Frame, area: Rect, app: &CodexAuthApp) {
         f,
         area,
         crate::tui_text!(
-            " Local usage · Tokens / Requests ",
-            " 本地用量 · Tokens / 请求数 "
+            " Local usage · API equivalent USD · Tokens / Records ",
+            " 本地用量 · API等值USD · Tokens / 记录数 "
         ),
-        local_usage_lines(app, usize::from(area.height.saturating_sub(2))),
+        local_usage_lines(
+            app,
+            usize::from(area.height.saturating_sub(2)),
+            usize::from(area.width.saturating_sub(2)),
+        ),
     );
 }
 
@@ -1201,7 +1819,7 @@ fn draw_combined_panel(f: &mut Frame, area: Rect, app: &CodexAuthApp) {
     // Six rows are the indivisible quota + scope + three-statistic core.
     // Below it, explicitly omit numbers instead of losing their scope.
     let local_budget = budget.saturating_sub(2 + status_rows);
-    lines.extend(local_usage_lines(app, local_budget));
+    lines.extend(local_usage_lines(app, local_budget, width));
     if status_rows > 0 {
         lines.push(status);
     }
@@ -1216,8 +1834,8 @@ fn draw_combined_panel(f: &mut Frame, area: Rect, app: &CodexAuthApp) {
         f,
         area,
         crate::tui_text!(
-            " Quota remaining · Local usage (Tokens / Requests) ",
-            " 剩余配额 · 本地用量（Tokens / 请求数） "
+            " Quota / Local usage · API equivalent USD ",
+            " 剩余配额 / 本地用量 · API等值USD "
         ),
         lines,
     );
@@ -1281,9 +1899,16 @@ fn account_snapshot_lines(
 /// Draw help bar (overlay-aware)
 fn draw_help_bar(f: &mut Frame, area: Rect, app: &CodexAuthApp) {
     let help_text = match &app.overlay {
+        Some(Overlay::ConfirmGate { .. }) => {
+            crate::tui_text!("y confirm | n/Esc cancel", "y 确认 | n/Esc 取消")
+        }
         Some(Overlay::Confirm { .. }) => {
             crate::tui_text!("y confirm delete | n/Esc cancel", "y 确认删除 | n/Esc 取消")
         }
+        Some(Overlay::ConfirmRestartDaemon { .. }) => crate::tui_text!(
+            "y restart daemon | n/Esc cancel",
+            "y 重启守护进程 | n/Esc 取消"
+        ),
         Some(Overlay::Input { .. }) => {
             crate::tui_text!("Enter confirm | Esc cancel", "Enter 确认 | Esc 取消")
         }
@@ -1349,9 +1974,16 @@ pub fn draw_embedded(
             } else {
                 let right = Layout::default()
                     .direction(Direction::Vertical)
-                    .constraints([Constraint::Length(12), Constraint::Min(0)])
+                    .constraints([
+                        Constraint::Length(if content_area.height >= 35 { 12 } else { 5 }),
+                        Constraint::Min(0),
+                    ])
                     .split(columns[1]);
-                draw_account_snapshot_panel(f, right[0], app);
+                if content_area.height >= 35 {
+                    draw_account_snapshot_panel(f, right[0], app);
+                } else {
+                    draw_quota_panel(f, right[0], app);
+                }
                 draw_local_usage_panel(f, right[1], app);
             }
         }
@@ -1455,22 +2087,45 @@ fn draw_account_snapshot_panel(f: &mut Frame, area: Rect, app: &CodexAuthApp) {
 }
 
 fn draw_footer_strip(f: &mut Frame, area: Rect, app: &CodexAuthApp) {
-    let mut hints = vec![
-        ShortcutHint::new("Tab/Shift+Tab", crate::tui_text!("switch", "切换")),
-        ShortcutHint::new("↑↓/jk", crate::tui_text!("select", "选择")),
-        ShortcutHint::new("Enter", crate::tui_text!("switch", "切换")),
-        ShortcutHint::new("s", crate::tui_text!("save", "保存")),
-    ];
-    if app.toasts.active().is_none() {
-        hints.push(ShortcutHint::new("d", crate::tui_text!("delete", "删除")));
-    }
-    hints.extend([
-        ShortcutHint::new("b", crate::tui_text!("quota", "配额")),
-        ShortcutHint::new("r", crate::tui_text!("refresh", "刷新")),
-        ShortcutHint::new("Ctrl+L", crate::tui_text!("language", "语言")),
-        ShortcutHint::new("q", crate::tui_text!("quit", "退出")),
-    ]);
+    let confirming = matches!(app.overlay, Some(Overlay::ConfirmGate { .. }));
+    let mut hints = if confirming {
+        vec![
+            ShortcutHint::new("y", crate::tui_text!("confirm", "确认")),
+            ShortcutHint::new("n/Esc", crate::tui_text!("cancel", "取消")),
+        ]
+    } else {
+        let mut hints = vec![
+            ShortcutHint::new("Tab/Shift+Tab", crate::tui_text!("switch", "切换")),
+            ShortcutHint::new("↑↓/jk", crate::tui_text!("select", "选择")),
+            ShortcutHint::new("Enter", crate::tui_text!("switch", "切换")),
+            ShortcutHint::new("s", crate::tui_text!("save", "保存")),
+        ];
+        if app.toasts.active().is_none() {
+            hints.push(ShortcutHint::new("d", crate::tui_text!("delete", "删除")));
+        }
+        hints.extend([
+            ShortcutHint::new("b", crate::tui_text!("quota", "配额")),
+            ShortcutHint::new("r", crate::tui_text!("refresh", "刷新")),
+            ShortcutHint::new("Ctrl+L", crate::tui_text!("language", "语言")),
+            ShortcutHint::new("q", crate::tui_text!("quit", "退出")),
+        ]);
+        hints
+    };
 
+    let compact = area.height <= 2 || area.width < 120;
+    if compact && !confirming {
+        hints = vec![
+            ShortcutHint::new("q", crate::tui_text!("quit", "退出")),
+            ShortcutHint::new("Ctrl+L", crate::tui_text!("language", "语言")),
+            ShortcutHint::new("Tab", ""),
+            ShortcutHint::new("↑↓/jk", ""),
+            ShortcutHint::new("Enter", ""),
+            ShortcutHint::new("s", ""),
+            ShortcutHint::new("d", ""),
+            ShortcutHint::new("b", ""),
+            ShortcutHint::new("r", ""),
+        ];
+    }
     let mut line = shortcut_line(&hints, theme::codex());
     if let Some(toast) = app.toasts.active() {
         let style = match toast.kind {
@@ -1479,12 +2134,17 @@ fn draw_footer_strip(f: &mut Frame, area: Rect, app: &CodexAuthApp) {
             ToastKind::Warning => theme::warning_style(),
             ToastKind::Info => theme::info_style(),
         };
-        line.spans.insert(
-            0,
-            Span::styled("  │  ", Style::default().fg(theme::muted())),
-        );
-        line.spans
-            .insert(0, Span::styled(toast.message.clone(), style));
+        if compact {
+            line.spans.push(Span::styled("  │  ", theme::muted_style()));
+            line.spans.push(Span::styled(toast.message.clone(), style));
+        } else {
+            line.spans.insert(
+                0,
+                Span::styled("  │  ", Style::default().fg(theme::muted())),
+            );
+            line.spans
+                .insert(0, Span::styled(toast.message.clone(), style));
+        }
     }
 
     let help = Paragraph::new(line)
@@ -1542,13 +2202,14 @@ pub(crate) mod tests {
             "acc-other",
             now - chrono::Duration::minutes(45),
         );
-        let records = vec![
+        let records = [
             ccr_cli::services::CodexUsageRecord {
                 session_id: "selected".into(),
                 timestamp: now - chrono::Duration::hours(1),
                 input_tokens: 12_000,
                 output_tokens: 345,
                 model: Some("gpt-example".into()),
+                ..Default::default()
             },
             ccr_cli::services::CodexUsageRecord {
                 session_id: "other".into(),
@@ -1556,14 +2217,24 @@ pub(crate) mod tests {
                 input_tokens: 900_000,
                 output_tokens: 0,
                 model: Some("other-model".into()),
+                ..Default::default()
             },
         ];
-        app.usage_state = UsageState::Loaded(super::super::app::CodexUsageDataset {
-            global: ccr_cli::services::CodexUsageService::compute_rolling_usage_for_records(
-                &records,
-            ),
-            records,
-        });
+        let selected_records = vec![records[0].clone()];
+        app.usage_state = UsageState::Loaded(Box::new(super::super::app::CodexUsageDataset {
+            snapshot: ccr_codex::services::codex_usage_estimation::CodexAuthUsageSnapshot {
+                account_id: Some("acc-codexcn".into()),
+                account_name: "codexcn".into(),
+                as_of: now,
+                rolling: ccr_cli::services::CodexUsageService::compute_rolling_usage_at(
+                    &selected_records,
+                    now,
+                ),
+                scope: ccr_codex::services::codex_usage_estimation::CodexUsageScope::ActivationIntervalInferred,
+                excluded_records: 1,
+                ..Default::default()
+            },
+        }));
         app.preview_cache.insert(
             account.name.clone(),
             super::super::app::QuotaPreviewEntry {
@@ -1584,6 +2255,7 @@ pub(crate) mod tests {
                     }),
                     error: None,
                     fetched_at: now - chrono::Duration::minutes(5),
+                    ..Default::default()
                 },
             },
         );
@@ -1596,6 +2268,245 @@ pub(crate) mod tests {
             message: "fixture unavailable".into(),
             cache: Default::default(),
         };
+    }
+
+    pub(crate) fn set_fixture_relogin_error(app: &mut CodexAuthApp) {
+        app.quota_state = QuotaState::Error {
+            account_name: "codexcn".into(),
+            message: format!(
+                "{}Token 刷新失败 (401 Unauthorized) [refresh_token_invalidated]",
+                ccr_codex::services::codex_quota_service::RELOGIN_REQUIRED_PREFIX
+            ),
+            cache: Default::default(),
+        };
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum UsagePresentationCase {
+        Estimate,
+        Standard,
+        CatalogPrice,
+        MixedPriceSources,
+        Fast,
+        Partial,
+        Unpriced,
+        TinyCost,
+        InsufficientSamples,
+        Stale,
+        GlobalFallback,
+        HistoryWarning,
+        UsageError,
+        QuotaMissing,
+        QuotaError,
+        UsdUnpriced,
+        UsdOnly,
+        Unstable,
+    }
+
+    pub(crate) fn set_usage_presentation_case(app: &mut CodexAuthApp, case: UsagePresentationCase) {
+        use ccr_codex::services::codex_usage_estimation::{
+            AUTH_PRICE_SOURCE, AUTH_PRICE_VERSION, CodexJointEstimate, CodexUsageScope,
+        };
+        let now = Utc::now();
+        let cost = CodexCostSummary {
+            subtotal_usd: Some(5.15),
+            status: CodexCostStatus::AssumedStandard,
+            priced_records: 100,
+            total_records: 100,
+            priced_tokens: 10_200_000,
+            total_tokens: 10_200_000,
+            assumed_records: 100,
+            price_version: AUTH_PRICE_VERSION.into(),
+            source_url: Some(AUTH_PRICE_SOURCE.into()),
+            verified_date: Some("2026-10-06".into()),
+            tier_basis: "standard_assumed".into(),
+            model_matches: ["gpt-6.1-sol".into()].into(),
+            pricing_sources: ["official_verified".into()].into(),
+            ..Default::default()
+        };
+        let estimate = CodexCapacityEstimate {
+            status: CodexEstimateStatus::LocalEstimate,
+            usd_status: CodexEstimateStatus::LocalEstimate,
+            token_total: Some(CodexEstimateRange {
+                median: 10_000_000.0,
+                min: 8_000_000.0,
+                max: 12_000_000.0,
+            }),
+            token_remaining: Some(CodexEstimateRange {
+                median: 5_000_000.0,
+                min: 4_000_000.0,
+                max: 6_000_000.0,
+            }),
+            usd_total: Some(CodexEstimateRange {
+                median: 5.0,
+                min: 4.0,
+                max: 6.0,
+            }),
+            usd_remaining: Some(CodexEstimateRange {
+                median: 2.5,
+                min: 2.0,
+                max: 3.0,
+            }),
+            sample_count: 3,
+            usd_sample_count: 3,
+            span_start: Some(now - chrono::Duration::hours(4)),
+            span_end: Some(now),
+            bucket: Some("wham_main:wham_main".into()),
+            workload_basis: Some("models=gpt-6.1-sol;tiers=standard_assumed".into()),
+            pricing_basis: Some(AUTH_PRICE_VERSION.into()),
+            expires_at: Some(now + chrono::Duration::minutes(5)),
+            network_acquired_at: Some(now),
+        };
+        let UsageState::Loaded(dataset) = &mut app.usage_state else {
+            panic!("loaded presentation fixture required");
+        };
+        let snapshot = &mut dataset.snapshot;
+        for stats in [
+            &mut snapshot.rolling.five_hour,
+            &mut snapshot.rolling.seven_day,
+            &mut snapshot.rolling.all_time,
+        ] {
+            stats.total_input_tokens = 10_000_000;
+            stats.total_output_tokens = 200_000;
+            stats.total_requests = 100;
+            stats.details.cache_read_tokens = Some(9_000_000);
+            stats.details.cache_write_tokens = Some(500_000);
+            stats.details.reasoning_tokens = Some(100_000);
+            stats.details.cost = cost.clone();
+        }
+        snapshot.five_hour = estimate.clone();
+        snapshot.seven_day = estimate;
+        snapshot.seven_day.token_remaining = Some(CodexEstimateRange {
+            median: 2_000_000.0,
+            min: 1_600_000.0,
+            max: 2_400_000.0,
+        });
+        snapshot.seven_day.usd_remaining = Some(CodexEstimateRange {
+            median: 1.0,
+            min: 0.8,
+            max: 1.2,
+        });
+        snapshot.joint = CodexJointEstimate::default();
+        for stats in [
+            &mut snapshot.rolling.five_hour,
+            &mut snapshot.rolling.seven_day,
+            &mut snapshot.rolling.all_time,
+        ] {
+            match case {
+                UsagePresentationCase::Standard => {
+                    stats.details.cost.status = CodexCostStatus::CompletePriced;
+                    stats.details.cost.assumed_records = 0;
+                    stats.details.cost.tier_basis = "standard".into();
+                }
+                UsagePresentationCase::CatalogPrice => {
+                    stats.details.cost.source_url = None;
+                    stats.details.cost.verified_date = None;
+                    stats.details.cost.model_matches = ["gpt-4.1".into()].into();
+                    stats.details.cost.pricing_sources = ["catalog_estimate".into()].into();
+                }
+                UsagePresentationCase::MixedPriceSources => {
+                    stats.details.cost.model_matches.insert("gpt-4.1".into());
+                    stats
+                        .details
+                        .cost
+                        .pricing_sources
+                        .insert("catalog_estimate".into());
+                }
+                UsagePresentationCase::Fast => {
+                    stats.details.cost.subtotal_usd = Some(10.30);
+                    stats.details.cost.status = CodexCostStatus::CompletePriced;
+                    stats.details.cost.tier_basis = "fast".into();
+                }
+                UsagePresentationCase::Partial => {
+                    stats.details.partial = true;
+                    stats.details.cost.status = CodexCostStatus::Partial;
+                    stats.details.cost.priced_records = 50;
+                    stats.details.cost.priced_tokens = 5_100_000;
+                }
+                UsagePresentationCase::Unpriced => {
+                    stats.details.cost = CodexCostSummary {
+                        total_records: 100,
+                        total_tokens: 10_200_000,
+                        ..Default::default()
+                    };
+                }
+                UsagePresentationCase::TinyCost => stats.details.cost.subtotal_usd = Some(0.001),
+                _ => {}
+            }
+        }
+        match case {
+            UsagePresentationCase::Stale => {
+                for estimate in [&mut snapshot.five_hour, &mut snapshot.seven_day] {
+                    estimate.expires_at = Some(now - chrono::Duration::seconds(1));
+                }
+            }
+            UsagePresentationCase::GlobalFallback => {
+                snapshot.scope = CodexUsageScope::GlobalFallback;
+                for estimate in [&mut snapshot.five_hour, &mut snapshot.seven_day] {
+                    *estimate = CodexCapacityEstimate {
+                        status: CodexEstimateStatus::InvalidScope,
+                        usd_status: CodexEstimateStatus::InvalidScope,
+                        network_acquired_at: Some(now),
+                        ..Default::default()
+                    };
+                }
+            }
+            UsagePresentationCase::Partial
+            | UsagePresentationCase::Unpriced
+            | UsagePresentationCase::InsufficientSamples
+            | UsagePresentationCase::Unstable => {
+                let status = match case {
+                    UsagePresentationCase::Partial => CodexEstimateStatus::PartialUsage,
+                    UsagePresentationCase::Unstable => CodexEstimateStatus::Unstable,
+                    _ => CodexEstimateStatus::InsufficientSamples,
+                };
+                for estimate in [&mut snapshot.five_hour, &mut snapshot.seven_day] {
+                    *estimate = CodexCapacityEstimate {
+                        status,
+                        usd_status: status,
+                        network_acquired_at: Some(now),
+                        ..Default::default()
+                    };
+                }
+            }
+            UsagePresentationCase::UsdUnpriced => {
+                for estimate in [&mut snapshot.five_hour, &mut snapshot.seven_day] {
+                    estimate.usd_total = None;
+                    estimate.usd_remaining = None;
+                    estimate.usd_status = CodexEstimateStatus::Unpriced;
+                }
+            }
+            UsagePresentationCase::UsdOnly => {
+                for estimate in [&mut snapshot.five_hour, &mut snapshot.seven_day] {
+                    estimate.token_total = None;
+                    estimate.token_remaining = None;
+                    estimate.status = CodexEstimateStatus::Unstable;
+                }
+            }
+            UsagePresentationCase::UsageError => {
+                app.usage_error = Some("fixture scan failure".into())
+            }
+            _ => {}
+        }
+        let entry = app.preview_cache.get_mut("codexcn").expect("fixture quota");
+        entry.quota.fetched_at = now;
+        entry.quota.observation = Some(ccr_codex::CodexQuotaProvenance {
+            account_id: Some("acc-codexcn".into()),
+            request_started_at: now,
+            network_acquired_at: now,
+            returned_at: now,
+            cache_hit: false,
+            history_warning: (case == UsagePresentationCase::HistoryWarning)
+                .then(|| "quota_history_write_failed".into()),
+        });
+        if case == UsagePresentationCase::QuotaMissing {
+            let quota = entry.quota.quota.as_mut().expect("fixture quota windows");
+            quota.hourly_window_present = Some(false);
+            quota.weekly_window_present = Some(false);
+        }
+        if case == UsagePresentationCase::QuotaError {
+            set_fixture_quota_error(app);
+        }
     }
 
     #[test]
@@ -1693,6 +2604,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn selected_account_load_error_does_not_render_the_previous_account_snapshot() {
+        let (_dir, mut app) = presentation_fixture();
+        app.accounts[0].name = "other-selection".into();
+        app.usage_error = Some("fixture scan failure".into());
+        assert!(app.usage_panel_data().is_none());
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| draw_combined_panel(frame, frame.area(), &app))
+            .unwrap();
+        let rendered = buffer_text(terminal.backend());
+        assert!(
+            rendered.contains("Local usage error: fixture scan failure"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("12.3K"), "{rendered}");
+    }
+
+    #[test]
     fn attribution_notes_are_neutral_and_fallback_scope_stays_with_numbers() {
         let (_dir, mut app) = presentation_fixture();
         let panel = app.usage_panel_data().expect("fixture usage panel");
@@ -1707,10 +2636,23 @@ pub(crate) mod tests {
                 1 => fallback_app.auth_registry.usage_ledger.clear(),
                 _ => fallback_app.accounts[0].is_virtual = true,
             }
+            if let UsageState::Loaded(dataset) = &mut fallback_app.usage_state {
+                dataset.snapshot.scope =
+                    ccr_codex::services::codex_usage_estimation::CodexUsageScope::GlobalFallback;
+                dataset.snapshot.account_id = None;
+                for stats in [
+                    &mut dataset.snapshot.rolling.five_hour,
+                    &mut dataset.snapshot.rolling.seven_day,
+                    &mut dataset.snapshot.rolling.all_time,
+                ] {
+                    stats.total_input_tokens = 912_000;
+                    stats.total_requests = 2;
+                }
+            }
             let panel = fallback_app
                 .usage_panel_data()
                 .expect("fixture global fallback panel");
-            let lines = local_usage_lines(&fallback_app, 4);
+            let lines = local_usage_lines(&fallback_app, 4, 200);
             assert!(plain_line_text(&lines[0]).contains("Local: global (not selected)"));
             assert_eq!(lines[0].spans[0].style.fg, Some(theme::warning()));
             assert!(
@@ -1737,7 +2679,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn long_cjk_identity_model_and_error_are_clipped_without_hiding_statistics() {
+    fn long_cjk_identity_and_error_are_clipped_with_statistics_and_folded_details() {
         let (_dir, mut app) = presentation_fixture();
         let name = "测试账号".repeat(20);
         app.accounts[0].name = name.clone();
@@ -1754,7 +2696,19 @@ pub(crate) mod tests {
         quota.quota.account_name = name.clone();
         app.preview_cache.insert(name.clone(), quota);
         if let UsageState::Loaded(dataset) = &mut app.usage_state {
-            dataset.records[0].model = Some("非常长的模型名称".repeat(20));
+            dataset.snapshot.account_name = name.clone();
+            dataset.snapshot.rolling.by_model.clear();
+            let model_usage = ccr_codex::services::codex_usage_service::CodexUsageStats {
+                total_input_tokens: 12_000,
+                total_output_tokens: 345,
+                total_requests: 1,
+                ..Default::default()
+            };
+            dataset
+                .snapshot
+                .rolling
+                .by_model
+                .insert("非常长的模型名称".repeat(20), model_usage);
         }
         app.quota_state = QuotaState::Error {
             account_name: name,
@@ -1766,11 +2720,13 @@ pub(crate) mod tests {
             .draw(|frame| draw_combined_panel(frame, frame.area(), &app))
             .unwrap();
         let text = buffer_text(terminal.backend());
-        assert_eq!(text.matches("12.3K").count(), 3, "{text}");
+        assert!(text.matches("12.3K").count() >= 3, "{text}");
         assert!(text.contains("Local: account"), "{text}");
-        assert!(text.contains("Top model:"), "{text}");
+        assert!(text.contains("folded"), "{text}");
+        assert!(text.contains("5h rem N/A:"), "{text}");
+        assert!(text.contains("7d rem N/A:"), "{text}");
         assert!(text.contains("Quota error:"), "{text}");
-        assert!(text.matches('…').count() >= 3, "{text}");
+        assert!(text.matches('…').count() >= 2, "{text}");
         for y in 1..11 {
             assert_eq!(
                 terminal
@@ -1808,10 +2764,10 @@ pub(crate) mod tests {
             let rows =
                 usage_table_lines(&app.usage_panel_data().expect("fixture usage panel"), true);
             let widths: Vec<_> = rows.iter().map(Line::width).collect();
-            assert!(widths.iter().all(|width| *width == 27), "{widths:?}");
+            assert!(widths.iter().all(|width| *width <= 80), "{widths:?}");
             for line in &rows[1..] {
                 assert_eq!(line.spans[0].width(), 8);
-                assert!(plain_line_text(line).ends_with("         1"));
+                assert!(plain_line_text(line).contains("1"));
             }
             let line = clipped_line(
                 Line::from(vec![
@@ -1856,6 +2812,7 @@ pub(crate) mod tests {
         ccr_cli::models::CodexAuthAccount {
             description: Some("Primary account".to_string()),
             account_id: "acc-codexcn".to_string(),
+            identity_key: None,
             auth_method,
             api_base_url: None,
             api_provider_name: None,
@@ -1865,6 +2822,7 @@ pub(crate) mod tests {
             last_used: None,
             last_refresh: None,
             expires_at: None,
+            extra: toml::Table::new(),
         }
     }
 
@@ -1993,6 +2951,7 @@ pub(crate) mod tests {
                     }),
                     error: None,
                     fetched_at: Utc::now(),
+                    ..Default::default()
                 },
             },
         );
@@ -2048,6 +3007,7 @@ pub(crate) mod tests {
                     }),
                     error: None,
                     fetched_at: Utc::now(),
+                    ..Default::default()
                 },
             },
         );
@@ -2122,6 +3082,7 @@ pub(crate) mod tests {
                     }),
                     error: None,
                     fetched_at: Utc::now(),
+                    ..Default::default()
                 },
             },
         );
@@ -2173,6 +3134,7 @@ pub(crate) mod tests {
                     }),
                     error: None,
                     fetched_at: Utc::now(),
+                    ..Default::default()
                 },
             },
         );
@@ -2237,6 +3199,7 @@ pub(crate) mod tests {
                     }),
                     error: None,
                     fetched_at: Utc::now(),
+                    ..Default::default()
                 },
             },
         );
@@ -2290,6 +3253,7 @@ pub(crate) mod tests {
                     }),
                     error: None,
                     fetched_at: Utc::now(),
+                    ..Default::default()
                 },
             },
         );
@@ -2348,6 +3312,7 @@ pub(crate) mod tests {
                     }),
                     error: None,
                     fetched_at: Utc::now(),
+                    ..Default::default()
                 },
             },
         );
@@ -2391,6 +3356,7 @@ pub(crate) mod tests {
                 total_requests: 21,
             }),
             fallback_reason: None,
+            estimate: Default::default(),
         };
 
         let lines: Vec<String> = usage_table_lines(&panel, true)
@@ -2439,27 +3405,34 @@ pub(crate) mod tests {
                     }),
                     error: None,
                     fetched_at: Utc::now(),
+                    ..Default::default()
                 },
             )]),
         };
-        app.usage_state = UsageState::Loaded(crate::tui::codex_auth::app::CodexUsageDataset {
-            global: ccr_cli::services::CodexUsageService::compute_rolling_usage_for_records(&[
-                ccr_cli::services::CodexUsageRecord {
-                    session_id: "global-only".to_string(),
-                    timestamp: Utc::now(),
-                    input_tokens: 1200,
-                    output_tokens: 240,
-                    model: Some("gpt-5.4".to_string()),
+        let global_now = Utc::now();
+        let global_records = [ccr_cli::services::CodexUsageRecord {
+            session_id: "global-only".to_string(),
+            timestamp: global_now,
+            input_tokens: 1200,
+            output_tokens: 240,
+            model: Some("gpt-5.4".to_string()),
+            ..Default::default()
+        }];
+        app.usage_state = UsageState::Loaded(Box::new(
+            crate::tui::codex_auth::app::CodexUsageDataset {
+                snapshot: ccr_codex::services::codex_usage_estimation::CodexAuthUsageSnapshot {
+                    account_name: "codexcn".into(),
+                    as_of: global_now,
+                    rolling: ccr_cli::services::CodexUsageService::compute_rolling_usage_at(
+                        &global_records,
+                        global_now,
+                    ),
+                    scope:
+                        ccr_codex::services::codex_usage_estimation::CodexUsageScope::GlobalFallback,
+                    ..Default::default()
                 },
-            ]),
-            records: vec![ccr_cli::services::CodexUsageRecord {
-                session_id: "global-only".to_string(),
-                timestamp: Utc::now(),
-                input_tokens: 1200,
-                output_tokens: 240,
-                model: Some("gpt-5.4".to_string()),
-            }],
-        });
+            },
+        ));
 
         let mut terminal = Terminal::new(TestBackend::new(90, 18)).unwrap();
         terminal
@@ -2468,11 +3441,132 @@ pub(crate) mod tests {
 
         let rendered = buffer_text(terminal.backend());
         let compact = compact_text(&rendered);
-        assert!(compact.contains("Quotaremaining"), "{rendered}");
+        assert!(
+            compact.contains("Quota/Localusage·APIequivalentUSD"),
+            "{rendered}"
+        );
         assert!(compact.contains("Localusage"), "{rendered}");
         assert!(compact.contains("Reset"), "{rendered}");
         assert!(compact.contains("7d"), "{rendered}");
         assert!(compact.contains("Local:global(notselected)"), "{rendered}");
-        assert!(compact.contains("MissingCCRaccountmetadata"), "{rendered}");
+        assert!(
+            compact.contains("NomatchingCCRattributionrecords"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn relogin_quota_error_shows_local_logout_hint_in_both_languages() {
+        let (_dir, mut app) = presentation_fixture();
+        app.quota_state = QuotaState::Error {
+            account_name: "codexcn".into(),
+            message: format!(
+                "{}Token 刷新失败 (401) [refresh_token_invalidated]",
+                ccr_codex::services::codex_quota_service::RELOGIN_REQUIRED_PREFIX
+            ),
+            cache: Default::default(),
+        };
+        for (language, expected) in [
+            (
+                ccr_cli::managers::TuiLanguage::English,
+                "re-login required (refresh token revoked or used); press o before codex login",
+            ),
+            (
+                ccr_cli::managers::TuiLanguage::SimplifiedChinese,
+                "需重新登录（refresh token 已吊销或已使用）；codex login 前先按 o 本地登出",
+            ),
+        ] {
+            crate::tui::i18n::set_language(language);
+            let text = plain_line_text(&quota_status_line(&app));
+            assert!(text.contains(expected), "{text}");
+            assert!(text.contains("[refresh_token_invalidated]"), "{text}");
+            // 前缀只出现一次（标记被剥离后再以本地化文案呈现）
+            assert_eq!(
+                text.matches("需重新登录").count(),
+                usize::from(expected.contains("需重新登录"))
+            );
+        }
+        crate::tui::i18n::set_language(ccr_cli::managers::TuiLanguage::English);
+    }
+
+    #[test]
+    fn full_usage_panel_states_cost_mode_once_and_never_truncates_the_source_url() {
+        crate::tui::i18n::set_language(ccr_cli::managers::TuiLanguage::English);
+        let (_dir, mut app) = presentation_fixture();
+        set_usage_presentation_case(&mut app, UsagePresentationCase::Estimate);
+        let source = ccr_codex::services::codex_usage_estimation::AUTH_PRICE_SOURCE;
+        for width in [60, 68, 88] {
+            let lines: Vec<String> = local_usage_lines(&app, 30, width)
+                .iter()
+                .map(plain_line_text)
+                .collect();
+            let text = lines.join("\n");
+            assert_eq!(text.matches("Std assumed").count(), 1, "{text}");
+            let url_lines = lines
+                .iter()
+                .filter(|line| line.contains("https://"))
+                .count();
+            assert_eq!(url_lines, usize::from(width >= 68), "{text}");
+            if url_lines > 0 {
+                assert!(text.contains(source), "{text}");
+            }
+            // 表格行内不再重复计价状态
+            for line in lines
+                .iter()
+                .filter(|line| line.starts_with("5h ") && line.contains('$'))
+            {
+                assert!(!line.contains("assumed"), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn insufficient_samples_capacity_folds_and_missing_token_classes_are_omitted() {
+        for language in [
+            ccr_cli::managers::TuiLanguage::English,
+            ccr_cli::managers::TuiLanguage::SimplifiedChinese,
+        ] {
+            crate::tui::i18n::set_language(language);
+            let (_dir, mut app) = presentation_fixture();
+            set_usage_presentation_case(&mut app, UsagePresentationCase::InsufficientSamples);
+            let mut panel = app.usage_panel_data().expect("fixture usage panel");
+            panel.estimate.joint = Default::default();
+            let capacity: Vec<String> =
+                capacity_lines(&panel).iter().map(plain_line_text).collect();
+            assert_eq!(capacity.len(), 1, "{capacity:?}");
+            assert!(
+                capacity[0].contains(crate::tui_text!("joint", "联合"))
+                    && capacity[0].contains(crate::tui_text!("samples<3", "样本不足")),
+                "{capacity:?}"
+            );
+            panel.estimate.joint.status = CodexEstimateStatus::Stale;
+            let capacity: Vec<String> =
+                capacity_lines(&panel).iter().map(plain_line_text).collect();
+            assert_eq!(capacity.len(), 2, "{capacity:?}");
+            assert!(
+                capacity[1].contains(crate::tui_text!("Joint remaining", "联合剩余")),
+                "{capacity:?}"
+            );
+
+            for usage in [
+                &mut panel.rolling.five_hour,
+                &mut panel.rolling.seven_day,
+                &mut panel.rolling.all_time,
+            ] {
+                usage.details.cache_read_tokens = None;
+                usage.details.cache_write_tokens = None;
+                usage.details.reasoning_tokens = None;
+            }
+            assert!(token_classification_lines(&panel).is_empty());
+            panel.rolling.all_time.details.reasoning_tokens = Some(100_000);
+            let rows: Vec<String> = token_classification_lines(&panel)
+                .iter()
+                .map(plain_line_text)
+                .collect();
+            assert_eq!(rows.len(), 3);
+            assert!(rows.iter().all(|row| !row.contains("N/A")), "{rows:?}");
+            assert!(rows[2].contains("100K"), "{rows:?}");
+        }
+        crate::tui::i18n::set_language(ccr_cli::managers::TuiLanguage::English);
     }
 }

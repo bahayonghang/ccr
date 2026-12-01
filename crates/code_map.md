@@ -14,6 +14,7 @@ Navigation map for `crates/**`. Behavioral rules stay in `./AGENTS.md`; use this
 | Layer | Crates | Use when |
 |---|---|---|
 | Foundation | `ccr-core`, `ccr-types` | Error/result types, file/lock/logging/http/sqlite helpers, masking utilities, shared DTOs and public API structs. |
+| Desktop orchestration | `ccr-app` | Framework-independent config/resource/MCP/SSH/session/usage policy shared by Tauri and GPUI adapters. |
 | Configuration and platforms | `ccr-config`, `ccr-codex` | Platform registries, profile/config files, Codex/OpenCode auth, model providers, quota, runtime/session/usage services. |
 | Persistence and analytics | `ccr-db`, `ccr-store`, `ccr-usage` | SQLite schema/migrations/repositories, UI state, session history, pricing, budget, and cost tracking. `ccr-usage` is the shared read-only llmusage projection owner (all usage SQL). |
 | Feature domains | `ccr-skills`, `ccr-sync`, `ccr-checkin` | Skills/prompts/MCP presets, skill extension lifecycle, sync folder/WebDAV behavior, check-in provider/account/record flows. |
@@ -24,6 +25,7 @@ Navigation map for `crates/**`. Behavioral rules stay in `./AGENTS.md`; use this
 | Crate | Primary entry points | Notes |
 |---|---|---|
 | `ccr` | `src/main.rs`, `src/lib.rs`, `tests/` | Default package and binary. Re-exports workspace APIs; keep public compatibility changes covered by `tests/public_api_compat.rs` where applicable. |
+| `ccr-app` | `src/lib.rs`, `src/resources/`, `src/runtime/`, `src/usage/` | Framework-independent desktop orchestration (resources/MCP, Codex orchestration, SSH workspace, shared usage observer/runtime policy) consumed by Tauri and `ccr-desktop`. |
 | `ccr-cli` | `src/application/`, `src/cli/`, `src/commands/`, `src/platforms/` | CLI orchestration and command handlers. Route command work to `src/commands/<domain>/` before touching shared services. |
 | `ccr-tui` | `src/tui/`, `src/tui/*_auth/` | Ratatui-style terminal UI flow, events, overlays, selection, auth screens, theme, and runtime glue. |
 | `ccr-core` | `src/core/`, `src/utils/` | Shared infrastructure: atomic writes, locks, file IO, logging, HTTP, SQLite helpers, validation, masking, path utilities. |
@@ -67,4 +69,3 @@ Navigation map for `crates/**`. Behavioral rules stay in `./AGENTS.md`; use this
 ## Ignore for guidance/navigation
 
 - `target/`, `.omx/`, and any generated build output are not source guidance targets.
-- `crates/ccr/src/CLAUDE.md` is provider-specific reference material, not Codex `AGENTS.md` guidance.

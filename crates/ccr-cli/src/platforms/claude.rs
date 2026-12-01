@@ -38,6 +38,7 @@ use std::path::PathBuf;
 pub struct ClaudePlatform {
     paths: PlatformPaths,
     settings_manager: SettingsManager,
+    lock_dir: PathBuf,
 }
 
 impl ClaudePlatform {
@@ -65,10 +66,24 @@ impl ClaudePlatform {
             LockManager::with_default_path()?,
         );
 
-        Ok(Self {
+        Ok(Self::from_parts(
             paths,
             settings_manager,
-        })
+            LockManager::with_default_path()?.lock_dir().to_path_buf(),
+        ))
+    }
+
+    /// Explicit dependencies; construction performs no filesystem operations.
+    pub fn from_parts(
+        paths: PlatformPaths,
+        settings_manager: SettingsManager,
+        lock_dir: PathBuf,
+    ) -> Self {
+        Self {
+            paths,
+            settings_manager,
+            lock_dir,
+        }
     }
 
     /// 📋 从 ConfigSection 转换为 ProfileConfig
@@ -94,21 +109,10 @@ impl ClaudePlatform {
         base::load_profiles_from_toml(&self.paths.profiles_file)
     }
 
-    fn current_profile_from_file(
-        &self,
-        profiles: &IndexMap<String, ProfileConfig>,
-    ) -> Result<Option<String>> {
-        Ok(
-            base::load_current_profile_marker(&self.paths.profiles_file)?
-                .filter(|current| profiles.contains_key(current)),
-        )
-    }
-
     fn clear_current_profile_registry(&self) -> Result<()> {
-        let locks = LockManager::with_default_path()?;
         base::clear_registry_current_profile_with_paths(
             &self.paths.registry_file,
-            locks.lock_dir(),
+            &self.lock_dir,
             "claude",
         )
     }
@@ -119,21 +123,23 @@ impl ClaudePlatform {
 
     /// Resolve the current marker without repairing either file.
     pub fn current_profile_resolution(&self) -> Result<base::CurrentProfileResolution> {
-        let profiles = self.load_profiles()?;
-        let file = self.current_profile_from_file(&profiles)?;
-        let registry = base::get_current_profile_from_registry("claude")?;
-        Ok(base::resolve_file_current_profile(
-            &profiles,
-            file.as_deref(),
-            registry.as_deref(),
-        ))
+        base::read_file_current_profile_with_paths(
+            &self.paths.profiles_file,
+            &self.paths.registry_file,
+            "claude",
+        )
     }
 
     /// Explicit repair for diagnostics and migration workflows.
     pub fn reconcile_current_profile(&self) -> Result<()> {
         match self.current_profile_resolution()?.repair {
             Some(base::CurrentProfileRepair::Registry(Some(current))) => {
-                base::update_registry_current_profile("claude", &current)
+                base::update_registry_current_profile_with_paths(
+                    &self.paths.registry_file,
+                    &self.lock_dir,
+                    "claude",
+                    &current,
+                )
             }
             Some(base::CurrentProfileRepair::Registry(None)) => {
                 self.clear_current_profile_registry()
@@ -166,6 +172,13 @@ impl ClaudePlatform {
                 .map(|provider| format!("provider:{provider}"))
                 .unwrap_or_else(|| "settings:anthropic_env".to_string()),
         }
+    }
+
+    pub(crate) fn normalize_profile_fields_quiet(profile: &mut ProfileConfig) {
+        let auth_mode = Self::profile_auth_mode(profile);
+        profile
+            .platform_data
+            .insert(Self::AUTH_MODE_FIELD.to_string(), json!(auth_mode.as_str()));
     }
 
     fn normalize_profile(profile: &mut ProfileConfig) {
@@ -264,7 +277,13 @@ impl PlatformConfig for ClaudePlatform {
                 Ok(profiles.clone())
             },
         )?;
-        base::reconcile_registry_current_profile_after_delete("claude", name, &profiles)
+        base::reconcile_registry_current_profile_after_delete_with_paths(
+            &self.paths.registry_file,
+            &self.lock_dir,
+            "claude",
+            name,
+            &profiles,
+        )
     }
 
     fn get_settings_path(&self) -> PathBuf {
@@ -321,7 +340,12 @@ impl PlatformConfig for ClaudePlatform {
 
         // 🔧 更新 profiles.toml 中的 current_config
         self.update_current_config_in_profiles(name)?;
-        base::update_registry_current_profile("claude", name)?;
+        base::update_registry_current_profile_with_paths(
+            &self.paths.registry_file,
+            &self.lock_dir,
+            "claude",
+            name,
+        )?;
 
         tracing::info!(
             profile = name,
@@ -398,6 +422,9 @@ mod tests {
 
     #[test]
     fn claude_config_dir_controls_profile_settings_and_state_paths() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         let mut home = TestHome::new_with_home_env();
         let config_dir = home.home().join("claude-custom");
         fs::create_dir_all(&config_dir).unwrap();
@@ -414,15 +441,39 @@ mod tests {
         assert!(!config_dir.join(".claude.json").exists());
     }
 
+    fn profiles_path(root: &std::path::Path) -> std::path::PathBuf {
+        root.join("platforms").join("claude").join("profiles.toml")
+    }
+
     fn read_profiles_config(root: &std::path::Path) -> CcsConfig {
-        let profiles_path = root.join("platforms").join("claude").join("profiles.toml");
-        toml::from_str(&fs::read_to_string(profiles_path).unwrap()).unwrap()
+        crate::managers::config::ConfigManager::new(profiles_path(root))
+            .load()
+            .unwrap()
     }
 
     fn write_profiles_config(root: &std::path::Path, config: &CcsConfig) {
-        let profiles_path = root.join("platforms").join("claude").join("profiles.toml");
+        let profiles_path = profiles_path(root);
         fs::create_dir_all(profiles_path.parent().unwrap()).unwrap();
-        fs::write(profiles_path, toml::to_string_pretty(config).unwrap()).unwrap();
+        let content = toml::to_string_pretty(config).unwrap();
+        let manager = crate::managers::config::ConfigManager::new(&profiles_path);
+        let expected = match manager.canonical_toml() {
+            Ok(Some((_, revision))) => revision,
+            Ok(None) => String::new(),
+            Err(error) if error.to_string().contains("配置尚未迁移") => {
+                fs::remove_file(&profiles_path).unwrap();
+                String::new()
+            }
+            Err(error) => panic!("{error}"),
+        };
+        crate::managers::config::ConfigManager::new(profiles_path)
+            .replace_toml(&content, &expected)
+            .unwrap();
+    }
+
+    fn import_profiles_toml(path: &std::path::Path, content: &str) -> Result<()> {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+        crate::application::migrate_profile_catalogs()
     }
 
     #[test]
@@ -936,8 +987,7 @@ mod tests {
                 .join("platforms")
                 .join("claude")
                 .join("profiles.toml");
-            fs::create_dir_all(profiles_path.parent().unwrap()).unwrap();
-            fs::write(
+            import_profiles_toml(
                 &profiles_path,
                 r#"default_config = "chy"
 current_config = "chy"
@@ -1005,8 +1055,7 @@ auth_mode = "subscription"
                 .join("platforms")
                 .join("claude")
                 .join("profiles.toml");
-            fs::create_dir_all(profiles_path.parent().unwrap()).unwrap();
-            fs::write(
+            import_profiles_toml(
                 &profiles_path,
                 r#"default_config = "chy"
 current_config = "chy"
@@ -1024,12 +1073,17 @@ auth_mode = "subscription"
             let settings_bytes = br#"{"env":{"KEEP_ME":"before"}}"#;
             fs::write(settings_manager.settings_path(), settings_bytes).unwrap();
 
-            let backups_parent = env.root_path().join("backups");
-            fs::create_dir_all(&backups_parent).unwrap();
-            fs::write(backups_parent.join("claude"), "blocks backup directory").unwrap();
+            // 目录写回走数据库。只读库让自动纠正失败，settings 不应被改。
+            let database = profiles_path.with_file_name("profiles.db");
+            let original = fs::metadata(&database).unwrap().permissions();
+            let mut readonly = original.clone();
+            readonly.set_readonly(true);
+            fs::set_permissions(&database, readonly).unwrap();
 
             let platform = ClaudePlatform::new()?;
-            let error = platform.apply_profile("chy").unwrap_err();
+            let apply_result = platform.apply_profile("chy");
+            fs::set_permissions(&database, original).unwrap();
+            let error = apply_result.unwrap_err();
             let message = error.to_string();
             assert!(message.contains("chy"), "错误应包含 profile 名: {message}");
             assert!(
@@ -1069,8 +1123,7 @@ auth_mode = "subscription"
                 .join("platforms")
                 .join("claude")
                 .join("profiles.toml");
-            fs::create_dir_all(profiles_path.parent().unwrap()).unwrap();
-            fs::write(
+            import_profiles_toml(
                 &profiles_path,
                 r#"default_config = "chy"
 current_config = "chy"
@@ -1122,8 +1175,7 @@ auth_mode = "api_key"
                 .join("platforms")
                 .join("claude")
                 .join("profiles.toml");
-            fs::create_dir_all(profiles_path.parent().unwrap()).unwrap();
-            fs::write(
+            import_profiles_toml(
                 &profiles_path,
                 r#"default_config = "glm"
 current_config = "glm"
@@ -1197,8 +1249,7 @@ auth_mode = "api_key"
                 .join("platforms")
                 .join("claude")
                 .join("profiles.toml");
-            fs::create_dir_all(profiles_path.parent().unwrap()).unwrap();
-            fs::write(
+            import_profiles_toml(
                 &profiles_path,
                 r#"default_config = "glm"
 current_config = "glm"

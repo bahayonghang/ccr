@@ -8,6 +8,7 @@
 
 #![allow(clippy::unused_async)]
 
+use crate::application::profile_lifecycle::{ProfileOutcome, ProfileStatus, ProfileWarning};
 use crate::application::profile_switch::switch_profile_for_platform as run_switch_profile_for_platform;
 use crate::commands::common::new_utf8_table;
 use crate::managers::settings::SettingsManager;
@@ -15,8 +16,46 @@ use crate::models::Platform;
 use crate::platforms::create_platform;
 use ccr_core::core::error::{CcrError, Result};
 use ccr_core::core::logging::ColorOutput;
-use colored::Colorize;
 use comfy_table::{Attribute, Cell, Color as TableColor, ContentArrangement};
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+struct ProfileSwitchJsonOutput {
+    ok: bool,
+    platform: String,
+    profile: String,
+    previous_profile: Option<String>,
+    status: ProfileStatus,
+    revision: Option<String>,
+    warnings: Vec<ProfileWarning>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recovery_paths: Vec<String>,
+}
+
+fn format_switch_json_receipt(
+    platform: Platform,
+    outcome: ProfileOutcome,
+    revision: Option<String>,
+) -> Result<(String, Result<()>)> {
+    let ok = outcome.activation_committed;
+    let failure_message = (!ok).then(|| outcome.message());
+    let payload = ProfileSwitchJsonOutput {
+        ok,
+        platform: platform.short_name().to_string(),
+        profile: outcome.profile,
+        previous_profile: outcome.previous_profile,
+        status: outcome.status,
+        revision,
+        warnings: outcome.warnings,
+        recovery_paths: outcome.recovery_paths,
+    };
+    let line = serde_json::to_string(&payload).map_err(CcrError::JsonError)?;
+    let status_result = match failure_message {
+        Some(message) => Err(CcrError::ConfigError(message.into())),
+        None => Ok(()),
+    };
+    Ok((line, status_result))
+}
 
 /// 🔄 切换到指定配置
 ///
@@ -30,12 +69,30 @@ pub async fn switch_command(config_name: &str) -> Result<()> {
 ///
 /// 用于需要固定平台上下文的调用方（如 Web API）。
 pub async fn switch_command_for_platform(config_name: &str, platform_name: &str) -> Result<()> {
+    switch_command_for_platform_with_options(config_name, platform_name, false).await
+}
+
+/// 🔄 在指定平台内切换到配置（支持 `--json` 单行回执）
+pub async fn switch_command_for_platform_with_options(
+    config_name: &str,
+    platform_name: &str,
+    json: bool,
+) -> Result<()> {
+    if json {
+        let result = run_switch_profile_for_platform(config_name, platform_name).await?;
+        let revision = crate::commands::platform::catalog_revision(result.platform)?;
+        let (line, status_result) =
+            format_switch_json_receipt(result.platform, result.outcome, revision)?;
+        println!("{line}");
+        return status_result;
+    }
+
     ColorOutput::title(&format!("切换配置: {}", config_name));
     println!();
 
     // 📖 步骤 1: 读取并校验目标配置（由统一用例执行）
     ColorOutput::step("步骤 1/3: 读取配置文件");
-    ColorOutput::info(&format!("使用平台: {}", platform_name.bright_yellow()));
+    ColorOutput::key_value("使用平台", platform_name, 2);
     let result = run_switch_profile_for_platform(config_name, platform_name).await?;
     if !result.outcome.activation_committed {
         return Err(CcrError::ConfigError(result.outcome.message().into()));
@@ -52,7 +109,7 @@ pub async fn switch_command_for_platform(config_name: &str, platform_name: &str)
     // ✏️ 步骤 2: 应用配置（已在用例中执行）
     ColorOutput::step("步骤 2/3: 应用配置");
     ColorOutput::success(&format!(
-        "✅ 平台 {} 的当前配置已设置为: {}",
+        "平台 {} 的当前配置已设置为: {}",
         result.platform_name, result.current_profile
     ));
 
@@ -61,7 +118,7 @@ pub async fn switch_command_for_platform(config_name: &str, platform_name: &str)
     // 📚 步骤 3: 记录历史（已在用例中执行）
     ColorOutput::step("步骤 3/3: 记录操作历史");
     if result.outcome.warnings.is_empty() {
-        ColorOutput::success("✅ 操作历史已记录");
+        ColorOutput::success("操作历史已记录");
     } else {
         ColorOutput::warning("配置已生效；计数或历史记录未完整完成，请勿重复激活");
     }
@@ -225,7 +282,7 @@ pub async fn switch_command_for_platform(config_name: &str, platform_name: &str)
     let env_vars = platform_config.get_env_var_names();
 
     if !env_vars.is_empty() {
-        ColorOutput::step("🔄 环境变量变化");
+        ColorOutput::step("环境变量变化");
         println!();
 
         let mut env_changes_table = new_utf8_table();
@@ -315,27 +372,21 @@ pub async fn switch_command_for_platform(config_name: &str, platform_name: &str)
         if let Ok(settings) = SettingsManager::with_default().and_then(|manager| manager.load()) {
             match settings.validate() {
                 Ok(_) => {
-                    ColorOutput::success("✓ 配置已生效,Claude Code 可以使用新的 API 配置");
+                    ColorOutput::success("配置已生效,Claude Code 可以使用新的 API 配置");
                 }
                 Err(e) => {
-                    ColorOutput::warning(&format!("⚠ 配置可能不完整: {}", e));
+                    ColorOutput::warning(&format!("配置可能不完整: {}", e));
                 }
             }
         }
     } else {
-        ColorOutput::success(&format!("✓ 平台 {} 配置已生效", platform_name));
+        ColorOutput::success(&format!("平台 {} 配置已生效", platform_name));
     }
 
     println!();
     ColorOutput::separator();
     println!();
-    ColorOutput::info(&format!(
-        "💡 提示: 从 {} {} 切换到 {} {}",
-        old_current.dimmed(),
-        "→".dimmed(),
-        config_name.bright_green().bold(),
-        "✓".bright_green()
-    ));
+    ColorOutput::info(&format!("已从 {} 切换到 {}", old_current, config_name));
 
     let restart_hint = match platform {
         Platform::Claude => "建议重启 Claude Code 以确保配置完全生效",
@@ -343,7 +394,47 @@ pub async fn switch_command_for_platform(config_name: &str, platform_name: &str)
         Platform::Gemini => "建议重启 Antigravity CLI 以确保配置完全生效",
         _ => "建议重启对应 CLI 以确保配置完全生效",
     };
-    ColorOutput::info(&format!("🔄 {}", restart_hint));
+    ColorOutput::info(restart_hint);
 
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn switch_json_receipt_emits_recovery_required_payload_before_error() {
+        let outcome = ProfileOutcome {
+            operation_id: "00000000-0000-0000-0000-000000000001".into(),
+            platform: "claude".into(),
+            profile: "beta".into(),
+            previous_profile: Some("alpha".into()),
+            status: ProfileStatus::RecoveryRequired,
+            activation_committed: false,
+            warnings: vec![ProfileWarning::ActivationFailed],
+            recovery_paths: vec!["/tmp/fixture/settings.json".into()],
+        };
+        let (line, status_result) =
+            format_switch_json_receipt(Platform::Claude, outcome, Some("rev-42".into())).unwrap();
+        assert!(!line.contains('\n'));
+        let parsed: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["ok"], false);
+        assert_eq!(parsed["platform"], "claude");
+        assert_eq!(parsed["profile"], "beta");
+        assert_eq!(parsed["previous_profile"], "alpha");
+        assert_eq!(parsed["status"], "recovery_required");
+        assert_eq!(parsed["revision"], "rev-42");
+        assert_eq!(parsed["warnings"], json!(["activation_failed"]));
+        assert_eq!(
+            parsed["recovery_paths"],
+            json!(["/tmp/fixture/settings.json"])
+        );
+
+        let err = status_result.unwrap_err();
+        assert!(matches!(err, CcrError::ConfigError(_)));
+        assert!(err.to_string().contains("requires recovery"));
+    }
 }

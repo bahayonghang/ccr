@@ -5,8 +5,9 @@
 use clap::Subcommand;
 
 use super::profile_args::{
-    ProfileCreateActionArgs, ProfileDisableActionArgs, ProfileNameJsonActionArgs,
-    ProfileOffActionArgs, ProfileSetFieldActionArgs,
+    CodexProfileEditActionArgs, ProfileCreateActionArgs, ProfileDeleteActionArgs,
+    ProfileDisableActionArgs, ProfileExportActionArgs, ProfileImportActionArgs,
+    ProfileNameJsonActionArgs, ProfileOffActionArgs, ProfileSetFieldActionArgs,
 };
 
 /// Codex 子命令
@@ -161,14 +162,13 @@ pub enum CodexProfileAction {
     /// 显示 Codex Profile 命令帮助
     Help,
 
-    /// Open the Codex profiles.toml in your editor.
-    /// Creates the file from the example template if it does not exist.
+    /// 通过编辑器打开并修改 Codex Profile 目录配置（不存在时从内置模板初始化）
     Open {
         #[arg(long)]
         json: bool,
     },
 
-    /// Initialize the Codex profile directory and example template
+    /// 初始化 Codex Profile 配置库（profiles.db）并注册平台
     Init {
         /// 以 JSON 格式输出
         #[arg(long)]
@@ -193,13 +193,26 @@ pub enum CodexProfileAction {
     Switch {
         /// 要切换到的 profile 名称
         name: String,
+        /// 以 JSON 格式输出
+        #[arg(long)]
+        json: bool,
     },
 
     /// Create a new Codex profile
-    Create(ProfileCreateActionArgs),
+    Create(Box<ProfileCreateActionArgs>),
 
     /// Update one Codex profile field
+    #[command(hide = true)]
     SetField(ProfileSetFieldActionArgs),
+
+    /// 一次修改多个字段、改名或替换密钥
+    Edit(Box<CodexProfileEditActionArgs>),
+
+    /// 导出全部或选定 Codex profiles 为可交换 TOML
+    Export(ProfileExportActionArgs),
+
+    /// 从交换文件或历史配置导入 Codex profiles
+    Import(ProfileImportActionArgs),
 
     /// Enable a Codex profile
     Enable(ProfileNameJsonActionArgs),
@@ -208,7 +221,7 @@ pub enum CodexProfileAction {
     Disable(ProfileDisableActionArgs),
 
     /// Delete a Codex profile
-    Delete(ProfileDisableActionArgs),
+    Delete(ProfileDeleteActionArgs),
 
     /// 退出当前 profile，并清理会压制官方登录的 CCR 运行时残留
     Off(ProfileOffActionArgs),
@@ -362,6 +375,10 @@ pub enum CodexAuthAction {
     Switch {
         /// 要切换到的账号名称
         name: String,
+
+        /// 切换成功后直接重启 app-server 守护进程（跳过确认）
+        #[arg(long)]
+        restart_daemon: bool,
     },
 
     /// 删除指定账号
@@ -420,6 +437,14 @@ pub enum CodexAuthAction {
         #[arg(long)]
         json: bool,
     },
+
+    /// 本地移除当前登录后重新登录，不吊销远端 token
+    ///
+    /// 删除本地 auth.json（不调用 `codex logout`），停止 app-server 守护进程，
+    /// 然后运行 `codex login`。已保存账号的 refresh token 保持有效。
+    /// 仅支持 cli_auth_credentials_store = file。
+    /// 示例: ccr codex auth relogin
+    Relogin,
 
     /// 导出所有账号到 JSON 文件
     ///

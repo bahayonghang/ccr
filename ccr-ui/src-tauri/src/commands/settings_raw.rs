@@ -1,14 +1,9 @@
 //! Raw local settings/config editing with content-version conflict protection.
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use ccr_config::{ClaudeRuntimePaths, Platform, PlatformPaths};
-use ccr_core::core::{
-    BackupPolicy, VersionedWriteOutcome, WriteOptions, content_version_token,
-    write_guarded_versioned,
-};
+use ccr_core::core::BackupPolicy;
 use serde_json::{Value, json};
 use tauri::State;
 
@@ -59,27 +54,15 @@ fn backup_dir(platform: Platform) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn read_raw_file(path: &Path) -> Result<Value, String> {
-    match fs::read(path) {
-        Ok(bytes) => {
-            let content = String::from_utf8(bytes.clone())
-                .map_err(|error| format!("配置文件不是有效 UTF-8: {error}"))?;
-            Ok(json!({
-                "status": "ok",
-                "content": content,
-                "token": content_version_token(&bytes),
-                "path": path,
-                "exists": true,
-            }))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(json!({
-            "status": "ok",
-            "content": "",
-            "token": "",
-            "path": path,
-            "exists": false,
-        })),
-        Err(error) => Err(format!("读取配置文件 {} 失败: {error}", path.display())),
-    }
+    let snapshot = ccr_app::platform_settings::read_text(path)
+        .map_err(|error| format!("读取配置文件失败: {error}"))?;
+    Ok(json!({
+        "status": "ok",
+        "content": snapshot.content,
+        "token": snapshot.token,
+        "path": path,
+        "exists": snapshot.exists,
+    }))
 }
 
 pub(crate) fn invalid_result(
@@ -190,43 +173,25 @@ pub(crate) fn write_raw_file_versioned(
     expected_token: &str,
     secret: bool,
 ) -> Result<Value, String> {
-    let options = WriteOptions {
-        backup: BackupPolicy::Dir {
+    match ccr_app::platform_settings::write_versioned(
+        path,
+        content,
+        expected_token,
+        BackupPolicy::Dir {
             dir: backup_dir.to_path_buf(),
             prefix: backup_prefix.to_string(),
         },
         secret,
-        ..Default::default()
-    };
-
-    match write_guarded_versioned(path, content.as_bytes(), expected_token, &options)
-        .map_err(|error| format!("写入配置文件 {} 失败: {error}", path.display()))?
+        None,
+    )
+    .map_err(|error| format!("写入配置文件失败: {error}"))?
     {
-        VersionedWriteOutcome::Written => Ok(json!({
+        ccr_app::platform_settings::SaveOutcome::Saved { token } => Ok(json!({
             "status": "saved",
-            "token": content_version_token(content.as_bytes()),
+            "token": token,
         })),
-        VersionedWriteOutcome::Conflict => Ok(json!({ "status": "conflict" })),
+        ccr_app::platform_settings::SaveOutcome::Conflict => Ok(json!({ "status": "conflict" })),
     }
-}
-
-fn file_layer(id: &str, label: &str, path: Option<&Path>, editable: bool) -> Value {
-    let metadata = path.and_then(|candidate| fs::metadata(candidate).ok());
-    let modified = metadata
-        .as_ref()
-        .and_then(|value| value.modified().ok())
-        .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
-        .map(|value| value.as_millis() as u64);
-
-    json!({
-        "id": id,
-        "label": label,
-        "path": path,
-        "exists": path.map(Path::exists),
-        "size": metadata.as_ref().map(std::fs::Metadata::len),
-        "mtime": modified,
-        "editable": editable,
-    })
 }
 
 fn claude_settings_layers(path: &Path) -> Value {
@@ -241,40 +206,13 @@ fn claude_settings_layers(path: &Path) -> Value {
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     let managed = PathBuf::from("/etc/claude-code/managed-settings.json");
 
-    json!({ "layers": [
-        file_layer("managed", "Managed", Some(&managed), false),
-        file_layer("project", "Project", None, false),
-        file_layer("local", "Project local", None, false),
-        file_layer("user", "User", Some(path), true),
-    ] })
+    json!({ "layers": ccr_app::platform_settings::layers::claude(path, &managed, None) })
 }
 
 fn codex_config_layers(path: &Path) -> Result<Value, String> {
-    let mut layers = vec![file_layer("user", "User", Some(path), true)];
-    if let Some(directory) = path.parent()
-        && directory.exists()
-    {
-        let mut overlays: Vec<PathBuf> = fs::read_dir(directory)
-            .map_err(|error| format!("读取 Codex 配置目录失败: {error}"))?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|candidate| {
-                candidate
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.ends_with(".config.toml") && name != "config.toml")
-            })
-            .collect();
-        overlays.sort();
-        layers.extend(overlays.iter().map(|overlay| {
-            let label = overlay
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or("Profile overlay");
-            file_layer("profile_overlay", label, Some(overlay), false)
-        }));
-    }
-    Ok(json!({ "layers": layers }))
+    ccr_app::platform_settings::layers::codex(path)
+        .map(|layers| json!({ "layers": layers }))
+        .map_err(|_| "读取 Codex 配置目录失败".to_string())
 }
 
 #[ccr_tauri_command_macros::command]
@@ -368,7 +306,8 @@ pub async fn codex_list_config_layers(state: State<'_, AppState>) -> Result<Valu
 mod tests {
     use super::*;
     use crate::test_support::TestProcessEnv;
-    use ccr_core::core::content_version_token;
+    use ccr_core::core::{LockManager, content_version_token};
+    #[cfg(test)]
     use std::fs;
     use tempfile::tempdir;
 
@@ -481,53 +420,61 @@ mod tests {
     #[test]
     fn raw_save_rejects_stale_token_and_preserves_external_change() {
         let temp_dir = tempdir().unwrap();
-        let target = temp_dir.path().join("config.toml");
-        let backup_dir = temp_dir.path().join("backups");
-        fs::write(&target, b"model = 'old'").unwrap();
-        let stale_token = content_version_token(b"model = 'old'");
-        fs::write(&target, b"model = 'external'").unwrap();
+        LockManager::with_scoped_directory(&temp_dir.path().join("locks"), || {
+            let target = temp_dir.path().join("config.toml");
+            let backup_dir = temp_dir.path().join("backups");
+            fs::write(&target, b"model = 'old'").unwrap();
+            let stale_token = content_version_token(b"model = 'old'");
+            fs::write(&target, b"model = 'external'").unwrap();
 
-        let result = save_raw_file(
-            RawConfigKind::Codex,
-            &target,
-            &backup_dir,
-            "model = 'editor'",
-            &stale_token,
-        )
+            let result = save_raw_file(
+                RawConfigKind::Codex,
+                &target,
+                &backup_dir,
+                "model = 'editor'",
+                &stale_token,
+            )
+            .unwrap();
+
+            assert_eq!(result["status"], "conflict");
+            assert_eq!(fs::read(&target).unwrap(), b"model = 'external'");
+            assert!(!backup_dir.exists());
+            Ok(())
+        })
         .unwrap();
-
-        assert_eq!(result["status"], "conflict");
-        assert_eq!(fs::read(&target).unwrap(), b"model = 'external'");
-        assert!(!backup_dir.exists());
     }
 
     #[test]
     fn raw_save_creates_missing_file_and_backs_up_existing_file() {
         let temp_dir = tempdir().unwrap();
-        let target = temp_dir.path().join("config.toml");
-        let backup_dir = temp_dir.path().join("backups");
+        LockManager::with_scoped_directory(&temp_dir.path().join("locks"), || {
+            let target = temp_dir.path().join("config.toml");
+            let backup_dir = temp_dir.path().join("backups");
 
-        let created = save_raw_file(
-            RawConfigKind::Codex,
-            &target,
-            &backup_dir,
-            "model = 'first'",
-            "",
-        )
-        .unwrap();
-        let first_token = created["token"].as_str().unwrap().to_string();
-        let saved = save_raw_file(
-            RawConfigKind::Codex,
-            &target,
-            &backup_dir,
-            "model = 'second'",
-            &first_token,
-        )
-        .unwrap();
+            let created = save_raw_file(
+                RawConfigKind::Codex,
+                &target,
+                &backup_dir,
+                "model = 'first'",
+                "",
+            )
+            .unwrap();
+            let first_token = created["token"].as_str().unwrap().to_string();
+            let saved = save_raw_file(
+                RawConfigKind::Codex,
+                &target,
+                &backup_dir,
+                "model = 'second'",
+                &first_token,
+            )
+            .unwrap();
 
-        assert_eq!(created["status"], "saved");
-        assert_eq!(saved["status"], "saved");
-        assert_eq!(fs::read_to_string(&target).unwrap(), "model = 'second'");
-        assert_eq!(fs::read_dir(&backup_dir).unwrap().count(), 1);
+            assert_eq!(created["status"], "saved");
+            assert_eq!(saved["status"], "saved");
+            assert_eq!(fs::read_to_string(&target).unwrap(), "model = 'second'");
+            assert_eq!(fs::read_dir(&backup_dir).unwrap().count(), 1);
+            Ok(())
+        })
+        .unwrap();
     }
 }

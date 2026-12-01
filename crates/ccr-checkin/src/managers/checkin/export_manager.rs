@@ -4,14 +4,26 @@
 use crate::core::crypto::CryptoManager;
 use crate::managers::checkin::{AccountManager, ProviderManager};
 use crate::models::checkin::{
-    CheckinAccount, EXPORT_VERSION, ExportAccount, ExportData, ExportOptions,
+    CheckinAccount, CheckinProvider, EXPORT_VERSION, ExportAccount, ExportData, ExportOptions,
     ImportConflictStrategy, ImportOptions, ImportPreviewItem, ImportPreviewResponse, ImportResult,
 };
+use ccr_db::database::{self, DbAccess};
 use std::path::{Path, PathBuf};
+#[path = "export_transfer.rs"]
+mod transfer;
+pub use transfer::{ImportReceipt, ImportSession};
 
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
 pub enum ExportError {
+    #[error("Import source or local data changed; preview again")]
+    Conflict,
+    #[error("The original local credential key is missing or unreadable")]
+    ExistingKeyUnavailable,
+    #[error("Export requires a new destination file")]
+    DestinationExists,
+    #[error("Import stopped after saving the verified backup")]
+    PartialImport(Box<ImportReceipt>),
     #[error("Failed to export: {0}")]
     ExportFailed(String),
     #[error("Failed to import: {0}")]
@@ -32,20 +44,27 @@ pub type Result<T> = std::result::Result<T, ExportError>;
 pub struct ExportManager {
     /// 签到数据目录
     checkin_dir: PathBuf,
+    db: DbAccess,
 }
 
 impl ExportManager {
     /// 创建新的导入/导出管理器
     pub fn new(checkin_dir: &Path) -> Self {
+        Self::with_db(checkin_dir, database::DbAccess::Global)
+    }
+
+    /// Bind all import/export managers to the caller's captured database and crypto root.
+    pub fn with_db(checkin_dir: &Path, db: DbAccess) -> Self {
         Self {
             checkin_dir: checkin_dir.to_path_buf(),
+            db,
         }
     }
 
     /// 导出配置
     pub fn export(&self, options: &ExportOptions) -> Result<ExportData> {
-        let provider_manager = ProviderManager::new();
-        let account_manager = AccountManager::new(&self.checkin_dir);
+        let provider_manager = ProviderManager::with_db(self.db.clone());
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
 
         // 获取所有提供商
         let providers = provider_manager
@@ -76,6 +95,14 @@ impl ExportManager {
         let crypto = CryptoManager::new(&self.checkin_dir)
             .map_err(|e| ExportError::CryptoError(e.to_string()))?;
 
+        Self::encode_accounts(accounts, options, &crypto)
+    }
+
+    fn encode_accounts(
+        accounts: &[CheckinAccount],
+        options: &ExportOptions,
+        crypto: &CryptoManager,
+    ) -> Result<Vec<ExportAccount>> {
         let mut export_accounts = Vec::with_capacity(accounts.len());
 
         for account in accounts {
@@ -111,11 +138,8 @@ impl ExportManager {
 
     /// 预览导入
     pub fn preview_import(&self, data: &ExportData) -> Result<ImportPreviewResponse> {
-        let provider_manager = ProviderManager::new();
-        let account_manager = AccountManager::new(&self.checkin_dir);
-
-        // 检查版本兼容性
-        let version_compatible = data.version == EXPORT_VERSION;
+        let provider_manager = ProviderManager::with_db(self.db.clone());
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
 
         // 获取现有数据
         let existing_providers = provider_manager
@@ -125,6 +149,19 @@ impl ExportManager {
             .load_all()
             .map_err(|e| ExportError::AccountError(e.to_string()))?;
 
+        Ok(Self::preview_against(
+            data,
+            &existing_providers,
+            &existing_accounts,
+        ))
+    }
+
+    fn preview_against(
+        data: &ExportData,
+        existing_providers: &[CheckinProvider],
+        existing_accounts: &[CheckinAccount],
+    ) -> ImportPreviewResponse {
+        let version_compatible = data.version == EXPORT_VERSION;
         let mut items = Vec::new();
         let mut new_providers = 0;
         let mut conflicting_providers = 0;
@@ -201,7 +238,7 @@ impl ExportManager {
             ));
         }
 
-        Ok(ImportPreviewResponse {
+        ImportPreviewResponse {
             version_compatible,
             export_version: data.version.clone(),
             items,
@@ -211,31 +248,54 @@ impl ExportManager {
             conflicting_accounts,
             keys_encrypted,
             warnings,
-        })
+        }
     }
 
     /// 执行导入
     pub fn import(&self, data: ExportData, options: &ImportOptions) -> Result<ImportResult> {
-        let provider_manager = ProviderManager::new();
-        let account_manager = AccountManager::new(&self.checkin_dir);
-
         let mut result = ImportResult::success("导入完成");
+        self.import_counted(data, options, &mut result, None)?;
+        Ok(result)
+    }
+
+    fn import_counted(
+        &self,
+        data: ExportData,
+        options: &ImportOptions,
+        result: &mut ImportResult,
+        validated_key: Option<&CryptoManager>,
+    ) -> Result<()> {
+        let provider_manager = ProviderManager::with_db(self.db.clone());
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
+
+        let existing_accounts = account_manager
+            .load_all()
+            .map_err(|error| ExportError::AccountError(error.to_string()))?;
 
         // 导入提供商
         if !options.accounts_only {
             let overwrite = options.conflict_strategy == ImportConflictStrategy::Overwrite;
-            let (imported, skipped) = provider_manager
-                .import_batch(data.providers, overwrite)
+            provider_manager
+                .import_batch_counted(
+                    data.providers,
+                    overwrite,
+                    &mut result.providers_imported,
+                    &mut result.providers_skipped,
+                )
                 .map_err(|e| ExportError::ProviderError(e.to_string()))?;
-
-            result.providers_imported = imported;
-            result.providers_skipped = skipped;
         }
 
         // 导入账号
         if !options.providers_only {
-            let crypto = CryptoManager::new(&self.checkin_dir)
-                .map_err(|e| ExportError::CryptoError(e.to_string()))?;
+            let first_use;
+            let crypto = match validated_key {
+                Some(key) => key,
+                None => {
+                    first_use = CryptoManager::new(&self.checkin_dir)
+                        .map_err(|e| ExportError::CryptoError(e.to_string()))?;
+                    &first_use
+                }
+            };
 
             let mut accounts_to_import = Vec::new();
             let mut need_reauth = 0;
@@ -262,6 +322,9 @@ impl ExportManager {
                         .map_err(|e| ExportError::CryptoError(e.to_string()))?
                 };
 
+                let existing = existing_accounts
+                    .iter()
+                    .find(|account| account.id == export_account.id);
                 accounts_to_import.push(CheckinAccount {
                     id: export_account.id,
                     provider_id: export_account.provider_id,
@@ -270,20 +333,26 @@ impl ExportManager {
                     api_user: export_account.api_user,
                     enabled: export_account.enabled,
                     created_at: export_account.created_at,
-                    updated_at: None,
-                    last_checkin_at: None,
-                    last_balance_check_at: None,
-                    extra_config: "{}".to_string(),
+                    updated_at: existing.and_then(|account| account.updated_at),
+                    last_checkin_at: existing.and_then(|account| account.last_checkin_at),
+                    last_balance_check_at: existing
+                        .and_then(|account| account.last_balance_check_at),
+                    extra_config: existing
+                        .map(|account| account.extra_config.clone())
+                        .unwrap_or_else(|| "{}".to_string()),
                 });
             }
 
             let overwrite = options.conflict_strategy == ImportConflictStrategy::Overwrite;
-            let (imported, skipped) = account_manager
-                .import_batch(accounts_to_import, overwrite)
+            account_manager
+                .import_batch_counted(
+                    accounts_to_import,
+                    overwrite,
+                    &mut result.accounts_imported,
+                    &mut result.accounts_skipped,
+                )
                 .map_err(|e| ExportError::AccountError(e.to_string()))?;
 
-            result.accounts_imported = imported;
-            result.accounts_skipped = skipped;
             result.accounts_need_reauth = need_reauth;
 
             if need_reauth > 0 {
@@ -294,6 +363,6 @@ impl ExportManager {
             }
         }
 
-        Ok(result)
+        Ok(())
     }
 }

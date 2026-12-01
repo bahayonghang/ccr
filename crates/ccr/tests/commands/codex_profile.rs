@@ -72,6 +72,8 @@ impl CodexProfileFixture {
     }
 
     fn write_unified_codex_profile(&self, current_profile: Option<&str>) {
+        // 进程内 save 会读 CCR_LOCK_DIR。并行用例会改这个变量并删掉临时锁目录。
+        let _env = crate::setup_ccr_test_env();
         let manager = PlatformConfigManager::new(self.root.join("config.toml"));
         let mut unified = UnifiedConfig {
             default_platform: "codex".to_string(),
@@ -91,6 +93,7 @@ impl CodexProfileFixture {
     }
 
     fn save_codex_profiles(&self, current_config: &str) {
+        let _env = crate::setup_ccr_test_env();
         let manager = ConfigManager::new(
             self.root
                 .join("platforms")
@@ -135,6 +138,7 @@ impl CodexProfileFixture {
     }
 
     fn save_deepseek_profile(&self) {
+        let _env = crate::setup_ccr_test_env();
         let catalog = self.codex_dir.join("models.json");
         fs::write(&catalog, "[]").unwrap();
         let mut deepseek = ProfileConfig {
@@ -232,11 +236,9 @@ fn codex_profile_init_is_inactive_idempotent_and_preserves_runtime() {
 
     let first = fixture.run_output(&["codex", "profile", "init"]);
     assert!(first.status.success(), "{:?}", first.status);
-    let profiles_before = fs::read(&profiles_path).unwrap();
-    assert_eq!(
-        profiles_before,
-        include_bytes!("../../../../examples/codex/profiles.toml")
-    );
+    let template = include_str!("../../../../examples/codex/profiles.toml");
+    assert_catalog_matches_template(&profiles_path, template);
+    let stored = catalog_canonical(&profiles_path);
     assert_eq!(fs::read(&runtime_path).unwrap(), runtime_before);
 
     let registry = PlatformConfigManager::new(fixture.root.join("config.toml"))
@@ -250,8 +252,31 @@ fn codex_profile_init_is_inactive_idempotent_and_preserves_runtime() {
     let second = fixture.run_output(&["codex", "profile", "init"]);
     assert!(second.status.success(), "{:?}", second.status);
     assert!(String::from_utf8_lossy(&second.stdout).contains("已存在"));
-    assert_eq!(fs::read(&profiles_path).unwrap(), profiles_before);
+    assert_eq!(catalog_canonical(&profiles_path), stored);
+    assert!(!profiles_path.exists());
     assert_eq!(fs::read(&runtime_path).unwrap(), runtime_before);
+}
+
+fn assert_catalog_matches_template(profiles_toml: &std::path::Path, template: &str) {
+    let _env = crate::setup_ccr_test_env();
+    assert!(!profiles_toml.exists());
+    assert!(profiles_toml.with_file_name("profiles.db").is_file());
+    let loaded = ConfigManager::new(profiles_toml).load().unwrap();
+    let expected = ccr_config::parse_profiles_from_str(template).unwrap();
+    assert_eq!(loaded.sections.len(), expected.len());
+    for name in expected.keys() {
+        assert!(loaded.sections.contains_key(name), "{name}");
+    }
+    assert!(loaded.current_config.is_empty());
+}
+
+fn catalog_canonical(profiles_toml: &std::path::Path) -> String {
+    let _env = crate::setup_ccr_test_env();
+    ConfigManager::new(profiles_toml)
+        .canonical_toml()
+        .unwrap()
+        .unwrap()
+        .0
 }
 
 #[test]
@@ -710,5 +735,67 @@ fn codex_auth_off_deletes_auth_json_and_keeps_profile_pointer() {
             .current_profile
             .as_deref(),
         Some("team")
+    );
+}
+
+#[test]
+fn codex_profile_delete_protects_active_profile_and_force_clears_runtime() {
+    let fixture = CodexProfileFixture::new();
+    fixture.write_unified_codex_profile(Some("official"));
+    fixture.save_codex_profiles("official");
+    fixture.write_codex_runtime_official();
+
+    let switch = fixture.run_output(&["codex", "profile", "switch", "team"]);
+    assert!(switch.status.success(), "{:?}", switch.status);
+
+    let profiles_toml = fixture
+        .root
+        .join("platforms")
+        .join("codex")
+        .join("profiles.toml");
+    let registry_path = fixture.root.join("config.toml");
+    let runtime_config_path = fixture.codex_dir.join("config.toml");
+    let runtime_auth_path = fixture.codex_dir.join("auth.json");
+
+    let catalog_before = catalog_canonical(&profiles_toml);
+    let registry_before = fs::read(&registry_path).unwrap();
+    let config_before = fs::read(&runtime_config_path).unwrap();
+    let auth_before = fs::read(&runtime_auth_path).unwrap();
+
+    // Rejects active delete without --force with zero disk mutations.
+    let rejected = fixture.run_output(&["codex", "profile", "delete", "team"]);
+    assert!(!rejected.status.success());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(stderr.contains("--force"), "stderr={stderr}");
+    assert_eq!(catalog_canonical(&profiles_toml), catalog_before);
+    assert_eq!(fs::read(&registry_path).unwrap(), registry_before);
+    assert_eq!(fs::read(&runtime_config_path).unwrap(), config_before);
+    assert_eq!(fs::read(&runtime_auth_path).unwrap(), auth_before);
+
+    // Force delete turns off active runtime and removes profile.
+    let (delete_out, delete_json) =
+        fixture.run_json(&["codex", "profile", "delete", "team", "--force", "--json"]);
+    assert!(
+        delete_out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&delete_out.stderr)
+    );
+    assert_eq!(delete_json["ok"], true);
+    assert_eq!(delete_json["name"], "team");
+    assert!(delete_json.get("current_profile").is_none());
+    assert!(!runtime_auth_path.exists());
+
+    let _env = crate::setup_ccr_test_env();
+    let loaded = ConfigManager::new(&profiles_toml).load().unwrap();
+    assert!(!loaded.sections.contains_key("team"));
+    assert!(loaded.current_config.is_empty());
+    let registry = PlatformConfigManager::new(&registry_path).load().unwrap();
+    assert_eq!(
+        registry
+            .get_platform("codex")
+            .unwrap()
+            .current_profile
+            .as_deref(),
+        None
     );
 }

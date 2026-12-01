@@ -20,9 +20,9 @@ except ModuleNotFoundError:
     from scripts.common import REPO_ROOT
 
 try:
-    from scripts.ci.ci_surface_policy import SURFACE_PATHS, path_matches
+    from scripts.ci.ci_surface_policy import SURFACE_PATHS, is_readme, path_matches
 except ModuleNotFoundError:
-    from ci_surface_policy import SURFACE_PATHS, path_matches
+    from ci_surface_policy import SURFACE_PATHS, is_readme, path_matches
 
 
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
@@ -43,10 +43,14 @@ REQUIRED_BRANCHES = {"main", "develop", "dev"}
 DEVELOPMENT_RUST_TOOLCHAIN = "1.98.0"
 MSRV_RUST_TOOLCHAIN = "1.95.0"
 EXPECTED_BUN_WORKFLOWS = {"ci.yml", "frontend-ci.yml", "release.yml", "tauri-rust-ci.yml"}
+COMPILE_RUST_WORKFLOWS = {"ci.yml", "tauri-rust-ci.yml", "release.yml"}
+NO_RUST_WORKFLOWS = {"frontend-ci.yml", "vscode-ci.yml"}
+RUST_CACHE_ACTION = "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"
 NODE_TOOLCHAIN = "24.20.0"
 EXPECTED_NODE_WORKFLOW_INPUTS = {"ci.yml": 1, "release.yml": 2, "vscode-ci.yml": 1}
 EXPECTED_CI_STEPS = (
     "version-check", "fmt-check", "omp-check", "harness-check", "copilot-check",
+    "skill-pack-check",
     "lint-strict", "check-workspace", "test", "release", "audit",
     "ci-governance-check", "tauri-ci", "frontend-check", "frontend-audit",
     "frontend-coverage", "vscode-ci",
@@ -364,6 +368,7 @@ def local_gate_failures(justfile: str, vscode_justfile: str, scripts: dict[str, 
             "node --test scripts/quality/check-copilot-assets.test.mjs",
             "node scripts/quality/check-copilot-assets.mjs",
         ],
+        "skill-pack-check": ["just _skill-pack-check-{{os()}}"],
         "audit": [
             "just _ensure-cargo-audit-{{os()}}",
             "cargo audit --file Cargo.lock",
@@ -378,6 +383,10 @@ def local_gate_failures(justfile: str, vscode_justfile: str, scripts: dict[str, 
         required_commands[f"_harness-check-{platform}"] = [
             f"{python} -m unittest scripts.quality.test_check_harness_contracts",
             f"{python} scripts/quality/check_harness_contracts.py",
+        ]
+        required_commands[f"_skill-pack-check-{platform}"] = [
+            f"{python} -m unittest scripts.quality.test_check_ccr_cli_skill",
+            f"{python} scripts/quality/check_ccr_cli_skill.py",
         ]
         prerequisite = recipe_block(justfile, f"_ensure-cargo-audit-{platform}")
         if not prerequisite or "exit 1" not in prerequisite or re.search(
@@ -419,7 +428,7 @@ def hosted_gate_failures(workflows: dict[str, str], bun_version: str | None) -> 
         failures.append("root workspace-quality must install canonical Bun for OMP tests")
     if setup_node_version_inputs(root) != [[NODE_TOOLCHAIN]]:
         failures.append("root workspace-quality must install pinned Node for Copilot tests")
-    for gate in ("omp-check", "harness-check", "copilot-check"):
+    for gate in ("omp-check", "harness-check", "copilot-check", "skill-pack-check"):
         if f"run: just {gate}" not in root:
             failures.append(f"root workspace-quality is missing {gate}")
     audit = workflow_job_block(workflows.get("ci.yml", ""), "security-audit")
@@ -438,15 +447,72 @@ def hosted_gate_failures(workflows: dict[str, str], bun_version: str | None) -> 
     return failures
 
 
+def speed_failures(workflows: dict[str, str]) -> list[str]:
+    """Keep the hosted speed contract from drifting back to cold compiles."""
+    failures: list[str] = []
+    pr_cancel = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+    pr_group = "group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+    for name in ("ci.yml", "frontend-ci.yml", "tauri-rust-ci.yml", "vscode-ci.yml"):
+        text = workflows.get(name, "")
+        if pr_cancel not in text or pr_group not in text:
+            failures.append(
+                f"{name}: pull requests must cancel superseded runs without cancelling main"
+            )
+        if "install_prebuilt_tool.sh" not in text:
+            failures.append(f"{name}: hosted tools must be downloaded prebuilt")
+        if re.search(r"\b(?:cargo|go) install\b", text):
+            failures.append(f"{name}: hosted workflows must not compile tools from source")
+    for name in NO_RUST_WORKFLOWS:
+        text = workflows.get(name, "")
+        if "dtolnay/rust-toolchain@" in text or RUST_CACHE_ACTION in text:
+            failures.append(f"{name}: this job does not compile Rust and must not restore a Rust cache")
+    for name in ("ci.yml", "tauri-rust-ci.yml", "release.yml"):
+        text = workflows.get(name, "")
+        caches = text.count(RUST_CACHE_ACTION)
+        if caches == 0:
+            failures.append(f"{name}: Rust jobs must use the dependency cache")
+        if text.count("cache-all-crates: false") != caches or text.count("cache-bin: false") != caches:
+            failures.append(f"{name}: Rust cache must store dependency crates only")
+        if text.count("cache-on-failure: true") != caches:
+            failures.append(f"{name}: Rust cache must be saved when the job fails")
+    audit = workflow_job_block(workflows.get("ci.yml", ""), "security-audit")
+    if RUST_CACHE_ACTION in audit:
+        failures.append("ci.yml: security-audit does not compile the workspace")
+    if "install_prebuilt_tool.sh cargo-audit" not in audit:
+        failures.append("ci.yml: security-audit must download the prebuilt auditor")
+    release = workflows.get("release.yml", "")
+    if "cancel-in-progress: false" not in release:
+        failures.append("release.yml: a release tag must run to completion")
+    if pr_cancel in release:
+        failures.append("release.yml: release runs must not use pull-request cancellation")
+    vscode_release = workflow_job_block(release, "build-vscode")
+    if "needs:" in vscode_release:
+        failures.append("release.yml: VS Code release build does not consume CLI artifacts")
+    frontend = workflows.get("frontend-ci.yml", "")
+    if "cache: npm" in frontend or "dtolnay/rust-toolchain@" in frontend:
+        failures.append("frontend-ci.yml: npm and Rust caches do not belong on the Bun job")
+    if "path: ~/.bun/install/cache" not in frontend:
+        failures.append("frontend-ci.yml: cache the Bun download cache, not node_modules")
+    vscode = workflows.get("vscode-ci.yml", "")
+    if "cache: npm" not in vscode or "cache-dependency-path: ccr-vscode/package-lock.json" not in vscode:
+        failures.append("vscode-ci.yml: setup-node must cache the extension lockfile")
+    return failures
+
+
 def check_relevance_failures(paths: dict[str, tuple[str, ...]]) -> list[str]:
     required = {
         "root": (
-            "AGENTS.md", "CLAUDE.md", ".trellis/workflow.md",
+            "AGENTS.md", ".trellis/workflow.md",
             ".github/skills/ccr-gate-recovery/SKILL.md",
             ".github/skills/ccr-ui-visual-workflow/SKILL.md",
+            "skills/ccr-cli/SKILL.md",
+            "skills/ccr-cli/README.md",
+            "skills/ccr-cli/manifest.json",
             "scripts/trellis/omp-context.test.ts",
             "scripts/quality/check_harness_contracts.py",
             "scripts/quality/test_check_harness_contracts.py",
+            "scripts/quality/check_ccr_cli_skill.py",
+            "scripts/quality/test_check_ccr_cli_skill.py",
             "scripts/quality/check-copilot-assets.mjs",
             "scripts/quality/check-copilot-assets.test.mjs",
             ".github/copilot-instructions.md", ".github/instructions/rust.instructions.md",
@@ -457,8 +523,21 @@ def check_relevance_failures(paths: dict[str, tuple[str, ...]]) -> list[str]:
             "docs/package.json", "docs/bun.lock",
             "ccr-vscode/package.json", "ccr-vscode/package-lock.json", "ccr-vscode/justfile",
         ),
-        "frontend": ("ccr-ui/scripts/audit-dependencies.mjs", "ccr-ui/scripts/frontend-audit-allowlist.json"),
-        "vscode": ("ccr-vscode/scripts/check-package-files.mjs", "ccr-vscode/scripts/check-package-files.test.mjs", "ccr-vscode/.vscodeignore"),
+        "frontend": (
+            "ccr-ui/scripts/audit-dependencies.mjs",
+            "ccr-ui/scripts/frontend-audit-allowlist.json",
+            "scripts/ci/frontend_check.py",
+            "scripts/ci/frontend_install.py",
+            "scripts/ci/install_prebuilt_tool.py",
+            "scripts/ci/install_prebuilt_tool.sh",
+        ),
+        "vscode": (
+            "ccr-vscode/scripts/check-package-files.mjs",
+            "ccr-vscode/scripts/check-package-files.test.mjs",
+            "ccr-vscode/.vscodeignore",
+            "scripts/ci/install_prebuilt_tool.py",
+            "scripts/ci/install_prebuilt_tool.sh",
+        ),
     }
     for surface in paths:
         required[surface] = (*required.get(surface, ()),
@@ -468,7 +547,7 @@ def check_relevance_failures(paths: dict[str, tuple[str, ...]]) -> list[str]:
         f"{surface} relevance omits check input: {path}"
         for surface, inputs in required.items()
         for path in inputs
-        if not path_matches(path, paths.get(surface, ()))
+        if is_readme(path) or not path_matches(path, paths.get(surface, ()))
     ]
 
 
@@ -509,20 +588,26 @@ def main() -> int:
                     )
                 ordinary_workflow = workflow.replace(msrv_job, "", 1)
         ordinary_toolchains = rust_toolchain_inputs(ordinary_workflow)
-        if not ordinary_toolchains:
-            failures.append(f"{name}: missing Rust {DEVELOPMENT_RUST_TOOLCHAIN} toolchain input")
-        unexpected_toolchains = sorted(
-            {
-                toolchain
-                for toolchain in ordinary_toolchains
-                if toolchain != DEVELOPMENT_RUST_TOOLCHAIN
-            }
-        )
-        if unexpected_toolchains:
-            failures.append(
-                f"{name}: ordinary Rust jobs must use {DEVELOPMENT_RUST_TOOLCHAIN}; "
-                f"found {', '.join(unexpected_toolchains)}"
+        if name in NO_RUST_WORKFLOWS:
+            if ordinary_toolchains:
+                failures.append(
+                    f"{name}: must not install Rust; found {', '.join(ordinary_toolchains)}"
+                )
+        elif name in COMPILE_RUST_WORKFLOWS:
+            if not ordinary_toolchains:
+                failures.append(f"{name}: missing Rust {DEVELOPMENT_RUST_TOOLCHAIN} toolchain input")
+            unexpected_toolchains = sorted(
+                {
+                    toolchain
+                    for toolchain in ordinary_toolchains
+                    if toolchain != DEVELOPMENT_RUST_TOOLCHAIN
+                }
             )
+            if unexpected_toolchains:
+                failures.append(
+                    f"{name}: ordinary Rust jobs must use {DEVELOPMENT_RUST_TOOLCHAIN}; "
+                    f"found {', '.join(unexpected_toolchains)}"
+                )
 
     action_count = 0
     for name, text in sorted(workflows.items()):
@@ -566,8 +651,8 @@ def main() -> int:
         if f"--surface {surface}" not in text:
             failures.append(f"{name}: missing relevance detection for CI surface {surface}")
         push_branches = workflow_event_values(text, "push", "branches")
-        if push_branches:
-            failures.append(f"{name}: quality workflows must be pull_request-only")
+        if push_branches != {"main"}:
+            failures.append(f"{name}: quality workflows must push only main, found {sorted(push_branches)}")
         gate_id, context_name = required_gates[name]
         gate = workflow_job_block(text, gate_id)
         if not gate:
@@ -630,6 +715,7 @@ def main() -> int:
     failures.extend(local_gate_failures(justfile, vscode_justfile, vscode_scripts))
     failures.extend(hosted_gate_failures(workflows, bun_version))
     failures.extend(check_relevance_failures(SURFACE_PATHS))
+    failures.extend(speed_failures(workflows))
     forbidden = "--test-threads=1"
     if forbidden in justfile or forbidden in all_workflows:
         failures.append("global --test-threads=1 remains in justfile or hosted workflows")

@@ -1,12 +1,14 @@
-# SSH Trust and Transport
+# SSH Trust and OpenSSH Transport
 
 > Backend-owned OpenSSH capability and host-trust contract for the desktop app.
+
+The native GPUI Workspace now uses russh, captured session authority and keyring credentials under the [execution environment contract](../../ccr-app/backend/execution-environment.md). OpenSSH-specific statements below apply to the Tauri/compatibility path; they do not describe the native Workspace transport or native failure-selection behavior.
 
 ## Scenario: trusted SSH config access
 
 ### 1. Scope / Trigger
 
-- Applies when changing `ccr-ui/src-tauri/src/ssh/`, `platform/ssh.rs`, SSH Tauri commands, or their frontend DTOs.
+- Applies when changing `crates/ccr-app/src/environments/ssh_security.rs`, the native `ssh::Workspace`, `ccr-ui/src-tauri/src/ssh/`, `platform/ssh.rs`, SSH Tauri commands, or their frontend DTOs. Tauri re-exports the shared security owner; do not create a second trust or path validator.
 - The renderer may request a probe and approve an opaque challenge. It never owns executable arguments, trusted fingerprints, or known-hosts content.
 - Config files use system OpenSSH SFTP. Fixed CLI detection and the nonce handshake are the only remote shell commands.
 
@@ -30,6 +32,7 @@
 - A matching stored fingerprint may reconstruct a missing app known-hosts entry. New and mismatched keys require explicit confirmation.
 - Every connection `ssh` and `sftp` command forces `BatchMode=yes`, `StrictHostKeyChecking=yes`, `GlobalKnownHostsFile=none`, the app-owned `UserKnownHostsFile`, and finite timeouts.
 - Connection becomes active only after exact nonce stdout. Any failed connect switches an already-active target back to local and records it disconnected.
+- Native CLI detection requires an opaque authority captured from that active session before queueing. The serialized worker rechecks both host ID and session UUID; reconnecting the same host cannot rebind an old request. Only fixed `command -v 'claude' || true`, `command -v 'codex' || true`, `command -v 'agy' || true` and `command -v 'opencode' || true` commands are allowed. Results are installed/path facts, not versions or private-key inventory. Output must be a bounded UTF-8 absolute single path or empty; invalid output and transport failures publish no partial rows and invalidate the connection.
 - SFTP writes upload to a UUID sibling first, run rename only after upload success, and issue best-effort cleanup after upload, rename, or transport failure.
 
 ### 4. Validation & Error Matrix

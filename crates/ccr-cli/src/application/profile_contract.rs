@@ -30,12 +30,105 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
 
 pub const SENTINEL: &str = "synthetic-T02-secret-sentinel";
 
-fn fixture(platform: Platform) -> TestHome {
-    let mut home = TestHome::new_with_home_env();
-    let root = home.root().as_os_str().to_owned();
-    home.set_env("CCR_DATA_DIR", &root);
-    let grok = home.home().join(".grok");
-    home.set_env("GROK_HOME", grok.as_os_str());
+enum ContractFixture {
+    Legacy(Box<TestHome>),
+    Process(ProcessFixture),
+}
+
+impl Drop for ContractFixture {
+    fn drop(&mut self) {
+        // Variant owners restore legacy state or clean child fixture files.
+    }
+}
+
+impl ContractFixture {
+    fn root(&self) -> &std::path::Path {
+        match self {
+            Self::Legacy(home) => home.root(),
+            Self::Process(home) => &home.root,
+        }
+    }
+
+    fn settings_path(&self) -> &std::path::Path {
+        match self {
+            Self::Legacy(home) => home.settings_path(),
+            Self::Process(home) => &home.settings,
+        }
+    }
+}
+
+/// Test-only process fixture. The caller supplies child environment overrides;
+/// no process-global HOME, USERPROFILE, or CCR variables are changed here.
+struct ProcessFixture {
+    base: PathBuf,
+    root: PathBuf,
+    settings: PathBuf,
+}
+
+impl ProcessFixture {
+    fn new(base: PathBuf) -> Self {
+        assert!(base.is_absolute(), "contract fixture root must be absolute");
+        let base = base.canonicalize().unwrap();
+        assert!(base.join(".ccr-profile-contract-fixture").is_file());
+        let root = base.join(".ccr");
+        let settings = base.join(".claude/settings.json");
+        for (key, expected) in [
+            ("CCR_ROOT", root.clone()),
+            ("CCR_DATA_DIR", root.clone()),
+            ("CCR_LOCK_DIR", base.join(".locks")),
+            ("CLAUDE_CONFIG_DIR", base.join(".claude")),
+            ("CLAUDE_JSON_PATH", base.join(".claude.json")),
+            ("CCR_SETTINGS_PATH", settings.clone()),
+            ("CCR_BACKUP_DIR", base.join(".claude/backups")),
+            ("CCR_CODEX_DIR", base.join(".codex")),
+            ("GROK_HOME", base.join(".grok")),
+        ] {
+            assert_eq!(std::env::var_os(key).map(PathBuf::from), Some(expected));
+        }
+        for dir in [".ccr", ".locks", ".claude/backups", ".codex", ".grok"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        Self {
+            base,
+            root,
+            settings,
+        }
+    }
+}
+
+impl Drop for ProcessFixture {
+    fn drop(&mut self) {
+        // Only these fixture-owned children are reset between lifecycle rounds.
+        // The parent-owned marker survives until its TempDir is dropped.
+        for name in [".ccr", ".locks", ".claude", ".codex", ".grok"] {
+            let path = self.base.join(name);
+            if path.exists() {
+                std::fs::remove_dir_all(path).unwrap();
+            }
+        }
+        let json = self.base.join(".claude.json");
+        if json.exists() {
+            std::fs::remove_file(json).unwrap();
+        }
+    }
+}
+
+fn fixture(platform: Platform) -> ContractFixture {
+    let home = if let Some(root) = std::env::var_os("CCR_PROFILE_CONTRACT_ROOT") {
+        ContractFixture::Process(ProcessFixture::new(root.into()))
+    } else {
+        let mut home = TestHome::new_with_home_env();
+        let root = home.root().as_os_str().to_owned();
+        home.set_env("CCR_DATA_DIR", &root);
+        let grok = home.home().join(".grok");
+        home.set_env("GROK_HOME", grok.as_os_str());
+        ContractFixture::Legacy(Box::new(home))
+    };
+    seed_fixture(platform);
+    home
+}
+
+fn seed_fixture(platform: Platform) {
     let instance = create_platform(platform).unwrap();
     for name in ["old", "new"] {
         let mut profile = ProfileConfig::new()
@@ -60,7 +153,6 @@ fn fixture(platform: Platform) -> TestHome {
         })
         .unwrap();
     instance.apply_profile("old").unwrap();
-    home
 }
 
 /// Holds the existing environment fixture lock for downstream adapter tests.
@@ -166,16 +258,9 @@ pub fn ancillary_failures(adapter: impl Fn(ApplyProfileRequest) -> Result<Profil
         let home = fixture(Platform::Claude);
         if history_failure {
             std::fs::create_dir(home.root().join("data.db")).unwrap();
+        } else {
+            ccr_config::fail_next_usage_increment();
         }
-        let _fault = fault::install(move |path| {
-            if !history_failure
-                && !write_journal::is_active()
-                && path.file_name().is_some_and(|n| n == "profiles.toml")
-            {
-                return Err(CcrError::FileIoError("synthetic usage failure".into()));
-            }
-            Ok(())
-        });
         let request = ApplyProfileRequest::new(Platform::Claude, "new");
         let outcome = adapter(request.clone()).unwrap();
         assert_eq!(outcome.status, ProfileStatus::AppliedWithWarning);
@@ -216,7 +301,7 @@ pub fn failure_matrix(adapter: impl Fn(ApplyProfileRequest) -> Result<ProfileOut
             );
             *writes.borrow()
         };
-        assert!(count >= 3);
+        assert!(count >= 2, "{platform} journal writes: {count}");
         for fail_at in 1..=count {
             let _home = fixture(platform);
             let instance = create_platform(platform).unwrap();
@@ -248,12 +333,89 @@ pub fn failure_matrix(adapter: impl Fn(ApplyProfileRequest) -> Result<ProfileOut
     }
 }
 
+pub fn runtime_changed_before_catalog_commit(
+    adapter: impl Fn(ApplyProfileRequest) -> Result<ProfileOutcome>,
+) {
+    let home = fixture(Platform::Claude);
+    let runtime = home.settings_path().to_path_buf();
+    let replacement = runtime.clone();
+    let _fault = fault::install_after_publish(move |path| {
+        if path.file_name().is_some_and(|name| name == "config.toml") {
+            std::fs::write(&replacement, br#"{"env":{"USER_EXTERNAL":"keep"}}"#).unwrap();
+        }
+        Ok(())
+    });
+    let outcome = adapter(ApplyProfileRequest::new(Platform::Claude, "new")).unwrap();
+    assert!(!outcome.activation_committed, "{outcome:?}");
+    assert_eq!(outcome.status, ProfileStatus::RecoveryRequired);
+    assert_eq!(
+        std::fs::read(&runtime).unwrap(),
+        br#"{"env":{"USER_EXTERNAL":"keep"}}"#
+    );
+    assert_eq!(
+        create_platform(Platform::Claude)
+            .unwrap()
+            .get_current_profile()
+            .unwrap()
+            .as_deref(),
+        Some("old")
+    );
+}
+
+pub fn checkpoint_failure_keeps_activation(
+    adapter: impl Fn(ApplyProfileRequest) -> Result<ProfileOutcome>,
+) {
+    let _home = fixture(Platform::Claude);
+    ccr_config::fail_next_catalog_checkpoint();
+    let outcome = adapter(ApplyProfileRequest::new(Platform::Claude, "new")).unwrap();
+    assert!(outcome.activation_committed, "{outcome:?}");
+    assert_ne!(outcome.status, ProfileStatus::Unchanged);
+    assert_ne!(outcome.status, ProfileStatus::RecoveryRequired);
+    assert_eq!(
+        create_platform(Platform::Claude)
+            .unwrap()
+            .get_current_profile()
+            .unwrap()
+            .as_deref(),
+        Some("new")
+    );
+}
+
+pub fn commit_failure_replays(adapter: impl Fn(ApplyProfileRequest) -> Result<ProfileOutcome>) {
+    let _home = fixture(Platform::Claude);
+    let request = ApplyProfileRequest::new(Platform::Claude, "new");
+    ccr_config::fail_next_catalog_commit();
+    let failed = adapter(request.clone()).unwrap();
+    assert!(!failed.activation_committed, "{failed:?}");
+    assert_eq!(failed.status, ProfileStatus::Unchanged);
+    assert_eq!(
+        create_platform(Platform::Claude)
+            .unwrap()
+            .get_current_profile()
+            .unwrap()
+            .as_deref(),
+        Some("old")
+    );
+    let replayed = adapter(request).unwrap();
+    assert!(replayed.activation_committed, "{replayed:?}");
+    assert_eq!(replayed.status, ProfileStatus::Applied, "{replayed:?}");
+    let instance = create_platform(Platform::Claude).unwrap();
+    assert_eq!(
+        instance.get_current_profile().unwrap().as_deref(),
+        Some("new")
+    );
+    assert_eq!(
+        instance.load_profiles().unwrap()["new"].usage_count,
+        Some(1)
+    );
+}
+
 pub fn external_change(adapter: impl Fn(ApplyProfileRequest) -> Result<ProfileOutcome>) {
     let home = fixture(Platform::Claude);
     let runtime = home.settings_path().to_path_buf();
     let replacement = runtime.clone();
     let _fault = fault::install(move |p| {
-        if write_journal::is_active() && p.file_name().is_some_and(|n| n == "profiles.toml") {
+        if write_journal::is_active() && p.file_name().is_some_and(|n| n == "config.toml") {
             std::fs::write(&replacement, br#"{"env":{"USER_EXTERNAL":"keep"}}"#).unwrap();
             return Err(CcrError::FileIoError("synthetic concurrent failure".into()));
         }
@@ -272,11 +434,7 @@ pub fn external_change(adapter: impl Fn(ApplyProfileRequest) -> Result<ProfileOu
 pub fn deleted_after_preparation(adapter: impl Fn(ApplyProfileRequest) -> Result<ProfileOutcome>) {
     let home = fixture(Platform::Claude);
     let manager = ccr_config::ConfigManager::for_platform("claude").unwrap();
-    let profiles = manager.config_path().to_owned();
-    let mut document: toml::Value =
-        toml::from_str(&std::fs::read_to_string(&profiles).unwrap()).unwrap();
-    document.as_table_mut().unwrap().remove("new");
-    let replacement = toml::to_string(&document).unwrap();
+    let database = manager.profiles_db().to_path_buf();
     let runtime = std::fs::read(home.settings_path()).unwrap();
     let _fault = fault::install(move |path| {
         if path
@@ -284,13 +442,17 @@ pub fn deleted_after_preparation(adapter: impl Fn(ApplyProfileRequest) -> Result
             .is_some_and(|parent| parent.ends_with("profile-operations"))
             && !write_journal::is_active()
         {
-            std::fs::write(&profiles, &replacement).unwrap();
+            ccr_config::ConfigManager::new(&database)
+                .mutate(|config| {
+                    config.sections.shift_remove("new");
+                    Ok(())
+                })
+                .unwrap();
         }
         Ok(())
     });
-    let outcome = adapter(ApplyProfileRequest::new(Platform::Claude, "new")).unwrap();
-    assert_eq!(outcome.status, ProfileStatus::Unchanged);
-    assert!(!outcome.activation_committed);
+    let outcome = adapter(ApplyProfileRequest::new(Platform::Claude, "new"));
+    assert!(outcome.is_err(), "{outcome:?}");
     assert_eq!(std::fs::read(home.settings_path()).unwrap(), runtime);
     assert!(!manager.load().unwrap().sections.contains_key("new"));
     assert!(!home.root().join("data.db").exists());
@@ -443,7 +605,7 @@ pub fn enable_lifecycle() {
             assert_eq!(committed, snapshot(&paths(platform, instance.as_ref())));
             *writes.borrow()
         };
-        assert!(count >= 4);
+        assert!(count >= 2, "{platform} enable journal writes: {count}");
         for fail_at in 1..=count {
             let _home = prepare();
             let instance = create_platform(platform).unwrap();
@@ -476,6 +638,9 @@ mod tests {
     use super::*;
     #[test]
     fn enable_policy_activation_and_compensation() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         enable_lifecycle();
     }
     fn cli(request: ApplyProfileRequest) -> Result<ProfileOutcome> {
@@ -483,6 +648,9 @@ mod tests {
     }
     #[test]
     fn profile_post_publish_failure_contract() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         post_publish_failure(cli);
     }
 
@@ -509,9 +677,58 @@ mod tests {
             .split("fn off_selected(")
             .next()
             .unwrap();
-        assert!(apply.contains("profile_backend::apply("));
+        assert!(apply.contains("self.start_profile_mutation(MutationRequest::Apply(request))"));
         assert!(!apply.contains("profile_off"));
         assert!(!apply.contains(".apply_profile("));
+        assert!(!apply.contains("profile_backend::apply("));
+        let handoff = tui
+            .split_once("fn start_profile_mutation(")
+            .expect("TUI must submit captured mutation requests")
+            .1
+            .split_once("fn reload_profiles(")
+            .expect("TUI mutation handoff must precede reload")
+            .0;
+        assert!(handoff.contains("self.profile_tasks.start_mutation(request)"));
+
+        // Scheduling may move, but the blocking worker must retain the shared owner.
+        let tasks = include_str!("../../../ccr-tui/src/tui/profile_tasks.rs");
+        assert!(tasks.contains("writer: Arc::new(mutate)"));
+        let worker = tasks
+            .split_once("fn start_mutation(")
+            .expect("Profile tasks must own mutation scheduling")
+            .1
+            .split_once("fn drain(")
+            .expect("Profile tasks must drain mutation outcomes")
+            .0;
+        assert!(worker.contains("let worker_request = request.clone()"));
+        assert!(worker.contains("self.executor.spawn_blocking(move ||"));
+        assert!(worker.contains("sender.send(writer(worker_request))"));
+        let mutation = tasks
+            .split_once("fn mutate(")
+            .expect("Profile tasks must retain the shared mutation adapter")
+            .1
+            .split_once("struct ReadJob")
+            .expect("Mutation adapter must precede read jobs")
+            .0;
+        let (apply_arm, off_arm) = mutation
+            .split_once("MutationRequest::Off(platform)")
+            .expect("Apply and off must have separate mutation arms");
+        assert!(apply_arm.contains("super::profile_backend::apply(request)"));
+        assert!(!apply_arm.contains("profile_off"));
+        assert!(off_arm.contains("profile_off_for_platform(platform)"));
+        assert!(!mutation.contains(".await"));
+
+        let backend = include_str!("../../../ccr-tui/src/tui/profile_backend.rs");
+        let backend_apply = backend
+            .split_once("pub fn presentation(")
+            .expect("TUI backend must separate mutation and presentation")
+            .0;
+        assert!(backend_apply.contains("ccr_cli::application::profile_lifecycle::"));
+        assert!(backend_apply.contains("apply_profile(request)"));
+        for adapter in [handoff, worker, mutation, backend_apply] {
+            assert!(!adapter.contains(".apply_profile("));
+            assert!(!adapter.contains("switch_command"));
+        }
         for adapter in [
             include_str!("../../../../ccr-ui/src-tauri/src/commands/claude_profiles.rs"),
             include_str!("../../../../ccr-ui/src-tauri/src/commands/codex_profiles.rs"),
@@ -526,30 +743,72 @@ mod tests {
     }
     #[test]
     fn profile_deleted_after_prepare_contract() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         deleted_after_preparation(cli);
     }
     #[test]
     fn profile_preflight_contract() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         preflight(cli);
     }
     #[test]
     fn profile_success_replay_contract() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         success_and_replay(cli);
     }
     #[test]
     fn profile_ancillary_contract() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         ancillary_failures(cli);
     }
     #[test]
     fn profile_each_write_contract() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         failure_matrix(cli);
     }
     #[test]
     fn profile_external_version_contract() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         external_change(cli);
     }
     #[test]
+    fn profile_commit_failure_replays_operation() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
+        commit_failure_replays(cli);
+    }
+    #[test]
+    fn profile_runtime_change_before_catalog_commit() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
+        runtime_changed_before_catalog_commit(cli);
+    }
+    #[test]
+    fn profile_checkpoint_failure_keeps_activation() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
+        checkpoint_failure_keeps_activation(cli);
+    }
+    #[test]
     fn profile_rename_each_write_contract() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         rename_failures(
             &[Platform::Claude, Platform::Codex],
             |platform, name, target| update_profile(platform, name, target, |_| Ok(())),

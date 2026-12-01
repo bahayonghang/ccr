@@ -30,7 +30,7 @@ ccr doctor --platform codex
 
 > `--platform` 与 `--all-platforms` 互斥。平台取值从共享 `Platform` 枚举派生，包括 `grok`。
 
-Claude/Codex/Grok 支持 auth/profile 命令。Gemini/Droid 保留已有只读兼容检查，报告 `legacy_adapter`，没有新增 writer 调用或 auth/profile 命令。Qwen 报告未实现。Grok 配置检查覆盖 TOML 和受管路由一致性；官方会话真实性仍由 Grok 负责。
+Claude/Codex/Grok 支持 auth/profile 命令。Gemini/Droid 保留已有只读兼容检查，报告 `legacy_adapter`，没有新增 writer 调用或 auth/profile 命令。Qwen 报告未实现。Grok 配置检查覆盖 `profiles.db` 配置库、`~/.grok/config.toml` 与受管路由一致性；官方会话真实性仍由 Grok 负责。
 
 ## 检查范围
 
@@ -43,7 +43,7 @@ Claude/Codex/Grok 支持 auth/profile 命令。Gemini/Droid 保留已有只读�
 
 ### 平台深度检查
 
-- `profiles.toml` 是否存在且可读
+- `profiles.db` 是否存在且可读
 - current profile 是否能解析到真实 profile
 - 当前 profile 是否通过本地字段校验
 - 平台 settings/config 文件路径是否可解析
@@ -56,16 +56,19 @@ Claude/Codex/Grok 支持 auth/profile 命令。Gemini/Droid 保留已有只读�
 
 - 只对当前目标平台的 **current profile** 做在线探活
 - 不会扫描所有 profile
-- 对无法在线探测的 profile 会标记为 `SKIP`
+- 对无法在线探测的 profile 会标记为跳过
 
 ## 输出格式
 
 默认输出为逐项体检结果，状态包括：
 
-- `[OK]`
-- `[WARN]`
-- `[FAIL]`
-- `[SKIP]`
+- `✓`：检查通过
+- `! 警告:`：检查发现警告
+- `× 错误:`：检查失败
+- `- 跳过:`：未执行检查
+
+重定向输出或 `TERM=dumb` 使用 `成功:`、`警告:`、`错误:`、`跳过:`。
+`NO_COLOR` 关闭样式，普通终端保留符号。结果、路径和建议仍输出到 stdout；`--json` 保持原有结构与状态值。
 
 结尾会汇总：
 

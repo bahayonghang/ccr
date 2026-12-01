@@ -5,8 +5,9 @@
 use clap::Subcommand;
 
 use super::profile_args::{
-    ProfileCreateActionArgs, ProfileDisableActionArgs, ProfileNameJsonActionArgs,
-    ProfileOffActionArgs, ProfileSetFieldActionArgs,
+    ProfileCreateActionArgs, ProfileDeleteActionArgs, ProfileDisableActionArgs,
+    ProfileEditActionArgs, ProfileExportActionArgs, ProfileImportActionArgs,
+    ProfileNameJsonActionArgs, ProfileOffActionArgs, ProfileSetFieldActionArgs,
 };
 
 /// Claude 子命令
@@ -91,14 +92,13 @@ pub enum ClaudeProfileAction {
     /// 显示 Claude Profile 命令帮助
     Help,
 
-    /// Open the Claude profiles.toml in your editor.
-    /// Creates the file from the example template if it does not exist.
+    /// 通过编辑器打开并修改 Claude Profile 目录配置（不存在时从内置模板初始化）
     Open {
         #[arg(long)]
         json: bool,
     },
 
-    /// Initialize the Claude profile directory and example template
+    /// 初始化 Claude Profile 配置库（profiles.db）并注册平台
     Init {
         /// 以 JSON 格式输出
         #[arg(long)]
@@ -123,13 +123,26 @@ pub enum ClaudeProfileAction {
     Switch {
         /// 要切换到的 profile 名称
         name: String,
+        /// 以 JSON 格式输出
+        #[arg(long)]
+        json: bool,
     },
 
     /// Create a new Claude profile
-    Create(ProfileCreateActionArgs),
+    Create(Box<ProfileCreateActionArgs>),
 
     /// Update one Claude profile field
+    #[command(hide = true)]
     SetField(ProfileSetFieldActionArgs),
+
+    /// 一次修改多个字段、改名或替换密钥
+    Edit(Box<ProfileEditActionArgs>),
+
+    /// 导出全部或选定 Claude profiles 为可交换 TOML
+    Export(ProfileExportActionArgs),
+
+    /// 从交换文件或历史配置导入 Claude profiles
+    Import(ProfileImportActionArgs),
 
     /// Enable a Claude profile
     Enable(ProfileNameJsonActionArgs),
@@ -138,7 +151,7 @@ pub enum ClaudeProfileAction {
     Disable(ProfileDisableActionArgs),
 
     /// Delete a Claude profile
-    Delete(ProfileDisableActionArgs),
+    Delete(ProfileDeleteActionArgs),
 
     /// 退出当前 profile，并清理会压制官方登录的 CCR 运行时残留
     Off(ProfileOffActionArgs),

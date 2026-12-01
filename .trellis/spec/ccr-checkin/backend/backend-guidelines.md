@@ -33,7 +33,18 @@ Database initialization is owned by `ccr-db`; tests call `database::initialize_f
 
 `CryptoManager::decrypt` returns `ccr_core::Secret` — decrypted cookies are wrapped at the boundary, and plaintext leaves only via `expose()` at Cookie-header construction, re-encryption, and explicit plaintext export. `CreateAccountRequest`/`UpdateAccountRequest`/`ExportAccount` cookie fields are `Secret` for the same reason. The masked display string is built by iterating the cookie map and formatting each value through `Secret`'s Display — do not reintroduce a local masking rule (see Secrets And Masking in `ccr-core/backend/backend-guidelines.md`).
 
+`AccountManager::update` must not initialize crypto for metadata-only requests
+(`cookies_json: None`): preserve the original encrypted bytes even when the key
+is absent. Cookie replacement loads the existing key and fails before DB writes
+if it is missing or damaged; it must never generate a replacement key. Cover
+both cases with an injected pool and captured temporary locks. This contract
+does not redefine account creation or other legacy import/export recovery flows.
+
 Network services use `reqwest` clients and proxy detection. Preserve explicit WAF/Cloudflare/cookie-expired error classification in `CheckinServiceError::error_code()`.
+
+A successful balance query commits its sample, the account's `last_balance_check_at` (the same instant), and retention cleanup in one transaction. If persistence fails, the previous snapshot and refresh time remain available together. Native batch jobs use that stored time for their 30-second window. A single explicit refresh can query immediately. Before dispatching each queued account, recheck its saved eligibility, provider identity and last successful sample. Pin the admitted provider for that request.
+
+The optional `test-support` loopback service pins one custom provider after checking the base and all composed endpoint origins. It rejects explicit and legacy built-in identities, uses a proxy-free client with redirects disabled, and has no automatic challenge handling. Native startup owns feature, switch and marked catalog admission.
 
 ## Error Handling
 
@@ -89,7 +100,7 @@ Use `tracing` for provider progress, proxy mode, balance/check-in milestones, an
 - Unit test provider policy matching for built-in AnyRouter and `anyrouter.top`.
 - Unit test cookie parsing and required-cookie selection, asserting only names are surfaced and unrelated cookie values are not selected.
 - Frontend smoke test missing-cookie diagnostics and retry gating after validation.
-- Run `cargo test -p ccr-checkin -- --test-threads=1`, `bun run type-check`, `bun run test`, and `bun run tauri:check` for cross-layer changes.
+- Run `cargo test -p ccr-checkin -- --skip export_bindings`, `bun run type-check`, `bun run test`, and `bun run tauri:check` for cross-layer changes.
 
 ### 7. Wrong vs Correct
 
@@ -150,8 +161,8 @@ if selection.is_complete() {
 
 ### 6. Tests Required
 
-- `cargo test -p ccr-checkin -- --test-threads=1` — golden tests (22-site identity table with order, standard-site invariants, special-site full-field equality), serde roundtrip, schemaVersion rejection, platforms secret scan.
-- `cargo test -p ccr-db -- --test-threads=1` — migration v15 guard/idempotency, NULL-row compat, `set_provider_builtin_id_if_missing` only fills NULL.
+- `cargo test -p ccr-checkin -- --skip export_bindings` — golden tests (22-site identity table with order, standard-site invariants, special-site full-field equality), serde roundtrip, schemaVersion rejection, platforms secret scan.
+- `cargo test -p ccr-db -- --skip export_bindings` — migration v15 guard/idempotency, NULL-row compat, `set_provider_builtin_id_if_missing` only fills NULL.
 - `cd ccr-ui && bun run test:smoke -- tests/configs/providers-catalog.smoke.test.ts` — schemaVersion rejection, `BuiltinProvider` mirror-field consistency against the same JSON, secret scan, builtin_id rename scenarios.
 
 ### 7. Wrong vs Correct
@@ -191,6 +202,7 @@ const bp = resolveBuiltinProvider(builtinProviders, provider);
 - Both reqwest clients (AppState shared client and ccr-checkin self-built path) must keep the `http2` cargo feature so ALPN can negotiate h2; request headers include modern Chrome UA, `Accept`, `Accept-Language`, `Referer`/`Origin` (= provider base_url), `Sec-Fetch-Dest: empty`, `Sec-Fetch-Mode: cors`, `Sec-Fetch-Site: same-origin`; check-in POST adds `Content-Type: application/json` + `X-Requested-With: XMLHttpRequest`.
 - CF detection = Newapi-checkin four signatures (403+"Just a moment" / 403+DOCTYPE+cloudflare / 503+cloudflare+challenge|checking your browser / non-JSON+DOCTYPE+challenge markers at **any** status code) plus legacy CF markers on non-success statuses. Catalog `requiresCfClearance`/WAF flags are UI hints only — never gate detection on them.
 - Success = `success==true || status=="success" || ret==1 || code==0 || code==200`; message = `message || msg || data || error`; already-checked-in keyword normalization (`已签到/已经签到/重复签到/签到过/already checked/already signed/already`) takes priority over every failure branch, including HTTP 4xx. No `[ALREADY_CHECKED_IN]` string-prefix passing — status is typed.
+- Classify provider failures from the HTTP status and original response before masking display text. Keep the real status code and numeric reward in results. Remove cookie assignments and recognizable credential echoes before keeping messages or rewards in records. A bare short preference such as the value of `consent=1` does not by itself identify a credential.
 - Skipped results (`skip_reason`: `account_disabled` / `provider_disabled` / `provider_unsupported`) must not send HTTP, must not update check-in timestamps, and are not counted as failures in job summaries (`CheckinJobSummary.skipped` is a separate counter; AlreadyCheckedIn is also never a failure).
 - When a successful check-in response carries no reward, infer it from before/after `/api/user/self` probes: `(after_quota+after_used)-(before_quota+before_used)`, label the value as inferred (`余额差推断`), and backfill `balance_before`/`balance_after` on the record.
 
@@ -243,6 +255,33 @@ Use `TempDir` plus `database::initialize_for_test()` for service tests. Prefer d
 For check-in changes, run:
 
 - `just fmt-check`
-- `cargo test -p ccr-checkin -- --test-threads=1`
-- `cargo test -p ccr-db -- --test-threads=1` when shared database models or repositories change
+- `cargo test -p ccr-checkin -- --skip export_bindings`
+- `cargo test -p ccr-db -- --skip export_bindings` when shared database models or repositories change
 - `just lint-strict`
+
+
+## Desktop captured-root transfer and account operations
+
+- Desktop uses captured `DbAccess` and crypto roots, including import/export and CDK helpers. Fixture mode must reject real network unless the test explicitly injects an isolated loopback client. Do not change global HOME/USERPROFILE to isolate tests.
+- Native file previews bind the exact source bytes and path, captured database and crypto paths, and either a missing destination or a single read-only snapshot of its providers/accounts. A missing destination previews against empty collections without creating storage. After explicit confirmation, publish a readable initial schema without replacing an existing file and recheck the writable pool’s path and rows. Name-only provider conflicts preserve local IDs and remap imported accounts; reject ambiguous identities. Validate every credential with the current device key before the first write and again at apply; never invoke the legacy undecryptable-cookie fallback that replaces credentials with `{}`. Reject unknown import fields. Existing account `extra_config` and operational timestamps survive schema omissions.
+- Native configuration and today-statistics exports open the existing database read-only, without migrations or an initializing pool; publish a new file atomically without replacing an existing destination. Existing export JSON is configuration transfer, not a full backup or cross-device credential migration. Pre-import recovery uses the shared `ccr-db::database::backup` verified SQLite snapshot owner (committed WAL included, restricted permissions). Report the generated backup basename and actual per-item counts, including partial failures. Do not silently restore an entire database over another client's changes; do not claim the multi-step domain import is atomic.
+- The GPUI provider catalog resolves a persisted builtin ID first. Legacy rows with a NULL ID use catalog name or base URL ignoring trailing slashes. Browsing never backfills that identity. An explicit add reports duplicate identities and skipped inserts. Cache status reads non-expired provider IDs without loading cookie values or deleting expired rows.
+- Account deletion and associated check-in/balance history deletion use one database transaction. On failure all rows remain. Keep secret-only extra-config patches write-only and preserve omitted/unknown values.
+- GPUI summarizes the latest saved snapshot per existing account across the whole local store. Group by trimmed currency and show each group’s coverage and observation time range. Keep measured zero distinct from missing or unusable values. List filters do not change these totals. The monthly projection keeps separate dates for check-in and balance sampling and exposes the source date when carrying a value within one currency.
+- Aggregate balances by actual currency; do not fabricate conversion rates or sum different units. CDK history currently reuses check-in records and must not be labeled a separate recharge ledger. WAF manual cookie storage and request validation do not imply an embedded browser login implementation.
+- Keep default test parallelism. Only repeat a known lock/SQLite-byte flake once; deterministic failures require an owning-source fix without weaker assertions.
+
+- Retained import previews contain only source/root/version metadata and a non-secret summary. Do not retain `ExportData` in the app-owned job report: an import file may contain plaintext cookies. Apply rereads the same hash-bound bytes and parses credentials into temporary secret values only for validation and writing.
+
+### Account writes and concurrent provider deletion
+
+Manual enrollment in either desktop client and each imported account insert or overwrite verify the target provider in the same SQLite write transaction as the account write. Skipped conflicts do not move the existing account. Import receipts count each committed account individually. A stale account update cannot reassign an account to a provider deleted after an import moved it. Legacy rows already present remain readable.
+
+### Existing encrypted accounts and missing keys
+
+- `AccountManager::get_info` and `get_cookies_json` are reads: use `CryptoManager::load_existing`, never initialize a missing key. Metadata-only updates likewise preserve encrypted bytes without requiring a key; cookie replacement requires the existing key.
+- Before native AddAccount, configuration Export or Import can reach a legacy initializer, inspect accounts through the captured domain owner. Existing rows require a readable existing key; empty storage retains first-use initialization. Native import preview and commit also verify that the captured key decrypts every existing target account, including when the source cookies are plaintext. Recheck before opening the writer and again before backup, retaining source/root/database-version validation. Native check-in, balance, connection/WAF inspection and CDK recharge require the selected account's existing key before constructing a provider request.
+- Missing keys could previously be initialized by `CryptoManager::new`; malformed existing key files already fail. Do not describe both as regeneration. Keep the default constructor and legacy CLI/Tauri create/import/export behavior unchanged when applying the native preflight.
+- Native `CryptoKeyUnavailable` must ask the user to restore the original key, rather than claim cookies expired or suggest replacing them. Editor reads carry the typed failure only in the selected editor; metadata and CDK extra-config edits that do not decrypt remain usable. Plaintext credentials never enter retained management results or diagnostics.
+- These checks prevent initialization for an already missing key; they are not key rotation or a cross-process atomic guarantee against a key being removed after validation. Never silently delete, regenerate or replace an existing account's original key.
+- Regression fixtures must prove missing/malformed keys leave ciphertext and key bytes unchanged, block requests/export/import backup, preserve metadata-only edits and import revision conflicts, and still permit first initialization in empty captured storage. Use owned temporary roots and controlled loopback only; retain the Windows 1 MiB/poisoned-lock editor guard.

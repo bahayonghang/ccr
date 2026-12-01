@@ -1,9 +1,15 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 import {
   collectAdvisories,
   validateAllowlist,
   validateAuditReport,
+  validatePatches,
 } from '../../scripts/audit-dependencies.mjs'
+import auditPolicy from '../../scripts/frontend-audit-allowlist.json'
+
+const requireFromUi = createRequire(import.meta.url)
 
 const exception = {
   id: 'GHSA-mh99-v99m-4gvg',
@@ -61,5 +67,36 @@ describe('frontend dependency audit policy', () => {
         severity: 'high',
       }),
     ])
+  })
+
+  it('retains a patch without suppressing future advisories for the package', () => {
+    const policy = { exceptions: [], retainedPatches: ['brace-expansion@1.1.16'] }
+    const manifest = { patchedDependencies: { 'brace-expansion@1.1.16': 'patch.diff' } }
+    expect(validatePatches(manifest, policy)).toEqual([])
+    expect(validateAuditReport(report, policy)).toEqual([expect.stringContaining('unapproved')])
+    expect(validatePatches({}, policy)).toEqual([expect.stringContaining('missing')])
+    expect(validatePatches(manifest, { exceptions: [] })).toEqual([expect.stringContaining('unlisted')])
+  })
+
+  it('covers every locked picomatch version with a retained patch', () => {
+    const lockfile = readFileSync(requireFromUi.resolve('../../bun.lock'), 'utf8')
+    const resolvedVersions = new Set(
+      Array.from(lockfile.matchAll(/:\s*\["picomatch@([^"]+)"/g), ([, version]) => version),
+    )
+    const patchedVersions = auditPolicy.retainedPatches
+      .filter((name) => name.startsWith('picomatch@'))
+      .map((name) => name.slice('picomatch@'.length))
+    expect(resolvedVersions).toEqual(new Set(patchedVersions))
+  })
+
+  it.each(['micromatch', 'tinyglobby', 'vite'])('blocks repeating extglobs for %s', (consumer) => {
+    const requireFromConsumer = createRequire(requireFromUi.resolve(consumer))
+    const match = requireFromConsumer('picomatch') as (pattern: string) => (input: string) => boolean
+
+    expect(() => match('+(draft|final).md')).toThrow('Repeating extglobs are disabled by CCR')
+    expect(() => match('*(draft|final).md')).toThrow('Repeating extglobs are disabled by CCR')
+    expect(match('@(draft|final).md')('final.md')).toBe(true)
+    expect(match('**/*.ts')('src/main.ts')).toBe(true)
+    expect(match('**/*.ts')('src/main.js')).toBe(false)
   })
 })

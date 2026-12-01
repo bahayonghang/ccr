@@ -1,9 +1,11 @@
 //! Local user-level instruction file management for supported AI CLIs.
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
+use ccr_app::resources::system_prompts::{
+    PromptFileSpec, PromptLocation, augment_file_result, augment_save_result, file_description,
+    list_claude_rules_in, normalize_platform, platform_specs, prompt_spec, resolve_from_home,
+};
 use ccr_config::{Platform, PlatformPaths};
 use serde_json::{Value, json};
 use tauri::State;
@@ -14,98 +16,22 @@ use super::opencode::opencode_config_dir;
 use super::settings_raw::{ensure_local_env, read_raw_file, write_raw_file_versioned};
 use super::wire::OpenJsonValueDto;
 
-const SIZE_WARNING_BYTES: usize = 64 * 1024;
-const CODEX_LIMIT_HINT: usize = 32 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PromptLocation {
-    Claude,
-    Codex,
-    Gemini,
-    OpenCode,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PromptFileSpec {
-    platform: &'static str,
-    id: &'static str,
-    label_key: &'static str,
-    filename: &'static str,
-    location: PromptLocation,
-}
-
-const PROMPT_FILES: &[PromptFileSpec] = &[
-    PromptFileSpec {
-        platform: "claude",
-        id: "claude-user-memory",
-        label_key: "systemPrompts.files.claudeUserMemory",
-        filename: "CLAUDE.md",
-        location: PromptLocation::Claude,
-    },
-    PromptFileSpec {
-        platform: "codex",
-        id: "codex-agents",
-        label_key: "systemPrompts.files.codexAgents",
-        filename: "AGENTS.md",
-        location: PromptLocation::Codex,
-    },
-    PromptFileSpec {
-        platform: "gemini",
-        id: "gemini-md",
-        label_key: "systemPrompts.files.geminiMd",
-        filename: "GEMINI.md",
-        location: PromptLocation::Gemini,
-    },
-    PromptFileSpec {
-        platform: "opencode",
-        id: "opencode-agents",
-        label_key: "systemPrompts.files.opencodeAgents",
-        filename: "AGENTS.md",
-        location: PromptLocation::OpenCode,
-    },
-];
-
-fn normalize_platform(platform: &str) -> Option<&'static str> {
-    match platform.trim().to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" => Some("claude"),
-        "codex" => Some("codex"),
-        "gemini" | "gemini-cli" | "antigravity" => Some("gemini"),
-        "opencode" => Some("opencode"),
-        _ => None,
-    }
-}
-
-fn platform_specs(platform: &str) -> Result<Vec<&'static PromptFileSpec>, String> {
-    let normalized = normalize_platform(platform)
-        .ok_or_else(|| format!("不支持的系统提示词平台: {platform}"))?;
-    Ok(PROMPT_FILES
-        .iter()
-        .filter(|spec| spec.platform == normalized)
-        .collect())
-}
-
-fn prompt_spec(platform: &str, id: &str) -> Result<&'static PromptFileSpec, String> {
-    platform_specs(platform)?
-        .into_iter()
-        .find(|spec| spec.id == id)
-        .ok_or_else(|| format!("平台 {platform} 不支持系统提示词文件: {id}"))
-}
-
-fn resolve_from_home(spec: &PromptFileSpec, home: &Path) -> PathBuf {
-    match spec.location {
-        PromptLocation::Claude => home.join(".claude").join(spec.filename),
-        PromptLocation::Codex => home.join(".codex").join(spec.filename),
-        PromptLocation::Gemini => home.join(".gemini").join(spec.filename),
-        PromptLocation::OpenCode => home.join(".config").join("opencode").join(spec.filename),
-    }
+// Claude Code 设置 CLAUDE_CONFIG_DIR 后不再读主目录下的 .claude，这里跟随同一配置根。
+fn claude_config_dir() -> Result<PathBuf, String> {
+    ccr_config::ClaudeRuntimePaths::from_env()
+        .map(|paths| paths.config_dir)
+        .map_err(|error| error.to_string())
 }
 
 fn resolve_prompt_path(spec: &PromptFileSpec) -> Result<PathBuf, String> {
-    if spec.location == PromptLocation::OpenCode {
-        return Ok(opencode_config_dir()?.join(spec.filename));
+    match spec.location {
+        PromptLocation::OpenCode => Ok(opencode_config_dir()?.join(spec.filename)),
+        PromptLocation::Claude => Ok(claude_config_dir()?.join(spec.filename)),
+        PromptLocation::Codex | PromptLocation::Gemini => {
+            let home = dirs::home_dir().ok_or_else(|| "无法获取用户主目录".to_string())?;
+            Ok(resolve_from_home(spec, &home))
+        }
     }
-    let home = dirs::home_dir().ok_or_else(|| "无法获取用户主目录".to_string())?;
-    Ok(resolve_from_home(spec, &home))
 }
 
 fn backup_dir(spec: &PromptFileSpec) -> Result<PathBuf, String> {
@@ -124,56 +50,6 @@ fn backup_dir(spec: &PromptFileSpec) -> Result<PathBuf, String> {
         .map_err(|error| format!("解析 {} 备份目录失败: {error}", platform.display_name()))
 }
 
-fn timestamp_millis(path: &Path) -> Option<u64> {
-    fs::metadata(path)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|value| value.as_millis() as u64)
-}
-
-fn file_description(spec: &PromptFileSpec, path: &Path) -> Value {
-    let metadata = fs::metadata(path).ok();
-    json!({
-        "id": spec.id,
-        "labelKey": spec.label_key,
-        "path": path,
-        "exists": metadata.is_some(),
-        "size": metadata.as_ref().map(std::fs::Metadata::len),
-        "mtime": timestamp_millis(path),
-        "editable": true,
-        "limitHint": (spec.location == PromptLocation::Codex).then_some(CODEX_LIMIT_HINT),
-    })
-}
-
-fn list_claude_rules(home: &Path) -> Vec<Value> {
-    let rules_dir = home.join(".claude").join("rules");
-    let Ok(entries) = fs::read_dir(rules_dir) else {
-        return Vec::new();
-    };
-    let mut rules: Vec<_> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-        })
-        .map(|path| {
-            let metadata = fs::metadata(&path).ok();
-            json!({
-                "name": path.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
-                "path": path,
-                "size": metadata.as_ref().map(std::fs::Metadata::len),
-            })
-        })
-        .collect();
-    rules.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
-    rules
-}
-
 #[cfg(test)]
 fn list_for_home(platform: &str, home: &Path) -> Result<Value, String> {
     let specs = platform_specs(platform)?;
@@ -182,23 +58,25 @@ fn list_for_home(platform: &str, home: &Path) -> Result<Value, String> {
         .map(|spec| file_description(spec, &resolve_from_home(spec, home)))
         .collect();
     let rules = if normalize_platform(platform) == Some("claude") {
-        list_claude_rules(home)
+        list_claude_rules_in(&home.join(".claude"))
     } else {
         Vec::new()
     };
     Ok(json!({ "status": "ok", "files": files, "rules": rules }))
 }
 
-fn augment_file_result(mut result: Value, spec: &PromptFileSpec) -> Value {
-    if let Some(object) = result.as_object_mut() {
-        object.insert(
-            "limitHint".to_string(),
-            (spec.location == PromptLocation::Codex)
-                .then_some(json!(CODEX_LIMIT_HINT))
-                .unwrap_or(Value::Null),
-        );
-    }
-    result
+// 命令与测试共用同一条本地解析路径，避免列表与读写各自拼根目录。
+fn list_local(normalized: &'static str) -> Result<Value, String> {
+    let files: Vec<_> = platform_specs(normalized)?
+        .into_iter()
+        .map(|spec| resolve_prompt_path(spec).map(|path| file_description(spec, &path)))
+        .collect::<Result<_, _>>()?;
+    let rules = if normalized == "claude" {
+        list_claude_rules_in(&claude_config_dir()?)
+    } else {
+        Vec::new()
+    };
+    Ok(json!({ "status": "ok", "files": files, "rules": rules }))
 }
 
 fn save_prompt_file(
@@ -208,17 +86,8 @@ fn save_prompt_file(
     content: &str,
     token: &str,
 ) -> Result<Value, String> {
-    let mut result =
-        write_raw_file_versioned(path, backup_dir, spec.filename, content, token, false)?;
-    if result["status"] == "saved" {
-        if content.len() > SIZE_WARNING_BYTES {
-            result["warning"] = json!("size");
-        }
-        if spec.location == PromptLocation::Codex {
-            result["limitHint"] = json!(CODEX_LIMIT_HINT);
-        }
-    }
-    Ok(result)
+    let result = write_raw_file_versioned(path, backup_dir, spec.filename, content, token, false)?;
+    Ok(augment_save_result(result, spec, content))
 }
 
 #[ccr_tauri_command_macros::command]
@@ -231,27 +100,10 @@ pub async fn system_prompts_list(
     }
     let normalized = normalize_platform(&platform)
         .ok_or_else(|| format!("不支持的系统提示词平台: {platform}"))?;
-    let specs = platform_specs(normalized)?;
-    let resolved: Vec<_> = specs
-        .iter()
-        .map(|spec| resolve_prompt_path(spec).map(|path| (*spec, path)))
-        .collect::<Result<_, _>>()?;
-    let home = dirs::home_dir().ok_or_else(|| "无法获取用户主目录".to_string())?;
-    tokio::task::spawn_blocking(move || -> Result<Value, String> {
-        let files: Vec<_> = resolved
-            .iter()
-            .map(|(spec, path)| file_description(spec, path))
-            .collect();
-        let rules = if normalized == "claude" {
-            list_claude_rules(&home)
-        } else {
-            Vec::new()
-        };
-        Ok(json!({ "status": "ok", "files": files, "rules": rules }))
-    })
-    .await
-    .map_err(|error| format!("列出系统提示词后台任务失败: {error}"))??
-    .try_into()
+    tokio::task::spawn_blocking(move || list_local(normalized))
+        .await
+        .map_err(|error| format!("列出系统提示词后台任务失败: {error}"))??
+        .try_into()
 }
 
 #[ccr_tauri_command_macros::command]
@@ -320,6 +172,9 @@ mod tests {
 
     use super::*;
 
+    const SIZE_WARNING_BYTES: usize = 64 * 1024;
+    const CODEX_LIMIT_HINT: usize = 32 * 1024;
+
     #[test]
     fn registry_resolves_all_supported_home_paths() {
         let home = Path::new("/home/tester");
@@ -333,6 +188,93 @@ mod tests {
             let spec = prompt_spec(platform, id).unwrap();
             assert!(resolve_from_home(spec, home).ends_with(suffix));
         }
+    }
+
+    // 环境变量是进程级状态：在独立子进程里设置，不污染并行测试。
+    #[test]
+    fn claude_memory_and_rules_follow_config_dir_without_touching_default_home() {
+        const TEST: &str = "commands::system_prompts::tests::claude_memory_and_rules_follow_config_dir_without_touching_default_home";
+        let Some(root) = std::env::var_os("CCR_TEST_SYSTEM_PROMPTS_ROOT") else {
+            let temp = tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env("CCR_TEST_SYSTEM_PROMPTS_ROOT", &root)
+                .env("CLAUDE_CONFIG_DIR", root.join("custom-claude"))
+                // 锁与备份根也指向临时目录，子进程不触碰真实主目录。
+                .env("CCR_ROOT", root.join("ccr"))
+                .env("CCR_LOCK_DIR", root.join("locks"))
+                .env("HOME", root.join("home"))
+                .env("USERPROFILE", root.join("home"))
+                .env_remove("CCR_SETTINGS_PATH")
+                .env_remove("CLAUDE_JSON_PATH")
+                .env_remove("CCR_BACKUP_DIR")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        };
+        let root = PathBuf::from(root);
+        let custom = root.join("custom-claude");
+        let default_claude = root.join("home/.claude");
+        fs::create_dir_all(custom.join("rules")).unwrap();
+        fs::create_dir_all(default_claude.join("rules")).unwrap();
+        let original = b"default home must remain byte-identical";
+        fs::write(default_claude.join("CLAUDE.md"), original).unwrap();
+        fs::write(default_claude.join("rules/ambient.md"), original).unwrap();
+        fs::write(custom.join("rules/custom.md"), "custom rule").unwrap();
+
+        let spec = prompt_spec("claude", "claude-user-memory").unwrap();
+        let path = resolve_prompt_path(spec).unwrap();
+        assert_eq!(path, custom.join("CLAUDE.md"));
+
+        let listed = list_local("claude").unwrap();
+        assert_eq!(listed["files"][0]["exists"], false);
+        let rules = listed["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["name"], "custom.md");
+
+        // 与命令相同的备份目录解析：CCR 根下的 Claude 备份目录，不随 CLAUDE_CONFIG_DIR 移动。
+        let backups = backup_dir(spec).unwrap();
+        assert_eq!(backups, root.join("ccr/backups/claude"));
+        let created = save_prompt_file(spec, &path, &backups, "# Memory\n", "").unwrap();
+        assert_eq!(created["status"], "saved");
+        assert_eq!(
+            fs::read_to_string(custom.join("CLAUDE.md")).unwrap(),
+            "# Memory\n"
+        );
+        assert_eq!(list_local("claude").unwrap()["files"][0]["exists"], true);
+        let read = read_raw_file(&path).unwrap();
+        assert_eq!(read["content"], "# Memory\n");
+        let token = read["token"].as_str().unwrap().to_owned();
+        let saved = save_prompt_file(spec, &path, &backups, "# Memory v2\n", &token).unwrap();
+        assert_eq!(saved["status"], "saved");
+        assert_eq!(
+            fs::read_to_string(custom.join("CLAUDE.md")).unwrap(),
+            "# Memory v2\n"
+        );
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
+        assert!(fs::read_dir(root.join("locks")).unwrap().next().is_some());
+        assert!(!custom.join("backups").exists());
+        assert_eq!(
+            fs::read(default_claude.join("CLAUDE.md")).unwrap(),
+            original
+        );
+        assert_eq!(
+            fs::read(default_claude.join("rules/ambient.md")).unwrap(),
+            original
+        );
+
+        // 其他平台仍按主目录解析，不受 Claude 配置目录影响。
+        let codex = resolve_prompt_path(prompt_spec("codex", "codex-agents").unwrap()).unwrap();
+        assert!(codex.ends_with(".codex/AGENTS.md"));
+        assert!(!codex.starts_with(&custom));
     }
 
     #[test]

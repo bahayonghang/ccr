@@ -1,0 +1,366 @@
+//! Saved check-in accounts. Balances appear only when a local row stores them.
+mod account_actions;
+mod balances;
+mod credentials;
+mod extended;
+mod history;
+mod jobs;
+mod navigation;
+mod operations;
+mod providers;
+mod workbench;
+use crate::runtime::checkin::OperationState;
+use account_actions::{CdkDraft, Confirmation};
+use operations::Editor;
+use std::sync::Arc;
+use workbench::CheckinTab;
+
+use crate::{
+    locales::{is_chinese, service_error, text},
+    runtime::{
+        Services,
+        checkin::{
+            CheckinAccountRow, CheckinData, CheckinError, CheckinSnapshot, StoredBalance,
+            StoredNumbers,
+        },
+    },
+    shell::semantics,
+    theme,
+};
+use ccr_app::runtime::{Completion, EnvironmentId, Platform, RequestKey, ResponseGate, TaskEvent};
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{
+    Selectable,
+    button::{Button, ButtonVariants},
+};
+use gpui_kit::{
+    App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
+};
+use gpui_kit::{AppContext, Entity, Pixels, Point, ScrollHandle, Subscription};
+
+pub struct CheckinView {
+    services: Services,
+    snapshot: Option<CheckinSnapshot>,
+    selected: Option<String>,
+    checked_ids: std::collections::BTreeSet<String>,
+    tab: CheckinTab,
+    job_tab: CheckinTab,
+    search: Entity<InputState>,
+    placeholder_chinese: bool,
+    query: String,
+    provider_filter: Option<String>,
+    scroll: ScrollHandle,
+    history: history::HistoryUi,
+    navigation: navigation::Navigation,
+    _search_changed: Subscription,
+    generation: u64,
+    gate: ResponseGate,
+    task: Option<Task<()>>,
+    busy: bool,
+    message: Option<&'static str>,
+    focus: FocusHandle,
+    operation: Arc<OperationState>,
+    observation: Option<Task<()>>,
+    editor: Option<Editor>,
+    confirmation: Option<Confirmation>,
+    cdk: Option<CdkDraft>,
+    catalog: bool,
+    provider_detail: Option<String>,
+    extended: Option<extended::ExtendedUi>,
+}
+
+fn search_placeholder(cx: &App) -> &'static str {
+    text(cx, "Search accounts or providers", "搜索账户或提供商")
+}
+
+impl CheckinView {
+    pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(search_placeholder(cx)));
+        let search_changed = cx.subscribe(&search, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        Self {
+            search,
+            placeholder_chinese: is_chinese(cx),
+            query: String::new(),
+            provider_filter: None,
+            scroll: ScrollHandle::new(),
+            history: history::HistoryUi::new(window, cx),
+            navigation: navigation::Navigation::new(cx),
+            _search_changed: search_changed,
+            operation: services.checkin_operation_state(),
+            observation: None,
+            editor: None,
+            confirmation: None,
+            cdk: None,
+            catalog: false,
+            provider_detail: None,
+            extended: None,
+            services,
+            snapshot: None,
+            selected: None,
+            checked_ids: Default::default(),
+            tab: CheckinTab::Accounts,
+            job_tab: CheckinTab::Accounts,
+            generation: 0,
+            gate: ResponseGate::default(),
+            task: None,
+            busy: false,
+            message: None,
+            focus: cx.focus_handle().tab_stop(false),
+        }
+    }
+
+    pub fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        window.focus_next(cx);
+    }
+
+    pub fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.task = None;
+        self.observation = None;
+        self.editor = None;
+        self.extended = None;
+        self.catalog = false;
+        self.provider_detail = None;
+        self.tab = CheckinTab::Accounts;
+        self.checked_ids.clear();
+        self.selected = None;
+        self.history.invalidate();
+        self.navigation.clear();
+        self.operation = self.services.checkin_operation_state();
+        self.confirmation = None;
+        self.cdk = None;
+        self.gate.clear();
+        self.generation += 1;
+        self.busy = false;
+        cx.notify();
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.observe(cx);
+        if self.busy {
+            return;
+        }
+        self.generation += 1;
+        let key = RequestKey {
+            environment: EnvironmentId::Local("application".into()),
+            platform: Platform::Claude,
+            generation: self.generation,
+            request_id: self.generation,
+        };
+        self.gate.replace(key.clone());
+        self.busy = true;
+        self.message = None;
+        self.history.invalidate();
+        self.snapshot = None;
+        match self.services.checkin_request(key.clone()) {
+            Ok(mut subscription) => {
+                self.task = Some(cx.spawn(async move |weak, cx| {
+                    while let Some(event) = subscription.next().await {
+                        if let TaskEvent::Terminal(result) = event {
+                            let _ = weak.update(cx, |this, cx| {
+                                if !this.gate.accepts(&key) {
+                                    return;
+                                }
+                                this.busy = false;
+                                match result.as_ref() {
+                                    Completion::Success(snapshot) => this.accept(snapshot.clone()),
+                                    Completion::Failed(error) | Completion::CleanupFailed(error) => {
+                                        this.message = Some(error.message());
+                                    }
+                                    Completion::Cancelled => {
+                                        this.message = Some(
+                                            "The check-in read did not finish. / 签到读取没有完成",
+                                        );
+                                    }
+                                    Completion::WorkerFailed => {
+                                        this.message = Some(
+                                            "The check-in reader stopped without a result. / 签到读取没有返回结果",
+                                        );
+                                    }
+                                }
+                                cx.notify();
+                            });
+                            break;
+                        }
+                    }
+                }));
+            }
+            Err(_) => {
+                self.busy = false;
+                self.message = Some(CheckinError::Storage.message());
+            }
+        }
+        cx.notify();
+    }
+
+    fn accept(&mut self, snapshot: CheckinSnapshot) {
+        self.checked_ids.retain(|id| matches!(&snapshot, CheckinSnapshot::Accounts(data) if data.accounts.iter().any(|row| &row.id == id)));
+        self.snapshot = Some(snapshot);
+        if self.tab == CheckinTab::Accounts && self.rows().is_empty() {
+            self.extended = None;
+        }
+        if self.provider_filter.as_ref().is_some_and(|id| {
+            !self
+                .data()
+                .is_some_and(|d| d.providers.iter().any(|p| &p.id == id))
+        }) {
+            self.provider_filter = None;
+        }
+        if let Some(operations::EditorKind::Account(Some(id))) =
+            self.editor.as_ref().map(|editor| &editor.kind)
+            && !self.rows().iter().any(|row| row.id == *id)
+        {
+            self.close_editor();
+        }
+        self.reconcile_selection();
+    }
+
+    fn matches_account(&self, a: &CheckinAccountRow) -> bool {
+        self.provider_filter
+            .as_ref()
+            .is_none_or(|id| id == &a.provider_id)
+            && (self.query.is_empty()
+                || a.name.to_lowercase().contains(&self.query)
+                || a.provider_name
+                    .as_deref()
+                    .is_some_and(|p| p.to_lowercase().contains(&self.query)))
+    }
+
+    fn reconcile_selection(&mut self) {
+        if self.snapshot.is_some()
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|id| !self.rows().iter().any(|a| &a.id == id))
+        {
+            self.close_detail();
+        }
+    }
+
+    fn data(&self) -> Option<&CheckinData> {
+        match self.snapshot.as_ref() {
+            Some(CheckinSnapshot::Accounts(data)) => Some(data),
+            _ => None,
+        }
+    }
+
+    fn rows(&self) -> &[CheckinAccountRow] {
+        match self.snapshot.as_ref() {
+            Some(CheckinSnapshot::Accounts(data)) => &data.accounts,
+            _ => &[],
+        }
+    }
+}
+
+fn balance_lines(cx: &App, balance: &StoredBalance) -> Vec<String> {
+    match balance {
+        StoredBalance::Missing => {
+            vec![text(cx, "No stored balance.", "没有已保存的余额。").to_string()]
+        }
+        StoredBalance::Unusable => vec![
+            text(
+                cx,
+                "A stored balance row could not be shown.",
+                "有一条已保存的余额，但无法显示其中的数字。",
+            )
+            .to_string(),
+        ],
+        StoredBalance::Numbers(numbers) => vec![numbers_line(cx, numbers)],
+    }
+}
+
+fn numbers_line(cx: &App, numbers: &StoredNumbers) -> String {
+    let currency = numbers
+        .currency
+        .as_deref()
+        .unwrap_or_else(|| text(cx, "currency not stored", "未保存货币"));
+    if is_chinese(cx) {
+        format!(
+            "已保存剩余 {} {currency}。已保存总额 {}。已保存已用 {}。记录时间 {}。",
+            numbers.remaining, numbers.total, numbers.used, numbers.recorded_at
+        )
+    } else {
+        format!(
+            "Stored remaining {} {currency}. Stored total {}. Stored used {}. Recorded at {}.",
+            numbers.remaining, numbers.total, numbers.used, numbers.recorded_at
+        )
+    }
+}
+
+fn detail_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
+    let mut lines = vec![account.name.clone()];
+    lines.push(match account.provider_name.as_deref() {
+        Some(name) => {
+            if is_chinese(cx) {
+                format!("提供商：{name}")
+            } else {
+                format!("Provider: {name}")
+            }
+        }
+        None => text(cx, "Provider name is not stored.", "未保存提供商名称。").to_string(),
+    });
+    lines.push(
+        if account.enabled {
+            text(cx, "Enabled in the saved account.", "已保存的账户为启用。")
+        } else {
+            text(cx, "Disabled in the saved account.", "已保存的账户为停用。")
+        }
+        .to_string(),
+    );
+    lines.push(match account.last_checkin_at.as_deref() {
+        Some(time) => {
+            if is_chinese(cx) {
+                format!("上次签到时间：{time}")
+            } else {
+                format!("Last check-in at {time}.")
+            }
+        }
+        None => text(
+            cx,
+            "No check-in is recorded for this account.",
+            "这个账户没有签到记录。",
+        )
+        .to_string(),
+    });
+    lines.extend(balance_lines(cx, &account.balance));
+    lines.push(
+        text(
+            cx,
+            "Reading this page does not contact the provider. Use the actions to check in or refresh balance.",
+            "读取此页不会联系提供商。使用操作按钮执行签到或刷新余额。",
+        )
+        .to_string(),
+    );
+    lines
+}
+
+impl Render for CheckinView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chinese = is_chinese(cx);
+        if chinese != self.placeholder_chinese {
+            self.placeholder_chinese = chinese;
+            self.history.update_language(window, cx);
+            let placeholder = search_placeholder(cx);
+            self.search.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx)
+            });
+        }
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        if query != self.query {
+            self.query = query;
+            self.reconcile_selection();
+        }
+        self.fill_account_credentials(window, cx);
+        self.read_visible_history(cx);
+        self.render_workbench(window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests;

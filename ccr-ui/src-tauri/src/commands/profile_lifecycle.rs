@@ -1,11 +1,10 @@
 use serde_json::{Value, json};
-use std::fs;
 use std::path::Path;
 
 use ccr_cli::application::profile_lifecycle::{
     ApplyProfileRequest, ProfileOutcome, ProfileStatus, apply_profile,
 };
-use ccr_config::{PlatformPaths, parse_profiles_from_str};
+use ccr_config::PlatformPaths;
 
 pub(crate) fn profile_outcome_payload(outcome: ProfileOutcome) -> Value {
     json!({
@@ -18,6 +17,14 @@ pub(crate) fn profile_outcome_payload(outcome: ProfileOutcome) -> Value {
 
 /// Desktop service adapter; runs inside the handler's one blocking worker.
 pub(crate) fn apply_profile_payload(request: ApplyProfileRequest) -> Result<Value, String> {
+    if let Some(context) =
+        crate::fixture::profile_context(request.platform).map_err(|error| error.to_string())?
+    {
+        return context
+            .apply(request)
+            .map(profile_outcome_payload)
+            .map_err(|error| error.to_string());
+    }
     apply_profile(request)
         .map(profile_outcome_payload)
         .map_err(|error| error.to_string())
@@ -34,44 +41,88 @@ mod application_contract {
     }
     #[test]
     fn profile_post_publish_failure_contract() {
+        if ccr_cli::home_process::run_current_test() {
+            return;
+        }
         let _desktop = crate::test_support::lock_env();
         profile_contract::post_publish_failure(desktop);
     }
     #[test]
     fn profile_deleted_after_prepare_contract() {
+        if ccr_cli::home_process::run_current_test() {
+            return;
+        }
         let _desktop = crate::test_support::lock_env();
         profile_contract::deleted_after_preparation(desktop);
     }
     #[test]
     fn profile_preflight_contract() {
+        if ccr_cli::home_process::run_current_test() {
+            return;
+        }
         let _desktop = crate::test_support::lock_env();
         profile_contract::preflight(desktop);
     }
     #[test]
     fn profile_success_replay_contract() {
+        if ccr_cli::home_process::run_current_test() {
+            return;
+        }
         let _desktop = crate::test_support::lock_env();
         profile_contract::success_and_replay(desktop);
     }
     #[test]
     fn profile_ancillary_contract() {
+        if ccr_cli::home_process::run_current_test() {
+            return;
+        }
         let _desktop = crate::test_support::lock_env();
         profile_contract::ancillary_failures(desktop);
     }
     #[test]
     fn profile_each_write_contract() {
+        if ccr_cli::home_process::run_current_test() {
+            return;
+        }
         let _desktop = crate::test_support::lock_env();
         profile_contract::failure_matrix(desktop);
     }
     #[test]
     fn profile_external_version_contract() {
+        if ccr_cli::home_process::run_current_test() {
+            return;
+        }
         let _desktop = crate::test_support::lock_env();
         profile_contract::external_change(desktop);
     }
+    #[test]
+    fn profile_commit_failure_replays_operation() {
+        if ccr_cli::home_process::run_current_test() {
+            return;
+        }
+        let _desktop = crate::test_support::lock_env();
+        profile_contract::commit_failure_replays(desktop);
+    }
+    #[test]
+    fn profile_runtime_change_before_catalog_commit() {
+        if ccr_cli::home_process::run_current_test() {
+            return;
+        }
+        let _desktop = crate::test_support::lock_env();
+        profile_contract::runtime_changed_before_catalog_commit(desktop);
+    }
+    #[test]
+    fn profile_checkpoint_failure_keeps_activation() {
+        if ccr_cli::home_process::run_current_test() {
+            return;
+        }
+        let _desktop = crate::test_support::lock_env();
+        profile_contract::checkpoint_failure_keeps_activation(desktop);
+    }
 }
 
-use crate::commands::settings_raw::{
-    invalid_result, read_raw_file, toml_error_position, write_raw_file_versioned,
-};
+use crate::commands::settings_raw::invalid_result;
+use ccr_app::config::source::{self, SourceInvalidKind, SourceSaveOutcome};
 
 pub(crate) fn resolve_profile_target_name(
     platform_label: &str,
@@ -100,11 +151,11 @@ pub(crate) fn profiles_export_payload_from_path(
     include_secrets: bool,
 ) -> Result<Value, String> {
     if !include_secrets {
-        return Err("Redacted profiles export is not supported".to_string());
+        // Preserve the legacy wire error while the shared owner enforces the rule.
+        return Err("Redacted profiles export is not supported".into());
     }
-
-    let content = fs::read_to_string(profiles_file)
-        .map_err(|e| format!("Failed to read profiles.toml: {e}"))?;
+    let content =
+        source::export(profiles_file, include_secrets).map_err(|error| error.to_string())?;
     let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let filename = format!("{filename_prefix}-{timestamp}.toml");
 
@@ -115,7 +166,14 @@ pub(crate) fn profiles_export_payload_from_path(
 }
 
 pub(crate) fn profiles_raw_payload_from_paths(paths: &PlatformPaths) -> Result<Value, String> {
-    read_raw_file(&paths.profiles_file)
+    let snapshot = source::read(paths).map_err(|error| error.to_string())?;
+    Ok(json!({
+        "status": "ok",
+        "content": snapshot.content,
+        "token": snapshot.token,
+        "path": snapshot.path,
+        "exists": snapshot.exists,
+    }))
 }
 
 pub(crate) fn save_profiles_raw_to_paths(
@@ -125,62 +183,39 @@ pub(crate) fn save_profiles_raw_to_paths(
     token: &str,
     force: bool,
 ) -> Result<Value, String> {
-    if let Err(error) = toml::from_str::<toml::Value>(content) {
-        return Ok(invalid_result(
-            "syntax",
-            "Invalid profiles TOML syntax",
-            toml_error_position(content, &error),
-        ));
-    }
-
-    let profiles = match parse_profiles_from_str(content) {
-        Ok(profiles) => profiles,
-        Err(_) => {
-            return Ok(invalid_result(
-                "semantic",
-                "Profiles TOML does not match the supported profile structure",
-                None,
-            ));
-        }
-    };
-    if profiles.is_empty() {
-        return Ok(invalid_result(
-            "semantic",
-            "Profiles TOML must contain at least one profile",
-            None,
-        ));
-    }
-
-    if let Some(current) = current_profile
-        && !profiles.contains_key(current)
-        && !force
-    {
-        return Ok(json!({
-            "status": "activation_conflict",
-            "current": current,
-        }));
-    }
-
-    // CAS covers concurrent structured/raw writers without nesting the profile RMW lock.
-    let mut result = write_raw_file_versioned(
-        &paths.profiles_file,
-        &paths.backups_dir,
-        "profiles",
-        content,
-        token,
-        true,
-    )?;
-    if result["status"] == "saved" {
-        result["profiles_count"] = json!(profiles.len());
-    }
-    Ok(result)
+    let outcome = source::save(paths, current_profile, content, token, force)
+        .map_err(|error| error.to_string())?;
+    Ok(match outcome {
+        SourceSaveOutcome::Invalid {
+            kind,
+            message,
+            position,
+        } => invalid_result(
+            match kind {
+                SourceInvalidKind::Syntax => "syntax",
+                SourceInvalidKind::Semantic => "semantic",
+            },
+            message,
+            position,
+        ),
+        SourceSaveOutcome::ActivationConflict { current } => json!({
+            "status": "activation_conflict", "current": current,
+        }),
+        SourceSaveOutcome::Conflict => json!({ "status": "conflict" }),
+        SourceSaveOutcome::Saved {
+            token,
+            profiles_count,
+        } => json!({
+            "status": "saved", "token": token, "profiles_count": profiles_count,
+        }),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ccr_core::core::content_version_token;
     use std::ffi::OsString;
+    use std::fs;
     use std::path::PathBuf;
 
     struct ScopedLockDir(Option<OsString>);
@@ -234,22 +269,54 @@ mod tests {
     }
 
     #[test]
-    fn profiles_raw_get_reports_verbatim_content_and_token() {
+    fn profiles_raw_get_reports_missing_catalog_without_creating_files() {
         let temp_dir = tempfile::tempdir().unwrap();
         let paths = test_paths(temp_dir.path());
-        fs::create_dir_all(&paths.platform_dir).unwrap();
-        let content = valid_profile("active", "model-a");
-        fs::write(&paths.profiles_file, &content).unwrap();
 
         let result = profiles_raw_payload_from_paths(&paths).unwrap();
 
         assert_eq!(result["status"], "ok");
-        assert_eq!(result["content"], content);
-        assert_eq!(result["token"], content_version_token(content.as_bytes()));
+        assert_eq!(result["content"], "");
+        assert_eq!(result["token"], "");
+        assert_eq!(result["exists"], false);
         assert_eq!(
             result["path"].as_str(),
-            Some(paths.profiles_file.to_string_lossy().as_ref())
+            Some(paths.profiles_db().to_string_lossy().as_ref())
         );
+        assert!(!paths.profiles_file.exists());
+        assert!(!paths.profiles_db().exists());
+    }
+
+    #[test]
+    fn profiles_raw_get_returns_canonical_toml_and_revision() {
+        let _guard = crate::test_support::lock_env();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _lock_dir = ScopedLockDir::new(temp_dir.path().join("locks"));
+        let paths = test_paths(temp_dir.path());
+        fs::create_dir_all(&paths.platform_dir).unwrap();
+        let saved = save_profiles_raw_to_paths(
+            &paths,
+            None,
+            &valid_profile("active", "model-a"),
+            "",
+            false,
+        )
+        .unwrap();
+
+        let result = profiles_raw_payload_from_paths(&paths).unwrap();
+
+        assert_eq!(saved["status"], "saved");
+        assert_eq!(result["status"], "ok");
+        let content = result["content"].as_str().unwrap();
+        assert!(content.contains("[active]"));
+        assert!(content.contains("model = \"model-a\""));
+        assert_eq!(result["token"], saved["token"]);
+        assert_eq!(result["exists"], true);
+        assert_eq!(
+            result["path"].as_str(),
+            Some(paths.profiles_db().to_string_lossy().as_ref())
+        );
+        assert!(!paths.profiles_file.exists());
     }
 
     #[test]
@@ -282,6 +349,7 @@ mod tests {
             assert!(!result["message"].as_str().unwrap().contains(probe));
         }
         assert!(!paths.profiles_file.exists());
+        assert!(!paths.profiles_db().exists());
         assert!(!paths.backups_dir.exists());
     }
 
@@ -294,25 +362,29 @@ mod tests {
         fs::create_dir_all(&paths.platform_dir).unwrap();
         let original = valid_profile("active", "model-a");
         let replacement = valid_profile("replacement", "model-b");
-        fs::write(&paths.profiles_file, &original).unwrap();
-        let token = content_version_token(original.as_bytes());
+        let seeded = save_profiles_raw_to_paths(&paths, None, &original, "", false).unwrap();
+        assert_eq!(seeded["status"], "saved");
+        let token = seeded["token"].as_str().unwrap();
 
         let blocked =
-            save_profiles_raw_to_paths(&paths, Some("active"), &replacement, &token, false)
-                .unwrap();
+            save_profiles_raw_to_paths(&paths, Some("active"), &replacement, token, false).unwrap();
         assert_eq!(blocked["status"], "activation_conflict");
         assert_eq!(blocked["current"], "active");
-        assert_eq!(fs::read_to_string(&paths.profiles_file).unwrap(), original);
+        let kept = profiles_raw_payload_from_paths(&paths).unwrap();
+        assert_eq!(kept["token"], token);
+        assert!(kept["content"].as_str().unwrap().contains("model-a"));
+        assert!(!paths.profiles_file.exists());
+        assert!(!paths.backups_dir.exists());
 
         let saved =
-            save_profiles_raw_to_paths(&paths, Some("active"), &replacement, &token, true).unwrap();
+            save_profiles_raw_to_paths(&paths, Some("active"), &replacement, token, true).unwrap();
         assert_eq!(saved["status"], "saved");
         assert_eq!(saved["profiles_count"], 1);
-        assert_eq!(
-            fs::read_to_string(&paths.profiles_file).unwrap(),
-            replacement
-        );
-        assert_eq!(fs::read_dir(&paths.backups_dir).unwrap().count(), 1);
+        let next = profiles_raw_payload_from_paths(&paths).unwrap();
+        assert!(next["content"].as_str().unwrap().contains("model-b"));
+        assert!(!next["content"].as_str().unwrap().contains("model-a"));
+        assert!(!paths.profiles_file.exists());
+        assert!(!paths.backups_dir.exists());
     }
 
     #[test]
@@ -324,9 +396,12 @@ mod tests {
         fs::create_dir_all(&paths.platform_dir).unwrap();
         let original = valid_profile("active", "model-a");
         let external = valid_profile("active", "model-external");
-        fs::write(&paths.profiles_file, &original).unwrap();
-        let stale_token = content_version_token(original.as_bytes());
-        fs::write(&paths.profiles_file, &external).unwrap();
+        let seeded = save_profiles_raw_to_paths(&paths, None, &original, "", false).unwrap();
+        let stale_token = seeded["token"].as_str().unwrap().to_string();
+        let updated =
+            save_profiles_raw_to_paths(&paths, Some("active"), &external, &stale_token, false)
+                .unwrap();
+        assert_eq!(updated["status"], "saved");
 
         let result = save_profiles_raw_to_paths(
             &paths,
@@ -338,7 +413,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(result["status"], "conflict");
-        assert_eq!(fs::read_to_string(&paths.profiles_file).unwrap(), external);
+        let kept = profiles_raw_payload_from_paths(&paths).unwrap();
+        assert_eq!(kept["token"], updated["token"]);
+        assert!(kept["content"].as_str().unwrap().contains("model-external"));
+        assert!(!kept["content"].as_str().unwrap().contains("model-editor"));
+        assert!(!paths.profiles_file.exists());
         assert!(!paths.backups_dir.exists());
     }
 
@@ -362,8 +441,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(result["status"], "saved");
+        assert!(!paths.profiles_file.exists());
         assert_eq!(
-            fs::metadata(&paths.profiles_file)
+            fs::metadata(paths.profiles_db())
                 .unwrap()
                 .permissions()
                 .mode()

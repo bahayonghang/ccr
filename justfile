@@ -1,16 +1,10 @@
 # 🦀 CCR 项目 Justfile - 快速执行常用命令
 
-# 📖 使用指南
-# ────────────────────────────────────────────────────────
-# 查看命令：just --list 或 just help
-# 快速开发：just dev (检查+测试) 或 just watch (自动重编译)
-# 代码检查：just lint (格式+Clippy) 或 just ci (完整CI)
-# 构建程序：just build (Debug) 或 just release (优化版)
-# 运行程序：just run -- <参数> 或 just run-release -- <参数>
-# 本地安装：just install (安装到 ~/.cargo/bin)
-# 清理产物：just clean（构建产物）或 just clean-all（含 node_modules）
-# 前置要求：Rust工具链 (cargo, rustc)
-# 提示事项：修改二进制名需同步更新 BIN 变量
+# 查看命令：just 或 just help
+# 完整 recipe：just --list --unsorted
+# CLI：just dev / build / release / run -- <参数> / ci
+# GPUI：just gpui-dev / gpui-build / gpui-ci
+# 前置：Rust 工具链。修改二进制名需同步 BIN。
 
 # 二进制名称(与 Cargo.toml [[bin]] 保持一致)
 BIN := "ccr"
@@ -116,135 +110,42 @@ _warn-macos message:
 # 🎯 默认任务：显示帮助菜单
 default: help
 
-# 📋 显示所有可用任务
+# 📋 显示常用命令；完整 recipe 用 just --list --unsorted
 help:
     @just _help-{{os()}}
-    @just --list
+
+# just 的 recipe 每行都会新启一次 shell。Windows 前缀还要改代码页，逐行 Write-Host 会把帮助一行行刷出来。
+# 换行先压成单行里的 `n。多行 -Command 会被 PowerShell 按行拆开，仍然逐行启动。
+HELP_TEXT := '''
+   🦀 CCR
+   ───────────────────────────────────────────────────────
+   CLI       dev  build  test  release  run  ci  lint  fmt
+   GPUI      gpui-dev  gpui-build  gpui-ci
+             gpui-check  gpui-test  gpui-doctor  gpui-package
+   Tauri     tauri-dev  tauri-build  tauri-check  tauri-ci  tinstall
+   前端      frontend-check-quick  frontend-check  frontend-coverage
+   扩展      vscode-ci  vscode-build  vscode-test
+   质量      fmt-check  clippy  lint-strict  audit  version-check
+   清理      clean  clean-all
+
+   完整 recipe：just --list --unsorted
+'''
+lf := '
+'
+HELP_FLAT := replace(HELP_TEXT, lf, '`n')
+HELP_UNIX := replace(HELP_TEXT, lf, '\n')
 
 [private]
 _help-windows:
-    @Write-Host ""
-    @Write-Host "   🦀 CCR Justfile - 可用命令列表"
-    @Write-Host "   ────────────────────────────────────────────────────────"
-    @Write-Host "   💡 提示: just <命令> 执行，just --list 查看完整列表"
-    @Write-Host ""
-    @Write-Host "   🔧 版本相关命令（跨平台）："
-    @Write-Host "     • just version-sync   同步版本号（以根 Cargo.toml 为主）"
-    @Write-Host "                            → 更新 crates/ccr-types/Cargo.toml"
-    @Write-Host "                              和 crates/ccr-db/Cargo.toml"
-    @Write-Host "                              和 ccr-ui/package.json"
-    @Write-Host "                              和 ccr-ui/src-tauri/*"
-    @Write-Host "                              和 ccr-vscode/package.json"
-    @Write-Host "                            → Windows: 使用 version-sync.ps1"
-    @Write-Host "                            → Linux/macOS: 使用 version-sync.sh"
-    @Write-Host "     • just version-check  仅检查版本一致性（不修改文件）"
-    @Write-Host ""
-    @Write-Host "   🌐 前端检查命令："
-    @Write-Host "     • just frontend-typecheck  前端 TypeScript 类型检查"
-    @Write-Host "     • just frontend-lint       前端 Lint 检查"
-    @Write-Host "     • just frontend-build      前端构建"
-    @Write-Host "     • just docs-check          文档构建检查 (VitePress)"
-    @Write-Host "     • just frontend-check      前端完整检查（类型+Lint+构建+文档）"
-    @Write-Host "     • just frontend-check-quick 前端快速检查（类型+Lint）"
-    @Write-Host ""
-    @Write-Host "   🔒 安全审计命令："
-    @Write-Host "     • just audit               运行 cargo audit 安全审计"
-    @Write-Host ""
-    @Write-Host "   🎯 完整 CI 流程："
-    @Write-Host "     • just ci                  完整 CI 流程（对齐 GitHub Actions）"
-    @Write-Host "                                版本同步 → 格式检查 → Clippy"
-    @Write-Host "                                → 测试 → 构建 → 安全审计"
-    @Write-Host "                                → 前端完整检查"
-    @Write-Host ""
-    @Write-Host "   🧹 清理命令："
-    @Write-Host "     • just clean              清理构建产物（Cargo/Tauri target、dist、outputs）"
-    @Write-Host "     • just clean-all          上述内容 + node_modules"
-    @Write-Host ""
-    @Write-Host ""
+    @$text = "{{HELP_FLAT}}"; Write-Host ($text -replace '`n', [Environment]::NewLine)
 
 [private]
 _help-linux:
-    @printf '%s\n' ""
-    @printf '%s\n' "   🦀 CCR Justfile - 可用命令列表"
-    @printf '%s\n' "   ────────────────────────────────────────────────────────"
-    @printf '%s\n' "   💡 提示: just <命令> 执行，just --list 查看完整列表"
-    @printf '%s\n' ""
-    @printf '%s\n' "   🔧 版本相关命令（跨平台）："
-    @printf '%s\n' "     • just version-sync   同步版本号（以根 Cargo.toml 为主）"
-    @printf '%s\n' "                            → 更新 crates/ccr-types/Cargo.toml"
-    @printf '%s\n' "                              和 crates/ccr-db/Cargo.toml"
-    @printf '%s\n' "                              和 ccr-ui/package.json"
-    @printf '%s\n' "                              和 ccr-ui/src-tauri/*"
-    @printf '%s\n' "                              和 ccr-vscode/package.json"
-    @printf '%s\n' "                            → Windows: 使用 version-sync.ps1"
-    @printf '%s\n' "                            → Linux/macOS: 使用 version-sync.sh"
-    @printf '%s\n' "     • just version-check  仅检查版本一致性（不修改文件）"
-    @printf '%s\n' ""
-    @printf '%s\n' "   🌐 前端检查命令："
-    @printf '%s\n' "     • just frontend-typecheck  前端 TypeScript 类型检查"
-    @printf '%s\n' "     • just frontend-lint       前端 Lint 检查"
-    @printf '%s\n' "     • just frontend-build      前端构建"
-    @printf '%s\n' "     • just docs-check          文档构建检查 (VitePress)"
-    @printf '%s\n' "     • just frontend-check      前端完整检查（类型+Lint+构建+文档）"
-    @printf '%s\n' "     • just frontend-check-quick 前端快速检查（类型+Lint）"
-    @printf '%s\n' ""
-    @printf '%s\n' "   🔒 安全审计命令："
-    @printf '%s\n' "     • just audit               运行 cargo audit 安全审计"
-    @printf '%s\n' ""
-    @printf '%s\n' "   🎯 完整 CI 流程："
-    @printf '%s\n' "     • just ci                  完整 CI 流程（对齐 GitHub Actions）"
-    @printf '%s\n' "                                版本同步 → 格式检查 → Clippy"
-    @printf '%s\n' "                                → 测试 → 构建 → 安全审计"
-    @printf '%s\n' "                                → 前端完整检查"
-    @printf '%s\n' ""
-    @printf '%s\n' "   🧹 清理命令："
-    @printf '%s\n' "     • just clean              清理构建产物（Cargo/Tauri target、dist、outputs）"
-    @printf '%s\n' "     • just clean-all          上述内容 + node_modules"
-    @printf '%s\n' ""
-
-    @printf '\n'
+    @printf '%b\n' '{{HELP_UNIX}}'
 
 [private]
 _help-macos:
-    @printf '%s\n' ""
-    @printf '%s\n' "   🦀 CCR Justfile - 可用命令列表"
-    @printf '%s\n' "   ────────────────────────────────────────────────────────"
-    @printf '%s\n' "   💡 提示: just <命令> 执行，just --list 查看完整列表"
-    @printf '%s\n' ""
-    @printf '%s\n' "   🔧 版本相关命令（跨平台）："
-    @printf '%s\n' "     • just version-sync   同步版本号（以根 Cargo.toml 为主）"
-    @printf '%s\n' "                            → 更新 crates/ccr-types/Cargo.toml"
-    @printf '%s\n' "                              和 crates/ccr-db/Cargo.toml"
-    @printf '%s\n' "                              和 ccr-ui/package.json"
-    @printf '%s\n' "                              和 ccr-ui/src-tauri/*"
-    @printf '%s\n' "                              和 ccr-vscode/package.json"
-    @printf '%s\n' "                            → Windows: 使用 version-sync.ps1"
-    @printf '%s\n' "                            → Linux/macOS: 使用 version-sync.sh"
-    @printf '%s\n' "     • just version-check  仅检查版本一致性（不修改文件）"
-    @printf '%s\n' ""
-    @printf '%s\n' "   🌐 前端检查命令："
-    @printf '%s\n' "     • just frontend-typecheck  前端 TypeScript 类型检查"
-    @printf '%s\n' "     • just frontend-lint       前端 Lint 检查"
-    @printf '%s\n' "     • just frontend-build      前端构建"
-    @printf '%s\n' "     • just docs-check          文档构建检查 (VitePress)"
-    @printf '%s\n' "     • just frontend-check      前端完整检查（类型+Lint+构建+文档）"
-    @printf '%s\n' "     • just frontend-check-quick 前端快速检查（类型+Lint）"
-    @printf '%s\n' ""
-    @printf '%s\n' "   🔒 安全审计命令："
-    @printf '%s\n' "     • just audit               运行 cargo audit 安全审计"
-    @printf '%s\n' ""
-    @printf '%s\n' "   🎯 完整 CI 流程："
-    @printf '%s\n' "     • just ci                  完整 CI 流程（对齐 GitHub Actions）"
-    @printf '%s\n' "                                版本同步 → 格式检查 → Clippy"
-    @printf '%s\n' "                                → 测试 → 构建 → 安全审计"
-    @printf '%s\n' "                                → 前端完整检查"
-    @printf '%s\n' ""
-    @printf '%s\n' "   🧹 清理命令："
-    @printf '%s\n' "     • just clean              清理构建产物（Cargo/Tauri target、dist、outputs）"
-    @printf '%s\n' "     • just clean-all          上述内容 + node_modules"
-    @printf '%s\n' ""
-
-    @printf '\n'
+    @printf '%b\n' '{{HELP_UNIX}}'
 
 # ═══════════════════════════════════════════════════════════
 # 🏗️  构建命令
@@ -560,6 +461,7 @@ _ci-timed-windows:
         @{ Name = "omp-check";       Label = "OMP Check" },
         @{ Name = "harness-check";   Label = "Harness Check" },
         @{ Name = "copilot-check";   Label = "Copilot Check" },
+        @{ Name = "skill-pack-check"; Label = "Skill Pack Check" },
         @{ Name = "lint-strict";     Label = "Strict Clippy" },
         @{ Name = "check-workspace"; Label = "Workspace Check" },
         @{ Name = "test";            Label = "Test" },
@@ -625,8 +527,8 @@ _ci-timed-windows:
 _ci-timed-linux:
     #!/usr/bin/env bash
     set -uo pipefail
-    steps=("version-check" "fmt-check" "omp-check" "harness-check" "copilot-check" "lint-strict" "check-workspace" "test" "release" "audit" "ci-governance-check" "tauri-ci" "frontend-check" "frontend-audit" "frontend-coverage" "vscode-ci")
-    labels=("Version Check" "Format Check" "OMP Check" "Harness Check" "Copilot Check" "Strict Clippy" "Workspace Check" "Test" "Release Build" "Security Audit" "CI Governance" "Tauri CI" "Frontend Check" "Frontend Audit" "Frontend Coverage" "VSCode CI")
+    steps=("version-check" "fmt-check" "omp-check" "harness-check" "copilot-check" "skill-pack-check" "lint-strict" "check-workspace" "test" "release" "audit" "ci-governance-check" "tauri-ci" "frontend-check" "frontend-audit" "frontend-coverage" "vscode-ci")
+    labels=("Version Check" "Format Check" "OMP Check" "Harness Check" "Copilot Check" "Skill Pack Check" "Strict Clippy" "Workspace Check" "Test" "Release Build" "Security Audit" "CI Governance" "Tauri CI" "Frontend Check" "Frontend Audit" "Frontend Coverage" "VSCode CI")
     PAD=20
     times=()
     statuses=()
@@ -686,8 +588,8 @@ _ci-timed-linux:
 _ci-timed-macos:
     #!/usr/bin/env bash
     set -uo pipefail
-    steps=("version-check" "fmt-check" "omp-check" "harness-check" "copilot-check" "lint-strict" "check-workspace" "test" "release" "audit" "ci-governance-check" "tauri-ci" "frontend-check" "frontend-audit" "frontend-coverage" "vscode-ci")
-    labels=("Version Check" "Format Check" "OMP Check" "Harness Check" "Copilot Check" "Strict Clippy" "Workspace Check" "Test" "Release Build" "Security Audit" "CI Governance" "Tauri CI" "Frontend Check" "Frontend Audit" "Frontend Coverage" "VSCode CI")
+    steps=("version-check" "fmt-check" "omp-check" "harness-check" "copilot-check" "skill-pack-check" "lint-strict" "check-workspace" "test" "release" "audit" "ci-governance-check" "tauri-ci" "frontend-check" "frontend-audit" "frontend-coverage" "vscode-ci")
+    labels=("Version Check" "Format Check" "OMP Check" "Harness Check" "Copilot Check" "Skill Pack Check" "Strict Clippy" "Workspace Check" "Test" "Release Build" "Security Audit" "CI Governance" "Tauri CI" "Frontend Check" "Frontend Audit" "Frontend Coverage" "VSCode CI")
     PAD=20
     times=()
     statuses=()
@@ -747,22 +649,41 @@ _ci-timed-macos:
 # 🌐 前端检查命令
 # ═══════════════════════════════════════════════════════════
 
+# 已由 frontend-check 安装过依赖时跳过，避免同一轮里重复 bun install。
+_frontend-install:
+    @just _frontend-install-{{os()}}
+
+[private]
+_frontend-install-windows:
+    @python scripts/ci/frontend_install.py
+
+[private]
+_frontend-install-linux:
+    @python3 scripts/ci/frontend_install.py
+
+[private]
+_frontend-install-macos:
+    @python3 scripts/ci/frontend_install.py
+
 # 🔍 前端 TypeScript 类型检查
 frontend-typecheck:
     @just header "🔍 前端 TypeScript 类型检查"
-    cd ccr-ui && bun install --frozen-lockfile && bun run type-check
+    @just _frontend-install
+    cd ccr-ui && bun run type-check
     @just success "前端类型检查通过"
 
 # 🎨 前端 Lint 检查
 frontend-lint:
     @just header "🎨 前端 Lint 检查"
-    cd ccr-ui && bun install --frozen-lockfile && bun run lint:ci
+    @just _frontend-install
+    cd ccr-ui && bun run lint:ci
     @just success "前端 Lint 检查通过"
 
 # 🧪 前端 Smoke Tests
 frontend-test:
     @just header "🧪 前端 Smoke Tests"
-    cd ccr-ui && bun install --frozen-lockfile && bun run test
+    @just _frontend-install
+    cd ccr-ui && bun run test
     @just success "前端 Smoke Tests 通过"
 
 # 🏗️ 前端构建
@@ -809,20 +730,54 @@ _harness-check-macos:
     python3 -m unittest scripts.quality.test_check_harness_contracts
     python3 scripts/quality/check_harness_contracts.py
 
+# 🤖 顶层 skills/ccr-cli 治理级技能包自检
+skill-pack-check:
+    @just _skill-pack-check-{{os()}}
+
+[private]
+_skill-pack-check-windows:
+    python -m unittest scripts.quality.test_check_ccr_cli_skill
+    python scripts/quality/check_ccr_cli_skill.py
+
+[private]
+_skill-pack-check-linux:
+    python3 -m unittest scripts.quality.test_check_ccr_cli_skill
+    python3 scripts/quality/check_ccr_cli_skill.py
+
+[private]
+_skill-pack-check-macos:
+    python3 -m unittest scripts.quality.test_check_ccr_cli_skill
+    python3 scripts/quality/check_ccr_cli_skill.py
+
 # 🌐 前端完整检查 (类型检查 + Lint + 构建 + 文档构建)
-frontend-check: frontend-typecheck frontend-lint frontend-check-cycles frontend-check-arch-boundaries frontend-test frontend-build docs-check
-    @just success "前端检查全部通过"
+# 依赖只安装一次，子配方看到 CCR_FRONTEND_DEPS=1 后不再重复安装。
+frontend-check:
+    @just _frontend-check-{{os()}}
+
+[private]
+_frontend-check-windows:
+    @python scripts/ci/frontend_check.py
+
+[private]
+_frontend-check-linux:
+    @python3 scripts/ci/frontend_check.py
+
+[private]
+_frontend-check-macos:
+    @python3 scripts/ci/frontend_check.py
 
 # 🔄 前端循环依赖检查（08-22-arch-quality-perf：独立脚本，只在 CI / frontend-check 中跑）
 frontend-check-cycles:
     @just header "🔄 前端循环依赖检查"
-    cd ccr-ui && bun install --frozen-lockfile && bun run check:cycles
+    @just _frontend-install
+    cd ccr-ui && bun run check:cycles
     @just success "前端循环依赖检查通过"
 
 # 🧱 前端架构边界规则自检（08-22-arch-quality-perf：夹具定向 lint，AC2）
 frontend-check-arch-boundaries:
     @just header "🧱 前端架构边界规则自检"
-    cd ccr-ui && bun install --frozen-lockfile && bun run check:arch-boundaries
+    @just _frontend-install
+    cd ccr-ui && bun run check:arch-boundaries
     @just success "前端架构边界规则自检通过"
 
 # 🌐 前端快速检查 (类型检查 + Lint，不含构建和文档)
@@ -841,26 +796,214 @@ frontend-audit:
 # 📦 安装与管理命令
 # ═══════════════════════════════════════════════════════════
 
+# Windows 不能覆盖已加载的 exe：cargo 最后一步 MoveFile 会返回 Access denied (os error 5)。
+# 编译开始时的占用探测会漏报：杀毒软件会锁住临时目录里的新文件，或 ccr.exe 在编译期间才被打开。
+# 替换失败时改为复制 target/release 里已经编好的 exe。
+
 # 📦 安装到本地 (~/.cargo/bin)
 install:
     @just header "📦 安装到本地"
     @just info "📍 目标路径: ~/.cargo/bin/{{BIN}}"
     @just info "🔒 模式: 锁定依赖版本 (--locked)"
-    cargo +{{RUST_TOOLCHAIN}} install --path {{CLI_CRATE_PATH}} --locked
+    @just _install-bin-{{os()}} install
     @just success "安装完成"
 
 # ♻️ 强制重新安装
 reinstall:
     @just info "♻️ 强制重新安装"
     @just warn "模式: 覆盖现有安装"
-    cargo +{{RUST_TOOLCHAIN}} install --path {{CLI_CRATE_PATH}} --locked --force
+    @just _install-bin-{{os()}} force
     @just success "重新安装完成"
 
 # 🗑️ 卸载已安装的二进制
 uninstall:
     @just info "🗑️ 卸载 {{BIN}}"
-    cargo uninstall {{BIN}}
+    @just _uninstall-bin-{{os()}}
     @just success "卸载完成"
+
+[private]
+_install-bin-linux mode:
+    @just _install-bin-unix "{{mode}}"
+
+[private]
+_install-bin-macos mode:
+    @just _install-bin-unix "{{mode}}"
+
+[private]
+_install-bin-unix mode:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "{{mode}}" = "force" ]; then
+        cargo +{{RUST_TOOLCHAIN}} install --path {{CLI_CRATE_PATH}} --locked --force
+    else
+        cargo +{{RUST_TOOLCHAIN}} install --path {{CLI_CRATE_PATH}} --locked
+    fi
+
+[private]
+_install-bin-windows mode:
+    #!pwsh.exe
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    $OutputEncoding = [System.Text.Encoding]::UTF8
+
+    $mode = '{{mode}}'
+    if ($mode -ne 'install' -and $mode -ne 'force') {
+        Write-Host "未知安装模式: $mode" -ForegroundColor Red
+        exit 2
+    }
+
+    $destName = '{{BIN}}.exe'
+    $binDir = Join-Path $env:USERPROFILE '.cargo\bin'
+    $dest = Join-Path $binDir $destName
+
+    function Test-ImageLocked([string]$Path) {
+        if (-not (Test-Path -LiteralPath $Path)) {
+            return $false
+        }
+        try {
+            $stream = [System.IO.File]::Open(
+                $Path,
+                [System.IO.FileMode]::Open,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::None)
+            $stream.Dispose()
+            return $false
+        } catch {
+            return $true
+        }
+    }
+
+    function Restore-ParkedBinary {
+        if ($script:parkedPath -and (Test-Path -LiteralPath $script:parkedPath) -and -not (Test-Path -LiteralPath $dest)) {
+            Rename-Item -LiteralPath $script:parkedPath -NewName $destName
+            Write-Host "安装失败，已将旧文件恢复为 $destName" -ForegroundColor Yellow
+            $script:parkedPath = $null
+        }
+    }
+
+    function Install-BuiltBinary([string]$Source) {
+        for ($attempt = 1; $attempt -le 8; $attempt++) {
+            if (Test-Path -LiteralPath $dest) {
+                $parkedName = "$destName.locked-$(Get-Date -Format 'yyyyMMddHHmmss')-$attempt"
+                try {
+                    Rename-Item -LiteralPath $dest -NewName $parkedName -ErrorAction Stop
+                    $script:parkedPath = Join-Path $binDir $parkedName
+                    Write-Host "⚠️  已将 $destName 改名为 $parkedName，以便写入新版本。" -ForegroundColor Yellow
+                } catch {
+                    Start-Sleep -Milliseconds (200 * $attempt)
+                    continue
+                }
+            }
+            try {
+                Copy-Item -LiteralPath $Source -Destination $dest -Force -ErrorAction Stop
+                return $true
+            } catch {
+                Write-Host "复制 $destName 失败（第 $attempt 次）：$($_.Exception.Message)" -ForegroundColor Yellow
+                Start-Sleep -Milliseconds (200 * $attempt)
+            }
+        }
+        return $false
+    }
+
+    $script:parkedPath = $null
+    if (Test-Path -LiteralPath $binDir) {
+        Get-ChildItem -LiteralPath $binDir -Filter "$destName.locked-*" -File -ErrorAction SilentlyContinue | ForEach-Object {
+            if (-not (Test-ImageLocked $_.FullName)) {
+                Remove-Item -LiteralPath $_.FullName -Force
+            }
+        }
+    }
+
+    if (Test-ImageLocked $dest) {
+        $parkedName = "$destName.locked-$(Get-Date -Format 'yyyyMMddHHmmss')"
+        $suffix = 0
+        while (Test-Path -LiteralPath (Join-Path $binDir $parkedName)) {
+            $suffix++
+            $parkedName = "$destName.locked-$(Get-Date -Format 'yyyyMMddHHmmss')-$suffix"
+        }
+        Rename-Item -LiteralPath $dest -NewName $parkedName
+        $script:parkedPath = Join-Path $binDir $parkedName
+        Write-Host "⚠️  $destName 正在运行，已改名为 $parkedName。当前进程继续使用旧版本，新文件会写到原路径。" -ForegroundColor Yellow
+    }
+
+    $cargoArgs = @("+{{RUST_TOOLCHAIN}}", 'install', '--path', '{{CLI_CRATE_PATH}}', '--locked')
+    if ($mode -eq 'force') {
+        $cargoArgs += '--force'
+    }
+
+    $logPath = Join-Path $env:TEMP "ccr-install-$PID.log"
+    & cargo @cargoArgs 2>&1 | Tee-Object -FilePath $logPath | Out-Host
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        $logText = ''
+        if (Test-Path -LiteralPath $logPath) {
+            $logText = [string](Get-Content -LiteralPath $logPath -Raw -ErrorAction SilentlyContinue)
+        }
+        $moveDenied = $logText -match 'failed to move' -and ($logText -match 'os error 5' -or $logText -match 'Access is denied')
+        $built = Join-Path (Get-Location) "target\release\$destName"
+        $replaced = $false
+        if ($moveDenied -and (Test-Path -LiteralPath $built)) {
+            Write-Host "cargo 无法覆盖 $destName（Access denied）。改为安装已编译的 $built。" -ForegroundColor Yellow
+            $replaced = Install-BuiltBinary $built
+        }
+        Remove-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
+        if (-not $replaced) {
+            Restore-ParkedBinary
+            exit $code
+        }
+    } else {
+        Remove-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
+    }
+
+    if ($script:parkedPath -and (Test-Path -LiteralPath $script:parkedPath)) {
+        if (Test-ImageLocked $script:parkedPath) {
+            Write-Host "旧版本仍被占用，已保留 $([System.IO.Path]::GetFileName($script:parkedPath))。退出正在运行的 ccr 后可删除。" -ForegroundColor Yellow
+        } else {
+            Remove-Item -LiteralPath $script:parkedPath -Force
+        }
+    }
+
+[private]
+_uninstall-bin-linux:
+    cargo uninstall {{BIN}}
+
+[private]
+_uninstall-bin-macos:
+    cargo uninstall {{BIN}}
+
+[private]
+_uninstall-bin-windows:
+    #!pwsh.exe
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    $OutputEncoding = [System.Text.Encoding]::UTF8
+
+    $destName = '{{BIN}}.exe'
+    $dest = Join-Path (Join-Path $env:USERPROFILE '.cargo\bin') $destName
+    $blocked = $false
+    if (Test-Path -LiteralPath $dest) {
+        try {
+            $stream = [System.IO.File]::Open(
+                $dest,
+                [System.IO.FileMode]::Open,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::None)
+            $stream.Dispose()
+        } catch {
+            $blocked = $true
+        }
+    }
+    if ($blocked) {
+        $owners = @(Get-CimInstance Win32_Process -Filter "Name = '$destName'" | Where-Object { $_.ExecutablePath -eq $dest })
+        $pids = if ($owners.Count -gt 0) { ($owners.ProcessId -join ', ') } else { '未知' }
+        Write-Host "⚠️  $destName 正在运行 (PID $pids)。Windows 不允许删除已加载的程序。请先退出该进程，再执行 just uninstall。" -ForegroundColor Yellow
+        exit 1
+    }
+
+    & cargo uninstall {{BIN}}
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # ═══════════════════════════════════════════════════════════
 # 📚 文档命令
@@ -1172,17 +1315,17 @@ workflow-governance-check:
 
 [private]
 _workflow-governance-check-windows:
-    @python -m unittest scripts.ci.test_check_workflow_governance scripts.ci.test_architecture_contract_gates
+    @python -m unittest scripts.ci.test_check_workflow_governance scripts.ci.test_install_prebuilt_tool scripts.ci.test_architecture_contract_gates
     @python scripts/ci/check_workflow_governance.py
 
 [private]
 _workflow-governance-check-linux:
-    @python3 -m unittest scripts.ci.test_check_workflow_governance scripts.ci.test_architecture_contract_gates
+    @python3 -m unittest scripts.ci.test_check_workflow_governance scripts.ci.test_install_prebuilt_tool scripts.ci.test_architecture_contract_gates
     @python3 scripts/ci/check_workflow_governance.py
 
 [private]
 _workflow-governance-check-macos:
-    @python3 -m unittest scripts.ci.test_check_workflow_governance scripts.ci.test_architecture_contract_gates
+    @python3 -m unittest scripts.ci.test_check_workflow_governance scripts.ci.test_install_prebuilt_tool scripts.ci.test_architecture_contract_gates
     @python3 scripts/ci/check_workflow_governance.py
 
 # 🔐 Root/Tauri dependency drift、例外 metadata 和 MSRV 治理
@@ -1683,3 +1826,93 @@ alias vs-l := vscode-lint
 alias vs-c := vscode-ci
 
 # ===== End CCR VSCode Extension Commands =====
+
+# Independent GPUI desktop workspace. just enters the child justfile directory.
+desktop_exit := if os() == "windows" { "; exit $LASTEXITCODE" } else { "" }
+[windows]
+set script-interpreter := ["python"]
+[unix]
+set script-interpreter := ["python3"]
+
+# 🖥️ GPUI：运行可见原生窗口，参数原样转发
+[positional-arguments]
+[script]
+gpui-dev *args:
+    import subprocess, sys
+    sys.exit(subprocess.call(["just", "--justfile", "ccr-desktop/justfile", "desktop-dev", *sys.argv[1:]]))
+
+# 🖥️ GPUI：release 构建
+gpui-build:
+    @just --justfile ccr-desktop/justfile desktop-build{{ desktop_exit }}
+
+# 🖥️ GPUI：fmt-check → check → lint → test → release build
+gpui-ci:
+    @just --justfile ccr-desktop/justfile desktop-ci{{ desktop_exit }}
+
+gpui-help:
+    @just --justfile ccr-desktop/justfile desktop-help{{ desktop_exit }}
+
+gpui-doctor:
+    @just --justfile ccr-desktop/justfile desktop-doctor{{ desktop_exit }}
+
+gpui-package:
+    @just --justfile ccr-desktop/justfile desktop-package{{ desktop_exit }}
+
+gpui-build-debug:
+    @just --justfile ccr-desktop/justfile desktop-build-debug{{ desktop_exit }}
+
+gpui-check:
+    @just --justfile ccr-desktop/justfile desktop-check{{ desktop_exit }}
+
+gpui-fmt:
+    @just --justfile ccr-desktop/justfile desktop-fmt{{ desktop_exit }}
+
+gpui-fmt-check:
+    @just --justfile ccr-desktop/justfile desktop-fmt-check{{ desktop_exit }}
+
+gpui-lint:
+    @just --justfile ccr-desktop/justfile desktop-lint{{ desktop_exit }}
+
+gpui-test:
+    @just --justfile ccr-desktop/justfile desktop-test{{ desktop_exit }}
+
+gpui-test-ui:
+    @just --justfile ccr-desktop/justfile desktop-test-ui{{ desktop_exit }}
+
+gpui-audit:
+    @just --justfile ccr-desktop/justfile desktop-audit{{ desktop_exit }}
+
+gpui-clean:
+    @just --justfile ccr-desktop/justfile desktop-clean{{ desktop_exit }}
+
+# 旧入口保留，不再出现在 just --list
+[private]
+alias desktop-help := gpui-help
+[private]
+alias desktop-doctor := gpui-doctor
+[private]
+alias desktop-dev := gpui-dev
+[private]
+alias desktop-build := gpui-build
+[private]
+alias desktop-package := gpui-package
+[private]
+alias desktop-build-debug := gpui-build-debug
+[private]
+alias desktop-check := gpui-check
+[private]
+alias desktop-fmt := gpui-fmt
+[private]
+alias desktop-fmt-check := gpui-fmt-check
+[private]
+alias desktop-lint := gpui-lint
+[private]
+alias desktop-test := gpui-test
+[private]
+alias desktop-test-ui := gpui-test-ui
+[private]
+alias desktop-ci := gpui-ci
+[private]
+alias desktop-audit := gpui-audit
+[private]
+alias desktop-clean := gpui-clean

@@ -4,7 +4,7 @@ Navigation map for `ccr-ui/**`. Behavioral and visual rules stay in `./AGENTS.md
 
 ## Start here
 
-- Scoped agent rules and market-terminal visual direction: `./AGENTS.md`, `DESIGN.md`.
+- Scoped agent rules and airy-glass visual direction: `./AGENTS.md`, `DESIGN.md`.
 - Frontend manifest and scripts: `package.json` (`packageManager: bun@1.4.0`).
 - UI just recipes: `justfile` (`dev-web`, `check`, `test`, `build`, `tauri-*`).
 - Vite/Vitest/ESLint entry points: `vite.config.ts`, `vitest.smoke.config.ts`, `eslint.config.js`.
@@ -22,7 +22,7 @@ Navigation map for `ccr-ui/**`. Behavioral and visual rules stay in `./AGENTS.md
 | Tests | `tests/` | Vitest smoke tests grouped by domain (`api/`, `profiles/`, `usage/`, `shell/`, …), plus `setup/`, `helpers/`, `fixtures/`, and `i18n.test.cjs`. Prefer focused `*.smoke.test.{ts,tsx}` updates in the matching domain folder. |
 | Tooling/scripts | `scripts/` | Dev-server warm start, route snapshots, bundle checks, icon generation, release-window verification. |
 
-Legacy `src/views/` and `src/composables/` paths may still exist; new page work belongs under `src/features/` and `src/shell/`. Do not add Vue SFCs or Pinia stores.
+Legacy `src/views/` and `src/composables/` paths may still exist; new page work belongs under `src/features/` and `src/shell/`.
 
 ## Frontend route map
 

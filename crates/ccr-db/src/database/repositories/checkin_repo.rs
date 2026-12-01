@@ -136,6 +136,14 @@ pub fn set_provider_builtin_id_if_missing(
     Ok(affected > 0)
 }
 
+pub fn provider_has_accounts(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM checkin_accounts WHERE provider_id=?1)",
+        [id],
+        |row| row.get(0),
+    )
+}
+
 /// Delete provider by ID
 #[allow(dead_code)]
 pub fn delete_provider(conn: &Connection, id: &str) -> Result<bool, rusqlite::Error> {
@@ -250,7 +258,8 @@ pub fn get_account_by_id(
     .optional()
 }
 
-/// Update account
+/// Update an account, keeping already stored legacy associations readable.
+/// A stale row must not move an account back to a since-deleted provider.
 #[allow(dead_code)]
 pub fn update_account(
     conn: &Connection,
@@ -265,7 +274,9 @@ pub fn update_account(
          provider_id = ?1, name = ?2, cookies_json_encrypted = ?3, api_user = ?4,
          enabled = ?5, updated_at = ?6, last_checkin_at = ?7, last_balance_check_at = ?8,
          extra_config = ?9
-         WHERE id = ?10",
+         WHERE id = ?10 AND (provider_id = ?1 OR EXISTS (
+             SELECT 1 FROM checkin_providers WHERE id = ?1
+         ))",
         params![
             account.provider_id,
             account.name,
@@ -866,6 +877,14 @@ pub fn get_valid_waf_cookies(
     .optional()
 }
 
+/// Read cache availability without exposing cookie values or removing expired rows.
+pub fn valid_waf_provider_ids(conn: &Connection) -> Result<Vec<String>, rusqlite::Error> {
+    let mut stmt =
+        conn.prepare("SELECT provider_id FROM checkin_waf_cookies WHERE expires_at > ?1")?;
+    stmt.query_map([Utc::now().to_rfc3339()], |row| row.get(0))?
+        .collect()
+}
+
 /// Delete expired WAF cookies
 #[allow(dead_code)]
 pub fn delete_expired_waf_cookies(conn: &Connection) -> Result<usize, rusqlite::Error> {
@@ -1120,6 +1139,50 @@ mod tests {
         // Delete
         let deleted = delete_account(&conn, &account.id).unwrap();
         assert!(deleted);
+    }
+
+    #[test]
+    fn stale_account_updates_cannot_restore_a_removed_provider_after_an_import_move() {
+        let conn = setup_test_db();
+        let before = CheckinProvider::new("Before".into(), "https://before.invalid".into());
+        let after = CheckinProvider::new("After".into(), "https://after.invalid".into());
+        insert_provider(&conn, &before).unwrap();
+        insert_provider(&conn, &after).unwrap();
+        let original = CheckinAccount::new(
+            before.id.clone(),
+            "Account".into(),
+            "synthetic".into(),
+            "7".into(),
+        );
+        insert_account(&conn, &original).unwrap();
+        let mut moved = original.clone();
+        moved.provider_id = after.id.clone();
+        assert!(update_account(&conn, &moved).unwrap());
+        assert!(delete_provider(&conn, &before.id).unwrap());
+        assert!(!update_account(&conn, &original).unwrap());
+        assert_eq!(
+            get_account_by_id(&conn, &moved.id)
+                .unwrap()
+                .unwrap()
+                .provider_id,
+            after.id
+        );
+
+        // Legacy migrations use the raw repository to retain existing orphan rows.
+        let legacy = CheckinAccount::new(
+            before.id.clone(),
+            "Legacy".into(),
+            "synthetic".into(),
+            "7".into(),
+        );
+        insert_account(&conn, &legacy).unwrap();
+        assert_eq!(
+            get_account_by_id(&conn, &legacy.id)
+                .unwrap()
+                .unwrap()
+                .provider_id,
+            before.id
+        );
     }
 
     #[test]

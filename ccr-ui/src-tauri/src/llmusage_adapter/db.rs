@@ -3,8 +3,8 @@ use super::error::LlmusageAdapterError;
 
 pub use ccr_usage::{DiagnosticsPayload, LogsPage, LogsQuery, QueryFilter, build_filter};
 
-/// Thin wrapper over `ccr_usage::Dashboard`: identical query surface, with
-/// errors mapped to the adapter-owned `LlmusageAdapterError` at the boundary.
+/// Adapter-owned query wrappers still used by individual Tauri commands.
+/// Shared report assembly borrows the canonical projection through `shared`.
 #[derive(Debug)]
 pub struct Dashboard {
     inner: ccr_usage::Dashboard,
@@ -21,11 +21,20 @@ impl Dashboard {
         })
     }
 
+    /// Borrow the single read-only projection for shared report assembly.
+    pub(crate) fn shared(&self) -> &ccr_usage::Dashboard {
+        &self.inner
+    }
+
     pub fn overview(
         &self,
         filter: &QueryFilter,
     ) -> Result<ccr_usage::OverviewPayload, LlmusageAdapterError> {
-        self.inner.overview(filter).map_err(shared_usage_error)
+        match crate::fixture::current().and_then(|layout| layout.benchmark.as_ref()) {
+            Some(seed) => self.inner.overview_at(filter, seed.as_of),
+            None => self.inner.overview(filter),
+        }
+        .map_err(shared_usage_error)
     }
 
     pub fn trends_daily(
@@ -62,21 +71,16 @@ impl Dashboard {
             .map_err(shared_usage_error)
     }
 
-    pub fn source_breakdown(
-        &self,
-        filter: &QueryFilter,
-    ) -> Result<Vec<ccr_usage::SourceBreakdownDto>, LlmusageAdapterError> {
-        self.inner
-            .source_breakdown(filter)
-            .map_err(shared_usage_error)
-    }
-
     pub fn heatmap(
         &self,
         filter: &QueryFilter,
         days: u32,
     ) -> Result<Vec<ccr_usage::HeatmapPoint>, LlmusageAdapterError> {
-        self.inner.heatmap(filter, days).map_err(shared_usage_error)
+        match crate::fixture::current().and_then(|layout| layout.benchmark.as_ref()) {
+            Some(seed) => self.inner.heatmap_at(filter, days, seed.as_of),
+            None => self.inner.heatmap(filter, days),
+        }
+        .map_err(shared_usage_error)
     }
 
     pub fn logs(&self, query: &LogsQuery) -> Result<LogsPage, LlmusageAdapterError> {
@@ -92,16 +96,6 @@ impl Dashboard {
         filter: &QueryFilter,
     ) -> Result<ccr_usage::HomeOverviewPayload, LlmusageAdapterError> {
         self.inner.home_overview(filter).map_err(shared_usage_error)
-    }
-
-    pub fn insights(
-        &self,
-        filter: &QueryFilter,
-        as_of: chrono::NaiveDate,
-    ) -> Result<ccr_usage::InsightsPayload, LlmusageAdapterError> {
-        self.inner
-            .insights(filter, as_of)
-            .map_err(shared_usage_error)
     }
 }
 

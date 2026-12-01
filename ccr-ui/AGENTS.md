@@ -1,52 +1,18 @@
 # ccr-ui Agent Notes
 
-These notes apply to everything under `ccr-ui/` and supplement the repository-level `AGENTS.md`. Read `./code_map.md` before broad grep or repo-wide code search inside `ccr-ui/`.
+Scoped constraints for `ccr-ui/`, supplementing root `AGENTS.md`. Read `./code_map.md` before broad searches.
 
 ## Local Verification
+- Full local UI gate: `just check` here or `just ui-check` from repo root. Default `bun run lint` is no-fix; run `bun run lint:fix` only when intentionally mutating files.
+- Narrow checks: `bun run type-check`, `bun run test` (i18n + Vitest smoke `tests/**/*.smoke.test.{ts,tsx}`), `bun run build`, and `bun run tauri:check` / `tauri:test` / `tauri:clippy`.
 
-- For full local UI checks from this directory, use `just check`; from the repository root, use `just ui-check`. The default frontend lint path is no-fix (`bun run lint`); use `bun run lint:fix` only when intentionally mutating files locally.
-- For narrow frontend checks, use `bun run type-check`, `bun run test`, and `bun run build`. Smoke tests live in domain folders under `tests/` (`tests/profiles/`, `tests/usage/`, …); Vitest include is `tests/**/*.smoke.test.{ts,tsx}`.
-- For Tauri Rust checks, use `bun run tauri:check`, `bun run tauri:test`, and `bun run tauri:clippy`.
+## Web Preview & Visual Work
+- Default to web preview for Playwright/browser work: `bun run dev:web -- --host 127.0.0.1 --strictPort` at `http://127.0.0.1:5173/`. Do not start `bun run tauri:dev` or `just tauri-dev` unless native Tauri window APIs are explicitly required.
+- Tauri-only `invoke()` failures in plain web mode are runtime-environment limitations, not Playwright bugs.
+- **Visual source of truth**: `DESIGN.md` (and machine-readable `.impeccable/design.json`) defines the airy-glass workbench; do not add a second theme provider, native transparency, or legacy `guofeng`/`neko` branches. For visual/UI changes, load `.github/skills/ccr-ui-visual-workflow/SKILL.md` and inspect rendered screenshots directly before finishing. Tool availability does not grant UI operation authorization.
 
-## Playwright And Browser Automation
-
-- For Playwright work, prefer the web version instead of the Tauri desktop shell.
-- Start the frontend from `ccr-ui/` with `bun run dev:web -- --host 127.0.0.1 --strictPort`.
-- Use `http://127.0.0.1:5173/` as the default target URL for browser automation.
-- Do not use `bun run tauri:dev` or `just tauri-dev` for Playwright tasks unless the task explicitly requires Tauri window APIs.
-- When validating UI in web mode, note that Tauri-only `invoke()` paths may not work in a plain browser runtime; treat those as runtime-environment limitations rather than Playwright failures.
-
-## Design Context
-
-### Users
-
-- The primary users are AI CLI power users.
-- Optimize for frequent configuration, switching, monitoring, and management of multiple AI CLI tools, MCP, Agents, plugins, sync, and runtime state.
-- Favor high information density, fast scanning, and operational clarity over beginner-friendly simplification.
-
-### Brand Personality
-
-- The target brand tone is `calm / precise / terminal`.
-- Preserve a strong product identity instead of drifting into generic SaaS admin styling or mascot-heavy novelty.
-- The UI should feel like a purpose-built market terminal for advanced users: quiet, focused, and trustworthy under high information density.
-
-### Aesthetic Direction
-
-- The visual world is the market terminal (行情终端): a warm-dark, dark-first operating surface where amber marks command, active, and focus; green and red carry status only; and mono type with tabular figures is earned by data contexts. `DESIGN.md` in this directory is the source of truth (tokens mirror `src/styles/tokens.css`); `.impeccable/design.json` is its machine-readable sidecar.
-- Align new work to the world's signatures: hairline-ruled panels, 2px identity ticks, bounded charts, honest empty states, and the bottom command status bar. The rejected rut is the metric-card row plus unbounded hero chart.
-- Treat heavy Liquid Glass / Glassmorphism, anime atmospherics, and catgirl / NEKO branding as legacy directions to remove over time.
-- Remove `guofeng`, `neko`, anime, and purple-tech styling, naming, tokens, and component variants over time; treat them as legacy, not parallel design languages.
-
-### Accessibility And Motion
-
-- Support both light and dark themes.
-- Maintain high contrast in both themes.
-- Use motion to improve hierarchy, feedback, and polish, but keep it restrained and non-disruptive.
-- Preserve reduced-motion compatibility for core interactions and animated surfaces.
-
-### Design Principles
-
-- Power-first UX: optimize for speed, density, and control for expert users.
-- Distinctive, not generic: express identity through calm precision, clear hierarchy, and restrained surfaces instead of mascots, neon accents, or decorative glass.
-- Style supports usability: visual layers must improve readability, navigation clarity, and task completion rather than compete with them.
-- One visual language: converge on the market-terminal direction defined in `DESIGN.md` and eliminate conflicting `guofeng` / `neko` branches.
+## Non-Obvious Architecture Contracts
+- **API facade boundary**: `src/api/tauri.ts` is a frozen compatibility facade; put new IPC wrappers in `src/api/domains/<domain>.ts` (`.trellis/spec/ccr-ui/frontend/api-facade-boundary.md`).
+- **Tauri command wiring**: Annotate commands with `#[ccr_tauri_command_macros::command]`, register them in `src-tauri/src/commands/handler_registry.rs`, offload file I/O via `tokio::task::spawn_blocking`, and return `Result<T, String>`. Full scaffold workflow: `tauri-command-scaffold` Skill.
+- **Typed IPC & inventory**: Wire DTOs are generated by `ts-rs` into `src/types/generated/` (verified with `just tauri-bindings-check`, `.trellis/spec/ccr/backend/typed-ipc-bindings.md`); generated command inventory lives in `docs/reference/tauri-command-inventory.md`.
+- **Execution environment abstraction**: `src-tauri/src/platform/mod.rs` defines async `ExecutionEnvironment` implemented by `local.rs`, `wsl.rs`, and `ssh.rs`.

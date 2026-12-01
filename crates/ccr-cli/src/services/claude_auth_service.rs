@@ -9,9 +9,8 @@ use crate::models::{
     ClaudeProfileAuthMode, ClaudeRuntimeMode, ClaudeRuntimeSummary, PlatformConfig, ProfileConfig,
 };
 use crate::platforms::ClaudePlatform;
-use ccr_config::ClaudeRuntimePaths;
-use ccr_config::managers::config::CcsConfig;
 use ccr_config::platforms::base as platform_base;
+use ccr_config::{ClaudeRuntimePaths, PlatformPaths};
 use ccr_core::core::error::{CcrError, Result};
 use ccr_core::core::{
     BackupPolicy, LockManager, WriteOptions, content_version_token, write_guarded,
@@ -66,7 +65,17 @@ const CLAUDE_AUTH_ENV_SOURCES: &[(&str, ClaudeAuthSourceKind, ClaudeAuthConfiden
 ];
 
 /// Claude auth 读取快照
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeCredentialRead {
+    Detected,
+    Missing,
+    Invalid,
+    Unreadable,
+}
+
 pub struct ClaudeAuthReadSnapshot {
+    pub credential_read: RuntimeCredentialRead,
+    pub unique_credential_name: Option<String>,
     pub login_state: ClaudeLoginState,
     pub current_info: Option<ClaudeCurrentAuthInfo>,
     pub registry: ClaudeAuthRegistry,
@@ -92,6 +101,8 @@ pub struct ClaudeAuthItem {
 }
 
 struct RuntimeAuthRead {
+    credential_read: RuntimeCredentialRead,
+    unique_credential_name: Option<String>,
     info: Option<ClaudeCurrentAuthInfo>,
     usable: bool,
     matched_account_name: Option<String>,
@@ -99,6 +110,8 @@ struct RuntimeAuthRead {
 
 /// Claude auth 服务
 pub struct ClaudeAuthService {
+    read_process_environment: bool,
+    profile_paths: Option<PlatformPaths>,
     ccr_claude_dir: PathBuf,
     runtime_paths: ClaudeRuntimePaths,
     lock_dir: PathBuf,
@@ -207,6 +220,8 @@ impl ClaudeAuthService {
         let lock_dir = LockManager::with_default_path()?.lock_dir().to_path_buf();
 
         Ok(Self {
+            read_process_environment: true,
+            profile_paths: None,
             ccr_claude_dir: ccr_root.join("platforms").join("claude"),
             runtime_paths,
             lock_dir,
@@ -228,10 +243,40 @@ impl ClaudeAuthService {
             config_dir: claude_dir,
         };
         Self {
+            read_process_environment: true,
+            profile_paths: None,
             ccr_claude_dir,
             runtime_paths,
             lock_dir,
         }
+    }
+
+    /// Bind profile-off diagnosis to the same explicit runtime and lock paths.
+    pub fn from_runtime_parts(
+        ccr_claude_dir: PathBuf,
+        runtime_paths: ClaudeRuntimePaths,
+        lock_dir: PathBuf,
+    ) -> Self {
+        Self {
+            read_process_environment: true,
+            profile_paths: None,
+            ccr_claude_dir,
+            runtime_paths,
+            lock_dir,
+        }
+    }
+
+    /// Controls whether diagnosis observes inherited process credentials.
+    /// Explicit synthetic roots disable this without mutating process globals.
+    pub fn with_process_environment(mut self, enabled: bool) -> Self {
+        self.read_process_environment = enabled;
+        self
+    }
+
+    /// Binds summary/profile reads to the same captured catalog as authentication.
+    pub fn with_profile_paths(mut self, paths: PlatformPaths) -> Self {
+        self.profile_paths = Some(paths);
+        self
     }
 
     fn credentials_path(&self) -> PathBuf {
@@ -278,27 +323,11 @@ impl ClaudeAuthService {
         &self,
         profiles: &IndexMap<String, ProfileConfig>,
     ) -> Result<Option<String>> {
-        let path = self.profiles_path();
-        if !path.exists() {
-            return Ok(None);
-        }
-
-        let content = match fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(_) => return Ok(None),
-        };
-
-        let parsed = match toml::from_str::<CcsConfig>(&content) {
-            Ok(parsed) => parsed,
-            Err(_) => return Ok(None),
-        };
-
-        let current = parsed.current_config.trim();
-        if current.is_empty() || !profiles.contains_key(current) {
-            return Ok(None);
-        }
-
-        Ok(Some(current.to_string()))
+        // 迁移后 current 只在目录库。遗留 toml 已被搬走，不能再按文件是否存在判断。
+        Ok(
+            platform_base::load_current_profile_marker(&self.profiles_path())?
+                .filter(|current| profiles.contains_key(current)),
+        )
     }
 
     fn current_profile(&self) -> Result<Option<(String, ProfileConfig)>> {
@@ -416,8 +445,9 @@ impl ClaudeAuthService {
         }
     }
 
-    fn process_env_present(key: &str) -> bool {
-        std::env::var_os(key).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+    fn process_env_present(&self, key: &str) -> bool {
+        self.read_process_environment
+            && std::env::var_os(key).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
     }
 
     fn subscription_oauth_observed(&self) -> Result<bool> {
@@ -447,7 +477,7 @@ impl ClaudeAuthService {
         let mut observations = Vec::new();
 
         for (key, kind, confidence) in CLAUDE_AUTH_ENV_SOURCES {
-            if Self::process_env_present(key) {
+            if self.process_env_present(key) {
                 observations.push(Self::observation(
                     *kind,
                     ClaudeAuthSourceLocation::ProcessEnv,
@@ -694,21 +724,49 @@ impl ClaudeAuthService {
         registry: &ClaudeAuthRegistry,
         credentials: &ClaudeCredentialsDocument,
     ) -> Option<(String, ClaudeAuthSnapshotFile)> {
-        let current_token = Self::credentials_identity_token(credentials).ok()?;
-        registry.accounts.keys().find_map(|name| {
+        self.matching_snapshots(registry, credentials).next()
+    }
+
+    fn matching_snapshots<'a>(
+        &'a self,
+        registry: &'a ClaudeAuthRegistry,
+        credentials: &ClaudeCredentialsDocument,
+    ) -> impl Iterator<Item = (String, ClaudeAuthSnapshotFile)> + 'a {
+        let expected = Self::credentials_identity_token(credentials).ok();
+        registry.accounts.keys().filter_map(move |name| {
+            let expected = expected.as_ref()?;
+            self.validate_account_name(name).ok()?;
             let snapshot = self.load_snapshot(name).ok()?;
-            let snapshot_token = Self::credentials_identity_token(&snapshot.credentials).ok()?;
-            (snapshot_token == current_token).then(|| (name.clone(), snapshot))
+            let token = Self::credentials_identity_token(&snapshot.credentials).ok()?;
+            (&token == expected).then(|| (name.clone(), snapshot))
         })
     }
 
     fn load_current_runtime_auth(&self, registry: &ClaudeAuthRegistry) -> RuntimeAuthRead {
-        let credentials = self
-            .read_optional_json::<ClaudeCredentialsDocument>(&self.credentials_path())
-            .filter(|doc| doc.claude_ai_oauth.is_some());
-        let matched = credentials
+        let (credentials, credential_read) = match fs::read(self.credentials_path()) {
+            Ok(bytes) => match serde_json::from_slice::<ClaudeCredentialsDocument>(&bytes) {
+                Ok(document) if document.claude_ai_oauth.is_some() => {
+                    (Some(document), RuntimeCredentialRead::Detected)
+                }
+                _ => (None, RuntimeCredentialRead::Invalid),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (None, RuntimeCredentialRead::Missing)
+            }
+            Err(_) => (None, RuntimeCredentialRead::Unreadable),
+        };
+        let (matched, unique_credential_name) = credentials
             .as_ref()
-            .and_then(|document| self.find_matching_snapshot(registry, document));
+            .map(|doc| {
+                let mut matches = self.matching_snapshots(registry, doc);
+                let first = matches.next();
+                let unique = first
+                    .as_ref()
+                    .filter(|_| matches.next().is_none())
+                    .map(|(name, _)| name.clone());
+                (first, unique)
+            })
+            .unwrap_or_default();
         let matched_account_name = matched.as_ref().map(|(name, _)| name.clone());
         let fallback_metadata = matched.is_none().then(|| {
             self.read_optional_json::<ClaudeMetadataDocument>(&self.runtime_paths.state_file)
@@ -728,6 +786,8 @@ impl ClaudeAuthService {
         let usable = info.is_some();
 
         RuntimeAuthRead {
+            unique_credential_name,
+            credential_read,
             info,
             usable,
             matched_account_name,
@@ -799,6 +859,8 @@ impl ClaudeAuthService {
         };
 
         Ok(ClaudeAuthReadSnapshot {
+            credential_read: runtime.credential_read,
+            unique_credential_name: runtime.unique_credential_name,
             login_state,
             current_info: runtime.info,
             registry,
@@ -999,8 +1061,20 @@ impl ClaudeAuthService {
     }
 
     pub fn get_runtime_summary(&self) -> Result<ClaudeRuntimeSummary> {
+        if !self.read_process_environment && self.profile_paths.is_none() {
+            return Err(CcrError::ConfigError(
+                "Captured Claude profile paths are required".into(),
+            ));
+        }
         let snapshot = self.read_auth_snapshot()?;
-        let platform = ClaudePlatform::new()?;
+        let platform = match &self.profile_paths {
+            Some(paths) => ClaudePlatform::from_parts(
+                paths.clone(),
+                self.settings_manager(),
+                self.lock_dir.clone(),
+            ),
+            None => ClaudePlatform::new()?,
+        };
         let current_profile_name = platform.get_current_profile()?;
         let settings_has_managed_overrides = self.load_settings()?.has_managed_overrides();
 
@@ -1220,7 +1294,10 @@ mod tests {
 
         #[cfg(not(target_os = "macos"))]
         fn write_profiles(&self, content: &str) {
-            fs::write(self.service.profiles_path(), content).unwrap();
+            let path = self.service.profiles_path();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, content).unwrap();
+            crate::application::migrate_profile_catalogs().unwrap();
         }
 
         fn write_state(&self, value: JsonValue) {
@@ -1295,6 +1372,9 @@ mod tests {
 
     #[test]
     fn claude_config_dir_controls_auth_runtime_paths() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         let mut home = TestHome::new_with_home_env();
         let config_dir = home.home().join("claude-custom");
         home.set_env("CLAUDE_CONFIG_DIR", config_dir.as_os_str());
@@ -1316,6 +1396,109 @@ mod tests {
             service.runtime_paths.backups_dir,
             config_dir.join("backups")
         );
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn captured_auth_can_ignore_process_credentials_while_retaining_file_evidence() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
+        let mut env = TestEnv::new();
+        env.set_env("ANTHROPIC_API_KEY", "synthetic-inherited-secret");
+        env.write_settings(json!({"env":{"ANTHROPIC_AUTH_TOKEN":"synthetic-file-secret"}}));
+        let normal = env.service.diagnose_auth_sources().unwrap();
+        assert!(
+            normal
+                .observations
+                .iter()
+                .any(|source| source.location == ClaudeAuthSourceLocation::ProcessEnv)
+        );
+        let isolated = env
+            .service
+            .with_process_environment(false)
+            .diagnose_auth_sources()
+            .unwrap();
+        assert!(
+            !isolated
+                .observations
+                .iter()
+                .any(|source| source.location == ClaudeAuthSourceLocation::ProcessEnv)
+        );
+        assert!(
+            isolated
+                .observations
+                .iter()
+                .any(|source| source.location == ClaudeAuthSourceLocation::SettingsEnv)
+        );
+        assert!(!format!("{isolated:?}").contains("synthetic-inherited-secret"));
+        assert!(!format!("{isolated:?}").contains("synthetic-file-secret"));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn captured_auth_summary_uses_bound_profiles_and_refuses_an_unbound_fixture() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
+        let mut env = TestEnv::new();
+        let root = env.home.root().to_path_buf();
+        let platform_dir = root.join("platforms/claude");
+        let paths = PlatformPaths {
+            root: root.clone(),
+            registry_file: root.join("config.toml"),
+            profiles_file: platform_dir.join("profiles.toml"),
+            settings_file: platform_dir.join("settings.json"),
+            history_file: root.join("history/claude.json"),
+            backups_dir: root.join("backups/claude"),
+            platform_dir,
+        };
+        let mut config = ccr_config::CcsConfig {
+            default_config: "captured-profile".into(),
+            current_config: "captured-profile".into(),
+            settings: Default::default(),
+            sections: Default::default(),
+        };
+        config.sections.insert(
+            "captured-profile".into(),
+            ccr_config::ConfigSection {
+                provider: Some("captured-provider".into()),
+                base_url: Some("https://synthetic.invalid".into()),
+                auth_token: Some(ccr_core::Secret::new("synthetic-captured-key")),
+                ..Default::default()
+            },
+        );
+        ccr_config::ConfigManager::new(&paths.profiles_file)
+            .save(&config)
+            .unwrap();
+        let trap = root.join("ambient-root-is-a-file");
+        fs::write(&trap, b"synthetic ambient trap").unwrap();
+        env.home.set_env("CCR_ROOT", trap.as_os_str());
+        env.set_env("ANTHROPIC_API_KEY", "synthetic-inherited-secret");
+        let service = env.service.with_process_environment(false);
+        assert!(
+            matches!(service.get_runtime_summary(),Err(CcrError::ConfigError(message)) if message=="Captured Claude profile paths are required")
+        );
+        let summary = service
+            .with_profile_paths(paths)
+            .get_runtime_summary()
+            .unwrap();
+        assert_eq!(
+            summary.current_profile_name.as_deref(),
+            Some("captured-profile")
+        );
+        assert_eq!(
+            summary.current_profile_provider.as_deref(),
+            Some("captured-provider")
+        );
+        assert!(
+            !summary
+                .auth_diagnosis
+                .observations
+                .iter()
+                .any(|source| source.location == ClaudeAuthSourceLocation::ProcessEnv)
+        );
+        assert_eq!(fs::read(trap).unwrap(), b"synthetic ambient trap");
     }
 
     #[test]

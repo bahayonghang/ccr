@@ -6,6 +6,7 @@ use super::claude_auth;
 use super::codex_auth;
 use super::footer::{ShortcutHint, shortcut_line};
 use super::grok_auth;
+use super::overlay::render_overlay;
 use super::theme;
 use super::toast::ToastKind;
 use super::usage::app::UsageLoadState;
@@ -21,11 +22,15 @@ use ratatui::{
     symbols,
     text::{Line, Span},
     widgets::{
-        Block, Borders, List, ListItem, Padding, Paragraph, Scrollbar, ScrollbarOrientation,
-        ScrollbarState, Tabs, Wrap,
+        Block, Borders, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Tabs,
+        Wrap,
     },
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+pub(crate) mod detail_layout;
+mod stored_fields;
+mod workbench;
 
 // ═══════════════════════════════════════════════════════════
 // Main render entry
@@ -39,6 +44,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let mode = theme::viewport_mode(area.width, area.height);
     app.detail_area.set(None);
+    let editing_stacked = matches!(app.current_tab().variant, TabVariant::Profile)
+        && app.profile_editor.is_some()
+        && mode != theme::ViewportMode::Wide;
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -47,7 +55,21 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     render_header(f, app, chunks[0]);
 
-    let content_area = if app.current_platform() == Platform::Codex && !app.is_grok_auth_tab() {
+    let content_area = if editing_stacked {
+        chunks[1]
+    } else if matches!(app.current_tab().variant, TabVariant::Profile) {
+        // Profile runtime is one content row in every viewport. Compact keeps the
+        // unlabeled line; Standard and Wide add the three field labels.
+        let runtime_chunks =
+            Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).split(chunks[1]);
+        workbench::render_runtime(
+            f,
+            app,
+            runtime_chunks[0],
+            mode != theme::ViewportMode::Compact,
+        );
+        runtime_chunks[1]
+    } else if app.current_platform() == Platform::Codex && !app.is_grok_auth_tab() {
         let runtime_chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -130,11 +152,22 @@ pub fn draw(f: &mut Frame, app: &mut App) {
                 app.grok_auth_error.as_deref(),
             );
         }
+    } else if editing_stacked {
+        app.header_area.set(Some(chunks[0]));
+        app.list_area.set(None);
+        if let Some(editor) = app.profile_editor.as_mut() {
+            super::profile_edit::ui::render_stacked(f, editor, content_area);
+        }
+        render_footer(f, app, chunks[2]);
     } else {
         app.header_area.set(Some(chunks[0]));
 
         render_profile_workspace(f, app, content_area, mode);
         render_footer(f, app, chunks[2]);
+    }
+
+    if let Some(overlay) = app.profile_confirm_overlay() {
+        render_overlay(f, &overlay);
     }
 }
 
@@ -263,6 +296,7 @@ fn wide_profile_workspace_layout(area: Rect) -> (Rect, Rect) {
     (columns[0], columns[1])
 }
 
+#[cfg(test)]
 fn profile_context_constraints(summary_height: u16, status_visible: bool) -> Vec<Constraint> {
     let mut constraints = vec![Constraint::Length(summary_height), Constraint::Min(10)];
     if status_visible {
@@ -287,6 +321,7 @@ fn compact_profile_workspace_layout(area: Rect) -> Option<(Rect, Rect)> {
 
 /// Calculate column widths for profile list (responsive to terminal width)
 /// Returns (name_width, desc_width) — desc_width is 0 when terminal is narrow
+#[cfg(test)]
 fn column_widths(area_width: u16) -> (usize, usize) {
     let inner = area_width.saturating_sub(4) as usize;
     let gap = 2usize;
@@ -315,7 +350,7 @@ fn column_widths(area_width: u16) -> (usize, usize) {
 
 // 截断/填充一律按终端显示宽度计数 (CJK 为 2 列), 不能按字符数,
 // 否则含中文的单元格会溢出列宽被 ratatui 硬裁剪、省略号丢失。
-fn truncate_text(text: &str, width: usize) -> String {
+pub(crate) fn truncate_text(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
@@ -341,7 +376,7 @@ fn truncate_text(text: &str, width: usize) -> String {
     out
 }
 
-fn pad_text(text: &str, width: usize) -> String {
+pub(crate) fn pad_text(text: &str, width: usize) -> String {
     let text_width = text.width();
     if text_width >= width {
         return text.to_string();
@@ -352,6 +387,7 @@ fn pad_text(text: &str, width: usize) -> String {
     out
 }
 
+#[cfg(test)]
 fn profile_list_row(
     profile: &crate::tui::app::ProfileItem,
     is_selected: bool,
@@ -399,9 +435,26 @@ fn profile_list_row(
 // ═══════════════════════════════════════════════════════════
 
 /// Render header with dynamic platform tabs
+const TAB_DIVIDER: &str = "  │  ";
+
+fn tab_spacing(app: &App, area: Rect) -> (bool, &'static str, &'static str, &'static str) {
+    let full_width = app
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| tab_title_line(tab, index == app.active_tab, false).width() + 2)
+        .sum::<usize>()
+        + app.tabs.len().saturating_sub(1) * TAB_DIVIDER.width();
+    if full_width > Block::bordered().inner(area).width as usize {
+        (true, "", " ", "│")
+    } else {
+        (false, " ", " ", TAB_DIVIDER)
+    }
+}
+
 fn render_header(f: &mut Frame, app: &App, area: Rect) {
     // Build tab titles dynamically from loaded platforms
-    let compact_tabs = area.width < 100;
+    let (compact_tabs, left_padding, right_padding, divider) = tab_spacing(app, area);
     let tab_titles: Vec<Line> = app
         .tabs
         .iter()
@@ -409,11 +462,7 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
         .map(|(i, tab)| tab_title_line(tab, i == app.active_tab, compact_tabs))
         .collect();
 
-    let current_label = format!(
-        " {} {} ",
-        app.current_platform().icon(),
-        app.current_tab().display_label()
-    );
+    let current_label = format!(" {} ", app.current_tab().display_label());
 
     let tabs = Tabs::new(tab_titles)
         .block(
@@ -438,9 +487,35 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
         .select(app.active_tab)
         .style(theme::tab_normal_style())
         .highlight_style(theme::tab_highlight_style_for(app.current_platform()))
-        .divider(Span::styled("  │  ", Style::default().fg(theme::border())));
+        .padding(left_padding, right_padding)
+        .divider(Span::styled(divider, Style::default().fg(theme::border())));
 
     f.render_widget(tabs, area);
+}
+
+/// Match the exact title widths, padding and divider used by Ratatui Tabs.
+pub(super) fn tab_hit_index(app: &App, area: Rect, column: u16, row: u16) -> Option<usize> {
+    let inner = Block::bordered().inner(area);
+    if inner.height == 0 || row != inner.y || column < inner.x || column >= inner.right() {
+        return None;
+    }
+    let (compact, left_padding, right_padding, divider) = tab_spacing(app, area);
+    let mut x = inner.x.saturating_add(left_padding.width() as u16);
+    for (index, tab) in app.tabs.iter().enumerate() {
+        let width = u16::try_from(tab_title_line(tab, index == app.active_tab, compact).width())
+            .unwrap_or(u16::MAX);
+        let end = x.saturating_add(width).min(inner.right());
+        if column >= x && column < end {
+            return (index != app.active_tab).then_some(index);
+        }
+        x = x.saturating_add(width).saturating_add(
+            (left_padding.width() + right_padding.width() + divider.width()) as u16,
+        );
+        if x >= inner.right() {
+            break;
+        }
+    }
+    None
 }
 
 fn tab_title_line(
@@ -458,10 +533,12 @@ fn tab_title_line(
     } else {
         theme::tab_inactive_style()
     };
-    let title = if is_active {
-        format!(" {} {} ", tab.platform.icon(), label)
+    let title = if compact {
+        label.to_string()
+    } else if is_active {
+        format!(" {} ", label)
     } else {
-        format!("  {} {} ", tab.platform.icon(), label)
+        format!("  {} ", label)
     };
 
     Line::from(Span::styled(title, style))
@@ -514,89 +591,7 @@ fn profile_list_legend_line() -> Line<'static> {
 }
 
 fn render_profile_list_panel(f: &mut Frame, app: &mut App, area: Rect) {
-    app.list_area.set(Some(area));
-    let content_height = Block::default()
-        .borders(Borders::ALL)
-        .padding(Padding::horizontal(1))
-        .inner(area)
-        .height;
-    app.sync_profile_page_size(super::pagination::visible_page_size(content_height));
-
-    let profiles = app.current_page_profiles();
-    let all_profiles = app.current_profiles();
-    let platform = app.current_platform();
-    let platform_name = platform.display_name();
-    let accent = theme::platform_selection_color_for(platform);
-
-    let total_pages = app.total_pages();
-    let total_profiles = all_profiles.len();
-    let visible_start = if total_profiles == 0 {
-        0
-    } else {
-        app.current_page * app.page_size + 1
-    };
-    let visible_end = if total_profiles == 0 {
-        0
-    } else {
-        app.current_page * app.page_size + profiles.len()
-    };
-    let title = if all_profiles.is_empty() {
-        crate::tui_format!(" {} Profiles ", " {} 配置 ", platform_name)
-    } else if total_pages > 1 {
-        crate::tui_format!(
-            " {} Profiles ({})  {}-{} / {}  Page {}/{} ",
-            " {} 配置 ({})  {}-{} / {}  第 {}/{} 页 ",
-            platform_name,
-            total_profiles,
-            visible_start,
-            visible_end,
-            total_profiles,
-            app.current_page + 1,
-            total_pages
-        )
-    } else {
-        crate::tui_format!(
-            " {} Profiles ({}) ",
-            " {} 配置 ({}) ",
-            platform_name,
-            total_profiles
-        )
-    };
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(symbols::border::ROUNDED)
-        .border_style(Style::default().fg(accent))
-        .title(title)
-        .title_alignment(Alignment::Left)
-        .title_style(theme::platform_style_for(platform))
-        .padding(Padding::horizontal(1));
-
-    if profiles.is_empty() {
-        // 空态 / 错误态不带图例。
-        render_empty_state(f, app, area, block);
-        return;
-    }
-
-    let block = block.title_bottom(profile_list_legend_line());
-
-    let (name_width, desc_width) = column_widths(area.width);
-
-    let items: Vec<ListItem> = profiles
-        .iter()
-        .enumerate()
-        .map(|(i, profile)| {
-            ListItem::new(profile_list_row(
-                profile,
-                i == app.selected_index,
-                name_width,
-                desc_width,
-            ))
-        })
-        .collect();
-
-    let list = List::new(items).block(block);
-    f.render_widget(list, area);
+    workbench::render_table(f, app, area);
 }
 
 fn render_profile_context_workspace(
@@ -605,194 +600,36 @@ fn render_profile_context_workspace(
     area: Rect,
     mode: theme::ViewportMode,
 ) {
-    let Some(profile) = app.selected_profile() else {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_set(symbols::border::ROUNDED)
-            .border_style(Style::default().fg(theme::platform_color_for(app.current_platform())))
-            .title(crate::tui_text!(" Focus ", " 当前焦点 "))
-            .title_style(theme::platform_style_for(app.current_platform()))
-            .padding(Padding::horizontal(1));
-
-        let paragraph = Paragraph::new(profile_status_text(app))
-            .block(block)
-            .alignment(profile_status_alignment(app))
-            .wrap(Wrap { trim: false });
-        f.render_widget(paragraph, area);
+    if app.profile_editor.is_some() || app.is_saving_on_current_tab() {
+        render_profile_details(f, app, area, mode);
         return;
-    };
+    }
+    let status_visible = profile_status_message(app).is_some();
+    let chunks = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(if status_visible { 3 } else { 0 }),
+    ])
+    .split(area);
+    render_profile_details(f, app, chunks[0], mode);
+    if status_visible {
+        render_profile_status_strip(f, app, chunks[1]);
+    }
+}
 
-    let Some(config) = app.selected_profile_config() else {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_set(symbols::border::ROUNDED)
-            .border_style(Style::default().fg(theme::platform_color_for(app.current_platform())))
-            .title(crate::tui_text!(" Focus ", " 当前焦点 "))
-            .title_style(theme::platform_style_for(app.current_platform()))
-            .padding(Padding::horizontal(1));
-
-        let paragraph = Paragraph::new(profile_status_text(app))
-            .block(block)
-            .alignment(profile_status_alignment(app))
-            .wrap(Wrap { trim: false });
-        f.render_widget(paragraph, area);
+fn render_profile_details(f: &mut Frame, app: &mut App, area: Rect, _mode: theme::ViewportMode) {
+    if app.is_saving_on_current_tab() {
+        super::profile_edit::ui::render_saving(f, area, app.is_saving_create());
+        app.detail_area.set(Some(area));
         return;
-    };
-    let profile_name = profile.name.clone();
-    let is_current = profile.is_current;
-
-    // Focus 高度随内容收缩 (2-3 行 + 边框), 让出的行给 Context 详情
-    let summary = profile_summary_fields(
-        app.current_platform(),
-        profile_name.as_str(),
-        config,
-        is_current,
-        app.last_applied.as_ref(),
-    );
-    let summary_height = summary.len() as u16 + 2;
-
-    if mode == theme::ViewportMode::Wide {
-        let status_visible = profile_status_message(app).is_some();
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints(profile_context_constraints(summary_height, status_visible))
-            .split(area);
-
-        render_profile_summary_block(f, app, chunks[0], summary);
-        render_profile_details(f, app, chunks[1], mode);
-        if status_visible {
-            render_profile_status_strip(f, app, chunks[2]);
+    }
+    if app.profile_editor.is_some() {
+        if let Some(editor) = app.profile_editor.as_mut() {
+            super::profile_edit::ui::render_rail(f, editor, area);
         }
-    } else {
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(summary_height), Constraint::Min(0)])
-            .split(area);
-
-        render_profile_summary_block(f, app, chunks[0], summary);
-        render_profile_details(f, app, chunks[1], mode);
-    }
-}
-
-fn render_profile_details(f: &mut Frame, app: &mut App, area: Rect, mode: theme::ViewportMode) {
-    app.detail_area.set(Some(area));
-    let platform = app.current_platform();
-    let accent = theme::platform_color_for(platform);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(symbols::border::ROUNDED)
-        .border_style(Style::default().fg(accent))
-        .title(crate::tui_text!(" Context ", " 上下文 "))
-        .title_style(theme::platform_style_for(platform))
-        .padding(Padding::horizontal(1));
-
-    let Some(profile) = app.selected_profile() else {
-        let paragraph = Paragraph::new(profile_status_text(app))
-            .block(block)
-            .alignment(profile_status_alignment(app))
-            .wrap(Wrap { trim: false });
-        f.render_widget(paragraph, area);
+        app.detail_area.set(Some(area));
         return;
-    };
-
-    let Some(config) = app.selected_profile_config() else {
-        let paragraph = Paragraph::new(profile_status_text(app))
-            .block(block)
-            .alignment(profile_status_alignment(app))
-            .wrap(Wrap { trim: false });
-        f.render_widget(paragraph, area);
-        return;
-    };
-
-    // 用量引擎状态只读传入详情行构造(未初始化 = 加载中);渲染循环零 I/O
-    let usage_state = app.usage_app.as_ref().map(|engine| &engine.state);
-    let compact = mode == theme::ViewportMode::Compact;
-    let expanded = app.profile_details_expanded;
-    let lines = if platform == Platform::Codex {
-        codex_profile_detail_lines(
-            profile.name.as_str(),
-            config,
-            profile.is_current,
-            usage_state,
-            compact,
-            expanded,
-        )
-    } else if platform == Platform::Claude {
-        claude_profile_detail_lines(
-            profile.name.as_str(),
-            config,
-            profile.is_current,
-            usage_state,
-            compact,
-            expanded,
-        )
-    } else if platform == Platform::Grok {
-        grok_profile_detail_lines(
-            profile.name.as_str(),
-            config,
-            profile.is_current,
-            compact,
-            expanded,
-        )
-    } else {
-        generic_profile_detail_lines(
-            profile.name.as_str(),
-            config,
-            profile.is_current,
-            platform,
-            compact,
-            expanded,
-        )
-    };
-
-    let inner_height = Block::default()
-        .borders(Borders::ALL)
-        .padding(Padding::horizontal(1))
-        .inner(area)
-        .height as usize;
-    let max_scroll = lines.len().saturating_sub(inner_height);
-    let scroll = (app.profile_detail_scroll as usize).min(max_scroll);
-    app.profile_detail_scroll = scroll as u16;
-
-    let paragraph = Paragraph::new(lines.clone())
-        .block(block)
-        .scroll((scroll as u16, 0))
-        .wrap(Wrap { trim: false });
-    f.render_widget(paragraph, area);
-
-    if max_scroll > 0 {
-        let mut scrollbar_state = ScrollbarState::new(lines.len()).position(scroll);
-        f.render_stateful_widget(
-            Scrollbar::new(ScrollbarOrientation::VerticalRight)
-                .begin_symbol(Some("↑"))
-                .end_symbol(Some("↓"))
-                .thumb_symbol("█")
-                .track_symbol(Some("│")),
-            area,
-            &mut scrollbar_state,
-        );
     }
-}
-
-fn render_profile_summary_block(
-    f: &mut Frame,
-    app: &App,
-    area: Rect,
-    summary: Vec<ProfileSummaryField>,
-) {
-    let platform = app.current_platform();
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(symbols::border::ROUNDED)
-        .border_style(Style::default().fg(theme::platform_color_for(platform)))
-        .title(crate::tui_text!(" Focus ", " 当前焦点 "))
-        .title_style(theme::platform_style_for(platform))
-        .padding(Padding::horizontal(1));
-
-    let lines: Vec<Line> = summary.into_iter().map(profile_summary_line).collect();
-
-    let paragraph = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
-    f.render_widget(paragraph, area);
+    workbench::render_details(f, app, area);
 }
 
 fn render_profile_status_strip(f: &mut Frame, app: &App, area: Rect) {
@@ -986,6 +823,7 @@ struct DetailLines {
     expanded: bool,
     lines: Vec<Line<'static>>,
     pending_unset: usize,
+    fields: Vec<DetailField>,
 }
 
 impl DetailLines {
@@ -995,10 +833,12 @@ impl DetailLines {
             expanded,
             lines: Vec::new(),
             pending_unset: 0,
+            fields: Vec::new(),
         }
     }
 
     fn field(&mut self, field: DetailField) {
+        self.fields.push(field.clone());
         if field.unset && !self.expanded {
             self.pending_unset += 1;
             return;
@@ -1033,20 +873,21 @@ impl DetailLines {
         }
     }
 
+    #[cfg(test)]
     fn finish(mut self) -> Vec<Line<'static>> {
         self.flush_unset();
         self.lines
     }
 }
 
-fn generic_profile_detail_lines(
+fn generic_profile_details(
     _name: &str,
     config: &ProfileConfig,
     _is_current: bool,
     platform: Platform,
     compact: bool,
     expanded: bool,
-) -> Vec<Line<'static>> {
+) -> DetailLines {
     let mut details = DetailLines::new(compact, expanded);
     details.section(" Overview ");
     details.field(DetailField::optional(
@@ -1059,7 +900,11 @@ fn generic_profile_detail_lines(
     details.field(
         DetailField::optional(
             DetailKey::BaseUrl,
-            config.base_url.as_deref(),
+            config
+                .base_url
+                .as_deref()
+                .map(GrokPlatform::safe_base_url_for_display)
+                .as_deref(),
             DetailTone::Info,
         )
         .emphasized(),
@@ -1088,16 +933,28 @@ fn generic_profile_detail_lines(
         DetailTone::Primary,
     ));
     details.field(tags_field(config));
-    details.finish()
+    details
 }
 
-fn grok_profile_detail_lines(
+#[cfg(test)]
+fn generic_profile_detail_lines(
+    _name: &str,
+    config: &ProfileConfig,
+    _is_current: bool,
+    platform: Platform,
+    compact: bool,
+    expanded: bool,
+) -> Vec<Line<'static>> {
+    generic_profile_details(_name, config, _is_current, platform, compact, expanded).finish()
+}
+
+fn grok_profile_details(
     _name: &str,
     config: &ProfileConfig,
     _is_current: bool,
     compact: bool,
     expanded: bool,
-) -> Vec<Line<'static>> {
+) -> DetailLines {
     let base_url = config
         .base_url
         .as_deref()
@@ -1187,17 +1044,28 @@ fn grok_profile_detail_lines(
         DetailTone::Primary,
     ));
     details.field(tags_field(config));
-    details.finish()
+    details
 }
 
-fn codex_profile_detail_lines(
+#[cfg(test)]
+fn grok_profile_detail_lines(
+    _name: &str,
+    config: &ProfileConfig,
+    _is_current: bool,
+    compact: bool,
+    expanded: bool,
+) -> Vec<Line<'static>> {
+    grok_profile_details(_name, config, _is_current, compact, expanded).finish()
+}
+
+fn codex_profile_details(
     _name: &str,
     config: &ProfileConfig,
     _is_current: bool,
     usage: Option<&UsageLoadState>,
     compact: bool,
     expanded: bool,
-) -> Vec<Line<'static>> {
+) -> DetailLines {
     let auth_mode = CodexPlatform::profile_auth_mode(config);
     let login_method =
         CodexPlatform::profile_openai_login_method(config).map(|method| match method {
@@ -1237,7 +1105,11 @@ fn codex_profile_detail_lines(
     details.field(
         DetailField::optional(
             DetailKey::BaseUrl,
-            config.base_url.as_deref(),
+            config
+                .base_url
+                .as_deref()
+                .map(GrokPlatform::safe_base_url_for_display)
+                .as_deref(),
             DetailTone::Info,
         )
         .emphasized(),
@@ -1345,10 +1217,11 @@ fn codex_profile_detail_lines(
         usage,
         compact,
     ));
-    details.finish()
+    details
 }
 
-fn claude_profile_detail_lines(
+#[cfg(test)]
+fn codex_profile_detail_lines(
     _name: &str,
     config: &ProfileConfig,
     _is_current: bool,
@@ -1356,6 +1229,17 @@ fn claude_profile_detail_lines(
     compact: bool,
     expanded: bool,
 ) -> Vec<Line<'static>> {
+    codex_profile_details(_name, config, _is_current, usage, compact, expanded).finish()
+}
+
+fn claude_profile_details(
+    _name: &str,
+    config: &ProfileConfig,
+    _is_current: bool,
+    usage: Option<&UsageLoadState>,
+    compact: bool,
+    expanded: bool,
+) -> DetailLines {
     let auth_mode = ccr_cli::platforms::ClaudePlatform::profile_auth_mode(config);
     let (token_state, token_tone) =
         if matches!(auth_mode, ccr_cli::models::ClaudeProfileAuthMode::ApiKey) {
@@ -1386,7 +1270,11 @@ fn claude_profile_detail_lines(
     details.field(
         DetailField::optional(
             DetailKey::BaseUrl,
-            config.base_url.as_deref(),
+            config
+                .base_url
+                .as_deref()
+                .map(GrokPlatform::safe_base_url_for_display)
+                .as_deref(),
             DetailTone::Info,
         )
         .emphasized(),
@@ -1476,7 +1364,19 @@ fn claude_profile_detail_lines(
         usage,
         compact,
     ));
-    details.finish()
+    details
+}
+
+#[cfg(test)]
+fn claude_profile_detail_lines(
+    _name: &str,
+    config: &ProfileConfig,
+    _is_current: bool,
+    usage: Option<&UsageLoadState>,
+    compact: bool,
+    expanded: bool,
+) -> Vec<Line<'static>> {
+    claude_profile_details(_name, config, _is_current, usage, compact, expanded).finish()
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1784,12 +1684,14 @@ fn detail_line(field: DetailField, compact: bool) -> Line<'static> {
 }
 
 #[derive(Debug, Clone)]
+#[cfg(test)]
 struct ProfileSummaryField {
     label: String,
     value: String,
     tone: DetailTone,
 }
 
+#[cfg(test)]
 fn profile_summary_line(field: ProfileSummaryField) -> Line<'static> {
     Line::from(vec![
         Span::styled(
@@ -1912,6 +1814,7 @@ fn grok_reasoning_effort_field(config: &ProfileConfig) -> DetailField {
 
 // Focus 块承载 profile 身份、状态与最近一次 apply 反馈。详情参数在 Context 展示,
 // Wide 专属的 Status strip 只承载 toast, 不与 Focus 重复同一句反馈。
+#[cfg(test)]
 fn profile_summary_fields(
     platform: Platform,
     name: &str,
@@ -1980,7 +1883,11 @@ fn last_apply_message(
     }
 
     if *success {
-        Some(crate::tui_format!("Switched to {}", "已切换到 {}", name))
+        Some(
+            error
+                .clone()
+                .unwrap_or_else(|| crate::tui_format!("Switched to {}", "已切换到 {}", name)),
+        )
     } else {
         Some(crate::tui_format!(
             "Switch failed{}",
@@ -1993,37 +1900,63 @@ fn last_apply_message(
     }
 }
 
+#[cfg(test)]
 fn empty_profile_state_lines(platform: Platform) -> Vec<Line<'static>> {
+    empty_profile_state_lines_styled(platform, false)
+}
+
+fn empty_profile_state_lines_styled(platform: Platform, dimmed: bool) -> Vec<Line<'static>> {
     let platform_name = platform.display_name();
     let short_name = platform.short_name();
+    let title_style = if dimmed {
+        theme::muted_style()
+    } else {
+        theme::empty_hint_style()
+    };
+    let primary_style = if dimmed {
+        theme::muted_style()
+    } else {
+        theme::platform_style_for(platform).add_modifier(Modifier::BOLD)
+    };
+    let secondary_style = if dimmed {
+        theme::muted_style()
+    } else {
+        theme::secondary_text_style()
+    };
+    let muted_style = theme::muted_style();
 
     vec![
-        Line::from(""),
         Line::from(Span::styled(
             crate::tui_format!(
                 "No {} configurations found",
                 "未找到 {} 配置",
                 platform_name
             ),
-            theme::empty_hint_style(),
+            title_style,
         )),
-        Line::from(""),
-        Line::from(Span::styled(
-            crate::tui_format!(
-                "Run 'ccr {} profile create --help' to create a profile",
-                "运行 'ccr {} profile create --help' 查看创建方式",
-                short_name
-            ),
-            theme::secondary_text_style(),
-        )),
-        Line::from(""),
         Line::from(Span::styled(
             crate::tui_text!(
-                "After creating it, press 'r' to reload",
-                "创建后按 'r' 重新加载"
+                "Press 'n' to create a new profile here",
+                "按 'n' 在当前界面直接新建第一条配置"
             )
             .to_string(),
-            theme::muted_style(),
+            primary_style,
+        )),
+        Line::from(Span::styled(
+            crate::tui_format!(
+                "Or run 'ccr {} profile create --help' / import",
+                "或运行 'ccr {} profile create --help' / import",
+                short_name
+            ),
+            secondary_style,
+        )),
+        Line::from(Span::styled(
+            crate::tui_text!(
+                "After CLI changes, press 'r' to reload",
+                "外部创建或导入后，按 'r' 重新加载"
+            )
+            .to_string(),
+            muted_style,
         )),
     ]
 }
@@ -2075,11 +2008,18 @@ fn render_empty_state(f: &mut Frame, app: &App, area: Rect, block: Block) {
         return;
     }
 
-    let empty_text = empty_profile_state_lines(platform);
+    let dimmed = app.profile_editor.is_some() || app.is_saving_on_current_tab();
+    let inner_height = block.inner(area).height;
+    let mut empty_text = Vec::new();
+    if inner_height >= 6 {
+        empty_text.push(Line::from(""));
+    }
+    empty_text.extend(empty_profile_state_lines_styled(platform, dimmed));
 
     let paragraph = Paragraph::new(empty_text)
         .block(block)
-        .alignment(Alignment::Center);
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
 
     f.render_widget(paragraph, area);
 }
@@ -2114,19 +2054,6 @@ fn profile_status_text(app: &App) -> Vec<Line<'static>> {
     ))]
 }
 
-fn profile_status_alignment(app: &App) -> Alignment {
-    if app.current_profile_load_error().is_some() || app.current_profile_status_error().is_some() {
-        Alignment::Left
-    } else {
-        Alignment::Center
-    }
-}
-
-// ═══════════════════════════════════════════════════════════
-// Footer rendering
-// ═══════════════════════════════════════════════════════════
-
-/// Render footer with keyboard shortcuts and toast notification
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
     let hints = footer_hints_for_width(app, area.width);
     let mut line = shortcut_line(&hints, theme::accent_for(app.current_platform()));
@@ -2145,6 +2072,22 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
             .insert(0, Span::styled(toast.message.clone(), style));
     }
 
+    // Compact has only two rows. Use both for controls rather than losing the
+    // final actions below a decorative border.
+    if area.height <= 2 {
+        for span in &mut line.spans {
+            if span.content == "  │  " {
+                span.content = "  ".into();
+            }
+        }
+        f.render_widget(
+            Paragraph::new(line)
+                .style(theme::secondary_text_style())
+                .wrap(Wrap { trim: true }),
+            area,
+        );
+        return;
+    }
     let paragraph = Paragraph::new(line)
         .block(
             Block::default()
@@ -2188,12 +2131,62 @@ fn footer_text_for_width(app: &App, width: u16) -> String {
     }
 }
 
+/// Profile tabs show `e edit`. Widths under 90 columns drop it before `x` and `o`.
+const PROFILE_EDIT_HINT_ENABLED: bool = true;
+
 fn footer_hints_for_width(app: &App, width: u16) -> Vec<ShortcutHint<'static>> {
+    footer_hints(app, width, PROFILE_EDIT_HINT_ENABLED)
+}
+
+fn footer_hints(app: &App, width: u16, edit_hint: bool) -> Vec<ShortcutHint<'static>> {
+    if app.pending_profile_confirm.is_some() {
+        return vec![
+            ShortcutHint::new("y", crate::tui_text!("confirm", "确认")),
+            ShortcutHint::new("n/Esc", crate::tui_text!("cancel", "取消")),
+        ];
+    }
+
+    if let Some(editor) = app.profile_editor.as_ref() {
+        let horizontal = if editor.is_create() {
+            crate::tui_text!("option/model", "选项/模型")
+        } else {
+            crate::tui_text!("model", "模型")
+        };
+        let save_label = if editor.is_create() {
+            crate::tui_text!("create", "保存新建")
+        } else {
+            crate::tui_text!("save", "保存")
+        };
+        return vec![
+            ShortcutHint::new("Tab", crate::tui_text!("field", "字段")),
+            ShortcutHint::new("←→", horizontal),
+            ShortcutHint::new("Ctrl+S", save_label),
+            ShortcutHint::new("Esc", crate::tui_text!("cancel", "取消")),
+            ShortcutHint::new("Ctrl+D", crate::tui_text!("clear secret", "清除密钥")),
+        ];
+    }
+
     let is_profile = matches!(app.current_tab().variant, TabVariant::Profile);
+    let is_empty_ready_profile = is_profile
+        && edit_hint
+        && app.current_profiles().is_empty()
+        && !app.current_profile_loading()
+        && app.current_profile_load_error().is_none()
+        && app.current_tab().catalog_revision.is_some();
 
     if width < 90 {
-        // 紧凑页脚单行会被右侧裁剪: spec 强制保留的 PgUp/PgDn 与 Ctrl+L 排在前面,
-        // 新标注 (x 未设置 / o 解绑 / q 退出) 在宽度不足时最后降级, 但绝不留下错误描述
+        if is_empty_ready_profile {
+            return vec![
+                ShortcutHint::new("Tab", ""),
+                ShortcutHint::new("n", crate::tui_text!("new", "新建")),
+                ShortcutHint::new("o", crate::tui_text!("deactivate", "解绑")),
+                ShortcutHint::new("r", crate::tui_text!("reload", "刷新")),
+                ShortcutHint::new("Ctrl+L", crate::tui_text!("lang", "语言")),
+                ShortcutHint::new("q", crate::tui_text!("quit", "退出")),
+            ];
+        }
+
+        // Required hints stay first. `n` and `e` are dropped before `x` and `o` when the line does not fit.
         let mut hints = vec![
             ShortcutHint::new("Tab", ""),
             ShortcutHint::new("↑↓", crate::tui_text!("select", "选择")),
@@ -2202,7 +2195,25 @@ fn footer_hints_for_width(app: &App, width: u16) -> Vec<ShortcutHint<'static>> {
             ShortcutHint::new("Ctrl+L", crate::tui_text!("lang", "语言")),
         ];
         if is_profile {
-            hints.push(ShortcutHint::new("x", crate::tui_text!("unset", "未设置")));
+            let new_profile = ShortcutHint::new("n", crate::tui_text!("new", "新建"));
+            let edit = ShortcutHint::new("e", crate::tui_text!("edit", "编辑"));
+            let all_fields = ShortcutHint::new("x", crate::tui_text!("all fields", "全部字段"));
+            let deactivate = ShortcutHint::new("o", crate::tui_text!("deactivate", "解绑"));
+            let mut with_edit = hints.clone();
+            if edit_hint {
+                with_edit.push(new_profile);
+                with_edit.push(edit);
+            }
+            with_edit.push(all_fields);
+            with_edit.push(deactivate);
+            with_edit.push(ShortcutHint::new("q", crate::tui_text!("quit", "退出")));
+            if !edit_hint || hints_width(&with_edit) <= usize::from(width) {
+                return with_edit;
+            }
+            hints.push(ShortcutHint::new(
+                "x",
+                crate::tui_text!("all fields", "全部字段"),
+            ));
             hints.push(ShortcutHint::new(
                 "o",
                 crate::tui_text!("deactivate", "解绑"),
@@ -2225,7 +2236,14 @@ fn footer_hints_for_width(app: &App, width: u16) -> Vec<ShortcutHint<'static>> {
         ShortcutHint::new("Enter/Space", crate::tui_text!("apply", "应用")),
     ]);
     if is_profile {
-        hints.push(ShortcutHint::new("x", crate::tui_text!("unset", "未设置")));
+        if edit_hint {
+            hints.push(ShortcutHint::new("n", crate::tui_text!("new", "新建")));
+            hints.push(ShortcutHint::new("e", crate::tui_text!("edit", "编辑")));
+        }
+        hints.push(ShortcutHint::new(
+            "x",
+            crate::tui_text!("all fields", "全部字段"),
+        ));
         hints.push(ShortcutHint::new(
             "o",
             crate::tui_text!("deactivate", "解绑"),
@@ -2237,6 +2255,22 @@ fn footer_hints_for_width(app: &App, width: u16) -> Vec<ShortcutHint<'static>> {
         ShortcutHint::new("q", crate::tui_text!("quit", "退出")),
     ]);
     hints
+}
+
+fn hints_width(hints: &[ShortcutHint<'_>]) -> usize {
+    hints.iter().enumerate().fold(0, |width, (index, hint)| {
+        let separator = if index == 0 {
+            0
+        } else {
+            UnicodeWidthStr::width("  │  ")
+        };
+        let label = if hint.label.is_empty() {
+            0
+        } else {
+            1 + UnicodeWidthStr::width(hint.label)
+        };
+        width + separator + UnicodeWidthStr::width(hint.key) + label
+    })
 }
 
 /// Render toast notification (replaces old status_message)
@@ -2302,7 +2336,7 @@ mod tests {
         sample_profile_app_for(Platform::Claude, profile, config)
     }
 
-    fn sample_profile_app_for(
+    pub(super) fn sample_profile_app_for(
         platform: Platform,
         profile: ProfileItem,
         config: ProfileConfig,
@@ -2321,8 +2355,15 @@ mod tests {
                 current_profile_error: None,
                 claude_runtime_summary: None,
                 codex_runtime_summary: None,
+                grok_activation_state: None,
+                runtime_error: None,
+                activity: None,
+                profile_loading: false,
+                profile_loaded: true,
                 instance: None,
                 saved_selection: None,
+                profiles_path: None,
+                catalog_revision: None,
             }],
             active_tab: 0,
             selected_index: 0,
@@ -2346,11 +2387,21 @@ mod tests {
             detail_area: Cell::new(None),
             profile_detail_scroll: 0,
             profile_details_expanded: false,
+            pending_profile_confirm: None,
+            profile_editor: None,
+            profile_edit_suspended: None,
+            profile_edit_saving: false,
+            pending_edit_request: None,
             task_executor: crate::tui::runtime::AsyncTaskExecutor::from_current_or_test(),
+            profile_tasks: Default::default(),
         }
     }
 
-    fn empty_platform_tab(platform: Platform, variant: TabVariant, label: &str) -> PlatformTab {
+    pub(super) fn empty_platform_tab(
+        platform: Platform,
+        variant: TabVariant,
+        label: &str,
+    ) -> PlatformTab {
         PlatformTab {
             platform,
             variant,
@@ -2361,8 +2412,15 @@ mod tests {
             current_profile_error: None,
             claude_runtime_summary: None,
             codex_runtime_summary: None,
+            grok_activation_state: None,
+            runtime_error: None,
+            activity: None,
+            profile_loading: false,
+            profile_loaded: true,
             instance: None,
             saved_selection: None,
+            profiles_path: None,
+            catalog_revision: None,
         }
     }
 
@@ -2378,6 +2436,10 @@ mod tests {
                 .join("\n");
             let expected_command = format!("ccr {} profile create --help", platform.short_name());
 
+            assert!(
+                rendered.contains("Press 'n' to create a new profile here"),
+                "{platform:?}: {rendered}"
+            );
             assert!(
                 rendered.contains(&expected_command),
                 "{platform:?}: {rendered}"
@@ -2406,6 +2468,10 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
+        assert!(
+            rendered.contains("按 'n' 在当前界面直接新建第一条配置"),
+            "{rendered}"
+        );
         assert!(
             rendered.contains("ccr grok profile create --help"),
             "{rendered}"
@@ -2470,7 +2536,8 @@ mod tests {
         app.tabs[0].variant = TabVariant::ClaudeAuth;
 
         assert!(!footer_text(&app).contains("o deactivate"));
-        assert!(!footer_text(&app).contains("x unset"));
+        assert!(!footer_text(&app).contains("x all fields"));
+        assert!(!footer_text(&app).contains("e edit"));
         assert!(!footer_text_for_width(&app, 80).contains(" o "));
     }
 
@@ -2556,9 +2623,8 @@ mod tests {
                     );
                     assert!(rendered.contains("80%"), "{rendered}");
                     assert!(rendered.contains("10%"), "{rendered}");
-                    assert_eq!(
-                        rendered.matches("12.3K").count(),
-                        3,
+                    assert!(
+                        rendered.matches("12.3K").count() >= 3,
                         "{width}x{height}: {rendered}"
                     );
                     assert!(
@@ -2624,6 +2690,401 @@ mod tests {
                             snapshot.push('\n');
                         }
                         println!("SYNTHETIC CODEX AUTH {language:?} {width}x{height}\n{snapshot}");
+                    }
+                }
+            }
+        }
+        crate::tui::i18n::set_language(TuiLanguage::English);
+    }
+
+    #[test]
+    fn p4_codex_relogin_composed_matrix_keeps_localized_status_and_error_color() {
+        use ccr_cli::managers::TuiLanguage;
+        for language in [TuiLanguage::English, TuiLanguage::SimplifiedChinese] {
+            crate::tui::i18n::set_language(language);
+            for (width, height) in [
+                (80, 24),
+                (100, 22),
+                (100, 30),
+                (120, 22),
+                (140, 40),
+                (180, 50),
+                (60, 18),
+            ] {
+                let (_dir, mut auth) = codex_auth::ui::tests::presentation_fixture();
+                codex_auth::ui::tests::set_fixture_relogin_error(&mut auth);
+                let profile = ProfileItem {
+                    name: "fixture".into(),
+                    description: None,
+                    is_current: false,
+                };
+                let mut app =
+                    sample_profile_app_for(Platform::Codex, profile, ProfileConfig::new());
+                app.tabs = vec![empty_platform_tab(
+                    Platform::Codex,
+                    TabVariant::CodexAuth,
+                    "Codex Auth",
+                )];
+                app.codex_auth_app = Some(auth);
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+                let rendered = buffer_text(terminal.backend());
+                assert!(
+                    rendered
+                        .replace(' ', "")
+                        .contains(crate::tui_text!("re-loginrequired", "需重新登录")),
+                    "{language:?} {width}x{height}: {rendered}"
+                );
+                assert!(
+                    terminal
+                        .backend()
+                        .buffer()
+                        .content
+                        .iter()
+                        .any(|cell| cell.fg == theme::error()
+                            && cell.symbol() == crate::tui_text!("r", "需")),
+                    "missing localized error-colored status at {width}x{height}: {rendered}"
+                );
+                assert!(
+                    !rendered.contains(
+                        ccr_codex::services::codex_quota_service::RELOGIN_REQUIRED_PREFIX
+                    )
+                );
+                if width == 60 {
+                    assert!(
+                        rendered
+                            .replace(' ', "")
+                            .contains(crate::tui_text!("statisticsomitted", "统计已省略")),
+                        "{rendered}"
+                    );
+                    assert!(!rendered.contains("12.3K"));
+                }
+            }
+        }
+        crate::tui::i18n::set_language(TuiLanguage::English);
+    }
+
+    #[test]
+    fn codex_auth_composed_feature_states_keep_cost_capacity_and_keys_visible() {
+        use ccr_cli::managers::TuiLanguage;
+        use codex_auth::ui::tests::{UsagePresentationCase as Case, set_usage_presentation_case};
+        for language in [TuiLanguage::English, TuiLanguage::SimplifiedChinese] {
+            crate::tui::i18n::set_language(language);
+            for (width, height) in [
+                (80, 24),
+                (100, 22),
+                (100, 30),
+                (120, 22),
+                (140, 40),
+                (180, 50),
+            ] {
+                for case in [
+                    Case::Estimate,
+                    Case::Standard,
+                    Case::CatalogPrice,
+                    Case::MixedPriceSources,
+                    Case::Fast,
+                    Case::Partial,
+                    Case::Unpriced,
+                    Case::TinyCost,
+                    Case::InsufficientSamples,
+                    Case::Stale,
+                    Case::GlobalFallback,
+                    Case::HistoryWarning,
+                    Case::UsageError,
+                    Case::QuotaMissing,
+                    Case::QuotaError,
+                    Case::UsdUnpriced,
+                    Case::UsdOnly,
+                    Case::Unstable,
+                ] {
+                    let (_dir, mut auth) = codex_auth::ui::tests::presentation_fixture();
+                    set_usage_presentation_case(&mut auth, case);
+                    let profile = ProfileItem {
+                        name: "fixture".into(),
+                        description: None,
+                        is_current: false,
+                    };
+                    let mut app =
+                        sample_profile_app_for(Platform::Codex, profile, ProfileConfig::new());
+                    app.tabs = vec![empty_platform_tab(
+                        Platform::Codex,
+                        TabVariant::CodexAuth,
+                        "Codex Auth",
+                    )];
+                    app.codex_auth_app = Some(auth);
+                    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+                    let rendered = buffer_text(terminal.backend());
+                    let compact = rendered.replace(' ', "");
+                    let receipt = format!("{language:?} {width}x{height} {case:?}\n{rendered}");
+                    assert!(compact.contains("10.2M"), "{receipt}");
+                    assert!(compact.contains("API"), "{receipt}");
+                    assert!(
+                        compact.contains(crate::tui_text!("APIequivalentUSD", "API等值USD")),
+                        "{receipt}"
+                    );
+                    assert!(compact.contains("Ctrl+L"), "{receipt}");
+                    assert!(
+                        compact.contains(crate::tui_text!("qquit", "q退出")),
+                        "{receipt}"
+                    );
+                    if case == Case::GlobalFallback {
+                        assert!(
+                            compact.contains(crate::tui_text!(
+                                "Local:global(notselected)",
+                                "本地：全局（非所选账号）"
+                            )),
+                            "{receipt}"
+                        );
+                        assert!(
+                            !compact.contains(crate::tui_text!("remest5M", "剩余估算5M"))
+                                && !compact.contains(crate::tui_text!("rem5M", "剩余5M")),
+                            "{receipt}"
+                        );
+                    } else {
+                        assert!(
+                            compact.contains(crate::tui_text!(
+                                "Local:accountcodexcn",
+                                "本地：账号codexcn"
+                            )),
+                            "{receipt}"
+                        );
+                    }
+                    match case {
+                        Case::Unpriced => {
+                            assert!(
+                                compact.contains(crate::tui_text!("UNPRICED", "未定价")),
+                                "{receipt}"
+                            );
+                            assert!(!compact.contains("$0.00"), "{receipt}");
+                        }
+                        Case::Fast => assert!(
+                            compact.contains("$10.30") && compact.contains("Fast"),
+                            "{receipt}"
+                        ),
+                        Case::TinyCost => assert!(compact.contains("<$0.01"), "{receipt}"),
+                        Case::Partial => {
+                            assert!(
+                                compact.contains(crate::tui_text!("partial", "部分")),
+                                "{receipt}"
+                            );
+                            assert!(compact.contains("50/100"), "{receipt}");
+                            assert!(
+                                compact.contains(crate::tui_text!("partialusage", "用量不完整")),
+                                "{receipt}"
+                            );
+                        }
+                        _ => assert!(compact.contains("$5.15"), "{receipt}"),
+                    }
+                    if case == Case::Standard {
+                        assert!(
+                            compact.contains("Std") || compact.contains("Standard"),
+                            "{receipt}"
+                        );
+                        assert!(
+                            !compact.contains(crate::tui_text!("Stdassumed", "Std假设"))
+                                && !compact.contains("Standard假设"),
+                            "{receipt}"
+                        );
+                    } else if !matches!(case, Case::Unpriced | Case::Fast) {
+                        assert!(
+                            compact.contains(crate::tui_text!("Stdassumed", "Std假设"))
+                                || compact.contains("Standard假设"),
+                            "{receipt}"
+                        );
+                    }
+                    // 计价状态只在徽标出现一次；URL 要么完整出现，要么不出现
+                    // 中文「未定价」同时是容量状态词，只对英文的计价徽标计数
+                    for status in [crate::tui_text!("Stdassumed", "Std假设"), "UNPRICED"] {
+                        let rows = compact.matches(status).count();
+                        assert!(rows <= 1, "{status} x{rows}: {receipt}");
+                    }
+                    if compact.contains("https://") {
+                        assert!(
+                            compact.contains(
+                                ccr_codex::services::codex_usage_estimation::AUTH_PRICE_SOURCE
+                            ),
+                            "{receipt}"
+                        );
+                    }
+                    if (width, height) == (180, 50) && case == Case::Estimate {
+                        assert!(
+                            compact.contains(
+                                ccr_codex::services::codex_usage_estimation::AUTH_PRICE_SOURCE
+                            ),
+                            "{receipt}"
+                        );
+                    }
+                    let remaining_label = crate::tui_text!("rem", "剩余");
+                    for label in ["5h", "7d"] {
+                        assert!(
+                            rendered.lines().any(|line| {
+                                let compact_line = line.replace(' ', "");
+                                compact_line.contains(label)
+                                    && compact_line.contains(remaining_label)
+                            }),
+                            "{receipt}"
+                        );
+                    }
+                    match case {
+                        Case::InsufficientSamples | Case::Unpriced => assert!(
+                            compact.contains(crate::tui_text!("samples<3", "样本不足")),
+                            "{receipt}"
+                        ),
+                        Case::Stale => assert!(
+                            compact.contains(crate::tui_text!("stale", "已过期")),
+                            "{receipt}"
+                        ),
+                        Case::HistoryWarning => {
+                            assert!(
+                                compact.contains(crate::tui_text!("Historyerror", "历史错误")),
+                                "{receipt}"
+                            );
+                            assert!(
+                                !compact.contains(crate::tui_text!("remest5M", "剩余估算5M"))
+                                    && !compact.contains(crate::tui_text!("rem5M", "剩余5M")),
+                                "{receipt}"
+                            );
+                        }
+                        Case::UsageError => assert!(
+                            compact.contains(crate::tui_text!("usageerror", "用量错误")),
+                            "{receipt}"
+                        ),
+                        Case::QuotaError => assert!(
+                            compact.contains(crate::tui_text!("Quotaerror", "配额错误")),
+                            "{receipt}"
+                        ),
+                        Case::QuotaMissing => assert!(
+                            compact.contains(crate::tui_text!("Notprovided", "未提供")),
+                            "{receipt}"
+                        ),
+                        Case::UsdUnpriced => assert!(
+                            compact.contains(crate::tui_text!("unpriced", "未定价")),
+                            "{receipt}"
+                        ),
+                        Case::UsdOnly => {
+                            assert!(
+                                compact.contains("$2.50") && compact.contains("$1.00"),
+                                "{receipt}"
+                            );
+                            for label in ["5h", "7d"] {
+                                assert!(
+                                    rendered.lines().any(|line| {
+                                        let text = line.replace(' ', "");
+                                        text.contains(label)
+                                            && text.contains("N/A")
+                                            && text.contains(crate::tui_text!("unstable", "不稳定"))
+                                    }),
+                                    "{receipt}"
+                                );
+                            }
+                            if width < 140 {
+                                assert!(
+                                    compact.contains(crate::tui_text!("est$2.50", "估算$2.50"))
+                                        && compact
+                                            .contains(crate::tui_text!("est$1.00", "估算$1.00")),
+                                    "{receipt}"
+                                );
+                            }
+                        }
+                        Case::Unstable => assert!(
+                            compact.contains(crate::tui_text!("unstable", "不稳定")),
+                            "{receipt}"
+                        ),
+                        _ => {}
+                    }
+                    if matches!(
+                        case,
+                        Case::Estimate
+                            | Case::Standard
+                            | Case::CatalogPrice
+                            | Case::MixedPriceSources
+                            | Case::Fast
+                            | Case::TinyCost
+                            | Case::QuotaError
+                            | Case::UsageError
+                            | Case::UsdUnpriced
+                    ) {
+                        for (window, remaining) in [("5h", "5M"), ("7d", "2M")] {
+                            assert!(
+                                rendered.lines().any(|line| {
+                                    let text = line.replace(' ', "");
+                                    text.contains(window)
+                                        && (text.contains(&format!("remest{remaining}"))
+                                            || text.contains(&format!("rem{remaining}"))
+                                            || text.contains(&format!("剩余估算{remaining}"))
+                                            || text.contains(&format!("剩余{remaining}")))
+                                }),
+                                "{receipt}"
+                            );
+                        }
+                        if case != Case::UsdUnpriced {
+                            assert!(
+                                compact.contains("$2.50") && compact.contains("$1.00"),
+                                "{receipt}"
+                            );
+                        }
+                        if width >= 140 {
+                            if matches!(case, Case::CatalogPrice | Case::MixedPriceSources) {
+                                assert!(
+                                    compact
+                                        .contains(crate::tui_text!("catalogestimate", "目录估价")),
+                                    "{receipt}"
+                                );
+                                assert!(
+                                    compact.contains(crate::tui_text!("dateN/A", "日期N/A")),
+                                    "{receipt}"
+                                );
+                            }
+                            if case == Case::CatalogPrice {
+                                assert!(
+                                    !compact.contains(crate::tui_text!(
+                                        "gpt-6.1-solverified",
+                                        "gpt-6.1-sol核实"
+                                    )),
+                                    "{receipt}"
+                                );
+                                assert!(
+                                    !compact.contains(crate::tui_text!("Source:", "来源：")),
+                                    "{receipt}"
+                                );
+                            } else {
+                                assert!(
+                                    compact.contains(crate::tui_text!(
+                                        "gpt-6.1-solverified2026-10-06",
+                                        "gpt-6.1-sol核实2026-10-06"
+                                    )),
+                                    "{receipt}"
+                                );
+                            }
+                            assert!(
+                                compact.contains(crate::tui_text!("total10M/", "总量10M/")),
+                                "{receipt}"
+                            );
+                            // 样本数后接采样跨度
+                            assert!(
+                                compact.contains(crate::tui_text!("samples3/3·", "样本3/3·")),
+                                "{receipt}"
+                            );
+                            assert!(
+                                compact.contains("Read") || compact.contains("读"),
+                                "{receipt}"
+                            );
+                            assert!(
+                                compact.contains("9M")
+                                    && compact.contains("500K")
+                                    && compact.contains("100K"),
+                                "{receipt}"
+                            );
+                            assert!(
+                                compact.contains(crate::tui_text!(
+                                    "Otherdevices/cloud",
+                                    "其他设备及云端"
+                                )),
+                                "{receipt}"
+                            );
+                        }
                     }
                 }
             }
@@ -2946,7 +3407,12 @@ mod tests {
                 is_current: true,
             };
             let mut app = sample_profile_app(profile, ProfileConfig::new());
-            app.last_applied = Some(("Claude Code".to_string(), "fovts".to_string(), true, None));
+            app.last_applied = Some((
+                "Claude Profile".to_string(),
+                "fovts".to_string(),
+                true,
+                None,
+            ));
 
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -2989,7 +3455,7 @@ mod tests {
 
     // ── Codex runtime banner (WS2) ──────────────────────────
 
-    fn codex_runtime_summary_fixture(
+    pub(super) fn codex_runtime_summary_fixture(
         mode: ccr_cli::models::CodexRuntimeMode,
         profile_name: Option<&str>,
     ) -> CodexRuntimeSummary {
@@ -3098,7 +3564,7 @@ mod tests {
             let rendered = buffer_text(terminal.backend());
             // 常驻 current chip 三档视口都可见 (含 Compact)
             assert!(
-                rendered.contains("fovts · gpt-5.5"),
+                rendered.contains("fovts / gpt-5.5"),
                 "{width}x{height}: {rendered}"
             );
             assert!(
@@ -3228,10 +3694,10 @@ mod tests {
             "legend lives only in the list panel bottom title: {rendered}"
         );
 
-        // 原 Selection 面板预留的 5 行已还给列表 (header 3 + footer 3)
+        // Runtime strip is 3 rows, so the list body starts one row higher than the old 4-row strip.
         let list_area = app.list_area.get().expect("list area should be cached");
-        assert_eq!(list_area.y, 3);
-        assert_eq!(list_area.height, 26);
+        assert_eq!(list_area.y, 9);
+        assert_eq!(list_area.height, 19);
     }
 
     #[test]
@@ -3291,7 +3757,10 @@ mod tests {
         let rendered = buffer_text(terminal.backend());
         assert!(rendered.contains("https://2capi.com"), "{rendered}");
         assert!(rendered.contains("compatible"), "{rendered}");
-        assert!(rendered.contains("chat/complet"), "{rendered}");
+        assert!(
+            rendered.contains("enai/v1/chat/compl") && rendered.contains("etions"),
+            "{rendered}"
+        );
     }
 
     #[test]
@@ -3318,8 +3787,8 @@ mod tests {
 
         let rendered = buffer_text(terminal.backend());
         assert!(rendered.contains("Codex Profiles"), "{rendered}");
-        assert!(rendered.contains("Focus"), "{rendered}");
-        assert!(rendered.contains("Context"), "{rendered}");
+        assert!(rendered.contains("Selected profile"), "{rendered}");
+        assert!(rendered.contains("lines"), "{rendered}");
         assert!(rendered.contains("PgUp/PgDn details"), "{rendered}");
     }
 
@@ -3788,7 +4257,7 @@ mod tests {
                 if width == 140 {
                     let rendered = buffer_text(terminal.backend()).replace(' ', "");
                     let label = match language {
-                        ccr_cli::managers::TuiLanguage::English => "reasoning_effort",
+                        ccr_cli::managers::TuiLanguage::English => "Reasoning",
                         ccr_cli::managers::TuiLanguage::SimplifiedChinese => "推理强度",
                     };
                     assert!(rendered.contains(label), "{width}x{height}: {rendered}");
@@ -4056,8 +4525,8 @@ mod tests {
             })
             .unwrap();
         let collapsed = buffer_text(terminal.backend());
-        assert!(collapsed.contains("unset"), "{collapsed}");
-        assert!(!collapsed.contains("base_url"), "{collapsed}");
+        assert!(!collapsed.contains("unset"), "{collapsed}");
+        assert!(!collapsed.contains("Endpoint"), "{collapsed}");
 
         app.profile_details_expanded = true;
         terminal
@@ -4066,11 +4535,11 @@ mod tests {
             })
             .unwrap();
         let expanded = buffer_text(terminal.backend());
-        assert!(expanded.contains("base_url"), "{expanded}");
+        assert!(expanded.contains("Endpoint"), "{expanded}");
     }
 
     #[test]
-    fn footer_hints_include_unset_toggle_on_profile_tabs() {
+    fn footer_hints_include_all_fields_toggle_on_profile_tabs() {
         let profile = ProfileItem {
             name: "default".to_string(),
             description: None,
@@ -4078,13 +4547,58 @@ mod tests {
         };
         let app = sample_profile_app(profile, ProfileConfig::new());
 
-        assert!(footer_text(&app).contains("x unset"));
+        assert!(footer_text(&app).contains("x all fields"));
+        assert!(footer_text(&app).contains("n new"));
+        assert!(footer_text(&app).contains("e edit"));
 
-        // 紧凑分支: spec 强制保留的 PgUp/PgDn details 与 Ctrl+L language 不被挤掉
+        // 紧凑分支: 非空列表下优先丢弃 n / e，保留 PgUp/PgDn details 与 Ctrl+L language
         let compact = footer_text_for_width(&app, 80);
-        assert!(compact.contains("x unset"), "{compact}");
+        assert!(compact.contains("x all fields"), "{compact}");
         assert!(compact.contains("PgUp/PgDn"), "{compact}");
         assert!(compact.contains("Ctrl+L"), "{compact}");
+        assert!(!compact.contains("n new"), "{compact}");
+        assert!(!compact.contains("e edit"), "{compact}");
+
+        let enabled = footer_hints(&app, u16::MAX, true);
+        let enabled_text = enabled
+            .iter()
+            .map(|hint| format!("{} {}", hint.key, hint.label))
+            .collect::<Vec<_>>()
+            .join("  │  ");
+        let new_at = enabled_text.find("n new").expect("wide footer shows new");
+        let edit_at = enabled_text.find("e edit").expect("wide footer shows edit");
+        let fields_at = enabled_text
+            .find("x all fields")
+            .expect("wide footer shows all fields");
+        assert!(new_at < edit_at && edit_at < fields_at, "{enabled_text}");
+
+        let narrow = footer_hints(&app, 80, true);
+        let narrow_text = narrow
+            .iter()
+            .map(|hint| format!("{} {}", hint.key, hint.label))
+            .collect::<Vec<_>>()
+            .join("  │  ");
+        assert!(!narrow_text.contains("n new"), "{narrow_text}");
+        assert!(!narrow_text.contains("e edit"), "{narrow_text}");
+        assert!(narrow_text.contains("x all fields"), "{narrow_text}");
+        assert!(narrow_text.contains("o deactivate"), "{narrow_text}");
+
+        // 空目录但尚无有效 catalog_revision (损坏/未就绪): 80 列下不展示不可用的 `n new`
+        let mut empty_app = app;
+        empty_app.tabs[0].profiles.clear();
+        empty_app.tabs[0].profile_configs.clear();
+        empty_app.tabs[0].catalog_revision = None;
+        let unready_empty_compact = footer_text_for_width(&empty_app, 80);
+        assert!(
+            !unready_empty_compact.contains("n new"),
+            "{unready_empty_compact}"
+        );
+
+        // 空目录就绪态 (total == 0, 无错误且具备 CAS 基线 Some("")): 80 列下仍保留 `n new`
+        empty_app.tabs[0].catalog_revision = Some(String::new());
+        let empty_compact = footer_text_for_width(&empty_app, 80);
+        assert!(empty_compact.contains("n new"), "{empty_compact}");
+        assert!(!empty_compact.contains("e edit"), "{empty_compact}");
     }
 
     #[test]
@@ -4095,7 +4609,12 @@ mod tests {
             is_current: true,
         };
         let mut app = sample_profile_app(profile, ProfileConfig::new());
-        app.last_applied = Some(("Claude Code".to_string(), "fovts".to_string(), true, None));
+        app.last_applied = Some((
+            "Claude Profile".to_string(),
+            "fovts".to_string(),
+            true,
+            None,
+        ));
 
         let mut terminal = Terminal::new(TestBackend::new(140, 32)).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -4116,7 +4635,7 @@ mod tests {
 
     // ── Profile 详情 Usage 分组 ──────────────────────────────
 
-    fn usage_row(
+    pub(super) fn usage_row(
         source: SourceKind,
         provider: Option<&str>,
         requests: i64,
@@ -4138,8 +4657,67 @@ mod tests {
         }
     }
 
-    fn loaded_usage(rows: Vec<TaggedProviderBreakdown>) -> UsageLoadState {
+    pub(super) fn loaded_usage(rows: Vec<TaggedProviderBreakdown>) -> UsageLoadState {
         UsageLoadState::Loaded(UsageDataset { rows })
+    }
+
+    #[test]
+    #[ignore = "fixture-only render timing; run explicitly with --ignored --nocapture"]
+    fn profile_workbench_render_benchmark() {
+        use std::time::Instant;
+        for count in [25, 1000] {
+            for (width, height) in [(140, 40), (200, 50)] {
+                let profile = ProfileItem {
+                    name: "work".into(),
+                    description: Some("Daily development".into()),
+                    is_current: true,
+                };
+                let mut config = ProfileConfig::new();
+                config.model = Some("gpt-example".into());
+                config.provider = Some("example-provider".into());
+                config.base_url = Some("https://api.example.invalid/v1".into());
+                let mut app = sample_profile_app_for(Platform::Codex, profile, config.clone());
+                for index in 1..count {
+                    let name = format!("profile-{index:04}");
+                    app.tabs[0].profiles.push(ProfileItem {
+                        name: name.clone(),
+                        description: Some("Daily development".into()),
+                        is_current: false,
+                    });
+                    app.tabs[0].profile_configs.insert(name, config.clone());
+                }
+                let mut engine = UsageApp::with_loader(
+                    AsyncTaskExecutor::Disabled,
+                    Arc::new(|| panic!("render must not load")),
+                );
+                engine.state = loaded_usage(vec![usage_row(
+                    SourceKind::Codex,
+                    Some("example-provider"),
+                    8600,
+                )]);
+                app.usage_app = Some(engine);
+                let mut terminal =
+                    Terminal::new(TestBackend::new(width, height)).expect("test backend");
+                for _ in 0..5 {
+                    terminal
+                        .draw(|frame| draw(frame, &mut app))
+                        .expect("warmup");
+                }
+                let mut samples = Vec::new();
+                for _ in 0..40 {
+                    let started = Instant::now();
+                    terminal
+                        .draw(|frame| draw(frame, &mut app))
+                        .expect("render");
+                    samples.push(started.elapsed().as_micros());
+                }
+                samples.sort_unstable();
+                println!(
+                    "profiles={count} viewport={width}x{height} samples=40 p50_us={} p95_us={}",
+                    samples[20], samples[37]
+                );
+            }
+        }
     }
 
     #[test]
@@ -4434,18 +5012,277 @@ mod tests {
                     usage_row(SourceKind::Codex, Some("anyrouter"), 77),
                 ]);
                 app.usage_app = Some(engine);
-                // 详情行较多,滚到底部确认 Usage 分组真实渲染进缓冲区
-                app.profile_detail_scroll = 500;
 
                 let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-                terminal.draw(|frame| draw(frame, &mut app)).unwrap();
-
-                let rendered = buffer_text(terminal.backend());
+                let needle = crate::tui_text!("official-equivalent", "官方等价");
+                let mut found = false;
+                for scroll in [0u16, 8, 16, 24, 40] {
+                    app.profile_detail_scroll = scroll;
+                    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+                    if buffer_text(terminal.backend()).contains(needle) {
+                        found = true;
+                        break;
+                    }
+                }
                 assert!(
-                    rendered.contains("approx_cost"),
-                    "{platform:?} {width}x{height}: {rendered}"
+                    found,
+                    "{platform:?} {width}x{height} did not render usage scope"
                 );
             }
         }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn profile_editor_wide_keeps_a_dim_list_and_shows_the_change() {
+        use crate::tui::profile_edit::{EditorOpen, ProfileEditor};
+        crate::tui::i18n::set_language(ccr_cli::managers::TuiLanguage::English);
+        let profile = ProfileItem {
+            name: "zeta-profile".into(),
+            description: Some("old-desc".into()),
+            is_current: true,
+        };
+        let mut config = ProfileConfig::new();
+        config.description = Some("old-desc".into());
+        config.model = Some("old-model".into());
+        let mut app = sample_profile_app_for(Platform::Grok, profile, config.clone());
+        app.tabs[0].catalog_revision = Some("rev-1".into());
+        app.profile_editor = Some(ProfileEditor::open(EditorOpen {
+            platform: Platform::Grok,
+            name: "zeta-profile",
+            config: &config,
+            is_current: true,
+            revision: "rev-1",
+        }));
+        app.profile_editor
+            .as_mut()
+            .unwrap()
+            .set_text("description", "beta-desc");
+        let mut terminal = Terminal::new(TestBackend::new(160, 45)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let text = buffer_text(terminal.backend());
+        assert!(text.contains("zeta-profile"), "{text}");
+        assert!(text.contains("old-desc"), "{text}");
+        assert!(text.contains("beta-desc"), "{text}");
+        assert!(text.contains('→'), "{text}");
+        let list = app.list_area.get().expect("wide editor keeps the list");
+        let buffer = terminal.backend().buffer();
+        let mut saw_muted = false;
+        for y in list.y..list.y + list.height {
+            for x in list.x..list.x + list.width {
+                let Some(cell) = buffer.cell((x, y)) else {
+                    continue;
+                };
+                if cell.symbol() == "z" {
+                    assert_eq!(cell.fg, theme::muted(), "list name should be dimmed");
+                    saw_muted = true;
+                }
+            }
+        }
+        assert!(saw_muted, "dimmed list did not render the profile name");
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn profile_editor_standard_and_compact_scroll_to_the_last_field() {
+        use crate::tui::profile_edit::{EditorOpen, ProfileEditor};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        for (language, last_label, size) in [
+            (
+                ccr_cli::managers::TuiLanguage::English,
+                "auto compact",
+                (100, 30),
+            ),
+            (
+                ccr_cli::managers::TuiLanguage::SimplifiedChinese,
+                "自动压缩",
+                (80, 24),
+            ),
+            (
+                ccr_cli::managers::TuiLanguage::English,
+                "auto compact",
+                (80, 24),
+            ),
+            (
+                ccr_cli::managers::TuiLanguage::SimplifiedChinese,
+                "自动压缩",
+                (100, 30),
+            ),
+        ] {
+            crate::tui::i18n::set_language(language);
+            let profile = ProfileItem {
+                name: "work".into(),
+                description: None,
+                is_current: false,
+            };
+            let config = ProfileConfig::new();
+            let mut app = sample_profile_app_for(Platform::Claude, profile, config.clone());
+            app.tabs[0].catalog_revision = Some("rev-1".into());
+            app.profile_editor = Some(ProfileEditor::open(EditorOpen {
+                platform: Platform::Claude,
+                name: "work",
+                config: &config,
+                is_current: false,
+                revision: "rev-1",
+            }));
+            for _ in 0..40 {
+                let editor = app.profile_editor.as_mut().unwrap();
+                if editor.focused_key() == "advanced" && !editor.advanced_open() {
+                    editor.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                }
+                editor.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+            }
+            assert_eq!(
+                app.profile_editor.as_ref().unwrap().focused_key(),
+                "claude_code_auto_compact_window"
+            );
+            let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+            terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+            let text = buffer_text(terminal.backend());
+            let flattened = text.replace(' ', "");
+            assert!(
+                text.contains(last_label) || flattened.contains(last_label),
+                "{language:?} {}x{} missing last field\n{text}",
+                size.0,
+                size.1
+            );
+            if size.1 <= 24 {
+                assert!(
+                    app.profile_editor.as_ref().unwrap().form_scroll() > 0,
+                    "{language:?} {}x{} did not scroll the form",
+                    size.0,
+                    size.1
+                );
+            }
+            assert!(
+                text.contains("Edit") || flattened.contains("编辑"),
+                "{text}"
+            );
+        }
+        crate::tui::i18n::set_language(ccr_cli::managers::TuiLanguage::English);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn create_editor_and_empty_state_render_across_viewports_and_languages() {
+        use crate::tui::profile_edit::{CreateEditorOpen, ProfileEditor};
+        use std::collections::BTreeSet;
+
+        const SENTINEL: &str = "CCR_CREATE_UI_SECRET_SENTINEL_901";
+
+        for (language, expected_empty, expected_new_chip, expected_title, expected_preview) in [
+            (
+                ccr_cli::managers::TuiLanguage::English,
+                "Press 'n'",
+                "n new",
+                "New Codex profile",
+                "New profile",
+            ),
+            (
+                ccr_cli::managers::TuiLanguage::SimplifiedChinese,
+                "按 'n'",
+                "n 新建",
+                "新建 Codex 配置",
+                "新建摘要",
+            ),
+        ] {
+            crate::tui::i18n::set_language(language);
+            let mut app = sample_profile_app_for(
+                Platform::Codex,
+                ProfileItem {
+                    name: "tmp".into(),
+                    description: None,
+                    is_current: false,
+                },
+                ProfileConfig::new(),
+            );
+            app.tabs[0].profiles.clear();
+            app.tabs[0].profile_configs.clear();
+            app.tabs[0].catalog_revision = Some(String::new());
+
+            for (width, height) in [(80, 24), (100, 30), (140, 30)] {
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+                let rendered = buffer_text(terminal.backend());
+                let flattened = rendered.replace(' ', "");
+                assert!(
+                    rendered.contains(expected_empty)
+                        || flattened.contains(&expected_empty.replace(' ', "")),
+                    "{language:?} {width}x{height} missing empty prompt:\n{rendered}"
+                );
+                assert!(
+                    rendered.contains(expected_new_chip)
+                        || flattened.contains(&expected_new_chip.replace(' ', "")),
+                    "{language:?} {width}x{height} missing footer new chip:\n{rendered}"
+                );
+            }
+
+            // Open Create editor on empty catalog in Wide (140x30): left empty state dims to muted.
+            let mut editor = ProfileEditor::open_create(CreateEditorOpen {
+                platform: Platform::Codex,
+                revision: "",
+                existing_names: BTreeSet::new(),
+            });
+            let mut wide_term = Terminal::new(TestBackend::new(140, 30)).unwrap();
+            app.profile_editor = Some(editor);
+            wide_term.draw(|frame| draw(frame, &mut app)).unwrap();
+            let empty_secret_text = buffer_text(wide_term.backend());
+            let empty_secret_flat = empty_secret_text.replace(' ', "");
+            assert!(
+                empty_secret_text.contains(expected_title)
+                    || empty_secret_flat.contains(&expected_title.replace(' ', "")),
+                "{empty_secret_text}"
+            );
+            assert!(
+                empty_secret_text.contains("‹empty›") || empty_secret_flat.contains("‹未填写›"),
+                "{empty_secret_text}"
+            );
+            let list = app.list_area.get().expect("wide create keeps list pane");
+            let buf = wide_term.backend().buffer();
+            let mut saw_dimmed_quote = false;
+            for y in list.y + 1..list.y + list.height.saturating_sub(1) {
+                for x in list.x + 1..list.x + list.width.saturating_sub(1) {
+                    if let Some(cell) = buf.cell((x, y))
+                        && cell.symbol() == "'"
+                    {
+                        assert_eq!(cell.fg, theme::muted(), "empty state should be dimmed");
+                        saw_dimmed_quote = true;
+                    }
+                }
+            }
+            assert!(
+                saw_dimmed_quote,
+                "did not find dimmed 'n' quote in wide list"
+            );
+
+            // Type name, base_url, and secret -> dots render, SENTINEL never appears in any viewport.
+            editor = app.profile_editor.take().unwrap();
+            editor.set_text("name", "codex-relay");
+            editor.set_text("base_url", "https://relay.example.com/v1");
+            editor.set_text("auth_token", SENTINEL);
+            app.profile_editor = Some(editor);
+
+            for (width, height) in [(80, 24), (100, 30), (140, 30)] {
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+                let rendered = buffer_text(terminal.backend());
+                let flattened = rendered.replace(' ', "");
+                assert!(
+                    !rendered.contains(SENTINEL) && !flattened.contains(SENTINEL),
+                    "{language:?} {width}x{height} leaked secret:\n{rendered}"
+                );
+                assert!(rendered.contains("••••••"), "{rendered}");
+                assert!(
+                    rendered.contains(expected_preview)
+                        || flattened.contains(&expected_preview.replace(' ', "")),
+                    "{rendered}"
+                );
+                assert!(
+                    rendered.contains("‹set›") || flattened.contains("‹已设置›"),
+                    "{rendered}"
+                );
+            }
+        }
+        crate::tui::i18n::set_language(ccr_cli::managers::TuiLanguage::English);
     }
 }

@@ -16,6 +16,7 @@ use crate::models::{
 use crate::services::{
     CodexAuthCacheAction, CodexOAuthTokenService, CodexRuntimeCommitPlan, CodexRuntimeService,
 };
+#[cfg(test)]
 use ccr_config::CcsConfig;
 use ccr_config::PlatformConfigManager;
 use ccr_config::platforms::base;
@@ -142,25 +143,7 @@ impl CodexPlatform {
     }
 
     fn profiles_file_has_current_config(&self) -> Result<bool> {
-        if !self.paths.profiles_file.exists() {
-            return Ok(false);
-        }
-        let content = std::fs::read_to_string(&self.paths.profiles_file).map_err(|error| {
-            CcrError::ConfigError(format!(
-                "读取 Codex profiles.toml 失败 {}: {error}",
-                self.paths.profiles_file.display()
-            ))
-        })?;
-        let parsed: toml::Value = toml::from_str(&content).map_err(|error| {
-            CcrError::ConfigError(format!(
-                "解析 Codex profiles.toml 失败 {}: {error}",
-                self.paths.profiles_file.display()
-            ))
-        })?;
-        Ok(parsed
-            .get("current_config")
-            .and_then(toml::Value::as_str)
-            .is_some_and(|value| !value.trim().is_empty()))
+        Ok(base::load_current_profile_marker(&self.paths.profiles_file)?.is_some())
     }
 
     /// CCR third-party runtime leftovers that can suppress official Codex login.
@@ -280,6 +263,22 @@ impl CodexPlatform {
             config_manager,
             runtime_service,
         }
+    }
+
+    pub fn runtime_service(&self) -> &CodexRuntimeService {
+        &self.runtime_service
+    }
+
+    pub fn resolve_auth_mode(profile: &ProfileConfig) -> CodexProfileAuthMode {
+        Self::resolve_profile_auth_mode(profile)
+    }
+
+    pub fn parse_explicit_auth_mode(value: &str) -> Option<CodexProfileAuthMode> {
+        Self::canonical_auth_mode(Some(value))
+    }
+
+    pub fn normalize_profile_fields(profile: &mut ProfileConfig) {
+        *profile = Self::normalize_profile_for_storage(profile);
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -443,9 +442,9 @@ impl CodexPlatform {
             tracing::warn!("wire_api=\"chat\" 已被 Codex CLI 废弃，自动迁移为 \"responses\"");
             Ok("responses".into())
         } else {
-            Err(CcrError::ValidationError(format!(
-                "wire_api 必须为 responses，当前值: {protocol}"
-            )))
+            Err(CcrError::ValidationError(
+                "wire_api 必须为 responses".into(),
+            ))
         }
     }
 
@@ -457,9 +456,9 @@ impl CodexPlatform {
         let normalized = effort.to_ascii_lowercase();
         match normalized.as_str() {
             "minimal" | "low" | "medium" | "high" | "xhigh" => Ok(Some(normalized)),
-            _ => Err(CcrError::ValidationError(format!(
-                "model_reasoning_effort 必须为 minimal/low/medium/high/xhigh，当前值: {effort}"
-            ))),
+            _ => Err(CcrError::ValidationError(
+                "model_reasoning_effort 必须为 minimal/low/medium/high/xhigh".into(),
+            )),
         }
     }
 
@@ -475,9 +474,9 @@ impl CodexPlatform {
         let normalized = method.to_ascii_lowercase();
         match normalized.as_str() {
             "apikey" | "chatgpt" => Ok(Some(normalized)),
-            _ => Err(CcrError::ValidationError(format!(
-                "preferred_auth_method 必须为 apikey/chatgpt，当前值: {method}"
-            ))),
+            _ => Err(CcrError::ValidationError(
+                "preferred_auth_method 必须为 apikey/chatgpt".into(),
+            )),
         }
     }
 
@@ -624,9 +623,9 @@ impl CodexPlatform {
             JsonValue::String(text) => match text.trim().to_ascii_lowercase().as_str() {
                 "true" | "1" => Ok(Some(true)),
                 "false" | "0" => Ok(Some(false)),
-                invalid => Err(CcrError::ValidationError(format!(
-                    "network_access 必须为 true/false，当前值: {invalid}"
-                ))),
+                _ => Err(CcrError::ValidationError(
+                    "network_access 必须为 true/false".into(),
+                )),
             },
             _ => Err(CcrError::ValidationError(
                 "network_access 必须为布尔值".into(),
@@ -645,9 +644,9 @@ impl CodexPlatform {
             "file" => Ok(Some(CredentialStoreKind::File)),
             "keyring" => Ok(Some(CredentialStoreKind::Keyring)),
             "auto" => Ok(Some(CredentialStoreKind::Auto)),
-            _ => Err(CcrError::ValidationError(format!(
-                "cli_auth_credentials_store 必须为 file/keyring/auto，当前值: {store}"
-            ))),
+            _ => Err(CcrError::ValidationError(
+                "cli_auth_credentials_store 必须为 file/keyring/auto".into(),
+            )),
         }
     }
 
@@ -1251,10 +1250,7 @@ impl CodexPlatform {
                     // ChatGPT 登录模式：根据凭据存储策略决定 auth.json 处理方式
                     // 优先使用显式覆盖值，否则读取当前 config.toml 的设置
                     let effective_store = spec.credential_store_override.unwrap_or_else(|| {
-                        CredentialStoreKind::from_config_value(
-                            root.get("cli_auth_credentials_store")
-                                .and_then(|v| v.as_str()),
-                        )
+                        CredentialStoreKind::from_toml_value(root.get("cli_auth_credentials_store"))
                     });
                     match effective_store {
                         CredentialStoreKind::File => {
@@ -1285,9 +1281,11 @@ impl CodexPlatform {
                 _ => {
                     // 在清理 OpenAI tokens 前，尽量把当前 runtime OAuth tokens 回写到已保存账号快照，
                     // 避免 refresh_token 轮换导致 CCR 快照持有旧 refresh_token（refresh_token_reused）。
-                    if let Ok(oauth) = CodexOAuthTokenService::new()
-                        && let Err(err) = oauth.sync_runtime_tokens_to_saved_account()
-                    {
+                    let oauth = CodexOAuthTokenService::from_dirs(
+                        self.paths.platform_dir.clone(),
+                        self.codex_dir(),
+                    );
+                    if let Err(err) = oauth.sync_runtime_tokens_to_saved_account() {
                         tracing::warn!(
                             "Failed to sync runtime OAuth tokens before clearing: {}",
                             err
@@ -1525,9 +1523,8 @@ impl CodexPlatform {
         let config = self.config_manager.load_config()?;
         let auth = self.config_manager.load_auth()?;
         let root = config.as_table();
-        let credential_store = CredentialStoreKind::from_config_value(
-            root.and_then(|table| table.get("cli_auth_credentials_store"))
-                .and_then(toml::Value::as_str),
+        let credential_store = CredentialStoreKind::from_toml_value(
+            root.and_then(|table| table.get("cli_auth_credentials_store")),
         );
         let runtime_provider_id = root
             .and_then(|table| table.get("model_provider"))
@@ -1746,21 +1743,7 @@ impl CodexPlatform {
     }
 
     fn current_profile_from_profiles_file(&self) -> Result<Option<String>> {
-        if !self.paths.profiles_file.exists() {
-            return Ok(None);
-        }
-        let content = std::fs::read_to_string(&self.paths.profiles_file).map_err(|error| {
-            CcrError::ConfigError(format!(
-                "读取 Codex profiles 文件失败 {}: {}",
-                self.paths.profiles_file.display(),
-                error
-            ))
-        })?;
-        let Ok(config) = toml::from_str::<CcsConfig>(&content) else {
-            return Ok(None);
-        };
-        let current = config.current_config.trim();
-        Ok((!current.is_empty()).then(|| current.to_string()))
+        base::load_current_profile_marker(&self.paths.profiles_file)
     }
 
     fn diagnostic_route_status(spec: &SwitchSpec, config: &toml::Value) -> RuntimeMatchStatus {
@@ -1809,10 +1792,8 @@ impl CodexPlatform {
                 .and_then(toml::Value::as_bool)
                 == spec.network_access
             && spec.credential_store_override.is_none_or(|expected| {
-                CredentialStoreKind::from_config_value(
-                    root.get("cli_auth_credentials_store")
-                        .and_then(toml::Value::as_str),
-                ) == expected
+                CredentialStoreKind::from_toml_value(root.get("cli_auth_credentials_store"))
+                    == expected
             });
 
         if !common_matches || !Self::diagnostic_spec_matches_runtime(spec, config) {
@@ -2124,46 +2105,48 @@ impl CodexPlatform {
             .then_some(current))
     }
 
+    /// Compare a captured, successfully parsed config with the recorded profile.
+    /// Credentials select the existing switch intent but are not compared.
+    pub fn match_current_config(&self, config: &toml::Value) -> Result<Option<String>> {
+        self.match_recorded_profile(|name, profile| {
+            self.config_matches_profile(name, profile, config)
+        })
+    }
+
+    fn config_matches_profile(
+        &self,
+        name: &str,
+        profile: &ProfileConfig,
+        config: &toml::Value,
+    ) -> Result<bool> {
+        let auth = self.config_manager.load_auth()?;
+        let intent = Self::resolve_current_auth_intent(config, &auth);
+        let spec = Self::build_switch_spec(name, profile, &intent)?;
+        Ok(Self::spec_matches_runtime_without_auth(&spec, config))
+    }
+
+    fn match_recorded_profile(
+        &self,
+        matches: impl FnOnce(&str, &ProfileConfig) -> Result<bool>,
+    ) -> Result<Option<String>> {
+        let name = match self.current_profile_from_registry()? {
+            Some(name) => name,
+            None => match self.fallback_current_profile_from_file()? {
+                Some(name) => name,
+                None => return Ok(None),
+            },
+        };
+        let profiles = self.load_profiles()?;
+        let Some(profile) = profiles.get(&name) else {
+            return Ok(None);
+        };
+        Ok(matches(&name, profile)?.then_some(name))
+    }
+
     fn stable_current_profile(&self) -> Result<Option<String>> {
-        let runtime_matches_profile =
-            |profile_name: &str, profile: &ProfileConfig| -> Result<bool> {
-                let config = self.config_manager.load_config()?;
-                let auth = self.config_manager.load_auth()?;
-                let auth_intent = Self::resolve_current_auth_intent(&config, &auth);
-                let spec = Self::build_switch_spec(profile_name, profile, &auth_intent)?;
-                Ok(Self::spec_matches_runtime_without_auth(&spec, &config))
-            };
-
-        match self.current_profile_from_registry()? {
-            Some(current) => {
-                let profiles = self.load_profiles()?;
-                let Some(profile) = profiles.get(&current) else {
-                    return Ok(None);
-                };
-
-                if runtime_matches_profile(&current, profile)? {
-                    Ok(Some(current))
-                } else {
-                    Ok(None)
-                }
-            }
-            None => {
-                let Some(current) = self.fallback_current_profile_from_file()? else {
-                    return Ok(None);
-                };
-
-                let profiles = self.load_profiles()?;
-                let Some(profile) = profiles.get(&current) else {
-                    return Ok(None);
-                };
-
-                if runtime_matches_profile(&current, profile)? {
-                    Ok(Some(current))
-                } else {
-                    Ok(None)
-                }
-            }
-        }
+        self.match_recorded_profile(|name, profile| {
+            self.config_matches_profile(name, profile, &self.config_manager.load_config()?)
+        })
     }
 }
 
@@ -2564,8 +2547,12 @@ mod tests {
         );
 
         platform.save_profile("deepseek", &profile).unwrap();
-        let stored_profiles = std::fs::read_to_string(&platform.paths.profiles_file).unwrap();
+        let (stored_profiles, _) = ccr_config::ConfigManager::new(&platform.paths.profiles_file)
+            .canonical_toml()
+            .unwrap()
+            .unwrap();
         assert!(!stored_profiles.contains(bearer));
+        assert!(!platform.paths.profiles_file.exists());
 
         #[cfg(unix)]
         {
@@ -2650,11 +2637,10 @@ mod tests {
     fn clear_runtime_scrubs_openai_api_key_without_snapshot_when_pointer_exists() {
         let env = TestCodexEnv::new();
         write_file_store_config(env.codex_dir());
-        std::fs::write(
-            env.ccr_codex_dir().join("profiles.toml"),
-            "current_config = \"team\"\n\n[profiles.team]\nprovider = \"openai\"\n",
-        )
-        .unwrap();
+        ccr_config::ConfigManager::new(env.ccr_codex_dir().join("profiles.toml"))
+            .replace_toml("current_config = \"team\"\n", "")
+            .unwrap();
+        assert!(!env.ccr_codex_dir().join("profiles.toml").is_file());
         std::fs::write(
             env.codex_dir().join("auth.json"),
             r#"{"OPENAI_API_KEY":"sk-stale-profile-key"}"#,
@@ -2711,10 +2697,11 @@ env_key = "PACKYCODE_API_KEY"
 
     #[test]
     fn login_prep_dirs_include_default_home_when_codex_home_redirects() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         let mut env = TestCodexEnv::new();
         let home = env.home().to_path_buf();
-        env.set_env("HOME", home.as_os_str());
-        env.set_env("USERPROFILE", home.as_os_str());
         env.remove_env("CCR_CODEX_DIR");
         let sandbox = home.join("sandbox-codex");
         std::fs::create_dir_all(&sandbox).unwrap();
@@ -2726,10 +2713,11 @@ env_key = "PACKYCODE_API_KEY"
 
     #[test]
     fn login_prep_dirs_stay_on_explicit_ccr_codex_dir() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         let mut env = TestCodexEnv::new();
         let home = env.home().to_path_buf();
-        env.set_env("HOME", home.as_os_str());
-        env.set_env("USERPROFILE", home.as_os_str());
         let sandbox = home.join("sandbox-codex");
         env.set_env("CODEX_HOME", sandbox.as_os_str());
 
@@ -2739,10 +2727,11 @@ env_key = "PACKYCODE_API_KEY"
 
     #[test]
     fn clear_runtime_scrubs_default_home_when_codex_home_is_redirected() {
+        if crate::home_process::run_current_test() {
+            return;
+        }
         let mut env = TestCodexEnv::new();
         let home = env.home().to_path_buf();
-        env.set_env("HOME", home.as_os_str());
-        env.set_env("USERPROFILE", home.as_os_str());
         env.remove_env("CCR_CODEX_DIR");
         let sandbox = home.join("sandbox-codex");
         std::fs::create_dir_all(&sandbox).unwrap();
@@ -3041,6 +3030,7 @@ requires_openai_auth = true
                     crate::models::CodexAuthAccount {
                         description: None,
                         account_id: "acc-1".to_string(),
+                        identity_key: None,
                         auth_method: Some(OpenAiAuthMethod::Chatgpt),
                         api_base_url: None,
                         api_provider_name: None,
@@ -3050,11 +3040,13 @@ requires_openai_auth = true
                         last_used: None,
                         last_refresh: None,
                         expires_at: None,
+                        extra: toml::Table::new(),
                     },
                 );
                 m
             },
             usage_ledger: Vec::new(),
+            extra: toml::Table::new(),
         };
         let registry_path = ccr_codex_dir.join("auth_registry.toml");
         std::fs::write(&registry_path, toml::to_string_pretty(&registry).unwrap()).unwrap();
@@ -3064,6 +3056,7 @@ requires_openai_auth = true
             &snapshot_path,
             serde_json::to_string_pretty(&json!({
                 "tokens": {
+                    "id_token": crate::services::codex_auth_identity::test_jwt(json!({"chatgpt_user_id":"test-user"})),
                     "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2MtMSIsImV4cCI6MjAwMDAwMDAwMH0.sig",
                     "refresh_token": "rt_old",
                     "account_id": "acc-1"
@@ -3085,6 +3078,7 @@ requires_openai_auth = true
             codex_dir.join("auth.json"),
             serde_json::to_string_pretty(&json!({
                 "tokens": {
+                    "id_token": crate::services::codex_auth_identity::test_jwt(json!({"chatgpt_user_id":"test-user"})),
                     "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2MtMSIsImV4cCI6MjAwMDAwMDAwMH0.sig",
                     "refresh_token": "rt_latest",
                     "account_id": "acc-1"
@@ -3169,11 +3163,14 @@ requires_openai_auth = true
 
         platform.save_profile("mistral", &profile).unwrap();
 
-        let profiles_content =
-            std::fs::read_to_string(ccr_root.join("platforms/codex/profiles.toml")).unwrap();
+        let (profiles_content, _) =
+            ccr_config::ConfigManager::new(ccr_root.join("platforms/codex/profiles.toml"))
+                .canonical_toml()
+                .unwrap()
+                .unwrap();
         assert!(
             !profiles_content.contains("mistral-key-123"),
-            "profiles.toml should not persist provider secrets"
+            "profile catalog should not persist provider secrets"
         );
 
         let store_content =
@@ -3961,7 +3958,16 @@ env_key = "MISTRAL_API_KEY"
         write_file_store_config(env.codex_dir());
         let platform = CodexPlatform::new().unwrap();
 
-        for model in ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"] {
+        for model in [
+            "gpt-6.1-sol",
+            "gpt-6-astra",
+            "gpt-6.1-terra",
+            "gpt-6-sol",
+            "gpt-6-luna",
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
+            "gpt-5.6-sol",
+        ] {
             let profile_name = format!("target-{}", model.replace('.', "-"));
             let mut profile = ProfileConfig {
                 description: Some("GPT-5.6 relay".to_string()),
@@ -4434,14 +4440,17 @@ env_key = "MISTRAL_API_KEY"
         registry.set_current_profile("codex", None).unwrap();
         registry_manager.save(&registry).unwrap();
 
-        let profiles_text = std::fs::read_to_string(&platform.paths.profiles_file).unwrap();
+        let manager = ccr_config::ConfigManager::new(&platform.paths.profiles_file);
+        let (profiles_text, revision) = manager.canonical_toml().unwrap().unwrap();
         let mut profiles_config = toml::from_str::<CcsConfig>(&profiles_text).unwrap();
         profiles_config.current_config.clear();
-        std::fs::write(
-            &platform.paths.profiles_file,
-            toml::to_string_pretty(&profiles_config).unwrap(),
-        )
-        .unwrap();
+        manager
+            .replace_toml(
+                &toml::to_string_pretty(&profiles_config).unwrap(),
+                &revision,
+            )
+            .unwrap();
+        assert!(!platform.paths.profiles_file.exists());
 
         let diagnostic = platform.inspect_runtime_with_env(|_| None).unwrap();
         assert!(diagnostic.resolved_profile.is_none());

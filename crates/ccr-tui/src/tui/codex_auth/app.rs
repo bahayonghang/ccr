@@ -2,21 +2,23 @@
 // Manages the Codex multi-account selector state
 
 use crate::tui::auth_refresh::{RefreshReason, RefreshSchedulerState, RefreshTask, RefreshTier};
-use crate::tui::overlay::Overlay;
+use crate::tui::overlay::{ConfirmKind, Overlay};
 use crate::tui::pagination::{
     DEFAULT_PAGE_SIZE, index_in_page, page_for_index, page_slice, total_pages,
 };
-use ccr_cli::application::{auth_off_for_platform, profile_off_for_platform};
+use ccr_cli::application::{AuthOffResult, auth_off_for_platform, profile_off_for_platform};
 use ccr_cli::models::{
     CodexAccountQuota, CodexAuthItem, CodexAuthRegistry, CodexRuntimeSummary, LoginState, Platform,
 };
 use ccr_cli::services::AuthReadSnapshot;
-use ccr_cli::services::{
-    CodexAuthService, CodexQuotaService, CodexRollingUsage, CodexUsageRecord, CodexUsageService,
+use ccr_cli::services::{CodexAuthService, CodexQuotaService, CodexRollingUsage};
+use ccr_codex::services::codex_registry_store::registry_read_only_version;
+use ccr_codex::services::codex_usage_estimation::{
+    CodexAuthUsageSnapshot, CodexUsageScope as DomainUsageScope,
 };
+use ccr_codex::services::{CodexProcessService, DaemonRestartOutcome, restart_codex_daemon};
 use ccr_core::core::error::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use dirs::home_dir;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use std::cell::Cell;
@@ -27,17 +29,87 @@ use crate::tui::runtime::{AsyncTaskExecutor, TuiApp};
 use crate::tui::toast::{Toast, ToastManager};
 use chrono::Utc;
 use indexmap::IndexMap;
-use std::path::PathBuf;
+use std::sync::Arc;
 
 const ACTIVATION_DELAY_TICKS: u32 = 4;
+
+#[cfg(test)]
+thread_local! {
+    static CODEX_PROFILE_OFF_STUB: Cell<bool> = const { Cell::new(false) };
+    static CODEX_PROFILE_OFF_CALLS: Cell<u32> = const { Cell::new(0) };
+    static CODEX_AUTH_OFF_STUB: Cell<bool> = const { Cell::new(false) };
+    static CODEX_AUTH_OFF_CALLS: Cell<u32> = const { Cell::new(0) };
+}
+
+fn codex_profile_off() -> Result<()> {
+    #[cfg(test)]
+    if CODEX_PROFILE_OFF_STUB.with(Cell::get) {
+        CODEX_PROFILE_OFF_CALLS.with(|calls| calls.set(calls.get() + 1));
+        return Ok(());
+    }
+    profile_off_for_platform(Platform::Codex).map(|_| ())
+}
+
+fn codex_auth_off() -> Result<AuthOffResult> {
+    #[cfg(test)]
+    if CODEX_AUTH_OFF_STUB.with(Cell::get) {
+        CODEX_AUTH_OFF_CALLS.with(|calls| calls.set(calls.get() + 1));
+        return Ok(AuthOffResult {
+            platform: Platform::Codex,
+            changed: true,
+            path: ccr_cli::application::AuthOffPath::File,
+            profile_pointer: None,
+            warnings: Vec::new(),
+        });
+    }
+    auth_off_for_platform(Platform::Codex)
+}
 const QUOTA_REFRESH_INTERVAL_TICKS: u32 = 4;
 const PREVIEW_TTL_SECS: i64 = 60;
 const CURRENT_RUNTIME_ACCOUNT_KEY: &str = "default";
 
+fn localized_service_error(error: &str) -> String {
+    match registry_read_only_version(error) {
+        Some(version) => crate::tui_format!(
+            "registry is read-only: version {} was written by a newer CCR; upgrade CCR to change accounts",
+            "注册表只读：版本 {} 由更新版本的 CCR 写入；升级 CCR 后才能修改账号",
+            version
+        ),
+        None => error.to_string(),
+    }
+}
+
+/// 守护进程重启四态结果 → toast（EN/ZH 同步）。
+fn daemon_restart_toast(outcome: &DaemonRestartOutcome) -> Toast {
+    match outcome {
+        DaemonRestartOutcome::Restarted { pid: Some(pid) } => Toast::success(crate::tui_format!(
+            "app-server daemon restarted (new PID {})",
+            "app-server 守护进程已重启（新 PID {}）",
+            pid
+        )),
+        DaemonRestartOutcome::Restarted { pid: None } => Toast::success(crate::tui_text!(
+            "app-server daemon restarted",
+            "app-server 守护进程已重启"
+        )),
+        DaemonRestartOutcome::Failed { detail } => Toast::warning(crate::tui_format!(
+            "app-server daemon restart failed: {}",
+            "app-server 守护进程重启失败：{}",
+            detail
+        )),
+        DaemonRestartOutcome::Timeout => Toast::warning(crate::tui_text!(
+            "app-server daemon restart timed out; run codex app-server daemon restart manually",
+            "app-server 守护进程重启超时；请手动运行 codex app-server daemon restart"
+        )),
+        DaemonRestartOutcome::Unavailable => Toast::warning(crate::tui_text!(
+            "codex not found on PATH; run codex app-server daemon restart manually",
+            "PATH 中找不到 codex；请手动运行 codex app-server daemon restart"
+        )),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CodexUsageDataset {
-    pub records: Vec<CodexUsageRecord>,
-    pub global: CodexRollingUsage,
+    pub snapshot: CodexAuthUsageSnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +140,7 @@ pub struct CodexAuthUsagePanelData {
     pub rolling: CodexRollingUsage,
     pub top_model: Option<CodexUsageTopModel>,
     pub fallback_reason: Option<String>,
+    pub estimate: CodexAuthUsageSnapshot,
 }
 
 /// Usage data state
@@ -77,7 +150,7 @@ pub enum UsageState {
     #[allow(dead_code)]
     Loading,
     /// Loaded successfully
-    Loaded(CodexUsageDataset),
+    Loaded(Box<CodexUsageDataset>),
     /// Load failed
     Error(String),
     /// No data
@@ -110,10 +183,17 @@ pub struct QuotaPreviewCell {
     pub state: QuotaPreviewCellState,
 }
 
+type UsageLoader = Arc<dyn Fn(&CodexAuthRegistry, &str) -> UsageState + Send + Sync>;
+
 enum CodexAuthTaskMessage {
-    Usage(UsageState),
+    Usage {
+        generation: u64,
+        account_name: String,
+        state: Box<UsageState>,
+    },
     Preview(Vec<CodexAccountQuota>),
-    Quota(std::result::Result<CodexAccountQuota, (String, String)>),
+    Quota(Box<std::result::Result<CodexAccountQuota, (String, String)>>),
+    DaemonRestart(Box<DaemonRestartOutcome>),
 }
 
 /// Quota query state
@@ -168,9 +248,10 @@ pub struct CodexAuthApp {
     pub usage_state: UsageState,
     /// Quota query state
     pub quota_state: QuotaState,
-    /// Codex directory
-    #[allow(dead_code)]
-    codex_dir: Option<PathBuf>,
+    usage_loader: UsageLoader,
+    usage_generation: u64,
+    usage_pending: bool,
+    pub(crate) usage_error: Option<String>,
     /// 🖱️ Cached account list area for mouse hit-testing
     pub list_area: Cell<Option<Rect>>,
     /// 账号级 quota 刷新调度器
@@ -214,6 +295,7 @@ impl CodexAuthApp {
         service: CodexAuthService,
         task_executor: AsyncTaskExecutor,
     ) -> Result<Self> {
+        service.sync_runtime_with_saved_account_best_effort("tui load");
         let snapshot = service.read_auth_snapshot()?;
         let login_state = snapshot.login_state.clone();
         let accounts = service.build_account_items(&snapshot)?;
@@ -231,8 +313,10 @@ impl CodexAuthApp {
             .map(|index| page_for_index(index, DEFAULT_PAGE_SIZE))
             .unwrap_or(0);
 
-        // Codex directory
-        let codex_dir = home_dir().map(|d| d.join(".codex"));
+        let (codex_dir, ccr_codex_dir) = service.usage_paths();
+        let usage_loader: UsageLoader = Arc::new(move |registry, account_name| {
+            Self::load_usage_data(&codex_dir, &ccr_codex_dir, registry, account_name)
+        });
 
         Ok(Self {
             accounts,
@@ -249,7 +333,10 @@ impl CodexAuthApp {
             last_action: None,
             usage_state: UsageState::Loading,
             quota_state: QuotaState::Idle,
-            codex_dir,
+            usage_loader,
+            usage_generation: 0,
+            usage_pending: false,
+            usage_error: None,
             list_area: Cell::new(None),
             quota_refresh: RefreshSchedulerState::new(QUOTA_REFRESH_INTERVAL_TICKS),
             pending_quota_confirm: false,
@@ -283,30 +370,25 @@ impl CodexAuthApp {
         Ok(())
     }
 
-    /// Load usage data
-    fn load_usage_data(codex_dir: &Option<PathBuf>) -> UsageState {
-        let Some(dir) = codex_dir else {
-            return UsageState::Error(
-                crate::tui_text!("Could not resolve the user directory", "无法获取用户目录")
-                    .to_string(),
-            );
-        };
-
-        let usage_service = CodexUsageService::new(dir.clone());
-
-        match usage_service.parse_all_logs() {
-            Ok(records) => {
-                if records.is_empty() {
-                    UsageState::NoData
-                } else {
-                    UsageState::Loaded(CodexUsageDataset {
-                        global: CodexUsageService::compute_rolling_usage_for_records(&records),
-                        records,
-                    })
-                }
-            }
-            Err(e) => UsageState::Error(e.to_string()),
+    /// All scanning, pricing and observation reads run inside the blocking task.
+    fn load_usage_data(
+        codex_dir: &std::path::Path,
+        ccr_codex_dir: &std::path::Path,
+        registry: &CodexAuthRegistry,
+        account_name: &str,
+    ) -> UsageState {
+        let service = ccr_codex::services::codex_usage_estimation::CodexUsageEstimationService::new(
+            codex_dir.to_path_buf(),
+            ccr_codex_dir.to_path_buf(),
+        );
+        match service.load(registry, account_name, Utc::now()) {
+            Ok(snapshot) => UsageState::Loaded(Box::new(CodexUsageDataset { snapshot })),
+            Err(error) => UsageState::Error(error.to_string()),
         }
+    }
+
+    pub(crate) fn is_usage_refreshing(&self) -> bool {
+        self.usage_task_active || self.usage_pending
     }
 
     /// Refresh usage data
@@ -317,6 +399,8 @@ impl CodexAuthApp {
 
     /// Reload account list
     pub fn reload_accounts(&mut self) -> Result<()> {
+        self.service
+            .sync_runtime_with_saved_account_best_effort("tui reload");
         let snapshot = self.service.read_auth_snapshot()?;
         self.apply_snapshot(snapshot)?;
         self.arm_activation_gate();
@@ -553,154 +637,91 @@ impl CodexAuthApp {
         let UsageState::Loaded(dataset) = &self.usage_state else {
             return None;
         };
-
-        Some(Self::build_usage_panel_data(
-            dataset,
-            self.selected_account(),
-            &self.auth_registry,
-        ))
-    }
-
-    fn build_usage_panel_data(
-        dataset: &CodexUsageDataset,
-        selected_account: Option<&CodexAuthItem>,
-        registry: &CodexAuthRegistry,
-    ) -> CodexAuthUsagePanelData {
-        let global_top_model = Self::top_model_from_usage(&dataset.global);
-
-        let Some(selected_account) = selected_account else {
-            return CodexAuthUsagePanelData {
-                scope: CodexUsageScope::GlobalRuntime,
-                attribution_state: CodexUsageAttributionState::GlobalOnly,
-                rolling: dataset.global.clone(),
-                top_model: global_top_model,
-                fallback_reason: None,
-            };
-        };
-
-        if selected_account.is_virtual {
-            return CodexAuthUsagePanelData {
-                scope: CodexUsageScope::GlobalRuntime,
-                attribution_state: CodexUsageAttributionState::VirtualAccount,
-                rolling: dataset.global.clone(),
-                top_model: global_top_model,
-                fallback_reason: Some(
-                    crate::tui_text!(
-                        "Unsaved account; attribution unavailable",
-                        "账号未保存，无法归属"
-                    )
-                    .to_string(),
-                ),
-            };
+        let selected_name = self
+            .selected_account()
+            .map(|account| account.name.as_str())
+            .unwrap_or_default();
+        let mut snapshot = dataset.snapshot.for_display(Utc::now());
+        if let Some(quota) = self.selected_quota() {
+            snapshot = snapshot.with_quota(quota);
         }
-
-        let Some(account_id) = registry
-            .accounts
-            .get(&selected_account.name)
-            .map(|account| account.account_id.as_str())
-        else {
-            return CodexAuthUsagePanelData {
-                scope: CodexUsageScope::GlobalRuntime,
-                attribution_state: CodexUsageAttributionState::UnattributedFallback,
-                rolling: dataset.global.clone(),
-                top_model: global_top_model,
-                fallback_reason: Some(
-                    crate::tui_text!("Missing CCR account metadata", "缺少 CCR 账号归因元数据")
-                        .to_string(),
-                ),
-            };
-        };
-
-        let attributed_records =
-            Self::records_for_account(&dataset.records, account_id, &registry.usage_ledger);
-
-        if attributed_records.is_empty() {
-            return CodexAuthUsagePanelData {
-                scope: CodexUsageScope::GlobalRuntime,
-                attribution_state: CodexUsageAttributionState::UnattributedFallback,
-                rolling: dataset.global.clone(),
-                top_model: global_top_model,
-                fallback_reason: Some(
-                    crate::tui_text!(
-                        "No matching CCR attribution records",
-                        "无匹配的 CCR 归因记录"
-                    )
-                    .to_string(),
-                ),
-            };
+        if snapshot.account_name != selected_name {
+            return None;
         }
-
-        let rolling = CodexUsageService::compute_rolling_usage_for_records(&attributed_records);
-        let top_model = Self::top_model_from_usage(&rolling);
-
-        CodexAuthUsagePanelData {
-            scope: CodexUsageScope::AccountAttributed {
-                account_name: selected_account.name.clone(),
-            },
-            attribution_state: CodexUsageAttributionState::AccountAttributed,
-            rolling,
-            top_model,
-            fallback_reason: if dataset.global.all_time.total_requests
-                > attributed_records.len() as u64
-            {
-                Some(
-                    crate::tui_text!(
-                        "Excludes other accounts and unattributed records",
-                        "不计入其他账号及未归属记录"
-                    )
-                    .to_string(),
+        let (scope, attribution_state) = match snapshot.scope {
+            DomainUsageScope::ActivationIntervalInferred => (
+                CodexUsageScope::AccountAttributed {
+                    account_name: snapshot.account_name.clone(),
+                },
+                CodexUsageAttributionState::AccountAttributed,
+            ),
+            _ => (
+                CodexUsageScope::GlobalRuntime,
+                if selected_name.is_empty() {
+                    CodexUsageAttributionState::GlobalOnly
+                } else if self
+                    .selected_account()
+                    .is_some_and(|account| account.is_virtual)
+                {
+                    CodexUsageAttributionState::VirtualAccount
+                } else {
+                    CodexUsageAttributionState::UnattributedFallback
+                },
+            ),
+        };
+        let fallback_reason = match attribution_state {
+            CodexUsageAttributionState::VirtualAccount => Some(
+                crate::tui_text!(
+                    "Unsaved account; attribution unavailable",
+                    "账号未保存，无法归属"
                 )
-            } else {
-                None
-            },
-        }
+                .into(),
+            ),
+            CodexUsageAttributionState::UnattributedFallback => Some(
+                crate::tui_text!(
+                    "No matching CCR attribution records",
+                    "无匹配的 CCR 归因记录"
+                )
+                .into(),
+            ),
+            CodexUsageAttributionState::AccountAttributed
+                if snapshot.excluded_records > 0 || snapshot.unattributed_records > 0 =>
+            {
+                Some(crate::tui_format!(
+                    "Excludes other accounts and unattributed records: {} / {}",
+                    "不计入其他账号及未归属记录：{} / {}",
+                    snapshot.excluded_records,
+                    snapshot.unattributed_records,
+                ))
+            }
+            _ => None,
+        };
+        Some(CodexAuthUsagePanelData {
+            scope,
+            attribution_state,
+            rolling: snapshot.rolling.clone(),
+            top_model: Self::top_model_from_usage(&snapshot.rolling),
+            fallback_reason,
+            estimate: snapshot,
+        })
     }
 
     fn top_model_from_usage(usage: &CodexRollingUsage) -> Option<CodexUsageTopModel> {
         usage
             .by_model
             .iter()
-            .max_by_key(|(_, stats)| stats.total_input_tokens + stats.total_output_tokens)
+            .max_by_key(|(_, stats)| {
+                stats
+                    .total_input_tokens
+                    .saturating_add(stats.total_output_tokens)
+            })
             .map(|(model, stats)| CodexUsageTopModel {
                 model: model.clone(),
-                total_tokens: stats.total_input_tokens + stats.total_output_tokens,
+                total_tokens: stats
+                    .total_input_tokens
+                    .saturating_add(stats.total_output_tokens),
                 total_requests: stats.total_requests,
             })
-    }
-
-    fn records_for_account(
-        records: &[CodexUsageRecord],
-        account_id: &str,
-        ledger: &[ccr_cli::models::CodexUsageActivation],
-    ) -> Vec<CodexUsageRecord> {
-        if ledger.is_empty() {
-            return Vec::new();
-        }
-
-        let mut sorted_ledger = ledger.to_vec();
-        sorted_ledger.sort_by_key(|entry| entry.started_at);
-
-        records
-            .iter()
-            .filter(|record| {
-                let Some((index, entry)) = sorted_ledger
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find(|(_, entry)| record.timestamp >= entry.started_at)
-                else {
-                    return false;
-                };
-
-                if entry.account_id != account_id {
-                    return false;
-                }
-
-                let next_started_at = sorted_ledger.get(index + 1).map(|next| next.started_at);
-                next_started_at.is_none_or(|next_start| record.timestamp < next_start)
-            })
-            .cloned()
-            .collect()
     }
 
     fn preview_account_keys(&self) -> Vec<String> {
@@ -898,8 +919,8 @@ impl CodexAuthApp {
             KeyCode::PageDown | KeyCode::Char('l') => {
                 self.next_page();
             }
-            KeyCode::Enter if self.switch_selected_account()? => {
-                return Ok(true);
+            KeyCode::Enter => {
+                self.begin_switch_confirm()?;
             }
             KeyCode::Char('s') => match &self.login_state {
                 LoginState::LoggedInUnsaved => {
@@ -998,32 +1019,7 @@ impl CodexAuthApp {
                 }
             }
             KeyCode::Char('o') | KeyCode::Char('O') => {
-                match auth_off_for_platform(Platform::Codex) {
-                    Ok(result) => {
-                        if result.changed {
-                            self.toasts.push(Toast::success(crate::tui_text!(
-                                "Logged out of the official Codex session",
-                                "已登出 Codex 官方会话"
-                            )));
-                        } else {
-                            self.toasts.push(Toast::info(crate::tui_text!(
-                                "No official Codex session file to remove",
-                                "没有可删除的 Codex 官方会话文件"
-                            )));
-                        }
-                        for warning in result.warnings {
-                            self.toasts.push(Toast::warning(warning));
-                        }
-                        let _ = self.reload_accounts();
-                    }
-                    Err(err) => {
-                        self.toasts.push(Toast::error(crate::tui_format!(
-                            "Codex auth off failed: {}",
-                            "Codex auth off 失败：{}",
-                            err
-                        )));
-                    }
-                }
+                self.overlay = Some(Overlay::confirm_auth_off("Codex"));
             }
             KeyCode::Char('b') => {
                 self.pending_quota_confirm = true;
@@ -1036,10 +1032,90 @@ impl CodexAuthApp {
     /// Dispatch overlay key events by variant
     fn handle_overlay_key(&mut self, key: KeyEvent) -> Result<bool> {
         match &self.overlay {
+            Some(Overlay::ConfirmGate { .. }) => self.handle_gate_key(key),
             Some(Overlay::Confirm { .. }) => self.handle_confirm_key(key),
+            Some(Overlay::ConfirmRestartDaemon { .. }) => {
+                self.handle_daemon_restart_confirm_key(key)
+            }
             Some(Overlay::RenameInput { .. }) => self.handle_rename_input_key(key),
             _ => self.handle_input_key(key),
         }
+    }
+
+    fn handle_gate_key(&mut self, key: KeyEvent) -> Result<bool> {
+        let kind = match &self.overlay {
+            Some(Overlay::ConfirmGate { kind, .. }) => *kind,
+            _ => return Ok(false),
+        };
+        let cancel = match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                self.overlay = None;
+                return match kind {
+                    ConfirmKind::Switch => self.switch_selected_account(),
+                    ConfirmKind::AuthOff => {
+                        self.perform_auth_off_with(codex_auth_off)?;
+                        Ok(false)
+                    }
+                    ConfirmKind::Apply | ConfirmKind::ProfileOff | ConfirmKind::Save => Ok(false),
+                };
+            }
+            KeyCode::Char('n')
+            | KeyCode::Char('N')
+            | KeyCode::Esc
+            | KeyCode::Enter
+            | KeyCode::Char(' ') => true,
+            KeyCode::Char('o') | KeyCode::Char('O') => kind == ConfirmKind::AuthOff,
+            _ => false,
+        };
+        if cancel {
+            self.overlay = None;
+            self.toasts
+                .push(Toast::info(crate::tui_text!("Cancelled", "已取消")));
+        }
+        Ok(false)
+    }
+
+    fn perform_auth_off_with(&mut self, off: impl FnOnce() -> Result<AuthOffResult>) -> Result<()> {
+        match off() {
+            Ok(result) => {
+                if result.changed {
+                    self.toasts.push(Toast::success(crate::tui_text!(
+                        "Logged out of the official Codex session",
+                        "已登出 Codex 官方会话"
+                    )));
+                } else {
+                    self.toasts.push(Toast::info(crate::tui_text!(
+                        "No official Codex session file to remove",
+                        "没有可删除的 Codex 官方会话文件"
+                    )));
+                }
+                for warning in result.warnings {
+                    self.toasts.push(Toast::warning(warning));
+                }
+                let _ = self.reload_accounts();
+            }
+            Err(err) => {
+                self.toasts.push(Toast::error(crate::tui_format!(
+                    "Codex auth off failed: {}",
+                    "Codex auth off 失败：{}",
+                    err
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn begin_switch_confirm(&mut self) -> Result<()> {
+        let Some(account) = self.prepare_switch()? else {
+            return Ok(());
+        };
+        let running = self.service.detect_codex_process().len();
+        self.overlay = Some(Overlay::confirm_account_switch(
+            "Codex",
+            account.name,
+            running,
+        ));
+        Ok(())
     }
 
     /// Handle confirm overlay keys
@@ -1067,7 +1143,7 @@ impl CodexAuthApp {
                         self.toasts.push(Toast::error(crate::tui_format!(
                             "Delete failed: {}",
                             "删除失败：{}",
-                            e
+                            localized_service_error(&e.to_string())
                         )));
                     }
                 }
@@ -1083,6 +1159,36 @@ impl CodexAuthApp {
             _ => {}
         }
         Ok(false)
+    }
+
+    /// Handle restart-daemon confirm overlay keys
+    fn handle_daemon_restart_confirm_key(&mut self, key: KeyEvent) -> Result<bool> {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                self.overlay = None;
+                self.toasts.push(Toast::info(crate::tui_text!(
+                    "Restarting app-server daemon...",
+                    "正在重启 app-server 守护进程..."
+                )));
+                let executor = self.task_executor.clone();
+                let tx = self.task_tx.clone();
+                executor.spawn(async move {
+                    let outcome = restart_codex_daemon().await;
+                    let _ = tx.send(CodexAuthTaskMessage::DaemonRestart(Box::new(outcome)));
+                });
+                Ok(false)
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                self.overlay = None;
+                self.toasts.push(Toast::info(crate::tui_text!(
+                    "Daemon restart skipped; run codex app-server daemon restart to apply",
+                    "已跳过守护进程重启；运行 codex app-server daemon restart 生效"
+                )));
+                self.should_quit = true;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Handle input overlay keys
@@ -1110,7 +1216,7 @@ impl CodexAuthApp {
                             self.toasts.push(Toast::error(crate::tui_format!(
                                 "Save failed: {}",
                                 "保存失败：{}",
-                                e
+                                localized_service_error(&e.to_string())
                             )));
                         }
                     }
@@ -1243,7 +1349,7 @@ impl CodexAuthApp {
                     self.toasts.push(Toast::error(crate::tui_format!(
                         "Rename failed: {}",
                         "重命名失败：{}",
-                        e
+                        localized_service_error(&e.to_string())
                     )));
                 }
             }
@@ -1297,6 +1403,9 @@ impl CodexAuthApp {
 
     fn maybe_request_quota_for_selection_change(&mut self, previous: Option<String>) {
         let current = self.selected_account().map(|account| account.name.clone());
+        if current != previous && !self.is_activation_gate_pending() {
+            self.start_usage_fetch();
+        }
         if current != previous
             && !self.is_activation_gate_pending()
             && current
@@ -1315,23 +1424,48 @@ impl CodexAuthApp {
     /// Switch to selected account
     /// Returns true if switch succeeded and TUI should exit
     fn switch_selected_account(&mut self) -> Result<bool> {
-        if let Some(account) = self.selected_account().cloned() {
-            if account.is_virtual {
-                self.toasts.push(Toast::info(crate::tui_text!(
-                    "This is the current login; no switch is needed",
-                    "这是当前登录，无需切换"
-                )));
-                return Ok(false);
-            }
+        self.switch_selected_account_with_profile_off(codex_profile_off)
+    }
 
-            if account.is_current {
-                self.toasts.push(Toast::info(crate::tui_text!(
-                    "This account is already active",
-                    "已经是当前账号"
-                )));
-                return Ok(false);
-            }
+    /// Skip cases toast and return None. Does not turn profile mode off or switch.
+    fn prepare_switch(&mut self) -> Result<Option<CodexAuthItem>> {
+        let Some(account) = self.selected_account().cloned() else {
+            return Ok(None);
+        };
 
+        if account.is_virtual {
+            self.toasts.push(Toast::info(crate::tui_text!(
+                "This is the current login; no switch is needed",
+                "这是当前登录，无需切换"
+            )));
+            return Ok(None);
+        }
+
+        if account.is_current {
+            self.toasts.push(Toast::info(crate::tui_text!(
+                "This account is already active",
+                "已经是当前账号"
+            )));
+            return Ok(None);
+        }
+
+        if let Err(error) = self.service.ensure_registry_writable() {
+            self.toasts.push(Toast::error(crate::tui_format!(
+                "Switch failed: {}",
+                "切换失败：{}",
+                localized_service_error(&error.to_string())
+            )));
+            return Ok(None);
+        }
+
+        Ok(Some(account))
+    }
+
+    fn switch_selected_account_with_profile_off(
+        &mut self,
+        profile_off: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        if let Some(account) = self.prepare_switch()? {
             // Detect running Codex processes
             let running = self.service.detect_codex_process();
             if !running.is_empty() {
@@ -1342,7 +1476,7 @@ impl CodexAuthApp {
                 )));
             }
 
-            if let Err(error) = profile_off_for_platform(Platform::Codex) {
+            if let Err(error) = profile_off() {
                 self.toasts.push(Toast::error(crate::tui_format!(
                     "Exit profile failed: {}",
                     "退出 Profile 失败：{}",
@@ -1360,6 +1494,15 @@ impl CodexAuthApp {
                         "已切换到账号：{}",
                         account.name
                     )));
+                    if let Some(daemon) = CodexProcessService::new().find_managed_daemon() {
+                        self.toasts.push(Toast::warning(crate::tui_format!(
+                            "Managed app-server daemon (PID {}) still uses the previous account",
+                            "托管 app-server 守护进程 (PID {}) 仍在使用切换前的账号",
+                            daemon.pid
+                        )));
+                        self.overlay = Some(Overlay::confirm_restart_daemon(daemon.pid));
+                        return Ok(false);
+                    }
                     self.should_quit = true;
                     return Ok(true);
                 }
@@ -1367,7 +1510,7 @@ impl CodexAuthApp {
                     self.toasts.push(Toast::error(crate::tui_format!(
                         "Switch failed: {}",
                         "切换失败：{}",
-                        e
+                        localized_service_error(&e.to_string())
                     )));
                 }
             }
@@ -1380,20 +1523,31 @@ impl CodexAuthApp {
         self.arm_activation_gate();
     }
 
-    /// Start async usage fetch in background thread
+    /// Retain the current account snapshot while loading the newest request.
     fn start_usage_fetch(&mut self) {
-        if self.usage_task_active {
+        self.usage_generation = self.usage_generation.wrapping_add(1);
+        self.usage_pending = true;
+        self.spawn_pending_usage();
+    }
+
+    fn spawn_pending_usage(&mut self) {
+        if self.usage_task_active || !self.usage_pending {
             return;
         }
-
-        self.usage_state = UsageState::Loading;
-        let codex_dir = self.codex_dir.clone();
-        let tx = self.task_tx.clone();
+        self.usage_pending = false;
         self.usage_task_active = true;
-
+        let account_name = self.selected_quota_key().unwrap_or_default();
+        let generation = self.usage_generation;
+        let registry = self.auth_registry.clone();
+        let loader = Arc::clone(&self.usage_loader);
+        let tx = self.task_tx.clone();
         self.task_executor.spawn_blocking(move || {
-            let state = Self::load_usage_data(&codex_dir);
-            let _ = tx.send(CodexAuthTaskMessage::Usage(state));
+            let state = loader(&registry, &account_name);
+            let _ = tx.send(CodexAuthTaskMessage::Usage {
+                generation,
+                account_name,
+                state: Box::new(state),
+            });
         });
     }
 
@@ -1429,6 +1583,7 @@ impl CodexAuthApp {
                         quota: None,
                         error: Some(error.to_string()),
                         fetched_at: Utc::now(),
+                        ..Default::default()
                     })
                     .collect(),
             };
@@ -1513,13 +1668,13 @@ impl CodexAuthApp {
                     } else {
                         service.fetch_account_quota(&account_key).await
                     };
-                    let _ = tx.send(CodexAuthTaskMessage::Quota(Ok(quota)));
+                    let _ = tx.send(CodexAuthTaskMessage::Quota(Box::new(Ok(quota))));
                 }
                 Err(e) => {
-                    let _ = tx.send(CodexAuthTaskMessage::Quota(Err((
+                    let _ = tx.send(CodexAuthTaskMessage::Quota(Box::new(Err((
                         account_key,
                         e.to_string(),
-                    ))));
+                    )))));
                 }
             }
         });
@@ -1539,6 +1694,7 @@ impl CodexAuthApp {
             quota.quota = previous.quota.clone();
             quota.email = previous.email.clone();
             quota.fetched_at = previous.fetched_at;
+            quota.observation = previous.observation.clone();
         }
         self.preview_cache.insert(
             quota.account_name.clone(),
@@ -1551,16 +1707,38 @@ impl CodexAuthApp {
 
     fn drain_task_messages(&mut self) -> bool {
         let mut changed = false;
+        let mut reload_usage = false;
 
         loop {
             match self.task_rx.try_recv() {
-                Ok(CodexAuthTaskMessage::Usage(state)) => {
-                    self.usage_state = state;
+                Ok(CodexAuthTaskMessage::Usage {
+                    generation,
+                    account_name,
+                    state,
+                }) => {
                     self.usage_task_active = false;
-                    changed = true;
+                    if generation == self.usage_generation
+                        && account_name == self.selected_quota_key().unwrap_or_default()
+                    {
+                        match *state {
+                            UsageState::Error(error)
+                                if matches!(self.usage_state, UsageState::Loaded(_)) =>
+                            {
+                                self.usage_error = Some(error);
+                            }
+                            state => {
+                                self.usage_state = state;
+                                self.usage_error = None;
+                            }
+                        }
+                        changed = true;
+                    }
+                    self.spawn_pending_usage();
                 }
                 Ok(CodexAuthTaskMessage::Preview(quotas)) => {
                     for quota in quotas {
+                        reload_usage |=
+                            self.selected_quota_key().as_deref() == Some(&quota.account_name);
                         let quota = self.cache_quota_preview(quota);
                         if quota.quota.is_some()
                             && quota.error.is_none()
@@ -1578,36 +1756,45 @@ impl CodexAuthApp {
                     self.preview_task_active = false;
                     changed = true;
                 }
-                Ok(CodexAuthTaskMessage::Quota(Ok(quota))) => {
-                    let quota = self.cache_quota_preview(quota);
-                    let mut cache = self.quota_cache().clone();
-                    let account_name = quota.account_name.clone();
-                    cache.insert(account_name.clone(), quota);
-                    self.quota_state = QuotaState::Loaded { cache };
-                    self.quota_refresh.finish(&account_name);
+                Ok(CodexAuthTaskMessage::Quota(result)) => {
+                    match *result {
+                        Ok(quota) => {
+                            reload_usage |=
+                                self.selected_quota_key().as_deref() == Some(&quota.account_name);
+                            let quota = self.cache_quota_preview(quota);
+                            let mut cache = self.quota_cache().clone();
+                            let account_name = quota.account_name.clone();
+                            cache.insert(account_name.clone(), quota);
+                            self.quota_state = QuotaState::Loaded { cache };
+                            self.quota_refresh.finish(&account_name);
+                        }
+                        Err((account_name, message)) => {
+                            let error_account_name = account_name.clone();
+                            let error_message = message.clone();
+                            let cache = self.quota_cache().clone();
+                            self.quota_state = QuotaState::Error {
+                                account_name,
+                                message,
+                                cache,
+                            };
+                            if let QuotaState::Error { account_name, .. } = &self.quota_state {
+                                self.quota_refresh.finish(account_name);
+                            }
+                            self.cache_quota_preview(CodexAccountQuota {
+                                account_name: error_account_name,
+                                email: None,
+                                quota: None,
+                                error: Some(error_message),
+                                fetched_at: Utc::now(),
+                                ..Default::default()
+                            });
+                        }
+                    }
                     self.quota_task_active = false;
                     changed = true;
                 }
-                Ok(CodexAuthTaskMessage::Quota(Err((account_name, message)))) => {
-                    let error_account_name = account_name.clone();
-                    let error_message = message.clone();
-                    let cache = self.quota_cache().clone();
-                    self.quota_state = QuotaState::Error {
-                        account_name,
-                        message,
-                        cache,
-                    };
-                    if let QuotaState::Error { account_name, .. } = &self.quota_state {
-                        self.quota_refresh.finish(account_name);
-                    }
-                    self.cache_quota_preview(CodexAccountQuota {
-                        account_name: error_account_name,
-                        email: None,
-                        quota: None,
-                        error: Some(error_message),
-                        fetched_at: Utc::now(),
-                    });
-                    self.quota_task_active = false;
+                Ok(CodexAuthTaskMessage::DaemonRestart(outcome)) => {
+                    self.toasts.push(daemon_restart_toast(&outcome));
                     changed = true;
                 }
                 Err(TryRecvError::Empty) => break,
@@ -1615,6 +1802,9 @@ impl CodexAuthApp {
             }
         }
 
+        if reload_usage {
+            self.start_usage_fetch();
+        }
         changed
     }
 }
@@ -1705,113 +1895,449 @@ impl TuiApp for CodexAuthApp {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
     use chrono::{Duration, TimeZone, Utc};
+    use std::path::PathBuf;
+
+    #[test]
+    fn registry_read_only_errors_are_localized_with_original_version() {
+        use crate::tui::i18n::{active_language, set_language};
+        use ccr_cli::managers::TuiLanguage;
+        use ccr_codex::services::codex_registry_store::registry_read_only_message;
+        use ccr_core::core::error::CcrError;
+
+        let previous = active_language();
+        for version in ["2.0", "abc", "abc 由future"] {
+            let error = CcrError::ConfigError(registry_read_only_message(version)).to_string();
+            set_language(TuiLanguage::English);
+            assert_eq!(
+                localized_service_error(&error),
+                format!(
+                    "registry is read-only: version {version} was written by a newer CCR; upgrade CCR to change accounts"
+                )
+            );
+            set_language(TuiLanguage::SimplifiedChinese);
+            assert_eq!(
+                localized_service_error(&error),
+                format!(
+                    "注册表只读：版本 {version} 由更新版本的 CCR 写入；升级 CCR 后才能修改账号"
+                )
+            );
+        }
+        for language in [TuiLanguage::English, TuiLanguage::SimplifiedChinese] {
+            set_language(language);
+            assert_eq!(localized_service_error("原始服务错误"), "原始服务错误");
+        }
+        set_language(previous);
+    }
+
+    #[test]
+    fn read_only_switch_keeps_profile_and_runtime_before_localized_toast() {
+        use crate::tui::i18n::{active_language, set_language};
+        use ccr_cli::managers::TuiLanguage;
+        use std::fs;
+
+        let previous = active_language();
+        for language in [TuiLanguage::English, TuiLanguage::SimplifiedChinese] {
+            set_language(language);
+            for version in ["2.0", "abc", "abc 由future"] {
+                let (_dir, mut app) = super::super::ui::tests::presentation_fixture();
+                let (codex_dir, ccr_dir) = app.service.usage_paths();
+                fs::create_dir_all(&codex_dir).expect("fixture runtime directory");
+                fs::create_dir_all(&ccr_dir).expect("fixture CCR directory");
+                let runtime = codex_dir.join("auth.json");
+                let profile = ccr_dir.join("profiles.toml");
+                let config = codex_dir.join("config.toml");
+                let registry = ccr_dir.join("auth_registry.toml");
+                fs::write(&runtime, b"synthetic runtime credentials").expect("fixture runtime");
+                fs::write(&profile, b"synthetic active profile").expect("fixture profile");
+                fs::write(&config, b"synthetic runtime config").expect("fixture config");
+                let registry_content = format!("version = {version:?}\n");
+                fs::write(&registry, &registry_content).expect("fixture registry");
+                app.accounts[0].is_current = false;
+                let profile_off_called = Cell::new(false);
+
+                assert!(
+                    !app.switch_selected_account_with_profile_off(|| {
+                        profile_off_called.set(true);
+                        // 替代真实 Profile 操作，回归失败也只修改临时夹具。
+                        fs::write(&runtime, b"changed")?;
+                        fs::write(&profile, b"changed")?;
+                        Ok(())
+                    })
+                    .expect("read-only switch handled")
+                );
+
+                assert!(!profile_off_called.get());
+                assert_eq!(
+                    fs::read(&runtime).expect("runtime retained"),
+                    b"synthetic runtime credentials"
+                );
+                assert_eq!(
+                    fs::read(&profile).expect("profile retained"),
+                    b"synthetic active profile"
+                );
+                assert_eq!(
+                    fs::read(&config).expect("config retained"),
+                    b"synthetic runtime config"
+                );
+                assert_eq!(
+                    fs::read_to_string(&registry).expect("registry retained"),
+                    registry_content
+                );
+                assert!(!app.should_quit);
+                assert!(app.last_action.is_none());
+                let expected = match language {
+                    TuiLanguage::English => format!(
+                        "Switch failed: registry is read-only: version {version} was written by a newer CCR; upgrade CCR to change accounts"
+                    ),
+                    TuiLanguage::SimplifiedChinese => format!(
+                        "切换失败：注册表只读：版本 {version} 由更新版本的 CCR 写入；升级 CCR 后才能修改账号"
+                    ),
+                };
+                assert_eq!(
+                    app.toasts
+                        .active()
+                        .expect("localized failure toast")
+                        .message,
+                    expected
+                );
+            }
+        }
+        set_language(previous);
+    }
+
+    use crate::tui::runtime::TuiApp;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::cell::Cell;
+
+    fn plain_key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    struct CodexStub {
+        profile_stub: bool,
+        auth_stub: bool,
+    }
+
+    impl CodexStub {
+        fn profile_off() -> Self {
+            let guard = Self {
+                profile_stub: CODEX_PROFILE_OFF_STUB.with(Cell::get),
+                auth_stub: CODEX_AUTH_OFF_STUB.with(Cell::get),
+            };
+            CODEX_PROFILE_OFF_STUB.with(|cell| cell.set(true));
+            CODEX_PROFILE_OFF_CALLS.with(|cell| cell.set(0));
+            guard
+        }
+
+        fn auth_off() -> Self {
+            let guard = Self {
+                profile_stub: CODEX_PROFILE_OFF_STUB.with(Cell::get),
+                auth_stub: CODEX_AUTH_OFF_STUB.with(Cell::get),
+            };
+            CODEX_AUTH_OFF_STUB.with(|cell| cell.set(true));
+            CODEX_AUTH_OFF_CALLS.with(|cell| cell.set(0));
+            guard
+        }
+
+        fn profile_calls(&self) -> u32 {
+            CODEX_PROFILE_OFF_CALLS.with(Cell::get)
+        }
+
+        fn auth_calls(&self) -> u32 {
+            CODEX_AUTH_OFF_CALLS.with(Cell::get)
+        }
+    }
+
+    impl Drop for CodexStub {
+        fn drop(&mut self) {
+            CODEX_PROFILE_OFF_STUB.with(|cell| cell.set(self.profile_stub));
+            CODEX_AUTH_OFF_STUB.with(|cell| cell.set(self.auth_stub));
+        }
+    }
+
+    fn switch_candidate() -> (tempfile::TempDir, CodexAuthApp) {
+        let (dir, mut app) = super::super::ui::tests::presentation_fixture();
+        app.accounts[0].is_current = false;
+        app.accounts[0].is_virtual = false;
+        (dir, app)
+    }
+
+    #[test]
+    fn enter_opens_switch_confirmation_without_writing_files() {
+        use std::fs;
+        let stub = CodexStub::profile_off();
+        let (_dir, mut app) = switch_candidate();
+        let (codex_dir, ccr_dir) = app.service.usage_paths();
+        fs::create_dir_all(&codex_dir).expect("fixture runtime directory");
+        fs::create_dir_all(&ccr_dir).expect("fixture CCR directory");
+        let runtime = codex_dir.join("auth.json");
+        let profile = ccr_dir.join("profiles.toml");
+        fs::write(&runtime, b"synthetic runtime credentials").expect("fixture runtime");
+        fs::write(&profile, b"synthetic active profile").expect("fixture profile");
+
+        assert!(!app.handle_key(plain_key(KeyCode::Enter)).unwrap());
+        assert_eq!(stub.profile_calls(), 0);
+        assert!(!app.should_quit);
+        assert!(app.last_action.is_none());
+        match &app.overlay {
+            Some(Overlay::ConfirmGate {
+                kind: ConfirmKind::Switch,
+                subject,
+                ..
+            }) => assert_eq!(subject, "codexcn"),
+            other => panic!("switch confirmation missing: {other:?}"),
+        }
+        app.handle_key(plain_key(KeyCode::Char('o'))).unwrap();
+        assert!(matches!(
+            &app.overlay,
+            Some(Overlay::ConfirmGate {
+                kind: ConfirmKind::Switch,
+                ..
+            })
+        ));
+        assert!(!app.handle_key(plain_key(KeyCode::Esc)).unwrap());
+        assert!(app.overlay.is_none());
+        assert_eq!(stub.profile_calls(), 0);
+        assert_eq!(
+            fs::read(&runtime).unwrap(),
+            b"synthetic runtime credentials"
+        );
+        assert_eq!(fs::read(&profile).unwrap(), b"synthetic active profile");
+    }
+
+    #[test]
+    fn switch_confirmation_calls_profile_off_only_after_y() {
+        let stub = CodexStub::profile_off();
+        let (_dir, mut app) = switch_candidate();
+        app.handle_key(plain_key(KeyCode::Enter)).unwrap();
+        assert_eq!(stub.profile_calls(), 0);
+        app.handle_key(plain_key(KeyCode::Char('y'))).unwrap();
+        assert_eq!(stub.profile_calls(), 1);
+        assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn virtual_current_and_read_only_accounts_do_not_open_switch_confirmation() {
+        use std::fs;
+        let stub = CodexStub::profile_off();
+        let (_dir, mut virtual_login) = switch_candidate();
+        virtual_login.accounts[0].is_virtual = true;
+        virtual_login.handle_key(plain_key(KeyCode::Enter)).unwrap();
+        assert!(virtual_login.overlay.is_none());
+
+        let (_dir, mut current) = super::super::ui::tests::presentation_fixture();
+        current.accounts[0].is_current = true;
+        current.accounts[0].is_virtual = false;
+        current.handle_key(plain_key(KeyCode::Enter)).unwrap();
+        assert!(current.overlay.is_none());
+
+        let (_dir, mut read_only) = switch_candidate();
+        let (_, ccr_dir) = read_only.service.usage_paths();
+        fs::create_dir_all(&ccr_dir).unwrap();
+        fs::write(ccr_dir.join("auth_registry.toml"), "version = \"2.0\"\n").unwrap();
+        read_only.handle_key(plain_key(KeyCode::Enter)).unwrap();
+        assert!(read_only.overlay.is_none());
+        assert_eq!(stub.profile_calls(), 0);
+    }
+
+    #[test]
+    fn auth_off_confirmation_calls_logout_only_after_y() {
+        let stub = CodexStub::auth_off();
+        let (_dir, mut app) = switch_candidate();
+        app.handle_key(plain_key(KeyCode::Char('o'))).unwrap();
+        assert!(matches!(
+            app.overlay,
+            Some(Overlay::ConfirmGate {
+                kind: ConfirmKind::AuthOff,
+                ..
+            })
+        ));
+        assert_eq!(stub.auth_calls(), 0);
+        app.handle_key(plain_key(KeyCode::Char('o'))).unwrap();
+        assert!(app.overlay.is_none());
+        assert_eq!(stub.auth_calls(), 0);
+
+        app.handle_key(plain_key(KeyCode::Char('o'))).unwrap();
+        app.handle_key(plain_key(KeyCode::Char('y'))).unwrap();
+        assert_eq!(stub.auth_calls(), 1);
+        assert!(app.overlay.is_none());
+    }
+
+    #[test]
+    fn delete_confirmation_y_does_not_switch() {
+        let stub = CodexStub::profile_off();
+        let (_dir, mut app) = switch_candidate();
+        app.overlay = Some(Overlay::confirm_delete("codexcn"));
+        app.handle_key(plain_key(KeyCode::Char('y'))).unwrap();
+        assert_eq!(stub.profile_calls(), 0);
+        assert!(app.overlay.is_none());
+        assert!(!app.should_quit);
+        assert!(app.last_action.is_none());
+    }
 
     #[test]
     fn quota_failure_messages_preserve_successful_snapshot_and_recover() {
         for cache_only in [false, true] {
             for failure_kind in 0..3 {
-                let (_dir, mut app) = super::super::ui::tests::presentation_fixture();
-                let previous = app
-                    .selected_quota()
-                    .expect("fixture successful quota")
-                    .clone();
-                if cache_only {
-                    app.preview_cache.clear();
-                    app.quota_state = QuotaState::Loaded {
-                        cache: IndexMap::from([("codexcn".into(), previous.clone())]),
+                for history_warning in [false, true] {
+                    let (_dir, mut app) = super::super::ui::tests::presentation_fixture();
+                    super::super::ui::tests::set_usage_presentation_case(
+                        &mut app,
+                        if history_warning {
+                            super::super::ui::tests::UsagePresentationCase::HistoryWarning
+                        } else {
+                            super::super::ui::tests::UsagePresentationCase::Estimate
+                        },
+                    );
+                    let previous = app
+                        .selected_quota()
+                        .expect("fixture successful quota")
+                        .clone();
+                    if cache_only {
+                        app.preview_cache.clear();
+                        app.quota_state = QuotaState::Loaded {
+                            cache: IndexMap::from([("codexcn".into(), previous.clone())]),
+                        };
+                    }
+                    let failed = CodexAccountQuota {
+                        account_name: "codexcn".into(),
+                        email: None,
+                        quota: None,
+                        error: Some("fixture network failure".into()),
+                        fetched_at: Utc::now(),
+                        ..Default::default()
                     };
-                }
-                let failed = CodexAccountQuota {
-                    account_name: "codexcn".into(),
-                    email: None,
-                    quota: None,
-                    error: Some("fixture network failure".into()),
-                    fetched_at: Utc::now(),
-                };
-                let message = match failure_kind {
-                    0 => CodexAuthTaskMessage::Preview(vec![failed]),
-                    1 => CodexAuthTaskMessage::Quota(Ok(failed)),
-                    _ => CodexAuthTaskMessage::Quota(Err((
-                        "codexcn".into(),
-                        "fixture network failure".into(),
-                    ))),
-                };
-                app.task_tx
-                    .send(message)
-                    .expect("fixture task channel connected");
-                assert!(app.drain_task_messages());
-                let retained = app
-                    .selected_quota()
-                    .expect("cached quota retained after failure");
-                assert!(
-                    retained.quota.is_some(),
-                    "failure kind {failure_kind}, cache only {cache_only} lost quota"
-                );
-                assert_eq!(retained.fetched_at, previous.fetched_at);
-                assert_eq!(retained.email, previous.email);
-                assert_eq!(app.selected_quota_error(), Some("fixture network failure"));
-                assert_eq!(
-                    app.preview_cell_for_account("codexcn", PreviewMetricWindow::FiveHour)
-                        .text,
-                    "80%"
-                );
-                let mut terminal =
-                    ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
-                terminal
-                    .draw(|frame| {
-                        super::super::ui::draw_embedded(
-                            frame,
-                            &mut app,
-                            frame.area(),
-                            Rect::default(),
-                            crate::tui::theme::ViewportMode::Wide,
+                    let message = match failure_kind {
+                        0 => CodexAuthTaskMessage::Preview(vec![failed]),
+                        1 => CodexAuthTaskMessage::Quota(Box::new(Ok(failed))),
+                        _ => CodexAuthTaskMessage::Quota(Box::new(Err((
+                            "codexcn".into(),
+                            "fixture network failure".into(),
+                        )))),
+                    };
+                    app.task_tx
+                        .send(message)
+                        .expect("fixture task channel connected");
+                    assert!(app.drain_task_messages());
+                    let retained = app
+                        .selected_quota()
+                        .expect("cached quota retained after failure");
+                    assert!(
+                        retained.quota.is_some(),
+                        "failure kind {failure_kind}, cache only {cache_only} lost quota"
+                    );
+                    assert_eq!(retained.fetched_at, previous.fetched_at);
+                    assert_eq!(retained.email, previous.email);
+                    assert_eq!(
+                        serde_json::to_value(&retained.observation)
+                            .expect("retained fixture provenance serializes"),
+                        serde_json::to_value(&previous.observation)
+                            .expect("previous fixture provenance serializes")
+                    );
+                    let retained = retained.clone();
+                    let panel = app.usage_panel_data().expect("retained account usage");
+                    if history_warning {
+                        assert_eq!(
+                            panel.estimate.five_hour.status,
+                            ccr_codex::CodexEstimateStatus::HistoryError
                         );
-                    })
-                    .unwrap();
-                let rendered: String = terminal
-                    .backend()
-                    .buffer()
-                    .content
-                    .iter()
-                    .map(|cell| cell.symbol())
-                    .collect();
-                assert!(rendered.contains('█'), "{rendered}");
-                assert!(
-                    rendered.contains("Quota error: fixture network failure"),
-                    "{rendered}"
-                );
+                        assert!(panel.estimate.five_hour.token_remaining.is_none());
+                    } else {
+                        assert_eq!(
+                            panel.estimate.five_hour.status,
+                            ccr_codex::CodexEstimateStatus::LocalEstimate
+                        );
+                        assert_eq!(
+                            panel
+                                .estimate
+                                .five_hour
+                                .token_remaining
+                                .expect("fresh retained fixture keeps Token remaining")
+                                .median,
+                            5_000_000.0
+                        );
+                    }
+                    let acquired = previous
+                        .observation
+                        .as_ref()
+                        .expect("previous fixture has network provenance")
+                        .network_acquired_at;
+                    let expired = panel
+                        .estimate
+                        .for_display(acquired + Duration::minutes(5))
+                        .with_quota(&retained);
+                    assert!(expired.five_hour.token_remaining.is_none());
+                    assert!(expired.five_hour.usd_remaining.is_none());
+                    assert_eq!(app.selected_quota_error(), Some("fixture network failure"));
+                    assert_eq!(
+                        app.preview_cell_for_account("codexcn", PreviewMetricWindow::FiveHour)
+                            .text,
+                        "80%"
+                    );
+                    let mut terminal =
+                        ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30))
+                            .unwrap();
+                    terminal
+                        .draw(|frame| {
+                            super::super::ui::draw_embedded(
+                                frame,
+                                &mut app,
+                                frame.area(),
+                                Rect::default(),
+                                crate::tui::theme::ViewportMode::Wide,
+                            );
+                        })
+                        .unwrap();
+                    let rendered: String = terminal
+                        .backend()
+                        .buffer()
+                        .content
+                        .iter()
+                        .map(|cell| cell.symbol())
+                        .collect();
+                    assert!(rendered.contains('█'), "{rendered}");
+                    assert!(
+                        rendered.contains("Quota error: fixture network failure"),
+                        "{rendered}"
+                    );
+                    if history_warning {
+                        assert!(rendered.contains("History error"), "{rendered}");
+                    }
 
-                let mut recovered = previous;
-                recovered.fetched_at = Utc::now();
-                recovered
-                    .quota
-                    .as_mut()
-                    .expect("recovered quota data")
-                    .hourly_percentage = 50;
-                let fetched_at = recovered.fetched_at;
-                app.task_tx
-                    .send(CodexAuthTaskMessage::Preview(vec![recovered.clone()]))
-                    .expect("fixture preview recovery channel connected");
-                app.drain_task_messages();
-                assert_eq!(app.selected_quota_error(), None);
-                assert_eq!(
-                    app.selected_quota()
-                        .expect("recovered selected quota")
-                        .fetched_at,
-                    fetched_at
-                );
-                assert_eq!(
-                    app.preview_cell_for_account("codexcn", PreviewMetricWindow::FiveHour)
-                        .text,
-                    "50%"
-                );
-                app.task_tx
-                    .send(CodexAuthTaskMessage::Quota(Ok(recovered)))
-                    .expect("fixture quota recovery channel connected");
-                app.drain_task_messages();
-                assert_eq!(app.selected_quota_error(), None);
+                    let mut recovered = previous;
+                    recovered.fetched_at = Utc::now();
+                    recovered
+                        .quota
+                        .as_mut()
+                        .expect("recovered quota data")
+                        .hourly_percentage = 50;
+                    let fetched_at = recovered.fetched_at;
+                    app.task_tx
+                        .send(CodexAuthTaskMessage::Preview(vec![recovered.clone()]))
+                        .expect("fixture preview recovery channel connected");
+                    app.drain_task_messages();
+                    assert_eq!(app.selected_quota_error(), None);
+                    assert_eq!(
+                        app.selected_quota()
+                            .expect("recovered selected quota")
+                            .fetched_at,
+                        fetched_at
+                    );
+                    assert_eq!(
+                        app.preview_cell_for_account("codexcn", PreviewMetricWindow::FiveHour)
+                            .text,
+                        "50%"
+                    );
+                    app.task_tx
+                        .send(CodexAuthTaskMessage::Quota(Box::new(Ok(recovered))))
+                        .expect("fixture quota recovery channel connected");
+                    app.drain_task_messages();
+                    assert_eq!(app.selected_quota_error(), None);
+                }
             }
         }
     }
@@ -1883,191 +2409,6 @@ mod tests {
         }
     }
 
-    fn registry_with_account(name: &str, account_id: &str) -> CodexAuthRegistry {
-        let mut registry = CodexAuthRegistry {
-            current_auth: Some(name.to_string()),
-            ..Default::default()
-        };
-        registry.accounts.insert(
-            name.to_string(),
-            ccr_cli::models::CodexAuthAccount {
-                description: None,
-                account_id: account_id.to_string(),
-                auth_method: None,
-                api_base_url: None,
-                api_provider_name: None,
-                email: None,
-                plan_type: None,
-                saved_at: Utc::now(),
-                last_used: None,
-                last_refresh: None,
-                expires_at: None,
-            },
-        );
-        registry
-    }
-
-    #[test]
-    fn records_for_account_only_keeps_records_inside_matching_activation_window() {
-        let mut registry = registry_with_account("qq_pro", "acc-qq");
-        registry.record_usage_activation(
-            "qq_pro",
-            "acc-qq",
-            Utc.with_ymd_and_hms(2026, 4, 13, 10, 0, 0).unwrap(),
-        );
-        registry.record_usage_activation(
-            "other",
-            "acc-other",
-            Utc.with_ymd_and_hms(2026, 4, 13, 12, 0, 0).unwrap(),
-        );
-
-        let records = vec![
-            ccr_cli::services::CodexUsageRecord {
-                session_id: "before".to_string(),
-                timestamp: Utc.with_ymd_and_hms(2026, 4, 13, 9, 30, 0).unwrap(),
-                input_tokens: 10,
-                output_tokens: 5,
-                model: Some("gpt-5.4".to_string()),
-            },
-            ccr_cli::services::CodexUsageRecord {
-                session_id: "during".to_string(),
-                timestamp: Utc.with_ymd_and_hms(2026, 4, 13, 11, 0, 0).unwrap(),
-                input_tokens: 20,
-                output_tokens: 10,
-                model: Some("gpt-5.4".to_string()),
-            },
-            ccr_cli::services::CodexUsageRecord {
-                session_id: "after".to_string(),
-                timestamp: Utc.with_ymd_and_hms(2026, 4, 13, 12, 30, 0).unwrap(),
-                input_tokens: 30,
-                output_tokens: 15,
-                model: Some("gpt-5.4-mini".to_string()),
-            },
-        ];
-
-        let filtered =
-            CodexAuthApp::records_for_account(&records, "acc-qq", &registry.usage_ledger);
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].session_id, "during");
-    }
-
-    #[test]
-    fn build_usage_panel_data_falls_back_to_global_runtime_when_selected_account_has_no_attribution()
-     {
-        let selected = sample_saved_account("qq_pro", "acc-qq");
-        let registry = registry_with_account("qq_pro", "acc-qq");
-        let now = Utc::now();
-        let records = vec![ccr_cli::services::CodexUsageRecord {
-            session_id: "global-only".to_string(),
-            timestamp: now - Duration::minutes(30),
-            input_tokens: 120,
-            output_tokens: 30,
-            model: Some("gpt-5.4".to_string()),
-        }];
-        let dataset = CodexUsageDataset {
-            global: ccr_cli::services::CodexUsageService::compute_rolling_usage_for_records(
-                &records,
-            ),
-            records,
-        };
-
-        let panel = CodexAuthApp::build_usage_panel_data(&dataset, Some(&selected), &registry);
-        assert_eq!(panel.scope, CodexUsageScope::GlobalRuntime);
-        assert_eq!(
-            panel.attribution_state,
-            CodexUsageAttributionState::UnattributedFallback
-        );
-        assert!(panel.fallback_reason.is_some());
-        assert_eq!(panel.rolling.all_time.total_requests, 1);
-    }
-
-    #[test]
-    fn build_usage_panel_data_prefers_attributed_records_for_selected_account() {
-        let selected = sample_saved_account("qq_pro", "acc-qq");
-        let mut registry = registry_with_account("qq_pro", "acc-qq");
-        registry.accounts.insert(
-            "other".to_string(),
-            ccr_cli::models::CodexAuthAccount {
-                description: None,
-                account_id: "acc-other".to_string(),
-                auth_method: None,
-                api_base_url: None,
-                api_provider_name: None,
-                email: None,
-                plan_type: None,
-                saved_at: Utc::now(),
-                last_used: None,
-                last_refresh: None,
-                expires_at: None,
-            },
-        );
-        registry.record_usage_activation(
-            "qq_pro",
-            "acc-qq",
-            Utc.with_ymd_and_hms(2026, 4, 13, 10, 0, 0).unwrap(),
-        );
-        registry.record_usage_activation(
-            "other",
-            "acc-other",
-            Utc.with_ymd_and_hms(2026, 4, 13, 12, 0, 0).unwrap(),
-        );
-
-        let records = vec![
-            ccr_cli::services::CodexUsageRecord {
-                session_id: "qq-pro".to_string(),
-                timestamp: Utc.with_ymd_and_hms(2026, 4, 13, 11, 0, 0).unwrap(),
-                input_tokens: 200,
-                output_tokens: 40,
-                model: Some("gpt-5.4".to_string()),
-            },
-            ccr_cli::services::CodexUsageRecord {
-                session_id: "other".to_string(),
-                timestamp: Utc.with_ymd_and_hms(2026, 4, 13, 12, 30, 0).unwrap(),
-                input_tokens: 500,
-                output_tokens: 80,
-                model: Some("gpt-5.4-mini".to_string()),
-            },
-        ];
-        let dataset = CodexUsageDataset {
-            global: ccr_cli::services::CodexUsageService::compute_rolling_usage_for_records(
-                &records,
-            ),
-            records,
-        };
-
-        let panel = CodexAuthApp::build_usage_panel_data(&dataset, Some(&selected), &registry);
-        assert_eq!(
-            panel.scope,
-            CodexUsageScope::AccountAttributed {
-                account_name: "qq_pro".to_string()
-            }
-        );
-        assert_eq!(
-            panel.attribution_state,
-            CodexUsageAttributionState::AccountAttributed
-        );
-        assert_eq!(panel.rolling.all_time.total_requests, 1);
-        assert_eq!(
-            panel.top_model.as_ref().map(|top| top.model.as_str()),
-            Some("gpt-5.4")
-        );
-        let note = panel
-            .fallback_reason
-            .as_deref()
-            .expect("excluded records coverage note");
-        assert!(note.contains("Excludes other accounts and unattributed records"));
-        assert!(!note.contains("older"));
-        assert_eq!(panel.rolling.all_time.total_input_tokens, 200);
-        let only_selected = CodexUsageDataset {
-            records: vec![dataset.records[0].clone()],
-            global: CodexUsageService::compute_rolling_usage_for_records(&dataset.records[..1]),
-        };
-        let full_match =
-            CodexAuthApp::build_usage_panel_data(&only_selected, Some(&selected), &registry);
-        assert!(full_match.fallback_reason.is_none());
-        assert_eq!(full_match.rolling.all_time.total_input_tokens, 200);
-    }
-
     fn make_test_app(accounts: Vec<CodexAuthItem>, selected_index: usize) -> CodexAuthApp {
         let (task_tx, task_rx) = tokio::sync::mpsc::unbounded_channel();
         CodexAuthApp {
@@ -2085,7 +2426,10 @@ mod tests {
             last_action: None,
             usage_state: UsageState::Loading,
             quota_state: QuotaState::Idle,
-            codex_dir: None,
+            usage_loader: Arc::new(|_, _| UsageState::NoData),
+            usage_generation: 0,
+            usage_pending: false,
+            usage_error: None,
             list_area: Cell::new(None),
             quota_refresh: RefreshSchedulerState::new(QUOTA_REFRESH_INTERVAL_TICKS),
             pending_quota_confirm: false,
@@ -2098,6 +2442,162 @@ mod tests {
             preview_task_active: false,
             quota_task_active: false,
         }
+    }
+
+    #[test]
+    fn daemon_restart_confirm_decline_cancels_and_quits() {
+        let mut app = make_test_app(vec![sample_saved_account("A", "acc-a")], 0);
+        app.task_executor = AsyncTaskExecutor::Disabled;
+        app.overlay = Some(Overlay::confirm_restart_daemon(4321));
+
+        let quit = app
+            .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .expect("decline key handled");
+
+        assert!(quit);
+        assert!(app.should_quit);
+        assert!(app.overlay.is_none());
+    }
+
+    #[test]
+    fn daemon_restart_confirm_accept_spawns_background_restart() {
+        let mut app = make_test_app(vec![sample_saved_account("A", "acc-a")], 0);
+        app.task_executor = AsyncTaskExecutor::Disabled;
+        app.overlay = Some(Overlay::confirm_restart_daemon(4321));
+
+        let quit = app
+            .handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE))
+            .expect("confirm key handled");
+
+        assert!(!quit);
+        assert!(!app.should_quit);
+        assert!(app.overlay.is_none());
+        assert!(app.toasts.active().is_some());
+    }
+
+    #[test]
+    fn daemon_restart_task_message_drains_into_toast() {
+        let mut app = make_test_app(vec![sample_saved_account("A", "acc-a")], 0);
+        app.task_tx
+            .send(CodexAuthTaskMessage::DaemonRestart(Box::new(
+                DaemonRestartOutcome::Restarted { pid: Some(99) },
+            )))
+            .expect("daemon restart message sent");
+
+        assert!(app.drain_task_messages());
+        let toast = app.toasts.active().expect("daemon restart toast");
+        assert!(toast.message.contains("99"));
+    }
+
+    #[test]
+    fn daemon_restart_failure_toast_carries_detail() {
+        let mut app = make_test_app(vec![sample_saved_account("A", "acc-a")], 0);
+        app.task_tx
+            .send(CodexAuthTaskMessage::DaemonRestart(Box::new(
+                DaemonRestartOutcome::Failed {
+                    detail: "exit code 7".to_string(),
+                },
+            )))
+            .expect("daemon restart message sent");
+
+        assert!(app.drain_task_messages());
+        let toast = app.toasts.active().expect("daemon restart failure toast");
+        assert!(toast.message.contains("exit code 7"));
+    }
+
+    #[test]
+    fn slow_usage_loader_keeps_keys_responsive_and_rejects_old_selection() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::{Duration as StdDuration, Instant};
+
+        let mut app = make_test_app(
+            vec![
+                sample_saved_account("A", "acc-a"),
+                sample_saved_account("B", "acc-b"),
+            ],
+            0,
+        );
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        app.usage_loader = Arc::new(move |_, name| {
+            started_tx
+                .send(name.to_string())
+                .expect("slow fixture start receiver is connected");
+            if name == "A" {
+                release_rx
+                    .lock()
+                    .expect("slow fixture release mutex is not poisoned")
+                    .recv()
+                    .expect("slow fixture release sender is connected");
+                UsageState::Error("late A result".into())
+            } else {
+                UsageState::NoData
+            }
+        });
+        app.start_usage_fetch();
+        assert_eq!(
+            started_rx
+                .recv_timeout(StdDuration::from_secs(3))
+                .expect("account A fixture starts within timeout"),
+            "A"
+        );
+        let started = Instant::now();
+        app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+            .expect("quit key succeeds while fixture loader is blocked");
+        assert!(started.elapsed() < StdDuration::from_millis(100));
+        assert!(app.should_quit);
+        app.selected_index = 1;
+        app.start_usage_fetch();
+        let latest_generation = app.usage_generation;
+        app.start_usage_fetch();
+        assert!(app.usage_generation > latest_generation);
+        release_tx
+            .send(())
+            .expect("blocked account A fixture receives release");
+        let deadline = Instant::now() + StdDuration::from_secs(3);
+        while Instant::now() < deadline && !matches!(app.usage_state, UsageState::NoData) {
+            app.drain_task_messages();
+            std::thread::yield_now();
+        }
+        assert!(matches!(app.usage_state, UsageState::NoData));
+        assert_eq!(
+            started_rx
+                .recv_timeout(StdDuration::from_secs(3))
+                .expect("latest account B fixture starts within timeout"),
+            "B"
+        );
+        assert!(
+            started_rx.try_recv().is_err(),
+            "only the newest queued load starts"
+        );
+        assert!(app.usage_error.is_none());
+    }
+
+    #[test]
+    fn usage_message_requires_both_current_generation_and_account() {
+        let mut app = make_test_app(vec![sample_saved_account("A", "acc-a")], 0);
+        app.usage_generation = 4;
+        for (generation, name) in [(3, "A"), (4, "B")] {
+            app.task_tx
+                .send(CodexAuthTaskMessage::Usage {
+                    generation,
+                    account_name: name.into(),
+                    state: Box::new(UsageState::Error("late snapshot".into())),
+                })
+                .expect("late usage fixture task receiver is connected");
+        }
+        app.drain_task_messages();
+        assert!(matches!(app.usage_state, UsageState::Loading));
+        app.task_tx
+            .send(CodexAuthTaskMessage::Usage {
+                generation: 4,
+                account_name: "A".into(),
+                state: Box::new(UsageState::NoData),
+            })
+            .expect("current usage fixture task receiver is connected");
+        app.drain_task_messages();
+        assert!(matches!(app.usage_state, UsageState::NoData));
     }
 
     #[test]
@@ -2337,6 +2837,7 @@ mod tests {
                     quota: None,
                     error: Some("fresh".to_string()),
                     fetched_at: Utc::now(),
+                    ..Default::default()
                 },
             },
         );
@@ -2349,6 +2850,7 @@ mod tests {
                     quota: None,
                     error: Some("stale".to_string()),
                     fetched_at: Utc::now() - chrono::Duration::seconds(PREVIEW_TTL_SECS + 5),
+                    ..Default::default()
                 },
             },
         );

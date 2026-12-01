@@ -77,7 +77,7 @@ Do not let logs corrupt the terminal. The root binary selects file-only logging 
 - Assert a duplicated long Windows path occurs once and the actionable parser
   reason survives.
 - Assert multiline fallback locations indent every continuation line.
-- Run `cargo test -p ccr-tui -- --test-threads=1` and strict Clippy.
+- Run `cargo test -p ccr-tui -- --skip export_bindings` with default parallelism and strict Clippy.
 
 ### 7. Wrong vs Correct
 
@@ -272,11 +272,11 @@ if self.is_my_synthetic_tab() {
 
 ### Embedded usage engine (profile-detail Usage section)
 
-Provider usage lives inside the Claude/Codex profile detail panel, powered by an App-level data engine (`tui/usage/app.rs::UsageApp`), not a tab:
+Provider usage lives inside all three Claude/Codex/Grok profile detail panels, powered by an App-level data engine (`tui/usage/app.rs::UsageApp`), not a tab:
 
-- `UsageApp` does **not** implement `TuiApp` (no key/render duties). `App::on_tick`'s profile-tab branch drives it: `ensure_usage_engine()` + `on_activated()` (idempotent, only arms the 1-tick delay while `Idle`) + `tick()` (pumps the mpsc channel). This covers both startup landing on a profile tab and later tab switches.
-- Data loads once per session via the injectable `UsageLoader` seam on `spawn_blocking` (`provider_breakdown_by_source([Claude, Codex], default filter)`); selection changes are pure in-memory lookups. `Action::Reload` (`r`) calls `engine.refresh()` alongside the profile reload; the `task_active` guard prevents task storms.
-- Rendering: `ui.rs::usage_section_lines(platform, provider, state, compact)` appends the section after Activity in the codex/claude detail builders. All six states (engine-not-initialized/`Idle`/`Loading`, no provider label, no matching row, `Unsupported`, `Error`, hit) render as in-section lines — never panic, never replace the page.
+- `UsageApp` does **not** implement `TuiApp` (no key/render duties). Profile activation lazily initializes it; `App::poll_background` pumps its result channel after each event, alongside Profile completions. Activation remains idempotent; the existing delayed load and task guard prevent duplicate work.
+- Data loads once per session via the injectable `UsageLoader` seam on `spawn_blocking` (`provider_breakdown_by_source([Claude, Codex, Grok], default filter)`); selection changes are pure in-memory lookups. `Action::Reload` (`r`) calls `engine.refresh()` alongside the active profile reload; the `task_active` guard prevents task storms.
+- Rendering: `ui/workbench.rs::usage_ledger` places totals and category rows before recorded activations. All six states (engine-not-initialized/`Idle`/`Loading`, no provider label, no matching row, `Unsupported`, `Error`, hit) render as in-section lines — never panic, never replace the page. Bars compare independent category magnitudes against their common maximum; they are not percentages or parts of a sum. Preserve the separately reported total and numeric values. Below 58 content cells, use numeric rows without bars.
 - Attribution is provider-level. A profile without `profile.provider` must render `no provider label — usage unattributed` and must **not** fall back to the `provider = null` bucket (it mixes all historical unattributed usage).
 - Do not re-add per-selection SQL or a second load-state machine; the engine's dataset is the only source. Tests inject loaders via `UsageApp::with_loader` — production tests must not touch `~/.llmusage`. Beware: `App::on_tick` on a profile tab lazily creates the engine with the **real** loader, so tests that tick profile tabs must pre-inject an engine.
 
@@ -318,14 +318,18 @@ Provider usage lives inside the Claude/Codex profile detail panel, powered by an
   Missing or blank values render `-`; known values are normalized to lowercase;
   unknown strings remain visible with warning tone; non-strings render a
   localized invalid marker. The TUI does not invent Codex's effective default.
-- Focus is the sole name/current/enabled summary and also carries the
+- The detail identity row is the sole name/current/enabled summary and also carries the
   last-apply result ("Switched to X" on success, error detail on failure) as a
-  persistent field. Detail groups do not repeat those fields. Wide profile
+  persistent field. Detail groups do not repeat those fields. The shared A panel in
+  `ui/workbench.rs` follows identity, connection, provider usage, then vertical
+  successful-activation history. Hide unset optional fields in the normal view;
+  preserve them in expanded details. Wide profile
   layout is list 46% / detail 54%, and the 3-row Status strip is toast-only
   (apply results no longer repeat there).
 - Detail label widths are derived from localized display width and clamped per
-  viewport. Token values pass through existing masking before they become a
-  `DetailField`.
+  viewport. Wrapping must retain span styles and use the wrapped height for
+  scrolling. Token values pass through existing masking before they become a
+  `DetailField`; Grok omits token fields entirely, including masked values.
 
 ### 4. Validation & Error Matrix
 
@@ -367,7 +371,7 @@ Provider usage lives inside the Claude/Codex profile detail panel, powered by an
   level, unknown strings, and non-string values without exposing secrets.
 - Style tests assert model/effort/provider/auth/token/cost tones explicitly.
 - Ratatui `TestBackend` tests cover English and Chinese at 80x20, 100x30, and
-  140x30, including Focus de-duplication, dynamic Status, and 46/54 wide layout.
+  140x30, including identity de-duplication, dynamic Status, and 46/54 wide layout.
 - Run `cargo test -p ccr-config`, `cargo test -p ccr-tui`, `cargo test -p ccr`,
   `just fmt-check`, and `just lint-strict`.
 
@@ -417,6 +421,10 @@ CLI auth entry behavior; the legacy `codex_auth::ui::draw` is not its substitute
   the same account. A manually constructed `QuotaState::Error` render fixture
   alone does not test this message path.
 
+- Relogin errors retain the shared fixed marker and allowed HTTP error code.
+  Localize the owned relogin/action hint in EN/ZH on the TUI thread. Do not
+  translate or render arbitrary server response bodies.
+
 ### Local usage scope and severity
 
 `CodexUsageAttributionState` owns scope-note severity. An
@@ -442,12 +450,89 @@ official account bill or a conversion from tokens to server-side quota.
 - Cover English/Chinese at 80×24, 100×22, 100×30, 120×22, 140×40, and 180×50;
   additionally verify graceful degradation below those sizes. Assert buffer
   cells and colors, not only that rendering succeeds.
+- Include relogin text and error-color assertions in the composed EN/ZH matrix,
+  plus compact degradation. TestBackend cells prove composition only.
 - Include cached `Idle`, cached refresh failure, all three window-presence
   states, low/full remaining percentages, successful attribution with another
   account's records, true global fallback, and load-error fixtures. Use isolated
   directories and synthetic records; do not read personal auth or usage data.
 - TestBackend evidence proves buffer composition; native terminal appearance and
   private runtime correctness require separate direct evidence.
+
+## Scenario: Codex Auth Token Cost And Capacity
+
+### 1. Scope / Trigger
+
+Consume `ccr-codex` DTOs for Auth Token/cost/capacity.
+
+### 2. Signatures
+
+- `UsageLoader = Arc<dyn Fn(&CodexAuthRegistry, &str) -> UsageState + Send + Sync>`.
+- `CodexAuthTaskMessage::Usage { generation, account_name, state }`.
+
+### 3. Contracts
+
+Run IO through `spawn_blocking`. Accept only the current account/generation;
+queue changed selections. Retain snapshots with stale/refresh labels. Render
+`for_display(now).with_quota(quota)`.
+
+Show 5h/7d/all totals, records, API equivalent USD, assumptions, and coverage.
+Unknown values use `N/A`/`UNPRICED`; positive sub-cent costs use `<$0.01`.
+Wide rows add classification, capacity ranges, samples/span, and model-specific
+sources/dates. Catalog dates remain unknown. Keep remaining reasons and shortcuts
+visible; mark omitted details.
+
+Panel hierarchy (`local_usage_lines`):
+
+- The window table comes first. Rows show `row_cost` only (`N/A` when unpriced).
+  The pricing state appears once as `cost_badge`: the worst state across the
+  windows (unpriced > partly priced `n/m` > mode label). Append it to the table
+  header when it fits, else render it on its own line.
+- Capacity without any local estimate folds to one `N/A (status)` line, or two
+  lines when the joint status differs. Mixed statuses render one compact line
+  plus the joint line. Estimates render per-window ranges; the samples/span
+  detail line appears only when samples > 0. The joint remaining line is always
+  present.
+- Omit token classification when cache read, cache write, and reasoning are all
+  `None`; otherwise render only the parts that have values.
+- Combine price version and provenance on one line when it fits. Render the
+  source URL only when the full `Source: <url>` fits the inner width; never
+  clip a URL.
+
+### 4. Validation & Error Matrix
+
+| Condition            | Presentation             |
+| -------------------- | ------------------------ |
+| History warning      | Warning; remaining `N/A` |
+| Acquisition mismatch | Remaining `N/A:stale`    |
+| Invalid estimate     | Domain N/A reason        |
+
+### 5. Good/Base/Bad Cases
+
+- Good: aligned estimates.
+- Base: insufficient samples.
+- Bad: late account A result after selecting B.
+
+### 6. Tests Required
+
+Use the six-size EN/ZH matrix above. Cover price/estimate states, mixed sources,
+coverage, and sub-cent costs. Assert remaining values/reasons and the equivalent
+title. Test slow input and late results. Use default parallelism,
+`--skip export_bindings`, and `just ci`; record native status separately.
+
+### 7. Wrong vs Correct
+
+```rust
+// Wrong
+self.usage_state = *state;
+
+// Correct
+if generation == self.usage_generation
+    && account_name == self.selected_quota_key().unwrap_or_default()
+{
+    self.usage_state = *state;
+}
+```
 
 ## Logging
 
@@ -473,8 +558,7 @@ Use `tracing::warn!` for recoverable loading failures and diagnostics. Do not pr
 
 ### 3. Contracts
 
-- Grok contributes exactly one `TabVariant::Profile` alongside its independent `GrokAuth` tab. The profile view has no
-  Claude runtime summary, Codex runtime summary, or embedded usage section.
+- Grok contributes exactly one `TabVariant::Profile` alongside its independent `GrokAuth` tab. Its runtime uses `GrokPlatform::inspect_activation_state`, preserving drift/unsafe states rather than treating a stored pointer as effective activation. Its provider usage reuses the shared `UsageApp` with the Grok source.
 - Its full and compact labels are `Grok Profile` / `Grok 配置` and `Grok`.
 - Details show description, sanitized base URL, model, API backend, auth mode,
   env-key name when applicable, context window, backend-search support, switch
@@ -512,8 +596,8 @@ Use `tracing::warn!` for recoverable loading failures and diagnostics. Do not pr
   custom ordering, and empty-profile construction.
 - Assert env-key, inline-key, and session detail modes; URL sanitization; typed
   Grok fields; and absence of plaintext and masked token output.
-- Run `cargo test -p ccr-config tui_config -- --test-threads=1`,
-  `cargo test -p ccr-tui -- --test-threads=1`, `just fmt-check`, and
+- Run `cargo test -p ccr-config tui_config -- --skip export_bindings`,
+  `cargo test -p ccr-tui -- --skip export_bindings`, `just fmt-check`, and
   `just lint-strict`.
 
 ### 7. Wrong vs Correct
@@ -587,7 +671,8 @@ assert_eq!(background_style_for_palette(&MOCHA).bg, Some(MOCHA.bg));
 For TUI changes, run:
 
 - `just fmt-check`
-- `cargo test -p ccr-tui -- --test-threads=1`
-- `cargo test -p ccr -- --test-threads=1` when the binary/TUI feature surface changes
+- `cargo test -p ccr-tui --all-features -- --skip export_bindings`
+- `cargo test -p ccr -- --skip export_bindings` when the binary/TUI feature surface changes
 - `just lint-strict`
 - For usage/statistics surfaces, also run `cargo test -p ccr-usage`
+- `just ci` for cross-crate final acceptance

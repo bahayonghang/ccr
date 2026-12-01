@@ -4,19 +4,17 @@
 //! 所有读写操作直接访问 ~/.claude/settings.json（通过 ccr::SettingsManager）和
 //! ~/.claude.json（内联实现 ClaudeConfigManager 逻辑）。
 
-use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde::Serialize;
+use serde_json::{Value, json};
 use tauri::State;
 
 use ccr::SettingsManager;
 use ccr::platforms::ClaudePlatform;
 use ccr::services::ClaudeAuthService;
 use ccr_config::{Platform, PlatformConfig, PlatformPaths, ProfileConfig};
-use ccr_skills::{PromptPreset, PromptsManager};
+use ccr_skills::PromptsManager;
 use ccr_store::{BudgetManager, CostTracker};
 
 use crate::platform::local::LocalEnvironment;
@@ -180,25 +178,65 @@ where
     T: Send + 'static,
     F: FnMut(&mut ccr_types::ClaudeSettings) -> Result<T, String> + Send + 'static,
 {
-    let manager = SettingsManager::with_default()
-        .map_err(|error| format!("SettingsManager init error: {error}"))?;
-    manager
-        .update_atomic_async(move |settings| {
-            update(settings).map_err(ccr_core::core::error::CcrError::SettingsError)
+    let manager = match crate::fixture::current() {
+        Some(layout) => Ok(SettingsManager::new(
+            &layout.roots.claude.settings_file,
+            &layout.roots.claude.backups_dir,
+            ccr_core::core::LockManager::new(&layout.roots.locks),
+        )),
+        None => SettingsManager::with_default(),
+    }
+    .map_err(|error| format!("SettingsManager init error: {error}"))?;
+    let update = move |settings: &mut ccr_types::ClaudeSettings| {
+        update(settings).map_err(ccr_core::core::error::CcrError::SettingsError)
+    };
+    if crate::fixture::current().is_some() {
+        return tokio::task::spawn_blocking(move || {
+            crate::fixture::with_locks(|| {
+                manager
+                    .update_atomic(update)
+                    .map_err(|error| format!("Failed to update Claude settings: {error}"))
+            })
         })
+        .await
+        .map_err(|error| format!("Failed to update Claude settings task: {error}"))?;
+    }
+    manager
+        .update_atomic_async(update)
         .await
         .map_err(|error| format!("Failed to update Claude settings: {error}"))
 }
 
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "claude_fixture_tests.rs"]
+mod fixture_tests;
+
 // ── Output Styles directory ──
 
-fn output_styles_dir() -> std::io::Result<PathBuf> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "HOME/USERPROFILE not set")
-        })?;
-    Ok(PathBuf::from(home).join(".claude").join("output-styles"))
+// 样式文件跟随 Claude 配置根（含 CLAUDE_CONFIG_DIR）；备份仍落在 CCR 的 Claude 备份目录，位置不变。
+fn output_styles_store() -> Result<ccr_app::resources::claude_files::Store, String> {
+    let (config_dir, backups, locks) = match crate::fixture::current() {
+        Some(layout) => (
+            layout.roots.claude.config_dir.clone(),
+            layout.roots.ccr.join("backups").join("claude"),
+            layout.roots.locks.clone(),
+        ),
+        None => {
+            let paths =
+                ccr_config::ClaudeRuntimePaths::from_env().map_err(|error| error.to_string())?;
+            let backups = PlatformPaths::new(Platform::Claude)
+                .map_err(|error| error.to_string())?
+                .backups_dir;
+            let locks = ccr_core::core::LockManager::with_default_path()
+                .map_err(|error| error.to_string())?;
+            (paths.config_dir, backups, locks.lock_dir().to_path_buf())
+        }
+    };
+    Ok(ccr_app::resources::claude_files::Store::new(
+        config_dir,
+        backups.join("output-styles"),
+        locks,
+    ))
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -236,279 +274,16 @@ pub use slash::*;
 mod environment_tests;
 
 // ═══════════════════════════════════════════════════════════
-// ── Output Styles（~/.claude/output-styles/*.md）──
+// ── Output Styles（<Claude 配置根>/output-styles/*.md，跟随 CLAUDE_CONFIG_DIR）──
 // ═══════════════════════════════════════════════════════════
-
-#[derive(Debug, Serialize, Deserialize)]
-struct OutputStyle {
-    name: String,
-    content: String,
-}
 
 // ═══════════════════════════════════════════════════════════
 // ── Profiles（CCR Core）──
 // ═══════════════════════════════════════════════════════════
 
-fn parse_string_field(raw: &Value, field_name: &str) -> Result<Option<String>, String> {
-    match raw {
-        Value::Null => Ok(None),
-        Value::String(text) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(trimmed.to_string()))
-            }
-        }
-        _ => Err(format!("字段 '{field_name}' 必须是字符串")),
-    }
-}
-
-fn parse_tags_field(raw: &Value) -> Result<Option<Vec<String>>, String> {
-    match raw {
-        Value::Null => Ok(None),
-        Value::String(text) => {
-            let tags: Vec<String> = text
-                .split(',')
-                .map(|item| item.trim())
-                .filter(|item| !item.is_empty())
-                .map(ToString::to_string)
-                .collect();
-            if tags.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(tags))
-            }
-        }
-        Value::Array(items) => {
-            let mut tags: Vec<String> = Vec::new();
-            for item in items {
-                let Value::String(tag) = item else {
-                    return Err("字段 'tags' 必须是字符串数组".to_string());
-                };
-                let trimmed = tag.trim();
-                if !trimmed.is_empty() {
-                    tags.push(trimmed.to_string());
-                }
-            }
-            if tags.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(tags))
-            }
-        }
-        _ => Err("字段 'tags' 必须是字符串或字符串数组".to_string()),
-    }
-}
-
-fn parse_bool_field(raw: &Value, field_name: &str) -> Result<Option<bool>, String> {
-    match raw {
-        Value::Null => Ok(None),
-        Value::Bool(flag) => Ok(Some(*flag)),
-        _ => Err(format!("字段 '{field_name}' 必须是布尔值")),
-    }
-}
-
-fn parse_usage_count_field(raw: &Value) -> Result<Option<u32>, String> {
-    match raw {
-        Value::Null => Ok(None),
-        Value::Number(number) => {
-            let value = number
-                .as_u64()
-                .ok_or_else(|| "字段 'usage_count' 必须是非负整数".to_string())?;
-            let count =
-                u32::try_from(value).map_err(|_| "字段 'usage_count' 超出范围".to_string())?;
-            Ok(Some(count))
-        }
-        _ => Err("字段 'usage_count' 必须是数字".to_string()),
-    }
-}
-
-fn parse_extra_field(
-    raw: &Value,
-    field_name: &str,
-) -> Result<Option<serde_json::Map<String, Value>>, String> {
-    match raw {
-        Value::Null => Ok(None),
-        Value::Object(map) => Ok(Some(map.clone())),
-        _ => Err(format!("字段 '{field_name}' 必须是对象")),
-    }
-}
-
-fn parse_platform_data_update(
-    obj: &Map<String, Value>,
-) -> Result<Option<Map<String, Value>>, String> {
-    let has_extra = obj.contains_key("extra");
-    let has_platform_data = obj.contains_key("platform_data");
-
-    if !has_extra && !has_platform_data {
-        return Ok(None);
-    }
-
-    let mut platform_data = Map::new();
-
-    if let Some(raw) = obj.get("extra")
-        && let Some(extra) = parse_extra_field(raw, "extra")?
-    {
-        platform_data.extend(extra);
-    }
-
-    if let Some(raw) = obj.get("platform_data")
-        && let Some(extra) = parse_extra_field(raw, "platform_data")?
-    {
-        platform_data.extend(extra);
-    }
-
-    Ok(Some(platform_data))
-}
-
-fn build_profile_from_config(config: &Value) -> Result<ProfileConfig, String> {
-    let obj = config
-        .as_object()
-        .ok_or_else(|| "profile config 必须是对象".to_string())?;
-
-    let mut profile = ProfileConfig::new();
-    patch_profile_with_config(&mut profile, config)?;
-
-    if let Some(platform_data) = parse_platform_data_update(obj)? {
-        profile.platform_data = platform_data.into_iter().collect();
-    }
-
-    if let Some(raw) = obj.get("auth_mode") {
-        match raw {
-            Value::Null => {
-                profile
-                    .platform_data
-                    .shift_remove(ClaudePlatform::AUTH_MODE_FIELD);
-            }
-            Value::String(value) if !value.trim().is_empty() => {
-                profile.platform_data.insert(
-                    ClaudePlatform::AUTH_MODE_FIELD.to_string(),
-                    Value::String(value.trim().to_string()),
-                );
-            }
-            Value::String(_) => {
-                return Err("字段 'auth_mode' 不能为空字符串".to_string());
-            }
-            _ => return Err("字段 'auth_mode' 必须是字符串".to_string()),
-        }
-    }
-
-    Ok(profile)
-}
-
-fn patch_profile_with_config(profile: &mut ProfileConfig, config: &Value) -> Result<(), String> {
-    let obj = config
-        .as_object()
-        .ok_or_else(|| "profile config 必须是对象".to_string())?;
-
-    if let Some(raw) = obj.get("description") {
-        profile.description = parse_string_field(raw, "description")?;
-    }
-    if let Some(raw) = obj.get("base_url") {
-        profile.base_url = parse_string_field(raw, "base_url")?;
-    }
-    if let Some(raw) = obj.get("auth_token") {
-        profile.auth_token = parse_string_field(raw, "auth_token")?.map(ccr_core::Secret::new);
-    }
-    if let Some(raw) = obj.get("model") {
-        profile.model = parse_string_field(raw, "model")?;
-    }
-    if let Some(raw) = obj.get("small_fast_model") {
-        profile.small_fast_model = parse_string_field(raw, "small_fast_model")?;
-    }
-    if let Some(raw) = obj.get("default_opus_model") {
-        profile.default_opus_model = parse_string_field(raw, "default_opus_model")?;
-    }
-    if let Some(raw) = obj.get("default_sonnet_model") {
-        profile.default_sonnet_model = parse_string_field(raw, "default_sonnet_model")?;
-    }
-    if let Some(raw) = obj.get("default_haiku_model") {
-        profile.default_haiku_model = parse_string_field(raw, "default_haiku_model")?;
-    }
-    if let Some(raw) = obj.get("default_fable_model") {
-        profile.default_fable_model = parse_string_field(raw, "default_fable_model")?;
-    }
-    if let Some(raw) = obj.get("default_opus_model_name") {
-        profile.default_opus_model_name = parse_string_field(raw, "default_opus_model_name")?;
-    }
-    if let Some(raw) = obj.get("default_sonnet_model_name") {
-        profile.default_sonnet_model_name = parse_string_field(raw, "default_sonnet_model_name")?;
-    }
-    if let Some(raw) = obj.get("default_haiku_model_name") {
-        profile.default_haiku_model_name = parse_string_field(raw, "default_haiku_model_name")?;
-    }
-    if let Some(raw) = obj.get("default_fable_model_name") {
-        profile.default_fable_model_name = parse_string_field(raw, "default_fable_model_name")?;
-    }
-    if let Some(raw) = obj.get("subagent_model") {
-        profile.subagent_model = parse_string_field(raw, "subagent_model")?;
-    }
-    if let Some(raw) = obj.get("custom_model_option") {
-        profile.custom_model_option = parse_string_field(raw, "custom_model_option")?;
-    }
-    if let Some(raw) = obj.get("custom_model_option_name") {
-        profile.custom_model_option_name = parse_string_field(raw, "custom_model_option_name")?;
-    }
-    if let Some(raw) = obj.get("effort_level") {
-        profile.effort_level = parse_string_field(raw, "effort_level")?;
-    }
-    if let Some(raw) = obj.get("claude_code_auto_compact_window") {
-        profile.claude_code_auto_compact_window =
-            parse_string_field(raw, "claude_code_auto_compact_window")?;
-    }
-    if let Some(raw) = obj.get("api_timeout_ms") {
-        profile.api_timeout_ms = parse_string_field(raw, "api_timeout_ms")?;
-    }
-    if let Some(raw) = obj.get("claude_code_disable_nonessential_traffic") {
-        profile.claude_code_disable_nonessential_traffic =
-            parse_string_field(raw, "claude_code_disable_nonessential_traffic")?;
-    }
-    if let Some(raw) = obj.get("provider") {
-        profile.provider = parse_string_field(raw, "provider")?;
-    }
-    if let Some(raw) = obj.get("provider_type") {
-        profile.provider_type = parse_string_field(raw, "provider_type")?;
-    }
-    if let Some(raw) = obj.get("account") {
-        profile.account = parse_string_field(raw, "account")?;
-    }
-    if let Some(raw) = obj.get("tags") {
-        profile.tags = parse_tags_field(raw)?;
-    }
-    if let Some(raw) = obj.get("usage_count") {
-        profile.usage_count = parse_usage_count_field(raw)?;
-    }
-    if let Some(raw) = obj.get("enabled") {
-        profile.enabled = parse_bool_field(raw, "enabled")?;
-    }
-
-    if let Some(platform_data) = parse_platform_data_update(obj)? {
-        profile.platform_data = platform_data.into_iter().collect();
-    }
-
-    if let Some(raw) = obj.get("auth_mode") {
-        match raw {
-            Value::Null => {
-                profile
-                    .platform_data
-                    .shift_remove(ClaudePlatform::AUTH_MODE_FIELD);
-            }
-            Value::String(value) if !value.trim().is_empty() => {
-                profile.platform_data.insert(
-                    ClaudePlatform::AUTH_MODE_FIELD.to_string(),
-                    Value::String(value.trim().to_string()),
-                );
-            }
-            Value::String(_) => {
-                return Err("字段 'auth_mode' 不能为空字符串".to_string());
-            }
-            _ => return Err("字段 'auth_mode' 必须是字符串".to_string()),
-        }
-    }
-
-    Ok(())
-}
+use ccr_app::config::profile_patch::claude::{
+    build as build_profile_from_config, patch as patch_profile_with_config,
+};
 
 fn profile_to_json(current_profile: Option<&str>, name: String, profile: ProfileConfig) -> Value {
     let is_current = current_profile == Some(name.as_str());

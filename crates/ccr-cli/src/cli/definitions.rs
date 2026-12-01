@@ -6,30 +6,30 @@ use clap::{Args, Parser, Subcommand};
 
 pub const DEFAULT_CLEAN_BACKUP_DAYS: u64 = 7;
 
-/// 🎯 Claude Code Configuration Switcher - 配置管理工具
+/// 🎯 CCR 多平台 AI CLI 配置与账号管理工具
 #[derive(Parser)]
 #[command(name = "ccr")]
 #[command(
-    about = "Claude Code 配置管理工具 - 快速切换和管理多套配置",
+    about = "多平台 AI CLI 配置与账号管理工具 - 管理 Claude、Codex 与 Grok 配置",
     long_about = "\
-🎯 Claude Code Configuration Switcher (Rust Version)
+🎯 CCR - Multi-Platform AI CLI Configuration Manager
 
-一个强大的 Claude Code 配置管理工具,支持：
-    • 多套配置快速切换
-    • 完整的操作审计追踪
-    • 自动备份和恢复
-    • 配置导入导出
-    • Web 可视化界面
+统一管理 Claude Code、Codex 与 Grok CLI 配置与账号：
+    • 显式多平台 Profile 创建、切换与导入导出
+    • 多账号认证保存与切换
+    • 完整的操作审计追踪与自动备份恢复
+    • 跨平台运行态诊断与桌面/Web 可视化界面
 
 🚀 快速开始:
-    ccr init              # 初始化配置文件
-    ccr list              # 查看所有配置
-    ccr switch <名称>      # 切换配置
-    ccr anthropic         # 快捷切换(省略 switch)
+    ccr claude profile init           # 初始化平台配置目录
+    ccr claude profile list           # 查看平台所有配置
+    ccr claude profile switch <名称>   # 切换平台激活配置
+    ccr current                       # 查看跨平台当前状态
+    ccr validate                      # 跨平台只读诊断配置完整性
 
 📖 获取帮助:
-    ccr --help            # 显示此帮助
-    ccr <命令> --help      # 显示特定命令的帮助"
+    ccr --help                        # 显示此帮助
+    ccr <命令> --help                  # 显示特定命令的帮助"
 )]
 #[command(version)]
 #[command(
@@ -40,7 +40,7 @@ pub const DEFAULT_CLEAN_BACKUP_DAYS: u64 = 7;
 {usage-heading} {usage}
 
 {all-args}{after-help}",
-    override_usage = "ccr [选项] [配置名称] [命令]",
+    override_usage = "ccr [选项] [命令]",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -48,16 +48,15 @@ pub struct Cli {
     ///
     /// 等同于配置文件中的 skip_confirmation = true
     /// 所有需要确认的操作将自动执行，无需手动输入 'y'
-    /// 示例：ccr --yes delete test  或  ccr -y delete test
+    /// 示例：ccr -y clean planfiles  或  ccr --yes claude profile export --no-secrets -o claude.toml
     #[arg(short = 'y', long = "yes", global = true)]
     pub auto_yes: bool,
 
     #[command(subcommand)]
     pub command: Option<Commands>,
 
-    /// 直接切换到指定配置(快捷方式,无需输入 switch 子命令)
-    ///
-    /// 示例：ccr anthropic  等同于  ccr switch anthropic
+    /// [已退休] 旧版位置参数快捷切换（请改用 ccr <claude|codex|grok> profile switch <name>）
+    #[arg(hide = true)]
     pub config_name: Option<String>,
 }
 
@@ -96,11 +95,11 @@ pub enum Commands {
         path: Vec<String>,
     },
 
-    /// 列出所有可用的配置方案
+    /// [已弃用，将在 8.0 移除] 列出所有可用的配置方案
     ///
-    /// 显示配置文件中定义的所有配置方案,包括配置名称、环境变量设置等信息
-    /// 别名: ls
-    #[command(alias = "ls")]
+    /// 7.x 兼容保留入口（仅读取 Claude 配置库）。
+    /// 请改用: ccr <claude|codex|grok> profile list
+    #[command(alias = "ls", hide = true)]
     List,
 
     /// 显示当前 Claude/Codex 运行状态总览
@@ -111,25 +110,28 @@ pub enum Commands {
     #[command(alias = "show")]
     Current(CurrentArgs),
 
-    /// 切换到指定的配置方案
+    /// [已退休] 切换到指定的配置方案
     ///
-    /// 将 Claude Code 的配置切换到指定方案,自动备份当前配置并应用新配置
-    /// 示例: ccr switch anthropic
+    /// 顶层 `ccr switch` 在 7.x 中已退休，不再隐式切换平台配置。
+    /// 请改用: ccr <claude|codex|grok> profile switch <name>
+    #[command(hide = true)]
     Switch {
-        /// 要切换到的配置方案名称(必须在配置文件中已定义)
+        /// 要切换到的配置方案名称
         config_name: String,
     },
 
-    /// 添加新的配置方案
+    /// [已弃用，将在 8.0 移除] 添加新的配置方案
     ///
-    /// 交互式地添加新配置,按照提示输入配置信息
-    /// 示例: ccr add
+    /// 7.x 兼容保留入口（交互式向导）。
+    /// 请改用: ccr <claude|codex|grok> profile create <name> 或 ccr <claude|codex|grok> profile open
+    #[command(hide = true)]
     Add,
 
-    /// 删除指定的配置方案
+    /// [已弃用，将在 8.0 移除] 删除指定的配置方案
     ///
-    /// 删除配置文件中的指定配置节
-    /// 示例: ccr delete my_config
+    /// 7.x 兼容保留入口。
+    /// 请改用: ccr <claude|codex|grok> profile delete <name>
+    #[command(hide = true)]
     Delete {
         /// 要删除的配置方案名称
         config_name: String,
@@ -139,19 +141,21 @@ pub enum Commands {
         force: bool,
     },
 
-    /// 启用指定的配置方案
+    /// [已弃用，将在 8.0 移除] 启用指定的配置方案
     ///
-    /// 将配置标记为启用状态，使其可以正常使用
-    /// 示例: ccr enable my_config
+    /// 7.x 兼容保留入口。
+    /// 请改用: ccr <claude|codex|grok> profile enable <name>
+    #[command(hide = true)]
     Enable {
         /// 要启用的配置方案名称
         config_name: String,
     },
 
-    /// 禁用指定的配置方案
+    /// [已弃用，将在 8.0 移除] 禁用指定的配置方案
     ///
-    /// 将配置标记为禁用状态，暂时不可使用（不会删除）
-    /// 示例: ccr disable old_config
+    /// 7.x 兼容保留入口。
+    /// 请改用: ccr <claude|codex|grok> profile disable <name>
+    #[command(hide = true)]
     Disable {
         /// 要禁用的配置方案名称
         config_name: String,
@@ -161,10 +165,12 @@ pub enum Commands {
         force: bool,
     },
 
-    /// 验证配置文件和设置的完整性
-    ///
-    /// 检查配置文件格式是否正确,以及 Claude Code 设置文件是否有效
-    Validate,
+    /// 跨平台只读诊断全局注册表及 Claude/Codex/Grok 配置与运行态完整性
+    Validate {
+        /// 以 JSON 格式输出验证报告
+        #[arg(long)]
+        json: bool,
+    },
 
     /// 查看配置操作的历史记录
     ///
@@ -198,29 +204,35 @@ pub enum Commands {
         branch: String,
     },
 
-    /// 初始化当前项目的 Git、Trellis 工作流和 Agent 忽略规则
+    /// 初始化当前项目的 Git、工作流引擎（Trellis / mini-trellis）、Agent 忽略规则和本地 ref/
     ///
+    /// 交互模式默认推荐 mini-trellis（4 项平台，不含 Grok），也可选 trellis（5 项平台，含 Grok）。
+    /// `ccr -y project init` 默认兼容 trellis 五项与 git config user.name；也可传 `--workflow mini-trellis`。
     /// 示例: ccr project init
+    ///       ccr project init --workflow mini-trellis
     ///       ccr -y project init
+    ///       ccr -y project init --workflow mini-trellis
     Project {
         #[command(subcommand)]
         action: super::subcommands::ProjectAction,
     },
 
-    /// 初始化配置文件
+    /// [已弃用，将在 8.0 移除] 初始化配置文件
     ///
-    /// 在 ~/.ccs_config.toml 创建配置文件模板,包含示例配置方案
-    /// 示例: ccr init --force  # 强制覆盖现有配置
+    /// 7.x 兼容保留入口。
+    /// 请改用: ccr <claude|codex|grok> profile init（仓库工作流初始化请用 ccr project init）
+    #[command(hide = true)]
     Init {
         /// 强制覆盖已存在的配置文件(危险操作,会丢失当前配置)
         #[arg(short, long)]
         force: bool,
     },
 
-    /// 导出配置到文件
+    /// [已弃用，将在 8.0 移除] 导出配置到文件
     ///
-    /// 将当前配置导出为 TOML 文件,方便备份或分享
-    /// 示例: ccr export -o my_config.toml --no-secrets
+    /// 7.x 兼容保留入口（默认平台 claude）。
+    /// 请改用: ccr <claude|codex|grok> profile export [--no-secrets] [-o <file.toml>]
+    #[command(hide = true)]
     Export {
         /// 指定导出文件路径
         ///
@@ -231,12 +243,21 @@ pub enum Commands {
         /// 导出时排除敏感信息(如 API 密钥),仅保留配置结构
         #[arg(long)]
         no_secrets: bool,
+
+        /// 目标平台目录。默认 claude。切换当前平台不会改变导出目标。
+        #[arg(long, default_value = "claude")]
+        platform: String,
+
+        /// 将规范 TOML 写到标准输出，不打印状态文本
+        #[arg(long, conflicts_with = "output")]
+        stdout: bool,
     },
 
-    /// 从文件导入配置
+    /// [已弃用，将在 8.0 移除] 从文件导入配置
     ///
-    /// 从 TOML 文件导入配置方案,支持替换或合并模式
-    /// 示例: ccr import config.toml --merge
+    /// 7.x 兼容保留入口（默认平台 claude）。
+    /// 请改用: ccr <claude|codex|grok> profile import <file.toml> [--dry-run]
+    #[command(hide = true)]
     Import {
         /// 要导入的配置文件路径
         input: String,
@@ -254,33 +275,38 @@ pub enum Commands {
         /// 跳过确认提示，直接导入（危险操作，在 Replace 模式下会完全覆盖现有配置）
         #[arg(short, long)]
         force: bool,
+
+        /// 目标平台目录。默认 claude。切换当前平台不会改变导入目标。
+        #[arg(long, default_value = "claude")]
+        platform: String,
     },
 
     /// 交互式清理备份文件或规划文件
     ///
     /// 裸 `ccr clean` 会进入交互式菜单。
-    /// 也支持显式目标 `ccr clean planfiles` 和 `ccr clean backups`。
+    /// 也支持显式目标 `ccr clean planfiles`、`ccr clean backups` 和 `ccr clean storage`。
     /// 示例: ccr clean
     ///       ccr clean planfiles --dry-run
     ///       ccr clean backups -d 30 --dry-run
+    ///       ccr clean storage --dry-run
     Clean(CleanArgs),
 
-    /// 清理 CCR 写入的配置
+    /// [已弃用，将在 8.0 移除] 清理 CCR 写入的配置
     ///
-    /// 清空 settings.json 中的 ANTHROPIC_* 环境变量,使其恢复默认状态
-    /// 执行后 Claude Code 将无法正常工作,直到重新执行 switch 切换配置
-    /// 示例: ccr clear
-    ///       ccr clear --force  # 跳过确认
+    /// 7.x 兼容保留入口（清空 Claude settings.json 中的受管环境变量）。
+    /// 请改用: ccr <claude|codex|grok> profile off
+    #[command(hide = true)]
     Clear {
         /// 跳过确认提示，直接清理（危险操作）
         #[arg(short, long)]
         force: bool,
     },
 
-    /// 优化配置文件结构
+    /// [已弃用，将在 8.0 移除] 优化配置文件结构
     ///
-    /// 按照配置节名称的字母顺序重新排列配置文件,提升可读性
-    /// 示例: ccr optimize
+    /// 7.x 兼容保留入口（SQLite 配置库已自动保持规范化结构）。
+    /// 请改用: ccr <claude|codex|grok> profile open 或 ccr <claude|codex|grok> profile export
+    #[command(hide = true)]
     Optimize,
 
     /// 显示详细的版本信息
@@ -328,7 +354,7 @@ pub enum Commands {
 
     /// 临时Token管理
     ///
-    /// 管理临时配置覆盖,不修改永久配置文件
+    /// 管理临时配置覆盖,不修改永久 Profile 配置目录
     /// 示例: ccr temp-token set sk-xxx
     ///       ccr temp-token show
     ///       ccr temp-token clear
@@ -340,17 +366,16 @@ pub enum Commands {
 
     /// 临时配置快速设置（交互式）
     ///
-    /// 无需依赖现有 TOML 配置，直接交互式输入 base_url、token、model
+    /// 无需依赖现有 Profile 配置，直接交互式输入 base_url、token、model
     /// 并立即写入 settings.json。支持模型名称智能解析。
     /// 示例: ccr temp
     Temp,
 
     /// 多平台管理
     ///
-    /// 管理和切换不同的 AI CLI 平台 (Claude, Codex, Gemini 等)
+    /// 列出 CCR 可识别的 AI CLI 平台
     /// 示例: ccr platform list
-    ///       ccr platform switch codex
-    ///       ccr platform current
+    ///       ccr platform list --json
     Platform {
         #[command(subcommand)]
         action: super::subcommands::platform::PlatformAction,
@@ -414,11 +439,11 @@ pub enum Commands {
     ///       ccr doctor --all-platforms --verbose
     Doctor(crate::commands::doctor_cmd::DoctorArgs),
 
-    /// 🔐 Codex 多账号管理
+    /// 🔐 Codex Profile 与多账号管理
     ///
-    /// 管理 Codex CLI 的多账号登录状态
-    /// 示例: ccr codex auth list
-    ///       ccr codex auth save my-account
+    /// 管理 Codex CLI 的 Profile 配置、多账号登录状态与配额
+    /// 示例: ccr codex profile list
+    ///       ccr codex auth list
     ///       ccr codex auth switch work
     /// 提示: 直接运行 `ccr codex` 可启动 TUI 界面
     Codex {
@@ -426,21 +451,23 @@ pub enum Commands {
         action: Option<super::subcommands::codex::CodexAction>,
     },
 
-    /// 🔐 Claude 官方订阅账号管理
+    /// 🔐 Claude Profile 与官方订阅账号管理
     ///
-    /// 管理 Claude Code 官方订阅凭据快照
-    /// 示例: ccr claude auth list
-    ///       ccr claude auth save work
+    /// 管理 Claude Code 的 Profile 配置与官方订阅凭据快照
+    /// 示例: ccr claude profile list
+    ///       ccr claude auth list
     ///       ccr claude auth switch personal
     Claude {
         #[command(subcommand)]
         action: Option<super::subcommands::claude::ClaudeAction>,
     },
 
-    /// Grok Build profile routing
+    /// 🔐 Grok Build Profile 与官方会话管理
     ///
-    /// Examples: ccr grok profile list
-    ///           ccr grok profile switch relay
+    /// 管理 Grok Build 的 Profile 路由与官方会话快照
+    /// 示例: ccr grok profile list
+    ///       ccr grok profile switch relay
+    ///       ccr grok auth current
     Grok {
         #[command(subcommand)]
         action: Option<super::subcommands::grok::GrokAction>,
@@ -515,6 +542,10 @@ pub enum CleanAction {
 
     /// 显式清理旧备份文件
     Backups(CleanBackupsArgs),
+
+    /// Remove rebuildable caches and retired database copies from the CCR root.
+    #[command(about = "清理 CCR 根目录里的构建缓存和停用数据库副本")]
+    Storage(CleanStorageArgs),
 }
 
 /// 🧹 clean planfiles 命令参数
@@ -549,13 +580,25 @@ pub struct CleanBackupsArgs {
     pub force: bool,
 }
 
+/// Arguments for `ccr clean storage`.
+#[derive(Args, Debug, Clone, Default)]
+pub struct CleanStorageArgs {
+    /// 模拟运行(dry-run)：仅显示将要删除的路径,不实际删除
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// 跳过确认提示，直接清理（危险操作）
+    #[arg(short, long)]
+    pub force: bool,
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::cli::subcommands::{
         ClaudeAction, ClaudeProfileAction, CodexAction, CodexProfileAction, GrokAction,
-        GrokProfileAction, ProjectAction,
+        GrokProfileAction, ProjectAction, WorkflowEngine,
     };
     use clap::Parser;
 
@@ -565,7 +608,7 @@ mod tests {
         assert!(matches!(
             project.command,
             Some(Commands::Project {
-                action: ProjectAction::Init
+                action: ProjectAction::Init { workflow: None }
             })
         ));
 
@@ -577,8 +620,33 @@ mod tests {
     }
 
     #[test]
+    fn project_init_workflow_flag_parses_case_insensitively_and_rejects_invalid() {
+        for (raw, expected) in [
+            ("trellis", WorkflowEngine::Trellis),
+            ("TRELLIS", WorkflowEngine::Trellis),
+            ("mini-trellis", WorkflowEngine::MiniTrellis),
+            ("Mini-Trellis", WorkflowEngine::MiniTrellis),
+            ("MINI-TRELLIS", WorkflowEngine::MiniTrellis),
+        ] {
+            let parsed =
+                Cli::try_parse_from(["ccr", "project", "init", "--workflow", raw]).unwrap();
+            assert!(matches!(
+                parsed.command,
+                Some(Commands::Project {
+                    action: ProjectAction::Init {
+                        workflow: Some(engine),
+                    }
+                }) if engine == expected
+            ));
+        }
+
+        assert!(Cli::try_parse_from(["ccr", "project", "init", "--workflow", "kimi"]).is_err());
+        assert!(Cli::try_parse_from(["ccr", "project"]).is_err());
+    }
+
+    #[test]
     fn profile_open_flags_parse_for_all_platforms() {
-        // claude: no flag
+        // claude：不带参数
         let cli = Cli::try_parse_from(["ccr", "claude", "profile", "open"]).unwrap();
         assert!(matches!(
             cli.command,
@@ -586,7 +654,7 @@ mod tests {
                 action: Some(ClaudeAction::Profile { action })
             }) if matches!(action.as_ref(), ClaudeProfileAction::Open { json: false })
         ));
-        // claude: --json
+        // claude：带 --json
         let cli = Cli::try_parse_from(["ccr", "claude", "profile", "open", "--json"]).unwrap();
         assert!(matches!(
             cli.command,
@@ -594,7 +662,7 @@ mod tests {
                 action: Some(ClaudeAction::Profile { action })
             }) if matches!(action.as_ref(), ClaudeProfileAction::Open { json: true })
         ));
-        // codex: --json
+        // codex：带 --json
         let codex = Cli::try_parse_from(["ccr", "codex", "profile", "open", "--json"]).unwrap();
         assert!(matches!(
             codex.command,
@@ -604,7 +672,7 @@ mod tests {
                 })
             })
         ));
-        // grok: --json
+        // grok：带 --json
         let grok = Cli::try_parse_from(["ccr", "grok", "profile", "open", "--json"]).unwrap();
         assert!(matches!(
             grok.command,
@@ -736,6 +804,22 @@ mod tests {
                     assert_eq!(backups.days, 30);
                     assert!(backups.dry_run);
                     assert!(!backups.force);
+                }
+                other => panic!("unexpected clean action: {:?}", other.map(|_| "other")),
+            },
+            other => panic!("unexpected command: {:?}", other.map(|_| "other")),
+        }
+    }
+
+    #[test]
+    fn clean_storage_dry_run_subcommand_parses() {
+        let cli = Cli::try_parse_from(["ccr", "clean", "storage", "--dry-run"]).unwrap();
+
+        match cli.command {
+            Some(Commands::Clean(args)) => match args.action {
+                Some(CleanAction::Storage(storage)) => {
+                    assert!(storage.dry_run);
+                    assert!(!storage.force);
                 }
                 other => panic!("unexpected clean action: {:?}", other.map(|_| "other")),
             },

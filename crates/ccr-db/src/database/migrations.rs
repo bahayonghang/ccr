@@ -3,7 +3,9 @@
 
 use ccr_types::ModelRateCatalog;
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OpenFlags, Transaction, params};
+#[cfg(test)]
+use rusqlite::OpenFlags;
+use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1717,6 +1719,29 @@ fn legacy_session_source_variant(platform: &str, file_path: &str) -> &'static st
     }
 }
 
+/// Add explicit desktop authentication without changing the OpenSSH host DTO.
+pub fn run_migration_v18(conn: &Connection) -> MigrationResult<()> {
+    if is_migration_applied(conn, 18)? {
+        return Ok(());
+    }
+    create_verified_migration_backup(conn, 18)?;
+    apply_migration(
+        conn,
+        18,
+        "ssh_auth_method",
+        |tx| {
+            tx.execute_batch("ALTER TABLE ssh_hosts ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'agent' CHECK(auth_method IN ('agent', 'private_key', 'password'));
+            UPDATE ssh_hosts SET auth_method = 'private_key' WHERE identity_file IS NOT NULL AND trim(identity_file) <> '';
+            CREATE TRIGGER ssh_hosts_legacy_identity_insert AFTER INSERT ON ssh_hosts WHEN NEW.auth_method = 'agent' AND NEW.identity_file IS NOT NULL AND trim(NEW.identity_file) <> '' BEGIN UPDATE ssh_hosts SET auth_method = 'private_key' WHERE id = NEW.id; END;")
+            .map_err(|e| MigrationError::Database(e.to_string()))?;
+            Ok(())
+        },
+        |_, ()| Ok(()),
+        |()| "ssh_auth_method".to_string(),
+    )?;
+    Ok(())
+}
+
 fn create_verified_migration_backup(
     conn: &Connection,
     version: i32,
@@ -1742,29 +1767,8 @@ fn create_verified_migration_backup(
     let backup_path = database_path.with_file_name(format!(
         "{file_name}.pre-migration-v{version}.{timestamp}.bak"
     ));
-    let backup_path_sql = backup_path.to_string_lossy().into_owned();
-    conn.execute("VACUUM main INTO ?1", [backup_path_sql])
-        .map_err(|error| MigrationError::Database(format!("backup failed: {error}")))?;
-
-    let verify_result = (|| -> MigrationResult<()> {
-        let backup = Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| MigrationError::Database(format!("backup open failed: {error}")))?;
-        let integrity: String = backup
-            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-            .map_err(|error| {
-                MigrationError::Database(format!("backup integrity check failed: {error}"))
-            })?;
-        if integrity != "ok" {
-            return Err(MigrationError::Database(format!(
-                "backup integrity check returned {integrity}"
-            )));
-        }
-        Ok(())
-    })();
-    if let Err(error) = verify_result {
-        let _ = fs::remove_file(&backup_path);
-        return Err(error);
-    }
+    super::backup::create_verified_backup(conn, &backup_path)
+        .map_err(|error| MigrationError::Database(error.to_string()))?;
 
     info!(
         version,
@@ -1856,6 +1860,7 @@ pub fn run_all_migrations(conn: &Connection, home_dir: &Path) -> MigrationResult
 
     // Step 3.5: Add Agent Sessions provider/source identity.
     run_migration_v17(conn)?;
+    run_migration_v18(conn)?;
 
     // Step 4: Recalculate usage costs after all legacy/live rows are present.
     run_migration_v13(conn)?;

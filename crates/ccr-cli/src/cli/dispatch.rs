@@ -25,10 +25,199 @@ pub struct TuiLaunchers {
     pub claude_auth: fn() -> Result<(), CcrError>,
 }
 
+/// 只读 `profile export` 与 `profile import --dry-run` 不得产生日志目录或迁移写盘副作用。
+fn command_is_readonly_profile_exchange(cli: &Cli) -> bool {
+    use crate::cli::subcommands::{
+        ClaudeAction, ClaudeProfileAction, CodexAction, CodexProfileAction, GrokAction,
+        GrokProfileAction,
+    };
+
+    match &cli.command {
+        Some(Commands::Claude {
+            action: Some(ClaudeAction::Profile { action }),
+        }) => {
+            matches!(action.as_ref(), ClaudeProfileAction::Export(_))
+                || matches!(action.as_ref(), ClaudeProfileAction::Import(args) if args.dry_run)
+        }
+        Some(Commands::Codex {
+            action: Some(CodexAction::Profile { action }),
+        }) => {
+            matches!(action, CodexProfileAction::Export(_))
+                || matches!(action, CodexProfileAction::Import(args) if args.dry_run)
+        }
+        Some(Commands::Grok {
+            action: Some(GrokAction::Profile { action }),
+        }) => {
+            matches!(action.as_ref(), GrokProfileAction::Export(_))
+                || matches!(action.as_ref(), GrokProfileAction::Import(args) if args.dry_run)
+        }
+        _ => false,
+    }
+}
+
+/// 纯帮助、version 与只读 profile 交换命令不读改目录，也不应把遗留 TOML 迁走。
+fn command_skips_catalog_migration(cli: &Cli) -> bool {
+    use crate::cli::subcommands::{
+        AllSyncAction, CheckAction, ClaudeAction, ClaudeAuthAction, ClaudeProfileAction,
+        CodexAction, CodexAuthAction, CodexProfileAction, FolderAction, GrokAction, GrokAuthAction,
+        GrokProfileAction, PlatformAction, SyncAction, TempTokenAction, UiAction,
+    };
+
+    if command_is_readonly_profile_exchange(cli) {
+        return true;
+    }
+
+    match &cli.command {
+        Some(Commands::Version | Commands::Help { .. }) => true,
+        Some(Commands::Ui {
+            action: Some(UiAction::Help),
+            ..
+        }) => true,
+        Some(Commands::Sync {
+            action: SyncAction::Help,
+        }) => true,
+        Some(Commands::Sync {
+            action: SyncAction::Folder {
+                action: FolderAction::Help,
+            },
+        }) => true,
+        Some(Commands::Sync {
+            action: SyncAction::All {
+                action: AllSyncAction::Help,
+            },
+        }) => true,
+        Some(Commands::TempToken {
+            action: TempTokenAction::Help,
+        }) => true,
+        Some(Commands::Platform {
+            action: PlatformAction::Help,
+        }) => true,
+        Some(Commands::Check {
+            action: CheckAction::Help,
+        }) => true,
+        Some(Commands::Codex {
+            action: Some(CodexAction::Help),
+        }) => true,
+        Some(Commands::Codex {
+            action:
+                Some(CodexAction::Profile {
+                    action: CodexProfileAction::Help,
+                }),
+        }) => true,
+        Some(Commands::Codex {
+            action:
+                Some(CodexAction::Auth {
+                    action: CodexAuthAction::Help,
+                }),
+        }) => true,
+        Some(Commands::Claude {
+            action: Some(ClaudeAction::Help),
+        }) => true,
+        Some(Commands::Claude {
+            action: Some(ClaudeAction::Profile { action }),
+        }) if matches!(action.as_ref(), ClaudeProfileAction::Help) => true,
+        Some(Commands::Claude {
+            action:
+                Some(ClaudeAction::Auth {
+                    action: ClaudeAuthAction::Help,
+                }),
+        }) => true,
+        Some(Commands::Grok {
+            action: Some(GrokAction::Help),
+        }) => true,
+        Some(Commands::Grok {
+            action: Some(GrokAction::Profile { action }),
+        }) if matches!(action.as_ref(), GrokProfileAction::Help) => true,
+        Some(Commands::Grok {
+            action:
+                Some(GrokAction::Auth {
+                    action: Some(GrokAuthAction::Help),
+                }),
+        }) => true,
+        Some(Commands::List | Commands::Export { .. }) => true,
+        _ => false,
+    }
+}
+
 /// 命令分发器
 pub struct CommandDispatcher;
 
 impl CommandDispatcher {
+    /// 只读命令跳过启动日志初始化，保证缺失/只读目录零磁盘副作用与纯净 stdout。
+    pub fn skips_logger_init(cli: &Cli) -> bool {
+        use crate::cli::subcommands::{
+            ClaudeAction, ClaudeProfileAction, CodexAction, CodexProfileAction, GrokAction,
+            GrokProfileAction, PlatformAction,
+        };
+
+        if command_skips_catalog_migration(cli) {
+            return true;
+        }
+
+        match &cli.command {
+            Some(Commands::Current(_)) => true,
+            Some(Commands::Platform {
+                action: PlatformAction::List { .. } | PlatformAction::Help,
+            }) => true,
+            Some(Commands::Claude {
+                action: Some(ClaudeAction::Profile { action }),
+            }) => matches!(
+                action.as_ref(),
+                ClaudeProfileAction::List { .. }
+                    | ClaudeProfileAction::Current { .. }
+                    | ClaudeProfileAction::Help
+            ),
+            Some(Commands::Codex {
+                action:
+                    Some(CodexAction::Profile {
+                        action:
+                            CodexProfileAction::List { .. }
+                            | CodexProfileAction::Current { .. }
+                            | CodexProfileAction::Help,
+                    }),
+            }) => true,
+            Some(Commands::Grok {
+                action: Some(GrokAction::Profile { action }),
+            }) => matches!(
+                action.as_ref(),
+                GrokProfileAction::List { .. }
+                    | GrokProfileAction::Current { .. }
+                    | GrokProfileAction::Help
+            ),
+            _ => false,
+        }
+    }
+
+    /// 写入型 `profile import --json` 仅使用文件日志，避免运行时重应用 INFO 日志污染 stdout JSON。
+    pub fn uses_file_only_logger(cli: &Cli) -> bool {
+        use crate::cli::subcommands::{
+            ClaudeAction, ClaudeProfileAction, CodexAction, CodexProfileAction, GrokAction,
+            GrokProfileAction,
+        };
+
+        match &cli.command {
+            Some(Commands::Claude {
+                action: Some(ClaudeAction::Profile { action }),
+            }) => matches!(
+                action.as_ref(),
+                ClaudeProfileAction::Import(args) if args.json && !args.dry_run
+            ),
+            Some(Commands::Codex {
+                action: Some(CodexAction::Profile { action }),
+            }) => matches!(
+                action,
+                CodexProfileAction::Import(args) if args.json && !args.dry_run
+            ),
+            Some(Commands::Grok {
+                action: Some(GrokAction::Profile { action }),
+            }) => matches!(
+                action.as_ref(),
+                GrokProfileAction::Import(args) if args.json && !args.dry_run
+            ),
+            _ => false,
+        }
+    }
+
     /// 分发并执行命令
     pub async fn dispatch(cli: &Cli, tui: Option<&TuiLaunchers>) -> Result<(), CcrError> {
         Self::dispatch_async(cli, tui).await
@@ -36,17 +225,37 @@ impl CommandDispatcher {
 
     /// 异步分发并执行命令
     async fn dispatch_async(cli: &Cli, tui: Option<&TuiLaunchers>) -> Result<(), CcrError> {
+        if !command_skips_catalog_migration(cli) {
+            crate::application::migrate_profile_catalogs()?;
+        }
         let auto_yes = cli.auto_yes;
 
         match &cli.command {
             // 简单命令（无参数）
-            Some(Commands::List) => crate::commands::list_command().await,
+            Some(Commands::List) => {
+                ccr_core::core::ColorOutput::deprecation_warning(
+                    "`ccr list` 已弃用并隐藏，将在 8.0 移除；请改用 `ccr claude profile list`（或跨平台概览 `ccr current`）。",
+                );
+                crate::commands::list_command().await
+            }
             Some(Commands::Current(args)) => {
                 crate::commands::current_command(args.verbose, args.json).await
             }
-            Some(Commands::Add) => crate::commands::add_command().await,
-            Some(Commands::Validate) => crate::commands::validate_command().await,
-            Some(Commands::Optimize) => crate::commands::optimize_command().await,
+            Some(Commands::Add) => {
+                ccr_core::core::ColorOutput::deprecation_warning(
+                    "`ccr add` 已弃用并隐藏，将在 8.0 移除；请改用 `ccr claude profile create <name>` 或交互式 TUI `ccr`。",
+                );
+                crate::commands::add_command().await
+            }
+            Some(Commands::Validate { json }) => {
+                crate::commands::validate_command_with_options(*json).await
+            }
+            Some(Commands::Optimize) => {
+                ccr_core::core::ColorOutput::deprecation_warning(
+                    "`ccr optimize` 已弃用并隐藏，将在 8.0 移除；SQLite `profiles.db` 已自动维护规范顺序（如需手动查看编辑可执行 `ccr claude profile open`）。",
+                );
+                crate::commands::optimize_command().await
+            }
             Some(Commands::Version) => {
                 Self::show_version();
                 Ok(())
@@ -58,12 +267,21 @@ impl CommandDispatcher {
                 crate::commands::switch_command(config_name).await
             }
             Some(Commands::Delete { config_name, force }) => {
+                ccr_core::core::ColorOutput::deprecation_warning(
+                    "`ccr delete` 已弃用并隐藏，将在 8.0 移除；请改用 `ccr claude profile delete <name>`。",
+                );
                 crate::commands::delete_command(config_name, auto_yes || *force).await
             }
             Some(Commands::Enable { config_name }) => {
+                ccr_core::core::ColorOutput::deprecation_warning(
+                    "`ccr enable` 已弃用并隐藏，将在 8.0 移除；请改用 `ccr claude profile enable <name>`。",
+                );
                 crate::commands::enable_command(config_name).await
             }
             Some(Commands::Disable { config_name, force }) => {
+                ccr_core::core::ColorOutput::deprecation_warning(
+                    "`ccr disable` 已弃用并隐藏，将在 8.0 移除；请改用 `ccr claude profile disable <name>`。",
+                );
                 crate::commands::disable_command(config_name, auto_yes || *force).await
             }
             Some(Commands::History { limit, filter_type }) => {
@@ -73,27 +291,61 @@ impl CommandDispatcher {
                 crate::commands::update_command(*check, branch).await
             }
             Some(Commands::Project { action }) => match action {
-                ProjectAction::Init => crate::commands::project_init_command(auto_yes),
+                ProjectAction::Init { workflow } => {
+                    crate::commands::project_init_command(auto_yes, *workflow)
+                }
             },
             Some(Commands::Init { force }) => {
+                ccr_core::core::ColorOutput::deprecation_warning(
+                    "`ccr init` 已弃用并隐藏，将在 8.0 移除；请改用 `ccr claude profile init`（或 `ccr codex profile init` / `ccr grok profile init`）。",
+                );
                 crate::commands::init_command(auto_yes || *force).await
             }
-            Some(Commands::Export { output, no_secrets }) => {
-                crate::commands::export_command(output.clone(), !*no_secrets).await
+            Some(Commands::Export {
+                output,
+                no_secrets,
+                platform,
+                stdout,
+            }) => {
+                let target_hint = crate::commands::migration::canonical_profile_command_hint(
+                    platform,
+                    "export",
+                    "ccr <claude|codex|grok> profile export",
+                );
+                ccr_core::core::ColorOutput::deprecation_warning(&format!(
+                    "`ccr export` 已弃用并隐藏，将在 8.0 移除；请改用 `{target_hint}`。"
+                ));
+                crate::commands::export_command(output.clone(), !*no_secrets, platform, *stdout)
+                    .await
             }
             Some(Commands::Import {
                 input,
                 merge,
                 backup,
                 force,
+                platform,
             }) => {
+                let target_hint = crate::commands::migration::canonical_profile_command_hint(
+                    platform,
+                    "import",
+                    "ccr <claude|codex|grok> profile import",
+                );
+                ccr_core::core::ColorOutput::deprecation_warning(&format!(
+                    "`ccr import` 已弃用并隐藏，将在 8.0 移除；请改用 `{target_hint}`。"
+                ));
                 let mode = if *merge {
                     crate::commands::ImportMode::Merge
                 } else {
                     crate::commands::ImportMode::Replace
                 };
-                crate::commands::import_command(input.clone(), mode, *backup, auto_yes || *force)
-                    .await
+                crate::commands::import_command(
+                    input.clone(),
+                    mode,
+                    *backup,
+                    auto_yes || *force,
+                    platform,
+                )
+                .await
             }
             Some(Commands::Clean(args)) => match &args.action {
                 Some(CleanAction::Planfiles(planfiles_args)) => {
@@ -109,6 +361,13 @@ impl CommandDispatcher {
                         backups_args.days,
                         backups_args.dry_run,
                         auto_yes || backups_args.force,
+                    )
+                    .await
+                }
+                Some(CleanAction::Storage(storage_args)) => {
+                    crate::commands::clean_storage_command(
+                        storage_args.dry_run,
+                        auto_yes || storage_args.force,
                     )
                     .await
                 }
@@ -128,6 +387,9 @@ impl CommandDispatcher {
                 }
             },
             Some(Commands::Clear { force }) => {
+                ccr_core::core::ColorOutput::deprecation_warning(
+                    "`ccr clear` 已弃用并隐藏，将在 8.0 移除；请改用 `ccr claude profile off`。",
+                );
                 crate::commands::clear_command(auto_yes || *force).await
             }
 
@@ -159,9 +421,9 @@ impl CommandDispatcher {
             Some(Commands::Check { action }) => Self::dispatch_check(action).await,
             Some(Commands::Doctor(args)) => crate::commands::doctor_command(args.clone()).await,
 
-            Some(Commands::Codex { action }) => Self::dispatch_codex(action, tui).await,
+            Some(Commands::Codex { action }) => Self::dispatch_codex(action, tui, auto_yes).await,
 
-            Some(Commands::Claude { action }) => Self::dispatch_claude(action, tui).await,
+            Some(Commands::Claude { action }) => Self::dispatch_claude(action, tui, auto_yes).await,
             Some(Commands::Grok { action }) => Self::dispatch_grok(action, tui, auto_yes).await,
 
             Some(Commands::Sessions(args)) => {
@@ -345,21 +607,6 @@ impl CommandDispatcher {
                 Ok(())
             }
             PlatformAction::List { json } => crate::commands::platform_list_command(*json).await,
-            PlatformAction::Switch { .. } => Err(
-                crate::commands::migration::legacy_platform_command_error("switch"),
-            ),
-            PlatformAction::Current { .. } => Err(
-                crate::commands::migration::legacy_platform_command_error("current"),
-            ),
-            PlatformAction::Info { .. } => Err(
-                crate::commands::migration::legacy_platform_command_error("info"),
-            ),
-            PlatformAction::Init { .. } => {
-                Err(crate::commands::migration::legacy_platform_init_error())
-            }
-            PlatformAction::Profile { .. } => Err(
-                crate::commands::migration::legacy_platform_command_error("profile"),
-            ),
         }
     }
 
@@ -380,6 +627,7 @@ impl CommandDispatcher {
     async fn dispatch_codex(
         action: &Option<crate::cli::subcommands::CodexAction>,
         tui: Option<&TuiLaunchers>,
+        auto_yes: bool,
     ) -> Result<(), CcrError> {
         use crate::cli::subcommands::codex::{CodexSessionsAction, CodexSyncHistoryAction};
         use crate::cli::subcommands::{CodexAction, CodexAuthAction, CodexProfileAction};
@@ -429,14 +677,23 @@ impl CommandDispatcher {
                 CodexProfileAction::List { json } => {
                     crate::commands::codex::profile::list_command(*json).await
                 }
-                CodexProfileAction::Switch { name } => {
-                    crate::commands::codex::profile::switch_command(name).await
+                CodexProfileAction::Switch { name, json } => {
+                    crate::commands::codex::profile::switch_command_with_options(name, *json).await
                 }
                 CodexProfileAction::Create(args) => {
-                    crate::commands::codex::profile::create_command(args.clone()).await
+                    crate::commands::codex::profile::create_command(args.as_ref().clone()).await
                 }
                 CodexProfileAction::SetField(args) => {
                     crate::commands::codex::profile::set_field_command(args.clone()).await
+                }
+                CodexProfileAction::Edit(args) => {
+                    crate::commands::codex::profile::edit_command(args.as_ref().clone()).await
+                }
+                CodexProfileAction::Export(args) => {
+                    crate::commands::codex::profile::export_command(args.clone(), auto_yes).await
+                }
+                CodexProfileAction::Import(args) => {
+                    crate::commands::codex::profile::import_command(args.clone(), auto_yes).await
                 }
                 CodexProfileAction::Enable(args) => {
                     crate::commands::codex::profile::enable_command(args.clone()).await
@@ -564,9 +821,10 @@ impl CommandDispatcher {
                 CodexAuthAction::Repair { name } => {
                     crate::commands::codex::auth::repair_command(name).await
                 }
-                CodexAuthAction::Switch { name } => {
-                    crate::commands::codex::auth::switch_command(name).await
-                }
+                CodexAuthAction::Switch {
+                    name,
+                    restart_daemon,
+                } => crate::commands::codex::auth::switch_command(name, *restart_daemon).await,
                 CodexAuthAction::Delete { name, force } => {
                     crate::commands::codex::auth::delete_command(name, *force).await
                 }
@@ -585,6 +843,7 @@ impl CommandDispatcher {
                 CodexAuthAction::Off { json } => {
                     crate::commands::codex::auth::off_command(*json).await
                 }
+                CodexAuthAction::Relogin => crate::commands::codex::auth::relogin_command().await,
                 CodexAuthAction::Export { no_secrets } => {
                     crate::commands::codex::auth::export_command(*no_secrets).await
                 }
@@ -663,14 +922,23 @@ impl CommandDispatcher {
                 GrokProfileAction::List { json } => {
                     crate::commands::grok::profile::list_command(*json).await
                 }
-                GrokProfileAction::Switch { name } => {
-                    crate::commands::grok::profile::switch_command(name).await
+                GrokProfileAction::Switch { name, json } => {
+                    crate::commands::grok::profile::switch_command_with_options(name, *json).await
                 }
                 GrokProfileAction::Create(args) => {
                     crate::commands::grok::profile::create_command(args.as_ref().clone()).await
                 }
                 GrokProfileAction::SetField(args) => {
                     crate::commands::grok::profile::set_field_command(args.clone()).await
+                }
+                GrokProfileAction::Edit(args) => {
+                    crate::commands::grok::profile::edit_command(args.as_ref().clone()).await
+                }
+                GrokProfileAction::Export(args) => {
+                    crate::commands::grok::profile::export_command(args.clone(), auto_yes).await
+                }
+                GrokProfileAction::Import(args) => {
+                    crate::commands::grok::profile::import_command(args.clone(), auto_yes).await
                 }
                 GrokProfileAction::Enable(args) => {
                     crate::commands::grok::profile::enable_command(args.clone()).await
@@ -692,6 +960,7 @@ impl CommandDispatcher {
     async fn dispatch_claude(
         action: &Option<crate::cli::subcommands::ClaudeAction>,
         tui: Option<&TuiLaunchers>,
+        auto_yes: bool,
     ) -> Result<(), CcrError> {
         use crate::cli::subcommands::{ClaudeAction, ClaudeAuthAction, ClaudeProfileAction};
 
@@ -722,14 +991,23 @@ impl CommandDispatcher {
                 ClaudeProfileAction::List { json } => {
                     crate::commands::claude::profile::list_command(*json).await
                 }
-                ClaudeProfileAction::Switch { name } => {
-                    crate::commands::claude::profile::switch_command(name).await
+                ClaudeProfileAction::Switch { name, json } => {
+                    crate::commands::claude::profile::switch_command_with_options(name, *json).await
                 }
                 ClaudeProfileAction::Create(args) => {
-                    crate::commands::claude::profile::create_command(args.clone()).await
+                    crate::commands::claude::profile::create_command(args.as_ref().clone()).await
                 }
                 ClaudeProfileAction::SetField(args) => {
                     crate::commands::claude::profile::set_field_command(args.clone()).await
+                }
+                ClaudeProfileAction::Edit(args) => {
+                    crate::commands::claude::profile::edit_command(args.as_ref().clone()).await
+                }
+                ClaudeProfileAction::Export(args) => {
+                    crate::commands::claude::profile::export_command(args.clone(), auto_yes).await
+                }
+                ClaudeProfileAction::Import(args) => {
+                    crate::commands::claude::profile::import_command(args.clone(), auto_yes).await
                 }
                 ClaudeProfileAction::Enable(args) => {
                     crate::commands::claude::profile::enable_command(args.clone()).await
@@ -822,7 +1100,8 @@ impl CommandDispatcher {
         println!();
 
         ColorOutput::info("核心任务:");
-        println!("  平台切换: ccr platform list -> ccr platform switch <platform>");
+        println!("  配置列表: ccr <claude|codex|grok> profile list");
+        println!("  配置切换: ccr <claude|codex|grok> profile switch <name>");
         println!("  Codex 账号: ccr codex auth current -> ccr codex auth switch <name>");
         println!("  官方登出: ccr claude auth off / ccr codex auth off / ccr grok auth off");
         println!();

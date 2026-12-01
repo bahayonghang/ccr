@@ -1,5 +1,7 @@
 # Rust / Cargo
 target/
+# GPUI workspace keeps its own rebuildable outputs; Cargo.lock is tracked.
+/ccr-desktop/target/
 doc/
 *.bk
 
@@ -82,6 +84,8 @@ cmake-build-*/
 .omp/
 .grok/
 .kimi-code/
+# Local skill-installer lock. Shared skill sources stay under .github/skills/.
+skills-lock.json
 
 
 
@@ -105,5 +109,20 @@ ccr-ui/src-tauri/bin/
 .planning/
 .playwright-mcp/
 
-/.trellis/tasks/09-29-harness-ci-evidence/research/tauri-advisory-commands.json
-/.trellis/tasks/archive/2026-10/09-29-harness-ci-evidence/research/tauri-advisory-commands.json
+# Cargo output from one-off task builds. The workspace target/ is already ignored.
+/target-task-*/
+
+# Local Trellis screenshots, debug binaries, and bulky generated dumps stay on disk.
+# Active Markdown notes stay tracked; archived research is ignored below.
+/.trellis/**/*.png
+/.trellis/**/*.jpg
+/.trellis/**/*.jpeg
+/.trellis/**/*.exe
+/.trellis/**/*.pdb
+/.trellis/**/*.tgz
+/.trellis/**/*.lock
+
+# Archived Trellis research stays on disk locally and is not tracked in Git.
+/.trellis/research/archive/
+
+reports/

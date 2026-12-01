@@ -1,9 +1,9 @@
 # clean - 交互式清理入口
 
-裸 `ccr clean` 会进入交互式清理菜单；脚本和自动化场景应显式使用 `ccr clean planfiles` 或 `ccr clean backups`。
+裸 `ccr clean` 会进入交互式清理菜单；脚本和自动化场景应显式使用 `ccr clean planfiles`、`ccr clean backups` 或 `ccr clean storage`。
 
-::: tip 重要更新
-从 CCR 1.1.5 开始，所有备份操作（`switch`、`init --force`、`import`）都会**自动保留最近10个备份**，无需手动清理。`clean backups` 主要用于清理更早期的备份或手动管理备份策略。
+::: tip 自动备份保留策略
+每次切换平台 Profile（`ccr <claude|codex|grok> profile switch`）或导入配置时，CCR 都会自动保留最近 10 个备份文件，日常无需频繁手动清理。`clean backups` 主要用于按保留天数清理更早期的历史备份。
 :::
 
 ## 用法
@@ -13,6 +13,7 @@ ccr clean
 ccr clean --all
 ccr clean planfiles [OPTIONS]
 ccr clean backups [OPTIONS]
+ccr clean storage [OPTIONS]
 ```
 
 兼容旧脚本的备份入口仍可用：
@@ -84,6 +85,12 @@ ccr clean backups --dry-run
 
 # 清理 30 天前的备份
 ccr clean backups --days 30
+
+# 预览根目录里的构建缓存和停用数据库副本
+ccr clean storage --dry-run
+
+# 确认后清理这些存储项；`--force` 可跳过确认
+ccr clean storage
 ```
 
 ## 交互式菜单
@@ -114,16 +121,16 @@ $ ccr clean planfiles --dry-run
 清理规划文件
 ============
 
-[INFO] 扫描目录: /path/to/project
-[INFO] 目标文件: task_plan.md, findings.md, progress.md
-[INFO] 扫描范围: 仅当前目录根层；如需递归扫描请使用 --all
-[WARN] ⚠ 模拟运行模式(不会实际删除文件)
+  扫描目录: /path/to/project
+  目标文件: task_plan.md, findings.md, progress.md
+  扫描范围: 仅当前目录根层；如需递归扫描请使用 --all
+模拟运行模式(不会实际删除文件)
 
-[STEP] 命中文件
-[INFO] 命中: task_plan.md
+→ 命中文件
+  命中: task_plan.md
 
-[INFO] 命中数量: 1 个
-[INFO] 预计释放空间: 0.01 MB
+  命中数量: 1 个
+  预计释放空间: 0.01 MB
 ```
 
 递归预览示例：
@@ -133,27 +140,44 @@ $ ccr clean planfiles --all --dry-run
 清理规划文件
 ============
 
-[INFO] 扫描目录: /path/to/project
-[INFO] 目标文件: task_plan.md, findings.md, progress.md
-[INFO] 扫描范围: 当前目录及所有子目录 (--all)
-[WARN] ⚠ 模拟运行模式(不会实际删除文件)
+  扫描目录: /path/to/project
+  目标文件: task_plan.md, findings.md, progress.md
+  扫描范围: 当前目录及所有子目录 (--all)
+模拟运行模式(不会实际删除文件)
 
-[STEP] 命中文件
-[INFO] 命中: task_plan.md
-[INFO] 命中: docs/findings.md
-[INFO] 命中: work/progress.md
+→ 命中文件
+  命中: task_plan.md
+  命中: docs/findings.md
+  命中: work/progress.md
 
-[INFO] 命中数量: 3 个
-[INFO] 预计释放空间: 0.02 MB
+  命中数量: 3 个
+  预计释放空间: 0.02 MB
 ```
 
 ## 备份清理
 
 `ccr clean backups` 会扫描 `~/.claude/backups/` 下的 `.bak` 文件，并按修改时间删除超过保留期的旧备份。旧脚本入口 `ccr clean --days ...`、`ccr clean --dry-run` 和 `ccr clean --force` 仍保留兼容，但新文档和新脚本建议使用显式 `backups` 目标。
 
-## 备份文件命名
+## 存储清理
 
-CCR 的备份文件遵循以下命名规则：
+`ccr clean storage` 清理 CCR 根目录里可以再生成，或已经停用的构建缓存和数据库副本。根目录按 `CCR_DATA_DIR`、`CCR_ROOT`、`~/.ccr` 的顺序解析。裸 `ccr clean` 的菜单不包含这个目标。
+
+只删除下面四类，而且每一类都不是符号链接：
+
+- `<root>/ccr-ui/backend/target` 目录
+- `<root>/ccr-ui/frontend/node_modules` 目录
+- `<root>/analytics/` 直下、文件名匹配 `usage.db.pre-migration-*.bak` 的普通文件
+- `<root>/llmusage` 目录。`LLMUSAGE_HOME` 解析后与该目录是同一路径时，留下整个目录，并在结果里说明原因
+
+不删除 `analytics/usage.db` 及其 `-wal`、`-shm`。不删除 `data.db`、配置、凭据、签到数据，也不跟随符号链接。
+
+有待删项，且不是 `--dry-run`、也没有跳过确认时，命令先列出路径和字节数，再询问确认。`--dry-run` 只打印清单。`--force`、全局 `--yes`，以及 `settings.skip_confirmation = true` 会跳过确认。配置文件缺失时仍询问。配置文件损坏时，在删除前返回错误。用户取消时不删除任何文件，并成功退出。
+
+某个候选删除失败时，命令记下该路径，继续处理其余候选，最后以非零状态退出。没有待删项时成功退出。
+
+## 备份文件命名与边界
+
+`ccr clean backups` 清理 `~/.claude/backups/` 下的宿主运行时备份文件：
 
 ### Settings 备份
 ```
@@ -164,14 +188,7 @@ settings_<timestamp>_<config_name>.json.bak
 - `settings_20250110_120530_anthropic.json.bak`
 - `settings_20250109_083022_anyrouter.json.bak`
 
-### Config 备份
-```
-.ccs_config.toml.<tag>_<timestamp>.bak
-```
-
-示例：
-- `.ccs_config.toml.init_20250110_120530.bak`
-- `.ccs_config.toml.import_backup_20250109_083022.bak`
+> 注：`7.x` 起各平台的 SQLite `profiles.db` 目录写前备份独立存放在 `~/.ccr/platforms/<platform>/backups/`（自动按 `0600` 权限轮换保留），不属于 `~/.claude/backups/` 的扫描目标。
 
 ## 使用场景
 
@@ -317,12 +334,14 @@ fi
 ### 4. 定期导出重要配置
 
 ```bash
-# 每周导出配置到安全位置
-ccr export -o ~/backups/ccr-weekly-$(date +%Y%m%d).toml
+# 每周导出配置库私有快照到安全位置（默认包含内联密钥并以 0600 权限落盘；外发共享或提交 Git 请加 --no-secrets）
+ccr claude profile export -o ~/backups/claude-weekly-$(date +%Y%m%d).toml
 
 # 清理临时备份
 ccr clean backups --days 7
 ```
+
+> 注：未传 `--no-secrets` 时，`profile export` 默认包含内联密钥（以仅属主可读写的 `0600` 权限落盘，仅限本机私有归档）；如需分享或提交版本库，必须附加 `--no-secrets`。
 
 ## 手动清理
 
@@ -400,8 +419,10 @@ sudo photorec
 
 ## 相关命令
 
-- [export](./export) - 导出配置作为长期备份
-- [import](./import) - 从备份恢复配置
-- [switch](./switch) - 切换配置(会创建自动备份)
-- [add](./add) - 添加新配置
-- [delete](./delete) - 删除配置
+- [`claude`](./claude) / [`codex`](./codex) / [`grok`](./grok) - 平台 Profile 切换与 `profile export` / `import` 长期备份
+- [`doctor`](./doctor) - 运行统一环境体检
+- [`history`](./history) - 查看脱敏操作历史
+
+## 提示展示
+
+预览和正常空结果使用中性文字。删除完成使用 `✓`；重定向输出或 `TERM=dumb` 使用 `成功:`。警告保留 `警告:`，字段缩进两格。建议按“下一步”分组，完整命令单独一行。`NO_COLOR` 关闭样式，普通终端保留符号；预览、确认和删除行为保持原样。

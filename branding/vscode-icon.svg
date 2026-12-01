@@ -1,10 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"
   role="img" aria-label="CCR">
-  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M17.4 5.6A8 8 0 1 0 17.4 18.4" stroke-width="2.35"/>
-    <path d="M15.5 8.1A4.8 4.8 0 0 0 7.8 12" stroke-width="1.9"/>
-    <path d="M7.8 12a4.8 4.8 0 0 0 7.7 3.9" stroke-width="1.9"/>
-    <path d="M15.4 8.1c0 1.8.8 2.8 2.3 3.5M15.4 15.9c0-1.8.8-2.8 2.3-3.5" stroke-width="1.9"/>
-    <path d="m17.3 9.5 2.8 2.5-2.8 2.5" stroke-width="1.9"/>
+  <g fill="currentColor">
+    <path d="M400 232H616Q648 232 672 256L728 312Q744 328 724 344L628 416
+      Q620 424 612 416L588 392Q578 382 560 382H410Q382 382 382 410V544
+      Q382 560 368 570L280 632Q224 670 224 614V392Q224 232 400 232Z"/>
+    <path d="M400 232H616Q648 232 672 256L728 312Q744 328 724 344L628 416
+      Q620 424 612 416L588 392Q578 382 560 382H410Q382 382 382 410V544
+      Q382 560 368 570L280 632Q224 670 224 614V392Q224 232 400 232Z"
+      transform="rotate(180 512 512)"/>
   </g>
 </svg>

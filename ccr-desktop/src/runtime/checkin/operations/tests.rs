@@ -1,0 +1,629 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+use ccr_app::runtime::{Platform, RuntimeOwner};
+use ccr_checkin::BalanceManager;
+use ccr_core::Secret;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[path = "job_tests.rs"]
+mod job_tests;
+async fn read_headers(socket: &mut tokio::net::TcpStream) -> String {
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 2048];
+    while !bytes.windows(4).any(|part| part == b"\r\n\r\n") {
+        let count = socket.read(&mut buffer).await.unwrap();
+        assert!(count > 0 && bytes.len() < 16 * 1024);
+        bytes.extend_from_slice(&buffer[..count]);
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+fn source(root: &Path) -> ConfigSource {
+    ConfigSource::Fixture {
+        profiles: root.join("profiles.toml"),
+        registry: root.join("registry.toml"),
+        delay: Duration::ZERO,
+    }
+}
+fn provider(url: &str) -> CreateProviderRequest {
+    CreateProviderRequest {
+        name: "Fixture".into(),
+        base_url: url.into(),
+        checkin_path: None,
+        balance_path: None,
+        user_info_path: None,
+        auth_header: None,
+        auth_prefix: None,
+        builtin_id: None,
+    }
+}
+fn account(provider_id: String) -> CreateAccountRequest {
+    CreateAccountRequest {
+        provider_id,
+        name: "Fixture account".into(),
+        cookies_json: Secret::new(r#"{"session":"fixture-secret"}"#),
+        api_user: "7".into(),
+        extra_config: "{}".into(),
+    }
+}
+fn key(n: u64) -> RequestKey {
+    RequestKey {
+        environment: EnvironmentId::Local("fixture".into()),
+        platform: Platform::Claude,
+        generation: n,
+        request_id: n,
+    }
+}
+fn run(services: &Services, operation: Operation, n: u64) -> Arc<OperationState> {
+    services.start_checkin(key(n), operation).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let state = services.checkin_operation_state();
+        if !state.busy {
+            return state;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+#[test]
+fn invalid_first_save_and_vanished_provider_leave_empty_fixture_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    for (n, op) in [
+        Operation::AddProvider(provider("bad url")),
+        Operation::AddAccount(account("vanished".into())),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            run(&services, op, n as u64).result,
+            Some(Err(OperationError::Invalid))
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+    runtime.shutdown();
+}
+
+#[test]
+fn encrypted_crud_isolated_and_detached_results_survive() {
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let observer = services.observe_checkin();
+    drop(observer);
+    let result = run(
+        &services,
+        Operation::AddProvider(provider("https://fixture.invalid")),
+        1,
+    );
+    assert_eq!(result.result, Some(Ok(Outcome::Saved)));
+    let id = result.snapshot.as_ref().unwrap().providers[0].id.clone();
+    let result = run(&services, Operation::AddAccount(account(id.clone())), 2);
+    let account_id = result.snapshot.as_ref().unwrap().accounts[0].id.clone();
+    let storage = services
+        .checkin_operations
+        .storage(&services.source)
+        .unwrap();
+    let encrypted = storage
+        .accounts()
+        .get(&account_id)
+        .unwrap()
+        .cookies_json_encrypted;
+    assert!(!encrypted.contains("fixture-secret"));
+    assert_eq!(
+        storage
+            .accounts()
+            .get_cookies_json(&account_id)
+            .unwrap()
+            .0
+            .expose(),
+        r#"{"session":"fixture-secret"}"#
+    );
+    let request = UpdateAccountRequest {
+        name: Some("Renamed".into()),
+        cookies_json: None,
+        api_user: None,
+        enabled: Some(false),
+        extra_config: None,
+    };
+    assert_eq!(
+        run(
+            &services,
+            Operation::UpdateAccount(account_id.clone(), request),
+            3
+        )
+        .result,
+        Some(Ok(Outcome::Saved))
+    );
+    assert_eq!(
+        storage
+            .accounts()
+            .get(&account_id)
+            .unwrap()
+            .cookies_json_encrypted,
+        encrypted
+    );
+    assert_eq!(
+        run(&services, Operation::DeleteProvider(id.clone()), 4).result,
+        Some(Err(OperationError::ProviderInUse))
+    );
+    assert_eq!(
+        run(&services, Operation::Balance(account_id.clone()), 5).result,
+        Some(Err(OperationError::FixtureNetwork))
+    );
+    let service = CheckinService::with_db_and_client(
+        storage.crypto.clone(),
+        storage.db.clone(),
+        reqwest::Client::new(),
+    );
+    let result = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(service.checkin(&account_id))
+        .unwrap();
+    assert_eq!(result.status, CheckinStatus::Skipped);
+    assert_eq!(
+        services
+            .checkin_records(&RecordQuery {
+                account: Some(account_id.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+            .unwrap()
+            .rows
+            .len(),
+        1
+    );
+    let second = Services::new(runtime.handle(), source(other.path()));
+    assert!(
+        run(&second, Operation::Manage, 7)
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .accounts
+            .is_empty()
+    );
+    assert_eq!(
+        run(&services, Operation::DeleteAccount(account_id), 8).result,
+        Some(Ok(Outcome::Deleted))
+    );
+    assert_eq!(
+        run(&services, Operation::DeleteProvider(id), 9).result,
+        Some(Ok(Outcome::Deleted))
+    );
+    let late = services.observe_checkin();
+    assert_eq!(late.borrow().result, Some(Ok(Outcome::Deleted)));
+    runtime.shutdown();
+    assert_eq!(
+        services.start_checkin(key(10), Operation::Manage),
+        Err(OperationError::Interrupted)
+    );
+}
+#[test]
+fn explicit_builtin_add_recognizes_saved_identity_and_legacy_aliases() {
+    for (name, url, saved_id) in [
+        (
+            "Renamed",
+            "https://alias.invalid",
+            Some("builtin-anyrouter"),
+        ),
+        ("AnyRouter", "https://alias.invalid", None),
+        ("Renamed", "https://anyrouter.top/", None),
+        ("AnyRouter", "https://alias.invalid", Some("builtin-hotaru")),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = RuntimeOwner::new().unwrap();
+        let services = Services::new(runtime.handle(), source(root.path()));
+        let mut row = provider(url);
+        row.name = name.into();
+        row.builtin_id = saved_id.map(str::to_owned);
+        let first = run(&services, Operation::AddProvider(row), 1);
+        assert_eq!(first.result, Some(Ok(Outcome::Saved)));
+        let repeated = run(
+            &services,
+            Operation::AddBuiltin("builtin-anyrouter".into()),
+            2,
+        );
+        assert_eq!(
+            repeated.result,
+            Some(Err(OperationError::DuplicateProvider))
+        );
+        let rows = &repeated.snapshot.as_ref().unwrap().providers;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].builtin_id.as_deref(), saved_id);
+        runtime.shutdown();
+    }
+}
+
+#[test]
+fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let http = tokio::runtime::Runtime::new().unwrap();
+    let listener = http
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server=http.spawn(async move {
+        for expected in ["GET /api/user/self", "POST /api/user/checkin", "GET /api/user/self", "GET /api/user/self", "GET /api/user/self"] {
+            let (mut stream,_)=listener.accept().await.unwrap();let mut data=Vec::new();let mut buf=[0u8;4096];
+            while !data.windows(4).any(|s|s==b"\r\n\r\n") {let n=stream.read(&mut buf).await.unwrap();assert!(n>0);data.extend_from_slice(&buf[..n]);}
+            let request=String::from_utf8(data).unwrap();assert!(request.starts_with(expected));assert!(request.lines().any(|line|line.to_ascii_lowercase().starts_with("cookie:")&&line.contains("session=fixture-secret")));
+            let body=if expected.starts_with("POST") {r#"{"success":true,"message":"ok","data":{"reward":"1 USD"}}"#}else{r#"{"success":true,"data":{"quota":500000,"used_quota":100000}}"#};
+            let response=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let id = run(
+        &services,
+        Operation::AddProvider(provider(&format!("http://{addr}"))),
+        1,
+    )
+    .snapshot
+    .as_ref()
+    .unwrap()
+    .providers[0]
+        .id
+        .clone();
+    let id = run(&services, Operation::AddAccount(account(id)), 2)
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .accounts[0]
+        .id
+        .clone();
+    assert_eq!(
+        run(&services, Operation::Checkin(id.clone()), 3).result,
+        Some(Ok(Outcome::Checked(CheckinStatus::Success)))
+    );
+    assert_eq!(
+        run(&services, Operation::Balance(id.clone()), 4).result,
+        Some(Ok(Outcome::BalanceUpdated))
+    );
+    let connection = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Connection(
+            id.clone(),
+        ))),
+        5,
+    );
+    let ExtendedReport::Inspection(result) = connection.extended.as_deref().unwrap() else {
+        panic!("expected connection result")
+    };
+    assert!(matches!(
+        result.as_ref(),
+        InspectionReport::Connection { success: true, .. }
+    ));
+    let storage = services
+        .checkin_operations
+        .storage(&services.source)
+        .unwrap();
+    let provider_id = storage.accounts().get(&id).unwrap().provider_id;
+    run(
+        &services,
+        Operation::Extended(ExtendedCommand::WafSave {
+            provider: provider_id,
+            cookies: Secret::new(r#"{"waf":"fixture"}"#),
+        }),
+        6,
+    );
+    let validation = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Waf(id.clone()))),
+        7,
+    );
+    let ExtendedReport::Inspection(result) = validation.extended.as_deref().unwrap() else {
+        panic!("expected WAF result")
+    };
+    assert!(matches!(
+        result.as_ref(),
+        InspectionReport::Waf {
+            success: true,
+            status: Some(200),
+            ..
+        }
+    ));
+    let records = services
+        .checkin_records(&RecordQuery {
+            account: Some(id.clone()),
+            status: Some("success".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(records.total, 1);
+    assert_eq!(records.rows[0].account_id, id);
+    let dashboard = services
+        .checkin_account_history(&id, chrono::Local::now().date_naive(), 30)
+        .unwrap()
+        .unwrap();
+    assert!(dashboard.days.iter().any(|day| day.checked));
+    assert!(
+        dashboard
+            .days
+            .iter()
+            .any(|day| day.balance.numbers().is_some())
+    );
+    http.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap()
+    });
+    let storage = services
+        .checkin_operations
+        .storage(&services.source)
+        .unwrap();
+    assert!(
+        BalanceManager::with_db(storage.db.clone())
+            .get_latest(&id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        services
+            .checkin_records(&RecordQuery {
+                account: Some(id),
+                ..Default::default()
+            })
+            .unwrap()
+            .unwrap()
+            .rows[0]
+            .status,
+        CheckinStatus::Success
+    );
+    runtime.shutdown();
+}
+
+#[test]
+fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixture_network() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let provider_id = run(
+        &services,
+        Operation::AddProvider(provider("https://fixture.invalid")),
+        1,
+    )
+    .snapshot
+    .as_ref()
+    .unwrap()
+    .providers[0]
+        .id
+        .clone();
+    let mut request = account(provider_id.clone());
+    request.extra_config = r#"{"future":{"keep":true},"fuli_cookies":{"old":"retained"}}"#.into();
+    let id = run(&services, Operation::AddAccount(request), 2)
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .accounts[0]
+        .id
+        .clone();
+    let result = run(
+        &services,
+        Operation::Extended(ExtendedCommand::CdkCredentials {
+            account: id.clone(),
+            patch: Secret::new(r#"{"fuli_cookies":{"session":"new-fixture-secret"}}"#),
+        }),
+        3,
+    );
+    assert_eq!(result.result, Some(Ok(Outcome::Extended)));
+    let storage = services
+        .checkin_operations
+        .storage(&services.source)
+        .unwrap();
+    let config: serde_json::Value =
+        serde_json::from_str(&storage.accounts().get(&id).unwrap().extra_config).unwrap();
+    assert_eq!(config["future"]["keep"], true);
+    assert_eq!(config["fuli_cookies"]["old"], "retained");
+    let result = run(
+        &services,
+        Operation::Extended(ExtendedCommand::WafSave {
+            provider: provider_id.clone(),
+            cookies: Secret::new(r#"{"fixture":"waf-private"}"#),
+        }),
+        4,
+    );
+    assert_eq!(result.result, Some(Ok(Outcome::Extended)));
+    let result = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Checkin(vec![id.clone(), "missing".into()])),
+        6,
+    );
+    let ExtendedReport::Batch(rows) = result.extended.as_deref().unwrap() else {
+        panic!("expected batch results")
+    };
+    assert_eq!(rows[0].result, Err(OperationError::FixtureNetwork));
+    assert_eq!(rows[1].result, Err(OperationError::Invalid));
+    assert_eq!(
+        run(
+            &services,
+            Operation::Extended(ExtendedCommand::Recharge {
+                account: id.clone(),
+                code: Secret::new("fixture-code")
+            }),
+            7
+        )
+        .result,
+        Some(Err(OperationError::FixtureNetwork))
+    );
+    let stats = root.path().join("today.json");
+    assert_eq!(
+        run(
+            &services,
+            Operation::Extended(ExtendedCommand::ExportStats(stats.clone())),
+            9
+        )
+        .result,
+        Some(Ok(Outcome::Extended))
+    );
+    let exported: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(stats).unwrap()).unwrap();
+    assert_eq!(exported["total_accounts"], 1);
+    let result = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Delete(vec![id, "missing".into()])),
+        10,
+    );
+    let ExtendedReport::Deleted { completed, failed } = result.extended.as_deref().unwrap() else {
+        panic!("expected partial delete results")
+    };
+    assert_eq!(completed.len(), 1);
+    assert_eq!(failed, &["missing"]);
+    runtime.shutdown();
+}
+
+#[test]
+fn fixture_refuses_legacy_catalog_identity_before_opening_a_socket() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut legacy = provider(&base);
+    legacy.name = "AnyRouter".into();
+    let mut builtin = provider(&base);
+    builtin.builtin_id = Some("builtin-anyrouter".into());
+    let mut invalid_path = provider(&base);
+    invalid_path.balance_path = Some("balance".into());
+    for (candidate, admitted) in [
+        (legacy, true),
+        (builtin, true),
+        (invalid_path, true),
+        (provider("http://localhost:1"), true),
+        (provider("https://fixture.invalid"), true),
+        (provider(&base), false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = RuntimeOwner::new().unwrap();
+        let mut services = Services::new(runtime.handle(), source(root.path()));
+        if admitted {
+            services = services.with_checkin_loopback_fixture();
+        }
+        let added = run(&services, Operation::AddProvider(candidate), 1);
+        let provider_id = added.snapshot.as_ref().unwrap().providers[0].id.clone();
+        let added = run(&services, Operation::AddAccount(account(provider_id)), 2);
+        let id = added.created_account.clone().unwrap();
+        assert_eq!(
+            run(&services, Operation::Balance(id), 3).result,
+            Some(Err(OperationError::FixtureNetwork))
+        );
+        runtime.shutdown();
+    }
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
+fn fixture_does_not_follow_a_redirect_to_another_listener() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let http = tokio::runtime::Runtime::new().unwrap();
+    let upstream = http
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let redirected = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    redirected.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", upstream.local_addr().unwrap());
+    let target = redirected.local_addr().unwrap();
+    let response = http.spawn(async move {
+        let (mut socket, _) = upstream.accept().await.unwrap();
+        assert!(read_headers(&mut socket).await.starts_with("GET /api/user/self"));
+        socket.write_all(format!("HTTP/1.1 302 Found\r\nLocation: http://{target}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    });
+    let added = run(&services, Operation::AddProvider(provider(&base)), 1);
+    let provider_id = added.snapshot.as_ref().unwrap().providers[0].id.clone();
+    let added = run(&services, Operation::AddAccount(account(provider_id)), 2);
+    let id = added.created_account.clone().unwrap();
+    assert_eq!(
+        run(&services, Operation::Balance(id), 3).result,
+        Some(Err(OperationError::Network))
+    );
+    http.block_on(response).unwrap();
+    assert!(matches!(redirected.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    runtime.shutdown();
+}
+
+#[test]
+fn concurrent_provider_removal_and_account_creation_never_orphan_accounts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WRITER_WAITING: AtomicBool = AtomicBool::new(false);
+    fn wait_for_writer(attempt: i32) -> bool {
+        WRITER_WAITING.store(true, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(1));
+        attempt < 5000
+    }
+    for delete_first in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("checkin.db");
+        let pool = database::create_pool(
+            &db_path,
+            Some(database::PoolConfig {
+                max_size: 1,
+                min_idle: Some(1),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let mut external = rusqlite::Connection::open(&db_path).unwrap();
+        database::migrations::run_all_migrations(&external, root.path()).unwrap();
+        let provider = provider("https://fixture.invalid").into_provider();
+        checkin_repo::insert_provider(&external, &provider).unwrap();
+        let owner = RuntimeOwner::new().unwrap();
+        let services = Services::new(owner.handle(), source(root.path()));
+        pool.get()
+            .unwrap()
+            .busy_handler(Some(wait_for_writer))
+            .unwrap();
+        *services.checkin_operations.storage.lock().unwrap() = Some(Storage {
+            db: DbAccess::Pool(pool),
+            crypto: root.path().join("crypto"),
+            locks: Some(root.path().join("locks")),
+        });
+        let tx = external
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let operation = if delete_first {
+            checkin_repo::delete_provider(&tx, &provider.id).unwrap();
+            Operation::AddAccount(account(provider.id.clone()))
+        } else {
+            let row = CheckinAccount::new(
+                provider.id.clone(),
+                "other client".into(),
+                "synthetic".into(),
+                String::new(),
+            );
+            checkin_repo::insert_account(&tx, &row).unwrap();
+            Operation::DeleteProvider(provider.id.clone())
+        };
+        WRITER_WAITING.store(false, Ordering::Release);
+        services.start_checkin(key(1), operation).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !WRITER_WAITING.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        tx.commit().unwrap();
+        while services.checkin_operation_state().busy {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            services.checkin_operation_state().result,
+            Some(Err(if delete_first {
+                OperationError::Invalid
+            } else {
+                OperationError::ProviderInUse
+            }))
+        );
+        let count:i64=external.query_row("SELECT count(*) FROM checkin_accounts a LEFT JOIN checkin_providers p ON p.id=a.provider_id WHERE p.id IS NULL",[],|r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
+        owner.shutdown();
+    }
+}

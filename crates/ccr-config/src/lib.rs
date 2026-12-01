@@ -6,7 +6,16 @@ pub mod platforms;
 pub mod services;
 
 pub use ccr_core::{AutoCompletable, CcrError, Result, Validatable};
-pub use managers::config::{ConfigPatch, ConfigSnapshot, FieldPatch};
+pub use managers::config::{
+    CatalogTransaction, ConfigPatch, ConfigSnapshot, FieldPatch, increment_usage_count,
+    install_profile_catalog, load_applied_operation, migrate_catalogs, migrate_catalogs_at,
+    snapshot_profile_catalog, validate_profile_catalog_file,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use managers::config::{
+    fail_next_catalog_checkpoint, fail_next_catalog_commit, fail_next_profile_catalog_install,
+    fail_next_usage_increment,
+};
 pub use managers::{
     CcsConfig, ConfigManager, ConfigSection, ConfigValidator, GlobalSettings, PlatformConfigEntry,
     PlatformConfigManager, ProviderType, TuiConfig, TuiConfigManager, TuiLanguage, TuiTabId,
@@ -21,6 +30,13 @@ pub use platforms::base::{
 };
 pub use services::config_service::{
     ConfigInfo, ConfigList, ConfigService, ImportMode, ImportResult,
+};
+pub use services::exchange::{
+    EXCHANGE_HEADER_COMMENT, EXCHANGE_SCHEMA_VERSION, ExchangeSecretsMode, ImportSourceFormat,
+    ParsedImportDocument, canonical_section_spec_bytes, key_looks_like_secret_field,
+    looks_like_legacy_masked_secret, parse_import_document, render_exchange_v1, scrub_base_url,
+    scrub_catalog_toml_table, scrub_section_secrets, section_contains_inline_secrets,
+    section_to_exchange_table, url_contains_credentials, value_looks_like_high_confidence_secret,
 };
 
 #[cfg(test)]

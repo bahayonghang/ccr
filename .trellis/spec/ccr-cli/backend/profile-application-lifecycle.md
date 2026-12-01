@@ -5,8 +5,13 @@
 - Shared owner: crates/ccr-cli/src/application/profile_lifecycle.rs.
 - CLI switch, TUI apply, and desktop apply call the same synchronous owner.
 - Claude and Codex update/rename call update_profile. The patch closure changes a ProfileConfig in memory. The application owns persistence, pointers, activation, and compensation.
-- CLI and Tauri schedule one blocking worker. TUI calls the synchronous adapter. Do not await, spawn, read stdin, print, or exit while the operation journal is active.
+- CLI, Tauri, and TUI schedule the complete synchronous lifecycle inside one blocking worker. TUI scheduling belongs to `ccr-tui/src/tui/profile_tasks.rs`; the thread-local journal must not cross worker boundaries. Do not await, spawn, read stdin, print, or exit while the operation journal is active.
 - Keep public CLI exports and existing IPC command IDs. Do not add CcrError variants for operation outcomes.
+- `ProfileLifecycleContext::with_process_environment(false)` carries the
+  captured fixture auth-observation policy through apply/off, including the
+  auth service reconstructed for cleanup outcomes. Normal contexts default to
+  true. Native and Tauri fixture constructors opt out explicitly; a path-only
+  fixture must not import host process credential facts.
 
 ## Prepare and execute
 
@@ -116,8 +121,84 @@ let current = create_platform(platform)?.get_current_profile()?;
 // Validate current, then call the T01 mutation. Do not call a lifecycle owner here.
 ```
 
+## Scenario: edit apply policy
+
+### 1. Scope / Trigger
+
+- Trigger: `ccr <platform> profile edit`, `set-field`, or another caller that must choose whether a same-name edit rewrites the active runtime.
+- Owner: `ProfileLifecycleContext::update_with_policy`. `update` and `update_profile` / `update_profile_versioned` keep [`ApplyPolicy::IfRenamed`].
+
+### 2. Contracts
+
+- `ApplyPolicy::IfCurrent` re-applies when the source profile is current, including a same-name edit. `ApplyPolicy::Never` does not rewrite runtime files. `ApplyPolicy::IfRenamed` re-applies only when renaming the current profile.
+- Disabling the current profile is rejected before the catalog write for `IfCurrent` and `Never`. `IfRenamed` keeps the historical rename-only rejection.
+- Re-apply uses the same journal as update. A failed guarded write restores the declared files or returns `recovery_required`. Post-commit history or usage failure stays `applied_with_warning`.
+- Usage count and activation history advance when re-apply commits. That matches "last used = CCR successfully enabled".
+- Tauri and desktop callers of the old update entry points do not gain same-name re-apply.
+
+### 3. Wrong vs Correct
+
+Wrong: save the field, then call a second `apply_profile` after releasing the journal.
+
+Correct: pass `ApplyPolicy::IfCurrent` into the same `update_with_policy` call that validates, writes, and compensates.
+
 ## Cross-crate behavioral fixtures
 
-Desktop tests that invoke `ccr_cli::application::profile_contract` must hold `crate::test_support::lock_env()` before entering the shared fixture. The shared fixture then takes the CLI environment lock. The order is desktop environment lock → CLI environment lock. The guard remains alive until the fixture restores all process variables. Existing desktop tests use the desktop lock; the CLI lock alone does not exclude those tests. Keep the default test parallelism and all behavior assertions.
+Legacy cross-crate `profile_contract` fixtures use the explicit, ownership-marked `CCR_PROFILE_CONTRACT_ROOT` child-process seam. Tauri contract parents configure CCR keys on `Command`, preserve HOME/USERPROFILE, require the named child to pass and keep default parent test parallelism. See [Test Fixtures](./test-fixtures.md). Do not restore the old practice of mutating global HOME or serializing the whole suite.
 
-An injected profile path does not remove the lock-directory environment dependency: repository and guarded writes still resolve `CCR_LOCK_DIR`. Desktop filesystem fixtures that use those writers also hold the desktop environment guard. Use the existing `TestProcessEnv` to scope overrides and restore them during panic unwinding; do not restore variables only after assertion-bearing closures.
+New injected lifecycle fixtures construct `ProfileLifecycleContext` directly. A profile path alone does not isolate nested default lock resolution; context `run` binds the existing writer chain to its synchronous [scoped lock directory](../../ccr-core/backend/scoped-lock-directory.md). It must remain on one worker without await/spawn.
+
+## Scenario: injected lifecycle and original draft revision
+
+### 1. Scope / Trigger
+
+Applies when native/embedding consumers need explicit catalog, registry, runtime, lock and history roots, or save a draft read before another client changed the catalog. Legacy public apply/enable/update/off APIs keep their default resolver behavior.
+
+### 2. Signatures
+
+- `ProfileLifecycleContext::{new, for_claude, for_codex, for_grok}` select the production resolver or explicit platform paths and runtime/lock/history paths.
+- `context.update(name, target, expected_version: Option<&str>, patch)` accepts the original catalog revision; `None` retains legacy current-at-operation behavior.
+- `context.create(name, profile, expected_version)` and `context.create_with_outcome(name, profile, expected_version)` delegate normalization/secret storage to the platform owner, guard the original revision when supplied (`Some("")` requires an absent catalog), and keep `current_config = ""` (inactive) on first creation in an absent catalog.
+- `profile_create::{create_profile, create_profile_with_context, CreateProfileRequest, CreateProfileOutcome, CreateSecret, ProfileFieldValue}` is the shared synchronous creation owner for CLI `ccr <claude|codex|grok> profile create` and TUI `ProfileEditor` (`EditorMode::Create`). It enforces the tri-platform boundary (`claude`/`codex`/`grok`), redacts field/secret values in `Debug`, never reads stdin or prints, keeps runtime state inactive, and returns `{ platform, name, enabled, current_profile, revision, set_fields }`. CLI adapters collect bounded `*-stdin` secrets (`--auth-token-stdin` / `--api-key-stdin`), emit `stderr` deprecation warnings on hidden `--auth-token` / `--api-key`, and serialize `--json` (`created: true`) without echoing secret values.
+- `context.delete(name, force)` guards active/drifted checks, optional `off` cleanup, and catalog deletion under one continuous `operation_lock`.
+- `update_profile_versioned(platform, name, target, expected_version, patch)` is the production-path convenience entry.
+- `context.{apply, enable, off, needs_login_prep, export_profile_env}` retain the existing domain owners.
+- `profile_export::{export_profiles, export_profiles_with_context}` performs pure read-only `ExchangeV1` serialization (skipping startup logger creation and catalog migration), overlaying Codex `profile_secrets.json` in memory and materializing explicit `auth_mode` before `--no-secrets` deletion.
+- `profile_import::{preview_import, preview_import_with_context, commit_import, commit_import_with_context}` owns 3-format import validation, credential-pending `enabled = false` disablement, local secret preservation on compatible overwrites, 6+1 bucket conservation, active runtime protection + optional re-apply (`--no-apply` opt-out), single `0600` pre-write backup, Codex `profile_secrets.json` sync, and `operation_lock -> CatalogGuard -> WriteJournal -> CatalogTransaction::execute_or_create` CAS commit.
+
+### 3. Contracts
+
+- Constructors and missing-source reads are path-only: no catalog migration, directory creation or ambient-home fallback from an explicitly injected context.
+- Original revision comparison occurs inside the locked catalog mutation/transaction. Reading a fresh token immediately before saving cannot protect an older editor draft.
+- Application, journal, backup, secret store, runtime markers, history and nested leaf locks all use the same context. No global HOME/USERPROFILE mutation or environment trick supplies missing paths.
+- Claude/Codex journaled rename preserves unknown values and rollback/recovery. Same-name edits do not implicitly activate.
+- Grok's existing staged rename is a distinct policy: save destination, apply if active, delete source. Its typed partial apply/cleanup failures preserve actual remaining names and runtime state, which adapters must re-read. Apply failure retains both names; cleanup may fail after catalog deletion but before registry cleanup. Do not promise both names in every cleanup failure, replace these outcomes with a generic successful rename, or silently fold them into Claude semantics.
+- Context operations acquire application lock, then Grok's private operation lock, then catalog, then leaf locks. The standalone Grok staged domain API acquires private operation then catalog; callers composing application policy supply its outer application lock. The domain's already-locked adapter avoids acquiring the private operation lock from inside a catalog transaction. Direct Grok apply/off joins the same private lock; do not use reentrant TLS to hide inversions.
+- Grok guarded delete retains active/drifted/unsafe and explicit force rules in the Grok owner. A generic repository deletion is not a replacement.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required result |
+| --- | --- |
+| Two native clients save the same revision | One commits, the other conflicts; unchanged fields survive |
+| Wrong platform request on an injected context | Reject before accessing files |
+| Invalid field, failed backup or guarded apply write | Preserve prior state or return existing recovery outcome |
+| Failure after secret-store update/catalog commit attempt | Restore both under the existing journal, or report recovery |
+| Grok staged apply/cleanup fails | Typed partial outcome with names/runtime truth retained |
+| Native view closes during work | App runtime owns cleanup; no detached synchronous journal |
+
+### 5. Good / Base / Bad Cases
+
+- Good: scoped context plus original revision plus typed patch, all on one worker.
+- Base: legacy caller omits expected revision and preserves its former behavior.
+- Bad: compare token outside the lock, then call unversioned update; or use default auth/off helpers from a path-injected fixture.
+
+### 6. Tests Required
+
+`profile_lifecycle_tests` covers missing-read purity, original-draft CAS, apply/rename/replay/off, typed normalization, invalid/backup/write/commit failures, secret retention, Grok staged failure states, guarded delete and direct-apply concurrency. Run affected ccr-cli/config/codex/core suites plus real Tauri and native adapters with default parallelism and `--skip export_bindings`. Evidence must distinguish actual tests from source review/native screenshots.
+
+### 7. Wrong vs Correct
+
+Wrong: hold a catalog guard, then call public Grok apply which acquires its private operation lock; or save a draft with a newly read revision.
+
+Correct: enter the platform application owner, acquire Grok's private operation lock before catalog work, use its already-locked adapter, and compare the editor's original revision inside the catalog transaction.

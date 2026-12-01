@@ -20,6 +20,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[cfg(feature = "test-support")]
+mod fixture;
+
 pub type Result<T> = std::result::Result<T, CheckinServiceError>;
 
 /// new-api 标准签到响应（保留用于参考，实际使用 serde_json::Value 解析）
@@ -62,8 +65,10 @@ pub struct WafCookieValidationResult {
 
 /// 签到服务
 pub struct CheckinService {
+    db: ccr_db::database::DbAccess,
     /// 签到数据目录
     checkin_dir: PathBuf,
+    pinned_provider: Option<std::sync::Arc<CheckinProvider>>,
     /// HTTP 客户端
     client: Client,
     /// 统一的代理配置（保证 HTTP 请求与浏览器出口一致）
@@ -406,11 +411,7 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
 
     if !status.is_success() {
         return CheckinOutcome::Failed {
-            message: format!(
-                "HTTP {}: {}",
-                status.as_u16(),
-                message.as_deref().unwrap_or("签到失败")
-            ),
+            message: message.unwrap_or_else(|| "签到失败".to_string()),
         };
     }
 
@@ -444,6 +445,127 @@ fn merge_cookies(
         merged.insert(k.clone(), v.clone());
     }
     merged
+}
+
+const CHECKIN_COOKIE_KEYS: &[&str] = &[
+    "session",
+    "sessionid",
+    "cfclearance",
+    "acwtc",
+    "acwscv2",
+    "cdnsectc",
+];
+
+/// Project current or historical provider feedback without consulting stored credentials.
+pub fn redact_provider_feedback(message: &str) -> String {
+    ccr_core::core::log_redact::redact_log_text_with_keys(message, CHECKIN_COOKIE_KEYS)
+}
+
+fn safe_response_text(message: &str, cookies: &HashMap<String, String>) -> String {
+    use ccr_core::core::log_redact::{normalize_log_key, redact_log_text_with_keys};
+
+    let normalized: Vec<_> = cookies.keys().map(|key| normalize_log_key(key)).collect();
+    let keys: Vec<_> = CHECKIN_COOKIE_KEYS
+        .iter()
+        .copied()
+        .chain(normalized.iter().map(String::as_str))
+        .collect();
+    // Always redact named assignments, including ordinary preferences such as consent=1.
+    let mut safe = redact_log_text_with_keys(message, &keys);
+    let mut values: Vec<_> = cookies
+        .iter()
+        .filter_map(|(name, value)| {
+            // Only recognized, short preference values are ambiguous outside an
+            // assignment. Unknown cookie names may still carry authentication.
+            let preference = value.len() < 8
+                && matches!(
+                    normalize_log_key(name).as_str(),
+                    "consent"
+                        | "cookieconsent"
+                        | "locale"
+                        | "language"
+                        | "lang"
+                        | "theme"
+                        | "timezone"
+                );
+            (!value.is_empty() && !preference && safe.contains(value.as_str()))
+                .then_some(value.as_str())
+        })
+        .collect();
+    values.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
+    values.dedup();
+    for value in values {
+        if value.len() >= 8 {
+            safe = safe.replace(value, "****");
+        } else {
+            // A short session credential is recognizable as a token, not as
+            // part of an ordinary word or a larger number.
+            let original = safe;
+            safe = String::with_capacity(original.len());
+            let mut consumed = 0;
+            for (start, _) in original.match_indices(value) {
+                let end = start + value.len();
+                if original[..start].ends_with(char::is_alphanumeric)
+                    || original[end..].starts_with(char::is_alphanumeric)
+                {
+                    continue;
+                }
+                safe.push_str(&original[consumed..start]);
+                safe.push_str("****");
+                consumed = end;
+            }
+            safe.push_str(&original[consumed..]);
+        }
+    }
+    safe
+}
+
+fn safe_reward(reward: String, cookies: &HashMap<String, String>) -> String {
+    // A number with a recognized unit is a measurement. A raw credential or
+    // a recognizable long secret embedded in the reward still needs masking.
+    let unsigned = reward
+        .trim()
+        .trim_start_matches(['+', '-'])
+        .trim_start_matches(['$', '€', '¥']);
+    let (amount, unit) = unsigned.split_at(
+        unsigned
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(unsigned.len()),
+    );
+    let unit = unit.trim();
+    let numeric = amount.parse::<f64>().is_ok_and(f64::is_finite)
+        && (matches!(unit, "" | "积分" | "美元" | "天" | "points")
+            || (unit.len() == 3 && unit.bytes().all(|c| c.is_ascii_uppercase())));
+    if numeric
+        && !cookies.values().any(|value| {
+            !value.is_empty()
+                && (reward.trim() == value || (value.len() >= 8 && reward.contains(value)))
+        })
+    {
+        reward
+    } else {
+        safe_response_text(&reward, cookies)
+    }
+}
+
+fn provider_response_error(
+    status: reqwest::StatusCode,
+    message: &str,
+    cookies: &HashMap<String, String>,
+) -> CheckinServiceError {
+    let safe = safe_response_text(message, cookies);
+    let with_status = |text: &str| {
+        if status.is_success() {
+            text.to_owned()
+        } else {
+            format!("HTTP {}: {text}", status.as_u16())
+        }
+    };
+    let code = CheckinServiceError::Api(with_status(message)).error_code();
+    CheckinServiceError::ProviderResponse {
+        message: with_status(&safe),
+        code,
+    }
 }
 
 fn cookie_header_string(cookies: &HashMap<String, String>) -> String {
@@ -638,6 +760,8 @@ impl CheckinService {
             .expect("Failed to create HTTP client");
 
         Self {
+            db: ccr_db::database::DbAccess::Global,
+            pinned_provider: None,
             checkin_dir,
             client,
             proxy_url,
@@ -648,10 +772,61 @@ impl CheckinService {
     pub fn with_client(checkin_dir: PathBuf, client: Client) -> Self {
         let proxy_url = get_proxy_settings().map(|(_, url)| url);
         Self {
+            db: ccr_db::database::DbAccess::Global,
+            pinned_provider: None,
             checkin_dir,
             client,
             proxy_url,
         }
+    }
+
+    /// Retain the production HTTP policy while capturing an explicit database.
+    pub fn with_db(checkin_dir: PathBuf, db: ccr_db::database::DbAccess) -> Self {
+        let mut service = Self::new(checkin_dir);
+        service.db = db;
+        service
+    }
+
+    /// A confirmed account job pins the provider approved for this request.
+    pub fn with_db_for_provider(
+        checkin_dir: PathBuf,
+        db: ccr_db::database::DbAccess,
+        provider: CheckinProvider,
+    ) -> Self {
+        let mut service = Self::with_db(checkin_dir, db);
+        service.pinned_provider = Some(std::sync::Arc::new(provider));
+        service
+    }
+
+    /// Embedded callers supply both storage and their HTTP client. This constructor
+    /// does not discover system proxy settings or initialize the global database.
+    pub fn with_db_and_client(
+        checkin_dir: PathBuf,
+        db: ccr_db::database::DbAccess,
+        client: Client,
+    ) -> Self {
+        Self {
+            pinned_provider: None,
+            checkin_dir,
+            db,
+            client,
+            proxy_url: None,
+        }
+    }
+
+    fn provider(&self, id: &str) -> Result<CheckinProvider> {
+        if let Some(provider) = &self.pinned_provider {
+            return if provider.id == id {
+                Ok(provider.as_ref().clone())
+            } else {
+                Err(CheckinServiceError::Provider(
+                    "Confirmed provider changed".into(),
+                ))
+            };
+        }
+        ProviderManager::with_db(self.db.clone())
+            .get(id)
+            .map_err(|error| CheckinServiceError::Provider(error.to_string()))
     }
 
     /// 获取默认签到目录
@@ -663,19 +838,20 @@ impl CheckinService {
     }
 
     fn get_cached_waf_cookies(&self, provider_id: &str) -> Result<Option<HashMap<String, String>>> {
-        let manager = WafCookieManager::new();
+        let manager = WafCookieManager::with_db(self.db.clone());
         manager
             .get_valid(provider_id)
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
     }
 
     /// CF cookies 缓存 key：使用 `cf-` 前缀区分 WAF cookies
-    fn cf_cache_key(provider_id: &str) -> String {
+    /// SQLite cache identity used for Cloudflare cookies on this local provider.
+    pub fn cf_cache_key(provider_id: &str) -> String {
         format!("cf-{}", provider_id)
     }
 
     fn get_cached_cf_cookies(&self, provider_id: &str) -> Result<Option<HashMap<String, String>>> {
-        let manager = WafCookieManager::new();
+        let manager = WafCookieManager::with_db(self.db.clone());
         manager
             .get_valid(&Self::cf_cache_key(provider_id))
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
@@ -731,9 +907,8 @@ impl CheckinService {
 
     /// 执行单个账号签到
     pub async fn checkin(&self, account_id: &str) -> Result<CheckinExecutionResult> {
-        let provider_manager = ProviderManager::new();
-        let account_manager = AccountManager::new(&self.checkin_dir);
-        let record_manager = RecordManager::new();
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
+        let record_manager = RecordManager::with_db(self.db.clone());
         let crypto = CryptoManager::new(&self.checkin_dir)
             .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
@@ -743,9 +918,7 @@ impl CheckinService {
             .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
 
         // 获取提供商信息
-        let provider = provider_manager
-            .get(&account.provider_id)
-            .map_err(|e| CheckinServiceError::Provider(e.to_string()))?;
+        let provider = self.provider(&account.provider_id)?;
 
         tracing::info!(
             "[签到开始] 账号: {} | 提供商: {} | ID: {}",
@@ -1110,15 +1283,17 @@ impl CheckinService {
             return match interpret_checkin_json(status, &data) {
                 CheckinOutcome::Success { message, reward } => Ok(CheckinSuccessOutcome {
                     status: CheckinStatus::Success,
-                    message,
-                    reward,
+                    message: safe_response_text(&message, &cookies),
+                    reward: reward.map(|s| safe_reward(s, &cookies)),
                 }),
                 CheckinOutcome::AlreadyCheckedIn { message } => Ok(CheckinSuccessOutcome {
                     status: CheckinStatus::AlreadyCheckedIn,
-                    message,
+                    message: safe_response_text(&message, &cookies),
                     reward: None,
                 }),
-                CheckinOutcome::Failed { message } => Err(CheckinServiceError::Api(message)),
+                CheckinOutcome::Failed { message } => {
+                    Err(provider_response_error(status, &message, &cookies))
+                }
             };
         }
 
@@ -1185,9 +1360,8 @@ impl CheckinService {
 
     /// 查询账号余额
     pub async fn query_balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
-        let provider_manager = ProviderManager::new();
-        let account_manager = AccountManager::new(&self.checkin_dir);
-        let balance_manager = BalanceManager::new();
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
+        let balance_manager = BalanceManager::with_db(self.db.clone());
         let crypto = CryptoManager::new(&self.checkin_dir)
             .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
@@ -1195,9 +1369,7 @@ impl CheckinService {
             .get(account_id)
             .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
 
-        let provider = provider_manager
-            .get(&account.provider_id)
-            .map_err(|e| CheckinServiceError::Provider(e.to_string()))?;
+        let provider = self.provider(&account.provider_id)?;
 
         let cookies_json = crypto
             .decrypt(&account.cookies_json_encrypted)
@@ -1212,10 +1384,8 @@ impl CheckinService {
             .await?;
 
         balance_manager
-            .add(snapshot.clone())
+            .save_refresh(&snapshot)
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))?;
-
-        let _ = account_manager.update_balance_time(account_id);
 
         Ok(snapshot)
     }
@@ -1281,8 +1451,7 @@ impl CheckinService {
             }
 
             return Err(CheckinServiceError::Api(format!(
-                "HTTP {}: 返回非 JSON 响应",
-                status.as_u16()
+                "余额请求失败（HTTP {status}）"
             )));
         }
 
@@ -1330,10 +1499,11 @@ impl CheckinService {
                 .as_str()
                 .or_else(|| data["msg"].as_str())
                 .unwrap_or("API 响应缺少 'data' 字段");
-            return Err(CheckinServiceError::Api(format!(
-                "{}: API 响应缺少余额数据",
-                error_msg
-            )));
+            return Err(provider_response_error(
+                status,
+                &format!("{error_msg}: API 响应缺少余额数据"),
+                &cookies,
+            ));
         }
 
         let quota_bytes = data["data"]["quota"]
@@ -1420,9 +1590,12 @@ impl CheckinService {
                 let client = self.client.clone();
                 let checkin_dir = self.checkin_dir.clone();
                 let proxy_url = self.proxy_url.clone();
+                let db = self.db.clone();
                 async move {
                     let _permit = sem.acquire().await.expect("semaphore closed");
                     let svc = CheckinService {
+                        db,
+                        pinned_provider: self.pinned_provider.clone(),
                         checkin_dir,
                         client,
                         proxy_url,
@@ -1450,7 +1623,7 @@ impl CheckinService {
 
     /// 签到所有启用的账号
     pub async fn checkin_all(&self) -> Vec<CheckinExecutionResult> {
-        let account_manager = AccountManager::new(&self.checkin_dir);
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
 
         let enabled_accounts = match account_manager.get_enabled_accounts() {
             Ok(accounts) => accounts,
@@ -1471,7 +1644,7 @@ impl CheckinService {
         account_id: &str,
         limit: Option<usize>,
     ) -> Result<CheckinRecordsResponse> {
-        let record_manager = RecordManager::new();
+        let record_manager = RecordManager::with_db(self.db.clone());
         record_manager
             .get_by_account(account_id, limit)
             .map_err(|e| CheckinServiceError::Record(e.to_string()))
@@ -1480,7 +1653,7 @@ impl CheckinService {
     /// 获取所有签到记录
     #[allow(dead_code)]
     pub fn get_all_records(&self, limit: Option<usize>) -> Result<CheckinRecordsResponse> {
-        let record_manager = RecordManager::new();
+        let record_manager = RecordManager::with_db(self.db.clone());
         record_manager
             .get_all(limit)
             .map_err(|e| CheckinServiceError::Record(e.to_string()))
@@ -1492,7 +1665,7 @@ impl CheckinService {
         account_id: &str,
         limit: Option<usize>,
     ) -> Result<BalanceHistoryResponse> {
-        let balance_manager = BalanceManager::new();
+        let balance_manager = BalanceManager::with_db(self.db.clone());
         balance_manager
             .get_history(account_id, limit)
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
@@ -1501,7 +1674,7 @@ impl CheckinService {
     /// 获取账号最新余额
     #[allow(dead_code)]
     pub fn get_latest_balance(&self, account_id: &str) -> Result<Option<BalanceSnapshot>> {
-        let balance_manager = BalanceManager::new();
+        let balance_manager = BalanceManager::with_db(self.db.clone());
         balance_manager
             .get_latest(account_id)
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
@@ -1515,17 +1688,14 @@ impl CheckinService {
         month: u32,
         days: u32,
     ) -> Result<CheckinAccountDashboardResponse> {
-        let account_manager = AccountManager::new(&self.checkin_dir);
-        let provider_manager = ProviderManager::new();
-        let balance_manager = BalanceManager::new();
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
+        let balance_manager = BalanceManager::with_db(self.db.clone());
 
         let account = account_manager
             .get(account_id)
             .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
 
-        let provider = provider_manager
-            .get(&account.provider_id)
-            .map_err(|e| CheckinServiceError::Provider(e.to_string()))?;
+        let provider = self.provider(&account.provider_id)?;
 
         let latest_balance = balance_manager
             .get_latest(account_id)
@@ -1551,7 +1721,7 @@ impl CheckinService {
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))?;
 
         // 先取签到记录作为「是否签到 / 奖励金额」的主源；没有记录的账号则全部依赖余额差兜底。
-        let record_manager = RecordManager::new();
+        let record_manager = RecordManager::with_db(self.db.clone());
         let record_resp = record_manager
             .get_by_account(account_id, None)
             .map_err(|e| CheckinServiceError::Record(e.to_string()))?;
@@ -1572,8 +1742,8 @@ impl CheckinService {
 
     /// 获取今日签到统计
     pub fn get_today_stats(&self) -> Result<TodayCheckinStats> {
-        let account_manager = AccountManager::new(&self.checkin_dir);
-        let record_manager = RecordManager::new();
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
+        let record_manager = RecordManager::with_db(self.db.clone());
 
         let all_accounts = account_manager
             .load_all()
@@ -1596,8 +1766,7 @@ impl CheckinService {
 
     /// 测试账号连接
     pub async fn test_connection(&self, account_id: &str) -> Result<bool> {
-        let provider_manager = ProviderManager::new();
-        let account_manager = AccountManager::new(&self.checkin_dir);
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let crypto = CryptoManager::new(&self.checkin_dir)
             .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
@@ -1605,9 +1774,7 @@ impl CheckinService {
             .get(account_id)
             .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
 
-        let provider = provider_manager
-            .get(&account.provider_id)
-            .map_err(|e| CheckinServiceError::Provider(e.to_string()))?;
+        let provider = self.provider(&account.provider_id)?;
 
         let cookies_json = crypto
             .decrypt(&account.cookies_json_encrypted)
@@ -1649,8 +1816,7 @@ impl CheckinService {
         &self,
         account_id: &str,
     ) -> Result<WafCookieValidationResult> {
-        let provider_manager = ProviderManager::new();
-        let account_manager = AccountManager::new(&self.checkin_dir);
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let crypto = CryptoManager::new(&self.checkin_dir)
             .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
@@ -1658,9 +1824,7 @@ impl CheckinService {
             .get(account_id)
             .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
 
-        let provider = provider_manager
-            .get(&account.provider_id)
-            .map_err(|e| CheckinServiceError::Provider(e.to_string()))?;
+        let provider = self.provider(&account.provider_id)?;
 
         let cached_waf_cookies = self.get_cached_waf_cookies(&provider.id)?;
         if cached_waf_cookies
@@ -2516,10 +2680,10 @@ mod tests {
             other => panic!("expected Failed, got {other:?}"),
         }
 
-        // HTTP 错误 + JSON 错误体：HTTP 状态码进入消息
+        // HTTP 错误 + JSON 错误体：原文和状态分开，脱敏后再组合显示。
         let data = serde_json::json!({"message": "未登录"});
         match interpret_checkin_json(reqwest::StatusCode::UNAUTHORIZED, &data) {
-            CheckinOutcome::Failed { message } => assert_eq!(message, "HTTP 401: 未登录"),
+            CheckinOutcome::Failed { message } => assert_eq!(message, "未登录"),
             other => panic!("expected Failed, got {other:?}"),
         }
 

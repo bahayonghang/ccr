@@ -13,12 +13,43 @@ use crate::{
     queries::{
         DailyTrendDto, HeatmapPoint, HomeOverviewPayload, HomeOverviewPlatformStats,
         HomeOverviewSeriesItem, HomeOverviewSummary, ModelBreakdown, OverviewPayload,
-        ProjectBreakdown, ProviderBreakdownDto, SourceBreakdownDto, TaggedProviderBreakdown,
-        TokenSummary, UsageRecordDto, generated_at,
+        ProjectBreakdown, ProviderBreakdownDto, RecordedCost, SourceBreakdownDto,
+        TaggedProviderBreakdown, TokenSummary, UsagePeriodSummary, UsageRecordDto,
     },
     source::{SourceKind, parse_source_filter},
     timezone::{ResolvedZone, parse_stored_timestamp, register_functions},
 };
+
+// 用量导入命令族，计入“上次成功同步”。上游来源：bahayonghang/llmuasage
+// `src/store/run_log.rs` 的 `USAGE_IMPORT_COMMANDS`（main@adf657d）；升级 llmusage CLI 时一并核对。
+const USAGE_IMPORT_COMMANDS: [&str; 3] = ["sync", "sync --rebuild", "hook-run"];
+
+fn recorded_cost_columns() -> String {
+    const PRICED: &str =
+        "pricing_status IN ('static', 'snapshot', 'source_reported', 'priced', 'legacy_alias')";
+    const MIXED: &str = "pricing_status = 'mixed'";
+    format!(
+        "COUNT(*), COUNT(CASE WHEN {PRICED} THEN 1 END),
+         COUNT(CASE WHEN {MIXED} THEN 1 END),
+         COALESCE(SUM(CASE WHEN {PRICED} OR {MIXED} THEN cost_with_cache_usd ELSE 0 END), 0.0)"
+    )
+}
+
+fn read_recorded_cost(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<RecordedCost> {
+    let total: i64 = row.get(offset)?;
+    let priced: i64 = row.get(offset + 1)?;
+    let mixed: i64 = row.get(offset + 2)?;
+    let amount = row.get(offset + 3)?;
+    Ok(if mixed > 0 {
+        RecordedCost::Mixed(amount)
+    } else if priced == 0 {
+        RecordedCost::Unavailable
+    } else if priced == total {
+        RecordedCost::Known(amount)
+    } else {
+        RecordedCost::Partial(amount)
+    })
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ReportTimezone {
@@ -27,7 +58,15 @@ pub enum ReportTimezone {
     Utc,
 }
 
-#[derive(Debug, Clone, Default)]
+/// Controls how typed source filters and returned source identities treat stored aliases.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SourceProjection {
+    #[default]
+    Stored,
+    UsagePage,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QueryFilter {
     pub source: Option<SourceKind>,
     pub model: Option<String>,
@@ -36,6 +75,7 @@ pub struct QueryFilter {
     pub until: Option<NaiveDate>,
     pub project_hash: Option<String>,
     pub timezone: ReportTimezone,
+    pub source_projection: SourceProjection,
 }
 
 #[derive(Debug, Clone)]
@@ -106,10 +146,17 @@ impl QueryFilter {
         let prefix = alias.map(|value| format!("{value}.")).unwrap_or_default();
         let mut filter = SqlFilter::new();
         if let Some(source) = self.source {
-            filter.push(
-                format!("{prefix}source = ?"),
-                source.storage_key(schema_version).to_string(),
-            );
+            let (column, value) = match self.source_projection {
+                SourceProjection::Stored => (
+                    format!("{prefix}source"),
+                    source.storage_key(schema_version),
+                ),
+                SourceProjection::UsagePage => (
+                    self.projected_source(&format!("{prefix}source")),
+                    source.as_str(),
+                ),
+            };
+            filter.push(format!("{column} = ?"), value.to_string());
         }
         if let Some(model) = self.model.as_ref() {
             filter.push(format!("{prefix}model = ?"), model.clone());
@@ -137,16 +184,18 @@ impl QueryFilter {
         Ok(filter)
     }
 
-    fn without_source(&self) -> Self {
-        Self {
-            source: None,
-            model: self.model.clone(),
-            provider: self.provider.clone(),
-            since: self.since,
-            until: self.until,
-            project_hash: self.project_hash.clone(),
-            timezone: self.timezone,
+    fn projected_source(&self, column: &str) -> String {
+        match self.source_projection {
+            SourceProjection::Stored => {
+                format!("CASE WHEN {column} = 'gemini' THEN 'antigravity' ELSE {column} END")
+            }
+            SourceProjection::UsagePage => format!("ccr_usage_source_key({column})"),
         }
+    }
+
+    pub fn for_usage_page(mut self) -> Self {
+        self.source_projection = SourceProjection::UsagePage;
+        self
     }
 
     pub fn with_provider(mut self, provider: Option<String>) -> Self {
@@ -168,7 +217,7 @@ pub fn build_filter(
         since: parse_optional_date(start_date.as_deref(), "start_date")?,
         until: parse_optional_date(end_date.as_deref(), "end_date")?,
         project_hash: None,
-        timezone: ReportTimezone::Local,
+        ..Default::default()
     })
 }
 
@@ -210,6 +259,13 @@ impl Dashboard {
         .map_err(|error| UsageError::DbUnreadable(error.to_string()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         register_functions(&conn)?;
+        conn.create_scalar_function(
+            "ccr_usage_source_key",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
+                | rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |ctx| Ok(canonical_source_key(ctx.get_raw(0).as_str()?)),
+        )?;
         let schema_version = read_schema_version(&conn)?;
         if schema_version.unwrap_or_default() < MIN_SUPPORTED_SCHEMA_VERSION {
             return Err(UsageError::SchemaUnsupported {
@@ -251,12 +307,53 @@ impl Dashboard {
         }
     }
 
+    /// Hold one SQLite read revision across a compound projection.
+    pub fn with_read_snapshot<T>(
+        &self,
+        read: impl FnOnce(&Self) -> Result<T, UsageError>,
+    ) -> Result<T, UsageError> {
+        // Dropping the read transaction releases its revision, even when SQLite
+        // already ended it because one section failed.
+        let _snapshot = self.conn.unchecked_transaction()?;
+        read(self)
+    }
+
+    /// Use the same zone that converts report filters to UTC bounds.
+    pub fn report_date(
+        &self,
+        timezone: ReportTimezone,
+        instant: chrono::DateTime<chrono::Utc>,
+    ) -> NaiveDate {
+        self.zone(timezone).date_at(instant)
+    }
+
     pub fn overview(&self, filter: &QueryFilter) -> Result<OverviewPayload, UsageError> {
+        self.overview_with_clock(filter, None)
+    }
+    pub fn overview_at(
+        &self,
+        filter: &QueryFilter,
+        as_of: chrono::DateTime<chrono::Utc>,
+    ) -> Result<OverviewPayload, UsageError> {
+        self.overview_with_clock(filter, Some(as_of))
+    }
+    fn overview_with_clock(
+        &self,
+        filter: &QueryFilter,
+        as_of: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<OverviewPayload, UsageError> {
+        let fixed = as_of.is_some();
+        let as_of = as_of.unwrap_or_else(chrono::Utc::now);
+        let recent = if fixed {
+            "julianday(hour_start) BETWEEN julianday(cutoff.value) AND julianday(cutoff.upper)"
+        } else {
+            "hour_start >= cutoff.value"
+        };
         self.ensure_feature_for_filter(FeatureKey::Overview, filter)?;
         let zone = self.zone(filter.timezone);
         let bucket_filter = filter.bucket_filter(None, &zone, self.schema_version())?;
-        let cutoff = (chrono::Utc::now() - chrono::Duration::hours(24))
-            .to_rfc3339_opts(SecondsFormat::Secs, true);
+        let cutoff =
+            (as_of - chrono::Duration::hours(24)).to_rfc3339_opts(SecondsFormat::Secs, true);
         let sql = format!(
             r#"
             WITH filtered AS (
@@ -268,23 +365,28 @@ impl Dashboard {
                 COALESCE(SUM(output_tokens), 0),
                 COALESCE(SUM(reasoning_output_tokens), 0),
                 COALESCE(SUM(total_tokens), 0),
-                COALESCE(SUM(CASE WHEN hour_start >= cutoff.value THEN input_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN hour_start >= cutoff.value THEN cache_read_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN hour_start >= cutoff.value THEN output_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN hour_start >= cutoff.value THEN reasoning_output_tokens ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN hour_start >= cutoff.value THEN total_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN {recent} THEN input_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN {recent} THEN cache_read_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN {recent} THEN output_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN {recent} THEN reasoning_output_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN {recent} THEN total_tokens ELSE 0 END), 0),
                 COALESCE(SUM(event_count), 0),
-                COALESCE(SUM(CASE WHEN hour_start >= cutoff.value THEN event_count ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN {recent} THEN event_count ELSE 0 END), 0),
                 COALESCE(SUM(cost_with_cache_usd), 0.0),
                 COUNT(DISTINCT source),
                 COUNT(*)
             FROM filtered
-            CROSS JOIN (SELECT ? AS value) AS cutoff
+            CROSS JOIN (SELECT ? AS value, ? AS upper) AS cutoff
             "#,
             bucket_filter.where_sql()
         );
         let mut params = bucket_filter.params.clone();
         params.push(Value::Text(cutoff));
+        params.push(if fixed {
+            Value::Text(as_of.to_rfc3339())
+        } else {
+            Value::Null
+        });
         let values = self
             .conn
             .query_row(&sql, params_from_iter(params.iter()), |row| {
@@ -320,23 +422,13 @@ impl Dashboard {
             bucket_count,
         ) = values;
 
-        let freshness = self.conn.query_row(
-            r#"
-            SELECT
-                MAX(CASE WHEN command IN ('sync', 'hook-run') THEN finished_at END),
-                MAX(CASE WHEN command = 'export html' THEN finished_at END)
-            FROM run_log
-            WHERE status = 'success'
-            "#,
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        );
-        let (last_sync_at, last_export_at) = freshness.unwrap_or_else(|error| {
-            tracing::warn!(?error, "llmusage overview: freshness query failed");
-            (None, None)
-        });
+        let (last_sync_at, last_export_at) = self.freshness();
         Ok(OverviewPayload {
-            generated_at: generated_at(),
+            generated_at: if fixed {
+                as_of.to_rfc3339()
+            } else {
+                crate::queries::generated_at()
+            },
             cache_efficiency: total.cache_efficiency(),
             total,
             last_24h,
@@ -350,7 +442,140 @@ impl Dashboard {
         })
     }
 
+    fn freshness(&self) -> (Option<String>, Option<String>) {
+        let freshness = self.conn.query_row(
+            r#"
+            SELECT
+                MAX(CASE WHEN command IN (?1, ?2, ?3) THEN finished_at END),
+                MAX(CASE WHEN command = 'export html' THEN finished_at END)
+            FROM run_log
+            WHERE status = 'success'
+            "#,
+            USAGE_IMPORT_COMMANDS,
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        );
+        freshness.unwrap_or_else(|error| {
+            tracing::warn!(?error, "llmusage report: freshness query failed");
+            (None, None)
+        })
+    }
+
+    /// Report heading metadata for a cursor page, without recalculating charts or totals.
+    pub fn usage_record_context(&self, filter: &QueryFilter) -> UsageRecordContext {
+        let actual_range = if filter.since.is_none() && filter.until.is_none() {
+            self.usage_bucket_date_range(filter)
+                .unwrap_or_else(|error| {
+                    tracing::debug!(?error, "llmusage records: report date range unavailable");
+                    None
+                })
+        } else {
+            None
+        };
+        UsageRecordContext {
+            actual_range,
+            last_sync_at: self.freshness().0,
+        }
+    }
+
+    fn usage_bucket_date_range(
+        &self,
+        filter: &QueryFilter,
+    ) -> Result<Option<(String, String)>, UsageError> {
+        self.ensure_feature_for_filter(FeatureKey::DailyTrends, filter)?;
+        let zone = self.zone(filter.timezone);
+        let bounds = filter.bucket_filter(None, &zone, self.schema_version())?;
+        let date = zone.local_date_expr("hour_start");
+        let sql = format!(
+            "SELECT MIN({date}), MAX({date}) FROM usage_bucket_30m {}",
+            bounds.where_sql()
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, params_from_iter(bounds.param_refs()), |row| {
+                let first: Option<String> = row.get(0)?;
+                let last: Option<String> = row.get(1)?;
+                Ok(first.zip(last))
+            })?)
+    }
+
+    /// The use of 'mixed' in llmusage means contributing events disagree on
+    /// pricing status. Its amount can contribute, and its coverage is uncertain.
+    /// The known states include the historical priced and legacy-alias values.
+    pub fn recorded_cost(&self, filter: &QueryFilter) -> Result<RecordedCost, UsageError> {
+        self.ensure_feature_for_filter(FeatureKey::ModelBreakdown, filter)?;
+        let zone = self.zone(filter.timezone);
+        let filter = filter.bucket_filter(None, &zone, self.schema_version())?;
+        let columns = recorded_cost_columns();
+        let sql = format!(
+            "SELECT {columns} FROM usage_bucket_30m{}",
+            filter.where_sql()
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, params_from_iter(filter.param_refs()), |row| {
+                read_recorded_cost(row, 0)
+            })?)
+    }
+
+    /// Only the four period comparison readings. An empty range has no baseline.
+    pub fn usage_period_summary(
+        &self,
+        filter: &QueryFilter,
+    ) -> Result<Option<UsagePeriodSummary>, UsageError> {
+        self.ensure_feature_for_filter(FeatureKey::ModelBreakdown, filter)?;
+        self.ensure_feature_for_filter(FeatureKey::Overview, filter)?;
+        let zone = self.zone(filter.timezone);
+        let filter = filter.bucket_filter(None, &zone, self.schema_version())?;
+        let local_date = zone.local_date_expr("hour_start");
+        let cost_columns = recorded_cost_columns();
+        let sql = format!(
+            r#"
+            SELECT {cost_columns}, COALESCE(SUM(total_tokens), 0),
+                   COALESCE(SUM(event_count), 0),
+                   COUNT(DISTINCT CASE WHEN event_count > 0 THEN {local_date} END)
+            FROM usage_bucket_30m{}
+            "#,
+            filter.where_sql()
+        );
+        let summary = self
+            .conn
+            .query_row(&sql, params_from_iter(filter.param_refs()), |row| {
+                if row.get::<_, i64>(0)? == 0 {
+                    return Ok(None);
+                }
+                Ok(Some(UsagePeriodSummary {
+                    recorded_cost: read_recorded_cost(row, 0)?,
+                    tokens: row.get(4)?,
+                    requests: row.get(5)?,
+                    active_days: row.get(6)?,
+                }))
+            })?;
+        Ok(summary)
+    }
+
     pub fn trends_daily(&self, filter: &QueryFilter) -> Result<Vec<DailyTrendDto>, UsageError> {
+        self.read_daily_trends(filter, "", |_, trend| Ok(trend))
+    }
+
+    /// The Usage page reads the recorded estimates alongside each daily
+    /// bucket. The public trend DTO retains its legacy sum for other clients.
+    pub fn usage_daily_trends(
+        &self,
+        filter: &QueryFilter,
+    ) -> Result<Vec<(DailyTrendDto, RecordedCost)>, UsageError> {
+        self.ensure_feature_for_filter(FeatureKey::ModelBreakdown, filter)?;
+        let columns = format!(", {}", recorded_cost_columns());
+        self.read_daily_trends(filter, &columns, |row, trend| {
+            Ok((trend, read_recorded_cost(row, 9)?))
+        })
+    }
+
+    fn read_daily_trends<T>(
+        &self,
+        filter: &QueryFilter,
+        extra_columns: &str,
+        mut project: impl FnMut(&rusqlite::Row<'_>, DailyTrendDto) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, UsageError> {
         self.ensure_feature_for_filter(FeatureKey::DailyTrends, filter)?;
         let zone = self.zone(filter.timezone);
         let sql_filter = filter.bucket_filter(None, &zone, self.schema_version())?;
@@ -366,7 +591,7 @@ impl Dashboard {
                 COALESCE(SUM(reasoning_output_tokens), 0),
                 COALESCE(SUM(total_tokens), 0),
                 COALESCE(SUM(event_count), 0),
-                COALESCE(SUM(cost_with_cache_usd), 0.0)
+                COALESCE(SUM(cost_with_cache_usd), 0.0){extra_columns}
             FROM usage_bucket_30m
             {}
             GROUP BY local_date
@@ -376,7 +601,7 @@ impl Dashboard {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(sql_filter.param_refs()), |row| {
-            Ok(DailyTrendDto {
+            let trend = DailyTrendDto {
                 date: row.get(0)?,
                 input_tokens: row.get(1)?,
                 cache_read_tokens: row.get(2)?,
@@ -386,7 +611,8 @@ impl Dashboard {
                 total_tokens: row.get(6)?,
                 request_count: row.get(7)?,
                 cost_usd: row.get(8)?,
-            })
+            };
+            project(row, trend)
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -514,6 +740,23 @@ impl Dashboard {
         Ok(rows)
     }
 
+    /// Whether every matching usage bucket has a project identity. Empty input is complete.
+    pub fn project_attribution_complete(&self, filter: &QueryFilter) -> Result<bool, UsageError> {
+        self.ensure_feature_for_filter(FeatureKey::ProjectBreakdown, filter)?;
+        let zone = self.zone(filter.timezone);
+        let mut missing = filter.bucket_filter(None, &zone, self.schema_version())?;
+        missing.push_raw("COALESCE(project_hash, '') = ''");
+        let sql = format!(
+            "SELECT NOT EXISTS(SELECT 1 FROM usage_bucket_30m {})",
+            missing.where_sql()
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, params_from_iter(missing.param_refs()), |row| {
+                row.get(0)
+            })?)
+    }
+
     pub fn project_breakdown(
         &self,
         filter: &QueryFilter,
@@ -561,15 +804,27 @@ impl Dashboard {
         &self,
         filter: &QueryFilter,
     ) -> Result<Vec<SourceBreakdownDto>, UsageError> {
+        self.scoped_source_breakdown(&QueryFilter {
+            source: None,
+            source_projection: SourceProjection::Stored,
+            ..filter.clone()
+        })
+    }
+
+    /// Source comparison inside the selected report scope, including its denominator.
+    pub fn scoped_source_breakdown(
+        &self,
+        filter: &QueryFilter,
+    ) -> Result<Vec<SourceBreakdownDto>, UsageError> {
         self.ensure_feature_for_filter(FeatureKey::HomeOverview, filter)?;
-        let source_filter = filter.without_source();
-        let zone = self.zone(source_filter.timezone);
-        let sql_filter = source_filter.bucket_filter(None, &zone, self.schema_version())?;
+        let zone = self.zone(filter.timezone);
+        let sql_filter = filter.bucket_filter(None, &zone, self.schema_version())?;
         let local_date = zone.local_date_expr("hour_start");
+        let source = filter.projected_source("source");
         let sql = format!(
             r#"
             SELECT
-                CASE WHEN source = 'gemini' THEN 'antigravity' ELSE source END AS canonical_source,
+                {source} AS canonical_source,
                 COALESCE(SUM(event_count), 0),
                 COALESCE(SUM(total_tokens), 0),
                 COALESCE(SUM(cost_with_cache_usd), 0.0),
@@ -622,10 +877,18 @@ impl Dashboard {
         filter: &QueryFilter,
         days: u32,
     ) -> Result<Vec<HeatmapPoint>, UsageError> {
+        self.heatmap_at(filter, days, chrono::Utc::now())
+    }
+    pub fn heatmap_at(
+        &self,
+        filter: &QueryFilter,
+        days: u32,
+        as_of: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<HeatmapPoint>, UsageError> {
         self.ensure_feature_for_filter(FeatureKey::Heatmap, filter)?;
         let days = days.clamp(1, 366);
         let zone = self.zone(filter.timezone);
-        let end = zone.date_at(chrono::Utc::now());
+        let end = zone.date_at(as_of);
         let start = end - chrono::Duration::days((days - 1) as i64);
         // 用 heatmap 自身的滚动窗口覆盖 caller 透传的 since/until，
         // 避免 bucket_filter() 在 WHERE 里推出两份 date(...) 约束。
@@ -690,15 +953,16 @@ impl Dashboard {
         } else {
             "NULL"
         };
+        let source = query.filter.projected_source("e.source");
         let sql = format!(
             r#"
             SELECT
                 e.event_key,
-                CASE WHEN e.source = 'gemini' THEN 'antigravity' ELSE e.source END,
+                {source},
                 COALESCE(e.project_path, e.project_ref, e.project_label, e.project_hash, ''),
                 COALESCE({raw_expr}, ''),
                 e.event_at,
-                CASE WHEN e.source = 'gemini' THEN 'antigravity' ELSE e.source END,
+                {source},
                 e.model,
                 e.input_tokens,
                 e.output_tokens + e.reasoning_output_tokens,
@@ -942,9 +1206,8 @@ impl Dashboard {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        // Q3：项目榜；项目总数取本榜行数，两者共用非空 project_hash 谓词。
-        let mut project_filter = filter.bucket_filter(None, &zone, schema_version)?;
-        project_filter.push_raw("project_hash <> ''");
+        // Q3：保留未归属分组以判断覆盖率，返回项目榜前移除该组。
+        let project_filter = filter.bucket_filter(None, &zone, schema_version)?;
         let project_sql = format!(
             r#"
             SELECT
@@ -960,9 +1223,9 @@ impl Dashboard {
             project_filter.where_sql()
         );
         let mut stmt = self.conn.prepare(&project_sql)?;
-        let projects = stmt
+        let mut projects = stmt
             .query_map(params_from_iter(project_filter.param_refs()), |row| {
-                let key: String = row.get(0)?;
+                let key = row.get::<_, Option<String>>(0)?.unwrap_or_default();
                 let label = row
                     .get::<_, Option<String>>(1)?
                     .and_then(non_empty)
@@ -976,7 +1239,16 @@ impl Dashboard {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        build_payload(aggregate, &zone, as_of, projects, models)
+        let project_attribution_complete = projects.iter().all(|project| !project.key.is_empty());
+        projects.retain(|project| !project.key.is_empty());
+        build_payload(
+            aggregate,
+            &zone,
+            as_of,
+            projects,
+            models,
+            project_attribution_complete,
+        )
     }
 }
 
@@ -987,6 +1259,12 @@ pub struct LogsQuery {
     pub cursor: Option<String>,
     pub include_total: bool,
     pub include_raw_json: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct UsageRecordContext {
+    pub actual_range: Option<(String, String)>,
+    pub last_sync_at: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1355,6 +1633,76 @@ mod tests {
     }
 
     #[test]
+    fn period_summary_counts_request_days_in_the_selected_report_zone() {
+        let temp = tempfile::tempdir().expect("fixture directory");
+        let mut dashboard = create_provider_fixture(temp.path());
+        dashboard.local_zone = ResolvedZone::Iana(chrono_tz::America::New_York);
+        let at = "2026-07-01T00:30:00Z".parse().expect("fixture instant");
+        let june_30 = NaiveDate::from_ymd_opt(2026, 6, 30).expect("fixture date");
+        let july_1 = NaiveDate::from_ymd_opt(2026, 7, 1).expect("fixture date");
+        assert_eq!(dashboard.report_date(ReportTimezone::Local, at), june_30);
+        assert_eq!(dashboard.report_date(ReportTimezone::Utc, at), july_1);
+
+        let mut filter = QueryFilter {
+            source: Some(SourceKind::Codex),
+            model: Some("gpt-5".into()),
+            provider: Some("openai".into()),
+            project_hash: Some("p1".into()),
+            since: Some(june_30),
+            until: Some(june_30),
+            timezone: ReportTimezone::Local,
+            ..Default::default()
+        };
+        assert_eq!(
+            dashboard
+                .usage_period_summary(&filter)
+                .expect("local range"),
+            Some(UsagePeriodSummary {
+                recorded_cost: RecordedCost::Known(0.10),
+                tokens: 100,
+                requests: 2,
+                active_days: 1,
+            })
+        );
+        filter.timezone = ReportTimezone::Utc;
+        assert_eq!(
+            dashboard.usage_period_summary(&filter).expect("UTC range"),
+            None
+        );
+    }
+
+    #[test]
+    fn compound_read_keeps_one_revision_during_a_wal_commit() {
+        let temp = tempfile::tempdir().expect("fixture directory");
+        let dashboard = create_provider_fixture(temp.path());
+        let writer = Connection::open(temp.path().join("llmusage.db")).expect("fixture writer");
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL")
+            .expect("WAL mode");
+        let filter = QueryFilter {
+            timezone: ReportTimezone::Utc,
+            ..Default::default()
+        };
+        let tokens = |dashboard: &Dashboard| {
+            dashboard
+                .usage_period_summary(&filter)
+                .map(|summary| summary.map(|period| period.tokens))
+        };
+        dashboard
+            .with_read_snapshot(|dashboard| {
+                assert_eq!(tokens(dashboard)?, Some(200));
+                writer.execute(
+                    "UPDATE usage_bucket_30m SET total_tokens = total_tokens + 1",
+                    [],
+                )?;
+                assert_eq!(tokens(dashboard)?, Some(200));
+                Ok(())
+            })
+            .expect("consistent reader");
+        assert_eq!(tokens(&dashboard).expect("fresh reader"), Some(204));
+    }
+
+    #[test]
     fn provider_breakdown_sums_to_source_totals_and_marks_unattributed() {
         let temp = tempfile::TempDir::new().expect("temp dir should be created");
         let dashboard = create_provider_fixture(temp.path());
@@ -1580,6 +1928,87 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn records_remain_readable_without_the_daily_bucket_projection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let paths = crate::fixtures::create_projection_db(root.path());
+        let conn = Connection::open(&paths.db_path)?;
+        crate::fixtures::seed_event(
+            &conn,
+            &crate::fixtures::SeedEvent {
+                event_key: "record-without-bucket".into(),
+                ..Default::default()
+            },
+        );
+        crate::fixtures::seed_run_log(&conn, "codex", "recent", "2026-11-01T20:00:00Z");
+        conn.execute("DROP TABLE usage_bucket_30m", [])?;
+        drop(conn);
+
+        let dashboard = crate::open_dashboard(paths)?;
+        dashboard.with_read_snapshot(|dashboard| {
+            let filter = QueryFilter::default().for_usage_page();
+            let context = dashboard.usage_record_context(&filter);
+            assert_eq!(context.actual_range, None);
+            assert_eq!(
+                context.last_sync_at.as_deref(),
+                Some("2026-11-01T20:00:00Z")
+            );
+            let page = dashboard.logs(&LogsQuery {
+                filter,
+                page_size: 100,
+                cursor: None,
+                include_total: true,
+                include_raw_json: false,
+            })?;
+            assert_eq!(page.total, Some(1));
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn usage_daily_estimates_exclude_unpriced_amounts_without_changing_legacy_trends()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let paths = crate::fixtures::create_projection_db(root.path());
+        let conn = Connection::open(&paths.db_path)?;
+        for (hour, pricing_status, cost_with_cache_usd) in [
+            ("2026-05-21T10:00:00Z", "static", 0.125),
+            ("2026-05-21T11:00:00Z", "missing", 8.),
+            ("2026-05-22T10:00:00Z", "mixed", 0.25),
+            ("2026-05-22T11:00:00Z", "source_reported", 0.125),
+        ] {
+            crate::fixtures::seed_bucket(
+                &conn,
+                &crate::fixtures::SeedBucket {
+                    hour_start: hour.into(),
+                    pricing_status: pricing_status.into(),
+                    cost_with_cache_usd,
+                    ..Default::default()
+                },
+            );
+        }
+        drop(conn);
+        let dashboard = crate::open_dashboard(paths)?;
+        let filter = QueryFilter {
+            timezone: ReportTimezone::Utc,
+            ..Default::default()
+        };
+        let legacy = dashboard.trends_daily(&filter)?;
+        let daily = dashboard.usage_daily_trends(&filter)?;
+        assert_eq!(legacy[0].cost_usd, 8.125);
+        assert_eq!(
+            daily,
+            [
+                (legacy[0].clone(), RecordedCost::Partial(0.125)),
+                (legacy[1].clone(), RecordedCost::Mixed(0.375)),
+            ]
+        );
+        assert_eq!(dashboard.recorded_cost(&filter)?, RecordedCost::Mixed(0.5));
+        Ok(())
     }
 
     #[test]
