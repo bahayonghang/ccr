@@ -326,6 +326,26 @@ class CommandContract(unittest.TestCase):
             with self.assertRaises(ValueError):
                 desktop.isolated_target({**good, "build_directory": str(root.parent / "target")}, root)
 
+    def test_linked_target_reports_the_external_destination(self):
+        with tempfile.TemporaryDirectory() as fixture:
+            folder = Path(fixture).resolve()
+            root = folder / "desktop"
+            root.mkdir()
+            external = folder / "cache"
+            external.mkdir()
+            target = root / "target"
+            try:
+                target.symlink_to(external, target_is_directory=True)
+            except OSError as error:
+                if getattr(error, "winerror", None) != 1314:
+                    raise
+                self.skipTest("Windows does not allow this process to create symlinks")
+
+            info = {"workspace_root": str(root), "target_directory": str(target)}
+            with self.assertRaisesRegex(ValueError, "Refusing non-isolated Cargo target") as caught:
+                desktop.isolated_target(info, root)
+            self.assertIn(f"{target} resolves to {external}", str(caught.exception))
+
     def test_ci_is_ordered_and_read_only(self):
         result = subprocess.run(
             ["just", "--justfile", str(ROOT / "justfile"), "--dry-run", "desktop-ci"],
