@@ -51,6 +51,9 @@ just gpui-audit
 桌面命令仅在子进程中选择当前项目的 rustup Cargo，并配对同一工具链的 rustc/rustdoc。
 这保留桌面本地 target，不修改全局 PATH 或 mbx 设置；普通 Cargo 继续原样使用。
 无法确定 shim 身份时明确失败，避免静默改用共享目录。边界与真实退出码由 Python 回归覆盖。
+如果报错显示 `ccr-desktop/target` 指向外部目录，先停止使用该目录的构建，再移开链接本身，
+保留链接指向的产物。重新运行 `just gpui-dev` 会在工作区创建实际的 `target/` 目录。
+运行桌面 Cargo 命令时，从 `ccr-desktop/` 进入以加载其 `.cargo/config.toml`，避免对桌面工作区运行 `mbx adopt`。
 
 `gpui-ci` 顺序执行 fmt-check、check、lint、默认并行 test、release build；
 不会隐式执行 fmt 或 version-sync 修复。`gpui-fmt` 是单独的显式修复命令。
