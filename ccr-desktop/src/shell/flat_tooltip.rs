@@ -8,7 +8,7 @@
 use gpui_kit::component::{button::Button, tooltip::Tooltip};
 use gpui_kit::{
     AnyView, App, Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 
 /// Corner radius of a tooltip (DESIGN.md Shapes).
@@ -18,12 +18,12 @@ pub const TIP_RADIUS: f32 = 4.;
 /// no shadow, in the installed token chain.
 pub fn tooltip(text: impl Into<SharedString>, cx: &App) -> Tooltip {
     let layers = crate::theme::layers(cx);
-    Tooltip::new(text.into())
-        .bg(layers.tip.color())
-        .border_1()
-        .border_color(layers.sheet_edge.color())
-        .rounded(px(TIP_RADIUS))
-        .shadow_none()
+    super::flyout::flat(
+        Tooltip::new(text.into()),
+        layers.tip.color(),
+        layers.sheet_edge.color(),
+        TIP_RADIUS,
+    )
 }
 
 /// Build the flat tooltip view, for callers that manage their own hover state.

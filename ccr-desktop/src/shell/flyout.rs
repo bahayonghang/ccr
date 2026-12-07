@@ -3,21 +3,32 @@
 //! Kit 的 `popover_style` 写死前景色描边环与两层墨色阴影，Select / Combobox / PopupMenu
 //! 都用它，深色 Mica 上显出亮晕且应用层清不掉；菜单与下拉因此改为自绘：不透明 `flyout`、
 //! 1px `stroke-strong`、8px 圆角、无阴影。
-use gpui_kit::{App, Styled, px};
+use gpui_kit::{App, Hsla, Styled, px};
 
 /// Corner radius of a menu or drop-down (DESIGN.md Shapes).
 pub const FLYOUT_RADIUS: f32 = 8.;
+
+/// A flat overlay surface: `fill`, a 1 px `edge`, `radius` corners and no
+/// shadow. Menus, drop-downs and tooltips differ only in these three values.
+pub fn flat<E: Styled>(element: E, fill: Hsla, edge: Hsla, radius: f32) -> E {
+    element
+        .bg(fill)
+        .border_1()
+        .border_color(edge)
+        .rounded(px(radius))
+        .shadow_none()
+}
 
 /// The flyout surface: opaque `flyout` fill, 1 px `stroke-strong`, 8 px radius and
 /// no shadow, in the installed token chain.
 pub fn surface<E: Styled>(element: E, cx: &App) -> E {
     let layers = crate::theme::layers(cx);
-    element
-        .bg(layers.flyout.color())
-        .border_1()
-        .border_color(layers.stroke_strong.color())
-        .rounded(px(FLYOUT_RADIUS))
-        .shadow_none()
+    flat(
+        element,
+        layers.flyout.color(),
+        layers.stroke_strong.color(),
+        FLYOUT_RADIUS,
+    )
 }
 
 /// What a key does in a menu of `count` items.
@@ -66,7 +77,7 @@ pub fn menu_key(
 mod tests {
     use super::{MenuKey, menu_key};
 
-    #[core::prelude::v1::test]
+    #[test]
     fn arrows_wrap_home_end_jump_enter_and_space_choose_escape_closes() {
         assert_eq!(menu_key("down", None, 3, true), MenuKey::Move(0));
         assert_eq!(menu_key("down", Some(1), 3, true), MenuKey::Move(2));
