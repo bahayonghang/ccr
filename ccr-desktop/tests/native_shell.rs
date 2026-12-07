@@ -4353,6 +4353,30 @@ fn full_window_fills(window: &gpui_kit::Window) -> Vec<gpui_kit::Background> {
         .collect()
 }
 
+/// 把设置页内的控件滚动到可见区域后再点击（外观页末尾的控件在 800px 高窗口里需要滚动）。
+fn click_setting(window: &mut gpui_kit::Window, id: &'static str, cx: &mut gpui_kit::App) {
+    for _ in 0..12 {
+        window.render_frame(cx);
+        let bounds = window.find(id).bounds();
+        let viewport = window.find("settings-body").bounds();
+        if bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom() {
+            window.click(id, cx);
+            return;
+        }
+        let delta = if bounds.top() < viewport.top() {
+            240.
+        } else {
+            -240.
+        };
+        window.scroll(
+            "settings-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(delta))),
+            cx,
+        );
+    }
+    panic!("setting is outside the page viewport: {id}");
+}
+
 /// 模拟用户切到别的窗口（例如 Windows 设置）再回到 CCR。
 fn reactivate(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     gpui_kit::VisualTestContext::from_window(handle, cx).deactivate_window();
@@ -4453,7 +4477,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
     let decided = |plan, reason| MaterialDecision { plan, reason };
     cx.update_window(handle, |_, window, cx| {
         window.click("settings-nav-appearance", cx);
-        window.click("settings-ui-larger", cx);
+        click_setting(window, "settings-ui-larger", cx);
         expect(
             window,
             cx,
@@ -4461,7 +4485,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             decided(MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
             "Windows transparency effects are off",
         );
-        window.click("transparency-on", cx);
+        click_setting(window, "transparency-on", cx);
         expect(
             window,
             cx,
@@ -4469,7 +4493,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             decided(MaterialPlan::Mica, MaterialReason::AppOn),
             "Mica",
         );
-        window.click("transparency-off", cx);
+        click_setting(window, "transparency-off", cx);
         expect(
             window,
             cx,
@@ -4477,7 +4501,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             decided(MaterialPlan::Opaque, MaterialReason::AppOff),
             "solid background",
         );
-        window.click("transparency-system", cx);
+        click_setting(window, "transparency-system", cx);
         expect(
             window,
             cx,
@@ -4511,7 +4535,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             decided(MaterialPlan::Opaque, MaterialReason::HighContrast),
             "high contrast is on",
         );
-        window.click("transparency-on", cx);
+        click_setting(window, "transparency-on", cx);
         expect(
             window,
             cx,
@@ -4520,7 +4544,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             "high contrast is on",
         );
         // 主题切换不重置透明效果偏好。
-        window.click("theme-dark", cx);
+        click_setting(window, "theme-dark", cx);
         assert_eq!(material::preference(cx), TransparencyPreference::On);
         assert_eq!(window.find("transparency-on").checked(), Some(true));
     })
@@ -4535,8 +4559,10 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
     .await;
     // 保存失败沿用现有提示：本会话生效但未保存，已有文件保持原样。
     std::fs::write(&path, b"{broken").unwrap_or_else(|e| panic!("fixture: {e}"));
-    cx.update_window(handle, |_, window, cx| window.click("transparency-off", cx))
-        .unwrap_or_else(|e| panic!("failed save: {e}"));
+    cx.update_window(handle, |_, window, cx| {
+        click_setting(window, "transparency-off", cx)
+    })
+    .unwrap_or_else(|e| panic!("failed save: {e}"));
     cx.wait_for(handle, Duration::from_secs(10), |window, _| {
         window.try_find("preferences-status").is_some_and(|node| {
             node.label()
