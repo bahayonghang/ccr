@@ -52,7 +52,14 @@ class InternalUmbrellaDependencyTests(unittest.TestCase):
 
 class RustVersionGovernanceTests(unittest.TestCase):
     def write_fixture(
-        self, root: Path, *, toolchain: str, crate_msrv: str, tauri_msrv: str
+        self,
+        root: Path,
+        *,
+        toolchain: str,
+        crate_msrv: str,
+        tauri_msrv: str,
+        desktop_msrv: str | None = "1.100",
+        desktop_toolchain: str = "1.100.1",
     ) -> None:
         (root / "crates" / "sample").mkdir(parents=True)
         (root / "crates" / "sample" / "Cargo.toml").write_text(
@@ -67,6 +74,15 @@ class RustVersionGovernanceTests(unittest.TestCase):
         (root / "rust-toolchain.toml").write_text(
             f'[toolchain]\nchannel = "{toolchain}"\n', encoding="utf-8"
         )
+        if desktop_msrv is not None:
+            (root / "ccr-desktop").mkdir(parents=True)
+            (root / "ccr-desktop" / "Cargo.toml").write_text(
+                f'[package]\nname = "ccr-gpui"\nversion = "1.0.0"\nrust-version = "{desktop_msrv}"\n',
+                encoding="utf-8",
+            )
+            (root / "ccr-desktop" / "rust-toolchain.toml").write_text(
+                f'[toolchain]\nchannel = "{desktop_toolchain}"\n', encoding="utf-8"
+            )
 
     def test_development_toolchain_and_msrv_are_independent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -89,6 +105,45 @@ class RustVersionGovernanceTests(unittest.TestCase):
                 [
                     "crates/sample/Cargo.toml rust-version='1.96', expected '1.95'",
                     "rust-toolchain.toml channel='1.95.0', expected '1.98.0'",
+                ],
+            )
+
+    def test_desktop_exception_is_checked_against_its_own_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_fixture(
+                root,
+                toolchain="1.98.0",
+                crate_msrv="1.95",
+                tauri_msrv="1.95",
+                desktop_msrv="1.95",
+                desktop_toolchain="1.98.0",
+            )
+
+            self.assertEqual(
+                validate_msrv(root),
+                [
+                    "ccr-desktop/Cargo.toml rust-version='1.95', expected '1.100'",
+                    "ccr-desktop/rust-toolchain.toml channel='1.98.0', expected '1.100.1'",
+                ],
+            )
+
+    def test_missing_desktop_manifest_is_not_silently_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_fixture(
+                root,
+                toolchain="1.98.0",
+                crate_msrv="1.95",
+                tauri_msrv="1.95",
+                desktop_msrv=None,
+            )
+
+            self.assertEqual(
+                validate_msrv(root),
+                [
+                    "ccr-desktop/Cargo.toml is missing",
+                    "ccr-desktop/rust-toolchain.toml is missing",
                 ],
             )
 

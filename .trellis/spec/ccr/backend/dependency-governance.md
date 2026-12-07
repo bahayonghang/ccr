@@ -63,6 +63,7 @@ Test-RequiredFile $COMPONENT_MAIN_LAYOUT
 - Canonical validator: `python scripts/drift/check_dependency_drift.py [--verbose]`
 - Metadata: `scripts/drift/dependency-drift-allowlist.json`
 - Development toolchain source: `rust-toolchain.toml` with channel `1.98.0`; crate manifests independently keep `rust-version = "1.95"`.
+- Desktop exception constants: `DESKTOP_MSRV = "1.100"` and `DESKTOP_TOOLCHAIN = "1.100.1"` in `scripts/drift/check_dependency_drift.py` (`validate_desktop_pin`).
 - Hosted MSRV gate: `.github/workflows/ci.yml` job `workspace-msrv` explicitly uses Rust `1.95.0` and runs `cargo check --workspace --all-targets --all-features`.
 - Root gate: `just version-check` must invoke the Python dependency drift checker for Windows, Linux, and macOS recipe variants.
 - Lockfile security checks: `cargo audit --file Cargo.lock` and `cargo audit --file ccr-ui/src-tauri/Cargo.lock`. Record the advisory database revision and whether fetching succeeded.
@@ -76,6 +77,7 @@ Test-RequiredFile $COMPONENT_MAIN_LAYOUT
 - Expired, duplicate, stale, or ownerless exceptions fail; active exceptions must not exceed `max_active_exceptions` (currently 3).
 - A stale allowlist entry fails when the dependency disappears from either manifest or the two versions become equal.
 - Every crate plus the independent Tauri manifest must declare MSRV 1.95; upgrading the development/ordinary CI compiler must not rewrite these declarations.
+- Exception — independent GPUI desktop workspace: `ccr-desktop/Cargo.toml` declares `rust-version = "1.100"` and `ccr-desktop/rust-toolchain.toml` pins `1.100.1`. It is a separate workspace with its own `Cargo.lock`, target directory and toolchain pin; gpui-pre 0.3.15 (pinned exactly by gpui-kit 0.12.0) calls `str::trim_prefix`, stable only from Rust 1.100. Hosted CI does not build it; local `just desktop-*` recipes are its gates. The checker validates both desktop values explicitly (a missing file fails) instead of skipping the workspace. This exception does not change the root/Tauri 1.95 / 1.98.0 rule, and it moves only when the GPUI pin requires it (record the reason in `ccr-desktop/dependencies.md`).
 - Ordinary local, hosted, and release Rust jobs use the `1.98.0` development pin. The dedicated root `workspace-msrv` job stays on `1.95.0`, and `root-required` must fail closed when it fails.
 - Windows recipes call `python`; Linux and macOS recipes call `python3`. Both invoke the same Python validator.
 - For a narrow security update, record each lockfile's before/after package versions, checksums, dependency lists, and package count. Verify checksums against the registry. Preserve existing audit warnings and failed attempts; do not add ignores to obtain a passing result.
@@ -91,6 +93,7 @@ Test-RequiredFile $COMPONENT_MAIN_LAYOUT
 - Allowlisted dependency versions now match -> fail until the allowlist entry is removed.
 - Exception owner/rationale missing, expiry invalid/past, or active count above 3 -> fail.
 - Crate MSRV differs from 1.95 or development toolchain differs from 1.98.0 -> fail.
+- `ccr-desktop/Cargo.toml` `rust-version` differs from 1.100, `ccr-desktop/rust-toolchain.toml` channel differs from 1.100.1, or either file is missing -> fail.
 - An ordinary workflow uses a Rust version other than 1.98.0, the explicit MSRV job is missing/not 1.95.0, or `root-required` omits it -> fail.
 - Only one independent lockfile audited, fetch failed, or the checked lockfile differs from the delivered file -> incomplete security evidence.
 
@@ -102,6 +105,7 @@ Test-RequiredFile $COMPONENT_MAIN_LAYOUT
 - Bad: leaving an allowlist entry after the Tauri version is aligned with root.
 - Bad: duplicating parsing logic outside the Python validator or leaving an exception without an accountable owner and expiry.
 - Bad: raising `rust-version` because the development compiler was upgraded, or changing every hosted job to 1.98.0 without retaining an executable 1.95.0 MSRV gate.
+- Base: `ccr-desktop` declares 1.100 because a pinned dependency (gpui-pre 0.3.15) requires it; the reason is recorded and the checker pins the exact value. Raising it without such a dependency requirement is still bad.
 
 ### 6. Tests Required
 - Run `python scripts/drift/check_dependency_drift.py --verbose` after validator, manifest, toolchain, or exception changes.
