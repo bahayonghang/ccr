@@ -276,7 +276,7 @@ pub fn install(decision: MaterialDecision, preference: TransparencyPreference, c
         decision,
     });
     if changed {
-        crate::theme::install_chain(decision.plan, cx);
+        crate::theme::install_chain(cx);
     }
 }
 

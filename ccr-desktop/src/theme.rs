@@ -335,17 +335,10 @@ impl Layers {
     }
 }
 
-/// The material plan whose token chain is installed in the Kit theme. The
-/// material module sets it; tokens read it. Absent means opaque.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct InstalledChain(pub MaterialPlan);
-impl gpui_kit::Global for InstalledChain {}
-
-/// The plan of the installed token chain.
+/// The plan of the installed token chain: the material module's installed
+/// plan, which is its single owner. Opaque until a material is installed.
 pub fn installed_plan(cx: &App) -> MaterialPlan {
-    cx.try_global::<InstalledChain>()
-        .map(|chain| chain.0)
-        .unwrap_or_default()
+    crate::material::plan(cx)
 }
 
 /// The installed token chain in the current theme mode.
@@ -761,10 +754,10 @@ pub fn apply(preference: Preference, window: &mut Window, cx: &mut App) {
     dark_mode::sync(dark_mode::Moment::ThemeApplied, window, cx);
 }
 
-/// Install the token chain of `plan` into the Kit theme (Base and Component
-/// stay in sync). The material module calls this whenever its plan changes.
-pub fn install_chain(plan: MaterialPlan, cx: &mut App) {
-    cx.set_global(InstalledChain(plan));
+/// Install the token chain of the material's current plan into the Kit theme
+/// (Base and Component stay in sync). The material module calls this after it
+/// installs a new plan.
+pub fn install_chain(cx: &mut App) {
     apply_palette(cx);
 }
 
@@ -1431,7 +1424,18 @@ mod tests {
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
                 Theme::change(mode, None, cx);
                 for plan in [MaterialPlan::Mica, MaterialPlan::Opaque] {
-                    install_chain(plan, cx);
+                    crate::material::install(
+                        crate::material::MaterialDecision {
+                            plan,
+                            reason: if plan.is_mica() {
+                                crate::material::MaterialReason::AppOn
+                            } else {
+                                crate::material::MaterialReason::AppOff
+                            },
+                        },
+                        crate::material::TransparencyPreference::default(),
+                        cx,
+                    );
                     let expected = Layers::for_plan(mode, plan);
                     let kit = Theme::global(cx).colors;
                     let label = format!("{mode:?} {plan:?}");
