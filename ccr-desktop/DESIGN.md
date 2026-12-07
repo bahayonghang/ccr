@@ -161,10 +161,10 @@ border-subtle、sheet-edge 与 stroke-strong 只做装饰分隔；需要表达�
 
 对比度门禁（`src/theme.rs` 单测）覆盖 `{light, dark} × {Mica 参照链, opaque()}` 四组：正文、次要正文、占位与禁用标签（muted）、选中导航（primary 落在侧栏选中 tint 上）、主操作（on-primary 落在 primary 上，primary 作为链接墨水）、输出与状态文字 ≥4.5:1；control-edge 与焦点环 ≥3:1；装饰细线豁免。另断言 `opaque()` 全部 `alpha == 1.0`、图表绘图区（sheet-solid）在两种材质下都不透明、tonal 三态单调。禁用文字保留可读对比度，通过禁用交互、图标与语义状态降低强调，不统一透明化整组内容。
 
-窗口明暗跟随应用的实际主题（唯一写入点 `src/theme/dark_mode.rs`）。Windows 上 Mica 的明暗色调与系统原生标题栏由 DWM 属性 `DWMWA_USE_IMMERSIVE_DARK_MODE` 决定；GPUI 在开窗时写入系统明暗，每次系统明暗变化时又在应用外观回调**之后**写回系统值。所以应用固定浅色或深色时，应用要自己写入实际明暗（Kit `Theme` 当前 mode：浅 0 / 深 1），在下面四个时机无条件写入，不管 token 是否变化：
+窗口明暗跟随应用的实际主题（唯一写入点 `src/theme/dark_mode.rs`）。Windows 上 Mica 的明暗色调与系统原生标题栏由 DWM 属性 `DWMWA_USE_IMMERSIVE_DARK_MODE` 决定；GPUI 在开窗时写入系统明暗；每次系统明暗变化时，它的 `WM_SETTINGCHANGE` 处理先把应用外观观察者排进前台任务，随即同步写回系统值。所以应用固定浅色或深色时，应用要自己写入实际明暗（Kit `Theme` 当前 mode：浅 0 / 深 1），在下面四个时机无条件写入，不管 token 是否变化：
 
 1. **首帧前**：外壳构建时按已加载的偏好套用主题（`theme::apply`），同时写入；之后在设置里切换 跟随系统 / 浅色 / 深色 也立即写入，无需重启。
-2. **每次系统外观回调**：回调里写一次，下一帧再写一次，覆盖 GPUI 在回调之后写入的系统值。
+2. **每次系统外观回调**：回调里写一次（此时 GPUI 已写回系统值），随后的前台轮次再写一次兜底。
 3. **每次窗口激活**。
 4. **每次系统设置变化**：`UISettings` 的 `ColorValuesChanged` 与 `AdvancedEffectsEnabledChanged` 事件转回前台后写入。
 
@@ -612,7 +612,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 2026-12-07，材质路线改为 design-atlas 系统背景（Fluent / Mica）（[工单 #327](https://github.com/bahayonghang/ccr/issues/327) · [父规格 #324](https://github.com/bahayonghang/ccr/issues/324)）。状态栏两条 1px 竖向分隔线（#325 发现升级后显现）按新合同保留为装饰 `sheet-edge` 细线：它们分隔环境、路由快捷键与时钟三组信息，属装饰 hairline，不适用 3:1。应用内“窗口透明效果”三态偏好、窗口激活与系统设置变化时重新查询、DWM 明暗四时机同步、扁平 tooltip / 弹层与样式守卫由 #328–#330 完成，本条不声称已验证。Windows 11 build 26300 / 120 DPI release 原生冒烟已实测：Mica 时 `DWMWA_SYSTEMBACKDROP_TYPE` 回读 2，透明侧栏同一行呈多种壁纸色调；`GPUI_DISABLE_DIRECT_COMPOSITION=1` 时根节点为单一实色 `window-bg`（浅 #F3F3F3 / 深 #202020），无黑色未合成区域。实测发现：系统为深色时 DWM 明暗跟随系统，应用浅色下 Mica 呈深色、侧栏浅色墨水可读性不足，待 #328 同步 DWM 明暗。记为未验证：系统浅色下的浅色 Mica、系统透明效果关闭、高对比度开启、Windows 10 / 21H2 release、100% / 150% / 200% DPI、系统实时切换明暗后首帧、macOS / Linux 原生渲染。[原生冒烟与截图](../.trellis/research/gpui-mica-324/ticket-327/native.md)
 
-2026-12-07，窗口明暗与应用主题同步（[工单 #328](https://github.com/bahayonghang/ccr/issues/328) · [父规格 #324](https://github.com/bahayonghang/ccr/issues/324)）。headless 测试已覆盖四个时机：首帧前、设置切换、系统外观回调（回调内与下一帧各一次）、窗口激活与系统设置变化，每次都写入应用的实际明暗，未经过真实 DWM。以下项目留给串行原生验证，本条不声称已验证：应用浅色、系统深色（及反向）时的 DWM 回读 0 / 1，Mica 与标题栏明暗是否随应用，以及跟随系统时系统切换后材质、标题栏与 token 是否一致。记为未验证：系统实时切换明暗后，首帧由哪一次写入恢复应用值（外观回调后的下一帧写入、窗口激活或 `ColorValuesChanged` 写入，三者到达顺序未观测），恢复之前是否有一帧以系统明暗绘制，以及 `ColorValuesChanged` 是否晚于 GPUI 的 `WM_SETTINGCHANGE` 处理。
+2026-12-07，窗口明暗与应用主题同步（[工单 #328](https://github.com/bahayonghang/ccr/issues/328) · [父规格 #324](https://github.com/bahayonghang/ccr/issues/324)）。headless 测试已覆盖四个时机：首帧前、设置切换、系统外观回调（回调内与随后前台轮次各一次）、窗口激活与系统设置变化，每次都写入应用的实际明暗，未经过真实 DWM。以下项目留给串行原生验证，本条不声称已验证：应用浅色、系统深色（及反向）时的 DWM 回读 0 / 1，Mica 与标题栏明暗是否随应用，以及跟随系统时系统切换后材质、标题栏与 token 是否一致。记为未验证：系统实时切换明暗后，首帧由哪一次写入恢复应用值。按源码推断是外观观察者里那次写入（它在 GPUI 同步写回系统值之后的前台任务里运行），随后前台轮次的写入只是兜底；但它与 `ColorValuesChanged` 写入、窗口激活写入的实际到达顺序没有观测，恢复之前是否有一帧以系统明暗绘制也没有观测。[源码复核与 headless 证据](../.trellis/research/gpui-mica-324/ticket-328/notes.md)
 
 2026-12-07，GPUI 栈升级到 `gpui-kit 0.12.0` / `gpui-pre 0.3.15`（Windows 无障碍补丁迁到 `accesskit_windows 0.35.3`，桌面独立工具链 Rust 1.100.1），除状态栏两条既有 1px 竖向分隔线（`src/shell/status.rs` 的 `border_l_1`）由于 gpui-pre 0.3.15 改为实色边带绘制而变得可见外，其余像素差均不超过 4 级（抗锯齿 / 抖动）；分隔线保留与否尚待确认，本次未修改。升级前后 1280×800 浅 / 深的运行概览、全局设置与列表 / 详情页轨 A 截图和 UI Automation 快照对照、Alt+F4 关闭及 Mica 机制源码复核见 [升级研究记录](../.trellis/research/gpui-mica-324/upgrade-probe.md)。[父规格 #324](https://github.com/bahayonghang/ccr/issues/324) · [工单 #325](https://github.com/bahayonghang/ccr/issues/325)
 
