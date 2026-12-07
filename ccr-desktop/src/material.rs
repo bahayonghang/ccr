@@ -3,8 +3,15 @@
 //! [`resolve`] is a pure function: system conditions plus the in-app
 //! transparency preference decide one [`MaterialPlan`], which in turn decides
 //! the window background, the root fill and the token chain together.
+//!
+//! This module is the only owner of `WindowBackgroundAppearance`. [`init`]
+//! installs the process material once; [`refresh`] is the re-resolve entry
+//! point for later preference or system changes.
 
+mod root;
 pub mod system;
+
+use gpui_kit::{App, Global, WindowBackgroundAppearance};
 
 /// First Windows build whose DWM supports `DWMWA_SYSTEMBACKDROP_TYPE`
 /// (Windows 11 22H2).
@@ -107,6 +114,8 @@ pub enum MaterialReason {
     SystemTransparencyOff,
     SystemTransparencyOn,
     SystemTransparencyUnknown,
+    /// The frame-diagnostics `material` switch forced the opaque chain.
+    DiagnosticsSkipMaterial,
 }
 
 /// A resolved plan and the rule that produced it.
@@ -160,12 +169,102 @@ fn resolve_capable_windows(
     }
 }
 
+/// Apply the frame-diagnostics `material` switch after resolution: a Mica
+/// decision becomes opaque; an opaque one keeps its real reason.
+pub fn with_diagnostics(decision: MaterialDecision, skip_material: bool) -> MaterialDecision {
+    if skip_material && decision.plan.is_mica() {
+        MaterialDecision {
+            plan: MaterialPlan::Opaque,
+            reason: MaterialReason::DiagnosticsSkipMaterial,
+        }
+    } else {
+        decision
+    }
+}
+
+/// The window background GPUI paints behind the root for `plan`.
+pub fn window_background(plan: MaterialPlan) -> WindowBackgroundAppearance {
+    match plan {
+        MaterialPlan::Mica => WindowBackgroundAppearance::MicaBackdrop,
+        MaterialPlan::Opaque => WindowBackgroundAppearance::Opaque,
+    }
+}
+
+/// The material installed in this process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaterialState {
+    pub preference: TransparencyPreference,
+    pub decision: MaterialDecision,
+}
+
+impl Global for MaterialState {}
+
+/// The installed material, if [`init`] or [`install`] has run.
+pub fn state(cx: &App) -> Option<MaterialState> {
+    cx.try_global::<MaterialState>().copied()
+}
+
+/// The installed plan; opaque until a material is installed.
+pub fn plan(cx: &App) -> MaterialPlan {
+    state(cx).map_or(MaterialPlan::Opaque, |state| state.decision.plan)
+}
+
+/// Query the system, resolve `preference` and apply the diagnostics switch.
+pub fn decide(preference: TransparencyPreference) -> MaterialDecision {
+    with_diagnostics(
+        resolve(system::query(), preference),
+        crate::frame_diagnostics::skip_material(),
+    )
+}
+
+/// Register the root fill and install the process material. Call once after
+/// the Kit and the application theme are initialized, before opening windows.
+pub fn init(cx: &mut App) {
+    gpui_kit::base::Root::register_plugin(cx, root::MaterialRoot::new);
+    let preference = TransparencyPreference::default();
+    install(decide(preference), preference, cx);
+}
+
+/// Install `decision` as the process material and its token chain. Open
+/// windows keep their background until [`refresh`] runs for them.
+pub fn install(decision: MaterialDecision, preference: TransparencyPreference, cx: &mut App) {
+    let changed = state(cx).is_none_or(|current| current.decision.plan != decision.plan);
+    cx.set_global(MaterialState {
+        preference,
+        decision,
+    });
+    if changed {
+        crate::theme::install_chain(decision.plan, cx);
+    }
+}
+
+/// Re-query the system and re-resolve `preference` for an open window. The
+/// window background, root fill and tokens change together, and only when the
+/// plan changes.
+pub fn refresh(
+    preference: TransparencyPreference,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+) -> MaterialDecision {
+    let previous = plan(cx);
+    let decision = decide(preference);
+    install(decision, preference, cx);
+    if decision.plan != previous {
+        // Opaque 分支不会回写 DWM 背板类型；不透明时根节点铺实色 window-bg 覆盖。
+        window.set_background_appearance(window_background(decision.plan));
+        window.refresh();
+    }
+    decision
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         MaterialDecision, MaterialPlan, MaterialReason, SystemConditions, TransparencyPreference,
-        direct_composition_disabled, effective_os_build, resolve,
+        direct_composition_disabled, effective_os_build, resolve, window_background,
+        with_diagnostics,
     };
+    use gpui_kit::WindowBackgroundAppearance;
 
     /// 一台满足全部条件的 Windows 11 主机；各用例只改动被测的那一项。
     fn capable() -> SystemConditions {
@@ -410,6 +509,36 @@ mod tests {
         assert_eq!(
             TransparencyPreference::default(),
             TransparencyPreference::FollowSystem
+        );
+    }
+
+    #[test]
+    fn diagnostics_material_switch_forces_the_opaque_plan_after_resolution() {
+        let mica = resolve(capable(), TransparencyPreference::FollowSystem);
+        assert_eq!(mica.plan, MaterialPlan::Mica);
+        // 未开启开关时原样保留解析结果（包括原因）。
+        assert_eq!(with_diagnostics(mica, false), mica);
+        assert_eq!(
+            with_diagnostics(mica, true),
+            MaterialDecision {
+                plan: MaterialPlan::Opaque,
+                reason: MaterialReason::DiagnosticsSkipMaterial,
+            }
+        );
+        // 已是不透明时保留真实原因，便于诊断输出解释窗口为何不透明。
+        let opaque = resolve(capable(), TransparencyPreference::Off);
+        assert_eq!(with_diagnostics(opaque, true), opaque);
+    }
+
+    #[test]
+    fn window_background_follows_the_plan() {
+        assert_eq!(
+            window_background(MaterialPlan::Mica),
+            WindowBackgroundAppearance::MicaBackdrop
+        );
+        assert_eq!(
+            window_background(MaterialPlan::Opaque),
+            WindowBackgroundAppearance::Opaque
         );
     }
 }

@@ -4222,3 +4222,116 @@ fn shaped_quad(
         .filter(|quad| matches(quad))
         .max_by(|a, b| radius(a).total_cmp(&radius(b)))
 }
+
+#[gpui_kit::test]
+fn material_plan_drives_the_root_fill_and_keeps_kit_tokens_in_sync(cx: &mut TestAppContext) {
+    use ccr_gpui::material::{
+        MaterialDecision, MaterialPlan, MaterialReason, TransparencyPreference,
+    };
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    cx.update(ccr_gpui::init_ui);
+    for (plan, reason) in [
+        (MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
+        (MaterialPlan::Mica, MaterialReason::SystemTransparencyOn),
+    ] {
+        let (handle, _) = cx.update(|cx| {
+            ccr_gpui::material::install(
+                MaterialDecision { plan, reason },
+                TransparencyPreference::FollowSystem,
+                cx,
+            );
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+                        gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+                        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        Shell::new(
+                            Services::new(
+                                owner.handle(),
+                                ConfigSource::Fixture {
+                                    profiles: root.path().join("profiles.toml"),
+                                    registry: root.path().join("config.toml"),
+                                    delay: Duration::ZERO,
+                                },
+                            ),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap_or_else(|e| panic!("window: {e}"))
+        });
+        wait_for_environment(cx, handle);
+        wait_for_preferences(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            for (preference, mode, window_bg) in [
+                (
+                    ccr_gpui::theme::Preference::Light,
+                    ThemeMode::Light,
+                    0xf3f3f3,
+                ),
+                (ccr_gpui::theme::Preference::Dark, ThemeMode::Dark, 0x202020),
+            ] {
+                ccr_gpui::theme::apply(preference, window, cx);
+                window.render_frame(cx);
+                assert_eq!(Theme::global(cx).mode, mode);
+                let scale = window.scale_factor();
+                let viewport = window.viewport_size();
+                let quads = window.painted_quads();
+                // 覆盖整个窗口的根节点底色：不透明计划铺实色 window-bg，Mica 计划不画。
+                let full_window: Vec<_> = quads
+                    .iter()
+                    .filter(|quad| {
+                        quad.bounds.origin.x.as_f32() <= 0.
+                            && quad.bounds.origin.y.as_f32() <= 0.
+                            && quad.bounds.size.width.as_f32() >= f32::from(viewport.width) * scale
+                            && quad.bounds.size.height.as_f32()
+                                >= f32::from(viewport.height) * scale
+                    })
+                    .collect();
+                let solid =
+                    gpui_kit::Background::from(gpui_kit::Hsla::from(gpui_kit::rgb(window_bg)));
+                match plan {
+                    MaterialPlan::Opaque => assert!(
+                        full_window.iter().any(|quad| quad.background == solid),
+                        "{mode:?}: opaque root must paint #{window_bg:06x}"
+                    ),
+                    MaterialPlan::Mica => assert!(
+                        full_window.is_empty(),
+                        "{mode:?}: Mica root must stay clear, found {full_window:?}"
+                    ),
+                }
+                // Kit 单一 Theme 与 Base tokens 同步；中性层随链切换，阅读面与弹层始终不透明。
+                let theme = Theme::global(cx);
+                assert_eq!(
+                    gpui_kit::base::Theme::global(cx).tokens.colors,
+                    theme.semantic_tokens().colors
+                );
+                assert_eq!(theme.muted.a < 1., plan.is_mica(), "{mode:?} muted");
+                assert_eq!(theme.secondary.a < 1., plan.is_mica(), "{mode:?} secondary");
+                assert_eq!(theme.background.a, 1., "{mode:?} background");
+                assert_eq!(theme.popover.a, 1., "{mode:?} popover");
+                let sheet = ccr_gpui::theme::layers(cx).sheet.color();
+                assert_eq!(sheet.a < 1., plan.is_mica(), "{mode:?} sheet");
+                assert!(
+                    quads
+                        .iter()
+                        .any(|quad| quad.background == gpui_kit::Background::from(sheet)),
+                    "{mode:?}: sheet not painted"
+                );
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("material {plan:?}: {e}"));
+    }
+    owner.shutdown();
+}

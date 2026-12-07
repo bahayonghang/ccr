@@ -25,6 +25,8 @@ fn window_options(
             cx,
         )),
         window_min_size: Some(size(px(theme::MIN_WIDTH), px(theme::MIN_HEIGHT))),
+        // 首帧之前就按材质计划设定窗口背景，避免先白后 Mica 的闪烁。
+        window_background: material::window_background(material::plan(cx)),
         app_id: Some("io.github.ccr.gpui".into()),
         ..Default::default()
     }
@@ -73,6 +75,7 @@ pub fn init_ui(cx: &mut gpui_kit::App) {
     // kit 0.10 起 Base 按系统首选语言推导布局方向，RTL 系统会镜像整个界面；本应用不支持 RTL，显式锁回 LTR。
     gpui_kit::base::LayoutDirection::Ltr.set_global(cx);
     theme::init(cx);
+    material::init(cx);
 }
 
 pub fn run() {
