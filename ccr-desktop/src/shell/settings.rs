@@ -6,8 +6,8 @@ use crate::{
     theme::{self, Preference},
 };
 use gpui_kit::{
-    App, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    App, Context, Div, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::Toggled,
     assets::IconName,
     base::{Button as Control, TestSupportExt},
@@ -940,8 +940,40 @@ fn settings_tab(id: &'static str, label: &'static str, selected: bool, cx: &App)
         .focus_visible(|s| s.border_color(colors.ring))
 }
 
+/// 外观页选项（主题、语言、窗口透明效果）的填充、墨水与字重。
+pub(super) struct ChoiceFill {
+    pub(super) rest: Hsla,
+    pub(super) hover: Hsla,
+    pub(super) pressed: Hsla,
+    pub(super) ink: Hsla,
+    pub(super) weight: FontWeight,
+}
+
+pub(super) fn choice_fill(selected: bool, cx: &App) -> ChoiceFill {
+    // 与左侧分页同用预合成到 sheet-solid 的不透明 tonal 三态；`sidebar` 自 #327 起是透明的，不能当填充。
+    let tabs = theme::tab_colors(cx);
+    if selected {
+        ChoiceFill {
+            rest: tabs.selected,
+            hover: tabs.selected,
+            pressed: tabs.selected,
+            ink: tabs.selected_foreground,
+            weight: FontWeight::MEDIUM,
+        }
+    } else {
+        ChoiceFill {
+            rest: cx.theme().background,
+            hover: tabs.hover,
+            pressed: tabs.pressed,
+            ink: cx.theme().foreground,
+            weight: FontWeight::MEDIUM,
+        }
+    }
+}
+
 fn control(id: &'static str, label: &'static str, selected: bool, cx: &App) -> Control {
     let colors = cx.theme();
+    let fill = choice_fill(selected, cx);
     Control::new(id)
         .accessibility_label(label)
         .aria_toggled(if selected {
@@ -955,22 +987,11 @@ fn control(id: &'static str, label: &'static str, selected: bool, cx: &App) -> C
         .px(px(12.))
         .rounded(px(theme::SELECTION_RADIUS))
         .border_2()
-        .border_color(if selected {
-            colors.list_active
-        } else {
-            colors.border
-        })
-        .bg(if selected {
-            colors.sidebar.blend(colors.primary.opacity(0.14))
-        } else {
-            colors.background
-        })
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
-        .hover(|s| s.bg(colors.sidebar))
-        .active(|s| s.bg(colors.list_active))
+        .border_color(colors.border)
+        .bg(fill.rest)
+        .text_color(fill.ink)
+        .font_weight(fill.weight)
+        .hover(move |s| s.bg(fill.hover))
+        .active(move |s| s.bg(fill.pressed))
         .focus_visible(|s| s.border_color(colors.ring))
 }
