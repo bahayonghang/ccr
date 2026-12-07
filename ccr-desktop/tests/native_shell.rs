@@ -284,6 +284,9 @@ async fn font_flyout_menu_keyboard_filters_chooses_and_returns_focus(cx: &mut Te
             labels,
             ["System default", "Alpha Sans", "Fixture Mono", "Fixture UI"]
         );
+        // 当前项以菜单项的 toggled 状态暴露（UIA Toggle 模式），不只靠字重（原生复检 G1）。
+        let checked: Vec<_> = options.iter().map(|node| node.checked()).collect();
+        assert_eq!(checked, [Some(true), Some(false), Some(false), Some(false)]);
         let open = surfaces(window);
         assert!(
             open.0 > closed.0 && open.1 > closed.1,
