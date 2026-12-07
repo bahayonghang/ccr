@@ -250,3 +250,31 @@ fn status_contents(
         .child(div().h(px(14.)).border_l_1().border_color(colors.border))
         .child(clock.clone())
 }
+
+#[cfg(test)]
+mod clock_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::Clock;
+    use gpui_kit::{AppContext, TestAppContext};
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    /// The 30 s tick must not repaint when the minute text is unchanged:
+    /// an idle window would otherwise present two frames per minute.
+    #[gpui_kit::test]
+    async fn clock_tick_repaints_only_when_the_minute_text_changes(cx: &mut TestAppContext) {
+        let clock = cx.new(Clock::new);
+        let notified = Rc::new(Cell::new(0usize));
+        let seen = notified.clone();
+        let _sub = cx.update(|cx| cx.observe(&clock, move |_, _| seen.set(seen.get() + 1)));
+        for _ in 0..2 {
+            cx.executor().advance_clock(Duration::from_secs(30));
+            cx.run_until_parked();
+        }
+        // 两次 30 s 节拍之间分钟最多跨越一次（真实时间只过去几毫秒），所以至多一次重绘。
+        assert!(
+            notified.get() < 2,
+            "clock repainted {} times in two ticks",
+            notified.get()
+        );
+    }
+}
