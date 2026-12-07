@@ -104,6 +104,8 @@
 | --- | --- |
 | `just desktop-ci` | 退出码 0：fmt 检查、clippy `-D warnings` 无警告；Python 17 个测试 OK；lib 558 通过 / 7 忽略（含 `contrast_across_light_dark_mica_reference_and_opaque_chains` 与新增时钟测试）；icon_assets 3；native_shell 27 / 1 忽略；native_ui 2；runtime_shutdown 2 / 1 忽略；style_guard 2；release 构建无改动（1.93 s），二进制 SHA-256 仍为 `66fcac3e…` |
 | `just desktop-test-ui` | 退出码 0：lib UI 子集 25；native_shell 27 / 1 忽略；native_ui 2 |
+| 复核修正后（代码 HEAD `a0f86d44`）`just desktop-ci` | 退出码 0：lib 559 通过 / 7 忽略（新增外观选项测试），其余同上；release 构建后二进制 SHA-256 `9872a105…`，即复拍所用 |
+| 复核修正后 `just desktop-test-ui` | 第一次退出码 101：`native_shell::platform_workbench_claude_partial_costs_recover_and_link_to_daily_report` 在 `tests/native_shell.rs:2226` 断言当前方案标签时失败（等待条件只等趋势图与订阅节点，不等当前方案标签，判断为时序竞争；同一 HEAD 上 `desktop-ci` 中该测试通过，单独连跑 6 次均通过，与外观选项改动无关）。重跑退出码 0：lib UI 子集 25；native_shell 27 / 1 忽略；native_ui 2 |
 
 ## 未验证
 
