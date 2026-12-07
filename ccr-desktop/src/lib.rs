@@ -63,6 +63,17 @@ pub(crate) async fn open_app_window(
     })
 }
 
+/// Initialize GPUI Kit and the application theme for this process.
+///
+/// The interface is always laid out left to right; this application does not
+/// support right-to-left locales.
+pub fn init_ui(cx: &mut gpui_kit::App) {
+    gpui_kit::init(cx);
+    // kit 0.10 起 Base 按系统首选语言推导布局方向，RTL 系统会镜像整个界面；本应用不支持 RTL，显式锁回 LTR。
+    gpui_kit::base::LayoutDirection::Ltr.set_global(cx);
+    theme::init(cx);
+}
+
 pub fn run() {
     if let Some(code) = runtime::jobs::fixture_child_mode(std::env::args_os().skip(1)) {
         std::process::exit(code);
@@ -89,8 +100,7 @@ pub fn run() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
-            gpui_kit::init(cx);
-            theme::init(cx);
+            init_ui(cx);
             cx.set_app_identity("io.github.ccr.gpui", "CCR Desktop (GPUI)");
             cx.set_quit_mode(QuitMode::LastWindowClosed);
             let shutdown = executor.clone();

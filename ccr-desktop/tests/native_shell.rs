@@ -4154,6 +4154,51 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
     owner.shutdown();
 }
 
+#[gpui_kit::test]
+fn rtl_system_locale_does_not_mirror_the_shell(cx: &mut TestAppContext) {
+    use gpui_kit::base::LayoutDirection;
+    cx.executor().allow_parking();
+    // kit 0.10 起 init 按系统首选语言推导方向；阿拉伯语环境会得到 RTL。
+    assert_eq!(LayoutDirection::from_locale("ar-EG"), LayoutDirection::Rtl);
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    let (handle, _) = cx.update(|cx| {
+        // 模拟 RTL 系统语言下 Base 已推导出的全局方向，再走应用自己的初始化。
+        LayoutDirection::Rtl.set_global(cx);
+        ccr_gpui::init_ui(cx);
+        assert_eq!(LayoutDirection::global(cx), LayoutDirection::Ltr);
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| {
+                Shell::new(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("profiles.toml"),
+                            registry: root.path().join("config.toml"),
+                            delay: Duration::ZERO,
+                        },
+                    ),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap_or_else(|e| panic!("window: {e}"))
+    });
+    wait_for_environment(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(LayoutDirection::global(cx), LayoutDirection::Ltr);
+        let navigation = window.find("shell-navigation").bounds();
+        let main = window.find("overview-root").bounds();
+        assert!(
+            navigation.right() <= main.left(),
+            "sidebar stays on the left: navigation {navigation:?}, main {main:?}"
+        );
+    })
+    .unwrap_or_else(|e| panic!("layout: {e}"));
+}
+
 /// gpui-pre 0.3.15 把圆角 quad 拆成去圆角的遮罩内部与四条保留原圆角的边带；
 /// 取匹配片段中圆角最大的一块，代表元素实际绘制的形状。
 fn shaped_quad(
