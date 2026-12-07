@@ -237,8 +237,10 @@ struct FixedSystem(SystemConditions);
 
 impl Global for FixedSystem {}
 
-/// Make every later [`decide`] read `conditions` instead of querying the
-/// platform, so headless tests drive the R1 table independently of the host.
+/// Test seam: make every later [`decide`] read `conditions` instead of
+/// querying the platform, so headless tests drive the R1 table independently
+/// of the host. Not for production use.
+#[doc(hidden)]
 pub fn use_fixed_system(conditions: SystemConditions, cx: &mut App) {
     cx.set_global(FixedSystem(conditions));
 }

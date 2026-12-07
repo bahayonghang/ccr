@@ -67,8 +67,9 @@ struct Sink(Rc<SinkFn>);
 
 impl Global for Sink {}
 
-/// Replace the platform writer for this process (headless tests record the
-/// writes instead of calling DWM).
+/// Test seam: replace the platform writer for this process, so headless tests
+/// record the writes instead of calling DWM. Not for production use.
+#[doc(hidden)]
 pub fn install_sink(
     sink: impl Fn(&Window, Write) -> Result<(), WriteError> + 'static,
     cx: &mut App,
