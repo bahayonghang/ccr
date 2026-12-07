@@ -52,11 +52,16 @@ gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pr
 windows = { version = "=0.62.2", default-features = false, features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_System_SystemInformation",
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
     "UI_ViewManagement",
 ] }
+# The window dark-mode writer reads the HWND through GPUI's `HasWindowHandle`
+# (DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)). Same 0.6.2 that
+# gpui-pre-windows already resolves; no new package.
+raw-window-handle = "=0.6.2"
 
 [dev-dependencies]
 ccr-checkin = { path = "../crates/ccr-checkin", features = ["test-support"] }

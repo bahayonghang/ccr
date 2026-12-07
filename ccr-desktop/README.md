@@ -90,7 +90,7 @@ GPUI 栈为 `gpui-kit 0.12.0`（精确解析 `gpui-pre` / `gpui-pre-windows 0.3.
 ## 设计与验证
 
 [DESIGN.md](DESIGN.md) 是已批准的原生设计源（design-atlas 系统背景 Fluent / Mica，保留 sky 主色）；唯一 token 映射位于
-`src/theme.rs`。窗口材质由 `src/material.rs` 按 `DESIGN.md` Elevation 的 R1 表解析：Windows 11 22H2（build 22621）起、非高对比度、未禁用 DirectComposition 且系统透明效果开启时使用 Mica，侧栏透明坐在材质上、内容区为半透明 sheet；其余情况一律不透明，根节点铺实色 `window-bg` 并安装预合成的 `opaque()` token 链。阅读面、图表绘图区、弹层与 tooltip 在两种材质下都保持实色。弹层在 Mica 上保持扁平：所有 tooltip 经 `src/shell/flat_tooltip.rs`（不透明 `tip`、1px 细线、4px、无阴影），菜单与字体下拉为 `src/shell/flyout.rs` 自绘无阴影弹层（完整键盘与焦点返回），只有模态对话框保留阴影；`tests/style_guard.rs` 源码扫描阻止绕开扁平 tooltip、使用带写死阴影的 Kit 弹层或在材质模块外设置窗口背景。`src/shell/` 实现连续工作面、真实导航和状态。设置提供 System / Light / Dark 与中英文切换；主题、语言和退出确认保存在独立 `ccr/desktop-gpui/preferences.json`，主题调色板通过 Kit Theme 同步 Base，不建立第二主题 owner。
+`src/theme.rs`。窗口材质由 `src/material.rs` 按 `DESIGN.md` Elevation 的 R1 表解析：Windows 11 22H2（build 22621）起、非高对比度、未禁用 DirectComposition 且系统透明效果开启时使用 Mica，侧栏透明坐在材质上、内容区为半透明 sheet；其余情况一律不透明，根节点铺实色 `window-bg` 并安装预合成的 `opaque()` token 链。阅读面、图表绘图区、弹层与 tooltip 在两种材质下都保持实色。弹层在 Mica 上保持扁平：所有 tooltip 经 `src/shell/flat_tooltip.rs`（不透明 `tip`、1px 细线、4px、无阴影），菜单与字体下拉为 `src/shell/flyout.rs` 自绘无阴影弹层（完整键盘与焦点返回），只有模态对话框保留阴影；`tests/style_guard.rs` 源码扫描阻止绕开扁平 tooltip、使用带写死阴影的 Kit 弹层或在材质模块外设置窗口背景。`src/shell/` 实现连续工作面、真实导航和状态。设置提供 System / Light / Dark 与中英文切换，Windows 上 Mica 色调与原生标题栏的明暗跟随应用实际主题（`src/theme/dark_mode.rs` 在首帧前、系统外观回调、窗口激活与系统设置变化时写入 `DWMWA_USE_IMMERSIVE_DARK_MODE`）；主题、语言和退出确认保存在独立 `ccr/desktop-gpui/preferences.json`，主题调色板通过 Kit Theme 同步 Base，不建立第二主题 owner。
 
 默认关闭仍需确认；设置可明确选择直接退出。设置按钮、应用菜单与 Ctrl/Cmd+Q 复用同一确认和清理路径。
 直接调用平台应用退出的入口受锁定 GPUI 缺少公开 veto hook 限制，不能保证经过窗口确认。
