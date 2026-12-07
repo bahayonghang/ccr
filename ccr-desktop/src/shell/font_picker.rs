@@ -205,13 +205,17 @@ impl Shell {
             .flex_col()
             .child(trigger)
             .when(picker.open, |this| {
+                // `anchored` 是绝对定位、无偏移的子元素，锚点取它在父容器里的起点；
+                // 放进触发控件之后的零高度槽，锚点才是触发控件底边而不是容器顶边。
                 this.child(
-                    deferred(
-                        anchored()
-                            .snap_to_window_with_margin(px(8.))
-                            .child(self.font_menu(index, id, label, current, cx)),
-                    )
-                    .with_priority(1),
+                    div().w_full().h_0().child(
+                        deferred(
+                            anchored()
+                                .snap_to_window_with_margin(px(8.))
+                                .child(self.font_menu(index, id, label, current, cx)),
+                        )
+                        .with_priority(1),
+                    ),
                 )
             })
     }
