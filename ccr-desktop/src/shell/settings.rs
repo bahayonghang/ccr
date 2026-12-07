@@ -293,12 +293,6 @@ impl Shell {
             Section::Appearance => panel
                 .child(self.theme_choices(cx))
                 .child(super::badge::section_heading(
-                    text(cx, "Window transparency", "窗口透明效果"),
-                    None,
-                    cx,
-                ))
-                .child(self.transparency_choices(cx))
-                .child(super::badge::section_heading(
                     text(cx, "Fonts & sizes", "字体与字号"),
                     None,
                     cx,
@@ -309,7 +303,14 @@ impl Shell {
                     None,
                     cx,
                 ))
-                .child(self.language_choices(cx)),
+                .child(self.language_choices(cx))
+                // 放在页末，不把字体与语言推出常用窗口高度。
+                .child(super::badge::section_heading(
+                    text(cx, "Window transparency", "窗口透明效果"),
+                    None,
+                    cx,
+                ))
+                .child(self.transparency_choices(cx)),
             Section::Workbench => panel.child(self.workbench_controls(cx)),
             Section::Environment => {
                 self.environments
