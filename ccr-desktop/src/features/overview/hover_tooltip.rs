@@ -6,7 +6,7 @@
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyTooltip, App, Bounds, DispatchPhase, Hitbox, HitboxBehavior, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, Pixels, Point, ScrollWheelEvent, SharedString, Task, Window,
+    MouseMoveEvent, Pixels, Point, ScrollEvent, SharedString, Task, Window,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -216,7 +216,7 @@ impl HoverTooltipController {
         });
 
         let wheel_controller = self.clone();
-        window.on_mouse_event(move |_: &ScrollWheelEvent, _phase, window, _cx| {
+        window.on_mouse_event(move |_: &ScrollEvent, _phase, window, _cx| {
             if wheel_controller.clear() {
                 window.refresh();
             }

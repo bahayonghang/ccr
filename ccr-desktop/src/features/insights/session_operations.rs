@@ -494,7 +494,7 @@ impl InsightsView {
                     .max_h(px(240.))
                     .flex_shrink(1.)
                     .overflow_y_scroll()
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .p(px(theme::CONTROL_GAP))
                     .rounded(px(theme::INPUT_RADIUS))
                     .bg(cx.theme().secondary)

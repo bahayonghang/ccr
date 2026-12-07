@@ -2034,11 +2034,12 @@ fn dispatch_wheel(
         cx,
     );
     window.dispatch_event(
-        gpui_kit::PlatformInput::ScrollWheel(gpui_kit::ScrollWheelEvent {
+        gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
             position,
             delta,
             modifiers: gpui_kit::Modifiers::default(),
             touch_phase: gpui_kit::TouchPhase::Moved,
+            source: gpui_kit::ScrollSource::Pointer,
         }),
         cx,
     );

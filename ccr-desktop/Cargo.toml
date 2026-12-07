@@ -2,7 +2,7 @@
 name = "ccr-gpui"
 version = "7.5.1"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 license = "MIT"
 publish = false
 description = "CCR native GPUI desktop client"
@@ -46,7 +46,7 @@ toml = "=1.1.8"
 ccr-db = { path = "../crates/ccr-db" }
 ccr-core = { path = "../crates/ccr-core" }
 ccr-skills = { path = "../crates/ccr-skills" }
-gpui-kit = { version = "=0.7.3", default-features = false, features = ["component", "assets"] }
+gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 
 [dev-dependencies]
 ccr-checkin = { path = "../crates/ccr-checkin", features = ["test-support"] }
@@ -56,7 +56,7 @@ ccr-app = { path = "../crates/ccr-app", features = ["test-fixtures"] }
 ccr-cli = { path = "../crates/ccr-cli", features = ["test-support"] }
 ccr-usage = { path = "../crates/ccr-usage", features = ["test-fixtures"] }
 tempfile = "=3.27.0"
-gpui-kit = { version = "=0.7.3", default-features = false, features = ["component", "assets", "test-support"] }
+gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11", "test-support"] }
 
 [build-dependencies]
 embed-resource = "=3.0.12"

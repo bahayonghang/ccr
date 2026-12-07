@@ -40,7 +40,7 @@ pub(super) fn pane_column(
             // 宽窗非空废纸篓在 pane 内独立滚动，不向 session-page 冒泡（E5）。
             panel
                 .overflow_y_scroll()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
         } else {
             // 窄窗废纸篓按内容高度排在列表上方，由外层 session-page 滚动。
             panel.flex_none()
@@ -368,7 +368,7 @@ fn transcript(view: &InsightsView, has_export: bool, cx: &mut Context<InsightsVi
         .border_color(gpui_kit::transparent_black())
         .focus_visible(|style| style.border_color(cx.theme().ring))
         // 转录区独占滚动所有权：内层 `list` 先在冒泡阶段滚动，随后此处截断冒泡，避免带动外层 session-page（E5）。
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
             if event.keystroke.modifiers.modified() {
                 return;

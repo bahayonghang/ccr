@@ -49,7 +49,11 @@ pub(crate) fn restore(saved: Option<WindowPlacement>, cx: &App) -> WindowBounds 
             };
         }
     }
-    WindowBounds::centered(size(px(theme::WINDOW_WIDTH), px(theme::WINDOW_HEIGHT)), cx)
+    WindowBounds::centered(
+        None,
+        size(px(theme::WINDOW_WIDTH), px(theme::WINDOW_HEIGHT)),
+        cx,
+    )
 }
 
 impl Shell {

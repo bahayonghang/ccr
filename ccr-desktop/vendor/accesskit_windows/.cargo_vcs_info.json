@@ -1,6 +1,6 @@
 {
   "git": {
-    "sha1": "c88605b96d04431f9c3c792464a0f2f253480e94"
+    "sha1": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8"
   },
-  "path_in_vcs": "platforms/windows"
+  "path_in_vcs": "adapters/windows"
 }

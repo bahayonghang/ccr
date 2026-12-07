@@ -364,7 +364,7 @@ fn rows(view: &mut InsightsView, cx: &mut Context<InsightsView>) -> AnyElement {
         .flex()
         .flex_col()
         .p(px(theme::SELECTION_RADIUS))
-        .on_scroll_wheel(move |_, _, cx| {
+        .on_scroll(move |_, _, cx| {
             // 内层列表可滚动时截断滚轮冒泡，避免与外层 session-page 形成双层滚动链（E5）。
             if list_scroll.0.borrow().base_handle.max_offset().y > px(0.) {
                 cx.stop_propagation();

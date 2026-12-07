@@ -3393,7 +3393,7 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
     use ccr_gpui::runtime::insights::InsightsPaths;
     use ccr_usage::fixtures::{SeedBucket, create_projection_db, seed_bucket};
     use chrono::Datelike;
-    use gpui_kit::{InputEvent, MouseMoveEvent, ScrollDelta, ScrollWheelEvent, point, px};
+    use gpui_kit::{InputEvent, MouseMoveEvent, ScrollDelta, ScrollEvent, point, px};
 
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
@@ -3504,7 +3504,7 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
 
         for _ in 0..5 {
             window.dispatch_event(
-                ScrollWheelEvent {
+                ScrollEvent {
                     position: overview_center,
                     delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
                     ..Default::default()
@@ -3587,7 +3587,7 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
         let before = shell.read(cx).chrome_render_counts(cx);
         for _ in 0..3 {
             window.dispatch_event(
-                ScrollWheelEvent {
+                ScrollEvent {
                     position: scroll_point,
                     delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
                     ..Default::default()
@@ -3675,7 +3675,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
     cx.update_window(handle, |_, window, cx| {
         use gpui_kit::{
             InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta,
-            ScrollWheelEvent,
+            ScrollEvent,
         };
 
         // 不调用 window.refresh() 的真实指针点击：只有外壳显式 notify_chrome 时，cached chrome 视图计数才会增长。
@@ -3812,7 +3812,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
 
         let settings_center = window.find("settings-body").bounds().center();
         window.dispatch_event(
-            ScrollWheelEvent {
+            ScrollEvent {
                 position: settings_center,
                 delta: ScrollDelta::Pixels(point(px(0.), px(-10000.))),
                 ..Default::default()
@@ -3855,7 +3855,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
         click_no_refresh(window, "language-en", cx);
         let settings_center = window.find("settings-body").bounds().center();
         window.dispatch_event(
-            ScrollWheelEvent {
+            ScrollEvent {
                 position: settings_center,
                 delta: ScrollDelta::Pixels(point(px(0.), px(10000.))),
                 ..Default::default()
