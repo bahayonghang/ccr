@@ -197,6 +197,25 @@ toolchain remains 1.98.0. A real `cargo +1.100 check` on Linux/macOS was not run
 API migration notes and the source probe for the following Mica tickets are in
 [`../.trellis/research/gpui-mica-324/upgrade-probe.md`](../.trellis/research/gpui-mica-324/upgrade-probe.md).
 
+## Direct `windows` dependency for material queries — 2026-12-07
+
+#327 (spec #324) adds one Windows-only direct dependency so the material
+adapter (`src/material/system.rs`) can read the facts the R1 table needs through
+documented APIs only:
+
+| Direct dependency | Selected | Features | Reason |
+| --- | --- | --- | --- |
+| windows (`cfg(target_os = "windows")`) | =0.62.2 | default-features=false; `Wdk_System_SystemServices`, `Win32_Foundation`, `Win32_System_SystemInformation`, `Win32_UI_Accessibility`, `Win32_UI_WindowsAndMessaging`, `UI_ViewManagement` | `RtlGetVersion` (build number, not manifest-shimmed), `SystemParametersInfoW(SPI_GETHIGHCONTRAST)`, and `UISettings::AdvancedEffectsEnabled` (system transparency effects). |
+
+The version is pinned to the exact `windows` 0.62.2 that gpui-pre-windows
+0.3.15 already resolves, so the lock gains only one dependency edge under
+`ccr-gpui` and no new package. With `cargo tree --target x86_64-pc-windows-msvc
+-e normal,build,dev`, `-i windows@0.62.2` lists `ccr-gpui` beside
+gpui-pre-windows and accesskit_windows, while `-i windows@0.57.0` and
+`-i windows@0.61.3` print nothing: those lock entries belong to optional
+packages that the Windows graph does not select. Every query that
+fails returns `None`, and the resolver treats every unknown as opaque.
+
 ## Remaining direct dependencies and shared SQLite stack — 2026-12-07
 
 #326 (spec #324) moves every remaining desktop direct dependency to the latest

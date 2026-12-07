@@ -67,7 +67,7 @@
 
 ### 3.2 Opaque 分支不会重置 backdrop type
 
-`…/window.rs:923-925` 的 `Opaque` 分支只调用 `set_window_composition_attribute(hwnd, None, 0)`，**不会**写回 `DWMWA_SYSTEMBACKDROP_TYPE`。因此从 Mica 切回 Opaque 时，系统 backdrop 类型保持原值。如果需要还原，#327 必须自己调用 DWM 写 `DWMSBT_AUTO` / `DWMSBT_NONE`。
+`…/window.rs:923-925` 的 `Opaque` 分支只调用 `set_window_composition_attribute(hwnd, None, 0)`，**不会**写回 `DWMWA_SYSTEMBACKDROP_TYPE`。因此从 Mica 切回 Opaque 时，系统 backdrop 类型保持原值。如果需要还原，#327 必须自己调用 DWM 写 `DWMSBT_AUTO` / `DWMSBT_NONE`。（实施结果：#327 只在开窗前设定背景，运行中不切换，因此不写回，也从不写 `DWMSBT_NONE`；运行中切换由 #329 处理，不透明时根节点铺实色 `window-bg` 覆盖残留背板。）
 
 渲染清屏颜色：`gpui-pre-windows@0.3.15/src/directx_renderer.rs:374-379` 中，`Opaque` 清为 `[1.0; 4]`，其它模式清为 `[0.0; 4]`。
 
@@ -236,4 +236,4 @@
 - Rust 1.100 上的 Linux / macOS 编译和 X11 运行未验证；只确认了 Linux 依赖解析中保留 `x11rb`。
 - 没有在真实 RTL 系统语言下做原生验证，只有 headless 测试。
 - Track B（前台交互、IME、屏幕阅读器）不在本工单范围。
-- Mica 相关结论都来自源码阅读，没有原生 DWM 观测，由 #327 测量。
+- Mica 相关结论都来自源码阅读，没有原生 DWM 观测，由 #327 测量。#327 的原生回读与截图见 [ticket-327/native.md](ticket-327/native.md)。

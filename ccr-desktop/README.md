@@ -89,8 +89,8 @@ GPUI 栈为 `gpui-kit 0.12.0`（精确解析 `gpui-pre` / `gpui-pre-windows 0.3.
 
 ## 设计与验证
 
-[DESIGN.md](DESIGN.md) 是已批准的 style:airy-glass 原生设计源；唯一 token 映射位于
-`src/theme.rs`。侧栏与纸面是已知静态场景（渐变与两个静态光斑）上的半透明材质，成立条件见 `DESIGN.md` Elevation；阅读面保持实色，不使用窗口级 Mica/Blurred，也不宣称背景采样模糊。`src/shell/` 实现连续工作面、真实导航和状态。设置提供 System / Light / Dark 与中英文切换；主题、语言和退出确认保存在独立 `ccr/desktop-gpui/preferences.json`，主题调色板通过 Kit Theme 同步 Base，不建立第二主题 owner。
+[DESIGN.md](DESIGN.md) 是已批准的原生设计源（design-atlas 系统背景 Fluent / Mica，保留 sky 主色）；唯一 token 映射位于
+`src/theme.rs`。窗口材质由 `src/material.rs` 按 `DESIGN.md` Elevation 的 R1 表解析：Windows 11 22H2（build 22621）起、非高对比度、未禁用 DirectComposition 且系统透明效果开启时使用 Mica，侧栏透明坐在材质上、内容区为半透明 sheet；其余情况一律不透明，根节点铺实色 `window-bg` 并安装预合成的 `opaque()` token 链。阅读面、图表绘图区、弹层与 tooltip 在两种材质下都保持实色。`src/shell/` 实现连续工作面、真实导航和状态。设置提供 System / Light / Dark 与中英文切换；主题、语言和退出确认保存在独立 `ccr/desktop-gpui/preferences.json`，主题调色板通过 Kit Theme 同步 Base，不建立第二主题 owner。
 
 默认关闭仍需确认；设置可明确选择直接退出。设置按钮、应用菜单与 Ctrl/Cmd+Q 复用同一确认和清理路径。
 直接调用平台应用退出的入口受锁定 GPUI 缺少公开 veto hook 限制，不能保证经过窗口确认。
