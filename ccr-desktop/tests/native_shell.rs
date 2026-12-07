@@ -4463,6 +4463,8 @@ fn material_plan_drives_the_root_fill_and_keeps_kit_tokens_in_sync(cx: &mut Test
                 assert_eq!(theme.secondary.a < 1., plan.is_mica(), "{mode:?} secondary");
                 assert_eq!(theme.background.a, 1., "{mode:?} background");
                 assert_eq!(theme.popover.a, 1., "{mode:?} popover");
+                // 模态遮罩在两条链上都不透明（#324 §6）。
+                assert_eq!(theme.overlay.a, 1., "{mode:?} overlay");
                 let sheet = ccr_gpui::theme::layers(cx).sheet.color();
                 assert_eq!(sheet.a < 1., plan.is_mica(), "{mode:?} sheet");
                 assert!(

@@ -746,8 +746,8 @@ fn cancelling_close_preserves_nested_profile_confirmation_draft_and_running_job(
     assert_eq!(context.manager().snapshot().unwrap().version, revision);
 }
 
-/// Ticket #330: the quit dialog keeps its shadow over the `scrim` but appears at
-/// full strength on its first frame — no whole-surface opacity fade.
+/// Ticket #330: the quit dialog keeps its shadow over the opaque `scrim` but
+/// appears at full strength on its first frame — no whole-surface opacity fade.
 #[gpui_kit::test]
 fn quit_dialog_opens_without_an_opacity_fade_over_the_scrim(cx: &mut TestAppContext) {
     use gpui_kit::component::ActiveTheme;

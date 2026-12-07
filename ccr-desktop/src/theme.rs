@@ -228,13 +228,23 @@ pub struct Layers {
     pub control_edge: Tint,
 }
 
+const LIGHT_WINDOW_BG: u32 = 0xf3f3f3;
+const DARK_WINDOW_BG: u32 = 0x202020;
+
+/// Modal scrim: black 0.30 pre-composited onto `window-bg`, opaque in both
+/// chains so the wallpaper never shows behind a dialog (#324 §6).
+fn scrim(window_bg: u32) -> Tint {
+    Tint::new(0x000000, 0.30).over(Tint::solid(window_bg))
+}
+
 impl Layers {
     /// Translucent reference chain: `window-bg → sheet → layer-strong / well /
-    /// control-face / hover / press`, with opaque flyout, tip and sheet-solid.
+    /// control-face / hover / press`, with opaque flyout, tip, sheet-solid and
+    /// scrim.
     pub fn mica(mode: ThemeMode) -> Self {
         if mode.is_dark() {
             Self {
-                window_bg: Tint::solid(0x202020),
+                window_bg: Tint::solid(DARK_WINDOW_BG),
                 sheet: Tint::new(0xffffff, 0.035),
                 layer_strong: Tint::new(0xffffff, 0.06),
                 well: Tint::new(0xffffff, 0.045),
@@ -244,7 +254,7 @@ impl Layers {
                 flyout: Tint::solid(0x2c2c2c),
                 tip: Tint::solid(0x2c2c2c),
                 sheet_solid: Tint::solid(0x2b2b2b),
-                scrim: Tint::new(0x000000, 0.30),
+                scrim: scrim(DARK_WINDOW_BG),
                 sheet_edge: Tint::new(0xffffff, 0.08),
                 stroke_strong: Tint::new(0xffffff, 0.14),
                 // Fluent ControlStrongStroke。
@@ -252,7 +262,7 @@ impl Layers {
             }
         } else {
             Self {
-                window_bg: Tint::solid(0xf3f3f3),
+                window_bg: Tint::solid(LIGHT_WINDOW_BG),
                 sheet: Tint::new(0xffffff, 0.50),
                 layer_strong: Tint::new(0xffffff, 0.78),
                 well: Tint::new(0x000000, 0.04),
@@ -262,7 +272,7 @@ impl Layers {
                 flyout: Tint::solid(0xfcfcfc),
                 tip: Tint::solid(0xfcfcfc),
                 sheet_solid: Tint::solid(0xffffff),
-                scrim: Tint::new(0x000000, 0.30),
+                scrim: scrim(LIGHT_WINDOW_BG),
                 sheet_edge: Tint::new(0x000000, 0.08),
                 stroke_strong: Tint::new(0x000000, 0.14),
                 control_edge: Tint::new(0x000000, 0.4458),
@@ -272,7 +282,8 @@ impl Layers {
 
     /// The same chain with every translucent layer pre-composited onto its
     /// parent: `window-bg ← sheet ← {layer-strong, well, control-face, hover,
-    /// press, scrim, sheet-edge, stroke-strong}`, and `control-face ← control-edge`.
+    /// press, sheet-edge, stroke-strong}`, and `control-face ← control-edge`.
+    /// The scrim is already opaque in both chains.
     pub fn opaque(self) -> Self {
         let window_bg = Tint::solid(self.window_bg.rgb);
         let sheet = self.sheet.over(window_bg);
@@ -288,7 +299,7 @@ impl Layers {
             flyout: self.flyout.over(sheet),
             tip: self.tip.over(sheet),
             sheet_solid: self.sheet_solid.over(sheet),
-            scrim: self.scrim.over(sheet),
+            scrim: self.scrim.over(window_bg),
             sheet_edge: self.sheet_edge.over(sheet),
             stroke_strong: self.stroke_strong.over(sheet),
             control_edge: self.control_edge.over(control_face),
@@ -1021,7 +1032,7 @@ mod tests {
                     );
                 }
             }
-            // 半透明链：sheet 与中性层半透明；底、阅读面、弹层与 tooltip 始终不透明。
+            // 半透明链：sheet 与中性层半透明；底、阅读面、弹层、tooltip 与模态遮罩始终不透明。
             for translucent in [
                 mica.sheet,
                 mica.layer_strong,
@@ -1032,11 +1043,30 @@ mod tests {
             ] {
                 assert!(translucent.alpha < 1., "{mode:?}: {translucent:?}");
             }
-            for solid in [mica.window_bg, mica.sheet_solid, mica.flyout, mica.tip] {
+            for solid in [
+                mica.window_bg,
+                mica.sheet_solid,
+                mica.flyout,
+                mica.tip,
+                mica.scrim,
+            ] {
                 assert!(solid.is_opaque(), "{mode:?}: {solid:?}");
             }
             assert_eq!(Layers::for_plan(mode, MaterialPlan::Mica), mica);
             assert_eq!(Layers::for_plan(mode, MaterialPlan::Opaque), opaque);
+        }
+    }
+
+    /// #324 §6：对话框背后为不透明 `scrim`。两条链都是黑 0.30 预合成到 window-bg
+    /// 的同一实色（参照值独立来自 DESIGN.md：#AAAAAA / #161616）。
+    #[test]
+    fn scrim_is_the_same_opaque_window_bg_blend_under_both_materials() {
+        for (mode, expected) in [(ThemeMode::Light, 0xaaaaaa), (ThemeMode::Dark, 0x161616)] {
+            for plan in [MaterialPlan::Mica, MaterialPlan::Opaque] {
+                let scrim = Layers::for_plan(mode, plan).scrim;
+                assert_eq!(scrim.alpha, 1., "{mode:?} {plan:?} scrim must be opaque");
+                assert_eq!(scrim.rgb, expected, "{mode:?} {plan:?}");
+            }
         }
     }
 
