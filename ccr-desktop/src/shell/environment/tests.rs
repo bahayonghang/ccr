@@ -2167,6 +2167,14 @@ async fn keyboard_menu_selects_hosts_esc_restores_trigger_and_outside_or_navigat
             window.find("environment-menu").role(),
             Some(gpui_kit::Role::Menu)
         );
+        // 菜单从状态栏上沿向上展开，不覆盖状态栏里的触发控件（原生复检 D2 同类检查）。
+        let switcher = window.find("environment-switcher").bounds();
+        let menu = window.find("environment-menu").bounds();
+        assert!(
+            menu.bottom() <= switcher.top(),
+            "the environment menu opens above its trigger: trigger {switcher:?}, menu {menu:?}"
+        );
+        assert!(menu.size.height > gpui_kit::px(0.));
         assert_eq!(
             window.find("environment-local").role(),
             Some(gpui_kit::Role::MenuItem)

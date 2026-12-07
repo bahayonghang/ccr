@@ -265,6 +265,19 @@ async fn font_flyout_menu_keyboard_filters_chooses_and_returns_focus(cx: &mut Te
         let menu = window.find("settings-ui-font-menu");
         assert_eq!(menu.role(), Some(gpui_kit::Role::Menu));
         assert_eq!(window.find("settings-ui-font").expanded(), Some(true));
+        // 弹层在触发控件下方展开、左对齐同宽，不盖住当前值（原生复检 D2）。
+        let trigger_box = window.find("settings-ui-font").bounds();
+        let menu_box = menu.bounds();
+        assert!(
+            menu_box.top() >= trigger_box.bottom(),
+            "the font flyout opens below its trigger: trigger {trigger_box:?}, menu {menu_box:?}"
+        );
+        assert!(
+            menu_box.top() - trigger_box.bottom() <= gpui_kit::px(8.),
+            "the font flyout stays attached to its trigger: trigger {trigger_box:?}, menu {menu_box:?}"
+        );
+        assert_eq!(menu_box.left(), trigger_box.left());
+        assert_eq!(menu_box.size.width, trigger_box.size.width);
         let options = window.find_all_by_role(gpui_kit::Role::MenuItem);
         let labels: Vec<_> = options.iter().filter_map(|node| node.label()).collect();
         assert_eq!(
