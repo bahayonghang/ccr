@@ -995,3 +995,53 @@ fn control(id: &'static str, label: &'static str, selected: bool, cx: &App) -> C
         .active(move |s| s.bg(fill.pressed))
         .focus_visible(|s| s.border_color(colors.ring))
 }
+
+#[cfg(test)]
+mod choice_tests {
+    use super::{choice_fill, control};
+    use gpui_kit::component::ThemeMode;
+    use gpui_kit::{Fill, FontWeight, Styled, TestAppContext};
+
+    /// 外观页选项落在不透明 `sheet-solid` 上：选中与悬停 / 按下必须是不透明的 tonal 填充，
+    /// 且与未选中不同；选中用主色墨水；两种状态同为 500 字重，切换不改变文字宽度。
+    #[gpui_kit::test]
+    fn appearance_choices_use_opaque_tonal_fills_primary_ink_and_one_weight(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                gpui_kit::component::Theme::global_mut(cx).mode = mode;
+                let off = choice_fill(false, cx);
+                let on = choice_fill(true, cx);
+                for (name, color) in [
+                    ("unselected rest", off.rest),
+                    ("unselected hover", off.hover),
+                    ("unselected pressed", off.pressed),
+                    ("selected rest", on.rest),
+                    ("selected hover", on.hover),
+                    ("selected pressed", on.pressed),
+                ] {
+                    assert_eq!(color.a, 1., "{mode:?}: {name} must be opaque");
+                }
+                assert_ne!(
+                    on.rest, off.rest,
+                    "{mode:?}: selected fill equals unselected"
+                );
+                assert_ne!(off.hover, off.rest, "{mode:?}: hover adds no step");
+                assert_ne!(off.pressed, off.hover, "{mode:?}: pressed equals hover");
+                assert_ne!(on.ink, off.ink, "{mode:?}: selected ink is not primary");
+                assert_eq!(on.weight, FontWeight::MEDIUM, "{mode:?}");
+                assert_eq!(off.weight, FontWeight::MEDIUM, "{mode:?}");
+                for selected in [false, true] {
+                    let fill = choice_fill(selected, cx);
+                    let mut button = control("choice", "Choice", selected, cx);
+                    let style = button.style();
+                    assert_eq!(style.background, Some(Fill::from(fill.rest)), "{mode:?}");
+                    assert_eq!(style.text.font_weight, Some(fill.weight), "{mode:?}");
+                }
+            }
+        });
+    }
+}
