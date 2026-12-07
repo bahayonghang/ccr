@@ -1,0 +1,71 @@
+{
+  "track": "B",
+  "pid": 68976,
+  "t_ms": 1796648188674,
+  "foreground_at_grab": true,
+  "unobstructed": true,
+  "dpi": 120,
+  "client": [
+    1600,
+    1000
+  ],
+  "window_rect": [
+    99,
+    52,
+    1701,
+    1091
+  ],
+  "client_origin": [
+    100,
+    90
+  ],
+  "dark_flag": 0,
+  "backdrop_type": 2,
+  "title_line": {
+    "y": 19,
+    "x0": 401,
+    "x1": 801,
+    "distinct": 6,
+    "first": "#F3F3F5",
+    "last": "#F3F2F8",
+    "min_luma": 242.4,
+    "max_luma": 243.1,
+    "sample": [
+      "#F3F3F5",
+      "#F3F3F5",
+      "#F3F2F6",
+      "#F3F2F6",
+      "#F3F2F7",
+      "#F3F2F7",
+      "#F3F2F7",
+      "#F3F2F8"
+    ],
+    "mean_luma": 0.952,
+    "polarity": "light"
+  },
+  "sidebar_line": {
+    "y": 858,
+    "x0": 16,
+    "x1": 213,
+    "distinct": 9,
+    "first": "#ABAAAB",
+    "last": "#AFA8AD",
+    "min_luma": 169.4,
+    "max_luma": 170.6,
+    "sample": [
+      "#ABAAAB",
+      "#ABAAAB",
+      "#ACAAAC",
+      "#ACAAAC",
+      "#ACA9AC",
+      "#ADA9AC",
+      "#ADA8AC",
+      "#AEA8AC",
+      "#AFA8AD"
+    ],
+    "mean_luma": 0.667,
+    "polarity": "light"
+  },
+  "near_black_ratio": 0.0,
+  "image": "native-v4-quit-light-9-settled.webp"
+}
