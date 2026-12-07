@@ -14,7 +14,7 @@
 //! non-Windows platforms do nothing.
 
 use gpui_kit::component::Theme;
-use gpui_kit::{App, Context, Global, Subscription, Task, Window};
+use gpui_kit::{App, Context, Global, Subscription, Window};
 use std::rc::Rc;
 
 /// The moment at which the application writes its window dark-mode flag.
@@ -116,36 +116,20 @@ pub fn on_activation(window: &Window, cx: &App) {
     }
 }
 
-/// Wakes the settings watcher; cloneable and sendable to any thread.
-#[derive(Clone)]
-pub struct SettingsNotifier(tokio::sync::mpsc::UnboundedSender<()>);
-
-impl SettingsNotifier {
-    /// Report a system settings change; the write happens on the window's
-    /// foreground task.
-    pub fn notify(&self) {
-        // 接收端随窗口关闭而结束时，丢弃通知即可。
-        let _ = self.0.send(());
-    }
+/// System settings-change handler: write after a burst of `UISettings`
+/// colour or transparency-effects changes, delivered by
+/// [`crate::system_settings::watch`] on the window's foreground task.
+pub fn on_settings_change(window: &Window, cx: &App) {
+    sync(Moment::SettingsChange, window, cx);
 }
 
 /// The window hooks that keep the dark-mode flag on the application value:
-/// system appearance, activation and system settings changes. Dropping it
-/// unsubscribes all three.
+/// system appearance and activation. Dropping it unsubscribes both. System
+/// settings changes arrive through the shell's single settings source, which
+/// calls [`on_settings_change`].
 pub struct WindowSync {
-    notifier: SettingsNotifier,
     _appearance: Subscription,
     _activation: Subscription,
-    _settings_task: Task<()>,
-    _settings_source: Option<platform::SettingsSource>,
-}
-
-impl WindowSync {
-    /// The notifier the system settings subscription uses; tests drive it
-    /// directly.
-    pub fn settings_notifier(&self) -> SettingsNotifier {
-        self.notifier.clone()
-    }
 }
 
 /// Attach the dark-mode hooks to `window`. Register them after the view's own
@@ -156,42 +140,16 @@ pub fn attach<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> WindowSyn
         cx.observe_window_appearance(window, |_, window, cx| on_system_appearance(window, cx));
     let activation =
         cx.observe_window_activation(window, |_, window, cx| on_activation(window, cx));
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let settings_task = cx.spawn_in(window, async move |_, cx| {
-        while receiver.recv().await.is_some() {
-            // 同一批系统事件只写一次。
-            while receiver.try_recv().is_ok() {}
-            let written = cx.update(|window, cx| {
-                sync(Moment::SettingsChange, window, cx);
-            });
-            if written.is_err() {
-                break;
-            }
-        }
-    });
-    let notifier = SettingsNotifier(sender);
-    let settings_source = match platform::SettingsSource::subscribe(window, notifier.clone()) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("CCR window dark mode: settings subscription failed: {error}");
-            None
-        }
-    };
     WindowSync {
-        notifier,
         _appearance: appearance,
         _activation: activation,
-        _settings_task: settings_task,
-        _settings_source: settings_source,
     }
 }
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{SettingsNotifier, WriteError};
+    use super::WriteError;
     use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle};
-    use windows::Foundation::TypedEventHandler;
-    use windows::UI::ViewManagement::UISettings;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::core::BOOL;
@@ -233,86 +191,15 @@ mod platform {
         }
         .map_err(|error| WriteError::Platform(error.to_string()))
     }
-
-    /// `UISettings.ColorValuesChanged` and `AdvancedEffectsEnabledChanged`,
-    /// both raised on a background thread and forwarded to the notifier.
-    pub(crate) struct SettingsSource {
-        settings: UISettings,
-        colors: i64,
-        effects: i64,
-    }
-
-    impl SettingsSource {
-        /// Subscribe for a native window only: the test platform must not
-        /// receive real system events on a background thread.
-        pub(super) fn subscribe(
-            window: &gpui_kit::Window,
-            notifier: SettingsNotifier,
-        ) -> Result<Option<Self>, String> {
-            if !matches!(hwnd(window), Ok(Some(_))) {
-                return Ok(None);
-            }
-            Self::register(notifier)
-                .map(Some)
-                .map_err(|error| error.to_string())
-        }
-
-        fn register(notifier: SettingsNotifier) -> windows::core::Result<Self> {
-            let settings = UISettings::new()?;
-            let on_colors = notifier.clone();
-            let colors = settings.ColorValuesChanged(&TypedEventHandler::new(move |_, _| {
-                on_colors.notify();
-                Ok(())
-            }))?;
-            let effects = match settings.AdvancedEffectsEnabledChanged(&TypedEventHandler::new(
-                move |_, _| {
-                    notifier.notify();
-                    Ok(())
-                },
-            )) {
-                Ok(token) => token,
-                Err(error) => {
-                    let _ = settings.RemoveColorValuesChanged(colors);
-                    return Err(error);
-                }
-            };
-            Ok(Self {
-                settings,
-                colors,
-                effects,
-            })
-        }
-    }
-
-    impl Drop for SettingsSource {
-        fn drop(&mut self) {
-            // 退订失败无可恢复动作；对象释放后事件也不再投递。
-            let _ = self.settings.RemoveColorValuesChanged(self.colors);
-            let _ = self
-                .settings
-                .RemoveAdvancedEffectsEnabledChanged(self.effects);
-        }
-    }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    use super::{SettingsNotifier, WriteError};
+    use super::WriteError;
 
     /// Only Windows has a DWM dark-mode flag.
     pub(super) fn write(_window: &gpui_kit::Window, _dark: bool) -> Result<(), WriteError> {
         Ok(())
-    }
-
-    pub(crate) struct SettingsSource;
-
-    impl SettingsSource {
-        pub(super) fn subscribe(
-            _window: &gpui_kit::Window,
-            _notifier: SettingsNotifier,
-        ) -> Result<Option<Self>, String> {
-            Ok(None)
-        }
     }
 }
 

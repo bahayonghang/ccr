@@ -7,6 +7,7 @@ pub mod material;
 pub mod probe;
 pub mod runtime;
 pub mod shell;
+pub mod system_settings;
 pub mod theme;
 
 use ccr_app::runtime::{Completion, TaskEvent};

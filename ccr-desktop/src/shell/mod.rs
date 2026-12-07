@@ -17,6 +17,8 @@ pub(crate) mod semantics;
 mod settings;
 mod sidebar;
 mod status;
+#[cfg(test)]
+mod system_settings_tests;
 pub(crate) mod window_state;
 use crate::{
     app::ConfigurationApp,
@@ -162,6 +164,7 @@ pub struct Shell {
     _material_requery: [Subscription; 2],
     /// DWM 明暗写入钩子（#328），注册在外壳自身外观观察者之后。
     _dark_mode: theme::dark_mode::WindowSync,
+    _system_settings: crate::system_settings::SettingsWatch,
 }
 
 impl Shell {
@@ -242,7 +245,8 @@ impl Shell {
                 this.focus_main(window, cx);
             }
         });
-        // 与上面的外壳观察者分开：透明效果的重新查询只依赖激活与系统设置变化。
+        // 材质重新查询（R1 高对比度与系统透明效果）：窗口激活、系统明暗变化，
+        // 以及下方 system_settings 的系统设置变化；与上面的外壳观察者分开登记。
         let material_requery = [
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -255,6 +259,11 @@ impl Shell {
         ];
         // 必须晚于上面的外观观察者：跟随系统时先重套主题，再写 DWM 明暗。
         let dark_mode = theme::dark_mode::attach(window, cx);
+        // 唯一的系统设置源：同一批事件先重新解析材质，再写 DWM 明暗。
+        let system_settings = crate::system_settings::watch(window, cx, |this, window, cx| {
+            this.requery_material(window, cx);
+            theme::dark_mode::on_settings_change(window, cx);
+        });
         let remote = cx.new(|cx| {
             crate::features::environments::remote::RemoteView::new(services.clone(), window, cx)
         });
@@ -371,6 +380,7 @@ impl Shell {
             _activation: activation,
             _material_requery: material_requery,
             _dark_mode: dark_mode,
+            _system_settings: system_settings,
         };
         let lens: gpui_kit::AnyView = shell.lens_bar.clone().into();
         shell

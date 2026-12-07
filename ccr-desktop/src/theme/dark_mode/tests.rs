@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::{Moment, WindowSync, Write, attach, install_sink, platform};
+use super::{Moment, WindowSync, Write, attach, install_sink, on_settings_change, platform};
+use crate::system_settings::{self, SettingsWatch};
 use crate::theme::{self, Preference};
 use gpui_kit::{
     AnyWindowHandle, AppContext, Context, Decorations, IntoElement, Render, TestAppContext, Window,
@@ -10,7 +11,8 @@ use std::{cell::RefCell, rc::Rc};
 
 /// 只挂明暗钩子的最小视图：不经过外壳，只验证时机与写入值。
 struct Harness {
-    sync: WindowSync,
+    _sync: WindowSync,
+    settings: SettingsWatch,
 }
 
 impl Render for Harness {
@@ -42,7 +44,10 @@ fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, gpui_kit::Entity<Harness>)
     cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| Harness {
-                sync: attach(window, cx),
+                _sync: attach(window, cx),
+                settings: system_settings::watch(window, cx, |_, window, cx| {
+                    on_settings_change(window, cx)
+                }),
             })
         })
         .unwrap()
@@ -152,7 +157,7 @@ fn settings_changes_write_on_the_foreground_once_per_burst(cx: &mut TestAppConte
     .unwrap();
     cx.run_until_parked();
     drain(&log);
-    let notifier = harness.read_with(cx, |harness, _| harness.sync.settings_notifier());
+    let notifier = harness.read_with(cx, |harness, _| harness.settings.notifier());
     // 真实事件来自后台线程；测试调度器要求确定性，这里在测试线程连发三次。
     notifier.notify();
     notifier.notify();
@@ -173,7 +178,7 @@ fn settings_changes_write_on_the_foreground_once_per_burst(cx: &mut TestAppConte
 fn closing_the_window_ends_the_settings_writer(cx: &mut TestAppContext) {
     let log = recorder(cx);
     let (handle, harness) = open(cx);
-    let notifier = harness.read_with(cx, |harness, _| harness.sync.settings_notifier());
+    let notifier = harness.read_with(cx, |harness, _| harness.settings.notifier());
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();

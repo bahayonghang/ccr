@@ -93,7 +93,7 @@ fn shell_writes_the_app_mode_before_the_first_frame_and_at_every_moment(cx: &mut
     assert_eq!(drain(&log), [write(Moment::Activation, true)]);
 
     // 系统设置变化。
-    let notifier = shell.read_with(cx, |shell, _| shell._dark_mode.settings_notifier());
+    let notifier = shell.read_with(cx, |shell, _| shell._system_settings.notifier());
     notifier.notify();
     cx.run_until_parked();
     assert_eq!(drain(&log), [write(Moment::SettingsChange, true)]);
