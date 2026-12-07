@@ -2292,7 +2292,15 @@ fn count_heat_quads_in_weeks(
                 && quad.bounds.top().as_f32() >= min_y
                 && quad.bounds.bottom().as_f32() <= max_y
         })
-        .count()
+        // gpui-pre 0.3.15 把圆角色块拆成内部矩形与四条遮罩边带，每条边带保留整格 bounds；按格子原点去重计数。
+        .map(|quad| {
+            (
+                quad.bounds.origin.x.as_f32().to_bits(),
+                quad.bounds.origin.y.as_f32().to_bits(),
+            )
+        })
+        .collect::<std::collections::HashSet<_>>()
+        .len()
 }
 
 fn has_heat_quad_at(

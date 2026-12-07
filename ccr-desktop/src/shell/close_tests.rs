@@ -561,7 +561,8 @@ fn close_request_requires_confirmation_and_cancel_preserves_window(cx: &mut Test
         assert!(!visual.simulate_close());
         visual.update(|window, cx| {
             window.render_frame(cx);
-            window.press("tab", cx);
+            // kit 0.12 的对话框在重开的首帧即把初始焦点放在安全的取消按钮上。
+            assert_eq!(window.find("cancel").focused(), Some(true));
             window.press("tab", cx);
             assert_eq!(window.find("ok").focused(), Some(true));
             window.simulate_next_frame(cx);

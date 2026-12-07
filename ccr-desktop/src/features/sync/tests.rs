@@ -1034,6 +1034,16 @@ async fn asset_transfers_keep_scope_and_report_real_loopback_results(cx: &mut Te
         if all {
             window.click("sync-assets-all", cx);
         } else {
+            // gpui-pre 0.3.15 下五行转移报告会把条目详情推到视口下方；像用户一样先滚到可见位置再点击。
+            let details = window.find("sync-asset-details-claude-settings");
+            if !details.visible() {
+                let overflow = details.bounds().bottom() - window.viewport_size().height + px(16.);
+                window.scroll(
+                    "sync-page",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -overflow)),
+                    cx,
+                );
+            }
             window.click("sync-asset-details-claude-settings", cx);
             window.render_frame(cx);
             window.click(("sync-asset", 1usize), cx);

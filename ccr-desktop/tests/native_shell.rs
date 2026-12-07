@@ -505,7 +505,9 @@ fn navigation_clears_converter_plaintext_and_acknowledgement(cx: &mut TestAppCon
     cx.update_window(handle,|_,window,cx|{
         window.render_frame(cx);window.click("nav-mcp-manager",cx);window.click("tool-converter",cx);window.click("converter-acknowledge",cx);
         let input=gpui_kit::base::test_support::snapshots(window).into_iter().find(|node|node.label()==Some("Source configuration")).unwrap_or_else(||panic!("source input"));
-        window.click(input.path().last().cloned().unwrap_or_else(||panic!("input identity")),cx);
+        // kit 0.12 起输入框的可观测节点统一为 `input-state`，以所属 View 作为唯一作用域。
+        let input_view=input.path().len().checked_sub(2).and_then(|ix|input.path().get(ix)).cloned().unwrap_or_else(||panic!("input identity"));
+        window.within(input_view).click("input-state",cx);
         window.input("{\"mcpServers\":{\"fixture\":{\"command\":\"fixture-command\",\"env\":{\"KEY\":\"converter-secret-sentinel\"}}}}",cx);
         window.click("converter-run",cx);window.click("nav-claude-code",cx);
         window.click("nav-mcp-manager",cx);window.click("tool-converter",cx);assert!(window.find("converter-acknowledge").visible());
@@ -670,21 +672,17 @@ fn opaque_surface_quads_preserve_the_paper_corners(cx: &mut TestAppContext) {
                 let material =
                     ccr_gpui::theme::material(Theme::global(cx).mode, window.viewport_size());
                 let radius = ccr_gpui::theme::SHEET_RADIUS * scale;
-                let paper = quads
-                    .iter()
-                    .find(|quad| {
-                        quad.background == gpui_kit::Background::from(material.sheet)
-                            && quad.bounds.size.width.as_f32() > 500. * scale
-                            && quad.bounds.size.height.as_f32() > 100. * scale
-                    })
-                    .unwrap_or_else(|| panic!("painted paper on {page}"));
-                let sidebar = quads
-                    .iter()
-                    .find(|quad| {
-                        quad.background == gpui_kit::Background::from(material.chrome)
-                            && quad.bounds.size.height.as_f32() > 100. * scale
-                    })
-                    .unwrap_or_else(|| panic!("painted sidebar on {page}"));
+                let paper = shaped_quad(&quads, |quad| {
+                    quad.background == gpui_kit::Background::from(material.sheet)
+                        && quad.bounds.size.width.as_f32() > 500. * scale
+                        && quad.bounds.size.height.as_f32() > 100. * scale
+                })
+                .unwrap_or_else(|| panic!("painted paper on {page}"));
+                let sidebar = shaped_quad(&quads, |quad| {
+                    quad.background == gpui_kit::Background::from(material.chrome)
+                        && quad.bounds.size.height.as_f32() > 100. * scale
+                })
+                .unwrap_or_else(|| panic!("painted sidebar on {page}"));
                 // 侧栏 chrome 与纸面 sheet 并列（不嵌套玻璃），共同组成 20px 圆角框架。
                 assert!(material.sheet.a < 1. && material.chrome.a < 1.);
                 assert!(
@@ -706,17 +704,14 @@ fn opaque_surface_quads_preserve_the_paper_corners(cx: &mut TestAppContext) {
                     "status background covers paper bottom corners on {page}"
                 );
                 if page == "nav-claude-code" {
-                    let reading = quads
-                        .iter()
-                        .find(|quad| {
-                            quad.background
-                                == gpui_kit::Background::from(Theme::global(cx).background)
-                                && quad.bounds.size.width.as_f32() > 500. * scale
-                                && quad.bounds.size.height.as_f32() > 100. * scale
-                                // 侧栏已移出纸面，阅读面从纸面左缘开始。
-                                && quad.bounds.origin.x >= paper.bounds.origin.x
-                        })
-                        .unwrap_or_else(|| panic!("painted configurations"));
+                    let reading = shaped_quad(&quads, |quad| {
+                        quad.background == gpui_kit::Background::from(Theme::global(cx).background)
+                            && quad.bounds.size.width.as_f32() > 500. * scale
+                            && quad.bounds.size.height.as_f32() > 100. * scale
+                            // 侧栏已移出纸面，阅读面从纸面左缘开始。
+                            && quad.bounds.origin.x >= paper.bounds.origin.x
+                    })
+                    .unwrap_or_else(|| panic!("painted configurations"));
                     assert!(reading.corner_radii.top_right.as_f32() > 0.);
                 }
             }
@@ -4049,10 +4044,15 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
             "{viewport_tag} {mode:?}: version line missing CCR prefix"
         );
         let dock_scaled = dock.scale(scale);
+        let border = Theme::global(cx).sidebar_border;
         let has_settings_hairline = quads.iter().any(|quad| {
             quad.bounds == dock_scaled
-                && quad.border_widths.top.as_f32() >= 0.5 * scale
-                && quad.border_color == Theme::global(cx).sidebar_border
+                && ((quad.border_widths.top.as_f32() >= 0.5 * scale && quad.border_color == border)
+                    // gpui-pre 0.3.15 把实色直角边框拆成以边框色填充、按边带遮罩的整框 quad。
+                    || (quad.background == gpui_kit::Background::from(border)
+                        && quad.content_mask.bounds.top() == dock_scaled.top()
+                        && quad.content_mask.bounds.size.height.as_f32() >= 0.5 * scale
+                        && quad.content_mask.bounds.size.height.as_f32() <= 2.5 * scale))
         });
         assert!(
             has_settings_hairline,
@@ -4152,4 +4152,23 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
         .unwrap_or_else(|e| panic!("sidebar group headings {viewport_tag}: {e}"));
     }
     owner.shutdown();
+}
+
+/// gpui-pre 0.3.15 把圆角 quad 拆成去圆角的遮罩内部与四条保留原圆角的边带；
+/// 取匹配片段中圆角最大的一块，代表元素实际绘制的形状。
+fn shaped_quad(
+    quads: &[gpui_kit::Quad],
+    matches: impl Fn(&gpui_kit::Quad) -> bool,
+) -> Option<&gpui_kit::Quad> {
+    let radius = |quad: &gpui_kit::Quad| {
+        let corners = &quad.corner_radii;
+        corners.top_left.as_f32()
+            + corners.top_right.as_f32()
+            + corners.bottom_left.as_f32()
+            + corners.bottom_right.as_f32()
+    };
+    quads
+        .iter()
+        .filter(|quad| matches(quad))
+        .max_by(|a, b| radius(a).total_cmp(&radius(b)))
 }
