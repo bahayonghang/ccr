@@ -4,6 +4,8 @@
 //! transparency preference decide one [`MaterialPlan`], which in turn decides
 //! the window background, the root fill and the token chain together.
 
+pub mod system;
+
 /// First Windows build whose DWM supports `DWMWA_SYSTEMBACKDROP_TYPE`
 /// (Windows 11 22H2).
 pub const MICA_MIN_BUILD: u32 = 22621;

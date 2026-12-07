@@ -45,6 +45,19 @@ ccr-core = { path = "../crates/ccr-core" }
 ccr-skills = { path = "../crates/ccr-skills" }
 gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 
+# Documented system queries for the window material (RtlGetVersion,
+# SPI_GETHIGHCONTRAST, UISettings.AdvancedEffectsEnabled). Same 0.62.2 family as
+# gpui-pre-windows; never a second `windows` version in the Windows build graph.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "=0.62.2", default-features = false, features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+    "UI_ViewManagement",
+] }
+
 [dev-dependencies]
 ccr-checkin = { path = "../crates/ccr-checkin", features = ["test-support"] }
 sha2 = "=0.11.3"
