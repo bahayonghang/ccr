@@ -118,6 +118,23 @@ pub enum MaterialReason {
     DiagnosticsSkipMaterial,
 }
 
+impl MaterialReason {
+    /// Whether a system condition (R1 rows 1–4) or the diagnostics switch
+    /// forces an opaque window whatever the in-app preference says.
+    pub fn overrides_preference(self) -> bool {
+        matches!(
+            self,
+            Self::NotWindows
+                | Self::BuildUnknown
+                | Self::BuildBelowMica
+                | Self::HighContrastUnknown
+                | Self::HighContrast
+                | Self::DirectCompositionDisabled
+                | Self::DiagnosticsSkipMaterial
+        )
+    }
+}
+
 /// A resolved plan and the rule that produced it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaterialDecision {
@@ -214,20 +231,40 @@ pub fn plan(cx: &App) -> MaterialPlan {
     state(cx).map_or(MaterialPlan::Opaque, |state| state.decision.plan)
 }
 
+/// Fixed system conditions that replace the platform query.
+#[derive(Clone, Copy)]
+struct FixedSystem(SystemConditions);
+
+impl Global for FixedSystem {}
+
+/// Make every later [`decide`] read `conditions` instead of querying the
+/// platform, so headless tests drive the R1 table independently of the host.
+pub fn use_fixed_system(conditions: SystemConditions, cx: &mut App) {
+    cx.set_global(FixedSystem(conditions));
+}
+
 /// Query the system, resolve `preference` and apply the diagnostics switch.
-pub fn decide(preference: TransparencyPreference) -> MaterialDecision {
+pub fn decide(preference: TransparencyPreference, cx: &App) -> MaterialDecision {
+    let system = cx
+        .try_global::<FixedSystem>()
+        .map_or_else(system::query, |fixed| fixed.0);
     with_diagnostics(
-        resolve(system::query(), preference),
+        resolve(system, preference),
         crate::frame_diagnostics::skip_material(),
     )
+}
+
+/// Resolve `preference` and install the result before a window opens, so the
+/// first frame already has the right background, root fill and tokens.
+pub fn prepare(preference: TransparencyPreference, cx: &mut App) {
+    install(decide(preference, cx), preference, cx);
 }
 
 /// Register the root fill and install the process material. Call once after
 /// the Kit and the application theme are initialized, before opening windows.
 pub fn init(cx: &mut App) {
     gpui_kit::base::Root::register_plugin(cx, root::MaterialRoot::new);
-    let preference = TransparencyPreference::default();
-    install(decide(preference), preference, cx);
+    prepare(TransparencyPreference::default(), cx);
 }
 
 /// Install `decision` as the process material and its token chain. Open
@@ -252,7 +289,7 @@ pub fn refresh(
     cx: &mut App,
 ) -> MaterialDecision {
     let previous = plan(cx);
-    let decision = decide(preference);
+    let decision = decide(preference, cx);
     install(decision, preference, cx);
     if decision.plan != previous {
         // Opaque 分支不会回写 DWM 背板类型；不透明时根节点铺实色 window-bg 覆盖。
@@ -533,6 +570,32 @@ mod tests {
         // 已是不透明时保留真实原因，便于诊断输出解释窗口为何不透明。
         let opaque = resolve(capable(), TransparencyPreference::Off);
         assert_eq!(with_diagnostics(opaque, true), opaque);
+    }
+
+    #[test]
+    fn only_system_rows_and_diagnostics_override_the_preference() {
+        let overriding = [
+            MaterialReason::NotWindows,
+            MaterialReason::BuildUnknown,
+            MaterialReason::BuildBelowMica,
+            MaterialReason::HighContrastUnknown,
+            MaterialReason::HighContrast,
+            MaterialReason::DirectCompositionDisabled,
+            MaterialReason::DiagnosticsSkipMaterial,
+        ];
+        for reason in overriding {
+            assert!(reason.overrides_preference(), "{reason:?}");
+        }
+        // 第 5–9 行由用户的选择（或其跟随的系统开关）决定，不算“强制”。
+        for reason in [
+            MaterialReason::AppOff,
+            MaterialReason::AppOn,
+            MaterialReason::SystemTransparencyOff,
+            MaterialReason::SystemTransparencyOn,
+            MaterialReason::SystemTransparencyUnknown,
+        ] {
+            assert!(!reason.overrides_preference(), "{reason:?}");
+        }
     }
 
     #[test]
