@@ -40,3 +40,22 @@
 - N3、N4，以及 N8 的系统明暗子步骤：需要更改系统设置，本轮未获授权，未改动任何系统设置。
 - 高对比度或透明效果在 CCR 保持前台时变化（GPUI 不转发对应的 `WM_SETTINGCHANGE`，DESIGN Known Gaps 已记录）。
 - 其他 DPI；macOS / Linux。
+
+## 复检（w4fix，2026-12-07）
+
+修正分支 `slice/gpui-mica-w4fix` @ `6b778d51` 的 release `ccr-gpui.exe`，SHA-256 `1233dae6df8f59f754020613a85c95ed496ea3ca2a78c05ca5982587a7e3592f`（`just desktop-ci` 构建）。宿主与 fixture 同上（build 26300、120 DPI、系统深色、透明效果开启、高对比度关闭；合成 fixture，`CCR_FIXTURE_SETTINGS=1`）。采集：编排笔记 `tools\w4fix.py`（仓库外，复用 `w4.py`）。轨 B：每次截图前确认前台且无遮挡，悬停点先确认属于 CCR 窗口；本项不发送键盘输入。
+
+修正内容：应用注册 `src/assets.rs` 的 `AppAssets`（Kit 默认图标包 + `icon_assets!` 选入的 `CircleQuestionMark`、`Layers`、`Lock`、`Server`）；`tests/icon_assets.rs` 扫描 `src/**/*.rs` 的全部 `IconName::`，要求注册的资源源能读出 SVG（修正前该测试正好报这四个缺失）。
+
+判定方法：在 UIA 矩形内按布局取 16 逻辑 px 图标框（选项：边框 2 + 内边距 12 + 勾号槽 16 + 间距 8；设置分页：边框 2 + 内边距 16；“命令帮助”按钮取 6–34 逻辑 px），统计与框边中位亮度相差 > 40 的“墨迹”像素；图标为空白时该值接近 0。
+
+| 项 | 判定 | 要点 | 证据 |
+| --- | --- | --- | --- |
+| 透明效果“开启”（`Layers`），浅 / 深 | **通过** | 墨迹像素 106 / 113；对照“跟随系统”164、“关闭”96。三枚选项都有图标，“跟随系统”为唯一 Toggle On | [浅裁剪](native-recheck-d1-transparency-options-light.webp) · [深裁剪](native-recheck-d1-transparency-options-dark.webp) · [浅整窗](native-recheck-d1-settings-light.webp) · [深整窗](native-recheck-d1-settings-dark.webp) |
+| 设置分页“执行环境”（`Server`），浅 / 深 | **通过** | 墨迹像素 184 / 184；对照“外观”96 / 96 | [浅裁剪](native-recheck-d1-settings-tabs-light.webp) · [深裁剪](native-recheck-d1-settings-tabs-dark.webp) |
+| 命令页“命令帮助”（`CircleQuestionMark`），浅 / 深 | **通过** | 按钮在 fixture 中渲染（UIA `[1319,312,110,35]`）；墨迹像素 149 / 149 | [浅裁剪](native-recheck-d1-command-help-light.webp) · [深裁剪](native-recheck-d1-command-help-dark.webp) · [浅整窗](native-recheck-d1-commands-light.webp) · [深整窗](native-recheck-d1-commands-dark.webp) |
+| 退出 | **通过** | 四次运行 Alt+F4 退出码均为 0，日志无 panic | [native-recheck-summary.json](native-recheck-summary.json) |
+
+每张整窗截图的同名 `.json` 记录轨道、DPI、客户区、前台与无遮挡标志、attr 20 / 38（浅 0 / 2，深 1 / 2）。
+
+未验证：任务页 `Lock` 图标只在命令运行被阻止时出现，本 fixture 不渲染，原生未看到；它与另外三个图标走同一 `AppAssets` 路径，由 `tests/icon_assets.rs` 覆盖资源可读。
