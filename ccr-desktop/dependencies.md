@@ -1,5 +1,8 @@
 # Direct dependency decision — 2026-10-17
 
+> The Kit version, features and MSRV below were superseded on 2026-12-07; see
+> [GPUI Kit 0.12.0 upgrade](#gpui-kit-0120-upgrade--2026-12-07).
+
 Checked the official [crates.io API](https://crates.io/api/v1/crates/gpui-kit) on the implementation day.
 `max_stable_version` and `newest_version` both returned **0.7.3**, published
 2026-10-12, not yanked, Apache-2.0. Raw registry response is retained at
@@ -63,33 +66,37 @@ no manifest pin or permanent resolver override was added. Only newly needed
 shared-domain dependencies were resolved. Final `--locked` Windows metadata
 passes; native and platform acceptance are recorded separately.
 
-## Windows accessibility adapter exception — 2026-10-18
+## Windows accessibility adapter exception — 2026-10-18 (updated 2026-12-07)
 
-Only this independent desktop workspace patches `accesskit_windows` **0.34.0**
-to `vendor/accesskit_windows`. Its edition 2024, MSRV **1.85**, public API,
+Only this independent desktop workspace patches `accesskit_windows` **0.35.3**
+to `vendor/accesskit_windows`. Its edition 2024, MSRV **1.87**, public API,
 features and dependency requirements remain unchanged. Registry archive SHA-256:
-`106c2b961215864d1c2e703ee63269c25c4e80a577ffb2c1017b9c17dcdf83a1`.
+`2cf48dbd04039df6029473f97881c7302010896ff48fa1d967422f312f44a12c`.
 The crate's own VCS metadata pins upstream commit
-`c88605b96d04431f9c3c792464a0f2f253480e94`, `platforms/windows`.
+`6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8`, `adapters/windows`.
 MIT, Apache-2.0 and Chromium-derived license notices are retained in the vendor directory.
 
-The selected GPUI Windows 0.3.9 family requires the compatible `0.34` adapter.
-The official crates.io API was rechecked on 2026-10-18: latest stable is 0.35.1,
-and the only non-yanked compatible `0.34.*` release is 0.34.0 (declared MSRV 1.85).
-Raw response: `outputs/desktop/services/accesskit-close/accesskit-windows-registry.json`.
-Upstream 0.35.1 is a newer candidate with changed AccessKit dependencies; its
-changelog does not establish a fix, and inspected upstream main still unwraps
-`ClientToScreen`. Exact findings and sources are in task 02
-`research/native-close-race.md`. The local exception fixes the actual invalid-HWND
-panic observed during Alt+F4: fallible coordinate conversion propagates
-`UIA_E_ELEMENTNOTAVAILABLE` through four existing provider methods, retaining
-normal accessibility rather than disabling it. No made-up coordinates or panic
-catch is used in production. `vendor/accesskit_windows/CCR-PATCH.md` records the
-source, focused diff and reproducible no-window test gate.
+The selected GPUI Windows 0.3.15 family requires the compatible `0.35` adapter.
+The official crates.io API was rechecked on 2026-12-07: latest stable is 0.35.3
+(published 2026-12-06, not yanked, declared MSRV 1.87). Upstream 0.35.3 and
+upstream `main` at the pinned commit still unwrap `ClientToScreen`, so the
+exception is carried forward with identical semantics. The local exception fixes
+the actual invalid-HWND panic observed during Alt+F4: fallible coordinate
+conversion propagates `UIA_E_ELEMENTNOTAVAILABLE` through four existing provider
+methods, retaining normal accessibility rather than disabling it. No made-up
+coordinates or panic catch is used in production.
+`vendor/accesskit_windows/CCR-PATCH.md` records the source, focused diff, version
+history and reproducible no-window test gate.
 
-Only the adapter lock entry changes from registry checksum to a repository path;
-all other locked package versions/sources/dependency lists remain unchanged.
+Only the adapter lock entry changes from registry checksum to a repository path.
+The registry `accesskit_windows 0.34.0` entry remains in the lock only as the
+dependency of the optional, unselected GPUI Fast Windows backend; it is not built.
 Root CLI and Tauri workspaces do not inherit this `[patch.crates-io]` entry.
+
+History: from 2026-10-18 to 2026-12-07 the exception pinned 0.34.0 (upstream
+`c88605b96d04431f9c3c792464a0f2f253480e94`, `platforms/windows`, MSRV 1.85) for
+the GPUI Windows 0.3.9 family; task 02 `research/native-close-race.md` holds the
+original failure evidence.
 
 ## Command favorites/history domain reuse — 2026-10-18
 
@@ -161,3 +168,31 @@ it adds no image/network library or runtime asset lookup. These are existing
 MIT repository brand outputs; the canonical input/generator ownership stays
 with `branding/icon-source.png` and `ccr-ui/scripts/generate_icons.py`.
 Native taskbar/window appearance remains separate from build evidence.
+
+## GPUI Kit 0.12.0 upgrade — 2026-12-07
+
+#325 (spec #324) moves the only GPUI facade to `gpui-kit =0.12.0`. The official
+crates.io API returned `max_stable_version` = `newest_version` = **0.12.0**
+(published 2026-11-30, not yanked, Apache-2.0, `rust_version: null`).
+
+| Direct dependency | Selected | Features | Reason |
+| --- | --- | --- | --- |
+| gpui-kit (normal) | =0.12.0 | default-features=false; gpui-pre, component, assets, x11 | Same single facade. Since 0.10 the backend and Linux X11 are explicit features, so they are now named rather than inherited from defaults; `web-threads` stays off. |
+| gpui-kit (dev) | =0.12.0 | the same plus test-support | Kit headless control tests. |
+
+Kit 0.12.0 pins the gpui-pre **0.3.15** family (`gpui-pre`, `gpui-pre-windows`,
+`gpui-pre-platform`, Linux `gpui-pre-linux` with `x11rb`) and Base / Component /
+Assets **0.12.0**. The lock was refreshed with `cargo update -p gpui-kit` only;
+other direct dependencies are unchanged. The lock grows from 1012 to 1025
+packages (35 package names added, 13 removed). The Windows normal graph has a
+single `windows` / `windows-core` 0.62.2 family, and `cargo tree -i gpui-fast`
+selects nothing; GPUI Fast packages appear only as unselected optional lock entries.
+
+Toolchain / MSRV: gpui-pre 0.3.15 (`gpui-pre-macros`, `gpui-pre-linux`) calls
+`str::trim_prefix`, which is stable only from Rust 1.100; 1.98 and 1.99 fail with
+E0658. This independent workspace therefore pins `rust-toolchain.toml` to
+**1.100.1** and declares `rust-version = "1.100"`. The repository root CLI / Tauri
+toolchain remains 1.98.0. A real `cargo +1.100 check` on Linux/macOS was not run.
+
+API migration notes and the source probe for the following Mica tickets are in
+[`../.trellis/research/gpui-mica-324/upgrade-probe.md`](../.trellis/research/gpui-mica-324/upgrade-probe.md).

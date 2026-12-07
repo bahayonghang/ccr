@@ -82,8 +82,10 @@ Linux doctor 同时检查 `xkbcommon` 和 `xkbcommon-x11` 的 pkg-config 开发�
 
 doctor 只读检查工具与 Cargo 路径；Windows 的链接器/SDK 由实际构建验证，GPU 必须
 启动原生窗口验证。它不安装系统软件，不将打印的先决条件清单计为已验证。
-项目遵循仓库 Rust 1.98.0 开发工具链，声明 MSRV 1.95；详见
-[依赖选择与验证](dependencies.md)。
+GPUI 栈为 `gpui-kit 0.12.0`（精确解析 `gpui-pre` / `gpui-pre-windows 0.3.15`），Windows
+无障碍适配器为打补丁的 `accesskit_windows 0.35.3`。gpui-pre 0.3.15 需要 Rust 1.100 才稳定的 API，
+因此本独立 workspace 由 `ccr-desktop/rust-toolchain.toml` 固定 Rust 1.100.1、声明 MSRV 1.100；
+仓库根 CLI / Tauri 仍使用 1.98.0。详见[依赖选择与验证](dependencies.md)。
 
 ## 设计与验证
 
