@@ -1,0 +1,2417 @@
+{
+  "host": {
+    "build": 26300,
+    "version": "10.0",
+    "apps_use_light_theme": 0,
+    "system_uses_light_theme": 0,
+    "system_dark": 1,
+    "enable_transparency": 1,
+    "high_contrast_on": false
+  },
+  "idle": {
+    "dark-mica": {
+      "pid": 56860,
+      "theme": "dark",
+      "material": "mica",
+      "frame_diagnostics_env": false,
+      "cursor_parked_at": [
+        1761,
+        112
+      ],
+      "pre": {
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "unobstructed": true,
+        "dark_flag": 1,
+        "backdrop_type": 2,
+        "near_black_ratio": 0.0,
+        "image": "idle-dark-mica-pre.webp",
+        "sidebar_line": {
+          "distinct": 6,
+          "first": "#202020",
+          "mean_luma": 0.125,
+          "polarity": "dark"
+        },
+        "title_line": {
+          "distinct": 3,
+          "first": "#202021",
+          "mean_luma": 0.126,
+          "polarity": "dark"
+        }
+      },
+      "warmup_s": 5.0,
+      "idle": {
+        "window_s": 60.09,
+        "dxgi_present_start_events": 1,
+        "present_times_s_from_session_start": [
+          16.106
+        ],
+        "other_process_present_events": 4285,
+        "foreground_all_samples": true,
+        "foreground_samples": 240,
+        "cursor_moved": []
+      },
+      "control_active": {
+        "window_s": 6.19,
+        "dxgi_present_start_events": 7,
+        "present_times_s_from_session_start": [
+          0.015,
+          0.466,
+          0.498,
+          1.733,
+          2.181,
+          2.214,
+          2.221
+        ],
+        "other_process_present_events": 573,
+        "foreground_all_samples": true,
+        "foreground_samples": 11,
+        "cursor_moved": [
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ]
+        ]
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "pass": true,
+      "idle_wait_s": 0.0
+    },
+    "light-mica": {
+      "pid": 36820,
+      "theme": "light",
+      "material": "mica",
+      "frame_diagnostics_env": false,
+      "cursor_parked_at": [
+        1761,
+        112
+      ],
+      "pre": {
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "unobstructed": true,
+        "dark_flag": 0,
+        "backdrop_type": 2,
+        "near_black_ratio": 0.0,
+        "image": "idle-light-mica-pre.webp",
+        "sidebar_line": {
+          "distinct": 11,
+          "first": "#F4F2F4",
+          "mean_luma": 0.95,
+          "polarity": "light"
+        },
+        "title_line": {
+          "distinct": 6,
+          "first": "#F3F3F5",
+          "mean_luma": 0.952,
+          "polarity": "light"
+        }
+      },
+      "warmup_s": 5.0,
+      "idle": {
+        "window_s": 60.09,
+        "dxgi_present_start_events": 1,
+        "present_times_s_from_session_start": [
+          46.113
+        ],
+        "other_process_present_events": 3940,
+        "foreground_all_samples": true,
+        "foreground_samples": 240,
+        "cursor_moved": []
+      },
+      "control_active": {
+        "window_s": 6.18,
+        "dxgi_present_start_events": 7,
+        "present_times_s_from_session_start": [
+          0.012,
+          0.464,
+          0.496,
+          1.725,
+          2.177,
+          2.213,
+          2.22
+        ],
+        "other_process_present_events": 535,
+        "foreground_all_samples": true,
+        "foreground_samples": 11,
+        "cursor_moved": [
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ]
+        ]
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "pass": true,
+      "idle_wait_s": 30.0
+    },
+    "dark-opaque": {
+      "pid": 20800,
+      "theme": "dark",
+      "material": "opaque",
+      "frame_diagnostics_env": false,
+      "cursor_parked_at": [
+        1761,
+        112
+      ],
+      "pre": {
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "unobstructed": true,
+        "dark_flag": 1,
+        "backdrop_type": 0,
+        "near_black_ratio": 0.0,
+        "image": "idle-dark-opaque-pre.webp",
+        "sidebar_line": {
+          "distinct": 1,
+          "first": "#202020",
+          "mean_luma": 0.125,
+          "polarity": "dark"
+        },
+        "title_line": {
+          "distinct": 3,
+          "first": "#202021",
+          "mean_luma": 0.126,
+          "polarity": "dark"
+        }
+      },
+      "warmup_s": 5.0,
+      "idle": {
+        "window_s": 60.09,
+        "dxgi_present_start_events": 1,
+        "present_times_s_from_session_start": [
+          46.481
+        ],
+        "other_process_present_events": 4124,
+        "foreground_all_samples": true,
+        "foreground_samples": 240,
+        "cursor_moved": []
+      },
+      "control_active": {
+        "window_s": 6.19,
+        "dxgi_present_start_events": 7,
+        "present_times_s_from_session_start": [
+          0.011,
+          0.468,
+          0.499,
+          1.73,
+          2.179,
+          2.217,
+          2.22
+        ],
+        "other_process_present_events": 579,
+        "foreground_all_samples": true,
+        "foreground_samples": 11,
+        "cursor_moved": [
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ]
+        ]
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "pass": true,
+      "idle_wait_s": 30.0
+    },
+    "dark-mica-diag": {
+      "pid": 79316,
+      "theme": "dark",
+      "material": "mica",
+      "frame_diagnostics_env": true,
+      "cursor_parked_at": [
+        1761,
+        112
+      ],
+      "pre": {
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "unobstructed": true,
+        "dark_flag": 1,
+        "backdrop_type": 2,
+        "near_black_ratio": 0.0,
+        "image": "idle-dark-mica-diag-pre.webp",
+        "sidebar_line": {
+          "distinct": 6,
+          "first": "#202020",
+          "mean_luma": 0.125,
+          "polarity": "dark"
+        },
+        "title_line": {
+          "distinct": 3,
+          "first": "#202021",
+          "mean_luma": 0.126,
+          "polarity": "dark"
+        }
+      },
+      "warmup_s": 5.0,
+      "idle": {
+        "window_s": 60.08,
+        "dxgi_present_start_events": 1,
+        "present_times_s_from_session_start": [
+          46.167
+        ],
+        "other_process_present_events": 3925,
+        "foreground_all_samples": true,
+        "foreground_samples": 240,
+        "cursor_moved": []
+      },
+      "control_active": {
+        "window_s": 6.19,
+        "dxgi_present_start_events": 7,
+        "present_times_s_from_session_start": [
+          0.013,
+          0.464,
+          0.495,
+          1.724,
+          2.176,
+          2.214,
+          2.218
+        ],
+        "other_process_present_events": 533,
+        "foreground_all_samples": true,
+        "foreground_samples": 11,
+        "cursor_moved": [
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ],
+          [
+            235,
+            190
+          ]
+        ]
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "frame_timing_lines": [
+        "CCR native frame timing: samples=5 p50=2.93ms p95=9.92ms max=9.92ms",
+        "CCR native frame timing: samples=2 p50=1.39ms p95=1.94ms max=1.94ms",
+        "CCR native frame timing: samples=4 p50=1.43ms p95=3.05ms max=3.05ms",
+        "CCR native frame timing: samples=4 p50=1.25ms p95=5.19ms max=5.19ms",
+        "CCR native frame timing: samples=1 p50=0.88ms p95=0.88ms max=0.88ms"
+      ],
+      "pass": true,
+      "idle_wait_s": 30.0
+    }
+  },
+  "host_end": {
+    "build": 26300,
+    "version": "10.0",
+    "apps_use_light_theme": 0,
+    "system_uses_light_theme": 0,
+    "system_dark": 1,
+    "enable_transparency": 1,
+    "high_contrast_on": false
+  },
+  "wall_before": {
+    "wallpaper": {
+      "available": true,
+      "sha256": "0d778b702a881b667d1590ef8e8c9ae516b83ec652b4ce8dc94a3a85f1d26787",
+      "bytes": 654944
+    },
+    "track": "B",
+    "dpi": 120,
+    "client": [
+      1600,
+      1000
+    ],
+    "foreground_at_grab": true,
+    "unobstructed": true,
+    "dark_flag": 1,
+    "backdrop_type": 2,
+    "near_black_ratio": 0.0,
+    "image": "native-wall-before.webp",
+    "sidebar_line": {
+      "distinct": 6,
+      "first": "#202020",
+      "mean_luma": 0.125,
+      "polarity": "dark"
+    },
+    "title_line": {
+      "distinct": 3,
+      "first": "#202021",
+      "mean_luma": 0.126,
+      "polarity": "dark"
+    },
+    "sidebar_column": {
+      "distinct": 3,
+      "first": "#202020",
+      "last": "#202020",
+      "mean_luma": 0.126
+    },
+    "sidebar_sample": [
+      "#202020",
+      "#202020",
+      "#212021",
+      "#211F21",
+      "#211F21",
+      "#211F21",
+      "#221F21",
+      "#221F21",
+      "#221F21"
+    ],
+    "title_sample": [
+      "#202021",
+      "#202021",
+      "#202021",
+      "#202021",
+      "#202021",
+      "#202022",
+      "#202022",
+      "#202022"
+    ],
+    "close": {
+      "foreground_before_key": true,
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "idle_wait_s": 18.0
+  },
+  "matrix": {
+    "1280-light-mica": {
+      "pid": 26976,
+      "pages": {
+        "overview": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-light-mica-overview.webp",
+          "sidebar_line": {
+            "distinct": 11,
+            "first": "#F4F2F4",
+            "mean_luma": 0.95,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 6,
+            "first": "#F3F3F5",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 5,
+            "first": "#F3F3F3",
+            "last": "#F4F2F4",
+            "mean_luma": 0.952
+          }
+        },
+        "sessions": {
+          "nav": {
+            "name": "Agent 会话",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              250,
+              240,
+              40
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-light-mica-sessions.webp",
+          "sidebar_line": {
+            "distinct": 11,
+            "first": "#F4F2F4",
+            "mean_luma": 0.95,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 6,
+            "first": "#F3F3F5",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 5,
+            "first": "#F3F3F3",
+            "last": "#F4F2F4",
+            "mean_luma": 0.952
+          }
+        },
+        "platform": {
+          "nav": {
+            "name": "Claude Code",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              375,
+              240,
+              40
+            ]
+          },
+          "tab": {
+            "name": "配置方案",
+            "ok": true,
+            "how": "layout fallback (346, 78)",
+            "point": [
+              532,
+              187
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-light-mica-platform.webp",
+          "sidebar_line": {
+            "distinct": 11,
+            "first": "#F4F2F4",
+            "mean_luma": 0.95,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 6,
+            "first": "#F3F3F5",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 5,
+            "first": "#F3F3F3",
+            "last": "#F4F2F4",
+            "mean_luma": 0.952
+          }
+        },
+        "settings": {
+          "nav": {
+            "name": "设置",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              984,
+              240,
+              62
+            ]
+          },
+          "nav_selected": "On",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-light-mica-settings.webp",
+          "sidebar_line": {
+            "distinct": 11,
+            "first": "#F4F2F4",
+            "mean_luma": 0.95,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 6,
+            "first": "#F3F3F5",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 5,
+            "first": "#F3F3F3",
+            "last": "#F4F2F4",
+            "mean_luma": 0.952
+          }
+        },
+        "settings-transparency": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-light-mica-settings-transparency.webp",
+          "sidebar_line": {
+            "distinct": 11,
+            "first": "#F4F2F4",
+            "mean_luma": 0.95,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 6,
+            "first": "#F3F3F5",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 5,
+            "first": "#F3F3F3",
+            "last": "#F4F2F4",
+            "mean_luma": 0.952
+          }
+        }
+      },
+      "status": "当前：Mica 材质。",
+      "toggles": {
+        "跟随系统": "On",
+        "开启": "Off",
+        "关闭": "Off"
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "checks": {
+        "client_matches_size": true,
+        "backdrop_2": true,
+        "dark_flag_matches_app": true,
+        "sidebar_line": true,
+        "near_black_zero": true,
+        "navigation_landed": true,
+        "status": true,
+        "exit_0": true
+      },
+      "pass": true,
+      "idle_wait_s": 30.0,
+      "attempt": 0
+    },
+    "1280-light-opaque": {
+      "pid": 26928,
+      "pages": {
+        "overview": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-light-opaque-overview.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "mean_luma": 0.953,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 6,
+            "first": "#F3F3F5",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "mean_luma": 0.953
+          }
+        },
+        "sessions": {
+          "nav": {
+            "name": "Agent 会话",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              250,
+              240,
+              40
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-light-opaque-sessions.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "mean_luma": 0.953,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 6,
+            "first": "#F3F3F5",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "mean_luma": 0.953
+          }
+        },
+        "platform": {
+          "nav": {
+            "name": "Claude Code",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              375,
+              240,
+              40
+            ]
+          },
+          "tab": {
+            "name": "配置方案",
+            "ok": true,
+            "how": "layout fallback (346, 78)",
+            "point": [
+              532,
+              187
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-light-opaque-platform.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "mean_luma": 0.953,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 6,
+            "first": "#F3F3F5",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "mean_luma": 0.953
+          }
+        },
+        "settings": {
+          "nav": {
+            "name": "设置",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              984,
+              240,
+              62
+            ]
+          },
+          "nav_selected": "On",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-light-opaque-settings.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "mean_luma": 0.953,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 6,
+            "first": "#F3F3F5",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "mean_luma": 0.953
+          }
+        },
+        "settings-transparency": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-light-opaque-settings-transparency.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "mean_luma": 0.953,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 6,
+            "first": "#F3F3F5",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "mean_luma": 0.953
+          }
+        }
+      },
+      "status": "当前：实色背景。",
+      "toggles": {
+        "跟随系统": "Off",
+        "开启": "Off",
+        "关闭": "On"
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "checks": {
+        "client_matches_size": true,
+        "backdrop_2": true,
+        "dark_flag_matches_app": true,
+        "sidebar_line": true,
+        "near_black_zero": true,
+        "navigation_landed": true,
+        "status": true,
+        "exit_0": true
+      },
+      "pass": true,
+      "idle_wait_s": 30.0,
+      "attempt": 0
+    },
+    "1280-dark-mica": {
+      "pid": 24528,
+      "pages": {
+        "overview": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-dark-mica-overview.webp",
+          "sidebar_line": {
+            "distinct": 6,
+            "first": "#202020",
+            "mean_luma": 0.125,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 3,
+            "first": "#202021",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 3,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.126
+          }
+        },
+        "sessions": {
+          "nav": {
+            "name": "Agent 会话",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              250,
+              240,
+              40
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-dark-mica-sessions.webp",
+          "sidebar_line": {
+            "distinct": 6,
+            "first": "#202020",
+            "mean_luma": 0.125,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 3,
+            "first": "#202021",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 3,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.126
+          }
+        },
+        "platform": {
+          "nav": {
+            "name": "Claude Code",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              375,
+              240,
+              40
+            ]
+          },
+          "tab": {
+            "name": "配置方案",
+            "ok": true,
+            "how": "layout fallback (346, 78)",
+            "point": [
+              532,
+              187
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-dark-mica-platform.webp",
+          "sidebar_line": {
+            "distinct": 6,
+            "first": "#202020",
+            "mean_luma": 0.125,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 3,
+            "first": "#202021",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 3,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.126
+          }
+        },
+        "settings": {
+          "nav": {
+            "name": "设置",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              984,
+              240,
+              62
+            ]
+          },
+          "nav_selected": "On",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-dark-mica-settings.webp",
+          "sidebar_line": {
+            "distinct": 6,
+            "first": "#202020",
+            "mean_luma": 0.125,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 3,
+            "first": "#202021",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 3,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.126
+          }
+        },
+        "settings-transparency": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-dark-mica-settings-transparency.webp",
+          "sidebar_line": {
+            "distinct": 6,
+            "first": "#202020",
+            "mean_luma": 0.125,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 3,
+            "first": "#202021",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 3,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.126
+          }
+        }
+      },
+      "status": "当前：Mica 材质。",
+      "toggles": {
+        "跟随系统": "On",
+        "开启": "Off",
+        "关闭": "Off"
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "checks": {
+        "client_matches_size": true,
+        "backdrop_2": true,
+        "dark_flag_matches_app": true,
+        "sidebar_line": true,
+        "near_black_zero": true,
+        "navigation_landed": true,
+        "status": true,
+        "exit_0": true
+      },
+      "pass": true,
+      "idle_wait_s": 30.0,
+      "attempt": 0
+    },
+    "1280-dark-opaque": {
+      "pid": 3552,
+      "pages": {
+        "overview": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-dark-opaque-overview.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "first": "#202020",
+            "mean_luma": 0.125,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 3,
+            "first": "#202021",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "sessions": {
+          "nav": {
+            "name": "Agent 会话",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              250,
+              240,
+              40
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-dark-opaque-sessions.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "first": "#202020",
+            "mean_luma": 0.125,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 3,
+            "first": "#202021",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "platform": {
+          "nav": {
+            "name": "Claude Code",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              375,
+              240,
+              40
+            ]
+          },
+          "tab": {
+            "name": "配置方案",
+            "ok": true,
+            "how": "uia rect",
+            "point": [
+              533,
+              188
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-dark-opaque-platform.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "first": "#202020",
+            "mean_luma": 0.125,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 3,
+            "first": "#202021",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "settings": {
+          "nav": {
+            "name": "设置",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              984,
+              240,
+              62
+            ]
+          },
+          "nav_selected": "On",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-dark-opaque-settings.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "first": "#202020",
+            "mean_luma": 0.125,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 3,
+            "first": "#202021",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "settings-transparency": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-1280-dark-opaque-settings-transparency.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "first": "#202020",
+            "mean_luma": 0.125,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 3,
+            "first": "#202021",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        }
+      },
+      "status": "当前：实色背景。",
+      "toggles": {
+        "跟随系统": "Off",
+        "开启": "Off",
+        "关闭": "On"
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "checks": {
+        "client_matches_size": true,
+        "backdrop_2": true,
+        "dark_flag_matches_app": true,
+        "sidebar_line": true,
+        "near_black_zero": true,
+        "navigation_landed": true,
+        "status": true,
+        "exit_0": true
+      },
+      "pass": true,
+      "idle_wait_s": 30.0,
+      "attempt": 0
+    },
+    "960-light-mica": {
+      "pid": 36156,
+      "pages": {
+        "overview": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-960-light-mica-overview.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#F3F2F4",
+            "mean_luma": 0.847,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 5,
+            "first": "#F3F3F4",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 4,
+            "first": "#F3F3F3",
+            "last": "#F3F3F4",
+            "mean_luma": 0.953
+          }
+        },
+        "sessions": {
+          "nav": {
+            "name": "Agent 会话",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              250,
+              200,
+              40
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-960-light-mica-sessions.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#F3F2F4",
+            "mean_luma": 0.847,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 5,
+            "first": "#F3F3F4",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 4,
+            "first": "#F3F3F3",
+            "last": "#F3F3F4",
+            "mean_luma": 0.953
+          }
+        },
+        "platform": {
+          "nav": {
+            "name": "Claude Code",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              375,
+              200,
+              40
+            ]
+          },
+          "tab": {
+            "name": "配置方案",
+            "ok": true,
+            "how": "layout fallback (314, 78)",
+            "point": [
+              492,
+              187
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-960-light-mica-platform.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#F3F2F4",
+            "mean_luma": 0.847,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 5,
+            "first": "#F3F3F4",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 4,
+            "first": "#F3F3F3",
+            "last": "#F3F3F4",
+            "mean_luma": 0.953
+          }
+        },
+        "settings": {
+          "nav": {
+            "name": "设置",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              784,
+              200,
+              62
+            ]
+          },
+          "nav_selected": "On",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-960-light-mica-settings.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#F3F2F4",
+            "mean_luma": 0.847,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 5,
+            "first": "#F3F3F4",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 4,
+            "first": "#F3F3F3",
+            "last": "#F3F3F4",
+            "mean_luma": 0.953
+          }
+        },
+        "settings-transparency": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-960-light-mica-settings-transparency.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#F3F2F4",
+            "mean_luma": 0.847,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 5,
+            "first": "#F3F3F4",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 4,
+            "first": "#F3F3F3",
+            "last": "#F3F3F4",
+            "mean_luma": 0.953
+          }
+        }
+      },
+      "status": "当前：Mica 材质。",
+      "toggles": {
+        "跟随系统": "On",
+        "开启": "Off",
+        "关闭": "Off"
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "checks": {
+        "client_matches_size": true,
+        "backdrop_2": true,
+        "dark_flag_matches_app": true,
+        "sidebar_line": true,
+        "near_black_zero": true,
+        "navigation_landed": true,
+        "status": true,
+        "exit_0": true
+      },
+      "pass": true,
+      "idle_wait_s": 30.0,
+      "attempt": 0
+    },
+    "960-light-opaque": {
+      "pid": 56592,
+      "pages": {
+        "overview": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-960-light-opaque-overview.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#F3F3F3",
+            "mean_luma": 0.856,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 5,
+            "first": "#F3F3F4",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "mean_luma": 0.953
+          }
+        },
+        "sessions": {
+          "nav": {
+            "name": "Agent 会话",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              250,
+              200,
+              40
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-960-light-opaque-sessions.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#F3F3F3",
+            "mean_luma": 0.856,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 5,
+            "first": "#F3F3F4",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "mean_luma": 0.953
+          }
+        },
+        "platform": {
+          "nav": {
+            "name": "Claude Code",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              375,
+              200,
+              40
+            ]
+          },
+          "tab": {
+            "name": "配置方案",
+            "ok": true,
+            "how": "layout fallback (314, 78)",
+            "point": [
+              492,
+              187
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-960-light-opaque-platform.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#F3F3F3",
+            "mean_luma": 0.856,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 5,
+            "first": "#F3F3F4",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "mean_luma": 0.953
+          }
+        },
+        "settings": {
+          "nav": {
+            "name": "设置",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              784,
+              200,
+              62
+            ]
+          },
+          "nav_selected": "On",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-960-light-opaque-settings.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#F3F3F3",
+            "mean_luma": 0.856,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 5,
+            "first": "#F3F3F4",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "mean_luma": 0.953
+          }
+        },
+        "settings-transparency": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 0,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-960-light-opaque-settings-transparency.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#F3F3F3",
+            "mean_luma": 0.856,
+            "polarity": "light"
+          },
+          "title_line": {
+            "distinct": 5,
+            "first": "#F3F3F4",
+            "mean_luma": 0.952,
+            "polarity": "light"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "mean_luma": 0.953
+          }
+        }
+      },
+      "status": "当前：实色背景。",
+      "toggles": {
+        "跟随系统": "Off",
+        "开启": "Off",
+        "关闭": "On"
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "checks": {
+        "client_matches_size": true,
+        "backdrop_2": true,
+        "dark_flag_matches_app": true,
+        "sidebar_line": true,
+        "near_black_zero": true,
+        "navigation_landed": true,
+        "status": true,
+        "exit_0": true
+      },
+      "pass": true,
+      "idle_wait_s": 30.0,
+      "attempt": 0
+    },
+    "960-dark-mica": {
+      "pid": 25060,
+      "pages": {
+        "overview": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-960-dark-mica-overview.webp",
+          "sidebar_line": {
+            "distinct": 20,
+            "first": "#202020",
+            "mean_luma": 0.235,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 2,
+            "first": "#202020",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "sessions": {
+          "nav": {
+            "name": "Agent 会话",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              250,
+              200,
+              40
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-960-dark-mica-sessions.webp",
+          "sidebar_line": {
+            "distinct": 20,
+            "first": "#202020",
+            "mean_luma": 0.235,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 2,
+            "first": "#202020",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "platform": {
+          "nav": {
+            "name": "Claude Code",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              375,
+              200,
+              40
+            ]
+          },
+          "tab": {
+            "name": "配置方案",
+            "ok": true,
+            "how": "layout fallback (314, 78)",
+            "point": [
+              492,
+              187
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-960-dark-mica-platform.webp",
+          "sidebar_line": {
+            "distinct": 20,
+            "first": "#202020",
+            "mean_luma": 0.235,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 2,
+            "first": "#202020",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "settings": {
+          "nav": {
+            "name": "设置",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              784,
+              200,
+              62
+            ]
+          },
+          "nav_selected": "On",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-960-dark-mica-settings.webp",
+          "sidebar_line": {
+            "distinct": 20,
+            "first": "#202020",
+            "mean_luma": 0.235,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 2,
+            "first": "#202020",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "settings-transparency": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-960-dark-mica-settings-transparency.webp",
+          "sidebar_line": {
+            "distinct": 20,
+            "first": "#202020",
+            "mean_luma": 0.235,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 2,
+            "first": "#202020",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        }
+      },
+      "status": "当前：Mica 材质。",
+      "toggles": {
+        "跟随系统": "On",
+        "开启": "Off",
+        "关闭": "Off"
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "checks": {
+        "client_matches_size": true,
+        "backdrop_2": true,
+        "dark_flag_matches_app": true,
+        "sidebar_line": false,
+        "near_black_zero": true,
+        "navigation_landed": true,
+        "status": true,
+        "exit_0": true
+      },
+      "pass": false,
+      "idle_wait_s": 30.0,
+      "attempt": 0
+    },
+    "960-dark-opaque": {
+      "pid": 30632,
+      "pages": {
+        "overview": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-960-dark-opaque-overview.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#202020",
+            "mean_luma": 0.23,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 2,
+            "first": "#202020",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "sessions": {
+          "nav": {
+            "name": "Agent 会话",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              250,
+              200,
+              40
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-960-dark-opaque-sessions.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#202020",
+            "mean_luma": 0.23,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 2,
+            "first": "#202020",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "platform": {
+          "nav": {
+            "name": "Claude Code",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              375,
+              200,
+              40
+            ]
+          },
+          "tab": {
+            "name": "配置方案",
+            "ok": true,
+            "how": "uia rect",
+            "point": [
+              493,
+              188
+            ]
+          },
+          "nav_selected": null,
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-960-dark-opaque-platform.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#202020",
+            "mean_luma": 0.23,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 2,
+            "first": "#202020",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "settings": {
+          "nav": {
+            "name": "设置",
+            "ok": true,
+            "how": "pointer click",
+            "rect": [
+              115,
+              784,
+              200,
+              62
+            ]
+          },
+          "nav_selected": "On",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-960-dark-opaque-settings.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#202020",
+            "mean_luma": 0.23,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 2,
+            "first": "#202020",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        },
+        "settings-transparency": {
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1200,
+            800
+          ],
+          "foreground_at_grab": true,
+          "unobstructed": true,
+          "dark_flag": 1,
+          "backdrop_type": 0,
+          "near_black_ratio": 0.0,
+          "image": "native-960-dark-opaque-settings-transparency.webp",
+          "sidebar_line": {
+            "distinct": 23,
+            "first": "#202020",
+            "mean_luma": 0.23,
+            "polarity": "dark"
+          },
+          "title_line": {
+            "distinct": 2,
+            "first": "#202020",
+            "mean_luma": 0.126,
+            "polarity": "dark"
+          },
+          "sidebar_column": {
+            "distinct": 1,
+            "first": "#202020",
+            "last": "#202020",
+            "mean_luma": 0.125
+          }
+        }
+      },
+      "status": "当前：实色背景。",
+      "toggles": {
+        "跟随系统": "Off",
+        "开启": "Off",
+        "关闭": "On"
+      },
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "checks": {
+        "client_matches_size": true,
+        "backdrop_2": true,
+        "dark_flag_matches_app": true,
+        "sidebar_line": true,
+        "near_black_zero": true,
+        "navigation_landed": true,
+        "status": true,
+        "exit_0": true
+      },
+      "pass": true,
+      "idle_wait_s": 30.0,
+      "attempt": 0
+    }
+  },
+  "wall_after": {
+    "wallpaper": {
+      "available": true,
+      "sha256": "0d778b702a881b667d1590ef8e8c9ae516b83ec652b4ce8dc94a3a85f1d26787",
+      "bytes": 654944
+    },
+    "track": "B",
+    "dpi": 120,
+    "client": [
+      1600,
+      1000
+    ],
+    "foreground_at_grab": true,
+    "unobstructed": true,
+    "dark_flag": 1,
+    "backdrop_type": 2,
+    "near_black_ratio": 0.0,
+    "image": "native-wall-after.webp",
+    "sidebar_line": {
+      "distinct": 6,
+      "first": "#202020",
+      "mean_luma": 0.125,
+      "polarity": "dark"
+    },
+    "title_line": {
+      "distinct": 3,
+      "first": "#202021",
+      "mean_luma": 0.126,
+      "polarity": "dark"
+    },
+    "sidebar_column": {
+      "distinct": 3,
+      "first": "#202020",
+      "last": "#202020",
+      "mean_luma": 0.126
+    },
+    "sidebar_sample": [
+      "#202020",
+      "#202020",
+      "#212021",
+      "#211F21",
+      "#211F21",
+      "#211F21",
+      "#221F21",
+      "#221F21",
+      "#221F21"
+    ],
+    "title_sample": [
+      "#202021",
+      "#202021",
+      "#202021",
+      "#202021",
+      "#202021",
+      "#202022",
+      "#202022",
+      "#202022"
+    ],
+    "close": {
+      "foreground_before_key": true,
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "idle_wait_s": 30.0
+  }
+}

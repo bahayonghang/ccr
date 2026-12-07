@@ -1,0 +1,102 @@
+{
+  "track": "B",
+  "pid": 30632,
+  "t_ms": 1796664711457,
+  "foreground_at_grab": true,
+  "unobstructed": true,
+  "dpi": 120,
+  "client": [
+    1200,
+    800
+  ],
+  "window_rect": [
+    99,
+    52,
+    1301,
+    891
+  ],
+  "client_origin": [
+    100,
+    90
+  ],
+  "dark_flag": 1,
+  "backdrop_type": 0,
+  "title_line": {
+    "y": 19,
+    "x0": 301,
+    "x1": 601,
+    "distinct": 2,
+    "first": "#202020",
+    "last": "#202021",
+    "min_luma": 32.0,
+    "max_luma": 32.1,
+    "sample": [
+      "#202020",
+      "#202020",
+      "#202021",
+      "#202021",
+      "#202021",
+      "#202021",
+      "#202021",
+      "#202021",
+      "#202021"
+    ],
+    "mean_luma": 0.126,
+    "polarity": "dark"
+  },
+  "sidebar_line": {
+    "y": 694,
+    "x0": 16,
+    "x1": 213,
+    "distinct": 23,
+    "first": "#202020",
+    "last": "#202020",
+    "min_luma": 32.0,
+    "max_luma": 255.0,
+    "sample": [
+      "#202020",
+      "#202020",
+      "#FFFFEA",
+      "#203171",
+      "#202020",
+      "#202020",
+      "#202020",
+      "#202020",
+      "#202020"
+    ],
+    "mean_luma": 0.23,
+    "polarity": "dark"
+  },
+  "near_black_ratio": 0.0,
+  "image": "native-960-dark-opaque-overview.webp",
+  "size_logical": [
+    960,
+    640
+  ],
+  "theme": "dark",
+  "material": "opaque",
+  "page": "overview",
+  "cursor_parked_at": [
+    1361,
+    112
+  ],
+  "sidebar_column": {
+    "x": 6,
+    "y0": 158,
+    "y1": 718,
+    "distinct": 1,
+    "first": "#202020",
+    "last": "#202020",
+    "mean_luma": 0.125,
+    "sample": [
+      "#202020",
+      "#202020",
+      "#202020",
+      "#202020",
+      "#202020",
+      "#202020",
+      "#202020",
+      "#202020"
+    ]
+  }
+}

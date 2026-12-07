@@ -1,0 +1,125 @@
+{
+  "method": "Per page and size/theme, pixels of the sidebar rectangle (client x 0..sidebar width, full client height) that are exactly window-bg in the opaque capture form the background mask. Counted: distinct colours of the Mica capture inside that mask, and the share of mask pixels whose Mica colour differs from window-bg. Opaque: exactly 1 colour by construction of the mask.",
+  "cells": {
+    "1280-light-overview": {
+      "mask_px": 247338,
+      "mica_distinct": 26,
+      "mica_differs_from_window_bg": 0.939,
+      "opaque_distinct": 1
+    },
+    "1280-light-sessions": {
+      "mask_px": 247119,
+      "mica_distinct": 26,
+      "mica_differs_from_window_bg": 0.934,
+      "opaque_distinct": 1
+    },
+    "1280-light-platform": {
+      "mask_px": 246981,
+      "mica_distinct": 26,
+      "mica_differs_from_window_bg": 0.936,
+      "opaque_distinct": 1
+    },
+    "1280-light-settings": {
+      "mask_px": 242250,
+      "mica_distinct": 26,
+      "mica_differs_from_window_bg": 0.931,
+      "opaque_distinct": 1
+    },
+    "1280-light-settings-transparency": {
+      "mask_px": 242250,
+      "mica_distinct": 26,
+      "mica_differs_from_window_bg": 0.931,
+      "opaque_distinct": 1
+    },
+    "1280-dark-overview": {
+      "mask_px": 247316,
+      "mica_distinct": 18,
+      "mica_differs_from_window_bg": 0.567,
+      "opaque_distinct": 1
+    },
+    "1280-dark-sessions": {
+      "mask_px": 247097,
+      "mica_distinct": 18,
+      "mica_differs_from_window_bg": 0.567,
+      "opaque_distinct": 1
+    },
+    "1280-dark-platform": {
+      "mask_px": 246959,
+      "mica_distinct": 18,
+      "mica_differs_from_window_bg": 0.558,
+      "opaque_distinct": 1
+    },
+    "1280-dark-settings": {
+      "mask_px": 242247,
+      "mica_distinct": 17,
+      "mica_differs_from_window_bg": 0.526,
+      "opaque_distinct": 1
+    },
+    "1280-dark-settings-transparency": {
+      "mask_px": 242247,
+      "mica_distinct": 17,
+      "mica_differs_from_window_bg": 0.526,
+      "opaque_distinct": 1
+    },
+    "960-light-overview": {
+      "mask_px": 163682,
+      "mica_distinct": 23,
+      "mica_differs_from_window_bg": 0.908,
+      "opaque_distinct": 1
+    },
+    "960-light-sessions": {
+      "mask_px": 163463,
+      "mica_distinct": 23,
+      "mica_differs_from_window_bg": 0.901,
+      "opaque_distinct": 1
+    },
+    "960-light-platform": {
+      "mask_px": 163325,
+      "mica_distinct": 23,
+      "mica_differs_from_window_bg": 0.903,
+      "opaque_distinct": 1
+    },
+    "960-light-settings": {
+      "mask_px": 159474,
+      "mica_distinct": 22,
+      "mica_differs_from_window_bg": 0.895,
+      "opaque_distinct": 1
+    },
+    "960-light-settings-transparency": {
+      "mask_px": 159474,
+      "mica_distinct": 22,
+      "mica_differs_from_window_bg": 0.895,
+      "opaque_distinct": 1
+    },
+    "960-dark-overview": {
+      "mask_px": 163660,
+      "mica_distinct": 12,
+      "mica_differs_from_window_bg": 0.4,
+      "opaque_distinct": 1
+    },
+    "960-dark-sessions": {
+      "mask_px": 163441,
+      "mica_distinct": 12,
+      "mica_differs_from_window_bg": 0.4,
+      "opaque_distinct": 1
+    },
+    "960-dark-platform": {
+      "mask_px": 163303,
+      "mica_distinct": 12,
+      "mica_differs_from_window_bg": 0.395,
+      "opaque_distinct": 1
+    },
+    "960-dark-settings": {
+      "mask_px": 159471,
+      "mica_distinct": 11,
+      "mica_differs_from_window_bg": 0.351,
+      "opaque_distinct": 1
+    },
+    "960-dark-settings-transparency": {
+      "mask_px": 159471,
+      "mica_distinct": 11,
+      "mica_differs_from_window_bg": 0.351,
+      "opaque_distinct": 1
+    }
+  }
+}
