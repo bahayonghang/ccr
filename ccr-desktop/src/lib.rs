@@ -1,4 +1,5 @@
 pub mod app;
+pub mod assets;
 pub mod features;
 pub mod frame_diagnostics;
 pub mod locales;
@@ -108,7 +109,7 @@ pub fn run() {
     let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let window_failed = failed.clone();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::AppAssets)
         .run(move |cx| {
             init_ui(cx);
             cx.set_app_identity("io.github.ccr.gpui", "CCR Desktop (GPUI)");
