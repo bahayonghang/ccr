@@ -7,7 +7,7 @@ use crate::{
     theme::{self, Tone},
 };
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, button::Button, tooltip::Tooltip};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, button::Button};
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Role, SharedString, StatefulInteractiveElement, Styled, div, px,
@@ -305,7 +305,7 @@ fn name_line(index: usize, entry: &McpEntry, cx: &App) -> Div {
                 .text_size(crate::theme::text_size(theme::BODY_SIZE))
                 .line_height(px(20.))
                 .font_weight(FontWeight::MEDIUM)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(name),
         )
         .child(
@@ -334,7 +334,7 @@ fn meta_line(index: usize, entry: &McpEntry, cx: &App) -> Div {
         .min_w_0()
         .flex_shrink(1.)
         .truncate()
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(crate::shell::flat_tooltip::flat(tip))
         .child(transport);
     if mono {
         command = command
@@ -358,7 +358,7 @@ fn meta_line(index: usize, entry: &McpEntry, cx: &App) -> Div {
                 .flex_shrink_0()
                 .max_w(px(160.))
                 .truncate()
-                .tooltip(move |window, cx| Tooltip::new(scope_tip.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(scope_tip))
                 .child(scope),
         )
         .child(div().flex_1());

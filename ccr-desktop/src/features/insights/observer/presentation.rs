@@ -1,6 +1,5 @@
 //! Readable projections of the existing observer response. Raw values remain advanced.
 use super::*;
-use gpui_kit::component::tooltip::Tooltip;
 use serde_json::Value;
 
 fn numeric_column(key: &str) -> bool {
@@ -113,7 +112,7 @@ fn table(
                 .text_ellipsis()
                 .text_size(crate::theme::text_size(theme::META_SIZE))
                 .child(value.clone())
-                .tooltip(move |window, cx| Tooltip::new(value.clone()).build(window, cx));
+                .tooltip(crate::shell::flat_tooltip::flat(value));
             if numeric_column(key) {
                 cell = cell
                     .font_family(cx.theme().mono_font_family.clone())

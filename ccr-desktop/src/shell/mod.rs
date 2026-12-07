@@ -4,6 +4,7 @@ mod close;
 #[cfg(test)]
 mod close_tests;
 mod environment;
+pub(crate) mod flat_tooltip;
 mod navigation_guard;
 pub(crate) mod page_header;
 mod platform_navigation;

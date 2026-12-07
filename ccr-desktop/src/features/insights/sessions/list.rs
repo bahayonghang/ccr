@@ -14,7 +14,6 @@ use gpui_kit::component::{
     ActiveTheme, IconName, Sizable,
     button::{Button, ButtonVariants},
     input::Input,
-    tooltip::Tooltip,
 };
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -591,7 +590,7 @@ fn title_line(row: &AgentSessionArchiveRow, title: String, when: String, cx: &Ap
                 .text_size(crate::theme::text_size(theme::BODY_SIZE))
                 .line_height(px(20.))
                 .font_weight(FontWeight::MEDIUM)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(title),
         )
         .child(
@@ -645,7 +644,7 @@ fn meta_line(row: &AgentSessionArchiveRow, summary: String, cx: &App) -> Div {
                 .truncate()
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_size(cx.theme().mono_font_size)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(format!("· {}", row.cwd)),
         )
     };

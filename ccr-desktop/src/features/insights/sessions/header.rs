@@ -91,20 +91,23 @@ fn actions(view: &InsightsView, cx: &mut Context<InsightsView>) -> Div {
         if statuses.iter().any(|status| status.agent == ccr_store::sessions::AgentSessionAgentId::Codex
             && status.availability != ccr_store::sessions::ProviderAvailability::NotInstalled));
     let row = if show_trash {
-        row.child(semantics::ghost_button(
-            Button::new("session-open-trash")
-                .icon(IconName::Inbox)
-                .label(text(cx, "CCR trash", "CCR 废纸篓"))
-                .tooltip(text(
-                    cx,
-                    "Open or re-read recoverable Codex sessions",
-                    "打开或重新读取可恢复的 Codex 会话",
-                ))
-                .ghost()
-                .on_click(cx.listener(|this, _, _, cx| this.open_session_trash(cx))),
-            view.session_ops_active(),
-            false,
-            cx,
+        row.child(crate::shell::flat_tooltip::button(
+            "session-open-trash-tip",
+            semantics::ghost_button(
+                Button::new("session-open-trash")
+                    .icon(IconName::Inbox)
+                    .label(text(cx, "CCR trash", "CCR 废纸篓"))
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.open_session_trash(cx))),
+                view.session_ops_active(),
+                false,
+                cx,
+            ),
+            text(
+                cx,
+                "Open or re-read recoverable Codex sessions",
+                "打开或重新读取可恢复的 Codex 会话",
+            ),
         ))
     } else {
         row

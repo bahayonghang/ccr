@@ -446,10 +446,7 @@ impl ConfigurationApp {
                     .aria_label(summary.clone())
                     .child(summary)
                     .when(!source_path.is_empty(), |view| {
-                        view.tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(source_path.clone())
-                                .build(window, cx)
-                        })
+                        view.tooltip(crate::shell::flat_tooltip::flat(source_path))
                     }),
             )
             .child(semantics::ghost_button(

@@ -4,7 +4,7 @@ use ccr_app::usage::read::UsageSnapshot;
 use ccr_usage::{DailyTrendDto, QueryFilter, RecordedCost};
 use chrono::{Days, NaiveDate};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, button::Button, tooltip::Tooltip};
+use gpui_kit::component::{ActiveTheme, button::Button};
 use gpui_kit::{
     App, Bounds, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, PathBuilder, Pixels, Role, ScrollHandle, SharedString,
@@ -747,7 +747,7 @@ fn plot(page: &CalendarPage<'_>, readings: &[Reading], metric: Metric, cx: &App)
                 .relative()
                 .h_full()
                 .hover(|style| style.bg(cx.theme().muted.opacity(0.35)))
-                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(detail))
                 .when_some(y, |slot, y| {
                     slot.child(
                         div()

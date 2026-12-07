@@ -12,7 +12,6 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme, IconName,
     button::{Button, ButtonVariants},
-    tooltip::Tooltip,
 };
 use gpui_kit::{
     App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -222,7 +221,7 @@ fn last_sync(header: &HeaderModel, cx: &App) -> Node {
         row.child(
             badge::dot(theme::tone_colors(Tone::Warning, cx.theme().mode).ink)
                 .id("overview-last-sync-stale")
-                .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(description))
                 .test_support(),
         )
     } else {
