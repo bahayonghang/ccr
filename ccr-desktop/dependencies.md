@@ -205,7 +205,7 @@ documented APIs only:
 
 | Direct dependency | Selected | Features | Reason |
 | --- | --- | --- | --- |
-| windows (`cfg(target_os = "windows")`) | =0.62.2 | default-features=false; `Wdk_System_SystemServices`, `Win32_Foundation`, `Win32_System_SystemInformation`, `Win32_UI_Accessibility`, `Win32_UI_WindowsAndMessaging`, `UI_ViewManagement` | `RtlGetVersion` (build number, not manifest-shimmed), `SystemParametersInfoW(SPI_GETHIGHCONTRAST)`, and `UISettings::AdvancedEffectsEnabled` (system transparency effects). |
+| windows (`cfg(target_os = "windows")`) | =0.62.2 | default-features=false; `Wdk_System_SystemServices`, `Win32_Foundation`, `Win32_Graphics_Dwm` (#328), `Win32_System_SystemInformation`, `Win32_UI_Accessibility`, `Win32_UI_WindowsAndMessaging`, `UI_ViewManagement` | `RtlGetVersion` (build number, not manifest-shimmed), `SystemParametersInfoW(SPI_GETHIGHCONTRAST)`, and `UISettings::AdvancedEffectsEnabled` (system transparency effects). |
 
 The version is pinned to the exact `windows` 0.62.2 that gpui-pre-windows
 0.3.15 already resolves, so the lock gains only one dependency edge under
@@ -215,6 +215,24 @@ gpui-pre-windows and accesskit_windows, while `-i windows@0.57.0` and
 `-i windows@0.61.3` print nothing: those lock entries belong to optional
 packages that the Windows graph does not select. Every query that
 fails returns `None`, and the resolver treats every unknown as opaque.
+
+## Window dark-mode writer — 2026-12-07
+
+#328 (spec #324) writes the application's effective light/dark into
+`DWMWA_USE_IMMERSIVE_DARK_MODE` (`src/theme/dark_mode.rs`). It adds the
+`Win32_Graphics_Dwm` feature to the direct `windows` entry above
+(`DwmSetWindowAttribute`) and one Windows-only direct dependency:
+
+| Direct dependency | Selected | Features | Reason |
+| --- | --- | --- | --- |
+| raw-window-handle (`cfg(target_os = "windows")`) | =0.6.2 | default | `HasWindowHandle` is how GPUI 0.3.15 exposes a window's Win32 `HWND`; gpui does not re-export the trait. |
+
+Both are already in the Windows build graph through gpui-pre-windows 0.3.15
+(which enables `Win32_Graphics_Dwm` and depends on raw-window-handle 0.6), so
+the lock gains one dependency edge under `ccr-gpui` and no new package. The
+system settings hook uses `UISettings.ColorValuesChanged` and
+`AdvancedEffectsEnabledChanged`, covered by the existing `UI_ViewManagement`
+feature.
 
 ## Remaining direct dependencies and shared SQLite stack — 2026-12-07
 

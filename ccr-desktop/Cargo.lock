@@ -1365,6 +1365,7 @@ dependencies = [
  "dirs 7.0.0",
  "embed-resource",
  "gpui-kit",
+ "raw-window-handle",
  "reqwest",
  "rusqlite",
  "serde_json",

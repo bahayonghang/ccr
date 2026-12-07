@@ -1,4 +1,5 @@
 //! The single native semantic token mapping from DESIGN.md.
+pub mod dark_mode;
 pub mod platform_card;
 use crate::material::MaterialPlan;
 use gpui_kit::component::{Theme, ThemeMode};
@@ -745,6 +746,8 @@ pub fn apply(preference: Preference, window: &mut Window, cx: &mut App) {
     // Mode selection reloads Kit's palette. Apply CCR in a separate update,
     // which also synchronizes the Base and Component token owners.
     apply_palette(cx);
+    // 无条件写入窗口 DWM 明暗：外壳首帧前的这次调用覆盖 GPUI 开窗时写入的系统值。
+    dark_mode::sync(dark_mode::Moment::ThemeApplied, window, cx);
 }
 
 /// Install the token chain of `plan` into the Kit theme (Base and Component

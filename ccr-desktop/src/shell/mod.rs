@@ -3,6 +3,8 @@ pub mod badge;
 mod close;
 #[cfg(test)]
 mod close_tests;
+#[cfg(test)]
+mod dark_mode_tests;
 mod environment;
 mod navigation_guard;
 pub(crate) mod page_header;
@@ -155,6 +157,8 @@ pub struct Shell {
     _activation: Subscription,
     /// Window activation and system appearance changes re-query the material.
     _material_requery: [Subscription; 2],
+    /// DWM 明暗写入钩子（#328），注册在外壳自身外观观察者之后。
+    _dark_mode: theme::dark_mode::WindowSync,
 }
 
 impl Shell {
@@ -246,6 +250,8 @@ impl Shell {
                 this.requery_material(window, cx);
             }),
         ];
+        // 必须晚于上面的外观观察者：跟随系统时先重套主题，再写 DWM 明暗。
+        let dark_mode = theme::dark_mode::attach(window, cx);
         let remote = cx.new(|cx| {
             crate::features::environments::remote::RemoteView::new(services.clone(), window, cx)
         });
@@ -361,6 +367,7 @@ impl Shell {
             _appearance: appearance,
             _activation: activation,
             _material_requery: material_requery,
+            _dark_mode: dark_mode,
         };
         let lens: gpui_kit::AnyView = shell.lens_bar.clone().into();
         shell
