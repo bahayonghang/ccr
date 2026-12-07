@@ -1,4 +1,8 @@
-use super::{Destination, Lens, Shell, font_picker::FontPickers, semantics};
+use super::{
+    Destination, Lens, Shell,
+    font_picker::{FontPickers, FontSlot},
+    semantics,
+};
 use crate::{
     locales::{Language, text},
     material::{self, MaterialDecision, MaterialReason, TransparencyPreference},
@@ -309,9 +313,9 @@ impl Shell {
 
     fn typography_controls(&self, cx: &mut Context<Self>) -> Div {
         let mut content = div().flex().flex_col().gap(px(theme::SECTION_GAP));
-        for (index, id, en, zh, size, range) in [
+        for (slot, id, en, zh, size, range) in [
             (
-                0,
+                FontSlot::Ui,
                 "settings-ui-font",
                 "Interface font",
                 "界面字体",
@@ -319,7 +323,7 @@ impl Shell {
                 12..=20,
             ),
             (
-                1,
+                FontSlot::Mono,
                 "settings-mono-font",
                 "Code and monospace font",
                 "等宽字体",
@@ -327,11 +331,7 @@ impl Shell {
                 11..=20,
             ),
         ] {
-            let family = if index == 0 {
-                &self.typography.ui_font
-            } else {
-                &self.typography.mono_font
-            };
+            let family = slot.family(&self.typography);
             let mut row = div()
                 .flex()
                 .flex_wrap()
@@ -345,12 +345,11 @@ impl Shell {
                         .flex_wrap()
                         .items_center()
                         .gap(px(theme::CONTROL_GAP))
-                        .child(self.font_picker(index, id, text(cx, en, zh), cx))
-                        .child(self.font_size_control(index, size, range, cx)),
+                        .child(self.font_picker(slot, id, text(cx, en, zh), cx))
+                        .child(self.font_size_control(slot, size, range, cx)),
                 );
-            if let Some(missing) = family
-                .as_ref()
-                .filter(|name| !cx.global::<theme::FontCatalog>().0.contains(name))
+            if let Some(missing) =
+                family.filter(|name| !cx.global::<theme::FontCatalog>().0.contains(name))
             {
                 row = row.child(
                     div()
@@ -367,7 +366,7 @@ impl Shell {
                 );
             }
             content = content.child(row);
-            let preview = if index == 0 {
+            let preview = if slot == FontSlot::Ui {
                 div()
                     .id("settings-ui-preview")
                     .test_support()
@@ -419,19 +418,19 @@ impl Shell {
 
     fn font_size_control(
         &self,
-        index: usize,
+        slot: FontSlot,
         size: u8,
         range: std::ops::RangeInclusive<u8>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut controls = div()
-            .id(if index == 0 {
+            .id(if slot == FontSlot::Ui {
                 "settings-ui-size-controls"
             } else {
                 "settings-mono-size-controls"
             })
             .role(gpui_kit::Role::Group)
-            .aria_label(if index == 0 {
+            .aria_label(if slot == FontSlot::Ui {
                 text(cx, "Interface font size", "界面字号")
             } else {
                 text(cx, "Code font size", "等宽字号")
@@ -442,7 +441,7 @@ impl Shell {
         for (increase, id) in [
             (
                 false,
-                if index == 0 {
+                if slot == FontSlot::Ui {
                     "settings-ui-smaller"
                 } else {
                     "settings-mono-smaller"
@@ -450,7 +449,7 @@ impl Shell {
             ),
             (
                 true,
-                if index == 0 {
+                if slot == FontSlot::Ui {
                     "settings-ui-larger"
                 } else {
                     "settings-mono-larger"
@@ -498,7 +497,7 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let mut value = this.preference_snapshot(cx);
-                        let current = if index == 0 {
+                        let current = if slot == FontSlot::Ui {
                             &mut value.typography.ui_size
                         } else {
                             &mut value.typography.mono_size
@@ -508,14 +507,14 @@ impl Shell {
                         } else {
                             current.saturating_sub(1)
                         })
-                        .clamp(if index == 0 { 12 } else { 11 }, 20);
+                        .clamp(if slot == FontSlot::Ui { 12 } else { 11 }, 20);
                         this.save_preferences(value, window, cx);
                     })),
             );
             if !increase {
                 controls = controls.child(
                     div()
-                        .id(if index == 0 {
+                        .id(if slot == FontSlot::Ui {
                             "settings-ui-size"
                         } else {
                             "settings-mono-size"

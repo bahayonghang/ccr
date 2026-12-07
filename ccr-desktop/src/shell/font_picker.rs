@@ -8,7 +8,7 @@ use super::{
     Shell,
     flyout::{self, MenuKey},
 };
-use crate::{locales::text, theme};
+use crate::{locales::text, runtime::preferences::TypographyPreferences, theme};
 use gpui_kit::{
     App, Context, Div, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
     ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -32,30 +32,72 @@ const OPTION_HEIGHT: f32 = 32.;
 /// Rows the menu shows before it scrolls.
 const VISIBLE_OPTIONS: usize = 8;
 
+/// Which of the two typography settings a picker edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FontSlot {
+    /// The interface (UI) font.
+    Ui,
+    /// The code / monospace font.
+    Mono,
+}
+
+impl FontSlot {
+    /// The other picker; opening one closes the other.
+    fn other(self) -> Self {
+        match self {
+            Self::Ui => Self::Mono,
+            Self::Mono => Self::Ui,
+        }
+    }
+
+    /// The saved family of this slot; `None` is the system default.
+    pub(super) fn family(self, typography: &TypographyPreferences) -> Option<&String> {
+        match self {
+            Self::Ui => typography.ui_font.as_ref(),
+            Self::Mono => typography.mono_font.as_ref(),
+        }
+    }
+
+    fn family_mut(self, typography: &mut TypographyPreferences) -> &mut Option<String> {
+        match self {
+            Self::Ui => &mut typography.ui_font,
+            Self::Mono => &mut typography.mono_font,
+        }
+    }
+}
+
 #[derive(Clone)]
-pub(super) struct FontChoice(Option<String>, SharedString);
+pub(super) struct FontChoice {
+    /// `None` is the system default.
+    family: Option<String>,
+    /// Shown only for the system default entry.
+    label: SharedString,
+}
 
 impl FontChoice {
     fn title(&self) -> SharedString {
-        self.0
+        self.family
             .clone()
             .map(SharedString::from)
-            .unwrap_or_else(|| self.1.clone())
+            .unwrap_or_else(|| self.label.clone())
     }
 }
 
 /// "System default" followed by the installed families.
 pub(super) fn font_choices(cx: &App) -> Vec<FontChoice> {
-    std::iter::once(FontChoice(
-        None,
-        text(cx, "System default", "系统默认").into(),
-    ))
+    std::iter::once(FontChoice {
+        family: None,
+        label: text(cx, "System default", "系统默认").into(),
+    })
     .chain(
         cx.global::<theme::FontCatalog>()
             .0
             .iter()
             .cloned()
-            .map(|name| FontChoice(Some(name), SharedString::default())),
+            .map(|name| FontChoice {
+                family: Some(name),
+                label: SharedString::default(),
+            }),
     )
     .collect()
 }
@@ -95,30 +137,56 @@ impl FontPicker {
     }
 }
 
+/// What a key press in an open menu asks the shell to do.
+enum PickerKey {
+    /// Save this choice (an index into the choice list) and close.
+    Choose(usize),
+    /// Close and return focus to the trigger.
+    Close,
+    /// The menu consumed the key (highlight or filter changed).
+    Handled,
+    /// Not a menu key; let it propagate.
+    Unhandled,
+}
+
 /// Both pickers plus the shared choice list.
 pub(super) struct FontPickers {
-    pickers: [FontPicker; 2],
+    ui: FontPicker,
+    mono: FontPicker,
     items: Vec<FontChoice>,
-    _focus_out: Vec<Subscription>,
+    _focus_out: [Subscription; 2],
 }
 
 impl FontPickers {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let pickers = [FontPicker::new(cx), FontPicker::new(cx)];
+        let ui = FontPicker::new(cx);
+        let mono = FontPicker::new(cx);
         // 焦点离开菜单（Tab 或别处取得焦点）时关闭，不抢回焦点。
-        let focus_out = pickers
-            .iter()
-            .enumerate()
-            .map(|(index, picker)| {
-                cx.on_focus_out(&picker.menu, window, move |this, _, window, cx| {
-                    this.close_font_picker(index, false, window, cx)
+        let focus_out =
+            [(FontSlot::Ui, &ui.menu), (FontSlot::Mono, &mono.menu)].map(|(slot, menu)| {
+                cx.on_focus_out(menu, window, move |this, _, window, cx| {
+                    this.close_font_picker(slot, false, window, cx)
                 })
-            })
-            .collect();
+            });
         Self {
-            pickers,
+            ui,
+            mono,
             items: font_choices(cx),
             _focus_out: focus_out,
+        }
+    }
+
+    fn picker(&self, slot: FontSlot) -> &FontPicker {
+        match slot {
+            FontSlot::Ui => &self.ui,
+            FontSlot::Mono => &self.mono,
+        }
+    }
+
+    fn picker_mut(&mut self, slot: FontSlot) -> &mut FontPicker {
+        match slot {
+            FontSlot::Ui => &mut self.ui,
+            FontSlot::Mono => &mut self.mono,
         }
     }
 
@@ -133,32 +201,100 @@ impl FontPickers {
             .and_then(|name| {
                 self.items
                     .iter()
-                    .position(|item| item.0.as_ref() == Some(name))
+                    .position(|item| item.family.as_ref() == Some(name))
             })
             .unwrap_or(0)
+    }
+
+    /// Open `slot` with `current` highlighted; returns the menu focus handle.
+    fn open(&mut self, slot: FontSlot, current: usize) -> FocusHandle {
+        let picker = self.picker_mut(slot);
+        picker.open = true;
+        picker.query.clear();
+        picker.highlight = Some(current);
+        picker
+            .scroll
+            .scroll_to_item(current, ScrollStrategy::Nearest);
+        picker.menu.clone()
+    }
+
+    /// Close `slot`; returns whether it was open.
+    fn close(&mut self, slot: FontSlot) -> bool {
+        let picker = self.picker_mut(slot);
+        if !picker.open {
+            return false;
+        }
+        picker.open = false;
+        picker.query.clear();
+        picker.highlight = None;
+        true
+    }
+
+    /// Apply a key to the open menu of `slot`: move the highlight or edit the
+    /// filter here, and report a choice or a close to the shell.
+    fn key(&mut self, slot: FontSlot, event: &KeyDownEvent) -> PickerKey {
+        let matches = matching(&self.items, &self.picker(slot).query);
+        let key = event.keystroke.key.as_str();
+        let picker = self.picker(slot);
+        match flyout::menu_key(
+            key,
+            picker.highlight,
+            matches.len(),
+            picker.query.is_empty(),
+        ) {
+            MenuKey::Move(row) => {
+                let picker = self.picker_mut(slot);
+                picker.highlight = Some(row);
+                picker.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                PickerKey::Handled
+            }
+            MenuKey::Activate(row) => matches
+                .get(row)
+                .map_or(PickerKey::Handled, |item| PickerKey::Choose(*item)),
+            MenuKey::Close => PickerKey::Close,
+            MenuKey::Ignore => {
+                let modifiers = &event.keystroke.modifiers;
+                if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+                    return PickerKey::Unhandled;
+                }
+                let mut query = picker.query.clone();
+                if key == "backspace" {
+                    if query.pop().is_none() {
+                        return PickerKey::Unhandled;
+                    }
+                } else if let Some(typed) = event
+                    .keystroke
+                    .key_char
+                    .as_deref()
+                    .filter(|typed| !typed.is_empty() && !typed.chars().any(char::is_control))
+                {
+                    query.push_str(typed);
+                } else {
+                    return PickerKey::Unhandled;
+                }
+                let found = !matching(&self.items, &query).is_empty();
+                let picker = self.picker_mut(slot);
+                picker.query = query;
+                picker.highlight = found.then_some(0);
+                picker.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                PickerKey::Handled
+            }
+        }
     }
 }
 
 impl Shell {
-    fn font_family(&self, index: usize) -> Option<&String> {
-        if index == 0 {
-            self.typography.ui_font.as_ref()
-        } else {
-            self.typography.mono_font.as_ref()
-        }
-    }
-
     /// The trigger and, while open, its flyout menu.
     pub(super) fn font_picker(
         &self,
-        index: usize,
+        slot: FontSlot,
         id: &'static str,
         label: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
         let fonts = &self.settings_nav.fonts;
-        let picker = &fonts.pickers[index];
-        let current = fonts.current(self.font_family(index));
+        let picker = fonts.picker(slot);
+        let current = fonts.current(slot.family(&self.typography));
         let value = fonts
             .items
             .get(current)
@@ -179,17 +315,17 @@ impl Shell {
             .disabled(disabled)
             .tab_stop(!disabled)
             .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _, _| {
-                let picker = &mut this.settings_nav.fonts.pickers[index];
+                let picker = this.settings_nav.fonts.picker_mut(slot);
                 picker.press_was_open = picker.open;
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "down" && !this.settings_nav.fonts.pickers[index].open {
-                    this.open_font_picker(index, window, cx);
+                if event.keystroke.key == "down" && !this.settings_nav.fonts.picker(slot).open {
+                    this.open_font_picker(slot, window, cx);
                     cx.stop_propagation();
                 }
             }))
             .on_click(
-                cx.listener(move |this, _, window, cx| this.toggle_font_picker(index, window, cx)),
+                cx.listener(move |this, _, window, cx| this.toggle_font_picker(slot, window, cx)),
             );
         let trigger = super::semantics::Builder(trigger).aria_value(value).0;
         div()
@@ -205,7 +341,7 @@ impl Shell {
                         deferred(
                             anchored()
                                 .snap_to_window_with_margin(px(8.))
-                                .child(self.font_menu(index, id, label, current, cx)),
+                                .child(self.font_menu(slot, id, label, current, cx)),
                         )
                         .with_priority(1),
                     ),
@@ -215,14 +351,14 @@ impl Shell {
 
     fn font_menu(
         &self,
-        index: usize,
+        slot: FontSlot,
         id: &'static str,
         label: &'static str,
         current: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let fonts = &self.settings_nav.fonts;
-        let picker = &fonts.pickers[index];
+        let picker = fonts.picker(slot);
         let matches = matching(&fonts.items, &picker.query);
         let rows = matches.len();
         let highlight = picker.highlight;
@@ -255,7 +391,7 @@ impl Shell {
                         .filter_map(|row| matches.get(row).map(|item| (row, *item)))
                         .map(|(row, item)| {
                             this.font_option(
-                                index,
+                                slot,
                                 id,
                                 item,
                                 highlight == Some(row),
@@ -279,10 +415,10 @@ impl Shell {
             .track_focus(&picker.menu)
             .occlude()
             .on_mouse_down_out(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                this.close_font_picker(index, false, window, cx)
+                this.close_font_picker(slot, false, window, cx)
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                this.font_picker_key(index, event, window, cx)
+                this.font_picker_key(slot, event, window, cx)
             }))
             .mt(px(4.))
             .w(px(PICKER_WIDTH))
@@ -304,7 +440,7 @@ impl Shell {
 
     fn font_option(
         &self,
-        index: usize,
+        slot: FontSlot,
         id: &'static str,
         item: usize,
         highlighted: bool,
@@ -346,7 +482,7 @@ impl Shell {
                 this.font_weight(gpui_kit::FontWeight::SEMIBOLD)
             })
             .on_click(
-                cx.listener(move |this, _, window, cx| this.choose_font(index, item, window, cx)),
+                cx.listener(move |this, _, window, cx| this.choose_font(slot, item, window, cx)),
             )
             .child(
                 div()
@@ -357,8 +493,8 @@ impl Shell {
             )
     }
 
-    fn toggle_font_picker(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let picker = &self.settings_nav.fonts.pickers[index];
+    fn toggle_font_picker(&mut self, slot: FontSlot, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = self.settings_nav.fonts.picker(slot);
         // 指针点击时，按下前菜单已被“点外部关闭”收起，按按下时的状态判断。
         let was_open = if window.last_input_was_keyboard() {
             picker.open
@@ -366,55 +502,45 @@ impl Shell {
             picker.press_was_open
         };
         if was_open {
-            self.close_font_picker(index, true, window, cx);
+            self.close_font_picker(slot, true, window, cx);
         } else {
-            self.open_font_picker(index, window, cx);
+            self.open_font_picker(slot, window, cx);
         }
     }
 
-    fn open_font_picker(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_font_picker(&mut self, slot: FontSlot, window: &mut Window, cx: &mut Context<Self>) {
         if !self.preferences_loaded || self.preferences_closing {
             return;
         }
-        self.close_font_picker(1 - index, false, window, cx);
-        let current = self.settings_nav.fonts.current(self.font_family(index));
-        let picker = &mut self.settings_nav.fonts.pickers[index];
-        picker.open = true;
-        picker.query.clear();
-        picker.highlight = Some(current);
-        picker
-            .scroll
-            .scroll_to_item(current, ScrollStrategy::Nearest);
-        window.focus(&picker.menu, cx);
+        self.close_font_picker(slot.other(), false, window, cx);
+        let fonts = &mut self.settings_nav.fonts;
+        let current = fonts.current(slot.family(&self.typography));
+        let menu = fonts.open(slot, current);
+        window.focus(&menu, cx);
         cx.notify();
     }
 
     /// Close the menu; `restore` returns focus to its trigger.
     pub(super) fn close_font_picker(
         &mut self,
-        index: usize,
+        slot: FontSlot,
         restore: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(picker) = self.settings_nav.fonts.pickers.get_mut(index) else {
-            return;
-        };
-        if !picker.open {
+        let fonts = &mut self.settings_nav.fonts;
+        if !fonts.close(slot) {
             return;
         }
-        picker.open = false;
-        picker.query.clear();
-        picker.highlight = None;
         if restore {
-            window.focus(&picker.trigger, cx);
+            window.focus(&fonts.picker(slot).trigger, cx);
         }
         cx.notify();
     }
 
     fn choose_font(
         &mut self,
-        index: usize,
+        slot: FontSlot,
         item: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -424,74 +550,28 @@ impl Shell {
             .fonts
             .items
             .get(item)
-            .map(|item| item.0.clone())
+            .map(|item| item.family.clone())
         else {
             return;
         };
-        self.close_font_picker(index, true, window, cx);
+        self.close_font_picker(slot, true, window, cx);
         let mut value = self.preference_snapshot(cx);
-        if index == 0 {
-            value.typography.ui_font = font;
-        } else {
-            value.typography.mono_font = font;
-        }
+        *slot.family_mut(&mut value.typography) = font;
         self.save_preferences(value, window, cx);
     }
 
     fn font_picker_key(
         &mut self,
-        index: usize,
+        slot: FontSlot,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fonts = &self.settings_nav.fonts;
-        let picker = &fonts.pickers[index];
-        let matches = matching(&fonts.items, &picker.query);
-        let key = event.keystroke.key.as_str();
-        match flyout::menu_key(
-            key,
-            picker.highlight,
-            matches.len(),
-            picker.query.is_empty(),
-        ) {
-            MenuKey::Move(row) => {
-                let picker = &mut self.settings_nav.fonts.pickers[index];
-                picker.highlight = Some(row);
-                picker.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
-            }
-            MenuKey::Activate(row) => {
-                if let Some(item) = matches.get(row) {
-                    self.choose_font(index, *item, window, cx);
-                }
-            }
-            MenuKey::Close => self.close_font_picker(index, true, window, cx),
-            MenuKey::Ignore => {
-                let modifiers = &event.keystroke.modifiers;
-                if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
-                    return;
-                }
-                let mut query = picker.query.clone();
-                if key == "backspace" {
-                    if query.pop().is_none() {
-                        return;
-                    }
-                } else if let Some(typed) = event
-                    .keystroke
-                    .key_char
-                    .as_deref()
-                    .filter(|typed| !typed.is_empty() && !typed.chars().any(char::is_control))
-                {
-                    query.push_str(typed);
-                } else {
-                    return;
-                }
-                let found = !matching(&fonts.items, &query).is_empty();
-                let picker = &mut self.settings_nav.fonts.pickers[index];
-                picker.query = query;
-                picker.highlight = found.then_some(0);
-                picker.scroll.scroll_to_item(0, ScrollStrategy::Top);
-            }
+        match self.settings_nav.fonts.key(slot, event) {
+            PickerKey::Choose(item) => self.choose_font(slot, item, window, cx),
+            PickerKey::Close => self.close_font_picker(slot, true, window, cx),
+            PickerKey::Handled => {}
+            PickerKey::Unhandled => return,
         }
         cx.stop_propagation();
         cx.notify();
