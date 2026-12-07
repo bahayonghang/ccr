@@ -1,7 +1,6 @@
 use super::*;
 use ccr_usage::HeatmapPoint;
 use chrono::{Datelike, NaiveDate};
-use gpui_kit::component::tooltip::Tooltip;
 
 const CELL: f32 = 14.;
 const GAP: f32 = 3.;
@@ -231,7 +230,7 @@ impl InsightsView {
             } else {
                 gpui_kit::transparent_black()
             })
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(crate::shell::flat_tooltip::flat(tooltip))
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.usage_report.heatmap.focus, cx);
                 this.usage_report.heatmap.select(index, padding, cx);

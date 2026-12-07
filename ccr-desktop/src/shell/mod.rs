@@ -6,6 +6,9 @@ mod close_tests;
 #[cfg(test)]
 mod dark_mode_tests;
 mod environment;
+pub(crate) mod flat_tooltip;
+mod flyout;
+mod font_picker;
 mod navigation_guard;
 pub(crate) mod page_header;
 mod platform_navigation;

@@ -6,7 +6,7 @@ use ccr_gpui::{
     shell::Shell,
 };
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::test::{TestAppContextExt, TestWindowExt};
+use gpui_kit::test::{TestAppContextExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{AppContext, TestAppContext, WindowOptions};
 use std::time::{Duration, Instant};
 
@@ -208,6 +208,130 @@ async fn font_controls_select_independent_families_and_sizes_and_restore_after_r
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("cleanup: {e}"));
+    owner.shutdown();
+}
+
+/// Ticket #330: the font picker is a self-drawn, shadow-free flyout menu with
+/// full keyboard support and focus returning to its trigger.
+#[gpui_kit::test]
+async fn font_flyout_menu_keyboard_filters_chooses_and_returns_focus(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    let source = ConfigSource::Fixture {
+        profiles: root.path().join("profiles.toml"),
+        registry: root.path().join("config.toml"),
+        delay: Duration::ZERO,
+    };
+    let (handle, _) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(ccr_gpui::theme::FontCatalog(vec![
+            "Alpha Sans".into(),
+            "Fixture Mono".into(),
+            "Fixture UI".into(),
+        ]));
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
+        })
+        .unwrap_or_else(|e| panic!("window: {e}"))
+    });
+    wait_for_environment(cx, handle);
+    wait_for_preferences(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-nav-appearance", cx);
+        let trigger = window.find("settings-ui-font");
+        assert_eq!(trigger.role(), Some(gpui_kit::Role::ComboBox));
+        assert_eq!(trigger.label(), Some("Interface font"));
+        assert_eq!(trigger.value(), Some("System default"));
+        assert_eq!(trigger.expanded(), Some(false));
+        assert!(window.try_find("settings-ui-font-menu").is_none());
+
+        let layers = ccr_gpui::theme::layers(cx);
+        let flyout = gpui_kit::Background::from(layers.flyout.color());
+        let surfaces = |window: &gpui_kit::Window| {
+            let quads = window.painted_quads();
+            (
+                quads.iter().filter(|quad| quad.background == flyout).count(),
+                quads
+                    .iter()
+                    .filter(|quad| quad.border_color == layers.stroke_strong.color())
+                    .count(),
+            )
+        };
+        let closed = surfaces(window);
+        // 指针打开：菜单角色、不透明 flyout 填充与 stroke-strong 描边（无阴影由 flyout::surface 保证）。
+        window.click("settings-ui-font", cx);
+        window.render_frame(cx);
+        let menu = window.find("settings-ui-font-menu");
+        assert_eq!(menu.role(), Some(gpui_kit::Role::Menu));
+        assert_eq!(window.find("settings-ui-font").expanded(), Some(true));
+        let options = window.find_all_by_role(gpui_kit::Role::MenuItem);
+        let labels: Vec<_> = options.iter().filter_map(|node| node.label()).collect();
+        assert_eq!(
+            labels,
+            ["System default", "Alpha Sans", "Fixture Mono", "Fixture UI"]
+        );
+        let open = surfaces(window);
+        assert!(
+            open.0 > closed.0 && open.1 > closed.1,
+            "the open menu paints an opaque flyout fill with a stroke-strong edge: {closed:?} -> {open:?}"
+        );
+
+        // ↓ ↑ 移动高亮（自当前值起），Escape 关闭并把焦点还给触发控件。
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("up", cx);
+        window.press("escape", cx);
+        assert!(window.try_find("settings-ui-font-menu").is_none());
+        assert_eq!(window.find("settings-ui-font").focused(), Some(true));
+        assert_eq!(
+            window.find("settings-ui-font").value(),
+            Some("System default"),
+            "Escape chooses nothing"
+        );
+
+        // 键盘打开（Space），End 跳到末项，筛选词为空时 Space 选择。
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-ui-font-menu").is_some());
+        window.press("end", cx);
+        window.press("space", cx);
+        assert!(window.try_find("settings-ui-font-menu").is_none());
+        assert_eq!(window.find("settings-ui-font").focused(), Some(true));
+    })
+    .unwrap_or_else(|e| panic!("keyboard: {e}"));
+    cx.wait_for(handle, Duration::from_secs(5), |window, _| {
+        window.find("settings-ui-font").value() == Some("Fixture UI")
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        // ↓ 打开；键入筛选（含空格）只留下匹配项，Enter 选择。
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.input("alpha s", cx);
+        let options = window.find_all_by_role(gpui_kit::Role::MenuItem);
+        let labels: Vec<_> = options.iter().filter_map(|node| node.label()).collect();
+        assert_eq!(labels, ["Alpha Sans"]);
+        window.press("enter", cx);
+        assert!(window.try_find("settings-ui-font-menu").is_none());
+        assert_eq!(window.find("settings-ui-font").focused(), Some(true));
+    })
+    .unwrap_or_else(|e| panic!("filter: {e}"));
+    cx.wait_for(handle, Duration::from_secs(5), |window, _| {
+        window.find("settings-ui-font").value() == Some("Alpha Sans")
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        // 点外部关闭，不选择。
+        window.click("settings-ui-font", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-ui-font-menu").is_some());
+        window.click("settings-fonts-reset", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-ui-font-menu").is_none());
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("dismiss: {e}"));
     owner.shutdown();
 }
 

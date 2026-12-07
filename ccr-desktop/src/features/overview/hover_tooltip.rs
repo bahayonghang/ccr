@@ -2,8 +2,7 @@
 //!
 //! 替代成百上千个子元素各自注册 `.tooltip(...)`（每个会插入 hitbox 并挂载 4 个每帧鼠标/滚轮监听器），
 //! 改为在整块画布上仅注册 1 个 hitbox 与 4 个监听器，按指针坐标 O(1) 反算命中项并复用
-//! `gpui_kit::component::tooltip::Tooltip` 外观与 500ms 延迟行为。
-use gpui_kit::component::tooltip::Tooltip;
+//! 共享扁平 tooltip 外观（`crate::shell::flat_tooltip`）与 500ms 延迟行为。
 use gpui_kit::{
     AnyTooltip, App, Bounds, DispatchPhase, Hitbox, HitboxBehavior, MouseDownEvent, MouseExitEvent,
     MouseMoveEvent, Pixels, Point, ScrollEvent, SharedString, Task, Window,
@@ -250,7 +249,7 @@ fn build_any_tooltip(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyTooltip {
-    let view = Tooltip::new(detail).build(window, cx);
+    let view = crate::shell::flat_tooltip::view(detail, window, cx);
     let weak_state = Rc::downgrade(state_rc);
     AnyTooltip {
         view,

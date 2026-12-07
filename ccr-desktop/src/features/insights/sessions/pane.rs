@@ -17,7 +17,6 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
-    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -211,7 +210,7 @@ fn detail_heading(view: &mut InsightsView, cx: &mut Context<InsightsView>) -> An
                 .truncate()
                 .text_size(crate::theme::text_size(theme::SECTION_TITLE_SIZE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(title),
         )
         .child(ident);

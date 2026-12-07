@@ -3,7 +3,7 @@ use crate::locales::text;
 use gpui_kit::component::{
     ActiveTheme, WindowExt,
     button::{Button, ButtonVariants},
-    dialog::{Cancel, DialogAction, DialogClose, DialogFooter},
+    dialog::{Cancel, DialogAction, DialogClose, DialogEntrance, DialogFooter},
 };
 use gpui_kit::{
     App, AppContext, InteractiveElement, KeyBinding, ParentElement, Styled, Window, div,
@@ -118,6 +118,8 @@ impl CloseGuard {
                         ))),
                 )
                 .bg(cx.theme().popover)
+                // 保留 Kit 对话框阴影与 scrim；不做整面透明度淡入淡出（默认 SlideDown 固定 250ms）。
+                .entrance(DialogEntrance::None)
                 .on_ok(move |_, window, cx| {
                     // A generic Enter can arrive while the modal root still has
                     // focus, before Cancel's first frame. That is a safe cancel.

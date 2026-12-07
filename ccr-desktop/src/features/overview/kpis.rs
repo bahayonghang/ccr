@@ -5,7 +5,7 @@ use super::{
 };
 use crate::theme;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     App, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
 };
@@ -97,5 +97,5 @@ fn reading(cell: &KpiCellModel) -> Node {
         .text_size(theme::text_size(cell.size))
         .line_height(gpui_kit::relative(1.2))
         .child(cell.short.clone())
-        .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
+        .tooltip(crate::shell::flat_tooltip::flat(description))
 }

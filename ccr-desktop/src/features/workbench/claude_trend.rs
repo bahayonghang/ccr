@@ -4,7 +4,6 @@ use super::claude::format_exact_usd;
 use super::format_recorded_cost;
 use super::*;
 use chrono::{Duration, NaiveDate};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{App, SharedString};
 
@@ -71,7 +70,7 @@ impl WorkbenchView {
                         .border_2()
                         .border_color(gpui_kit::transparent_black())
                         .focus(|style| style.border_color(cx.theme().ring))
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tooltip(crate::shell::flat_tooltip::flat(tip))
                         .on_key_down(cx.listener(
                             move |this, event: &gpui_kit::KeyDownEvent, _, cx| {
                                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {

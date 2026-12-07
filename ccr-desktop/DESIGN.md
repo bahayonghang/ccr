@@ -382,11 +382,19 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 
 半透明面背后只能是窗口材质或 `window-bg`：内容区内不再叠第二层半透明面，分段凹槽、侧栏行 tonal tint、hover / press 只是所在面上的 tint。帧诊断开关 `CCR_GPUI_DIAG_DISABLE=material`（仅在 `CCR_GPUI_FRAME_DIAGNOSTICS` 开启时生效）把解析结果强制为不透明，用于材质开销的 A/B 测量。
 
+弹层在 Mica 上保持扁平（[工单 #330](https://github.com/bahayonghang/ccr/issues/330)）。Kit 0.12 的 tooltip、`popover_style` 弹层与应用内通知都在组件内部写死外阴影（来源见 Known Gaps），`theme.shadow = false` 管不到它们；深色 Mica 上这些阴影与前景色描边环会显出亮晕。因此：
+
+- **Tooltip**：所有 tooltip 都经过一个共享扁平辅助 `src/shell/flat_tooltip.rs`，它是唯一构造 Kit `Tooltip` 的地方：不透明 `tip` 填充、1px `sheet-edge`、4px 圆角、无阴影，走 GPUI 原生 tooltip 通道（无整面淡入）。不用 Kit 组件的 `.tooltip("…")` 字符串捷径，它在组件内部另建带阴影的 Tooltip。按钮的说明 tooltip 挂在外层包装上，按钮节点本身保留同一句无障碍描述（UIA HelpText 不变）；按钮禁用时说明照常可见。
+- **菜单与下拉**：自绘无阴影弹层（`src/shell/flyout.rs`）：不透明 `flyout`、1px `stroke-strong`、8px 圆角，弹层角色为菜单、选项为菜单项；↑ ↓ Home End 移动，Enter / Space 选择，Escape 关闭，关闭后焦点回到触发控件；点外部关闭。全局设置的界面字体与等宽字体选择（原 Kit `Select`）改为自绘：触发控件保留 ComboBox 角色、名称与当前值；展开后直接键入即筛选（不区分大小写的子串），筛选词为空时 Space 选择高亮项，已有筛选词时 Space 作为空格输入。底部执行环境菜单使用同一弹层外观。不使用 Kit `.dropdown_menu(`、`.context_menu(`、`PopupMenu`、`Select`、`Combobox`。
+- **通知**：应用不使用 Kit 应用内通知（toast）；“发送系统通知”由操作系统绘制，不属于应用弹层。
+- **模态对话框**：退出确认等 Kit 对话框保留自带阴影，面为不透明 `flyout`，背后是 `scrim` 遮罩（Kit `overlay` 槽，Mica 链为黑 0.30，`opaque()` 链预合成为实色）；入场与退场使用 `DialogEntrance::None`，不做整面透明度淡入淡出。内容区内联确认区（`AlertDialog` 角色）不是浮层，不投影。
+- **样式守卫**：`tests/style_guard.rs` 扫描 `src/**/*.rs`（跳过测试文件与 `#[cfg(test)]` 项），以下情况失败：`Tooltip::new(` 出现在扁平辅助之外；`.tooltip(` 不经扁平辅助；出现 `.dropdown_menu(`、`.context_menu(`、`PopupMenu::`、`Select::new(`、`Combobox::new(`、`push_notification(`；`WindowBackgroundAppearance::` 出现在材质模块（`src/material.rs` 与 `src/material/`）之外。
+
 ## Shapes
 
 主/次按钮均 pill，输入 8px，列表可选背景 4px，内容面板 12px，内容区 `sheet` 仅起始侧上角 8px；窗口本身就是外框，不再有 20px 圆角框架。分段胶囊容器 20px 角（单行即 pill，换行时与内侧 pill 同心），内部选项、平台文字 tab、筛选 chip 与侧栏行均为 pill，选中态统一使用无投影、无边框的主色调 tonal 填充与主色墨水（选中与未选中同一字重）。形状区分可点与不可点：非交互的状态标签是 4px 角矩形，交互的筛选 chip 是 pill；虚线空态面板 8px。图标使用一个集合，优先 Kit 的 Lucide 资源；品牌独立复用仓库生成的蓝色 CCR mark，不重绘或染色。实际依赖/资源开销在构建时记录。主操作不使用 emoji 图标。
 
-保留克制与柔和控件；数据列表不用 pill 包每一项。只有语义独立的弹层使用 8px 外角。
+保留克制与柔和控件；数据列表不用 pill 包每一项。只有语义独立的弹层（菜单、下拉与对话框）使用 8px 外角，tooltip 为 4px；弹层都不投影，只有模态对话框保留阴影。
 
 ## Components
 
@@ -592,6 +600,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 - 不用每帧轮询、常驻 spinner 或隐藏页面刷新维持“活跃感”。
 - 不把平台色扩散到背景，不把变化值自动解释为成功/失败。
 - 不用浏览器 mock 截图声称 GPUI 原生 UI 已验证。
+- 不绕过扁平 tooltip 辅助直接构造 Kit `Tooltip` 或用组件 `.tooltip("…")` 字符串捷径；不用带写死阴影的 Kit 弹层（`.dropdown_menu(`、`PopupMenu`、`Select`、`Combobox`、应用内通知），菜单与下拉一律自绘无阴影；不给弹层或对话框加整面透明度淡入淡出。
 
 ## Responsive Behavior
 
@@ -613,6 +622,15 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA
+
+2026-12-07，Mica 上的扁平弹层与样式守卫（[工单 #330](https://github.com/bahayonghang/ccr/issues/330) · [父规格 #324](https://github.com/bahayonghang/ccr/issues/324)）。Kit 0.12 源码核查结论（引用格式同[升级研究记录](../.trellis/research/gpui-mica-324/upgrade-probe.md) §3.6）：
+- Tooltip 写死 `.shadow_md()`（`gpui-component@0.12.0/src/tooltip.rs:116-131`），但实例样式在其后 refine，扁平辅助用 `.shadow_none()` 清除；组件 `.tooltip("…")` 字符串捷径在组件内部构造 Tooltip（`button/button.rs:932-950`、`tooltip.rs:284-301`），并走 150ms 整面淡入（`tooltip.rs:245-254`），应用层改不到，所以不用。
+- `popover_style` 写死 `popover_shadow`：前景色描边环加两层墨色阴影（`styled.rs:36-75`、`:186-194`），Select、Combobox、PopupMenu / `.dropdown_menu(`、Popover、DatePicker 与编辑器弹层共用，应用层无法清除，所以全部不用，菜单与下拉改为自绘（`src/shell/flyout.rs`）。
+- 应用内通知写死 `toast_shadow`，出入场做整面透明度动画、阴影随透明度三次方缩放（`notification.rs:434`、`:495-540`）。本应用不使用，以样式守卫禁止 `push_notification(`。
+- 对话框阴影 `dialog_shadow`（`dialog/dialog.rs:383-399`、`:961`）按合同保留；默认 `SlideDown` 入场固定 250ms（`dialog/dialog.rs:25`、`:605-615`），不受主题动效时长控制，应用改为 `DialogEntrance::None`。
+- Kit 输入框右键菜单是操作系统原生菜单（`input/editor.rs:121-125`），不在应用弹层范围内。
+- 自绘字体选择的键入筛选只接收按键字符，不支持输入法组合输入（中文字体名需按英文族名筛选）；原 Kit `Select` 搜索框支持输入法。
+- 未验证：浅 / 深 Mica 上 tooltip、自绘弹层与退出对话框的原生截图，以及弹层改造前后的 UI Automation 快照对比，留给串行原生验收（清单见工单交接记录）。本条只有源码核查与 headless 测试，不声称原生已验证。[源码核查与迁移清单](../.trellis/research/gpui-mica-324/ticket-330/audit.md)
 
 2026-12-07，材质路线改为 design-atlas 系统背景（Fluent / Mica）（[工单 #327](https://github.com/bahayonghang/ccr/issues/327) · [父规格 #324](https://github.com/bahayonghang/ccr/issues/324)）。状态栏两条 1px 竖向分隔线（#325 发现升级后显现）按新合同保留为装饰 `sheet-edge` 细线：它们分隔环境、路由快捷键与时钟三组信息，属装饰 hairline，不适用 3:1。应用内“窗口透明效果”三态偏好、窗口激活与系统设置变化时重新查询、DWM 明暗四时机同步、扁平 tooltip / 弹层与样式守卫由 #328–#330 完成，本条不声称已验证。Windows 11 build 26300 / 120 DPI release 原生冒烟已实测：Mica 时 `DWMWA_SYSTEMBACKDROP_TYPE` 回读 2，透明侧栏同一行呈多种壁纸色调；`GPUI_DISABLE_DIRECT_COMPOSITION=1` 时根节点为单一实色 `window-bg`（浅 #F3F3F3 / 深 #202020），无黑色未合成区域。实测发现：系统为深色时 DWM 明暗跟随系统，应用浅色下 Mica 呈深色、侧栏浅色墨水可读性不足，待 #328 同步 DWM 明暗。记为未验证：系统浅色下的浅色 Mica、系统透明效果关闭、高对比度开启、Windows 10 / 21H2 release、100% / 150% / 200% DPI、系统实时切换明暗后首帧、macOS / Linux 原生渲染。[原生冒烟与截图](../.trellis/research/gpui-mica-324/ticket-327/native.md)
 

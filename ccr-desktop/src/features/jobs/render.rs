@@ -19,7 +19,6 @@ use gpui_kit::component::{
     ActiveTheme, Icon, IconName,
     button::{Button, ButtonVariants},
     input::Input,
-    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -1038,9 +1037,7 @@ impl JobsView {
                                             .min_w_0()
                                             .truncate()
                                             .text_color(fg)
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(tip.clone()).build(window, cx)
-                                            })
+                                            .tooltip(crate::shell::flat_tooltip::flat(tip))
                                             .child(text),
                                     ),
                             )
@@ -1183,7 +1180,7 @@ fn catalog_row(
                 .truncate()
                 .text_size(theme::text_size(theme::META_SIZE))
                 .text_color(muted)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(detail),
         )
         .into_any_element()
