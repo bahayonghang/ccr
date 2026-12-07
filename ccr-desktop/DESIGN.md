@@ -117,7 +117,7 @@ spacing:
 
 用户是同时管理多个 AI CLI 平台、配置和用量的桌面开发者。设计签名是清晰的主列表与详情区、等宽数据列和克制的蓝色主操作，不用市场终端琥珀条或同形指标卡墙。原有 Tauri DESIGN.md 不变，新目录是独立产品设计根。
 
-采用已批准的 style:airy-glass 增量合同，与 Tauri 共享工作台语言；保留原生系统字体和密度。主题默认跟随系统，用户可选 light/dark；两主题均必须验收。生产栈为 GPUI，样式策略是 Rust 语义 token -> GPUI Kit Theme，不使用 CSS/Tailwind 或第二主题系统。
+采用已批准的 style:airy-glass 增量合同，与 Tauri 共享工作台语言；保留原生系统字体和密度。主题默认跟随系统，用户可选 light/dark；两主题均必须验收。生产栈为 GPUI（`gpui-kit 0.12.0`，精确解析 `gpui-pre` / `gpui-pre-windows 0.3.15`），样式策略是 Rust 语义 token -> GPUI Kit Theme，不使用 CSS/Tailwind 或第二主题系统。界面始终从左到右布局：Kit 0.10 起会按系统首选语言推导 RTL，本应用在 Kit 初始化后显式锁定 LTR，不支持 RTL 镜像。
 
 ## Colors
 
@@ -524,6 +524,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 - 不使用默认卡片墙、渐变文字、紫蓝霓虹或动态装饰背景；场景只用已批准的静态渐变与两个静态光斑。
 - 不叠玻璃，不把半透明材质盖在文字、图标、图片、列表等高频内容上；常规阅读面采用实色。平台卡片是局部例外，按「Profiles 工作面」的高不透明度渐变与细亮边绘制，仅承接下方纸面色。
 - 不开启窗口级 Mica/Acrylic/Blurred，不加 Glass 开关。
+- 不随系统 RTL 语言镜像界面；依赖升级不得改变现有外观（材质路线变更由后续工单按合同另行修改）。
 - 不在 render 中读取文件/SQLite、创建 runtime、启动进程。
 - 不用每帧轮询、常驻 spinner 或隐藏页面刷新维持“活跃感”。
 - 不把平台色扩散到背景，不把变化值自动解释为成功/失败。
@@ -549,6 +550,8 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA
+
+2026-12-07，GPUI 栈升级到 `gpui-kit 0.12.0` / `gpui-pre 0.3.15`（Windows 无障碍补丁迁到 `accesskit_windows 0.35.3`，桌面独立工具链 Rust 1.100.1），除状态栏两条既有 1px 竖向分隔线（`src/shell/status.rs` 的 `border_l_1`）由于 gpui-pre 0.3.15 改为实色边带绘制而变得可见外，其余像素差均不超过 4 级（抗锯齿 / 抖动）；分隔线保留与否尚待确认，本次未修改。升级前后 1280×800 浅 / 深的运行概览、全局设置与列表 / 详情页轨 A 截图和 UI Automation 快照对照、Alt+F4 关闭及 Mica 机制源码复核见 [升级研究记录](../.trellis/research/gpui-mica-324/upgrade-probe.md)。[父规格 #324](https://github.com/bahayonghang/ccr/issues/324) · [工单 #325](https://github.com/bahayonghang/ccr/issues/325)
 
 2026-12-01，运行概览滚动流畅度与 Gemini 式 tonal 选中态及侧栏无 hairline 分组改造（[父规格 #260](https://github.com/bahayonghang/ccr/issues/260) · `#261–#266` 与最终收口 [工单 #267](https://github.com/bahayonghang/ccr/issues/267)）在首轮 `#267` `GATE_FAILED` 归因基础上补齐四项局部画布/虚拟化改造（平台 sparkline 单 `Canvas`、逐日堆叠柱图单 `Canvas` + 容器级 O(1) 动态 tooltip + `≤7` 分桶刻度、精确值表 `uniform_list` 虚拟化与整行高度对齐视口 + 跨视口 `Tab`/`Shift+Tab` 焦点遍历、53 周热力图全格单 `Canvas` + O(1) 悬停 tooltip 与容器摘要句、分布柱图单 `Canvas` + 动态 tooltip），在 Windows 11 Build 26300 原生 Release 构建（SHA-256 `efb8d72d...`，120 DPI，`Segoe UI` 14px）完成全矩阵复测与视觉复核：
 - **性能门禁（VERIFIED，8/8 全部 PASS）**：同机同合成密集概览夹具、`1280×800` 40 ticks/s 持续滚轮（终版二进制 8 场景共 1,756 样本 / 46 采样窗，侧栏像素差全程 `0.0000`），全部 8 组场景均满足 `p95 ≤ 8.0 ms && max ≤ 16.7 ms` 门禁：7D 收起 p50 `5.74–6.04 ms` / p95 `6.46–7.95 ms` / max `9.17–9.86 ms`；7D 展开精确值表 p50 `6.69 ms` / p95 `7.51 ms` / max `8.93 ms`；90D 收起 p50 `6.21–6.48 ms` / p95 `7.18–7.50 ms` / max `8.14–10.09 ms`（较基线下降 `-54%..56%`）；90D 展开精确值表 p50 `6.71 ms` / p95 `7.37 ms` / max `11.25 ms`（较基线下降 `-71%`）；冷机空载同构复测（`bf6d8132...`）进一步稳定在 p50 `5.49–6.27 ms` / p95 `5.92–6.97 ms` / max `6.57–8.54 ms`。详见 [基线与全阶段实测报告](../.trellis/research/gpui-overview-scroll-260-baseline.md)。
