@@ -204,6 +204,11 @@ pub fn state(cx: &App) -> Option<MaterialState> {
     cx.try_global::<MaterialState>().copied()
 }
 
+/// The installed transparency preference; follows the system until one is installed.
+pub fn preference(cx: &App) -> TransparencyPreference {
+    state(cx).map(|state| state.preference).unwrap_or_default()
+}
+
 /// The installed plan; opaque until a material is installed.
 pub fn plan(cx: &App) -> MaterialPlan {
     state(cx).map_or(MaterialPlan::Opaque, |state| state.decision.plan)

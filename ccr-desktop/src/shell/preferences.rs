@@ -167,6 +167,7 @@ impl Shell {
             settings_tab: self.settings_nav.active,
             environment: self.active_environment.id.clone(),
             theme: self.preference,
+            transparency: crate::material::preference(cx),
             language: *cx.global::<Language>(),
             confirm_quit: self.close_guard.confirm.get(),
             window: self.window_placement,
