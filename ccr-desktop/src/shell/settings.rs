@@ -1,7 +1,7 @@
 use super::{Destination, Lens, Shell, font_picker::FontPickers, semantics};
 use crate::{
     locales::{Language, text},
-    material::{self, MaterialReason, TransparencyPreference},
+    material::{self, MaterialDecision, MaterialReason, TransparencyPreference},
     runtime::preferences::{DesktopPreferences, SettingsTab as Section},
     theme::{self, Preference},
 };
@@ -620,7 +620,7 @@ impl Shell {
         }
         let state = material::state(cx);
         let forced = state.is_some_and(|state| state.decision.reason.overrides_preference());
-        let status = transparency_status(state.map(|state| state.decision.reason), cx);
+        let status = transparency_status(state.map(|state| state.decision), cx);
         div()
             .flex()
             .flex_col()
@@ -821,13 +821,18 @@ impl Shell {
 }
 
 /// 当前实际材质及原因；系统条件强制实色时说明原因，不把用户的选择说成已生效。
-fn transparency_status(reason: Option<MaterialReason>, cx: &App) -> String {
+/// 哪些原因算“强制”只由 [`MaterialReason::overrides_preference`] 决定。
+fn transparency_status(decision: Option<MaterialDecision>, cx: &App) -> String {
     let solid = text(cx, "Current: solid background.", "当前：实色背景。");
-    let Some(reason) = reason else {
+    let Some(decision) = decision else {
         return solid.to_owned();
     };
-    let unavailable = |en, zh| {
-        format!(
+    if decision.plan.is_mica() {
+        return text(cx, "Current: Mica.", "当前：Mica 材质。").to_owned();
+    }
+    let reason = decision.reason;
+    match reason_detail(reason) {
+        Some((en, zh)) if reason.overrides_preference() => format!(
             "{solid} {}{}{}",
             text(cx, "Transparency is unavailable: ", "透明效果不可用："),
             text(cx, en, zh),
@@ -836,54 +841,49 @@ fn transparency_status(reason: Option<MaterialReason>, cx: &App) -> String {
                 ". Your choice applies when transparency becomes available.",
                 "。条件满足后按你的选择生效。",
             )
-        )
-    };
-    match reason {
-        MaterialReason::AppOn | MaterialReason::SystemTransparencyOn => {
-            text(cx, "Current: Mica.", "当前：Mica 材质。").to_owned()
-        }
-        MaterialReason::AppOff => solid.to_owned(),
-        MaterialReason::SystemTransparencyOff => format!(
-            "{solid} {}",
-            text(
-                cx,
-                "Windows transparency effects are off.",
-                "Windows 透明效果已关闭。"
-            )
         ),
-        MaterialReason::SystemTransparencyUnknown => format!(
-            "{solid} {}",
-            text(
-                cx,
-                "The Windows transparency effects setting could not be read.",
-                "无法读取 Windows 透明效果设置。"
-            )
-        ),
-        MaterialReason::NotWindows => {
-            unavailable("Mica requires Windows 11", "Mica 需要 Windows 11")
+        Some((en, zh)) => format!("{solid} {}", text(cx, en, zh)),
+        None => solid.to_owned(),
+    }
+}
+
+/// 不透明原因的说明文字（英文、中文）；用户自己的选择不需要额外说明。
+fn reason_detail(reason: MaterialReason) -> Option<(&'static str, &'static str)> {
+    Some(match reason {
+        MaterialReason::AppOn | MaterialReason::SystemTransparencyOn | MaterialReason::AppOff => {
+            return None;
         }
-        MaterialReason::BuildUnknown => unavailable(
+        MaterialReason::SystemTransparencyOff => (
+            "Windows transparency effects are off.",
+            "Windows 透明效果已关闭。",
+        ),
+        MaterialReason::SystemTransparencyUnknown => (
+            "The Windows transparency effects setting could not be read.",
+            "无法读取 Windows 透明效果设置。",
+        ),
+        MaterialReason::NotWindows => ("Mica requires Windows 11", "Mica 需要 Windows 11"),
+        MaterialReason::BuildUnknown => (
             "the Windows version could not be read",
             "无法读取 Windows 版本",
         ),
-        MaterialReason::BuildBelowMica => unavailable(
+        MaterialReason::BuildBelowMica => (
             "Mica requires Windows 11 22H2 (build 22621) or later",
             "Mica 需要 Windows 11 22H2（版本 22621）或更高版本",
         ),
-        MaterialReason::HighContrastUnknown => unavailable(
+        MaterialReason::HighContrastUnknown => (
             "the high contrast setting could not be read",
             "无法读取高对比度设置",
         ),
-        MaterialReason::HighContrast => unavailable("high contrast is on", "高对比度已开启"),
-        MaterialReason::DirectCompositionDisabled => unavailable(
+        MaterialReason::HighContrast => ("high contrast is on", "高对比度已开启"),
+        MaterialReason::DirectCompositionDisabled => (
             "DirectComposition is disabled (GPUI_DISABLE_DIRECT_COMPOSITION)",
             "DirectComposition 已禁用（GPUI_DISABLE_DIRECT_COMPOSITION）",
         ),
-        MaterialReason::DiagnosticsSkipMaterial => unavailable(
+        MaterialReason::DiagnosticsSkipMaterial => (
             "frame diagnostics skip the window material",
             "帧诊断已跳过窗口材质",
         ),
-    }
+    })
 }
 
 fn choice_row() -> Div {
