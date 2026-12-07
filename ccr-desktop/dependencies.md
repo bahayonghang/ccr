@@ -18,8 +18,8 @@ There are no other direct external or domain dependencies in the foundation prob
 The lockfile is application-owned and must be committed with the manifest. Registry versions and
 checksums were pinned there; the foundation used no git main, Cargo patch or local source override.
 The narrowly scoped task 02 Windows adapter exception is documented below.
-`cargo generate-lockfile` resolved 826 packages to the latest Rust 1.95 compatible requirements.
-That resolver choice is not execution evidence for the declared MSRV.
+`cargo generate-lockfile` resolved 826 packages; at that time (history, see the MSRV policy below)
+the resolver targeted the then-declared Rust 1.95. That resolver choice was not execution evidence for an MSRV.
 
 The Kit manifest binds the gpui-pre **0.3.9** family and Base / Component / Assets **0.7.3**.
 Normal target `cargo tree --locked --edges normal` contains neither Tauri nor GPUI Fast.
@@ -28,11 +28,21 @@ mean the normal application enables that backend. `gpui-fast`, profiler, inspect
 tree-sitter languages, WebView and JS extension features are not selected by this application.
 Component's own fixed transitive parsers / editor dependencies still appear in the lock graph.
 
-MSRV policy: this independent application declares Rust **1.95**, matching repository crates,
-with development compiler **1.98.0** inherited from `../rust-toolchain.toml`. Upstream Kit does
-not declare an MSRV, so only an actual `cargo +1.95 check --locked --all-targets` establishes
-compatibility for the tested platform. See task evidence for actual results and missing platforms.
-Development compiler success must not be substituted for MSRV evidence.
+MSRV policy (current since 2026-12-07): this independent workspace declares
+`rust-version = "1.100"` and pins its own `rust-toolchain.toml` to Rust **1.100.1**. The reason is
+gpui-pre 0.3.15, which gpui-kit 0.12.0 pins exactly: it calls `str::trim_prefix`, stable only from
+Rust 1.100 (1.98 and 1.99 fail with E0658). The repository root CLI and the Tauri app are unchanged:
+development toolchain 1.98.0 and MSRV 1.95, as required by
+[`dependency-governance.md`](../.trellis/spec/ccr/backend/dependency-governance.md), which records
+this desktop exception and whose checker validates both desktop values. Hosted CI does not build
+this workspace; only the local `just desktop-*` recipes compile it, on 1.100.1. Upstream Kit does
+not declare an MSRV, so the toolchain pin is the compatibility evidence for Windows; a real
+`cargo +1.100 check` on Linux/macOS was not run.
+
+History: from the 2026-10-17 foundation until the 2026-12-07 Kit 0.12.0 upgrade, the application
+declared Rust 1.95 to match the repository crates and inherited development compiler 1.98.0 from
+`../rust-toolchain.toml`; MSRV evidence then required an actual `cargo +1.95 check --locked
+--all-targets`.
 
 The upstream snapshot and defaults for platform text rendering are retained, including Kit's
 macOS font-kit configuration. [Upstream setup](https://gpui-kit.com/docs/getting-started/).
@@ -193,6 +203,10 @@ Toolchain / MSRV: gpui-pre 0.3.15 (`gpui-pre-macros`, `gpui-pre-linux`) calls
 E0658. This independent workspace therefore pins `rust-toolchain.toml` to
 **1.100.1** and declares `rust-version = "1.100"`. The repository root CLI / Tauri
 toolchain remains 1.98.0. A real `cargo +1.100 check` on Linux/macOS was not run.
+
+One migration is behavioural: gpui-pre 0.3.15's static `KeyBinding::new` no longer
+parses the `secondary-` modifier and panics at startup, so the quit shortcut in
+`src/shell/close.rs` is now written per platform (`cmd-q` on macOS, `ctrl-q` elsewhere).
 
 API migration notes and the source probe for the following Mica tickets are in
 [`../.trellis/research/gpui-mica-324/upgrade-probe.md`](../.trellis/research/gpui-mica-324/upgrade-probe.md).
