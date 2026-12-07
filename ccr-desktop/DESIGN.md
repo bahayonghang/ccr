@@ -29,6 +29,7 @@ colors:
   # Fluent 中性层（系统背景材质路线）：8 位十六进制末两位为 alpha，精确 alpha 以 `src/theme.rs` 为准。
   # Mica 参照链为 window-bg → sheet → layer-strong / well / control-face / hover / press；
   # opaque() 把每个半透明层预合成到父层（window-bg ← sheet ← 其余），每个面 alpha == 1。
+  # scrim 例外：两条链都是黑 0.30 预合成到 window-bg 的实色（Mica 上模态背后不透出壁纸）。
   window-bg: "#F3F3F3"
   sheet: "#FFFFFF80"
   layer-strong: "#FFFFFFC7"
@@ -39,7 +40,7 @@ colors:
   flyout: "#FCFCFC"
   tip: "#FCFCFC"
   sheet-solid: "#FFFFFF"
-  scrim: "#0000004D"
+  scrim: "#AAAAAA"
   sheet-edge: "#00000014"
   stroke-strong: "#00000024"
   control-edge: "#00000072"
@@ -53,7 +54,7 @@ colors:
   flyout-dark: "#2C2C2C"
   tip-dark: "#2C2C2C"
   sheet-solid-dark: "#2B2B2B"
-  scrim-dark: "#0000004D"
+  scrim-dark: "#161616"
   sheet-edge-dark: "#FFFFFF14"
   stroke-strong-dark: "#FFFFFF24"
   control-edge-dark: "#FFFFFF8B"
@@ -147,13 +148,13 @@ spacing:
 | `hover` / `press` | 黑 0.04 / 0.06 | 白 0.06 / 0.09 | 中性悬停与按下 |
 | `sheet-solid` | #FFFFFF | #2B2B2B | 不透明阅读面：表格、列表、输入、代码 / 日志、图表绘图区 |
 | `flyout` / `tip` | #FCFCFC | #2C2C2C | 不透明菜单、下拉与 tooltip 面 |
-| `scrim` | 黑 0.30 | 黑 0.30 | 模态遮罩 |
+| `scrim` | #AAAAAA（黑 0.30 预合成到 window-bg） | #161616（同上） | 模态遮罩；两条链都不透明，Mica 下模态背后不透出壁纸 |
 | `sheet-edge` / `stroke-strong` | 黑 0.08 / 0.14 | 白 0.08 / 0.14 | 装饰细线（内容区与面板 / 菜单描边），不适用 3:1 |
 | `control-edge` | 黑 0.4458 | 白 0.5442 | 控件边界（Fluent ControlStrongStroke），≥3:1 |
 
-两条 token 链：Mica 参照链把半透明层按 `window-bg → sheet → layer-strong / well / control-face / hover / press` 合成；`opaque()` 把每个半透明层预合成到父层，产出每个面 `alpha == 1.0` 的同一套颜色。不透明窗口使用 `opaque()`；Mica 窗口使用半透明链，壁纸未知，所以文字与边界在两条链的参照合成上都过门禁，而不是以一张截图为准。实色路径的派生值：`neutral`（well 预合成到 sheet-solid，读数井与热力图 0 档）、`border-subtle`（不透明装饰灰，虚线空态与空心点）、`border-control`（control-edge 预合成到 control-face，自绘控件的不透明边界）。
+两条 token 链：Mica 参照链把半透明层按 `window-bg → sheet → layer-strong / well / control-face / hover / press` 合成；`opaque()` 把每个半透明层预合成到父层，产出每个面 `alpha == 1.0` 的同一套颜色。`scrim` 不参与这条合成：它在 Mica 参照链里就已是黑 0.30 预合成到 `window-bg` 的实色，`opaque()` 原样保留，所以两条链的模态遮罩相同且都不透明（[#324](https://github.com/bahayonghang/ccr/issues/324) §6：对话框背后为不透明 `scrim`；design-atlas：Mica 上的遮罩与对话框面用不透明或预合成色）。`hover` / `press` 在 `opaque()` 里预合成到 `sheet` 而不是 `sheet-solid`：它们映射到 Kit 按钮（`button_*` / `secondary_*`，本应用数百处 `Button::new`，大多落在内容区 `sheet` 或 `control-face` 上）与侧栏 accent；Kit `list_hover` / `list_active` 所服务的 Kit 列表本应用不使用，自绘列表行的悬停用 `muted`（`well`）。因此在 `sheet-solid` 上画 `hover` / `press` 的少数位置（字体菜单行，落在 `flyout` 上）两条链色调相差 3–4 级灰阶（每通道），按主要宿主取父层，这一差异接受。不透明窗口使用 `opaque()`；Mica 窗口使用半透明链，壁纸未知，所以文字与边界在两条链的参照合成上都过门禁，而不是以一张截图为准。实色路径的派生值：`neutral`（well 预合成到 sheet-solid，读数井与热力图 0 档）、`border-subtle`（不透明装饰灰，虚线空态与空心点）、`border-control`（control-edge 预合成到 control-face，自绘控件的不透明边界）。
 
-border-subtle、sheet-edge 与 stroke-strong 只做装饰分隔；需要表达控件边界时必须用 control-edge / border-control。focus 独立取 light #0A1F3D、dark #C2E0FF。Kit 组件按钮将该色以 50% 透明度画在背景上，状态栏等自绘控件使用实色边框。两种绘制路径均以最终可见的焦点环在两条链全部宿主面上达到 3:1 为准。
+border-subtle、sheet-edge 与 stroke-strong 只做装饰分隔；需要表达控件边界时必须用 control-edge / border-control。focus 独立取 light #0A1F3D、dark #C2E0FF（深色原为 #A9D2FF，#327 提亮，因为 Kit 以 50% 透明度画外环，#A9D2FF 半透明合成后在新的中性宿主上达不到 3:1）。Kit 组件按钮将该色以 50% 透明度画在背景上，状态栏等自绘控件使用实色边框。两种绘制路径均以最终可见的焦点环在两条链全部宿主面上达到 3:1 为准。
 
 分段控件是内容宽度胶囊：`well` 凹槽容器（1px 透明边保持几何不变），内部选项与平台文字 tab、筛选 chip 及全局设置左侧分页 tab 统一采用 Gemini 式主色调 tonal 填充——以 primary 预合成到 `sheet-solid` 上的实色填充（light hover 11% `#E6EFF6` / pressed 12.5% `#E3EDF5` / selected 14% `#E0EAF4`；dark hover 8% `#32373C` / pressed 12% `#353D44` / selected 16% `#39434D`），不增加半透明材质层；选中项无投影、无边框，配 primary 墨水，未选中项透明无边框，hover / pressed / 选中的 tonal 强度在 `window-bg`、`sheet`、`sheet-solid` 与两种 `well` 合成宿主上均单调递增。选中与未选中保持同一字重（500），切换时不引起文字宽度跳动；禁用态保持不透明 border-control 边界与 muted 填充/文字，选中样式不覆盖禁用色。主色墨水与正文在三态 tonal 填充上均 ≥4.5:1，独立焦点环（含 Kit 半透明外环与 2px 实色环）≥3:1；选中态由 tonal 填充、主色墨水与 toggled 语义共同表达。
 
@@ -164,9 +165,9 @@ border-subtle、sheet-edge 与 stroke-strong 只做装饰分隔；需要表达�
 窗口明暗跟随应用的实际主题（唯一写入点 `src/theme/dark_mode.rs`）。Windows 上 Mica 的明暗色调与系统原生标题栏由 DWM 属性 `DWMWA_USE_IMMERSIVE_DARK_MODE` 决定；GPUI 在开窗时写入系统明暗；每次系统明暗变化时，它的 `WM_SETTINGCHANGE` 处理先把应用外观观察者排进前台任务，随即同步写回系统值。所以应用固定浅色或深色时，应用要自己写入实际明暗（Kit `Theme` 当前 mode：浅 0 / 深 1），在下面四个时机无条件写入，不管 token 是否变化：
 
 1. **首帧前**：外壳构建时按已加载的偏好套用主题（`theme::apply`），同时写入；之后在设置里切换 跟随系统 / 浅色 / 深色 也立即写入，无需重启。
-2. **每次系统外观回调**：回调里写一次（此时 GPUI 已写回系统值），随后的前台轮次再写一次兜底。
+2. **每次系统外观回调**：回调里写一次（此时 GPUI 已写回系统值），随后的前台轮次再写一次兜底，以防平台写入晚于观察者到达（未观测到实际发生，见 Known Gaps #328 段）。
 3. **每次窗口激活**。
-4. **每次系统设置变化**：`UISettings` 的 `ColorValuesChanged` 与 `AdvancedEffectsEnabledChanged` 事件转回前台后写入。
+4. **每次系统设置变化**：`UISettings` 的 `ColorValuesChanged` 与 `AdvancedEffectsEnabledChanged` 事件由唯一的系统设置源（`src/system_settings.rs`）转回前台，同一批事件合并为一次；外壳先重新查询并解析材质，再写入。
 
 选择跟随系统时，外观回调先重新套用主题（token 与材质链），再写 DWM，所以 Mica、标题栏与 token 保持一致。写入失败只记日志，不中断界面；窗口没有 Win32 句柄时（如测试平台）跳过；非 Windows 平台不做任何操作。
 
@@ -355,7 +356,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 | --- | --- | --- |
 | 1 | 非 Windows（macOS、Linux） | 不透明 |
 | 2 | 构建号 `< 22621` 或读不到（`RtlGetVersion`） | 不透明 |
-| 3 | 系统高对比度开启或读不到（`SystemParametersInfoW(SPI_GETHIGHCONTRAST)`） | 不透明 |
+| 3 | 系统高对比度开启，或查询失败读不到（`SystemParametersInfoW(SPI_GETHIGHCONTRAST)`；读不到按不透明处理） | 不透明 |
 | 4 | DirectComposition 被禁用（`GPUI_DISABLE_DIRECT_COMPOSITION` 为 `1` 或 `true`） | 不透明 |
 | 5 | 应用内透明效果“关闭” | 不透明 |
 | 6 | 应用内透明效果“开启” | Mica |
@@ -363,7 +364,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 | 8 | 跟随系统，系统透明效果开启 | Mica |
 | 9 | 跟随系统，系统透明设置读不到 | 不透明 |
 
-系统查询只用上表的文档化 API 与环境变量，不读注册表；任一查询失败按不透明处理。应用内偏好是全局设置外观页的“窗口透明效果”三态（跟随系统 / 开启 / 关闭，默认跟随系统），即第 5–9 行的输入。窗口每次激活、系统明暗变化时都重新查询高对比度与系统透明效果并重新解析；Windows 设置里改了透明效果或高对比度，回到 CCR 窗口时材质随之更新。仅 debug 构建可用应用专用环境变量 `CCR_GPUI_DEBUG_OS_BUILD` 覆盖构建号来测试回退，release 构建忽略它。
+系统查询只用上表的文档化 API 与环境变量，不读注册表；任一查询失败按不透明处理。应用内偏好是全局设置外观页的“窗口透明效果”三态（跟随系统 / 开启 / 关闭，默认跟随系统），即第 5–9 行的输入。启动时、窗口每次激活、系统明暗变化（GPUI `observe_window_appearance`）以及每次系统设置变化（`UISettings` `ColorValuesChanged` / `AdvancedEffectsEnabledChanged`，与 DWM 明暗同一个前台合并的系统设置源）时都重新查询高对比度与系统透明效果并重新解析；Windows 设置里改了透明效果，CCR 保持前台也随之更新，回到 CCR 窗口时同样会再查一次。高对比度开关依赖 `ColorValuesChanged` 随系统配色变化触发（按 WinRT 文档推断，未原生验证），激活时的重新查询是兜底。仅 debug 构建可用应用专用环境变量 `CCR_GPUI_DEBUG_OS_BUILD` 覆盖构建号来测试回退，release 构建忽略它。
 
 解析结果同时决定三件事：
 
@@ -378,7 +379,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 - 侧栏直接位于窗口材质上，无填充、无描边、无外角。
 - 内容区是 `sheet` 层：起始侧上角 8px 圆角，上缘与起始侧 1px `sheet-edge`，另两边贴窗口边。底部 28px 状态区画在内容区里，不另铺背景。
 - 表格、列表、输入、代码 / 日志与图表绘图区是不透明 `sheet-solid`，两种材质下都不透明。
-- 卡片、面板、侧栏和内容区都不投影；应用不画渐变光场、光斑、外框阴影和场景边距，窗口内容铺满窗口。只有模态对话框保留阴影，背后是 `scrim`。
+- 卡片、面板、侧栏和内容区都不投影；应用不画渐变光场、光斑、外框阴影和场景边距，窗口内容铺满窗口。只有模态对话框保留阴影，背后是不透明 `scrim`。
 
 半透明面背后只能是窗口材质或 `window-bg`：内容区内不再叠第二层半透明面，分段凹槽、侧栏行 tonal tint、hover / press 只是所在面上的 tint。帧诊断开关 `CCR_GPUI_DIAG_DISABLE=material`（仅在 `CCR_GPUI_FRAME_DIAGNOSTICS` 开启时生效）把解析结果强制为不透明，用于材质开销的 A/B 测量。
 
@@ -387,8 +388,8 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 - **Tooltip**：所有 tooltip 都经过一个共享扁平辅助 `src/shell/flat_tooltip.rs`，它是唯一构造 Kit `Tooltip` 的地方：不透明 `tip` 填充、1px `sheet-edge`、4px 圆角、无阴影，走 GPUI 原生 tooltip 通道（无整面淡入）。不用 Kit 组件的 `.tooltip("…")` 字符串捷径，它在组件内部另建带阴影的 Tooltip。按钮的说明 tooltip 挂在外层包装上，按钮节点本身保留同一句无障碍描述（UIA HelpText 不变）；按钮禁用时说明照常可见。
 - **菜单与下拉**：自绘无阴影弹层（`src/shell/flyout.rs`）：不透明 `flyout`、1px `stroke-strong`、8px 圆角，弹层角色为菜单、选项为菜单项；↑ ↓ Home End 移动，Enter / Space 选择，Escape 关闭，关闭后焦点回到触发控件；点外部关闭。全局设置的界面字体与等宽字体选择（原 Kit `Select`）改为自绘：触发控件保留 ComboBox 角色、名称与当前值；展开后直接键入即筛选（不区分大小写的子串），筛选词为空时 Space 选择高亮项，已有筛选词时 Space 作为空格输入。字体弹层在触发控件下方展开：与触发控件左对齐、同宽，顶边在触发控件底边下 4px，不遮住当前值；超出窗口时贴窗口边缘（留 8px），不翻转方向。当前字体项除半粗字重外，以菜单项的 toggled（勾选）状态暴露给辅助技术（UIA Toggle 模式 ToggleState On，其余项 Off）。底部执行环境菜单使用同一弹层外观，从状态栏上沿向上展开，不覆盖状态栏里的触发控件。不使用 Kit `.dropdown_menu(`、`.context_menu(`、`PopupMenu`、`Select`、`Combobox`。
 - **通知**：应用不使用 Kit 应用内通知（toast）；“发送系统通知”由操作系统绘制，不属于应用弹层。
-- **模态对话框**：退出确认等 Kit 对话框保留自带阴影，面为不透明 `flyout`，背后是 `scrim` 遮罩（Kit `overlay` 槽，Mica 链为黑 0.30，`opaque()` 链预合成为实色）；入场与退场使用 `DialogEntrance::None`，不做整面透明度淡入淡出。内容区内联确认区（`AlertDialog` 角色）不是浮层，不投影。
-- **样式守卫**：`tests/style_guard.rs` 扫描 `src/**/*.rs`（跳过测试文件与 `#[cfg(test)]` 项），以下情况失败：`Tooltip::new(` 出现在扁平辅助之外；`.tooltip(` 不经扁平辅助；出现 `.dropdown_menu(`、`.context_menu(`、`PopupMenu::`、`Select::new(`、`Combobox::new(`、`push_notification(`；`WindowBackgroundAppearance::` 出现在材质模块（`src/material.rs` 与 `src/material/`）之外。
+- **模态对话框**：退出确认等 Kit 对话框保留自带阴影，面为不透明 `flyout`，背后是不透明 `scrim` 遮罩（Kit `overlay` 槽；两条链都是黑 0.30 预合成到 `window-bg` 的实色，Mica 下对话框背后不透出侧栏的壁纸色调）；入场与退场使用 `DialogEntrance::None`，不做整面透明度淡入淡出。内容区内联确认区（`AlertDialog` 角色）不是浮层，不投影。
+- **样式守卫**：`tests/style_guard.rs` 扫描 `src/**/*.rs`（跳过测试文件与 `#[cfg(test)]` 项），以下情况失败：`Tooltip::new(` 出现在扁平辅助之外；`.tooltip(` 不经扁平辅助；出现 `.dropdown_menu(`、`.context_menu(`、`PopupMenu::`、`Select::new(`、`Combobox::new(`、`push_notification(`（前五个都经 Kit `PopupMenu` / `popover_style` 写死阴影与描边环，`push_notification(` 写死 `toast_shadow` 与整面淡入，来源见 Known Gaps #330 段）；`WindowBackgroundAppearance::` 出现在材质模块（`src/material.rs` 与 `src/material/`）之外。
 
 ## Shapes
 
@@ -628,6 +629,8 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 ## Known Gaps and Native QA
 
+2026-12-07，高对比度只强制实色，没有高对比度配色（[父规格 #324](https://github.com/bahayonghang/ccr/issues/324) 用户故事 16“高对比可读的配色”的复核结论，后续项）。R1 第 3 行在系统高对比度开启或读不到时把窗口解析为不透明并在外观页说明原因；除此之外应用照常使用自己的浅 / 深 token，不读取也不使用系统高对比度主题色（`GetSysColor` / `UISettings.UIElementColor`），文字、边界与焦点环不会换成用户选择的高对比度配色。高对比度开启时的原生渲染未验证（需要更改系统设置）。需要另开工单设计高对比度配色。
+
 2026-12-07，Mica 路线原生验收收口（[工单 #331](https://github.com/bahayonghang/ccr/issues/331) · [父规格 #324](https://github.com/bahayonghang/ccr/issues/324)）。Windows 11 build 26300、120 DPI、系统深色、透明效果开启的 release 构建上已实测：1280×800 / 960×640 × 浅 / 深 × Mica / 实色，运行概览、Agent 会话、配置方案卡片、全局设置与透明效果分区共 40 张轨 B 截图，`DWMWA_SYSTEMBACKDROP_TYPE` 回读 2、明暗回读与应用一致、无近黑区域；Mica 与实色以侧栏区域区分（Mica 11–26 种色调，实色恰为 `window-bg`），同一壁纸前后侧栏像素差异 0；轨 A UI Automation 快照与升级前基线比较，非预期差异 0；空闲帧：release、5 s 预热、60 s 无输入只呈现 1 帧（分钟翻转）。原先时钟每 30 s 无条件重绘、空闲呈现 2 帧，已改为分钟文本变化才重绘；键盘焦点遍历、一个悬停、一个禁用、一个错误状态与 Mica 截图上的次要文字（≥ 6.0:1）和输入框边线（≥ 3.1:1）。计数用系统 ETW（DXGI Present_Start），没有使用 PresentMon。`slop_check.mjs` 对 Rust 目录退出码 2，机械门禁未运行，已人工走查 anti-slop §3 / §6。标题栏由 DWM 绘制，实色时并非单色，采样线不能区分两种材质。新鲜上下文复核（独立子代理）判定 fix：外观页主题、语言与透明效果选项的选中与悬停填充在 #327 把 `sidebar` 设为透明后变成全透明，选中项与未选中同底，已改为 tonal 三态与主色墨水并复拍。早于本波次、未修，留作后续：焦点进入视口外控件时滚动容器不跟随（概览下部分段按钮、设置透明效果分区）；960×640 运行概览“其他来源”列文字在卡片右缘被裁切；禁用按钮只靠墨色区分；Agent 会话提供方 chip 在演示 fixture 中全部“未安装”而列表有 36 条归档会话（chip 照实陈述提供方主目录扫描结果，fixture 没有提供方安装标记）；侧栏、设置分页与标题中的中文 500 字重明显重于同行拉丁文字（原因推断为微软雅黑 UI 没有 500 字面，未证实）；配置方案工具栏唯一主操作“新建方案”是 `small` + `compact`，比卡片上的“应用”还小。记为未验证：系统透明效果关闭、高对比度开启、系统浅色、运行中切换系统明暗后的首帧、系统减少动态（均需更改系统设置，未获授权）；Windows 10 / 21H2 release（只有 debug 构建号覆盖）；100% / 150% / 200% DPI；Snap Layouts 弹出层；任务页 `Lock` / `CircleQuestionMark` 图标的原生复看；系统读屏器播报与输入法组合输入；macOS / Linux 原生渲染。[原生验收记录](../.trellis/research/gpui-mica-324/ticket-331/native.md)
 
 2026-12-07，串行原生验收发现的缺陷修正（[工单 #329](https://github.com/bahayonghang/ccr/issues/329) · [工单 #330](https://github.com/bahayonghang/ccr/issues/330)）。窗口透明效果“开启”项（`Layers`）、设置“执行环境”tab（`Server`）与任务页的 `Lock`、`CircleQuestionMark` 不在 Kit 默认图标包内，原生窗口画成空白；改为由 `AppAssets` 额外嵌入。字体弹层原先以容器顶边为锚点，盖住触发控件（顶边只低 4px），改为从触发控件底边下方展开。字体菜单的当前项原先只有视觉标记：`aria_selected` 在 `MenuItem` 上不生成 UIA SelectionItem，因为 `accesskit_windows 0.35.3` 只给 RadioButton / MenuItemRadio / ListBoxOption / ListItem / MenuListOption / Tab / TreeItem / GridCell 提供该模式（`vendor/accesskit_windows/src/node.rs` 的 `is_selection_item_pattern_supported`）；改为 `aria_toggled`，`MenuItem` 由此获得 Toggle 模式，控件类型仍是菜单项。改用 `MenuItemRadio` 也能得到 SelectionItem，但 UIA 控件类型会变成 RadioButton，所以不采用。原生复检记录在 [#329 原生记录](../.trellis/research/gpui-mica-324/ticket-329/native.md) 与 [#330 原生记录](../.trellis/research/gpui-mica-324/ticket-330/native.md) 的“复检”一节。
@@ -645,7 +648,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 2026-12-07，窗口明暗与应用主题同步（[工单 #328](https://github.com/bahayonghang/ccr/issues/328) · [父规格 #324](https://github.com/bahayonghang/ccr/issues/324)）。headless 测试已覆盖四个时机：首帧前、设置切换、系统外观回调（回调内与随后前台轮次各一次）、窗口激活与系统设置变化，每次都写入应用的实际明暗。串行原生验收（系统深色）已实测：应用浅色时 `DWMWA_USE_IMMERSIVE_DARK_MODE` 回读 0、深色时 1，Mica 侧栏与标题栏明暗随应用；设置页即时切换随之翻转；外部写入后窗口重新激活 17 ms 内恢复应用值；首帧前 5 ms 采样的第一个样本已是应用值。系统为浅色的宿主条件，以及跟随系统时系统切换后材质、标题栏与 token 是否一致，需要更改系统明暗，未获授权，未验证。[#328 原生记录](../.trellis/research/gpui-mica-324/ticket-328/native.md)记为未验证：系统实时切换明暗后，首帧由哪一次写入恢复应用值。按源码推断是外观观察者里那次写入（它在 GPUI 同步写回系统值之后的前台任务里运行），随后前台轮次的写入只是兜底；但它与 `ColorValuesChanged` 写入、窗口激活写入的实际到达顺序没有观测，恢复之前是否有一帧以系统明暗绘制也没有观测。[源码复核与 headless 证据](../.trellis/research/gpui-mica-324/ticket-328/notes.md)
 
-2026-12-07，外观页加入“窗口透明效果”三态偏好与运行时切换（[工单 #329](https://github.com/bahayonghang/ccr/issues/329)）。无头外壳测试用固定系统条件覆盖：同一窗口内三态切换同时交换根填充与 token 链、字号不被重置；窗口重新激活后按新的系统透明效果与高对比度重新解析并更新原因说明；主题切换不重置偏好；保存失败沿用会话内生效提示。重新查询的时机是窗口激活与 GPUI 转发的系统明暗变化（`observe_window_appearance`）。GPUI 不转发高对比度或透明效果开关对应的 `WM_SETTINGCHANGE`，所以 CCR 保持前台时用快捷键切换高对比度，要到下一次窗口激活才更新。串行原生验收已实测：同一进程内 Mica → 不透明 → Mica 往返（浅 / 深，`DWMWA_SYSTEMBACKDROP_TYPE` 一直回读 2，以侧栏像素区分）、以已保存的“关闭”启动时 attr 38 始终为 0、`GPUI_DISABLE_DIRECT_COMPOSITION` 与构建号低于 22621（debug 覆盖）时的原因文字，以及三态选项的 UIA 与键盘操作。记为未验证：真实系统里切换透明效果或高对比度后回到窗口的更新（需要更改系统设置，未获授权）。[#329 原生记录](../.trellis/research/gpui-mica-324/ticket-329/native.md)
+2026-12-07，外观页加入“窗口透明效果”三态偏好与运行时切换（[工单 #329](https://github.com/bahayonghang/ccr/issues/329)）。无头外壳测试用固定系统条件覆盖：同一窗口内三态切换同时交换根填充与 token 链、字号不被重置；窗口重新激活后按新的系统透明效果与高对比度重新解析并更新原因说明；主题切换不重置偏好；保存失败沿用会话内生效提示。重新查询的时机见 Elevation & Depth：启动、窗口激活、GPUI 转发的系统明暗变化（`observe_window_appearance`），以及 #324 复核后补上的系统设置变化。GPUI 自身不向应用转发高对比度或透明效果开关的 `WM_SETTINGCHANGE`；应用改为订阅 `UISettings` 的 `AdvancedEffectsEnabledChanged`（透明效果开关）与 `ColorValuesChanged`（系统配色，高对比度切换时按文档推断会触发），与 DWM 明暗写入共用一个前台合并的系统设置源。headless 测试覆盖“系统设置变化通知 → 重新查询固定系统条件 → 重新解析材质”；真实系统开关触发这些事件、以及高对比度快捷键是否触发 `ColorValuesChanged`，需要更改系统设置，未验证；激活时的重新查询仍是兜底。串行原生验收已实测：同一进程内 Mica → 不透明 → Mica 往返（浅 / 深，`DWMWA_SYSTEMBACKDROP_TYPE` 一直回读 2，以侧栏像素区分）、以已保存的“关闭”启动时 attr 38 始终为 0、`GPUI_DISABLE_DIRECT_COMPOSITION` 与构建号低于 22621（debug 覆盖）时的原因文字，以及三态选项的 UIA 与键盘操作。记为未验证：真实系统里切换透明效果或高对比度后回到窗口的更新（需要更改系统设置，未获授权）。[#329 原生记录](../.trellis/research/gpui-mica-324/ticket-329/native.md)
 
 2026-12-07，GPUI 栈升级到 `gpui-kit 0.12.0` / `gpui-pre 0.3.15`（Windows 无障碍补丁迁到 `accesskit_windows 0.35.3`，桌面独立工具链 Rust 1.100.1），除状态栏两条既有 1px 竖向分隔线（`src/shell/status.rs` 的 `border_l_1`）由于 gpui-pre 0.3.15 改为实色边带绘制而变得可见外，其余像素差均不超过 4 级（抗锯齿 / 抖动）；分隔线保留与否尚待确认，本次未修改。升级前后 1280×800 浅 / 深的运行概览、全局设置与列表 / 详情页轨 A 截图和 UI Automation 快照对照、Alt+F4 关闭及 Mica 机制源码复核见 [升级研究记录](../.trellis/research/gpui-mica-324/upgrade-probe.md)。[父规格 #324](https://github.com/bahayonghang/ccr/issues/324) · [工单 #325](https://github.com/bahayonghang/ccr/issues/325)
 
