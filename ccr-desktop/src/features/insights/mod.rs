@@ -922,7 +922,7 @@ impl Render for InsightsView {
             .gap(px(theme::CONTROL_GAP))
             .p(px(theme::SECTION_GAP))
             .bg(cx.theme().background)
-            .rounded_tr(px(theme::SHEET_CONTENT_RADIUS));
+            .rounded_tl(px(theme::SHEET_CONTENT_RADIUS));
         let mut tabs = self.product_tabs(cx);
         // 平台内嵌时页头已提供唯一 h1，这里不再重复标题。
         if self.surface == Surface::Usage && self.platform_scope.is_none() {

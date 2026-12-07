@@ -4,7 +4,6 @@ mod close;
 #[cfg(test)]
 mod close_tests;
 mod environment;
-mod frame_shadow;
 mod navigation_guard;
 pub(crate) mod page_header;
 mod platform_navigation;
@@ -1067,15 +1066,10 @@ impl Render for Shell {
                 });
             });
         }
-        let mode = cx.theme().mode;
-        let material = theme::material(mode, window.viewport_size());
         let diag = crate::frame_diagnostics::overrides();
         let sidebar_width = theme::sidebar_width(window.viewport_size().width);
-        let sheet_bg = if diag.skip_material {
-            cx.theme().background
-        } else {
-            material.sheet
-        };
+        // 诊断跳过材质时，材质入口已强制安装不透明链，这里只读当前链。
+        let sheet_bg = theme::layers(cx).sheet.color();
         let navigation = self.sidebar.clone().cached(
             gpui_kit::StyleRefinement::default()
                 .w(px(sidebar_width))
@@ -1114,7 +1108,7 @@ impl Render for Shell {
                 .h(px(theme::STATUS_HEIGHT))
                 .flex_shrink_0(),
         );
-        let mut workspace = div()
+        let workspace = div()
             .id("application-sheet")
             .relative()
             .flex_1()
@@ -1123,21 +1117,13 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // sheet 材质：背后只有场景；侧栏位于左侧并列，因此左边不画亮边。
+            // 内容区 sheet 贴到窗口右下边缘：只有起始侧顶角圆 8px，
+            // 顶边与起始边各 1px sheet-edge 细线；不画阴影。
             .bg(sheet_bg)
-            .rounded_r(px(theme::SHEET_RADIUS))
-            .border_t(px(theme::SHEET_RIM))
-            .border_r(px(theme::SHEET_RIM))
-            .border_b(px(theme::SHEET_RIM))
-            .border_color(if diag.skip_material {
-                cx.theme().border
-            } else {
-                material.highlight
-            });
-        if !diag.skip_material {
-            workspace = workspace.shadow(vec![material.rim.clone()]);
-        }
-        let workspace = workspace
+            .rounded_tl(px(theme::SHEET_RADIUS))
+            .border_t(px(theme::SHEET_EDGE))
+            .border_l(px(theme::SHEET_EDGE))
+            .border_color(cx.theme().border)
             .child(
                 div()
                     .id("shell-main")
@@ -1152,11 +1138,10 @@ impl Render for Shell {
             )
             .child(status_bar);
         let workspace = workspace.children(self.environment_menu(window, cx));
-        let mut frame = div()
+        let frame = div()
             .id("application-frame")
             .size_full()
             .flex()
-            .rounded(px(theme::SHEET_RADIUS))
             .relative()
             .text_color(cx.theme().foreground)
             .font(theme::body_font(cx))
@@ -1180,35 +1165,13 @@ impl Render for Shell {
                     }
                 }),
             );
-        if !diag.skip_material {
-            frame = frame.child(frame_shadow::outside_frame(material.shadow));
-        }
         let frame = frame.child(navigation).child(workspace);
-        let mut root = div()
-            .id("ccr-shell")
-            .relative()
-            .size_full()
-            .p(material.inset);
-        if diag.skip_material {
-            root = root.bg(cx.theme().muted);
-        } else {
-            root = root
-                .bg(material.scene)
-                .children(material.glows.iter().map(scene_glow));
-        }
-        let root = root.child(frame);
+        // 外壳根不画底色：Mica 时窗口材质透出，不透明时由 Root 插件铺 window-bg。
+        let root = div().id("ccr-shell").relative().size_full().child(frame);
         if let Some(started_at) = frame_start {
             root.child(crate::frame_diagnostics::end_frame_marker(started_at))
         } else {
             root
         }
     }
-}
-
-fn scene_glow(glow: &theme::Glow) -> gpui_kit::Img {
-    gpui_kit::img(glow.image.clone())
-        .absolute()
-        .left(glow.origin.x)
-        .top(glow.origin.y)
-        .size(glow.diameter)
 }

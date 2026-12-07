@@ -667,7 +667,7 @@ impl JobsView {
                 colors.danger,
                 colors.secondary,
                 colors.border,
-                theme::hairline(mode),
+                theme::hairline(cx),
             )
         };
         let info_ink = theme::tone_colors(Tone::Info, mode).ink;

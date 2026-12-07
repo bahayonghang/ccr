@@ -201,7 +201,7 @@ impl McpView {
     }
 
     fn presets(&self, cx: &mut Context<Self>) -> Node {
-        let hairline = theme::hairline(cx.theme().mode);
+        let hairline = theme::hairline(cx);
         let mut list = div().flex().flex_col();
         for (index, preset) in ccr_skills::get_builtin_presets().into_iter().enumerate() {
             if index > 0 {

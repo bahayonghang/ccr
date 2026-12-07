@@ -197,7 +197,7 @@ impl McpView {
             .role(Role::List)
             .aria_label(text(cx, "MCP entries", "MCP 条目"))
             .p(px(theme::SELECTION_RADIUS));
-        let hairline = theme::hairline(cx.theme().mode);
+        let hairline = theme::hairline(cx);
         for (index, entry) in visible.iter().enumerate() {
             if index > 0 {
                 list = list.child(

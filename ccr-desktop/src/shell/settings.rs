@@ -851,7 +851,7 @@ fn hint(label: &'static str, cx: &App) -> Div {
 
 fn settings_tab(id: &'static str, label: &'static str, selected: bool, cx: &App) -> Control {
     let colors = cx.theme();
-    let tabs = theme::tab_colors(colors.mode);
+    let tabs = theme::tab_colors(cx);
     Control::new(id)
         .accessibility_label(label)
         .role(gpui_kit::Role::Tab)

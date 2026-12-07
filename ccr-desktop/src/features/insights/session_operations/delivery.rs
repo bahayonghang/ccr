@@ -238,7 +238,7 @@ impl InsightsView {
         let pages = items.len().div_ceil(TRASH_PAGE_SIZE).max(1);
         let page = self.session_ops.trash_page.min(pages - 1);
         root = root.child(self.render_session_trash_pagination(page, pages, active, cx));
-        let hairline = theme::hairline(cx.theme().mode);
+        let hairline = theme::hairline(cx);
         for (position, (index, item)) in items
             .iter()
             .enumerate()

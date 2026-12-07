@@ -416,7 +416,7 @@ fn paging(view: &InsightsView, cx: &mut Context<InsightsView>) -> Option<AnyElem
         .px(px(theme::CONTROL_GAP))
         .py(px(theme::SELECTION_RADIUS + 2.))
         .border_t_1()
-        .border_color(theme::hairline(cx.theme().mode));
+        .border_color(theme::hairline(cx));
     if first {
         bar = bar.child(semantics::button(
             Button::new("session-first-page")
@@ -565,7 +565,7 @@ fn session_row(
                 .flex_shrink_0()
                 .mx(px(theme::CONTROL_GAP))
                 .h(px(1.))
-                .bg(theme::hairline(mode)),
+                .bg(theme::hairline(cx)),
         )
         .into_any_element()
 }

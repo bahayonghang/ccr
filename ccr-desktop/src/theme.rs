@@ -1,11 +1,8 @@
 //! The single native semantic token mapping from DESIGN.md.
 pub mod platform_card;
+use crate::material::MaterialPlan;
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{
-    App, Background, BoxShadow, Hsla, Image, ImageFormat, Pixels, Point, Size, Window,
-    linear_color_stop, linear_gradient, point, px, rgb,
-};
-use std::sync::{Arc, OnceLock};
+use gpui_kit::{App, Hsla, Pixels, Window, px, rgb};
 
 pub const WINDOW_WIDTH: f32 = 1280.;
 pub const WINDOW_HEIGHT: f32 = 800.;
@@ -176,17 +173,172 @@ pub fn body_font(cx: &App) -> gpui_kit::Font {
     font
 }
 
-/// Translucent material roles; every value is `(rgb, alpha)`.
-#[derive(Clone, Copy)]
-pub struct MaterialTokens {
-    pub glows: [u32; 2],
-    pub glow_alpha: f32,
-    pub chrome: (u32, f32),
-    pub sheet: (u32, f32),
-    pub highlight: (u32, f32),
-    pub tab_well: (u32, f32),
-    /// 漫射阴影与近影的 alpha（0/20/48 与 0/2/6）。
-    pub shadow_alpha: [f32; 2],
+/// A colour plus its alpha; a translucent layer role keeps both together so a
+/// fill and its alpha cannot drift apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tint {
+    pub rgb: u32,
+    pub alpha: f32,
+}
+
+impl Tint {
+    pub const fn new(rgb: u32, alpha: f32) -> Self {
+        Self { rgb, alpha }
+    }
+
+    pub const fn solid(rgb: u32) -> Self {
+        Self::new(rgb, 1.)
+    }
+
+    pub fn color(self) -> Hsla {
+        Hsla::from(rgb(self.rgb)).opacity(self.alpha)
+    }
+
+    pub fn is_opaque(self) -> bool {
+        self.alpha >= 1.
+    }
+
+    /// Pre-composite this tint onto an opaque parent; the result is opaque.
+    pub fn over(self, parent: Tint) -> Tint {
+        Tint::solid(over(parent.rgb, self.rgb, self.alpha.clamp(0., 1.)))
+    }
+}
+
+/// Fluent neutral layer roles of one token chain (DESIGN.md Colors).
+///
+/// [`Layers::mica`] is the translucent reference chain painted over the Mica
+/// window material; [`Layers::opaque`] pre-composites every translucent layer
+/// onto its parent so each role has `alpha == 1.0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layers {
+    pub window_bg: Tint,
+    pub sheet: Tint,
+    pub layer_strong: Tint,
+    pub well: Tint,
+    pub control_face: Tint,
+    pub hover: Tint,
+    pub press: Tint,
+    pub flyout: Tint,
+    pub tip: Tint,
+    pub sheet_solid: Tint,
+    pub scrim: Tint,
+    pub sheet_edge: Tint,
+    pub stroke_strong: Tint,
+    pub control_edge: Tint,
+}
+
+impl Layers {
+    /// Translucent reference chain: `window-bg → sheet → layer-strong / well /
+    /// control-face / hover / press`, with opaque flyout, tip and sheet-solid.
+    pub fn mica(mode: ThemeMode) -> Self {
+        if mode.is_dark() {
+            Self {
+                window_bg: Tint::solid(0x202020),
+                sheet: Tint::new(0xffffff, 0.035),
+                layer_strong: Tint::new(0xffffff, 0.06),
+                well: Tint::new(0xffffff, 0.045),
+                control_face: Tint::new(0xffffff, 0.06),
+                hover: Tint::new(0xffffff, 0.06),
+                press: Tint::new(0xffffff, 0.09),
+                flyout: Tint::solid(0x2c2c2c),
+                tip: Tint::solid(0x2c2c2c),
+                sheet_solid: Tint::solid(0x2b2b2b),
+                scrim: Tint::new(0x000000, 0.30),
+                sheet_edge: Tint::new(0xffffff, 0.08),
+                stroke_strong: Tint::new(0xffffff, 0.14),
+                // Fluent ControlStrongStroke。
+                control_edge: Tint::new(0xffffff, 0.5442),
+            }
+        } else {
+            Self {
+                window_bg: Tint::solid(0xf3f3f3),
+                sheet: Tint::new(0xffffff, 0.50),
+                layer_strong: Tint::new(0xffffff, 0.78),
+                well: Tint::new(0x000000, 0.04),
+                control_face: Tint::new(0xffffff, 0.70),
+                hover: Tint::new(0x000000, 0.04),
+                press: Tint::new(0x000000, 0.06),
+                flyout: Tint::solid(0xfcfcfc),
+                tip: Tint::solid(0xfcfcfc),
+                sheet_solid: Tint::solid(0xffffff),
+                scrim: Tint::new(0x000000, 0.30),
+                sheet_edge: Tint::new(0x000000, 0.08),
+                stroke_strong: Tint::new(0x000000, 0.14),
+                control_edge: Tint::new(0x000000, 0.4458),
+            }
+        }
+    }
+
+    /// The same chain with every translucent layer pre-composited onto its
+    /// parent: `window-bg ← sheet ← {layer-strong, well, control-face, hover,
+    /// press, scrim, sheet-edge, stroke-strong}`, and `control-face ← control-edge`.
+    pub fn opaque(self) -> Self {
+        let window_bg = Tint::solid(self.window_bg.rgb);
+        let sheet = self.sheet.over(window_bg);
+        let control_face = self.control_face.over(sheet);
+        Self {
+            window_bg,
+            sheet,
+            layer_strong: self.layer_strong.over(sheet),
+            well: self.well.over(sheet),
+            control_face,
+            hover: self.hover.over(sheet),
+            press: self.press.over(sheet),
+            flyout: self.flyout.over(sheet),
+            tip: self.tip.over(sheet),
+            sheet_solid: self.sheet_solid.over(sheet),
+            scrim: self.scrim.over(sheet),
+            sheet_edge: self.sheet_edge.over(sheet),
+            stroke_strong: self.stroke_strong.over(sheet),
+            control_edge: self.control_edge.over(control_face),
+        }
+    }
+
+    /// The token chain a window with this material plan paints.
+    pub fn for_plan(mode: ThemeMode, plan: MaterialPlan) -> Self {
+        match plan {
+            MaterialPlan::Mica => Self::mica(mode),
+            MaterialPlan::Opaque => Self::mica(mode).opaque(),
+        }
+    }
+
+    /// Every role, for whole-chain checks.
+    pub fn roles(&self) -> [(&'static str, Tint); 14] {
+        [
+            ("window-bg", self.window_bg),
+            ("sheet", self.sheet),
+            ("layer-strong", self.layer_strong),
+            ("well", self.well),
+            ("control-face", self.control_face),
+            ("hover", self.hover),
+            ("press", self.press),
+            ("flyout", self.flyout),
+            ("tip", self.tip),
+            ("sheet-solid", self.sheet_solid),
+            ("scrim", self.scrim),
+            ("sheet-edge", self.sheet_edge),
+            ("stroke-strong", self.stroke_strong),
+            ("control-edge", self.control_edge),
+        ]
+    }
+}
+
+/// The material plan whose token chain is installed in the Kit theme. The
+/// material module sets it; tokens read it. Absent means opaque.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InstalledChain(pub MaterialPlan);
+impl gpui_kit::Global for InstalledChain {}
+
+/// The plan of the installed token chain.
+pub fn installed_plan(cx: &App) -> MaterialPlan {
+    cx.try_global::<InstalledChain>()
+        .map(|chain| chain.0)
+        .unwrap_or_default()
+}
+
+/// The installed token chain in the current theme mode.
+pub fn layers(cx: &App) -> Layers {
+    Layers::for_plan(Theme::global(cx).mode, installed_plan(cx))
 }
 
 /// Neutral non-peak sparkline bars retain graphic contrast (≥3:1) on the
@@ -196,24 +348,26 @@ pub fn sparkline_neutral(mode: ThemeMode) -> Hsla {
     let color = if mode.is_dark() {
         palette(mode).muted
     } else {
-        0x8792a1
+        0x8e8e8e
     };
     rgb(color).into()
 }
 
-/// App-specific roles stay here; Kit reading/input/popover roles remain opaque.
+/// Opaque inks and the derived opaque reading roles of one theme mode.
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub field: [u32; 2],
-    pub material: MaterialTokens,
+    /// The translucent Mica reference chain (`opaque()` derives the other).
+    pub layers: Layers,
+    /// `sheet-solid`: opaque reading surface (tables, lists, inputs, code, charts).
     pub surface: u32,
+    /// `well` pre-composited onto `sheet-solid`: in-panel wells and heat level 0.
     pub neutral: u32,
-    pub elevated: u32,
-    pub overlay: u32,
     pub text: u32,
     pub secondary_text: u32,
     pub muted: u32,
+    /// Opaque decorative grey (dashed empty panels, hollow dots); never a control boundary.
     pub subtle: u32,
+    /// `control-edge` pre-composited onto `control-face`: opaque control boundary (≥3:1).
     pub control: u32,
     /// Kit paints its outer focus ring at half opacity over the surrounding surface.
     pub focus: u32,
@@ -229,28 +383,38 @@ pub struct Palette {
 }
 
 pub fn palette(mode: ThemeMode) -> Palette {
+    let layers = Layers::mica(mode);
+    let opaque = layers.opaque();
+    let surface = layers.sheet_solid.rgb;
+    // Fluent 中性灰墨水；两条链上的对比度门禁见本文件单测。
+    let (text, secondary_text, muted, subtle) = if mode.is_dark() {
+        (0xffffff, 0xd9d9d9, 0xb0b0b0, 0x454545)
+    } else {
+        (0x1a1a1a, 0x404040, 0x5f5f5f, 0xd1d1d1)
+    };
+    let base = Palette {
+        layers,
+        surface,
+        neutral: layers.well.over(layers.sheet_solid).rgb,
+        text,
+        secondary_text,
+        muted,
+        subtle,
+        control: opaque.control_edge.rgb,
+        focus: 0,
+        primary: 0,
+        primary_hover: 0,
+        primary_active: 0,
+        on_primary: 0,
+        output: 0,
+        success: 0,
+        warning: 0,
+        danger: 0,
+        info: 0,
+    };
     if mode.is_dark() {
         Palette {
-            field: [0x0e1a2b, 0x1a1c38],
-            material: MaterialTokens {
-                glows: [0x1c3a63, 0x2f2c66],
-                glow_alpha: 0.5,
-                chrome: (0x10192b, 0.58),
-                sheet: (0x141e2e, 0.84),
-                highlight: (0xffffff, 0.08),
-                tab_well: (0x0e1520, 0.6),
-                shadow_alpha: [0.30, 0.18],
-            },
-            surface: 0x18222f,
-            neutral: 0x0e1520,
-            elevated: 0x141e2b,
-            overlay: 0x202c42,
-            text: 0xeaf0f7,
-            secondary_text: 0xc3cdd9,
-            muted: 0x9daaba,
-            subtle: 0x33415a,
-            control: 0x717c8b,
-            focus: 0xa9d2ff,
+            focus: 0xc2e0ff,
             primary: 0x82c0ff,
             primary_hover: 0x9dceff,
             primary_active: 0x6ab0f5,
@@ -260,28 +424,10 @@ pub fn palette(mode: ThemeMode) -> Palette {
             warning: 0xfcd34d,
             danger: 0xfca5a5,
             info: 0x6fd6e6,
+            ..base
         }
     } else {
         Palette {
-            field: [0xe8f1ff, 0xecebfb],
-            material: MaterialTokens {
-                glows: [0xc7dcfb, 0xd9d6f6],
-                glow_alpha: 0.55,
-                chrome: (0xffffff, 0.58),
-                sheet: (0xffffff, 0.76),
-                highlight: (0xffffff, 0.8),
-                tab_well: (0xe8eef6, 0.7),
-                shadow_alpha: [0.05, 0.03],
-            },
-            surface: 0xffffff,
-            neutral: 0xe8eef6,
-            elevated: 0xf3f6fb,
-            overlay: 0xe4ecf5,
-            text: 0x1b2633,
-            secondary_text: 0x3d4b5c,
-            muted: 0x5a6878,
-            subtle: 0xccd6e3,
-            control: 0x76808d,
             focus: 0x0a1f3d,
             primary: 0x1f6cb0,
             primary_hover: 0x1c64a4,
@@ -292,39 +438,31 @@ pub fn palette(mode: ThemeMode) -> Palette {
             warning: 0x92400e,
             danger: 0xb91c1c,
             info: 0x0e6d7a,
+            ..base
         }
     }
 }
 
-pub fn field(mode: ThemeMode) -> Background {
-    let colors = palette(mode).field;
-    linear_gradient(
-        160.,
-        linear_color_stop(rgb(colors[0]), 0.),
-        linear_color_stop(rgb(colors[1]), 1.),
-    )
+/// Decorative separators only (`sheet-edge` of the installed chain); control
+/// boundaries use `control-edge`.
+pub fn hairline(cx: &App) -> Hsla {
+    layers(cx).sheet_edge.color()
 }
 
-/// Decorative separators only; control boundaries retain the opaque control role.
-pub fn hairline(mode: ThemeMode) -> Hsla {
-    Hsla::from(rgb(palette(mode).subtle)).opacity(if mode.is_dark() { 0.35 } else { 0.24 })
-}
-
-/// Pre-composited primary-tonal fill ratios over the opaque reading surface (`surface`),
-/// ordered monotonically `hover < pressed < selected` and staying strictly darker than
-/// all composited `tab_well` samples in light mode (and lighter in dark mode).
-const LIGHT_TAB_HOVER_ALPHA: f32 = 0.10;
-const LIGHT_TAB_PRESSED_ALPHA: f32 = 0.12;
+/// Pre-composited primary-tonal fill ratios over `sheet-solid`, ordered
+/// monotonically `hover < pressed < selected` against every capsule host
+/// (`window-bg`, `sheet`, `sheet-solid` and `well` on either).
+const LIGHT_TAB_HOVER_ALPHA: f32 = 0.11;
+const LIGHT_TAB_PRESSED_ALPHA: f32 = 0.125;
 const LIGHT_TAB_SELECTED_ALPHA: f32 = 0.14;
-const DARK_TAB_HOVER_ALPHA: f32 = 0.06;
-const DARK_TAB_PRESSED_ALPHA: f32 = 0.11;
+const DARK_TAB_HOVER_ALPHA: f32 = 0.08;
+const DARK_TAB_PRESSED_ALPHA: f32 = 0.12;
 const DARK_TAB_SELECTED_ALPHA: f32 = 0.16;
 
 pub struct TabColors {
-    /// Capsule well tint over the sheet or reading surface (not a second glass layer).
+    /// Capsule track: the `well` of the installed chain (a tint, not a second material).
     pub background: Hsla,
-    pub rim: Hsla,
-    /// Solid primary-tonal fills pre-composited over `surface` (`hover < pressed < selected`),
+    /// Solid primary-tonal fills pre-composited over `sheet-solid` (`hover < pressed < selected`),
     /// without drop shadow or border.
     pub hover: Hsla,
     pub pressed: Hsla,
@@ -349,18 +487,18 @@ fn tab_tonal_alphas(mode: ThemeMode) -> [f32; 3] {
     }
 }
 
-/// `[hover, pressed, selected]`：主色预合成到不透明阅读面 `surface` 上的实色 tonal 填充。
+/// `[hover, pressed, selected]`：主色预合成到不透明阅读面 `sheet-solid` 上的实色 tonal 填充。
 fn tab_tonal_rgb(mode: ThemeMode) -> [u32; 3] {
     let p = palette(mode);
     tab_tonal_alphas(mode).map(|alpha| over(p.surface, p.primary, alpha))
 }
 
-pub fn tab_colors(mode: ThemeMode) -> TabColors {
+pub fn tab_colors(cx: &App) -> TabColors {
+    let mode = Theme::global(cx).mode;
     let p = palette(mode);
     let [hover, pressed, selected] = tab_tonal_rgb(mode).map(|color| Hsla::from(rgb(color)));
     TabColors {
-        background: alpha(p.material.tab_well),
-        rim: alpha(p.material.highlight),
+        background: layers(cx).well.color(),
         hover,
         pressed,
         selected,
@@ -369,21 +507,14 @@ pub fn tab_colors(mode: ThemeMode) -> TabColors {
     }
 }
 
-/// Solid primary-tonal selection fill pre-composited over the opaque reading surface
+/// Solid primary-tonal selection fill pre-composited over `sheet-solid`
 /// (no drop shadow, no border).
 pub fn tab_selected(mode: ThemeMode) -> u32 {
     tab_tonal_rgb(mode)[2]
 }
 
-fn alpha((color, alpha): (u32, f32)) -> Hsla {
-    Hsla::from(rgb(color)).opacity(alpha)
-}
-
-/// Sidebar row tonal tint ratios over translucent `chrome` (treated as a tint like
-/// `tab_well`, not a second glass layer), ordered monotonically `hover < pressed < selected`.
-/// Light `chrome` already lets 42% of the blue-periwinkle scene show through, so smaller
-/// primary tint ratios keep `primary` ink ≥ 4.5:1 across all 9 scene samples while landing
-/// in the same tonal family as solid `TabColors`.
+/// Sidebar row tonal tint ratios directly over the window material (referenced on
+/// `window-bg`; a tint, not a second glass layer), ordered `hover < pressed < selected`.
 pub const LIGHT_NAV_HOVER_ALPHA: f32 = 0.02;
 pub const LIGHT_NAV_PRESSED_ALPHA: f32 = 0.04;
 pub const LIGHT_NAV_SELECTED_ALPHA: f32 = 0.06;
@@ -413,19 +544,26 @@ pub fn nav_alphas(mode: ThemeMode) -> [f32; 3] {
     }
 }
 
-pub fn nav_colors(mode: ThemeMode) -> NavColors {
-    let tint = Hsla::from(rgb(palette(mode).primary));
-    let [hover, pressed, selected] = nav_alphas(mode).map(|alpha| tint.opacity(alpha));
+/// Sidebar row tints of the installed chain: translucent primary over Mica, and
+/// pre-composited onto the opaque `window-bg` root otherwise.
+pub fn nav_colors(cx: &App) -> NavColors {
+    let mode = Theme::global(cx).mode;
+    let primary = palette(mode).primary;
+    let window_bg = layers(cx).window_bg;
+    let tint = |alpha| {
+        let tint = Tint::new(primary, alpha);
+        if installed_plan(cx).is_mica() {
+            tint.color()
+        } else {
+            tint.over(window_bg).color()
+        }
+    };
+    let [hover, pressed, selected] = nav_alphas(mode).map(tint);
     NavColors {
         hover,
         pressed,
         selected,
     }
-}
-
-/// inset 0 1px 顶部高光。
-fn rim(mode: ThemeMode) -> BoxShadow {
-    BoxShadow::new(px(0.), px(1.), alpha(palette(mode).material.highlight)).inset()
 }
 
 /// Platform identity ink shared by navigation icons, identity dots and usage
@@ -537,65 +675,6 @@ pub fn tabular_figures() -> gpui_kit::FontFeatures {
     TNUM.clone()
 }
 
-/// A static radial light over the scene, positioned in viewport pixels.
-#[derive(Clone)]
-pub struct Glow {
-    pub origin: Point<Pixels>,
-    pub diameter: Pixels,
-    pub image: Arc<Image>,
-}
-
-fn glow_images(mode: ThemeMode) -> &'static [Arc<Image>; 2] {
-    static LIGHT: OnceLock<[Arc<Image>; 2]> = OnceLock::new();
-    static DARK: OnceLock<[Arc<Image>; 2]> = OnceLock::new();
-    let cache = if mode.is_dark() { &DARK } else { &LIGHT };
-    cache.get_or_init(|| {
-        let tokens = palette(mode).material;
-        tokens.glows.map(|color| {
-            let alpha = tokens.glow_alpha;
-            let svg = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
-<defs><radialGradient id="glow">
-<stop offset="0" stop-color="#{color:06x}" stop-opacity="{alpha}"/>
-<stop offset="1" stop-color="#{color:06x}" stop-opacity="0"/>
-</radialGradient></defs><rect width="256" height="256" fill="url(#glow)"/></svg>"##
-            );
-            Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
-        })
-    })
-}
-
-/// Translucent layered material over the app-painted static low-frequency scene.
-///
-/// Validity conditions (DESIGN.md Elevation): only the scene sits behind a
-/// translucent surface, chrome and sheet are siblings (no glass on glass),
-/// and reading surfaces stay opaque. OS window Blurred/Mica are never enabled.
-#[derive(Clone)]
-pub struct Material {
-    pub scene: Background,
-    pub glows: [Glow; 2],
-    pub chrome: Hsla,
-    pub sheet: Hsla,
-    pub reading: Hsla,
-    pub highlight: Hsla,
-    /// 侧栏与纸面共用的 inset 顶部高光。
-    pub rim: BoxShadow,
-    /// 外层框架的漫射阴影与近影。
-    pub shadow: [BoxShadow; 2],
-    pub inset: Pixels,
-}
-
-pub const SCENE_INSET_MAX: f32 = 20.;
-
-/// Scene margin around the application frame at this viewport.
-pub fn scene_inset(viewport: Size<Pixels>) -> f32 {
-    let spare = (f32::from(viewport.width) - MIN_WIDTH)
-        .min(f32::from(viewport.height) - MIN_HEIGHT)
-        .max(0.);
-    // 保留原最小内容区；场景边距可收敛到 0。
-    (spare / 8.).clamp(0., SCENE_INSET_MAX)
-}
-
 /// Sidebar width at this viewport width.
 pub fn sidebar_width(viewport_width: Pixels) -> f32 {
     if viewport_width < px(NARROW_WIDTH) {
@@ -614,44 +693,14 @@ pub fn content_padding(viewport_width: Pixels) -> f32 {
     }
 }
 
-pub fn material(mode: ThemeMode, viewport: Size<Pixels>) -> Material {
-    let p = palette(mode);
-    let m = p.material;
-    let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-    let radius = width.min(height).max(1.) * 0.35;
-    let [sky, periwinkle] = glow_images(mode);
-    let black = Hsla::from(rgb(0));
-    Material {
-        scene: field(mode),
-        glows: [(sky, 0.12, 0.18), (periwinkle, 0.88, 0.85)].map(|(image, x, y)| Glow {
-            origin: point(px(width * x - radius), px(height * y - radius)),
-            diameter: px(radius * 2.),
-            image: image.clone(),
-        }),
-        chrome: alpha(m.chrome),
-        sheet: alpha(m.sheet),
-        reading: rgb(p.surface).into(),
-        highlight: alpha(m.highlight),
-        rim: rim(mode),
-        shadow: [
-            // GPUI culls against the source rectangle before blurring. Extend
-            // each source one pixel past its offset so all four exterior clips
-            // intersect it and retain the soft tail, including above the frame.
-            BoxShadow::new(px(0.), px(20.), black.opacity(m.shadow_alpha[0]))
-                .blur_radius(px(48.))
-                .spread_radius(px(21.)),
-            BoxShadow::new(px(0.), px(2.), black.opacity(m.shadow_alpha[1]))
-                .blur_radius(px(6.))
-                .spread_radius(px(3.)),
-        ],
-        inset: px(scene_inset(viewport)),
-    }
-}
-
-pub const SHEET_RADIUS: f32 = 20.;
-/// 纸面上、右、下的亮边；左侧与侧栏并列，不画。
-pub const SHEET_RIM: f32 = 1.;
-pub const SHEET_CONTENT_RADIUS: f32 = SHEET_RADIUS - SHEET_RIM;
+/// Start-side top corner of the content `sheet`; the window itself is the frame.
+pub const SHEET_RADIUS: f32 = 8.;
+/// 1px `sheet-edge` on the top and start side of the content sheet.
+pub const SHEET_EDGE: f32 = 1.;
+/// Background corner of a full-bleed reading panel touching the sheet's
+/// rounded corner: GPUI clips children with a rectangular mask, so the child
+/// repeats the inner radius itself.
+pub const SHEET_CONTENT_RADIUS: f32 = SHEET_RADIUS - SHEET_EDGE;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Preference {
@@ -698,9 +747,30 @@ pub fn apply(preference: Preference, window: &mut Window, cx: &mut App) {
     apply_palette(cx);
 }
 
+/// Install the token chain of `plan` into the Kit theme (Base and Component
+/// stay in sync). The material module calls this whenever its plan changes.
+pub fn install_chain(plan: MaterialPlan, cx: &mut App) {
+    cx.set_global(InstalledChain(plan));
+    apply_palette(cx);
+}
+
+/// Kit slot mapping (`DESIGN.md` role → `ThemeColor`):
+///
+/// | Role | Kit slots |
+/// | --- | --- |
+/// | `sheet-solid` (always opaque) | `background`, `list`, `table` readers |
+/// | `well` | `muted` |
+/// | `control-face` | `secondary`, `button`, `button_secondary` |
+/// | `hover` / `press` | `*_hover` / `*_active`, `accent`, `list_hover`, `list_active` |
+/// | `flyout` | `popover` |
+/// | `scrim` | `overlay` |
+/// | `sheet-edge` | `border`, `sidebar_border`, `title_bar_border`, `status_bar_border` |
+/// | `control-edge` | `input` |
+/// | transparent (on the material) | `sidebar`, `title_bar`, `status_bar` |
 fn apply_palette(cx: &mut App) {
     font_catalog(cx);
     let font_family = native_font(cx);
+    let plan = installed_plan(cx);
     Theme::update(cx, |theme| {
         theme.font_family = font_family;
         theme.font_size = px(BODY_SIZE);
@@ -711,52 +781,55 @@ fn apply_palette(cx: &mut App) {
         theme.motion.duration_normal = std::time::Duration::ZERO;
         theme.motion.duration_slow = std::time::Duration::ZERO;
         let p = palette(theme.mode);
+        let l = Layers::for_plan(theme.mode, plan);
         let color = |value| Hsla::from(rgb(value));
+        let clear = gpui_kit::transparent_black();
         let c = &mut theme.colors;
-        c.background = color(p.surface);
+        c.background = l.sheet_solid.color();
         c.foreground = color(p.text);
-        c.muted = color(p.neutral);
+        c.muted = l.well.color();
         c.muted_foreground = color(p.muted);
-        c.border = hairline(theme.mode);
-        c.input = color(p.control);
+        c.border = l.sheet_edge.color();
+        c.input = l.control_edge.color();
         c.ring = color(p.focus);
         c.caret = color(p.text);
-        c.popover = color(p.overlay);
+        c.popover = l.flyout.color();
         c.popover_foreground = color(p.text);
+        c.overlay = l.scrim.color();
         c.primary = color(p.primary);
         c.primary_foreground = color(p.on_primary);
         c.primary_hover = color(p.primary_hover);
         c.primary_active = color(p.primary_active);
-        c.secondary = color(p.elevated);
+        c.secondary = l.control_face.color();
         c.secondary_foreground = color(p.secondary_text);
-        c.secondary_hover = color(p.neutral);
-        c.secondary_active = color(p.overlay);
-        c.accent = color(p.elevated);
+        c.secondary_hover = l.hover.color();
+        c.secondary_active = l.press.color();
+        c.accent = l.hover.color();
         c.accent_foreground = color(p.text);
-        c.sidebar = color(p.neutral);
+        c.sidebar = clear;
         c.sidebar_foreground = color(p.text);
-        c.sidebar_border = hairline(theme.mode);
-        c.sidebar_accent = color(p.elevated);
+        c.sidebar_border = l.sheet_edge.color();
+        c.sidebar_accent = l.hover.color();
         c.sidebar_accent_foreground = color(p.text);
         c.sidebar_primary = color(p.primary);
         c.sidebar_primary_foreground = color(p.on_primary);
-        c.list = color(p.surface);
-        c.list_hover = color(p.neutral);
-        c.list_active = color(p.overlay);
+        c.list = l.sheet_solid.color();
+        c.list_hover = l.hover.color();
+        c.list_active = l.press.color();
         c.list_active_border = color(p.primary);
-        c.selection = color(p.overlay);
-        c.button = color(p.surface);
+        c.selection = color(tab_selected(theme.mode));
+        c.button = l.control_face.color();
         c.button_foreground = color(p.text);
-        c.button_hover = color(p.neutral);
-        c.button_active = color(p.elevated);
+        c.button_hover = l.hover.color();
+        c.button_active = l.press.color();
         c.button_primary = color(p.primary);
         c.button_primary_foreground = color(p.on_primary);
         c.button_primary_hover = color(p.primary_hover);
         c.button_primary_active = color(p.primary_active);
-        c.button_secondary = color(p.elevated);
+        c.button_secondary = l.control_face.color();
         c.button_secondary_foreground = color(p.text);
-        c.button_secondary_hover = color(p.neutral);
-        c.button_secondary_active = color(p.elevated);
+        c.button_secondary_hover = l.hover.color();
+        c.button_secondary_active = l.press.color();
         c.link = color(p.primary);
         c.link_hover = color(p.primary_hover);
         c.link_active = color(p.primary_active);
@@ -764,17 +837,16 @@ fn apply_palette(cx: &mut App) {
         c.success = color(p.success);
         c.warning = color(p.warning);
         c.info = color(p.info);
-        c.title_bar = color(p.surface);
-        c.title_bar_border = hairline(theme.mode);
-        c.status_bar = color(p.surface);
-        c.status_bar_border = hairline(theme.mode);
+        c.title_bar = clear;
+        c.title_bar_border = l.sheet_edge.color();
+        c.status_bar = clear;
+        c.status_bar_border = l.sheet_edge.color();
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::size;
 
     #[gpui_kit::test]
     fn unavailable_families_keep_independent_sizes_and_code_rows_fit(
@@ -842,299 +914,238 @@ mod tests {
         [0, 1, 2].map(|i| background[i] * (1. - alpha) + color[i] * alpha)
     }
 
-    /// 场景两端、中点，以及各自叠加两处光斑峰值。框架阴影只在面外。
-    fn scene_samples(mode: ThemeMode) -> Vec<Rgb> {
-        let p = palette(mode);
-        let m = p.material;
-        let ends = p.field.map(channels);
-        let middle = [0, 1, 2].map(|i| (ends[0][i] + ends[1][i]) / 2.);
-        let base = [ends[0], ends[1], middle];
-        let mut samples = base.to_vec();
-        for glow in m.glows {
-            samples.extend(base.map(|sample| composite(sample, (glow, m.glow_alpha))));
-        }
-        samples
+    fn tint(t: Tint) -> (u32, f32) {
+        (t.rgb, t.alpha)
     }
 
-    fn inks(p: &Palette) -> [(u32, f64); 12] {
+    /// 两条链：Mica 参照链（半透明层在测试中按文档顺序合成）与 `opaque()`（已预合成）。
+    fn chains(mode: ThemeMode) -> [(&'static str, Layers); 2] {
         [
-            (p.text, 12.),
-            (p.secondary_text, 7.),
-            (p.muted, 4.5),
-            (p.primary, 4.5),
-            (p.primary_hover, 4.5),
-            (p.primary_active, 4.5),
-            (p.output, 4.5),
-            (p.success, 4.5),
-            (p.warning, 4.5),
-            (p.danger, 4.5),
-            (p.info, 4.5),
-            (p.control, 3.),
+            ("mica reference", Layers::mica(mode)),
+            ("opaque()", Layers::mica(mode).opaque()),
         ]
     }
 
-    fn assert_inks(label: &str, p: &Palette, surfaces: &[Rgb]) {
-        for surface in surfaces {
-            for (ink, minimum) in inks(p) {
-                let ratio = contrast(channels(ink), *surface);
-                assert!(
-                    ratio >= minimum,
-                    "{label}: {ink:06x} on {surface:?}: {ratio} < {minimum}"
-                );
-            }
-        }
+    /// 一条链上所有承载文字或控件的宿主面：`window-bg → sheet → …` 与
+    /// `window-bg → sheet → scrim → flyout / tip`（模态内容），以及阅读面上的井与悬停。
+    fn hosts(l: &Layers) -> Vec<(&'static str, Rgb)> {
+        let window_bg = composite([0.; 3], tint(l.window_bg));
+        let sheet = composite(window_bg, tint(l.sheet));
+        let solid = composite(sheet, tint(l.sheet_solid));
+        let scrimmed = composite(sheet, tint(l.scrim));
+        vec![
+            ("window-bg", window_bg),
+            ("sheet", sheet),
+            ("layer-strong", composite(sheet, tint(l.layer_strong))),
+            ("well", composite(sheet, tint(l.well))),
+            ("control-face", composite(sheet, tint(l.control_face))),
+            ("hover", composite(sheet, tint(l.hover))),
+            ("press", composite(sheet, tint(l.press))),
+            ("sheet-solid", solid),
+            ("well on sheet-solid", composite(solid, tint(l.well))),
+            ("hover on sheet-solid", composite(solid, tint(l.hover))),
+            ("press on sheet-solid", composite(solid, tint(l.press))),
+            ("flyout over scrim", composite(scrimmed, tint(l.flyout))),
+            ("tip over scrim", composite(scrimmed, tint(l.tip))),
+        ]
     }
 
-    #[test]
-    fn material_reveals_scene_by_default_and_never_squeezes_minimum() {
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            for (width, height, inset) in [
-                (1280., 800., 20.),
-                (1918., 1374., 20.),
-                (1100., 700., 7.5),
-                (960., 640., 0.),
-                (940., 620., 0.),
-            ] {
-                let material = material(mode, size(px(width), px(height)));
-                assert_eq!(material.inset, px(inset), "{width}x{height}");
-                assert!(material.chrome.a < 1. && material.sheet.a < 1.);
-                assert!(material.chrome.a < material.sheet.a);
-                assert_eq!(material.reading.a, 1., "reading surfaces stay opaque");
-                assert!(material.rim.inset && !material.shadow.iter().any(|s| s.inset));
-            }
-        }
+    fn host(all: &[(&'static str, Rgb)], name: &str) -> Rgb {
+        all.iter()
+            .find(|(label, _)| *label == name)
+            .map(|h| h.1)
+            .unwrap_or_else(|| panic!("missing host {name}"))
     }
 
-    #[test]
-    fn scene_glows_keep_their_centers_and_reach_after_resize() {
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            for (width, height, radius, centers) in [
-                (1280., 800., 280., [(153.6, 144.), (1126.4, 680.)]),
-                (960., 640., 224., [(115.2, 115.2), (844.8, 544.)]),
-            ] {
-                let material = material(mode, size(px(width), px(height)));
-                for (glow, (x, y)) in material.glows.iter().zip(centers) {
-                    assert_eq!(glow.diameter, px(radius * 2.));
-                    assert!((f32::from(glow.origin.x) + radius - x).abs() < 0.01);
-                    assert!((f32::from(glow.origin.y) + radius - y).abs() < 0.01);
-                }
-            }
-        }
+    /// 控件所在的宿主：控件边界在这些面上需 ≥3:1。
+    fn control_hosts(l: &Layers) -> Vec<Rgb> {
+        let all = hosts(l);
+        [
+            "window-bg",
+            "sheet",
+            "control-face",
+            "sheet-solid",
+            "flyout over scrim",
+        ]
+        .map(|name| host(&all, name))
+        .to_vec()
     }
 
-    #[test]
-    fn scene_glows_decode_to_a_single_fading_frame_in_each_theme() {
-        let renderer = gpui_kit::SvgRenderer::new(std::sync::Arc::new(()));
-        for (mode, peaks) in [
-            (
-                ThemeMode::Light,
-                [[251u8, 220, 199, 140], [246, 214, 217, 140]],
-            ),
-            (ThemeMode::Dark, [[99, 58, 28, 128], [102, 44, 47, 128]]),
-        ] {
-            let scene = material(mode, size(px(1280.), px(800.)));
-            for (glow, peak) in scene.glows.iter().zip(peaks) {
-                let frame = glow
-                    .image
-                    .to_image_data(renderer.clone())
-                    .unwrap_or_else(|e| panic!("glow decode: {e}"));
-                assert_eq!(frame.frame_count(), 1);
-                let size = frame.size(0);
-                assert_eq!(size.width, size.height);
-                let width = size.width.0 as usize;
-                let bytes = frame.as_bytes(0).unwrap_or_default();
-                let pixel = |x, y| &bytes[(y * width + x) * 4..][..4];
-                let mid = width / 2;
-                // GPUI yields unpremultiplied BGRA; allow the 8-bit conversion round trip.
-                assert!(
-                    pixel(mid, mid)
-                        .iter()
-                        .zip(peak)
-                        .all(|(a, b)| a.abs_diff(b) <= 3)
-                );
-                for axis in [false, true] {
-                    let alpha = |x| {
-                        if axis {
-                            pixel(x, mid)[3]
-                        } else {
-                            pixel(mid, x)[3]
-                        }
-                    };
-                    let profile =
-                        [mid, mid * 5 / 4, mid * 3 / 2, mid * 7 / 4, width - 1].map(alpha);
-                    assert!(
-                        profile.windows(2).all(|pair| pair[0] > pair[1]),
-                        "{profile:?}"
-                    );
-                    assert!(profile[4] <= 1, "{profile:?}");
-                }
-            }
-        }
+    /// 侧栏行 tonal tint 直接叠在窗口材质（参照 window-bg）上。
+    fn nav_fills(mode: ThemeMode, l: &Layers) -> [Rgb; 3] {
+        let window_bg = composite([0.; 3], tint(l.window_bg));
+        let primary = palette(mode).primary;
+        nav_alphas(mode).map(|alpha| composite(window_bg, (primary, alpha)))
     }
 
-    fn assert_tonal_inks(label: &str, mode: ThemeMode, p: &Palette, surfaces: &[Rgb]) {
-        let to_rgb = |color: Hsla| {
-            let rgba = gpui_kit::Rgba::from(color);
-            [rgba.r, rgba.g, rgba.b].map(|c| f64::from(c) * 255.)
-        };
-        for surface in surfaces {
-            for (role, ink, minimum) in [
-                ("text", p.text, 7.),
-                ("secondary_text", p.secondary_text, 7.),
-                ("muted", p.muted, 4.5),
-                ("primary", p.primary, 4.5),
-            ] {
-                let ratio = contrast(channels(ink), *surface);
-                assert!(
-                    ratio >= minimum,
-                    "{mode:?} {label} {role} #{ink:06x} on {surface:?}: {ratio:.3} < {minimum}"
-                );
-            }
-            for id in [
-                "claude",
-                "codex",
-                "grok",
-                "antigravity",
-                "opencode",
-                "kimi",
-                "pi",
-            ] {
-                let ratio = contrast(to_rgb(platform_color(id, mode)), *surface);
-                assert!(
-                    ratio >= 3.,
-                    "{mode:?} {label} platform {id} on {surface:?}: {ratio:.3} < 3.0"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn composited_material_surfaces_preserve_every_ink_contrast() {
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            let p = palette(mode);
-            let m = p.material;
-            let scene = scene_samples(mode);
-            let chrome: Vec<Rgb> = scene.iter().map(|s| composite(*s, m.chrome)).collect();
-            let sheet: Vec<Rgb> = scene.iter().map(|s| composite(*s, m.sheet)).collect();
-            assert_inks("chrome", &p, &chrome);
-            assert_inks("sheet", &p, &sheet);
-            let [nav_hover, nav_pressed, nav_selected] = nav_alphas(mode);
-            for (label, alpha) in [
-                ("nav hover", nav_hover),
-                ("nav pressed", nav_pressed),
-                ("nav selected", nav_selected),
-            ] {
-                let pill: Vec<Rgb> = chrome
-                    .iter()
-                    .map(|s| composite(*s, (p.primary, alpha)))
-                    .collect();
-                assert_tonal_inks(label, mode, &p, &pill);
-            }
-            for s in &chrome {
-                let c_hover = composite(*s, (p.primary, nav_hover));
-                let c_pressed = composite(*s, (p.primary, nav_pressed));
-                let c_selected = composite(*s, (p.primary, nav_selected));
-                let l_chrome = luminance(*s);
-                let l_hover = luminance(c_hover);
-                let l_pressed = luminance(c_pressed);
-                let l_selected = luminance(c_selected);
-                if mode.is_dark() {
-                    assert!(
-                        l_chrome < l_hover && l_hover < l_pressed && l_pressed < l_selected,
-                        "{mode:?}: dark sidebar tonal states must rise monotonically over chrome: {l_chrome:.4} < {l_hover:.4} < {l_pressed:.4} < {l_selected:.4}"
-                    );
-                } else {
-                    assert!(
-                        l_chrome > l_hover && l_hover > l_pressed && l_pressed > l_selected,
-                        "{mode:?}: light sidebar tonal states must deepen monotonically over chrome: {l_chrome:.4} > {l_hover:.4} > {l_pressed:.4} > {l_selected:.4}"
-                    );
-                }
-                let d_hover = contrast(*s, c_hover);
-                let d_pressed = contrast(*s, c_pressed);
-                let d_selected = contrast(*s, c_selected);
-                assert!(
-                    d_hover < d_pressed && d_pressed < d_selected,
-                    "{mode:?}: sidebar tonal strength must increase monotonically: {d_hover:.4} < {d_pressed:.4} < {d_selected:.4}"
-                );
-            }
-            let [tab_hover, tab_pressed, tab_sel] = tab_tonal_rgb(mode).map(channels);
-            for (label, fill) in [
-                ("tab hover", tab_hover),
-                ("tab pressed", tab_pressed),
-                ("tab selected", tab_sel),
-            ] {
-                assert_tonal_inks(label, mode, &p, &[fill]);
-            }
-            let surface = channels(p.surface);
-            let (l_surface, l_hover, l_pressed, l_selected) = (
-                luminance(surface),
-                luminance(tab_hover),
-                luminance(tab_pressed),
-                luminance(tab_sel),
-            );
-            if mode.is_dark() {
-                assert!(
-                    l_surface < l_hover && l_hover < l_pressed && l_pressed < l_selected,
-                    "{mode:?}: dark tab tonal states must rise monotonically: {l_surface:.4} < {l_hover:.4} < {l_pressed:.4} < {l_selected:.4}"
-                );
-            } else {
-                assert!(
-                    l_surface > l_hover && l_hover > l_pressed && l_pressed > l_selected,
-                    "{mode:?}: light tab tonal states must deepen monotonically: {l_surface:.4} > {l_hover:.4} > {l_pressed:.4} > {l_selected:.4}"
-                );
-            }
+    fn assert_min(label: &str, ink: u32, surfaces: &[(&str, Rgb)], minimum: f64) {
+        for (name, surface) in surfaces {
+            let ratio = contrast(channels(ink), *surface);
             assert!(
-                contrast(surface, tab_hover) < contrast(surface, tab_pressed)
-                    && contrast(surface, tab_pressed) < contrast(surface, tab_sel),
-                "{mode:?}: tab tonal contrast vs reading surface must increase monotonically"
+                ratio >= minimum,
+                "{label}: #{ink:06x} on {name} {surface:?} = {ratio:.3} < {minimum}"
             );
-            for s in &sheet {
-                let l_sheet = luminance(*s);
-                if mode.is_dark() {
-                    assert!(l_sheet < l_hover && l_hover < l_pressed && l_pressed < l_selected);
-                } else {
-                    assert!(l_sheet > l_hover && l_hover > l_pressed && l_pressed > l_selected);
+        }
+    }
+
+    #[test]
+    fn opaque_chain_flattens_every_layer_onto_its_parent() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mica = Layers::mica(mode);
+            let opaque = mica.opaque();
+            for (role, value) in opaque.roles() {
+                assert_eq!(value.alpha, 1., "{mode:?} opaque() {role} must be opaque");
+            }
+            // 参照值独立来自 DESIGN.md：Fluent 不透明底与合成后的内容区。
+            let (window_bg, sheet) = if mode.is_dark() {
+                (0x202020, 0x282828)
+            } else {
+                (0xf3f3f3, 0xf9f9f9)
+            };
+            assert_eq!(opaque.window_bg.rgb, window_bg);
+            assert_eq!(opaque.sheet.rgb, sheet);
+            // 每个预合成值与测试内独立的浮点合成相差不超过取整误差。阅读面上的
+            // 中性层在 opaque() 中按规范父层 sheet 预合成，故不参与逐一对照。
+            for ((role, a), (_, b)) in hosts(&mica)
+                .iter()
+                .zip(hosts(&opaque))
+                .filter(|((role, _), _)| !role.ends_with("on sheet-solid"))
+            {
+                for channel in 0..3 {
+                    assert!(
+                        (a[channel] - b[channel]).abs() <= 1.,
+                        "{mode:?} {role}: mica {a:?} vs opaque {b:?}"
+                    );
                 }
             }
-            // 凹槽 tint 落在纸面或实色阅读面上；三态 tonal 填充相对凹槽同样必须单调递增，避免浅色下明度反转或 pressed 融进凹槽。
-            let mut well: Vec<Rgb> = sheet.iter().map(|s| composite(*s, m.tab_well)).collect();
-            well.push(composite(channels(p.surface), m.tab_well));
-            assert_inks("tab well", &p, &well);
-            for w in &well {
-                let l_well = luminance(*w);
-                if mode.is_dark() {
-                    assert!(
-                        l_well < l_hover && l_hover < l_pressed && l_pressed < l_selected,
-                        "{mode:?}: dark tab tonal states must rise monotonically over tab_well: {l_well:.4} < {l_hover:.4} < {l_pressed:.4} < {l_selected:.4}"
-                    );
-                } else {
-                    assert!(
-                        l_well > l_hover && l_hover > l_pressed && l_pressed > l_selected,
-                        "{mode:?}: light tab tonal states must deepen monotonically over tab_well: {l_well:.4} > {l_hover:.4} > {l_pressed:.4} > {l_selected:.4}"
-                    );
-                }
-                let d_hover = contrast(*w, tab_hover);
-                let d_pressed = contrast(*w, tab_pressed);
-                let d_selected = contrast(*w, tab_sel);
-                assert!(
-                    d_hover < d_pressed && d_pressed < d_selected,
-                    "{mode:?}: tab tonal contrast vs tab_well must increase monotonically: {d_hover:.4} < {d_pressed:.4} < {d_selected:.4}"
-                );
+            // 半透明链：sheet 与中性层半透明；底、阅读面、弹层与 tooltip 始终不透明。
+            for translucent in [
+                mica.sheet,
+                mica.layer_strong,
+                mica.well,
+                mica.control_face,
+                mica.hover,
+                mica.press,
+            ] {
+                assert!(translucent.alpha < 1., "{mode:?}: {translucent:?}");
+            }
+            for solid in [mica.window_bg, mica.sheet_solid, mica.flyout, mica.tip] {
+                assert!(solid.is_opaque(), "{mode:?}: {solid:?}");
+            }
+            assert_eq!(Layers::for_plan(mode, MaterialPlan::Mica), mica);
+            assert_eq!(Layers::for_plan(mode, MaterialPlan::Opaque), opaque);
+        }
+    }
+
+    #[test]
+    fn chart_plot_area_is_opaque_under_both_materials() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            for plan in [MaterialPlan::Mica, MaterialPlan::Opaque] {
+                let layers = Layers::for_plan(mode, plan);
+                assert!(layers.sheet_solid.is_opaque(), "{mode:?} {plan:?}");
+                assert_eq!(layers.sheet_solid.rgb, palette(mode).surface);
             }
         }
     }
 
     #[test]
-    fn solid_surface_pairs_preserve_ink_focus_action_output_and_status_contrast() {
+    fn contrast_across_light_dark_mica_reference_and_opaque_chains() {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let p = palette(mode);
-            let solid = [p.surface, p.neutral, p.elevated, p.overlay].map(channels);
-            assert_inks("solid", &p, &solid);
-            for action in [p.primary, p.primary_hover, p.primary_active] {
-                assert!(contrast(channels(p.on_primary), channels(action)) >= 4.5);
+            for (chain, layers) in chains(mode) {
+                let label = |role: &str| format!("{mode:?} {chain} {role}");
+                let surfaces = hosts(&layers);
+                let mut reading = surfaces.clone();
+                reading.extend(tab_tonal_rgb(mode).map(|fill| ("tonal tab", channels(fill))));
+                reading.extend(nav_fills(mode, &layers).map(|fill| ("nav tint", fill)));
+                // 正文、次要正文、占位与禁用标签（muted）在全部宿主与 tonal 面上 ≥4.5:1。
+                for (role, ink) in [
+                    ("text", p.text),
+                    ("secondary text", p.secondary_text),
+                    ("muted / placeholder / disabled", p.muted),
+                ] {
+                    assert_min(&label(role), ink, &reading, 4.5);
+                }
+                // 主色墨水（链接、选中导航、选中 tab）≥4.5:1。
+                assert_min(&label("primary ink"), p.primary, &reading, 4.5);
+                for ink in [p.primary_hover, p.primary_active] {
+                    assert_min(&label("primary state ink"), ink, &surfaces, 4.5);
+                }
+                // 输出、状态与 info 文字只落在宿主面上。
+                for (role, ink) in [
+                    ("output", p.output),
+                    ("success", p.success),
+                    ("warning", p.warning),
+                    ("danger", p.danger),
+                    ("info", p.info),
+                ] {
+                    assert_min(&label(role), ink, &surfaces, 4.5);
+                }
+                // 主操作：对比文字落在三态主色上。
+                for action in [p.primary, p.primary_hover, p.primary_active] {
+                    let ratio = contrast(channels(p.on_primary), channels(action));
+                    assert!(ratio >= 4.5, "{}: {ratio:.3}", label("primary action"));
+                }
+                // 焦点环（实色路径）在全部宿主与 tonal 面上 ≥3:1。
+                assert_min(&label("focus"), p.focus, &reading, 3.);
+                // 控件边界：control-edge 合成到控件宿主上 ≥3:1；不透明 border-control 同样。
+                for host in control_hosts(&layers) {
+                    let edge = composite(host, tint(layers.control_edge));
+                    let ratio = contrast(edge, host);
+                    assert!(
+                        ratio >= 3.,
+                        "{}: {ratio:.3} on {host:?}",
+                        label("control-edge")
+                    );
+                    let ratio = contrast(channels(p.control), host);
+                    assert!(
+                        ratio >= 3.,
+                        "{}: {ratio:.3} on {host:?}",
+                        label("border-control")
+                    );
+                }
             }
-            assert_ne!(p.primary, p.success);
-            assert_ne!(p.primary, p.output);
+        }
+    }
+
+    #[test]
+    fn tonal_states_deepen_monotonically_over_every_host() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            for (chain, layers) in chains(mode) {
+                let all = hosts(&layers);
+                let check = |what: &str, base: Rgb, states: [Rgb; 3]| {
+                    let mut seq = vec![luminance(base)];
+                    seq.extend(states.map(luminance));
+                    let monotone = seq.windows(2).all(|pair| {
+                        if mode.is_dark() {
+                            pair[0] < pair[1]
+                        } else {
+                            pair[0] > pair[1]
+                        }
+                    });
+                    assert!(monotone, "{mode:?} {chain} {what}: {seq:?}");
+                    let strengths = states.map(|state| contrast(base, state));
+                    assert!(
+                        strengths[0] < strengths[1] && strengths[1] < strengths[2],
+                        "{mode:?} {chain} {what} strength: {strengths:?}"
+                    );
+                };
+                let tabs = tab_tonal_rgb(mode).map(channels);
+                for name in [
+                    "window-bg",
+                    "sheet",
+                    "sheet-solid",
+                    "well",
+                    "well on sheet-solid",
+                ] {
+                    check(&format!("tab over {name}"), host(&all, name), tabs);
+                }
+                check(
+                    "sidebar rows",
+                    host(&all, "window-bg"),
+                    nav_fills(mode, &layers),
+                );
+            }
         }
     }
 
@@ -1176,17 +1187,10 @@ mod tests {
                         quad.border_widths.left.as_f32() > 0. && quad.bounds.left().as_f32() < left
                     })
                     .unwrap_or_else(|| panic!("missing outer focus ring"));
-                let p = palette(mode);
-                let mut surfaces = [p.surface, p.overlay, p.neutral, p.elevated]
-                    .map(channels)
-                    .to_vec();
-                surfaces.extend(tab_tonal_rgb(mode).map(channels));
-                surfaces.push(composite(channels(p.surface), p.material.tab_well));
-                for scene in scene_samples(mode) {
-                    let chrome = composite(scene, p.material.chrome);
-                    let sheet = composite(scene, p.material.sheet);
-                    surfaces.extend([chrome, sheet, composite(sheet, p.material.tab_well)]);
-                    surfaces.extend(nav_alphas(mode).map(|a| composite(chrome, (p.primary, a))));
+                let mut surfaces: Vec<Rgb> = tab_tonal_rgb(mode).map(channels).to_vec();
+                for (_, layers) in chains(mode) {
+                    surfaces.extend(hosts(&layers).into_iter().map(|(_, host)| host));
+                    surfaces.extend(nav_fills(mode, &layers));
                 }
                 for color in [ring.border_color, Theme::global(cx).ring] {
                     let ink = gpui_kit::Rgba::from(color);
@@ -1295,9 +1299,11 @@ mod tests {
                 Platform::OpenCode,
             ] {
                 let card = platform_card::PlatformCard::new(platform, mode);
-                for scene in scene_samples(mode) {
-                    let sheet = composite(scene, p.material.sheet);
+                for (_, layers) in chains(mode) {
+                    let sheet = host(&hosts(&layers), "sheet");
                     for stop in card.stops() {
+                        // 卡面两端色不透明：无论放在哪条链的内容区上，看到的都是同一颜色。
+                        assert_eq!(stop.1, 1., "{platform:?}: card face is opaque");
                         let face = composite(sheet, stop);
                         for ink in [to_rgb(card.title), to_rgb(card.secondary), channels(p.text)] {
                             assert!(contrast(ink, face) >= 4.5, "{platform:?}: reading");
@@ -1377,50 +1383,66 @@ mod tests {
         }
     }
 
-    #[test]
-    fn segmented_capsule_keeps_solid_selection_and_translucent_well() {
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            let p = palette(mode);
-            let tabs = tab_colors(mode);
-            assert_eq!(tabs.hover.a, 1., "hover pill is solid");
-            assert_eq!(tabs.pressed.a, 1., "pressed pill is solid");
-            assert_eq!(tabs.selected.a, 1., "selected pill is solid");
-            assert!(
-                tabs.background.a < 1.,
-                "well is a tint, not a second material"
+    #[gpui_kit::test]
+    fn installed_chain_drives_kit_slots_capsule_well_and_sidebar_tints(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            assert_eq!(
+                installed_plan(cx),
+                MaterialPlan::Opaque,
+                "default is opaque"
             );
-            for fill in tab_tonal_rgb(mode) {
-                assert!(contrast(channels(p.primary), channels(fill)) >= 4.5);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                for plan in [MaterialPlan::Mica, MaterialPlan::Opaque] {
+                    install_chain(plan, cx);
+                    let expected = Layers::for_plan(mode, plan);
+                    let kit = Theme::global(cx).colors;
+                    let label = format!("{mode:?} {plan:?}");
+                    // 阅读面、弹层在两条链上都不透明；中性层与细线随链切换。
+                    assert_eq!(kit.background, expected.sheet_solid.color(), "{label}");
+                    assert_eq!(kit.background.a, 1., "{label}");
+                    assert_eq!(kit.popover.a, 1., "{label}");
+                    assert_eq!(kit.muted, expected.well.color(), "{label}");
+                    assert_eq!(kit.border, expected.sheet_edge.color(), "{label}");
+                    assert_eq!(kit.input, expected.control_edge.color(), "{label}");
+                    assert_eq!(kit.secondary_hover, expected.hover.color(), "{label}");
+                    assert!(!Theme::global(cx).shadow, "{label}: no component shadows");
+                    let tabs = tab_colors(cx);
+                    assert_eq!(tabs.background, expected.well.color(), "{label}");
+                    for fill in [tabs.hover, tabs.pressed, tabs.selected] {
+                        assert_eq!(fill.a, 1., "{label}: tonal pills are solid");
+                    }
+                    assert_eq!(hairline(cx), expected.sheet_edge.color(), "{label}");
+                    let nav = nav_colors(cx);
+                    let alphas = [nav.hover.a, nav.pressed.a, nav.selected.a];
+                    if plan.is_mica() {
+                        assert!(
+                            alphas[0] < alphas[1] && alphas[1] < alphas[2] && alphas[2] < 1.,
+                            "{label}: sidebar tints stay translucent over Mica: {alphas:?}"
+                        );
+                        assert!(tabs.background.a < 1., "{label}: well is a tint");
+                    } else {
+                        assert_eq!(alphas, [1.; 3], "{label}: opaque() chain");
+                        assert_eq!(tabs.background.a, 1., "{label}: opaque() chain");
+                        for (role, value) in [
+                            ("muted", kit.muted),
+                            ("border", kit.border),
+                            ("input", kit.input),
+                            ("secondary", kit.secondary),
+                            ("secondary_hover", kit.secondary_hover),
+                            ("secondary_active", kit.secondary_active),
+                            ("overlay", kit.overlay),
+                        ] {
+                            assert_eq!(value.a, 1., "{label}: Kit {role}");
+                        }
+                    }
+                }
             }
-            assert_ne!(tab_selected(mode), p.material.tab_well.0);
-            assert_ne!(tab_selected(mode), p.surface);
-            assert_eq!(hairline(mode).a, if mode.is_dark() { 0.35 } else { 0.24 });
-            let nav = nav_colors(mode);
-            assert!(
-                nav.hover.a < nav.pressed.a
-                    && nav.pressed.a < nav.selected.a
-                    && nav.selected.a < 1.
-            );
-        }
-    }
-
-    #[test]
-    fn sidebar_group_heading_muted_ink_contrasts_on_composited_chrome() {
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            let p = palette(mode);
-            let m = p.material;
-            let samples = scene_samples(mode);
-            assert_eq!(samples.len(), 9, "expected 9 scene samples");
-            for (index, scene) in samples.into_iter().enumerate() {
-                let chrome = composite(scene, m.chrome);
-                let ratio = contrast(channels(p.muted), chrome);
-                assert!(
-                    ratio >= 4.5,
-                    "{mode:?} sample {index}: sidebar group heading muted #{:06x} on composited chrome {chrome:?} = {ratio:.3}:1 < 4.5:1",
-                    p.muted
-                );
-            }
-        }
+        });
     }
 
     fn hue_degrees(color: u32) -> f64 {
@@ -1434,15 +1456,13 @@ mod tests {
     }
 
     #[test]
-    fn primary_and_field_stay_in_blue_hue_family_and_info_separates_from_primary() {
+    fn primary_stays_blue_neutrals_stay_grey_and_info_separates_from_primary() {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let p = palette(mode);
             for (role, color) in [
                 ("primary", p.primary),
                 ("primary_hover", p.primary_hover),
                 ("primary_active", p.primary_active),
-                ("field_start", p.field[0]),
-                ("glow_primary", p.material.glows[0]),
             ] {
                 let hue = hue_degrees(color);
                 assert!(
@@ -1450,18 +1470,26 @@ mod tests {
                     "{mode:?} {role} #{color:06x} hue {hue:.1}° escaped blue range 200°..=235°"
                 );
             }
-            let field_mid = over(p.field[0], p.field[1], 0.5);
-            let mid_hue = hue_degrees(field_mid);
-            assert!(
-                (200.0..=235.0).contains(&mid_hue),
-                "{mode:?} field_mid #{field_mid:06x} hue {mid_hue:.1}° escaped blue range 200°..=235°"
-            );
-            let field_end_hue = hue_degrees(p.field[1]);
-            assert!(
-                (230.0..=250.0).contains(&field_end_hue),
-                "{mode:?} field_end #{:06x} hue {field_end_hue:.1}° escaped periwinkle range 230°..=250°",
-                p.field[1]
-            );
+            // 中性色是 Fluent 中性灰：窗口、阅读面、弹层与墨水都不带色相。
+            let layers = p.layers;
+            for (role, color) in [
+                ("text", p.text),
+                ("secondary_text", p.secondary_text),
+                ("muted", p.muted),
+                ("subtle", p.subtle),
+                ("control", p.control),
+                ("neutral", p.neutral),
+                ("window-bg", layers.window_bg.rgb),
+                ("sheet-solid", layers.sheet_solid.rgb),
+                ("flyout", layers.flyout.rgb),
+                ("tip", layers.tip.rgb),
+            ] {
+                let [r, g, b] = channels(color);
+                assert!(
+                    r == g && g == b,
+                    "{mode:?} {role} #{color:06x} is not neutral grey"
+                );
+            }
             let primary_hue = hue_degrees(p.primary);
             let info_hue = hue_degrees(p.info);
             let info_sep = hue_distance(info_hue, primary_hue);

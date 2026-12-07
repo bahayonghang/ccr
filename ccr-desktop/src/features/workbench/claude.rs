@@ -41,7 +41,7 @@ fn panel(cx: &App) -> Div {
         .rounded(px(theme::PANEL_RADIUS))
         .bg(cx.theme().background)
         .border_1()
-        .border_color(theme::hairline(cx.theme().mode))
+        .border_color(theme::hairline(cx))
 }
 fn heading(label: &'static str) -> Div {
     div()
@@ -419,12 +419,10 @@ impl WorkbenchView {
                     .p(px(16.))
                     // 最后一格不再向右画线；窄窗第三格跨两列，用上边线分隔行。
                     .when(index != 2, |cell| {
-                        cell.border_r_1()
-                            .border_color(theme::hairline(cx.theme().mode))
+                        cell.border_r_1().border_color(theme::hairline(cx))
                     })
                     .when(narrow && index == 2, |cell| {
-                        cell.border_t_1()
-                            .border_color(theme::hairline(cx.theme().mode))
+                        cell.border_t_1().border_color(theme::hairline(cx))
                     })
                     .child(
                         div()
@@ -477,12 +475,11 @@ impl WorkbenchView {
                 .child(self.claude_cache(cx))
                 .into_any_element();
         }
-        // 与运行概览同一套几何：侧栏、场景边距、纸面亮边都按外壳实际使用的主题函数扣除。
+        // 与运行概览同一套几何：侧栏宽度与内容区起始侧细线都按外壳实际使用的主题函数扣除。
         let viewport = window.viewport_size();
         let available = viewport.width.as_f32()
             - theme::sidebar_width(viewport.width)
-            - 2. * theme::scene_inset(viewport)
-            - theme::SHEET_RIM
+            - theme::SHEET_EDGE
             - 2. * theme::content_padding(viewport.width);
         let rail = ((available * 0.24 / 8.).round() * 8.).clamp(280., 360.);
         div()

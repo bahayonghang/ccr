@@ -35,7 +35,7 @@ const GROUP_GAP: f32 = 16.;
 
 /// 内容宽度的分段胶囊容器；选项由 `semantics::tab` 装饰。
 pub(crate) fn capsule(cx: &App) -> Div {
-    let tabs = theme::tab_colors(cx.theme().mode);
+    let tabs = theme::tab_colors(cx);
     div()
         .self_start()
         .min_w_0()
@@ -46,8 +46,9 @@ pub(crate) fn capsule(cx: &App) -> Div {
         .gap(px(2.))
         .p(px(theme::CAPSULE_PADDING))
         .rounded(px(theme::CAPSULE_RADIUS))
+        // well 凹槽：1px 透明边只保持原有几何，不再画亮边。
         .border_1()
-        .border_color(tabs.rim)
+        .border_color(gpui_kit::transparent_black())
         .bg(tabs.background)
 }
 
@@ -335,7 +336,7 @@ impl LensBar {
                         .mx(px((GROUP_GAP - 9.) / 2.))
                         .w(px(1.))
                         .h(px(16.))
-                        .bg(theme::hairline(cx.theme().mode)),
+                        .bg(theme::hairline(cx)),
                 );
             }
             let mut group = div()

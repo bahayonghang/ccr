@@ -465,7 +465,6 @@ fn message_card(
             .font_features(theme::tabular_figures())
             .child(message.when.clone()),
     );
-    let mode = colors.mode;
     let body = message.displayed_content(expanded);
     let fold_bar = message
         .is_foldable()
@@ -479,7 +478,7 @@ fn message_card(
         .flex()
         .flex_col()
         .when(index > 0, |el| {
-            el.border_t_1().border_color(theme::hairline(mode))
+            el.border_t_1().border_color(theme::hairline(cx))
         })
         .py(px(theme::CONTROL_GAP + 4.))
         .gap(px(theme::SELECTION_RADIUS + 2.))

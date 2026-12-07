@@ -22,7 +22,7 @@ colors:
   text-muted-dark: "#B0B0B0"
   border-subtle-dark: "#454545"
   border-control-dark: "#A3A3A3"
-  focus-dark: "#A9D2FF"
+  focus-dark: "#C2E0FF"
   success-dark: "#86EFAC"
   warning-dark: "#FCD34D"
   danger-dark: "#FCA5A5"
@@ -153,7 +153,7 @@ spacing:
 
 两条 token 链：Mica 参照链把半透明层按 `window-bg → sheet → layer-strong / well / control-face / hover / press` 合成；`opaque()` 把每个半透明层预合成到父层，产出每个面 `alpha == 1.0` 的同一套颜色。不透明窗口使用 `opaque()`；Mica 窗口使用半透明链，壁纸未知，所以文字与边界在两条链的参照合成上都过门禁，而不是以一张截图为准。实色路径的派生值：`neutral`（well 预合成到 sheet-solid，读数井与热力图 0 档）、`border-subtle`（不透明装饰灰，虚线空态与空心点）、`border-control`（control-edge 预合成到 control-face，自绘控件的不透明边界）。
 
-border-subtle、sheet-edge 与 stroke-strong 只做装饰分隔；需要表达控件边界时必须用 control-edge / border-control。focus 独立取 light #0A1F3D、dark #A9D2FF。Kit 组件按钮将该色以 50% 透明度画在背景上，状态栏等自绘控件使用实色边框。两种绘制路径均以最终可见的焦点环在两条链全部宿主面上达到 3:1 为准。
+border-subtle、sheet-edge 与 stroke-strong 只做装饰分隔；需要表达控件边界时必须用 control-edge / border-control。focus 独立取 light #0A1F3D、dark #C2E0FF。Kit 组件按钮将该色以 50% 透明度画在背景上，状态栏等自绘控件使用实色边框。两种绘制路径均以最终可见的焦点环在两条链全部宿主面上达到 3:1 为准。
 
 分段控件是内容宽度胶囊：`well` 凹槽容器（1px 透明边保持几何不变），内部选项与平台文字 tab、筛选 chip 及全局设置左侧分页 tab 统一采用 Gemini 式主色调 tonal 填充——以 primary 预合成到 `sheet-solid` 上的实色填充（light hover 11% `#E6EFF6` / pressed 12.5% `#E3EDF5` / selected 14% `#E0EAF4`；dark hover 8% `#32373C` / pressed 12% `#353D44` / selected 16% `#39434D`），不增加半透明材质层；选中项无投影、无边框，配 primary 墨水，未选中项透明无边框，hover / pressed / 选中的 tonal 强度在 `window-bg`、`sheet`、`sheet-solid` 与两种 `well` 合成宿主上均单调递增。选中与未选中保持同一字重（500），切换时不引起文字宽度跳动；禁用态保持不透明 border-control 边界与 muted 填充/文字，选中样式不覆盖禁用色。主色墨水与正文在三态 tonal 填充上均 ≥4.5:1，独立焦点环（含 Kit 半透明外环与 2px 实色环）≥3:1；选中态由 tonal 填充、主色墨水与 toggled 语义共同表达。
 
@@ -188,7 +188,7 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 
 运行概览自上而下：
 
-1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（Overview / Monitoring）在左，整页作用的 7D/30D/90D 范围胶囊与刷新在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写新鲜度 `Last successful sync MM-DD HH:mm / 上次成功同步 MM-DD HH:mm`（报告时区）。llmusage 只记录成功的同步；失败的同步仍可能导入部分数据，所以只陈述成功时间，不据此推断哪些日期“未导入”。最后一次成功同步的本地日期早于报告截止日，或没有成功记录（写“未记录成功同步”）时算过期，文字旁加 warning 圆点，有成功记录时说明“同步成功前，较新的用量可能缺失”；无成功记录时只显示圆点和“未记录成功同步”。圆点 tooltip 使用对应的新鲜度说明。刷新为 refresh-cw 图标加文字的 ghost 按钮；安装动作写“安装或更新 llmusage”。平台 sparkline 非峰值柱使用中性冷灰（浅色 #8792A1 / 深色 muted #9DAABA），对阅读面对比度 ≥3:1 且浅色与各平台峰值色（含 Antigravity #617081）保持 ≥1.5:1 明度分离。
+1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（Overview / Monitoring）在左，整页作用的 7D/30D/90D 范围胶囊与刷新在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写新鲜度 `Last successful sync MM-DD HH:mm / 上次成功同步 MM-DD HH:mm`（报告时区）。llmusage 只记录成功的同步；失败的同步仍可能导入部分数据，所以只陈述成功时间，不据此推断哪些日期“未导入”。最后一次成功同步的本地日期早于报告截止日，或没有成功记录（写“未记录成功同步”）时算过期，文字旁加 warning 圆点，有成功记录时说明“同步成功前，较新的用量可能缺失”；无成功记录时只显示圆点和“未记录成功同步”。圆点 tooltip 使用对应的新鲜度说明。刷新为 refresh-cw 图标加文字的 ghost 按钮；安装动作写“安装或更新 llmusage”。平台 sparkline 非峰值柱使用中性灰（浅色 #8E8E8E / 深色 muted #B0B0B0），对阅读面对比度 ≥3:1 且浅色与各平台峰值色（含 Antigravity #617081）保持 ≥1.5:1 明度分离。
 2. **KPI 带**：一张实色面板内 4 栏，以 hairline 分隔，不做同形卡片墙。成本为主读数（32/600），请求、Token、会话为 24/500；12px muted 标签在上，12px 说明在下，只用已有数据（窗口天数、全历史）；派生的“日均 = 总量 ÷ 窗口天数”必须标“日均 / avg”。成本不可用显示“–”与原因，会话未索引/不可用显示文字状态（16px）与原因。窄宽（< 1040）改为 2×2。
 3. **平台带**：只有存在逐日记录的平台单独成格（2px 身份色顶线、中性 sparkline、峰值身份色、请求/Token 读数）；无记录或无逐日明细的来源合并为一格“其他来源”，逐行写“名称 · 原因”，有总数时保留真实总数，不铺 0。窄宽横向滚动，不换行；滚轮按轴隔离，竖向滚轮落于平台带仍只滚整页、横向滚轮不带动整页纵滚。
 4. **主列 + 右栏**：右栏宽 = 内容宽 × 24%，取 8 的倍数后限制在 280–360px，主列占其余宽度。主列依次是逐日请求图（含可展开的精确值表，图表面板不伸展；表内存在轴向溢出时该方向滚轮留在表内不双层滚动整页）与活动面板；右栏依次是下一步操作、近 7 日对比、数据源（配置状态、报告截止、上次同步、过期说明、图表来源活跃日覆盖）。等高规则：两列 stretch，每列只有最后一个面板吸收多余高度（活动 / 数据源）：活动面板的内容块垂直居中，数据源内容顶对齐、脚注贴底，吸收的高度只表现为面板内部间距，不形成死区。全部来自同一次报告，不新增查询。
@@ -596,7 +596,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 1. 先改本文件，再改唯一 Rust token 层。新增角色不能偷偷复用不同含义 token。
 2. “实现配置列表：sheet-solid #FFFFFF、正文 #1A1A1A 14px/400、行高36px、选中用 tonal selected #E0EAF4/4px、数值等宽右对齐、主区padding24px、标题20px/600/-0.012em；采用虚拟化并提供键盘选择。”
 3. “实现深色任务区：背景 sheet-solid #2B2B2B、正文 #FFFFFF 14px/400、辅助 #B0B0B0 12px、控件边界 control-edge（白 0.5442，合成 #A3A3A3）、输入角8px；取消中与取消完成分开显示，不播放列表入场动画。”
-4. “实现保存按钮：蓝色底（light #1F6CB0 / dark #82C0FF）配独立对比文字（light #FFFFFF / dark #0B1524）14px/500、pill角、逻辑高度36px、水平padding16px、focus（light #0A1F3D / dark #A9D2FF）的2px环与2px间隔；pointer按压0.96，键盘无动画，loading保持宽度。”
+4. “实现保存按钮：蓝色底（light #1F6CB0 / dark #82C0FF）配独立对比文字（light #FFFFFF / dark #0B1524）14px/500、pill角、逻辑高度36px、水平padding16px、focus（light #0A1F3D / dark #C2E0FF）的2px环与2px间隔；pointer按压0.96，键盘无动画，loading保持宽度。”
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA

@@ -126,7 +126,7 @@ fn source_chip(index: usize, source: McpSource, state: McpSourceState, cx: &App)
             .border_color(rgb(theme::palette(mode).subtle))
             .text_color(rgb(theme::palette(mode).secondary_text)),
         _ => chip
-            .border_color(theme::hairline(mode))
+            .border_color(theme::hairline(cx))
             .text_color(rgb(theme::palette(mode).secondary_text)),
     };
     chip.child(indicator(state, cx)).child(format!(

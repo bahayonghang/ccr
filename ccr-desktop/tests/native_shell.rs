@@ -296,7 +296,7 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
         );
         assert_eq!(
             Theme::global(cx).colors.background,
-            gpui_kit::Hsla::from(gpui_kit::rgb(0x18222f))
+            gpui_kit::Hsla::from(gpui_kit::rgb(0x2b2b2b))
         );
         assert_eq!(
             gpui_kit::base::Theme::global(cx).tokens.colors,
@@ -604,7 +604,7 @@ fn mcp_manager_and_converter_embed_the_lens_on_their_heading_row(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn opaque_surface_quads_preserve_the_paper_corners(cx: &mut TestAppContext) {
+fn sheet_keeps_its_start_corner_beside_a_transparent_sidebar(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
@@ -669,50 +669,55 @@ fn opaque_surface_quads_preserve_the_paper_corners(cx: &mut TestAppContext) {
                 }
                 let quads = window.painted_quads();
                 let scale = window.scale_factor();
-                let material =
-                    ccr_gpui::theme::material(Theme::global(cx).mode, window.viewport_size());
+                let layers = ccr_gpui::theme::layers(cx);
                 let radius = ccr_gpui::theme::SHEET_RADIUS * scale;
                 let paper = shaped_quad(&quads, |quad| {
-                    quad.background == gpui_kit::Background::from(material.sheet)
+                    quad.background == gpui_kit::Background::from(layers.sheet.color())
                         && quad.bounds.size.width.as_f32() > 500. * scale
                         && quad.bounds.size.height.as_f32() > 100. * scale
                 })
-                .unwrap_or_else(|| panic!("painted paper on {page}"));
-                let sidebar = shaped_quad(&quads, |quad| {
-                    quad.background == gpui_kit::Background::from(material.chrome)
-                        && quad.bounds.size.height.as_f32() > 100. * scale
-                })
-                .unwrap_or_else(|| panic!("painted sidebar on {page}"));
-                // 侧栏 chrome 与纸面 sheet 并列（不嵌套玻璃），共同组成 20px 圆角框架。
-                assert!(material.sheet.a < 1. && material.chrome.a < 1.);
-                assert!(
-                    sidebar.bounds.right().as_f32() <= paper.bounds.left().as_f32() + scale,
-                    "sidebar overlaps the translucent paper on {page}"
-                );
-                assert_eq!(sidebar.corner_radii.top_left.as_f32(), radius);
-                assert_eq!(sidebar.corner_radii.bottom_left.as_f32(), radius);
-                assert_eq!(paper.corner_radii.top_right.as_f32(), radius);
-                assert_eq!(paper.corner_radii.bottom_right.as_f32(), radius);
+                .unwrap_or_else(|| panic!("painted sheet on {page}"));
+                // 内容区 sheet 贴到窗口右下：只有起始侧顶角为 8px，其余直角。
+                assert_eq!(paper.corner_radii.top_left.as_f32(), radius, "{page}");
+                assert_eq!(paper.corner_radii.top_right.as_f32(), 0., "{page}");
+                assert_eq!(paper.corner_radii.bottom_left.as_f32(), 0., "{page}");
+                assert_eq!(paper.corner_radii.bottom_right.as_f32(), 0., "{page}");
+                // 拆分后的边框条带保留整块 bounds、由 content mask 限定可见区域。
+                let visible =
+                    |quad: &gpui_kit::Quad| quad.bounds.intersect(&quad.content_mask.bounds);
+                // 侧栏不铺底色：sheet 起始侧之外没有整列填充。
                 assert!(
                     !quads.iter().any(|quad| {
-                        quad.background == gpui_kit::Background::from(Theme::global(cx).status_bar)
-                            && quad.bounds.size.width.as_f32() > 500. * scale
-                            && quad.bounds.size.height.as_f32() < 40. * scale
-                            && quad.bounds.origin.y.as_f32()
+                        let shown = visible(quad);
+                        shown.right().as_f32() <= paper.bounds.left().as_f32() + scale
+                            && shown.size.height.as_f32() > 100. * scale
+                            && shown.size.width.as_f32() > 100. * scale
+                    }),
+                    "sidebar paints a fill on {page}"
+                );
+                // 状态栏不画底色：sheet 底部只有 1px 顶边细线，没有横贯的实色条。
+                assert!(
+                    !quads.iter().any(|quad| {
+                        let shown = visible(quad);
+                        quad.background != gpui_kit::Background::from(layers.sheet.color())
+                            && shown.size.width.as_f32() > 500. * scale
+                            && shown.size.height.as_f32() > 2. * scale
+                            && shown.size.height.as_f32() < 40. * scale
+                            && shown.origin.y.as_f32()
                                 > paper.bounds.bottom_right().y.as_f32() - 40. * scale
                     }),
-                    "status background covers paper bottom corners on {page}"
+                    "status background covers the sheet bottom on {page}"
                 );
                 if page == "nav-claude-code" {
                     let reading = shaped_quad(&quads, |quad| {
                         quad.background == gpui_kit::Background::from(Theme::global(cx).background)
                             && quad.bounds.size.width.as_f32() > 500. * scale
                             && quad.bounds.size.height.as_f32() > 100. * scale
-                            // 侧栏已移出纸面，阅读面从纸面左缘开始。
                             && quad.bounds.origin.x >= paper.bounds.origin.x
                     })
                     .unwrap_or_else(|| panic!("painted configurations"));
-                    assert!(reading.corner_radii.top_right.as_f32() > 0.);
+                    // 全宽阅读面在起始侧顶角重复内圆角，避免盖住 sheet 圆角。
+                    assert!(reading.corner_radii.top_left.as_f32() > 0.);
                 }
             }
         }
@@ -1347,9 +1352,9 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     // 宽、高、主列宽、右栏宽、格子：与 Geometry 的公式和真实外壳同时一致。
     for (width, height, main, rail, cell) in [
-        (1280., 800., 679., 280., 9.),
-        (2000., 1080., 1319., 360., 14.),
-        (1100., 800., 504., 280., 8.),
+        (1280., 800., 719., 280., 10.),
+        (2000., 1080., 1359., 360., 14.),
+        (1100., 800., 539., 280., 8.),
         (960., 640., 743., 743., 10.),
     ] {
         let services = Services::new(
