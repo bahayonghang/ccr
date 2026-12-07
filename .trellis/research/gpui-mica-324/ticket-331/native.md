@@ -98,9 +98,12 @@
 
 ## 门禁
 
-在最终 HEAD 上运行（结果见笔记目录日志）：`just desktop-ci`、`just desktop-test-ui`。
+在包含时钟修正与测试的 HEAD 上运行：
 
-<!-- gates: filled after the final run -->
+| 命令 | 结果 |
+| --- | --- |
+| `just desktop-ci` | 退出码 0：fmt 检查、clippy `-D warnings` 无警告；Python 17 个测试 OK；lib 558 通过 / 7 忽略（含 `contrast_across_light_dark_mica_reference_and_opaque_chains` 与新增时钟测试）；icon_assets 3；native_shell 27 / 1 忽略；native_ui 2；runtime_shutdown 2 / 1 忽略；style_guard 2；release 构建无改动（1.93 s），二进制 SHA-256 仍为 `66fcac3e…` |
+| `just desktop-test-ui` | 退出码 0：lib UI 子集 25；native_shell 27 / 1 忽略；native_ui 2 |
 
 ## 未验证
 
