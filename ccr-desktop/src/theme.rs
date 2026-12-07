@@ -389,36 +389,20 @@ pub struct Palette {
 
 pub fn palette(mode: ThemeMode) -> Palette {
     let layers = Layers::mica(mode);
-    let opaque = layers.opaque();
     let surface = layers.sheet_solid.rgb;
+    let neutral = layers.well.over(layers.sheet_solid).rgb;
+    let control = layers.opaque().control_edge.rgb;
     // Fluent 中性灰墨水；两条链上的对比度门禁见本文件单测。
-    let (text, secondary_text, muted, subtle) = if mode.is_dark() {
-        (0xffffff, 0xd9d9d9, 0xb0b0b0, 0x454545)
-    } else {
-        (0x1a1a1a, 0x404040, 0x5f5f5f, 0xd1d1d1)
-    };
-    let base = Palette {
-        layers,
-        surface,
-        neutral: layers.well.over(layers.sheet_solid).rgb,
-        text,
-        secondary_text,
-        muted,
-        subtle,
-        control: opaque.control_edge.rgb,
-        focus: 0,
-        primary: 0,
-        primary_hover: 0,
-        primary_active: 0,
-        on_primary: 0,
-        output: 0,
-        success: 0,
-        warning: 0,
-        danger: 0,
-        info: 0,
-    };
     if mode.is_dark() {
         Palette {
+            layers,
+            surface,
+            neutral,
+            text: 0xffffff,
+            secondary_text: 0xd9d9d9,
+            muted: 0xb0b0b0,
+            subtle: 0x454545,
+            control,
             focus: 0xc2e0ff,
             primary: 0x82c0ff,
             primary_hover: 0x9dceff,
@@ -429,10 +413,17 @@ pub fn palette(mode: ThemeMode) -> Palette {
             warning: 0xfcd34d,
             danger: 0xfca5a5,
             info: 0x6fd6e6,
-            ..base
         }
     } else {
         Palette {
+            layers,
+            surface,
+            neutral,
+            text: 0x1a1a1a,
+            secondary_text: 0x404040,
+            muted: 0x5f5f5f,
+            subtle: 0xd1d1d1,
+            control,
             focus: 0x0a1f3d,
             primary: 0x1f6cb0,
             primary_hover: 0x1c64a4,
@@ -443,7 +434,6 @@ pub fn palette(mode: ThemeMode) -> Palette {
             warning: 0x92400e,
             danger: 0xb91c1c,
             info: 0x0e6d7a,
-            ..base
         }
     }
 }
