@@ -18,8 +18,12 @@ impl Clock {
                         .await;
                     if this
                         .update(cx, |this, cx| {
-                            this.value = chrono::Local::now().format("%H:%M").to_string();
-                            cx.notify();
+                            // 分钟文本不变就不重绘：空闲窗口不应每 30 s 多呈现一帧。
+                            let value = chrono::Local::now().format("%H:%M").to_string();
+                            if value != this.value {
+                                this.value = value;
+                                cx.notify();
+                            }
                         })
                         .is_err()
                     {
