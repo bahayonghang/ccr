@@ -40,3 +40,18 @@
 - V4 的采样间隔约 36–40 ms，比清单要求的 16 ms 粗。短于一个采样间隔的淡入无法排除，但第一张可见帧已经是完整不透明。
 - V7 中 fixture 不渲染的包装按钮，以及禁用芯片的悬停 tooltip；V7 各页的 Tab 顺序没有与 #330 之前的基线逐页比对，只确认了包装层不产生节点。
 - 字体筛选的输入法组合输入（已知限制）；其他 DPI；macOS / Linux。
+
+## 复检（w4fix，2026-12-07）
+
+修正分支 `slice/gpui-mica-w4fix` @ `6b778d51` 的 release `ccr-gpui.exe`，SHA-256 `1233dae6df8f59f754020613a85c95ed496ea3ca2a78c05ca5982587a7e3592f`。宿主与 fixture 同上，浅色与深色各一遍。采集：编排笔记 `tools\w4fix.py`（仓库外，复用 `w4.py` 与 `t330.py` 的 `overlay_metrics`）。轨 B：截图与键鼠前确认前台且无遮挡；窗口先做一次失活 / 激活循环。
+
+修正内容：字体弹层的 `deferred(anchored())` 放进触发控件之后的零高度槽，锚点由容器顶边改为触发控件底边（`src/shell/font_picker.rs`）；字体菜单项的当前状态由 `aria_selected` 改为 `aria_toggled`。headless：`tests/native_shell.rs` 断言弹层顶边不高于触发控件底边、间距 ≤ 8 逻辑 px、左对齐同宽，且仅当前项 `checked`；`src/shell/environment/tests.rs` 断言执行环境菜单底边不低于其触发控件顶边（该菜单未改动）。
+
+| 项 | 判定 | 要点 | 证据 |
+| --- | --- | --- | --- |
+| D2 字体弹层位置，浅 / 深 | **通过** | UIA：ComboBox `[1187,428,300,35]`，Menu `[1187,468,300,370]`；菜单顶边在触发控件底边下 5 物理 px（4 逻辑 px），左边与宽度一致。像素：触发控件矩形在展开前后变化 0 像素（当前值与边框未被遮挡）；菜单中线上第一条变化行在触发控件底边下 5 px，没有双线 | [浅前后对照](native-recheck-d2-font-flyout-light.webp) · [深前后对照](native-recheck-d2-font-flyout-dark.webp)（上半关闭、下半展开） · [浅展开](native-recheck-d2-font-light-1-open.webp) · [深展开](native-recheck-d2-font-dark-1-open.webp) |
+| D2 弹层外观（移动后复核），浅 / 深 | **通过** | 300×371 物理 px（按实际边线：UIA 底边短 1 px，同首轮记录）；1px `#D8D8D8` / `#4A4A4A`；填充 `#FCFCFC` / `#2C2C2C` 占 91%；外 6 px 圈变化 0；左上角 6 px 未绘制 | [浅裁剪](native-recheck-d2-font-light-crop.webp) · [深裁剪](native-recheck-d2-font-dark-crop.webp) |
+| G1 当前项的 UIA 状态，浅 / 深 | **通过** | 菜单打开时 9 个 MenuItem 均有 Toggle 模式：当前项“系统默认”为 On，其余 8 个 Off；控件类型仍是 MenuItem，没有 SelectionItem（accesskit_windows 0.35.3 不给 MenuItem 该模式，DESIGN Known Gaps 已记录）；触发控件 ComboBox 值“系统默认”、Expanded。Escape 关闭菜单 | [浅 UIA](native-recheck-g1-settings-menu-open-light.uia.json) · [深 UIA](native-recheck-g1-settings-menu-open-dark.uia.json) |
+| 退出 | **通过** | Alt+F4 退出码 0，日志无 panic | [native-recheck-summary.json](native-recheck-summary.json) |
+
+未验证：系统读屏器对 Toggle 状态的实际播报；窗口底部空间不足时弹层贴边（不翻转）的原生表现；执行环境菜单本轮未改动，未重拍（首轮 V3 已通过，headless 新增其位置断言）。
