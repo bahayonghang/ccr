@@ -4225,23 +4225,26 @@ fn shaped_quad(
 
 #[gpui_kit::test]
 fn material_plan_drives_the_root_fill_and_keeps_kit_tokens_in_sync(cx: &mut TestAppContext) {
-    use ccr_gpui::material::{
-        MaterialDecision, MaterialPlan, MaterialReason, TransparencyPreference,
-    };
+    use ccr_gpui::material::{MaterialPlan, SystemConditions, TransparencyPreference};
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
     cx.update(ccr_gpui::init_ui);
-    for (plan, reason) in [
-        (MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
-        (MaterialPlan::Mica, MaterialReason::SystemTransparencyOn),
-    ] {
+    // 外壳载入偏好时会按当前系统条件重新解析，因此固定系统条件而不是直接安装决定。
+    for (plan, transparency_effects) in [(MaterialPlan::Opaque, false), (MaterialPlan::Mica, true)]
+    {
         let (handle, _) = cx.update(|cx| {
-            ccr_gpui::material::install(
-                MaterialDecision { plan, reason },
-                TransparencyPreference::FollowSystem,
+            ccr_gpui::material::use_fixed_system(
+                SystemConditions {
+                    windows: true,
+                    os_build: Some(26100),
+                    high_contrast: Some(false),
+                    direct_composition_disabled: false,
+                    transparency_effects: Some(transparency_effects),
+                },
                 cx,
             );
+            ccr_gpui::material::prepare(TransparencyPreference::FollowSystem, cx);
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
