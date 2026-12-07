@@ -197,6 +197,14 @@ toolchain remains 1.98.0. A real `cargo +1.100 check` on Linux/macOS was not run
 API migration notes and the source probe for the following Mica tickets are in
 [`../.trellis/research/gpui-mica-324/upgrade-probe.md`](../.trellis/research/gpui-mica-324/upgrade-probe.md).
 
+Icon assets (#329): `gpui_kit::assets::Assets` embeds only the 106 component
+default icons in `gpui-kit-assets 0.12.0`'s `default-icons.txt`, while
+`gpui_kit::assets::IconName` names the full Lucide catalog. The app registers
+`src/assets.rs` `AppAssets`, which composes that default bundle with a few
+extra icons selected through the crate's own `icon_assets!` macro (SVG bytes
+borrowed from the already-locked crate at compile time). No dependency,
+feature, lock entry, network fetch or runtime lookup is added.
+
 ## Direct `windows` dependency for material queries — 2026-12-07
 
 #327 (spec #324) adds one Windows-only direct dependency so the material

@@ -385,7 +385,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 弹层在 Mica 上保持扁平（[工单 #330](https://github.com/bahayonghang/ccr/issues/330)）。Kit 0.12 的 tooltip、`popover_style` 弹层与应用内通知都在组件内部写死外阴影（来源见 Known Gaps），`theme.shadow = false` 管不到它们；深色 Mica 上这些阴影与前景色描边环会显出亮晕。因此：
 
 - **Tooltip**：所有 tooltip 都经过一个共享扁平辅助 `src/shell/flat_tooltip.rs`，它是唯一构造 Kit `Tooltip` 的地方：不透明 `tip` 填充、1px `sheet-edge`、4px 圆角、无阴影，走 GPUI 原生 tooltip 通道（无整面淡入）。不用 Kit 组件的 `.tooltip("…")` 字符串捷径，它在组件内部另建带阴影的 Tooltip。按钮的说明 tooltip 挂在外层包装上，按钮节点本身保留同一句无障碍描述（UIA HelpText 不变）；按钮禁用时说明照常可见。
-- **菜单与下拉**：自绘无阴影弹层（`src/shell/flyout.rs`）：不透明 `flyout`、1px `stroke-strong`、8px 圆角，弹层角色为菜单、选项为菜单项；↑ ↓ Home End 移动，Enter / Space 选择，Escape 关闭，关闭后焦点回到触发控件；点外部关闭。全局设置的界面字体与等宽字体选择（原 Kit `Select`）改为自绘：触发控件保留 ComboBox 角色、名称与当前值；展开后直接键入即筛选（不区分大小写的子串），筛选词为空时 Space 选择高亮项，已有筛选词时 Space 作为空格输入。底部执行环境菜单使用同一弹层外观。不使用 Kit `.dropdown_menu(`、`.context_menu(`、`PopupMenu`、`Select`、`Combobox`。
+- **菜单与下拉**：自绘无阴影弹层（`src/shell/flyout.rs`）：不透明 `flyout`、1px `stroke-strong`、8px 圆角，弹层角色为菜单、选项为菜单项；↑ ↓ Home End 移动，Enter / Space 选择，Escape 关闭，关闭后焦点回到触发控件；点外部关闭。全局设置的界面字体与等宽字体选择（原 Kit `Select`）改为自绘：触发控件保留 ComboBox 角色、名称与当前值；展开后直接键入即筛选（不区分大小写的子串），筛选词为空时 Space 选择高亮项，已有筛选词时 Space 作为空格输入。字体弹层在触发控件下方展开：与触发控件左对齐、同宽，顶边在触发控件底边下 4px，不遮住当前值；超出窗口时贴窗口边缘（留 8px），不翻转方向。当前字体项除半粗字重外，以菜单项的 toggled（勾选）状态暴露给辅助技术（UIA Toggle 模式 ToggleState On，其余项 Off）。底部执行环境菜单使用同一弹层外观，从状态栏上沿向上展开，不覆盖状态栏里的触发控件。不使用 Kit `.dropdown_menu(`、`.context_menu(`、`PopupMenu`、`Select`、`Combobox`。
 - **通知**：应用不使用 Kit 应用内通知（toast）；“发送系统通知”由操作系统绘制，不属于应用弹层。
 - **模态对话框**：退出确认等 Kit 对话框保留自带阴影，面为不透明 `flyout`，背后是 `scrim` 遮罩（Kit `overlay` 槽，Mica 链为黑 0.30，`opaque()` 链预合成为实色）；入场与退场使用 `DialogEntrance::None`，不做整面透明度淡入淡出。内容区内联确认区（`AlertDialog` 角色）不是浮层，不投影。
 - **样式守卫**：`tests/style_guard.rs` 扫描 `src/**/*.rs`（跳过测试文件与 `#[cfg(test)]` 项），以下情况失败：`Tooltip::new(` 出现在扁平辅助之外；`.tooltip(` 不经扁平辅助；出现 `.dropdown_menu(`、`.context_menu(`、`PopupMenu::`、`Select::new(`、`Combobox::new(`、`push_notification(`；`WindowBackgroundAppearance::` 出现在材质模块（`src/material.rs` 与 `src/material/`）之外。
@@ -427,6 +427,8 @@ weight (`500`) so labels never shift width, and keyboard focus keeps an
 independent 2px ring.
 Platform icons are neutral by default and show their identity color only on
 hover or selection; non-platform icons turn primary when selected.
+
+图标资源（[工单 #329](https://github.com/bahayonghang/ccr/issues/329)）：应用注册的资源源是 `src/assets.rs` 的 `AppAssets`，即 Kit 默认组件图标包（`gpui_kit::assets::Assets`，只含 `default-icons.txt` 列出的 106 个）加上应用用 Kit `icon_assets!` 选入的额外 Lucide 图标（编译期嵌入，无网络、无运行时查找）。源码里每个 `IconName::` 都必须能从 `AppAssets` 读出 SVG，否则原生窗口只画空白；`tests/icon_assets.rs` 扫描 `src/**/*.rs` 守住这一点。新增默认包外的图标时，把它加入 `src/assets.rs` 的额外列表。
 
 Context tabs (lenses) render as a content-width segmented capsule, without a
 full-width bar, bottom border or fixed 48px height. There is exactly one h1
@@ -622,6 +624,8 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA
+
+2026-12-07，串行原生验收发现的缺陷修正（[工单 #329](https://github.com/bahayonghang/ccr/issues/329) · [工单 #330](https://github.com/bahayonghang/ccr/issues/330)）。窗口透明效果“开启”项（`Layers`）、设置“执行环境”tab（`Server`）与任务页的 `Lock`、`CircleQuestionMark` 不在 Kit 默认图标包内，原生窗口画成空白；改为由 `AppAssets` 额外嵌入。字体弹层原先以容器顶边为锚点，盖住触发控件（顶边只低 4px），改为从触发控件底边下方展开。字体菜单的当前项原先只有视觉标记：`aria_selected` 在 `MenuItem` 上不生成 UIA SelectionItem，因为 `accesskit_windows 0.35.3` 只给 RadioButton / MenuItemRadio / ListBoxOption / ListItem / MenuListOption / Tab / TreeItem / GridCell 提供该模式（`vendor/accesskit_windows/src/node.rs` 的 `is_selection_item_pattern_supported`）；改为 `aria_toggled`，`MenuItem` 由此获得 Toggle 模式，控件类型仍是菜单项。改用 `MenuItemRadio` 也能得到 SelectionItem，但 UIA 控件类型会变成 RadioButton，所以不采用。原生复检记录在 [#329 原生记录](../.trellis/research/gpui-mica-324/ticket-329/native.md) 与 [#330 原生记录](../.trellis/research/gpui-mica-324/ticket-330/native.md) 的“复检”一节。
 
 2026-12-07，Mica 上的扁平弹层与样式守卫（[工单 #330](https://github.com/bahayonghang/ccr/issues/330) · [父规格 #324](https://github.com/bahayonghang/ccr/issues/324)）。Kit 0.12 源码核查结论（引用格式同[升级研究记录](../.trellis/research/gpui-mica-324/upgrade-probe.md) §3.6）：
 - Tooltip 写死 `.shadow_md()`（`gpui-component@0.12.0/src/tooltip.rs:116-131`），但实例样式在其后 refine，扁平辅助用 `.shadow_none()` 清除；组件 `.tooltip("…")` 字符串捷径在组件内部构造 Tooltip（`button/button.rs:932-950`、`tooltip.rs:284-301`），并走 150ms 整面淡入（`tooltip.rs:245-254`），应用层改不到，所以不用。
