@@ -2,6 +2,7 @@ pub mod app;
 pub mod features;
 pub mod frame_diagnostics;
 pub mod locales;
+pub mod material;
 pub mod probe;
 pub mod runtime;
 pub mod shell;
