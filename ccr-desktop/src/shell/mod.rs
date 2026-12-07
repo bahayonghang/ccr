@@ -153,6 +153,8 @@ pub struct Shell {
     status_focus: FocusHandle,
     _appearance: Subscription,
     _activation: Subscription,
+    /// Window activation and system appearance changes re-query the material.
+    _material_requery: [Subscription; 2],
 }
 
 impl Shell {
@@ -233,6 +235,17 @@ impl Shell {
                 this.focus_main(window, cx);
             }
         });
+        // 与上面的外壳观察者分开：透明效果的重新查询只依赖激活与系统设置变化。
+        let material_requery = [
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.requery_material(window, cx);
+                }
+            }),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.requery_material(window, cx);
+            }),
+        ];
         let remote = cx.new(|cx| {
             crate::features::environments::remote::RemoteView::new(services.clone(), window, cx)
         });
@@ -347,6 +360,7 @@ impl Shell {
             status_focus: cx.focus_handle(),
             _appearance: appearance,
             _activation: activation,
+            _material_requery: material_requery,
         };
         let lens: gpui_kit::AnyView = shell.lens_bar.clone().into();
         shell

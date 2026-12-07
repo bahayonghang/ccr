@@ -1,6 +1,7 @@
 use super::{Destination, Lens, Shell, semantics};
 use crate::{
     locales::{Language, text},
+    material::{self, MaterialReason, TransparencyPreference},
     runtime::preferences::{DesktopPreferences, SettingsTab as Section, TypographyPreferences},
     theme::{self, Preference},
 };
@@ -291,6 +292,12 @@ impl Shell {
         panel = match section {
             Section::Appearance => panel
                 .child(self.theme_choices(cx))
+                .child(super::badge::section_heading(
+                    text(cx, "Window transparency", "窗口透明效果"),
+                    None,
+                    cx,
+                ))
+                .child(self.transparency_choices(cx))
                 .child(super::badge::section_heading(
                     text(cx, "Fonts & sizes", "字体与字号"),
                     None,
@@ -668,6 +675,76 @@ impl Shell {
             .child(row)
     }
 
+    fn transparency_choices(&self, cx: &mut Context<Self>) -> Div {
+        let selected = material::preference(cx);
+        let mut row = choice_row()
+            .id("settings-transparency")
+            .role(gpui_kit::Role::Group)
+            .aria_label(text(cx, "Window transparency", "窗口透明效果"));
+        for (id, preference, icon, en, zh) in [
+            (
+                "transparency-system",
+                TransparencyPreference::FollowSystem,
+                IconName::Settings,
+                "System",
+                "跟随系统",
+            ),
+            (
+                "transparency-on",
+                TransparencyPreference::On,
+                IconName::Layers,
+                "On",
+                "开启",
+            ),
+            (
+                "transparency-off",
+                TransparencyPreference::Off,
+                IconName::Square,
+                "Off",
+                "关闭",
+            ),
+        ] {
+            row = row.child(
+                self.option(id, text(cx, en, zh), selected == preference, cx)
+                    .child(Icon::new(icon).size(px(16.)))
+                    .child(text(cx, en, zh))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose_transparency(preference, window, cx)
+                    })),
+            );
+        }
+        let state = material::state(cx);
+        let forced = state.is_some_and(|state| state.decision.reason.overrides_preference());
+        let status = transparency_status(state.map(|state| state.decision.reason), cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP))
+            .child(hint(
+                text(
+                    cx,
+                    "Mica lets the desktop color show through the window. System follows the Windows transparency effects setting.",
+                    "Mica 让桌面颜色透过窗口。跟随系统时使用 Windows 的“透明效果”设置。",
+                ),
+                cx,
+            ))
+            .child(row)
+            .child(
+                div()
+                    .id("settings-transparency-status")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(status.clone())
+                    .text_size(crate::theme::text_size(theme::META_SIZE))
+                    .text_color(if forced {
+                        cx.theme().warning
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(status),
+            )
+    }
+
     fn language_choices(&self, cx: &mut Context<Self>) -> Div {
         let mut row = choice_row();
         for (id, label, language) in [
@@ -835,6 +912,72 @@ impl Shell {
                     cx,
                 ))
             })
+    }
+}
+
+/// 当前实际材质及原因；系统条件强制实色时说明原因，不把用户的选择说成已生效。
+fn transparency_status(reason: Option<MaterialReason>, cx: &App) -> String {
+    let solid = text(cx, "Current: solid background.", "当前：实色背景。");
+    let Some(reason) = reason else {
+        return solid.to_owned();
+    };
+    let unavailable = |en, zh| {
+        format!(
+            "{solid} {}{}{}",
+            text(cx, "Transparency is unavailable: ", "透明效果不可用："),
+            text(cx, en, zh),
+            text(
+                cx,
+                ". Your choice applies when transparency becomes available.",
+                "。条件满足后按你的选择生效。",
+            )
+        )
+    };
+    match reason {
+        MaterialReason::AppOn | MaterialReason::SystemTransparencyOn => {
+            text(cx, "Current: Mica.", "当前：Mica 材质。").to_owned()
+        }
+        MaterialReason::AppOff => solid.to_owned(),
+        MaterialReason::SystemTransparencyOff => format!(
+            "{solid} {}",
+            text(
+                cx,
+                "Windows transparency effects are off.",
+                "Windows 透明效果已关闭。"
+            )
+        ),
+        MaterialReason::SystemTransparencyUnknown => format!(
+            "{solid} {}",
+            text(
+                cx,
+                "The Windows transparency effects setting could not be read.",
+                "无法读取 Windows 透明效果设置。"
+            )
+        ),
+        MaterialReason::NotWindows => {
+            unavailable("Mica requires Windows 11", "Mica 需要 Windows 11")
+        }
+        MaterialReason::BuildUnknown => unavailable(
+            "the Windows version could not be read",
+            "无法读取 Windows 版本",
+        ),
+        MaterialReason::BuildBelowMica => unavailable(
+            "Mica requires Windows 11 22H2 (build 22621) or later",
+            "Mica 需要 Windows 11 22H2（版本 22621）或更高版本",
+        ),
+        MaterialReason::HighContrastUnknown => unavailable(
+            "the high contrast setting could not be read",
+            "无法读取高对比度设置",
+        ),
+        MaterialReason::HighContrast => unavailable("high contrast is on", "高对比度已开启"),
+        MaterialReason::DirectCompositionDisabled => unavailable(
+            "DirectComposition is disabled (GPUI_DISABLE_DIRECT_COMPOSITION)",
+            "DirectComposition 已禁用（GPUI_DISABLE_DIRECT_COMPOSITION）",
+        ),
+        MaterialReason::DiagnosticsSkipMaterial => unavailable(
+            "frame diagnostics skip the window material",
+            "帧诊断已跳过窗口材质",
+        ),
     }
 }
 
