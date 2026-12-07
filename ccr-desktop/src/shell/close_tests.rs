@@ -745,3 +745,63 @@ fn cancelling_close_preserves_nested_profile_confirmation_draft_and_running_job(
     assert_eq!(executor.active_tasks(), 0);
     assert_eq!(context.manager().snapshot().unwrap().version, revision);
 }
+
+/// Ticket #330: the quit dialog keeps its shadow over the `scrim` but appears at
+/// full strength on its first frame — no whole-surface opacity fade.
+#[gpui_kit::test]
+fn quit_dialog_opens_without_an_opacity_fade_over_the_scrim(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme;
+    cx.executor().allow_parking();
+    let (_root, source) = fixture();
+    let owner = RuntimeOwner::new().unwrap();
+    cx.update(gpui_kit::init);
+    let (handle, _shell) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
+        })
+        .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-settings", cx);
+    })
+    .unwrap();
+    wait_for(cx, handle, "preferences loaded", |window| {
+        window
+            .try_find("theme-dark")
+            .is_some_and(|node| node.disabled() != Some(true))
+    });
+    let surfaces = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        let flyout = gpui_kit::Background::from(cx.theme().popover);
+        let scrim = gpui_kit::Background::from(cx.theme().overlay);
+        let quads = window.painted_quads();
+        (
+            quads
+                .iter()
+                .filter(|quad| quad.background == flyout)
+                .count(),
+            quads.iter().filter(|quad| quad.background == scrim).count(),
+        )
+    };
+    let closed = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let closed = surfaces(window, cx);
+            window.dispatch_action(Box::new(super::close::Quit), cx);
+            closed
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("dialog").is_some());
+        let open = surfaces(window, cx);
+        assert!(
+            open.0 > closed.0 && open.1 > closed.1,
+            "the first dialog frame paints the opaque flyout surface and the scrim at full strength: {closed:?} -> {open:?}"
+        );
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
