@@ -4335,3 +4335,221 @@ fn material_plan_drives_the_root_fill_and_keeps_kit_tokens_in_sync(cx: &mut Test
     }
     owner.shutdown();
 }
+
+/// 覆盖整个窗口的 quad 背景：不透明计划下根节点铺实色 window-bg，Mica 计划下没有。
+fn full_window_fills(window: &gpui_kit::Window) -> Vec<gpui_kit::Background> {
+    let scale = window.scale_factor();
+    let viewport = window.viewport_size();
+    window
+        .painted_quads()
+        .iter()
+        .filter(|quad| {
+            quad.bounds.origin.x.as_f32() <= 0.
+                && quad.bounds.origin.y.as_f32() <= 0.
+                && quad.bounds.size.width.as_f32() >= f32::from(viewport.width) * scale
+                && quad.bounds.size.height.as_f32() >= f32::from(viewport.height) * scale
+        })
+        .map(|quad| quad.background)
+        .collect()
+}
+
+/// 模拟用户切到别的窗口（例如 Windows 设置）再回到 CCR。
+fn reactivate(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    gpui_kit::VisualTestContext::from_window(handle, cx).deactivate_window();
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .unwrap_or_else(|e| panic!("reactivate: {e}"));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
+    cx: &mut TestAppContext,
+) {
+    use ccr_gpui::material::{
+        self, MaterialDecision, MaterialPlan, MaterialReason, SystemConditions,
+        TransparencyPreference,
+    };
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    // 固定一台满足 Mica 门槛的 Windows 11；各步只改动被测的系统条件，结果与宿主无关。
+    let host = |transparency_effects, high_contrast| SystemConditions {
+        windows: true,
+        os_build: Some(26100),
+        high_contrast: Some(high_contrast),
+        direct_composition_disabled: false,
+        transparency_effects: Some(transparency_effects),
+    };
+    let (handle, _) = cx.update(|cx| {
+        ccr_gpui::init_ui(cx);
+        material::use_fixed_system(host(false, false), cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+                    gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+                    gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                cx.new(|cx| {
+                    Shell::new(
+                        Services::new(
+                            owner.handle(),
+                            ConfigSource::Fixture {
+                                profiles: root.path().join("profiles.toml"),
+                                registry: root.path().join("config.toml"),
+                                delay: Duration::ZERO,
+                            },
+                        ),
+                        window,
+                        cx,
+                    )
+                })
+            },
+        )
+        .unwrap_or_else(|e| panic!("window: {e}"))
+    });
+    wait_for_environment(cx, handle);
+    wait_for_preferences(cx, handle);
+    let solid = gpui_kit::Background::from(gpui_kit::Hsla::from(gpui_kit::rgb(0xf3f3f3)));
+    // 同一窗口内断言：材质决定、根填充、token 链与 Kit/Base 同步、选项状态一起变化。
+    let expect = |window: &mut gpui_kit::Window,
+                  cx: &mut gpui_kit::App,
+                  selected: &str,
+                  decision: MaterialDecision,
+                  status: &str| {
+        window.render_frame(cx);
+        assert_eq!(
+            material::state(cx).map(|state| state.decision),
+            Some(decision)
+        );
+        for id in ["transparency-system", "transparency-on", "transparency-off"] {
+            assert_eq!(window.find(id).checked(), Some(id == selected), "{id}");
+        }
+        let fills = full_window_fills(window);
+        let theme = Theme::global(cx);
+        assert_eq!(
+            gpui_kit::base::Theme::global(cx).tokens.colors,
+            theme.semantic_tokens().colors
+        );
+        if decision.plan.is_mica() {
+            assert!(fills.is_empty(), "Mica root must stay clear: {fills:?}");
+            assert!(theme.muted.a < 1. && theme.secondary.a < 1.);
+        } else {
+            assert!(fills.contains(&solid), "opaque root must paint window-bg");
+            assert_eq!((theme.muted.a, theme.secondary.a), (1., 1.));
+        }
+        // 切换材质会重装 token 链，但不能冲掉已选字号。
+        assert_eq!(theme.font_size, gpui_kit::px(15.));
+        let label = window
+            .find("settings-transparency-status")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(label.contains(status), "{label:?} lacks {status:?}");
+    };
+    let decided = |plan, reason| MaterialDecision { plan, reason };
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-nav-appearance", cx);
+        window.click("settings-ui-larger", cx);
+        expect(
+            window,
+            cx,
+            "transparency-system",
+            decided(MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
+            "Windows transparency effects are off",
+        );
+        window.click("transparency-on", cx);
+        expect(
+            window,
+            cx,
+            "transparency-on",
+            decided(MaterialPlan::Mica, MaterialReason::AppOn),
+            "Mica",
+        );
+        window.click("transparency-off", cx);
+        expect(
+            window,
+            cx,
+            "transparency-off",
+            decided(MaterialPlan::Opaque, MaterialReason::AppOff),
+            "solid background",
+        );
+        window.click("transparency-system", cx);
+        expect(
+            window,
+            cx,
+            "transparency-system",
+            decided(MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
+            "Windows transparency effects are off",
+        );
+        // 系统透明效果在外部被打开：下一次窗口激活时重新查询并切到 Mica。
+        material::use_fixed_system(host(true, false), cx);
+    })
+    .unwrap_or_else(|e| panic!("toggle: {e}"));
+    reactivate(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        expect(
+            window,
+            cx,
+            "transparency-system",
+            decided(MaterialPlan::Mica, MaterialReason::SystemTransparencyOn),
+            "Mica",
+        );
+        material::use_fixed_system(host(true, true), cx);
+    })
+    .unwrap_or_else(|e| panic!("activation: {e}"));
+    // 高对比度在窗口失焦期间开启：回到窗口时强制实色，并说明原因而不假装选择生效。
+    reactivate(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        expect(
+            window,
+            cx,
+            "transparency-system",
+            decided(MaterialPlan::Opaque, MaterialReason::HighContrast),
+            "high contrast is on",
+        );
+        window.click("transparency-on", cx);
+        expect(
+            window,
+            cx,
+            "transparency-on",
+            decided(MaterialPlan::Opaque, MaterialReason::HighContrast),
+            "high contrast is on",
+        );
+        // 主题切换不重置透明效果偏好。
+        window.click("theme-dark", cx);
+        assert_eq!(material::preference(cx), TransparencyPreference::On);
+        assert_eq!(window.find("transparency-on").checked(), Some(true));
+    })
+    .unwrap_or_else(|e| panic!("high contrast: {e}"));
+    let path = root.path().join("desktop-gpui/preferences.json");
+    cx.wait_for(handle, Duration::from_secs(10), |_, _| {
+        std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|v| v["transparency"] == "on" && v["theme"] == "dark")
+    })
+    .await;
+    // 保存失败沿用现有提示：本会话生效但未保存，已有文件保持原样。
+    std::fs::write(&path, b"{broken").unwrap_or_else(|e| panic!("fixture: {e}"));
+    cx.update_window(handle, |_, window, cx| window.click("transparency-off", cx))
+        .unwrap_or_else(|e| panic!("failed save: {e}"));
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        window.try_find("preferences-status").is_some_and(|node| {
+            node.label()
+                .is_some_and(|label| label.contains("could not be saved"))
+        })
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(material::preference(cx), TransparencyPreference::Off);
+        assert_eq!(window.find("transparency-off").checked(), Some(true));
+        assert_eq!(std::fs::read(&path).unwrap_or_default(), b"{broken");
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("close: {e}"));
+    owner.shutdown();
+}
