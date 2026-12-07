@@ -5,7 +5,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{App, InteractiveElement, Interactivity, StatefulInteractiveElement, Styled};
 
-struct Builder<T>(T);
+/// Exposes an element (usually a Kit `Button`) as a stateful interactive
+/// element only to write accessibility properties on its own node; the
+/// wrapper itself is never rendered.
+pub(crate) struct Builder<T>(pub(crate) T);
 impl<T: InteractiveElement> InteractiveElement for Builder<T> {
     fn interactivity(&mut self) -> &mut Interactivity {
         self.0.interactivity()

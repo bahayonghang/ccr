@@ -10,9 +10,9 @@ use super::{
 };
 use crate::{locales::text, theme};
 use gpui_kit::{
-    App, Context, Div, FocusHandle, InteractiveElement, Interactivity, IntoElement, KeyDownEvent,
-    MouseDownEvent, ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, UniformListScrollHandle, Window,
+    App, Context, Div, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
+    ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, Window,
     accesskit::Toggled,
     anchored,
     base::TestSupportExt,
@@ -139,15 +139,6 @@ impl FontPickers {
     }
 }
 
-// 把按钮节点暴露为 StatefulInteractiveElement，只为写入无障碍值；不会单独渲染。
-struct Valued(Button);
-impl InteractiveElement for Valued {
-    fn interactivity(&mut self) -> &mut Interactivity {
-        self.0.interactivity()
-    }
-}
-impl StatefulInteractiveElement for Valued {}
-
 impl Shell {
     fn font_family(&self, index: usize) -> Option<&String> {
         if index == 0 {
@@ -200,7 +191,7 @@ impl Shell {
             .on_click(
                 cx.listener(move |this, _, window, cx| this.toggle_font_picker(index, window, cx)),
             );
-        let trigger = Valued(trigger).aria_value(value).0;
+        let trigger = super::semantics::Builder(trigger).aria_value(value).0;
         div()
             .w(px(PICKER_WIDTH))
             .flex()

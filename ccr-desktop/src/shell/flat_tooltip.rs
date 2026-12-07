@@ -7,8 +7,8 @@
 //! 说明改挂在外层包装上，见 [`button`]。
 use gpui_kit::component::{button::Button, tooltip::Tooltip};
 use gpui_kit::{
-    AnyView, App, Div, ElementId, InteractiveElement, Interactivity, ParentElement, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyView, App, Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 /// Corner radius of a tooltip (DESIGN.md Shapes).
@@ -37,15 +37,6 @@ pub fn flat(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> 
     move |window, cx| view(text.clone(), window, cx)
 }
 
-// 把按钮节点暴露为 StatefulInteractiveElement，只为写入无障碍描述；不会单独渲染。
-struct Described(Button);
-impl InteractiveElement for Described {
-    fn interactivity(&mut self) -> &mut Interactivity {
-        self.0.interactivity()
-    }
-}
-impl StatefulInteractiveElement for Described {}
-
 /// Mount a flat tooltip on an outer wrapper around `button`.
 ///
 /// The button keeps the same text as its accessible description (what Kit's
@@ -58,7 +49,9 @@ pub fn button(
     text: impl Into<SharedString>,
 ) -> Stateful<Div> {
     let text = text.into();
-    let button = Described(button).aria_description(text.clone()).0;
+    let button = super::semantics::Builder(button)
+        .aria_description(text.clone())
+        .0;
     div()
         .id(id)
         .flex()
