@@ -12,7 +12,9 @@ use crate::{locales::text, theme};
 use gpui_kit::{
     App, Context, Div, FocusHandle, InteractiveElement, Interactivity, IntoElement, KeyDownEvent,
     MouseDownEvent, ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, UniformListScrollHandle, Window, anchored,
+    Styled, Subscription, UniformListScrollHandle, Window,
+    accesskit::Toggled,
+    anchored,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable,
@@ -331,7 +333,13 @@ impl Shell {
             .test_support()
             .role(gpui_kit::Role::MenuItem)
             .aria_label(title.clone())
-            .aria_selected(current)
+            // MenuItem 上的 aria_selected 不生成 UIA SelectionItem（accesskit_windows 只给
+            // 单选 / 列表类角色），当前项改以 toggled 暴露为 Toggle 模式，角色仍是菜单项。
+            .aria_toggled(if current {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
             .when(highlighted, |this| {
                 this.bg(layers.press.color()).aria_active_descendant()
             })
