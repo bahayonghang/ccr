@@ -273,11 +273,11 @@ fn read(path: Option<&std::path::Path>) -> Result<DesktopPreferences, Preference
             _ => return Err(PreferencesError::Invalid),
         },
         // 旧文件没有该字段、或写入了更新版本的取值时，都回退为跟随系统，不判整个文件无效。
-        transparency: match value.get("transparency").and_then(|v| v.as_str()) {
-            Some("on") => TransparencyPreference::On,
-            Some("off") => TransparencyPreference::Off,
-            _ => TransparencyPreference::FollowSystem,
-        },
+        transparency: value
+            .get("transparency")
+            .and_then(|v| v.as_str())
+            .and_then(transparency_from_key)
+            .unwrap_or_default(),
         language: match value.get("language").and_then(|v| v.as_str()) {
             Some("en") => Language::English,
             Some("zh") => Language::Chinese,
@@ -377,11 +377,7 @@ fn write(
         },
         "version": 1,
         "theme": match preferences.theme { Preference::System => "system", Preference::Light => "light", Preference::Dark => "dark" },
-        "transparency": match preferences.transparency {
-            TransparencyPreference::FollowSystem => "system",
-            TransparencyPreference::On => "on",
-            TransparencyPreference::Off => "off",
-        },
+        "transparency": transparency_key(preferences.transparency),
         "language": match preferences.language { Language::English => "en", Language::Chinese => "zh" },
         "confirm_quit": preferences.confirm_quit,
         "ui_font": preferences.typography.ui_font,
@@ -397,6 +393,26 @@ fn write(
     AtomicWriter::new(path)
         .write_string(&value.to_string())
         .map_err(|_| PreferencesError::Storage)
+}
+
+/// 透明效果偏好在偏好文件里的唯一取值映射（读写共用）。
+fn transparency_key(preference: TransparencyPreference) -> &'static str {
+    match preference {
+        TransparencyPreference::FollowSystem => "system",
+        TransparencyPreference::On => "on",
+        TransparencyPreference::Off => "off",
+    }
+}
+
+/// [`transparency_key`] 的逆映射；未知取值返回 `None`。
+fn transparency_from_key(key: &str) -> Option<TransparencyPreference> {
+    [
+        TransparencyPreference::FollowSystem,
+        TransparencyPreference::On,
+        TransparencyPreference::Off,
+    ]
+    .into_iter()
+    .find(|preference| transparency_key(*preference) == key)
 }
 
 #[cfg(test)]
