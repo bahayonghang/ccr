@@ -18,7 +18,7 @@
 
 | 验收项 | 判定 | 要点 | 证据 |
 | --- | --- | --- | --- |
-| 矩阵：1280×800 / 960×640 × 浅 / 深 × Mica / 实色，运行概览、Agent 会话、Claude Code 配置方案卡片、全局设置、透明效果分区 | **通过** | 40 张轨 B 截图。客户区 1600×1000 / 1200×800；attr 38 = 2；attr 20 与应用一致（浅 0、深 1）；近黑 0；导航都落到目标页；状态行“当前：Mica 材质。”/“当前：实色背景。”与三态 Toggle 一致；每格 Alt+F4 退出码 0、无 panic | `native-{1280,960}-{light,dark}-{mica,opaque}-{overview,sessions,platform,settings,settings-transparency}.webp/.json` · [native-summary.json](native-summary.json) `matrix` |
+| 矩阵：1280×800 / 960×640 × 浅 / 深 × Mica / 实色，运行概览、Agent 会话、Claude Code 配置方案卡片、全局设置、透明效果分区 | **通过** | 40 张轨 B 截图（复核第 1 条修正后用 `9872a105…` 二进制整体重拍，见文末）。客户区 1600×1000 / 1200×800；attr 38 = 2；attr 20 与应用一致（浅 0、深 1）；近黑 0；导航都落到目标页；状态行“当前：Mica 材质。”/“当前：实色背景。”与三态 Toggle 一致；每格 Alt+F4 退出码 0、无 panic | `native-{1280,960}-{light,dark}-{mica,opaque}-{overview,sessions,platform,settings,settings-transparency}.webp/.json` · [native-summary.json](native-summary.json) `matrix` |
 | 轨 B：Mica 与实色可区分 | **通过** | 侧栏区域：以实色截图中恰为 `window-bg` 的像素为掩码，Mica 截图在掩码内有 11–26 种颜色，35–94% 像素不同于 `window-bg`；实色恒为 1 种。960 深色 Mica 的单行采样落在导航文字上而不可判（`matrix` 中该格 `sidebar_line` 为 false），由区域指标判定 | [sidebar-area-compare.json](sidebar-area-compare.json) |
 | 轨 B：同一壁纸前后 | **通过** | 矩阵前后各启动一次（深色、1280、Mica）：壁纸文件 SHA-256 相同（路径不记录）；侧栏 270 000 像素差异 0；整帧差异 244 像素，均为状态栏时钟 | [前](native-wall-before.webp) · [后](native-wall-after.webp) · [wall-compare.json](wall-compare.json) |
 | 轨 B：标题栏采样线 | **发现（记录，不改）** | 标题栏中线在 Mica 与实色下颜色数相同（浅 6 / 深 3，960 为 5 / 2），像素上不能区分两种材质。Win11 由 DWM 绘制系统标题栏，`opaque()` 只改客户区；#327 已见同样现象。工单写的“实色时标题栏单色”在本机不成立，以侧栏区域指标代替 | `matrix` 各格 `title_line` |
@@ -33,7 +33,7 @@
 | 对比度：Mica 截图实测 | **通过** | 次要文字：浅 `#5F5F5F` 对 `#F9F8FA`–`#FFFFFF` 6.02–6.39；深 `#B0B0B0` 对 `#282829`–`#342429` 6.53–6.79。输入框边线：浅 `#8D8D8D` 对外侧 3.13–3.32、对内填充 3.32；深 `#AEAEAE` 对外侧 6.38–6.64、对内填充 3.75–3.87。ink 取字形像素的 10% 分位（排除抗锯齿边缘），是绘制 token 的下界 | [contrast.json](contrast.json) |
 | `slop_check.mjs` | **机械门禁未运行** | 对 `ccr-desktop/src` 退出码 2：`no scannable files … the mechanical gates did not run`（只读 .css / .html / .jsx / .tsx 等）。退出码 2 不是通过；人工走查见下 | — |
 | 文档清理 | **完成** | DESIGN.md 中旧应用自绘材质段落标为历史记录；#327–#330 Known Gaps 中“留给串行原生验证 / 不声称已验证”的句子按原生记录更新；新增 #331 收口段；时钟重绘规则写入状态栏合同。README、dependencies.md、CONTEXT.md 已无“应用自绘光场 / 不开启 Mica / airy-glass”现行表述 | `ccr-desktop/DESIGN.md` |
-| 新鲜上下文复核 | **待协调者** | 见文末 | — |
+| 新鲜上下文复核 | **fix**（1 条回归已修，4 条早于本波次） | 见文末 | — |
 
 ## 缺陷与发现
 
@@ -118,4 +118,28 @@
 
 ## 新鲜上下文复核
 
-（待协调者转交独立复核结果。复核包按 design-atlas review-prompt 原生窗口变体准备；复核者看不到实现笔记。）
+复核者：独立 general-purpose 子代理，模型 Claude Opus 5.5（`claude-opus-5-5`），由协调者转交。输入只有复核包提示词（design-atlas review-prompt 原生窗口变体）、截图、DESIGN.md 与源码路径，看不到实现笔记。以下判定与五条问题按原文记录：
+
+> Verdict: fix
+> 1. Settings › Appearance choice buttons (theme, language, transparency) · `ccr-desktop/src/shell/settings.rs:958-973`: the selected fill is `colors.sidebar.blend(primary.opacity(0.14))` and hover is `bg(colors.sidebar)`. `theme.rs:812` sets `sidebar` to transparent, and gpui's `Rgba::blend` keeps the first colour's alpha of 0, so both fills come out fully transparent. On screen, "深色" and "中文" have the same fill as the unselected options. Hover removes the `sheet-solid` face instead of adding a step. The selected border `list_active` (white 0.09) is nearly the same as `border` (white 0.08). Only the check glyph and a NORMAL→SEMIBOLD weight jump show selection, and the weight jump shifts label width · Build these options from `theme::tab_colors(cx)` (opaque tonal hover/pressed/selected with primary ink, as `settings_tab` already does). Keep MEDIUM weight in both states.
+> 2. Overview › platform band "其他来源" cell at 960×640 (native-960-dark-mica-overview) · Each line wraps and is cut at the window's right edge, so "Grok · 1 次请求 · 无…日明细" loses characters mid-word. Nothing shows that the band scrolls, so the reason each source has no daily breakdown can't be read at minimum width. DESIGN.md lists this as a known unfixed gap · Give the cell a minimum width that fits its longest "名称 · 原因" line so horizontal scrolling ends at the cell edge, or move "其他来源" to its own full-width row below 1040px.
+> 3. Agent 会话 › provider chips (native-1280/960-dark-mica-sessions) · All eight chips say "未安装" (Grok, Claude, Codex, OpenCode, Pi, OMP, Antigravity, Kimi). The list below shows 36 indexed sessions from Codex, Claude, OpenCode and Grok. This breaks the contract's honesty rule, and a first user can't tell which statement is true · Give the demo fixture an Available status with source counts for every provider that has rows, so the chips match the list.
+> 4. Sidebar, settings tabs, h1/section heads · CJK text set to MEDIUM 500 (`sidebar.rs:305,349`, `settings.rs:931`) renders noticeably heavier than the Latin text beside it. "命令 / 签到管理 / 同步 / 用量" and the "配置中心 / 平台 / 工具" headings look bold next to "Claude Code / Codex", and "Agent 会话" and "MCP 管理" mix two weights in one label. The reviewer saw the mismatch but did not confirm the cause; the likely one is that the Microsoft YaHei UI fallback has no 500 face. The rail reads as shouting, not as the quiet 500 the contract asks for · Use 400 for nav rows, group headings and settings tabs when the label is CJK, or use a CJK fallback that has a real 500 weight. Check the result with native screenshots in Chinese and English.
+> 5. Platform › 配置方案 toolbar · `features/configs/toolbar.rs:227-231` makes "新建方案", the page's only primary action, `.small().compact()`. That makes it the smallest control on the page (12px in a tight pill). Nine default-size orange outlined "应用" buttons lead visually instead · Use the default 36px primary size for "新建方案" so it outranks the per-card actions.
+
+### 处理
+
+| 条 | 归类 | 处理与依据 |
+| --- | --- | --- |
+| 1 外观选项填充透明 | **#324 回归（#327），已修** | 协调者在源码确认。#327 把 `sidebar` 设为透明后，`sidebar.blend(…)` 与 `bg(sidebar)` 都成为全透明。修正：选项改用 `theme::tab_colors` 预合成到 `sheet-solid` 的 hover / pressed / selected 三态，选中用主色墨水，两态同为 500 字重、同一 2px 边界。测试 `appearance_choices_use_opaque_tonal_fills_primary_ink_and_one_weight` 先红（浅色“未选中悬停”alpha 0）后绿。全仓再查 `colors.sidebar` 作为填充（`bg` 或 `blend`）：只有这两处。原生复拍见下 |
+| 2 960 概览“其他来源”裁切 | **早于本波次，未修** | 升级前基线二进制同一 fixture 相同（见“缺陷与发现”），记入 DESIGN.md Known Gaps 作后续 |
+| 3 会话提供方 chip 全部“未安装” | **早于本波次，只是原生 fixture 的产物，未修** | 升级前基线会话截图同样八个“未安装”（笔记 `baseline/baseline-sessions-dark.webp`）。chip 状态来自 `ccr-store` `provider_statuses()`：提供方主目录不存在即 `NotInstalled`；合成 fixture 的 `home` 目录是空的，36 条会话来自归档库 `archive.db`，所以 chip 照实陈述扫描结果，列表照实陈述归档。也就是原生 fixture 缺少提供方安装标记，不是本波次改动造成。fixture 是否补安装标记，或界面是否说明“归档会话来自已卸载的提供方”，留作后续 |
+| 4 CJK 500 字重偏重 | **早于本波次，未修** | #324 期间没有改动任何字重或字体回退：`git diff <dev 合并基>..HEAD` 中 `sidebar.rs` 与 `theme.rs` 没有 `font_weight` / `FontWeight` / 回退链的变更；#325 升级研究记录中侧栏文字像素差不超过 4 级；升级前基线截图的侧栏中文同样偏重。原因（微软雅黑 UI 没有 500 字面）未证实，是推断。记入 Known Gaps 作后续，需中英文原生截图核对 |
+| 5 “新建方案”是页面上最小的控件 | **早于本波次，未修** | `features/configs/toolbar.rs` 中“新建方案”的 `.small().compact()` 早于 #324：本波次对该文件只有 #330 把刷新按钮的 tooltip 换成扁平辅助（`59321e48`）。记入 Known Gaps 作后续 |
+
+### 第 1 条修正后的原生复拍
+
+- 二进制：修正后 HEAD（`6d06eccc` 起代码不变）的 release `ccr-gpui.exe`，SHA-256 `9872a105d23f97b183367184004c099f77608273eae6071598bf50c79a36fc6e`，`just desktop-build` 后与 `target/release` 一致。
+- 范围：外观选项出现在每一格的设置与透明效果截图中（实色格同样受影响），所以整个 8 格矩阵与壁纸前后两次都用这个二进制重拍，替换原文件；同名 `.json` 与 [native-summary.json](native-summary.json) `matrix` / `wall_*` 为新数据，`binaries` 字段标明各部分对应的二进制。空闲帧、键盘焦点、悬停 / 禁用 / 错误、轨 A UIA 仍是 `66fcac3e` 的结果：本次只改外观选项的填充、墨水、字重与选中边界，不改布局或节点。
+- 结果：8 格前台、无遮挡、attr 38 = 2、attr 20 与应用一致、近黑 0、导航与状态行正确、退出码 0，没有人员活动重试；960 深色 Mica 的单行采样仍落在导航文字上，区域指标 11–26 色调对实色 1 色不变（[sidebar-area-compare.json](sidebar-area-compare.json)）；壁纸哈希前后相同，侧栏差异 0 / 270 000（[wall-compare.json](wall-compare.json)）。
+- 外观选项实测（[contrast.json](contrast.json) `appearance_choices`）：浅色选中项填充 `#E0EAF4`、主色墨水 `#1F6CB0`，4.50:1；深色选中项 `#39434D` 上 `#82C0FF`，5.25:1；未选中项为 `sheet-solid`（浅 `#FFFFFF`、深 `#2B2B2B`）上正文墨水。选中与未选中填充不同。浅色 4.50 正落在门限上，抗锯齿使取样是下界；该 token 对由 `theme.rs` 对比度单测门禁。截图：[1280 浅](native-1280-light-mica-settings.webp) · [1280 深](native-1280-dark-mica-settings.webp) · [960 浅透明效果](native-960-light-mica-settings-transparency.webp) · [960 深透明效果](native-960-dark-mica-settings-transparency.webp)。

@@ -43,7 +43,7 @@
     "ink": "#5F5F5F",
     "background": "#FCF7F9",
     "ratio": 6.02,
-    "glyph_px": 3029,
+    "glyph_px": 3023,
     "page": "sessions",
     "kind": "text",
     "name": "本地 · 就绪 · 演示数据",
@@ -214,7 +214,7 @@
     "ink": "#B0B0B0",
     "background": "#33262A",
     "ratio": 6.67,
-    "glyph_px": 1493,
+    "glyph_px": 1492,
     "page": "sessions",
     "kind": "text",
     "name": "本地 · 就绪 · 演示数据",
@@ -556,7 +556,7 @@
     "ink": "#B0B0B0",
     "background": "#342429",
     "ratio": 6.77,
-    "glyph_px": 1499,
+    "glyph_px": 1476,
     "page": "sessions",
     "kind": "text",
     "name": "本地 · 就绪 · 演示数据",
@@ -682,5 +682,203 @@
     "name": "界面字体",
     "image": "native-960-dark-mica-settings.webp",
     "pass": true
+  },
+  "appearance_choices": {
+    "1280-light:浅色": {
+      "image": "native-1280-light-mica-settings.webp",
+      "fill": "#E0EAF4",
+      "ink": "#1F6CB0",
+      "ratio": 4.5,
+      "toggle": "On"
+    },
+    "1280-light:深色": {
+      "image": "native-1280-light-mica-settings.webp",
+      "fill": "#FFFFFF",
+      "ink": "#1A1A1A",
+      "ratio": 17.4,
+      "toggle": "Off"
+    },
+    "1280-light:跟随系统": {
+      "image": "native-1280-light-mica-settings.webp",
+      "fill": "#FFFFFF",
+      "ink": "#1A1A1A",
+      "ratio": 17.4,
+      "toggle": "Off"
+    },
+    "1280-light:English": {
+      "image": "native-1280-light-mica-settings.webp",
+      "fill": "#FFFFFF",
+      "ink": "#1A1A1A",
+      "ratio": 17.4,
+      "toggle": "Off"
+    },
+    "1280-light:中文": {
+      "image": "native-1280-light-mica-settings.webp",
+      "fill": "#E0EAF4",
+      "ink": "#1F6CB0",
+      "ratio": 4.5,
+      "toggle": "On"
+    },
+    "1280-light:开启": {
+      "image": "native-1280-light-mica-settings-transparency.webp",
+      "fill": "#FFFFFF",
+      "ink": "#1A1A1A",
+      "ratio": 17.4,
+      "toggle": "Off"
+    },
+    "1280-light:关闭": {
+      "image": "native-1280-light-mica-settings-transparency.webp",
+      "fill": "#FFFFFF",
+      "ink": "#1A1A1A",
+      "ratio": 17.4,
+      "toggle": "Off"
+    },
+    "1280-dark:浅色": {
+      "image": "native-1280-dark-mica-settings.webp",
+      "fill": "#2B2B2B",
+      "ink": "#FFFFFF",
+      "ratio": 14.16,
+      "toggle": "Off"
+    },
+    "1280-dark:深色": {
+      "image": "native-1280-dark-mica-settings.webp",
+      "fill": "#39434D",
+      "ink": "#82C0FF",
+      "ratio": 5.25,
+      "toggle": "On"
+    },
+    "1280-dark:跟随系统": {
+      "image": "native-1280-dark-mica-settings.webp",
+      "fill": "#2B2B2B",
+      "ink": "#FFFFFF",
+      "ratio": 14.16,
+      "toggle": "Off"
+    },
+    "1280-dark:English": {
+      "image": "native-1280-dark-mica-settings.webp",
+      "fill": "#2B2B2B",
+      "ink": "#FFFFFF",
+      "ratio": 14.16,
+      "toggle": "Off"
+    },
+    "1280-dark:中文": {
+      "image": "native-1280-dark-mica-settings.webp",
+      "fill": "#39434D",
+      "ink": "#82C0FF",
+      "ratio": 5.25,
+      "toggle": "On"
+    },
+    "1280-dark:开启": {
+      "image": "native-1280-dark-mica-settings-transparency.webp",
+      "fill": "#2B2B2B",
+      "ink": "#FFFFFF",
+      "ratio": 14.16,
+      "toggle": "Off"
+    },
+    "1280-dark:关闭": {
+      "image": "native-1280-dark-mica-settings-transparency.webp",
+      "fill": "#2B2B2B",
+      "ink": "#FFFFFF",
+      "ratio": 14.16,
+      "toggle": "Off"
+    },
+    "960-light:浅色": {
+      "image": "native-960-light-mica-settings.webp",
+      "fill": "#E0EAF4",
+      "ink": "#1F6CB0",
+      "ratio": 4.5,
+      "toggle": "On"
+    },
+    "960-light:深色": {
+      "image": "native-960-light-mica-settings.webp",
+      "fill": "#FFFFFF",
+      "ink": "#1A1A1A",
+      "ratio": 17.4,
+      "toggle": "Off"
+    },
+    "960-light:跟随系统": {
+      "image": "native-960-light-mica-settings.webp",
+      "fill": "#FFFFFF",
+      "ink": "#1A1A1A",
+      "ratio": 17.4,
+      "toggle": "Off"
+    },
+    "960-light:English": {
+      "image": "native-960-light-mica-settings-transparency.webp",
+      "fill": "#FFFFFF",
+      "ink": "#1A1A1A",
+      "ratio": 17.4,
+      "toggle": "Off"
+    },
+    "960-light:中文": {
+      "image": "native-960-light-mica-settings-transparency.webp",
+      "fill": "#E0EAF4",
+      "ink": "#1F6CB0",
+      "ratio": 4.5,
+      "toggle": "On"
+    },
+    "960-light:开启": {
+      "image": "native-960-light-mica-settings-transparency.webp",
+      "fill": "#FFFFFF",
+      "ink": "#1A1A1A",
+      "ratio": 17.4,
+      "toggle": "Off"
+    },
+    "960-light:关闭": {
+      "image": "native-960-light-mica-settings-transparency.webp",
+      "fill": "#FFFFFF",
+      "ink": "#1A1A1A",
+      "ratio": 17.4,
+      "toggle": "Off"
+    },
+    "960-dark:浅色": {
+      "image": "native-960-dark-mica-settings.webp",
+      "fill": "#2B2B2B",
+      "ink": "#FFFFFF",
+      "ratio": 14.16,
+      "toggle": "Off"
+    },
+    "960-dark:深色": {
+      "image": "native-960-dark-mica-settings.webp",
+      "fill": "#39434D",
+      "ink": "#82C0FF",
+      "ratio": 5.25,
+      "toggle": "On"
+    },
+    "960-dark:跟随系统": {
+      "image": "native-960-dark-mica-settings.webp",
+      "fill": "#2B2B2B",
+      "ink": "#FFFFFF",
+      "ratio": 14.16,
+      "toggle": "Off"
+    },
+    "960-dark:English": {
+      "image": "native-960-dark-mica-settings-transparency.webp",
+      "fill": "#2B2B2B",
+      "ink": "#FFFFFF",
+      "ratio": 14.16,
+      "toggle": "Off"
+    },
+    "960-dark:中文": {
+      "image": "native-960-dark-mica-settings-transparency.webp",
+      "fill": "#39434D",
+      "ink": "#82C0FF",
+      "ratio": 5.25,
+      "toggle": "On"
+    },
+    "960-dark:开启": {
+      "image": "native-960-dark-mica-settings-transparency.webp",
+      "fill": "#2B2B2B",
+      "ink": "#FFFFFF",
+      "ratio": 14.16,
+      "toggle": "Off"
+    },
+    "960-dark:关闭": {
+      "image": "native-960-dark-mica-settings-transparency.webp",
+      "fill": "#2B2B2B",
+      "ink": "#FFFFFF",
+      "ratio": 14.16,
+      "toggle": "Off"
+    }
   }
 }

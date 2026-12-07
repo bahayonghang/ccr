@@ -465,11 +465,11 @@
       "panic_lines": [],
       "dark_mode_failed_lines": []
     },
-    "idle_wait_s": 18.0
+    "idle_wait_s": 0.0
   },
   "matrix": {
     "1280-light-mica": {
-      "pid": 26976,
+      "pid": 35112,
       "pages": {
         "overview": {
           "track": "B",
@@ -704,7 +704,7 @@
       "attempt": 0
     },
     "1280-light-opaque": {
-      "pid": 26928,
+      "pid": 70292,
       "pages": {
         "overview": {
           "track": "B",
@@ -939,7 +939,7 @@
       "attempt": 0
     },
     "1280-dark-mica": {
-      "pid": 24528,
+      "pid": 6476,
       "pages": {
         "overview": {
           "track": "B",
@@ -1174,7 +1174,7 @@
       "attempt": 0
     },
     "1280-dark-opaque": {
-      "pid": 3552,
+      "pid": 40572,
       "pages": {
         "overview": {
           "track": "B",
@@ -1409,7 +1409,7 @@
       "attempt": 0
     },
     "960-light-mica": {
-      "pid": 36156,
+      "pid": 28656,
       "pages": {
         "overview": {
           "track": "B",
@@ -1502,10 +1502,10 @@
           "tab": {
             "name": "配置方案",
             "ok": true,
-            "how": "layout fallback (314, 78)",
+            "how": "uia rect",
             "point": [
-              492,
-              187
+              493,
+              188
             ]
           },
           "nav_selected": null,
@@ -1644,7 +1644,7 @@
       "attempt": 0
     },
     "960-light-opaque": {
-      "pid": 56592,
+      "pid": 75596,
       "pages": {
         "overview": {
           "track": "B",
@@ -1737,10 +1737,10 @@
           "tab": {
             "name": "配置方案",
             "ok": true,
-            "how": "layout fallback (314, 78)",
+            "how": "uia rect",
             "point": [
-              492,
-              187
+              493,
+              188
             ]
           },
           "nav_selected": null,
@@ -1879,7 +1879,7 @@
       "attempt": 0
     },
     "960-dark-mica": {
-      "pid": 25060,
+      "pid": 58280,
       "pages": {
         "overview": {
           "track": "B",
@@ -2114,7 +2114,7 @@
       "attempt": 0
     },
     "960-dark-opaque": {
-      "pid": 30632,
+      "pid": 11796,
       "pages": {
         "overview": {
           "track": "B",
@@ -2413,5 +2413,9 @@
       "dark_mode_failed_lines": []
     },
     "idle_wait_s": 30.0
+  },
+  "binaries": {
+    "matrix_wall": "9872a105d23f97b183367184004c099f77608273eae6071598bf50c79a36fc6e (HEAD after the review fix for appearance choices)",
+    "idle": "66fcac3e3b7e371566491374b858fcd3f02a093f5a719983af6c511ea9157656 (clock fix; the later change only touches settings choice fills)"
   }
 }
