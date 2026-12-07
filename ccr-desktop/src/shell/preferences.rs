@@ -104,7 +104,7 @@ impl Shell {
         cx.set_global(value.language);
         theme::apply(value.theme, window, cx);
         theme::apply_typography(&self.typography, cx);
-        self.settings_nav.sync_fonts(&self.typography, window, cx);
+        self.settings_nav.sync_fonts(cx);
         // Menu labels follow the same language owner as the window.
         cx.set_menus(vec![gpui_kit::Menu::new("CCR").items([
             gpui_kit::MenuItem::action(text(cx, "Quit CCR", "退出 CCR"), close::Quit),

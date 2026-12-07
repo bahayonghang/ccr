@@ -803,11 +803,9 @@ impl Shell {
             .p(px(12.))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .bg(cx.theme().popover)
-            .rounded(px(8.))
-            .border_1()
-            .border_color(cx.theme().border);
+            .gap(px(8.));
+        // 共享自绘弹层外观：不透明 flyout、1px stroke-strong、8px 圆角、无阴影。
+        menu = super::flyout::surface(menu, cx);
         let local = EnvironmentId::Local("local".into());
         menu = menu.child(semantics::button(
             Button::new("environment-local")

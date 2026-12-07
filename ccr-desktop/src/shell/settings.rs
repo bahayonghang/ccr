@@ -1,20 +1,18 @@
-use super::{Destination, Lens, Shell, semantics};
+use super::{Destination, Lens, Shell, font_picker::FontPickers, semantics};
 use crate::{
     locales::{Language, text},
-    runtime::preferences::{DesktopPreferences, SettingsTab as Section, TypographyPreferences},
+    runtime::preferences::{DesktopPreferences, SettingsTab as Section},
     theme::{self, Preference},
 };
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Window,
+    App, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::Toggled,
     assets::IconName,
     base::{Button as Control, TestSupportExt},
     component::{
-        ActiveTheme, Icon, IndexPath,
+        ActiveTheme, Icon,
         button::{Button, ButtonVariants},
-        select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     },
     div,
     prelude::FluentBuilder,
@@ -61,107 +59,26 @@ pub(super) struct Navigation {
     pub(super) active: Section,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    fonts: [Entity<SelectState<SearchableVec<FontChoice>>>; 2],
+    pub(super) fonts: FontPickers,
     language: Language,
-}
-
-#[derive(Clone)]
-struct FontChoice(Option<String>, SharedString);
-impl SelectItem for FontChoice {
-    type Value = Option<String>;
-    fn title(&self) -> SharedString {
-        self.0
-            .clone()
-            .map(SharedString::from)
-            .unwrap_or_else(|| self.1.clone())
-    }
-    fn value(&self) -> &Self::Value {
-        &self.0
-    }
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let title = self.title();
-        div()
-            .id(title.clone())
-            .role(gpui_kit::Role::Label)
-            .aria_label(title.clone())
-            .child(title)
-    }
-}
-
-fn font_choices(cx: &App) -> Vec<FontChoice> {
-    std::iter::once(FontChoice(
-        None,
-        text(cx, "System default", "系统默认").into(),
-    ))
-    .chain(
-        cx.global::<theme::FontCatalog>()
-            .0
-            .iter()
-            .cloned()
-            .map(|name| FontChoice(Some(name), SharedString::default())),
-    )
-    .collect()
 }
 
 impl Navigation {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let items = font_choices(cx);
-        let fonts = std::array::from_fn(|index| {
-            let select = cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(items.clone()),
-                    Some(IndexPath::default()),
-                    window,
-                    cx,
-                )
-                .searchable(true)
-            });
-            cx.subscribe_in(&select, window, move |this, _, event, window, cx| {
-                let SelectEvent::Confirm(Some(font)) = event else {
-                    return;
-                };
-                let mut value = this.preference_snapshot(cx);
-                if index == 0 {
-                    value.typography.ui_font = font.clone();
-                } else {
-                    value.typography.mono_font = font.clone();
-                }
-                this.save_preferences(value, window, cx);
-            })
-            .detach();
-            select
-        });
         Self {
             active: Section::Appearance,
             focus: cx.focus_handle().tab_stop(false),
             scroll: ScrollHandle::new(),
-            fonts,
+            fonts: FontPickers::new(window, cx),
             language: *cx.global::<Language>(),
         }
     }
 
-    pub(super) fn sync_fonts(
-        &mut self,
-        value: &TypographyPreferences,
-        window: &mut Window,
-        cx: &mut Context<Shell>,
-    ) {
-        let language_changed = self.language != *cx.global::<Language>();
-        if language_changed {
+    /// Relocalize the font pickers' "System default" entry after a language change.
+    pub(super) fn sync_fonts(&mut self, cx: &App) {
+        if self.language != *cx.global::<Language>() {
             self.language = *cx.global::<Language>();
-            let items = font_choices(cx);
-            for select in &self.fonts {
-                select.update(cx, |state, cx| {
-                    state.set_items(SearchableVec::new(items.clone()), window, cx)
-                });
-            }
-        }
-        for (select, selected) in self.fonts.iter().zip([&value.ui_font, &value.mono_font]) {
-            if language_changed || select.read(cx).selected_value() != Some(selected) {
-                select.update(cx, |state, cx| {
-                    state.set_selected_value(selected, window, cx)
-                });
-            }
+            self.fonts.relocalize(cx);
         }
     }
 }
@@ -420,20 +337,7 @@ impl Shell {
                         .flex_wrap()
                         .items_center()
                         .gap(px(theme::CONTROL_GAP))
-                        .child(
-                            div().w(px(240.)).child(
-                                Select::new(&self.settings_nav.fonts[index])
-                                    .placeholder(text(cx, "System default", "系统默认"))
-                                    .id(id)
-                                    .accessibility_label(text(cx, en, zh))
-                                    .search_placeholder(text(
-                                        cx,
-                                        "Search installed fonts",
-                                        "搜索本机字体",
-                                    ))
-                                    .disabled(!self.preferences_loaded || self.preferences_closing),
-                            ),
-                        )
+                        .child(self.font_picker(index, id, text(cx, en, zh), cx))
                         .child(self.font_size_control(index, size, range, cx)),
                 );
             if let Some(missing) = family
