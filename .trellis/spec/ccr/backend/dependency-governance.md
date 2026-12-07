@@ -179,46 +179,49 @@ docs:
 ## Scenario: SQLite native link compatibility
 
 ### 1. Scope / Trigger
-- Trigger: changing `rusqlite`, `r2d2_sqlite`, `ccr-core`, `ccr-db`, `ccr-checkin`, or the Tauri manifest's direct SQLite dependency.
+- Trigger: changing `rusqlite`, `r2d2_sqlite`, `ccr-core`, `ccr-db`, `ccr-checkin`, the Tauri manifest's direct SQLite dependency, or the desktop manifest's direct `rusqlite`.
 - Applies because `rusqlite` and `r2d2_sqlite` both resolve through `libsqlite3-sys`, whose `links = "sqlite3"` contract allows only one version in a Cargo dependency graph.
+- There are three independent graphs and locks: root `Cargo.lock`, `ccr-ui/src-tauri/Cargo.lock` and `ccr-desktop/Cargo.lock`. Each one must hold exactly one `libsqlite3-sys`.
 
 ### 2. Signatures
-- Root workspace dependency: `Cargo.toml` `[workspace.dependencies]` has `rusqlite = { version = "...", features = ["bundled"] }` and `r2d2_sqlite = "..."`.
+- Root workspace dependency: `Cargo.toml` `[workspace.dependencies]` has `rusqlite = { version = "...", features = ["bundled", "functions"] }` and `r2d2_sqlite = "..."`.
 - Tauri dependency: `ccr-ui/src-tauri/Cargo.toml` has a direct `rusqlite = { version = "...", features = ["bundled"] }`.
-- Current compatibility pair: `r2d2_sqlite = "0.34.0"` pairs with `rusqlite = "0.39.0"` / `libsqlite3-sys = "0.37.0"`.
+- Desktop dependency: `ccr-desktop/Cargo.toml` has a direct exact `rusqlite = { version = "=...", features = ["bundled", "functions"] }` on the same version as the root.
+- Current compatibility pair (2026-12-07, #326): upstream crates.io `r2d2_sqlite = "0.38.0"` pairs with `rusqlite = "0.43.0"` / `libsqlite3-sys = "0.40.0"`.
+- No workspace has a `[patch.crates-io]` entry or local copy for `r2d2_sqlite`.
 
 ### 3. Contracts
-- Keep every direct `rusqlite` requirement compatible with the `rusqlite` version required by `r2d2_sqlite`.
-- Do not bump root or Tauri `rusqlite` to `0.40.x` while `r2d2_sqlite = "0.34.0"` remains in the workspace.
-- If `rusqlite` must move to a newer minor version, first replace or remove `r2d2_sqlite`, or verify that a new `r2d2_sqlite` release depends on the same `rusqlite` minor line.
+- Keep every direct `rusqlite` requirement on the `rusqlite` minor line that the selected `r2d2_sqlite` requires.
+- If `rusqlite` must move to a newer minor line, first verify that a crates.io `r2d2_sqlite` release depends on that line, then bump both together in root, Tauri and desktop.
 
 ### 4. Validation & Error Matrix
 - Root/Tauri `rusqlite` differs -> dependency drift script fails unless explicitly reviewed and allowlisted.
-- Root `rusqlite = 0.40.x` with `r2d2_sqlite = 0.34.0` -> Cargo fails dependency resolution with duplicate `links = "sqlite3"`.
-- Tauri `rusqlite = 0.40.x` alone can still break full desktop resolution when path crates and desktop dependencies share the same graph.
+- Direct `rusqlite` on a different minor line than `r2d2_sqlite` requires -> Cargo fails dependency resolution with duplicate `links = "sqlite3"`.
+- Tauri or desktop `rusqlite` bumped alone can still break full resolution because path crates share the workspace requirement in the same graph.
 
 ### 5. Good/Base/Bad Cases
-- Good: root and Tauri both use `rusqlite = "0.39.0"` while workspace keeps `r2d2_sqlite = "0.34.0"`.
-- Base: root and Tauri both bump `rusqlite` only after a compatible pool dependency is selected and verified.
-- Bad: bumping only direct `rusqlite` to `0.40.1` because the drift check passes, while `r2d2_sqlite` still pulls `rusqlite 0.39`.
+- Good: root, Tauri and desktop all use `rusqlite 0.43.0` with upstream `r2d2_sqlite = "0.38.0"`; each lock has one `libsqlite3-sys 0.40.0`.
+- Base: bump `rusqlite` only after a compatible pool dependency is published and verified.
+- Bad: bumping only direct `rusqlite` because the drift check passes, while `r2d2_sqlite` still pulls an older `rusqlite` minor line.
 
 ### 6. Tests Required
-- Run `cargo metadata --no-deps --format-version 1` after dependency edits to catch immediate resolver failures.
-- Run `just lint-strict` to exercise the strict workspace Cargo graph.
-- Run `just version-check` when root/Tauri dependency versions changed.
+- Run `cargo metadata --locked --format-version 1` for all three manifests after dependency edits to catch resolver failures.
+- Count `name = "libsqlite3-sys"` in all three locks; each must be exactly 1.
+- Run `just lint-strict`, `just test`, `just ui-check-backend` and `just desktop-ci` so the pool, migration and backup tests run in every graph.
+- Run `just dependency-governance-check` and `just version-check` when root/Tauri dependency versions changed.
 - Run final `just ci` for release-ready dependency edits.
 
 ### 7. Wrong vs Correct
 #### Wrong
 ```toml
-rusqlite = { version = "0.40.1", features = ["bundled"] }
-r2d2_sqlite = "0.34.0"
+rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
+r2d2_sqlite = "0.37.2" # requires rusqlite 0.42 -> duplicate links = "sqlite3"
 ```
 
 #### Correct
 ```toml
-rusqlite = { version = "0.39.0", features = ["bundled"] }
-r2d2_sqlite = "0.34.0"
+rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
+r2d2_sqlite = "0.38.0"
 ```
 
 ## Scenario: Tauri JavaScript and Rust version alignment

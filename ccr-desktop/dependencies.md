@@ -196,3 +196,81 @@ toolchain remains 1.98.0. A real `cargo +1.100 check` on Linux/macOS was not run
 
 API migration notes and the source probe for the following Mica tickets are in
 [`../.trellis/research/gpui-mica-324/upgrade-probe.md`](../.trellis/research/gpui-mica-324/upgrade-probe.md).
+
+## Remaining direct dependencies and shared SQLite stack — 2026-12-07
+
+#326 (spec #324) moves every remaining desktop direct dependency to the latest
+stable crates.io release and moves the shared SQLite stack to upstream releases.
+The official crates.io API (`/api/v1/crates/<name>/versions`) was rechecked on
+the implementation day; yanked and pre-release versions were ignored.
+
+| Direct dependency | Latest stable (published) | Selected | Declared upstream MSRV | Notes |
+| --- | --- | --- | --- | --- |
+| `dirs` | 7.0.0 (2026-09-05) | =7.0.0 (was =6.0.0) | Not declared | Same `dirs-sys 0.5.0`. The only source change from 6.0.0 is Windows `preference_dir()` moving from Local to Roaming AppData; CCR does not call it. `home_dir`, `config_dir` and `data_local_dir` resolve the same (comparison below). The root and Tauri graphs were already on 7.0.0. |
+| `rusqlite` | 0.43.0 (2026-11-15) | =0.43.0 (was =0.41.1) | 1.89.0 | Same version as the root workspace. See the SQLite stack below. |
+| `serde_json` (desktop + ccr-app) | 1.0.157 (2026-12-07) | =1.0.157 (was =1.0.154) | 1.71 | `ccr-app` carries the same exact pin, so both move together; root and Tauri locks follow. |
+| `sysinfo` (desktop + ccr-app) | 0.40.5 (2026-11-30) | =0.40.5 (was =0.40.3) | 1.95 | Same shared pin as above. Root/Tauri locks also take `libc` 0.2.191, which 0.40.5 requires. |
+| `tokio` | 1.54.1 (2026-10-21) | =1.54.1 (was =1.53.3) | 1.85 | Desktop only. The workspace requirement stays `1.53.1`; root/Tauri locks are unchanged. |
+| `tokio-util` | 0.7.20 (2026-10-09) | 0.7.20 (was 0.7.19) | 1.85 | The desktop lock was already on 0.7.20; only the requirement moves. |
+| `toml` (desktop + ccr-app) | 1.2.3+spec-1.1.0 (2026-11-25) | =1.2.3 (was =1.1.8) | 1.85 | Same shared pin; the TOML family (`serde_spanned`, `toml_datetime`, `toml_parser`, `toml_writer`) moves with it in all three locks. |
+| `sha2` (dev) | 0.11.3 (2026-11-30) | =0.11.3 (was =0.11.1) | 1.88 | Test-only digest. |
+| `chrono` | 0.4.45 | =0.4.45 | 1.62.0 | Already latest. |
+| `reqwest` | 0.13.5 | =0.13.5 | 1.85.0 | Already latest. |
+| `tempfile` (dev) | 3.27.0 | =3.27.0 | 1.63 | Already latest. |
+| `embed-resource` (build) | 3.0.12 | =3.0.12 | 1.76 | Already latest. |
+| `gpui-kit` | 0.12.0 | =0.12.0 | Not declared | Unchanged since #325. |
+
+Nothing was held back. Every selected MSRV is at or below the root toolchain
+(1.98.0), so the root and Tauri graphs need no toolchain change. The desktop
+lock was refreshed with precise `cargo update -p` calls only; `dirs 6.0.0`
+left the desktop graph. `dirs 5.0.1` remains only as a build-time transitive
+dependency (`gpui-kit-assets` → `rust-embed-impl` → `shellexpand`).
+
+### Shared SQLite stack
+
+| Crate | Before | After | Source |
+| --- | --- | --- | --- |
+| `rusqlite` (root, Tauri, desktop) | 0.41.1 | 0.43.0 | crates.io |
+| `r2d2_sqlite` (root workspace) | 0.35.0 via local path patch | 0.38.0 | crates.io; requires `rusqlite ^0.43` |
+| `libsqlite3-sys` | 0.39.1 | 0.40.0 | crates.io, through `rusqlite` |
+
+Upstream `r2d2_sqlite 0.38.0` depends on `rusqlite ^0.43`, so the local copy
+under `third_party/r2d2-sqlite` and the three `[patch.crates-io]` entries
+(root, `ccr-ui/src-tauri`, `ccr-desktop`) are removed. No script, workflow,
+`deny.toml` or justfile referenced the copy. Each of the three locks resolves
+exactly one `libsqlite3-sys` (0.40.0).
+
+Behaviour review against the removed copy (upstream 0.35.0 with only the
+`rusqlite` requirement moved):
+
+- `r2d2_sqlite`: the in-memory source now always adds `SQLITE_OPEN_URI`; the
+  `Debug` output prints the flags field. CCR's in-memory pool uses the default
+  flags, which already contain `SQLITE_OPEN_URI`, and the read-only pool uses a
+  file source, so pool behaviour is unchanged.
+- `rusqlite` 0.42/0.43: bundled SQLite 3.54.1, several use-after-free fixes,
+  and `prepare` / `execute` now return `Error::Empty` for empty or
+  comment-only SQL; `execute_batch` still accepts it. CCR's dynamic SQL is
+  always built from non-empty fragments; the migration, pool and backup tests
+  pass in all three graphs.
+
+The governance contract is in
+[`../.trellis/spec/ccr/backend/dependency-governance.md`](../.trellis/spec/ccr/backend/dependency-governance.md)
+("SQLite native link compatibility").
+
+### `dirs` 6 → 7 resolution comparison
+
+A throwaway crate outside the repository linked both `dirs 6.0.0` and
+`dirs 7.0.0` and compared the results on Windows 11 for the same user:
+
+| Function | Equal | Used by CCR |
+| --- | --- | --- |
+| `home_dir` | yes | yes |
+| `config_dir` | yes | yes (desktop preferences) |
+| `config_local_dir` | yes | no |
+| `data_dir` | yes | no |
+| `data_local_dir` | yes | yes (desktop remote usage cache) |
+| `cache_dir` | yes | no |
+| `preference_dir` | no (Local → Roaming AppData) | no |
+
+Linux and macOS were not compared at runtime. The source diff shows no change
+for those platforms.
