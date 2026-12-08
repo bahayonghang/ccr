@@ -513,6 +513,9 @@ mod tests {
         env.set_env("NO_COLOR", OsStr::new("1"));
         env.remove_env("CLICOLOR");
         env.remove_env("CLICOLOR_FORCE");
+        // colored 在进程内首次使用时缓存环境判定（含 stdout 是否为真实终端）；
+        // 在交互终端运行测试会被缓存为着色，必须显式关闭以保持断言与终端无关。
+        colored::control::set_override(false);
 
         let no_color_tty =
             WizardCapabilities::resolve(true, Some("xterm-256color"), Some("1"), None, None);
@@ -608,6 +611,7 @@ mod tests {
         env.set_env("NO_COLOR", OsStr::new("1"));
         env.remove_env("CLICOLOR");
         env.remove_env("CLICOLOR_FORCE");
+        colored::control::set_override(false);
 
         let no_color_tty =
             WizardCapabilities::resolve(true, Some("xterm-256color"), Some("1"), None, None);
