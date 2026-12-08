@@ -145,10 +145,13 @@ impl Navigation {
     }
 
     /// Relocalize the font pickers and search placeholder after a language change.
-    pub(super) fn sync_fonts(&mut self, cx: &mut App) {
+    pub(super) fn sync_fonts(&mut self, window: &mut Window, cx: &mut App) {
         if self.language != *cx.global::<Language>() {
             self.language = *cx.global::<Language>();
             self.fonts.relocalize(cx);
+            self.search.update(cx, |input, cx| {
+                input.set_placeholder(text(cx, "Search settings", "搜索设置"), window, cx);
+            });
         }
     }
 
@@ -226,8 +229,25 @@ impl Navigation {
 }
 
 impl Shell {
+    /// Clean up open Settings overlays and transient search-jump highlights when leaving Settings.
+    pub(super) fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_nav.close_all_dropdowns(window, cx);
+        self.close_font_picker(super::font_picker::FontSlot::Ui, false, window, cx);
+        self.close_font_picker(super::font_picker::FontSlot::Mono, false, window, cx);
+        self.settings_nav.highlight_task = None;
+        self.settings_nav.highlighted_target = None;
+        self.settings_nav.status_announcement = None;
+        self.settings_nav.scroll_pending.set(false);
+    }
+
     pub(super) fn locate(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_nav.close_all_dropdowns(window, cx);
+        self.close_font_picker(super::font_picker::FontSlot::Ui, false, window, cx);
+        self.close_font_picker(super::font_picker::FontSlot::Mono, false, window, cx);
+        self.settings_nav.highlight_task = None;
+        self.settings_nav.highlighted_target = None;
+        self.settings_nav.status_announcement = None;
+        self.settings_nav.scroll_pending.set(false);
         if self.settings_nav.active == section {
             window.focus(&self.settings_nav.focus, cx);
             return;
@@ -314,6 +334,7 @@ impl Shell {
                 && !mods.platform
                 && key == "/"
                 && !search_focused
+                && !self.settings_nav.fonts.any_open()
                 && !self.remote.read(cx).has_environment_draft(cx))
         {
             self.focus_settings_search(window, cx);
@@ -805,7 +826,7 @@ impl Shell {
                     .text_color(cx.theme().muted_foreground),
             )
             .w_full()
-            .rounded(px(theme::INPUT_RADIUS))
+            .rounded(px(theme::SELECTION_RADIUS))
             .border_color(cx.theme().input);
 
         let mut row = div()

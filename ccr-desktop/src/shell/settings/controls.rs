@@ -247,6 +247,9 @@ pub fn flat_dropdown<V: 'static>(
             dd.press_was_open = dd.open;
         }))
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            if disabled {
+                return;
+            }
             let key = event.keystroke.key.as_str();
             if matches!(key, "down" | "up" | "space" | "enter") && !state_get(this).open {
                 if let Some(before) = &before_open_key {
@@ -258,6 +261,9 @@ pub fn flat_dropdown<V: 'static>(
             }
         }))
         .on_click(cx.listener(move |this, _, window, cx| {
+            if disabled {
+                return;
+            }
             let will_open = if window.last_input_was_keyboard() {
                 !state_get(this).open
             } else {
@@ -384,7 +390,7 @@ pub fn flat_dropdown<V: 'static>(
         .flex()
         .flex_col()
         .child(trigger)
-        .when(open, |this| {
+        .when(open && !disabled, |this| {
             this.child(
                 div().w_full().h_0().child(
                     deferred(anchored().snap_to_window_with_margin(px(8.)).child(menu))
@@ -584,6 +590,11 @@ pub fn stop_header_propagation(child: impl IntoElement) -> Div {
         .flex_shrink_0()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_key_down(|event: &KeyDownEvent, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+            }
+        })
         .child(child)
 }
 

@@ -433,7 +433,10 @@ pub fn resolve(system: SystemConditions, request: MaterialRequest) -> MaterialDe
         }
     }
     if request.transparency == TransparencyPreference::Off {
-        let (plan, reason) = if tier == OsTier::Windows11 && !request.solid_cleartype {
+        let can_keep_mica = tier == OsTier::Windows11
+            && system.transparency_effects == Some(true)
+            && !request.solid_cleartype;
+        let (plan, reason) = if can_keep_mica {
             (SolidInstantMica, Why::AppOff)
         } else if tier == OsTier::Windows11 && request.solid_cleartype {
             (Opaque, Why::AppSolidClearType)
@@ -489,9 +492,18 @@ pub fn resolve(system: SystemConditions, request: MaterialRequest) -> MaterialDe
             if tier == OsTier::Windows11 {
                 if request.solid_cleartype {
                     (Opaque, Why::AppSolidClearType)
-                } else {
+                } else if system.transparency_effects == Some(true) {
                     (
                         SolidInstantMica,
+                        if fell_back {
+                            Why::IncompatibleBackdropFallback
+                        } else {
+                            Why::AppSolid
+                        },
+                    )
+                } else {
+                    (
+                        Opaque,
                         if fell_back {
                             Why::IncompatibleBackdropFallback
                         } else {
@@ -1340,5 +1352,37 @@ mod tests {
             MaterialPlan::Mica,
             WindowBackgroundAppearance::MicaAltBackdrop
         ));
+    }
+
+    #[test]
+    fn win11_solid_when_system_transparency_disabled_uses_opaque() {
+        let disabled_effects = SystemConditions {
+            transparency_effects: Some(false),
+            ..win11()
+        };
+        let off = resolve(
+            disabled_effects,
+            MaterialRequest {
+                transparency: TransparencyPreference::Off,
+                solid_cleartype: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(off.plan, MaterialPlan::Opaque);
+        assert_eq!(
+            window_background_for_platform(off.plan, PlatformKind::Windows),
+            WindowBackgroundAppearance::Opaque
+        );
+
+        let solid_on = resolve(
+            disabled_effects,
+            MaterialRequest {
+                backdrop: Some(BackdropPreference::Solid),
+                transparency: TransparencyPreference::On,
+                solid_cleartype: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(solid_on.plan, MaterialPlan::Opaque);
     }
 }

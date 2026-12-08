@@ -245,8 +245,6 @@ fn nav_button(
 ) -> gpui_kit::base::Button {
     let colors = cx.theme();
     let settings = destination == Destination::Settings;
-    let nav = theme::nav_colors(cx);
-    let _ = nav;
     let (icon_ink, icon_hover) = nav_icon_colors(destination, selected, cx);
     let mut copy = div()
         .flex_1()

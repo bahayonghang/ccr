@@ -195,6 +195,11 @@ impl FontPickers {
         self.items = font_choices(cx);
     }
 
+    /// Whether either font picker menu is currently open.
+    pub(super) fn any_open(&self) -> bool {
+        self.ui.open || self.mono.open
+    }
+
     /// Row of the current family, or "System default" when it is not installed.
     fn current(&self, family: Option<&String>) -> usize {
         family
@@ -512,6 +517,7 @@ impl Shell {
         if !self.preferences_loaded || self.preferences_closing {
             return;
         }
+        self.settings_nav.close_all_dropdowns(window, cx);
         self.close_font_picker(slot.other(), false, window, cx);
         let fonts = &mut self.settings_nav.fonts;
         let current = fonts.current(slot.family(&self.typography));

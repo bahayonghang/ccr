@@ -499,6 +499,7 @@ impl Shell {
             return;
         }
         if self.destination == Destination::Settings && destination != Destination::Settings {
+            self.leave_settings(window, cx);
             self.remote.update(cx, |view, cx| {
                 view.discard_for_environment_switch(window, cx)
             });

@@ -18,7 +18,13 @@ const BANNED: [&str; 6] = [
     "push_notification(",
 ];
 /// Hex color literal constructors only permitted inside the single theme module.
-const HEX_COLOR_LITERALS: [&str; 4] = ["rgb(0x", "rgba(0x", "hsla(0x", "Tint::new(0x"];
+const HEX_COLOR_LITERALS: [&str; 5] = [
+    "rgb(0x",
+    "rgba(0x",
+    "hsla(0x",
+    "Tint::new(0x",
+    "Tint::solid(0x",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Violation {
@@ -38,6 +44,7 @@ fn in_theme_module(file: &str) -> bool {
 fn in_settings_or_sidebar(file: &str) -> bool {
     file == "src/shell/sidebar.rs"
         || file == "src/shell/nav_indicator.rs"
+        || file == "src/shell/font_picker.rs"
         || file == "src/shell/settings.rs"
         || file.starts_with("src/shell/settings/")
 }
@@ -266,6 +273,7 @@ mod tests {
     for path in [
         "src/shell/sidebar.rs",
         "src/shell/nav_indicator.rs",
+        "src/shell/font_picker.rs",
         "src/shell/settings/appearance.rs",
     ] {
         let found = scan(path, weight_planted);
@@ -286,6 +294,7 @@ fn bad() {
     let _ = rgba(0x1f6cb0ff);
     let _ = hsla(0x123456);
     let _ = Tint::new(0x000000, 0.5);
+    let _ = Tint::solid(0x000000);
 }
 #[cfg(test)]
 mod tests {
@@ -300,6 +309,7 @@ mod tests {
             (4, "hardcoded hex color literal outside theme module"),
             (5, "hardcoded hex color literal outside theme module"),
             (6, "hardcoded hex color literal outside theme module"),
+            (7, "hardcoded hex color literal outside theme module"),
         ]
     );
     assert!(scan("src/theme.rs", color_planted).is_empty());

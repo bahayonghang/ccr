@@ -111,7 +111,7 @@ impl Shell {
         // 只在解析结果变化时切换窗口背景；重装 token 链后再恢复字体与字号。
         material::refresh(material_request, window, cx);
         theme::apply_typography(&self.typography, cx);
-        self.settings_nav.sync_fonts(cx);
+        self.settings_nav.sync_fonts(window, cx);
         // Menu labels follow the same language owner as the window.
         cx.set_menus(vec![gpui_kit::Menu::new("CCR").items([
             gpui_kit::MenuItem::action(text(cx, "Quit CCR", "退出 CCR"), close::Quit),
@@ -242,7 +242,6 @@ impl Shell {
         );
     }
 
-    #[allow(dead_code)]
     pub(super) fn choose_backdrop(
         &mut self,
         backdrop: Option<material::BackdropPreference>,
@@ -276,7 +275,6 @@ impl Shell {
         );
     }
 
-    #[allow(dead_code)]
     pub(super) fn choose_accent_preset(
         &mut self,
         accent_preset: theme::AccentPreset,
@@ -293,7 +291,6 @@ impl Shell {
         );
     }
 
-    #[allow(dead_code)]
     pub(super) fn choose_accent_follow_os(
         &mut self,
         accent_follow_os: bool,

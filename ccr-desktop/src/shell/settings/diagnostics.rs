@@ -132,14 +132,7 @@ fn system_flags_readout(state: Option<MaterialState>, cx: &App) -> String {
 }
 
 fn preset_label(preset: AccentPreset, cx: &App) -> &'static str {
-    match preset {
-        AccentPreset::Default => text(cx, "Default", "默认"),
-        AccentPreset::Terracotta => text(cx, "Terracotta", "赤陶"),
-        AccentPreset::Emerald => text(cx, "Emerald", "翡翠"),
-        AccentPreset::Violet => text(cx, "Violet", "紫罗兰"),
-        AccentPreset::Rose => text(cx, "Rose", "玫瑰"),
-        AccentPreset::Graphite => text(cx, "Graphite", "石墨"),
-    }
+    super::appearance::accent_preset_label(preset, cx)
 }
 
 fn accent_guard_readout(resolution: AccentResolution, cx: &App) -> String {

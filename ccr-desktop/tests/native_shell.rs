@@ -4682,7 +4682,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             window,
             cx,
             "transparency-off",
-            (MaterialPlan::SolidInstantMica, MaterialReason::AppOff),
+            (MaterialPlan::Opaque, MaterialReason::AppOff),
             "solid background",
         );
         click_setting(window, "transparency-system", cx);

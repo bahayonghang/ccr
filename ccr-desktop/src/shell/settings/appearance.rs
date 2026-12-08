@@ -492,31 +492,38 @@ impl Shell {
             .into_any_element();
         sub_rows.push(status_row);
 
-        // 2. 选择半透明材质（Mica / Mica Alt / Acrylic）时提供透明策略子行（系统 / 开启 / 关闭）。
-        let show_policy = matches!(tier, OsTier::Windows11 | OsTier::Windows10)
-            && (effective_backdrop != BackdropPreference::Solid
-                || self
-                    .settings_nav
-                    .is_highlighted("settings-sub-transparency-policy"));
+        // 2. 选择半透明材质（Mica / Mica Alt / Acrylic）时提供透明策略子行（系统 / 开启 / 关闭）；
+        //    搜索跳转命中时在非 Windows 平台亦展示只读说明，避免跳转无目标行。
+        let policy_highlighted = self
+            .settings_nav
+            .is_highlighted("settings-sub-transparency-policy");
+        let is_windows_backdrop = matches!(tier, OsTier::Windows11 | OsTier::Windows10);
+        let show_policy = (is_windows_backdrop && effective_backdrop != BackdropPreference::Solid)
+            || policy_highlighted;
         if show_policy {
+            let policy_desc = if is_windows_backdrop {
+                text(
+                    cx,
+                    "Follow Windows transparency effects, force translucency on, or keep solid.",
+                    "跟随 Windows 透明效果开关、强制开启透明或固定实色。",
+                )
+            } else {
+                text(
+                    cx,
+                    "Transparency policy applies on Windows only; this operating system follows system accessibility settings.",
+                    "透明效果策略仅在 Windows 上生效；当前操作系统直接遵循系统无障碍设置。",
+                )
+            };
             let policy_sub = expander_sub_row(
                 "settings-sub-transparency-policy",
                 text(cx, "Transparency policy", "透明效果策略"),
-                Some(
-                    text(
-                        cx,
-                        "Follow Windows transparency effects, force translucency on, or keep solid.",
-                        "跟随 Windows 透明效果开关、强制开启透明或固定实色。",
-                    )
-                    .into(),
-                ),
+                Some(policy_desc.into()),
                 should_wrap_card_control(
                     available_width - SUB_ROW_INDENT,
                     TRANSPARENCY_POLICY_WIDTH,
                 ),
-                self.settings_nav
-                    .is_highlighted("settings-sub-transparency-policy"),
-                self.transparency_policy_controls(cx),
+                policy_highlighted,
+                self.transparency_policy_controls(!is_windows_backdrop, cx),
                 cx,
             );
             sub_rows.push(self.with_reveal("settings-sub-transparency-policy", policy_sub));
@@ -593,9 +600,13 @@ impl Shell {
         self.with_reveal("settings-card-backdrop", card)
     }
 
-    fn transparency_policy_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn transparency_policy_controls(
+        &self,
+        force_disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let selected = material::preference(cx);
-        let disabled = !self.preferences_loaded || self.preferences_closing;
+        let disabled = force_disabled || !self.preferences_loaded || self.preferences_closing;
         let colors = cx.theme();
         let mut group = div()
             .id("settings-transparency")
@@ -1278,13 +1289,27 @@ fn backdrop_card_description(
     decision: Option<MaterialDecision>,
     oled_active: bool,
     cx: &App,
-) -> &'static str {
+) -> String {
     if oled_active {
         return text(
             cx,
             "OLED Pure Black automatically uses solid pure black while preserving your backdrop choice.",
             "OLED 纯黑主题会自动使用纯黑实色窗口，并保留你原本的材质选择。",
-        );
+        )
+        .to_owned();
+    }
+    // 任意系统条件强制覆盖为实色时（高对比度、禁用 DirectComposition、系统透明关闭等），
+    // 直接在折叠态卡片副标题诚实提示原因，无需展开才能看到。
+    if decision.is_some_and(|d| {
+        !d.uses_translucent_tokens
+            && (d.reason.overrides_preference()
+                || matches!(
+                    d.reason,
+                    MaterialReason::SystemTransparencyOff
+                        | MaterialReason::SystemTransparencyUnknown
+                ))
+    }) {
+        return transparency_status(decision, cx);
     }
     match tier {
         OsTier::Windows11 => text(
@@ -1294,33 +1319,14 @@ fn backdrop_card_description(
         ),
         OsTier::Windows10 => text(
             cx,
-            "Windows 10 defaults to Solid; Acrylic is opt-in (Mica requires Windows 11).",
-            "Windows 10 默认使用实色，可按需开启 Acrylic（Mica 需要 Windows 11）。",
+            "Windows 10 defaults to Solid; Acrylic is opt-in (main window only; menus and popups stay opaque; Mica requires Windows 11).",
+            "Windows 10 默认使用实色，可按需开启 Acrylic（仅作用于主窗口，弹层与菜单保持不透明；Mica 需要 Windows 11）。",
         ),
-        OsTier::MacOs => {
-            let reduced = decision.is_some_and(|d| {
-                matches!(
-                    d.reason,
-                    MaterialReason::ReduceTransparency
-                        | MaterialReason::HighContrast
-                        | MaterialReason::HighContrastUnknown
-                        | MaterialReason::SystemTransparencyUnknown
-                )
-            });
-            if reduced {
-                text(
-                    cx,
-                    "Reduce Transparency or Increase Contrast is active; using Solid background.",
-                    "系统已开启减弱透明度或增强对比度，当前已回退为实色背景。",
-                )
-            } else {
-                text(
-                    cx,
-                    "Choose macOS Vibrancy or Solid. Falls back to Solid under Reduce Transparency or Increase Contrast.",
-                    "选择 macOS 磨砂（Vibrancy）或实色背景。开启减弱透明度或增强对比度时自动回退实色。",
-                )
-            }
-        }
+        OsTier::MacOs => text(
+            cx,
+            "Choose macOS Vibrancy or Solid. Falls back to Solid under Reduce Transparency or Increase Contrast.",
+            "选择 macOS 磨砂（Vibrancy）或实色背景。开启减弱透明度或增强对比度时自动回退实色。",
+        ),
         OsTier::WindowsLegacy => text(
             cx,
             "This Windows version uses a solid window background only (native backdrop requires Windows 10 1809+).",
@@ -1332,6 +1338,7 @@ fn backdrop_card_description(
             "当前操作系统仅使用实色窗口背景。",
         ),
     }
+    .to_owned()
 }
 
 fn accent_swatch_id(preset: AccentPreset) -> &'static str {
@@ -1345,7 +1352,7 @@ fn accent_swatch_id(preset: AccentPreset) -> &'static str {
     }
 }
 
-fn accent_preset_label(preset: AccentPreset, cx: &App) -> &'static str {
+pub(super) fn accent_preset_label(preset: AccentPreset, cx: &App) -> &'static str {
     match preset {
         AccentPreset::Default => text(cx, "CCR Blue (Default)", "CCR 蓝（默认）"),
         AccentPreset::Terracotta => text(cx, "Terracotta", "陶土橙"),
