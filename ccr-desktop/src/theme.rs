@@ -308,9 +308,10 @@ impl Layers {
 
     /// The token chain a window with this material plan paints.
     pub fn for_plan(mode: ThemeMode, plan: MaterialPlan) -> Self {
-        match plan {
-            MaterialPlan::Mica => Self::mica(mode),
-            MaterialPlan::Opaque => Self::mica(mode).opaque(),
+        if plan.uses_translucent_tokens() {
+            Self::mica(mode)
+        } else {
+            Self::mica(mode).opaque()
         }
     }
 
@@ -547,7 +548,7 @@ pub fn nav_colors(cx: &App) -> NavColors {
     let window_bg = layers(cx).window_bg;
     let tint = |alpha| {
         let tint = Tint::new(primary, alpha);
-        if installed_plan(cx).is_mica() {
+        if installed_plan(cx).uses_translucent_tokens() {
             tint.color()
         } else {
             tint.over(window_bg).color()
@@ -697,12 +698,60 @@ pub const SHEET_EDGE: f32 = 1.;
 /// repeats the inner radius itself.
 pub const SHEET_CONTENT_RADIUS: f32 = SHEET_RADIUS - SHEET_EDGE;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preference {
     #[default]
     System,
     Light,
     Dark,
+    /// OLED pure-black dark theme (`theme = "black"`).
+    Black,
+}
+
+/// Curated accent presets (persisted as `"accent_preset"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccentPreset {
+    #[default]
+    Default,
+    Terracotta,
+    Emerald,
+    Violet,
+    Rose,
+    Graphite,
+}
+
+impl AccentPreset {
+    pub const ALL: [Self; 6] = [
+        Self::Default,
+        Self::Terracotta,
+        Self::Emerald,
+        Self::Violet,
+        Self::Rose,
+        Self::Graphite,
+    ];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Terracotta => "terracotta",
+            Self::Emerald => "emerald",
+            Self::Violet => "violet",
+            Self::Rose => "rose",
+            Self::Graphite => "graphite",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "default" => Some(Self::Default),
+            "terracotta" => Some(Self::Terracotta),
+            "emerald" => Some(Self::Emerald),
+            "violet" => Some(Self::Violet),
+            "rose" => Some(Self::Rose),
+            "graphite" => Some(Self::Graphite),
+            _ => None,
+        }
+    }
 }
 
 pub fn init(cx: &mut App) {
@@ -734,7 +783,7 @@ pub fn apply(preference: Preference, window: &mut Window, cx: &mut App) {
             Theme::global(cx).mode
         }
         Preference::Light => ThemeMode::Light,
-        Preference::Dark => ThemeMode::Dark,
+        Preference::Dark | Preference::Black => ThemeMode::Dark,
     };
     Theme::change(mode, Some(window), cx);
     // Mode selection reloads Kit's palette. Apply CCR in a separate update,
@@ -1416,14 +1465,24 @@ mod tests {
                 for plan in [MaterialPlan::Mica, MaterialPlan::Opaque] {
                     crate::material::install(
                         crate::material::MaterialDecision {
+                            tier: crate::material::OsTier::Windows11,
                             plan,
-                            reason: if plan.is_mica() {
+                            reason: if plan.uses_translucent_tokens() {
                                 crate::material::MaterialReason::AppOn
                             } else {
                                 crate::material::MaterialReason::AppOff
                             },
+                            requested: if plan.uses_translucent_tokens() {
+                                crate::material::BackdropPreference::Mica
+                            } else {
+                                crate::material::BackdropPreference::Solid
+                            },
+                            uses_transparent_root: plan.uses_transparent_root(),
+                            uses_translucent_tokens: plan.uses_translucent_tokens(),
+                            restore_default_corners: false,
+                            clear_dwm_backdrop: false,
                         },
-                        crate::material::TransparencyPreference::default(),
+                        crate::material::MaterialRequest::default(),
                         cx,
                     );
                     let expected = Layers::for_plan(mode, plan);

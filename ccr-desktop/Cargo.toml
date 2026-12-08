@@ -59,9 +59,21 @@ windows = { version = "=0.62.2", default-features = false, features = [
     "UI_ViewManagement",
 ] }
 # The window dark-mode writer reads the HWND through GPUI's `HasWindowHandle`
-# (DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)). Same 0.6.2 that
-# gpui-pre-windows already resolves; no new package.
+# (DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)). Same 0.62.2 / 0.6.2
+# already resolved in Cargo.lock; no new dependency family.
 raw-window-handle = "=0.6.2"
+
+# macOS accessibility & accent queries (NSWorkspace reduce-transparency /
+# increase-contrast / reduce-motion, NSColor.controlAccentColor). Reuses the
+# exact 0.3.2 version already locked by gpui-pre-macos 0.3.15.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+    "NSAccessibility",
+    "NSColor",
+    "NSColorSpace",
+    "NSWorkspace",
+    "objc2-core-foundation",
+] }
 
 [dev-dependencies]
 ccr-checkin = { path = "../crates/ccr-checkin", features = ["test-support"] }

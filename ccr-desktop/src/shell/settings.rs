@@ -826,8 +826,21 @@ fn transparency_status(decision: Option<MaterialDecision>, cx: &App) -> String {
     let Some(decision) = decision else {
         return solid.to_owned();
     };
-    if decision.plan.is_mica() {
-        return text(cx, "Current: Mica.", "当前：Mica 材质。").to_owned();
+    if decision.uses_translucent_tokens {
+        return match decision.plan {
+            material::MaterialPlan::Mica => text(cx, "Current: Mica.", "当前：Mica 材质。"),
+            material::MaterialPlan::MicaAlt => {
+                text(cx, "Current: Mica Alt.", "当前：Mica Alt 材质。")
+            }
+            material::MaterialPlan::Acrylic => {
+                text(cx, "Current: Acrylic.", "当前：Acrylic 材质。")
+            }
+            material::MaterialPlan::Vibrancy => {
+                text(cx, "Current: Vibrancy.", "当前：Vibrancy 磨砂材质。")
+            }
+            material::MaterialPlan::Opaque | material::MaterialPlan::SolidInstantMica => solid,
+        }
+        .to_owned();
     }
     let reason = decision.reason;
     match reason_detail(reason) {
@@ -849,7 +862,16 @@ fn transparency_status(decision: Option<MaterialDecision>, cx: &App) -> String {
 /// 不透明原因的说明文字（英文、中文）；用户自己的选择不需要额外说明。
 fn reason_detail(reason: MaterialReason) -> Option<(&'static str, &'static str)> {
     Some(match reason {
-        MaterialReason::AppOn | MaterialReason::SystemTransparencyOn | MaterialReason::AppOff => {
+        MaterialReason::AppOn
+        | MaterialReason::AppMica
+        | MaterialReason::AppMicaAlt
+        | MaterialReason::AppAcrylic
+        | MaterialReason::AppVibrancy
+        | MaterialReason::SystemTransparencyOn
+        | MaterialReason::AppOff
+        | MaterialReason::AppSolid
+        | MaterialReason::AppSolidClearType
+        | MaterialReason::IncompatibleBackdropFallback => {
             return None;
         }
         MaterialReason::SystemTransparencyOff => (
@@ -857,17 +879,28 @@ fn reason_detail(reason: MaterialReason) -> Option<(&'static str, &'static str)>
             "Windows 透明效果已关闭。",
         ),
         MaterialReason::SystemTransparencyUnknown => (
-            "The Windows transparency effects setting could not be read.",
-            "无法读取 Windows 透明效果设置。",
+            "The system transparency effects setting could not be read.",
+            "无法读取系统透明效果设置。",
         ),
-        MaterialReason::NotWindows => ("Mica requires Windows 11", "Mica 需要 Windows 11"),
+        MaterialReason::ReduceTransparency => (
+            "system Reduce Transparency is enabled",
+            "系统已开启减弱透明度",
+        ),
+        MaterialReason::OledPureBlack => (
+            "OLED Pure Black keeps the window solid black",
+            "OLED 纯黑主题固定使用纯黑实色窗口",
+        ),
+        MaterialReason::NotSupportedOs => (
+            "this operating system uses solid windows only",
+            "当前操作系统仅使用实色窗口",
+        ),
         MaterialReason::BuildUnknown => (
             "the Windows version could not be read",
             "无法读取 Windows 版本",
         ),
-        MaterialReason::BuildBelowMica => (
-            "Mica requires Windows 11 22H2 (build 22621) or later",
-            "Mica 需要 Windows 11 22H2（版本 22621）或更高版本",
+        MaterialReason::BuildBelowBackdrop => (
+            "native backdrop requires Windows 10 1809 (build 17763) or later",
+            "原生材质需要 Windows 10 1809（版本 17763）或更高版本",
         ),
         MaterialReason::HighContrastUnknown => (
             "the high contrast setting could not be read",

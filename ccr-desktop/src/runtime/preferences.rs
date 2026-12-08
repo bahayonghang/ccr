@@ -11,7 +11,11 @@ use ccr_app::runtime::{
 use ccr_core::core::AtomicWriter;
 
 use super::{ConfigSource, Services};
-use crate::{locales::Language, material::TransparencyPreference, theme::Preference};
+use crate::{
+    locales::Language,
+    material::{BackdropPreference, MaterialRequest, TransparencyPreference},
+    theme::{AccentPreset, Preference},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowPlacement {
@@ -95,10 +99,30 @@ pub struct DesktopPreferences {
     pub theme: Preference,
     /// In-app window transparency; missing or unknown values follow the system.
     pub transparency: TransparencyPreference,
+    /// Explicit cross-platform backdrop choice (`None` uses the host tier default).
+    pub backdrop: Option<BackdropPreference>,
+    /// Use an opaque swap chain on Windows 11 when Solid is active (ClearType mode).
+    pub solid_cleartype: bool,
+    /// Curated accent preset (`"default"` by default).
+    pub accent_preset: AccentPreset,
+    /// Whether to follow the OS accent color when it passes contrast guards.
+    pub accent_follow_os: bool,
     pub language: Language,
     pub confirm_quit: bool,
     pub window: Option<WindowPlacement>,
     pub typography: TypographyPreferences,
+}
+
+impl DesktopPreferences {
+    /// Material resolver request derived from the saved preferences.
+    pub fn material_request(&self) -> MaterialRequest {
+        MaterialRequest {
+            backdrop: self.backdrop,
+            transparency: self.transparency,
+            solid_cleartype: self.solid_cleartype,
+            oled_pure_black: self.theme == Preference::Black,
+        }
+    }
 }
 
 impl Default for DesktopPreferences {
@@ -108,6 +132,10 @@ impl Default for DesktopPreferences {
             environment: EnvironmentId::Local("local".into()),
             theme: Preference::Light,
             transparency: TransparencyPreference::FollowSystem,
+            backdrop: None,
+            solid_cleartype: false,
+            accent_preset: AccentPreset::Default,
+            accent_follow_os: false,
             language: Language::English,
             confirm_quit: true,
             window: None,
@@ -270,14 +298,46 @@ fn read(path: Option<&std::path::Path>) -> Result<DesktopPreferences, Preference
             Some("system") => Preference::System,
             Some("light") => Preference::Light,
             Some("dark") => Preference::Dark,
+            Some("black") => Preference::Black,
             _ => return Err(PreferencesError::Invalid),
         },
         // 旧文件没有该字段、或写入了更新版本的取值时，都回退为跟随系统，不判整个文件无效。
-        transparency: value
-            .get("transparency")
+        transparency: {
+            value
+                .get("transparency")
+                .and_then(|v| v.as_str())
+                .and_then(transparency_from_key)
+                .unwrap_or_default()
+        },
+        // 旧文件缺失 backdrop 时按旧版 transparency == "off" 平滑迁移至 Solid；未知新值安全降级为 None。
+        backdrop: match value.get("backdrop") {
+            Some(raw) => raw.as_str().and_then(BackdropPreference::from_key),
+            None => {
+                let legacy_transparency = value
+                    .get("transparency")
+                    .and_then(|v| v.as_str())
+                    .and_then(transparency_from_key)
+                    .unwrap_or_default();
+                if legacy_transparency == TransparencyPreference::Off {
+                    Some(BackdropPreference::Solid)
+                } else {
+                    None
+                }
+            }
+        },
+        solid_cleartype: value
+            .get("solid_cleartype")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        accent_preset: value
+            .get("accent_preset")
             .and_then(|v| v.as_str())
-            .and_then(transparency_from_key)
+            .and_then(AccentPreset::from_key)
             .unwrap_or_default(),
+        accent_follow_os: value
+            .get("accent_follow_os")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         language: match value.get("language").and_then(|v| v.as_str()) {
             Some("en") => Language::English,
             Some("zh") => Language::Chinese,
@@ -376,8 +436,17 @@ fn write(
             EnvironmentId::Ssh(_) | EnvironmentId::Wsl(_) => return Err(PreferencesError::Invalid),
         },
         "version": 1,
-        "theme": match preferences.theme { Preference::System => "system", Preference::Light => "light", Preference::Dark => "dark" },
+        "theme": match preferences.theme {
+            Preference::System => "system",
+            Preference::Light => "light",
+            Preference::Dark => "dark",
+            Preference::Black => "black",
+        },
         "transparency": transparency_key(preferences.transparency),
+        "backdrop": preferences.backdrop.map(BackdropPreference::key),
+        "solid_cleartype": preferences.solid_cleartype,
+        "accent_preset": preferences.accent_preset.key(),
+        "accent_follow_os": preferences.accent_follow_os,
         "language": match preferences.language { Language::English => "en", Language::Chinese => "zh" },
         "confirm_quit": preferences.confirm_quit,
         "ui_font": preferences.typography.ui_font,
@@ -450,6 +519,10 @@ mod tests {
             environment: EnvironmentId::Ssh("fixture-host".into()),
             theme: Preference::Dark,
             transparency: TransparencyPreference::Off,
+            backdrop: Some(BackdropPreference::Solid),
+            solid_cleartype: true,
+            accent_preset: AccentPreset::Emerald,
+            accent_follow_os: true,
             language: Language::Chinese,
             confirm_quit: false,
             window: Some(WindowPlacement {
@@ -590,6 +663,84 @@ mod tests {
             assert_eq!(raw["transparency"], stored);
             assert!(read(Some(&path)).unwrap() == selected, "{stored}");
         }
+    }
+
+    #[test]
+    fn oled_backdrop_migration_and_unknown_future_enums_degrade_safely() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("preferences.json");
+
+        // Legacy file with transparency="off" and no backdrop migrates to Some(Solid).
+        std::fs::write(
+            &path,
+            r#"{"version":1,"theme":"dark","transparency":"off","language":"zh","confirm_quit":false}"#,
+        )
+        .unwrap();
+        let migrated = read(Some(&path)).unwrap();
+        assert_eq!(migrated.transparency, TransparencyPreference::Off);
+        assert_eq!(migrated.backdrop, Some(BackdropPreference::Solid));
+        assert!(!migrated.solid_cleartype);
+        assert_eq!(migrated.accent_preset, AccentPreset::Default);
+        assert!(!migrated.accent_follow_os);
+
+        // Legacy file with transparency="on" or "system" leaves backdrop=None (host default).
+        for legacy_t in ["on", "system"] {
+            std::fs::write(
+                &path,
+                serde_json::json!({
+                    "version": 1, "theme": "light", "transparency": legacy_t,
+                    "language": "en", "confirm_quit": true,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let loaded = read(Some(&path)).unwrap();
+            assert_eq!(loaded.backdrop, None, "legacy transparency={legacy_t}");
+        }
+
+        // Future unknown enum values degrade safely without failing the whole file.
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "version": 1,
+                "theme": "black",
+                "transparency": "system",
+                "backdrop": "hyperglass_v2",
+                "solid_cleartype": "yes",
+                "accent_preset": "ultraviolet",
+                "accent_follow_os": 1,
+                "language": "zh",
+                "confirm_quit": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let future = read(Some(&path)).unwrap();
+        assert_eq!(future.theme, Preference::Black);
+        assert_eq!(future.backdrop, None);
+        assert!(!future.solid_cleartype);
+        assert_eq!(future.accent_preset, AccentPreset::Default);
+        assert!(!future.accent_follow_os);
+        assert!(future.material_request().oled_pure_black);
+
+        // Cross-OS backdrop value (e.g. "vibrancy") is preserved across read/write.
+        let cross_os = DesktopPreferences {
+            theme: Preference::Black,
+            backdrop: Some(BackdropPreference::Vibrancy),
+            solid_cleartype: true,
+            accent_preset: AccentPreset::Violet,
+            accent_follow_os: true,
+            ..DesktopPreferences::default()
+        };
+        write(Some(&path), &cross_os).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["theme"], "black");
+        assert_eq!(raw["backdrop"], "vibrancy");
+        assert_eq!(raw["solid_cleartype"], true);
+        assert_eq!(raw["accent_preset"], "violet");
+        assert_eq!(raw["accent_follow_os"], true);
+        assert!(read(Some(&path)).unwrap() == cross_os);
     }
 
     #[test]

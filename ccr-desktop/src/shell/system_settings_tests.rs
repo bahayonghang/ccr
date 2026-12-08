@@ -2,7 +2,7 @@
 
 use super::Shell;
 use crate::material::{
-    self, MaterialDecision, MaterialPlan, MaterialReason, SystemConditions, TransparencyPreference,
+    self, MaterialPlan, MaterialReason, PlatformKind, SystemConditions, TransparencyPreference,
 };
 use crate::runtime::preferences::DesktopPreferences;
 use crate::runtime::{Services, profiles::tests::fixture};
@@ -15,16 +15,14 @@ use std::{cell::RefCell, rc::Rc};
 /// 一台满足 Mica 门槛的 Windows 11；各步只改动被测的系统条件。
 fn host(transparency_effects: bool, high_contrast: bool) -> SystemConditions {
     SystemConditions {
-        windows: true,
+        platform: PlatformKind::Windows,
         os_build: Some(26100),
         high_contrast: Some(high_contrast),
         direct_composition_disabled: false,
         transparency_effects: Some(transparency_effects),
+        reduce_transparency: Some(!transparency_effects),
+        reduce_motion: Some(false),
     }
-}
-
-fn decided(plan: MaterialPlan, reason: MaterialReason) -> MaterialDecision {
-    MaterialDecision { plan, reason }
 }
 
 /// #324 复核 S1：窗口保持前台（不经过激活）时，系统设置变化也要重新查询并解析材质，
@@ -63,17 +61,16 @@ fn settings_change_requeries_and_re_resolves_the_material_while_the_window_stays
         .unwrap()
     });
     cx.run_until_parked();
-    let current = |cx: &mut TestAppContext| cx.update(|cx| material::state(cx).map(|s| s.decision));
+    let current = |cx: &mut TestAppContext| {
+        cx.update(|cx| material::state(cx).map(|s| (s.decision.plan, s.decision.reason)))
+    };
     assert_eq!(
         cx.update(|cx| material::preference(cx)),
         TransparencyPreference::FollowSystem
     );
     assert_eq!(
         current(cx),
-        Some(decided(
-            MaterialPlan::Opaque,
-            MaterialReason::SystemTransparencyOff
-        ))
+        Some((MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff))
     );
     let notifier = shell.read_with(cx, |shell, _| shell._system_settings.notifier());
 
@@ -85,10 +82,7 @@ fn settings_change_requeries_and_re_resolves_the_material_while_the_window_stays
     cx.run_until_parked();
     assert_eq!(
         current(cx),
-        Some(decided(
-            MaterialPlan::Mica,
-            MaterialReason::SystemTransparencyOn
-        ))
+        Some((MaterialPlan::Mica, MaterialReason::SystemTransparencyOn))
     );
     let settings_writes = writes
         .borrow()
@@ -112,7 +106,7 @@ fn settings_change_requeries_and_re_resolves_the_material_while_the_window_stays
     cx.run_until_parked();
     assert_eq!(
         current(cx),
-        Some(decided(MaterialPlan::Opaque, MaterialReason::HighContrast))
+        Some((MaterialPlan::Opaque, MaterialReason::HighContrast))
     );
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap();

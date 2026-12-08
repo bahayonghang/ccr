@@ -4365,7 +4365,7 @@ fn shaped_quad(
 
 #[gpui_kit::test]
 fn material_plan_drives_the_root_fill_and_keeps_kit_tokens_in_sync(cx: &mut TestAppContext) {
-    use ccr_gpui::material::{MaterialPlan, SystemConditions, TransparencyPreference};
+    use ccr_gpui::material::{MaterialPlan, MaterialRequest, PlatformKind, SystemConditions};
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
@@ -4376,15 +4376,17 @@ fn material_plan_drives_the_root_fill_and_keeps_kit_tokens_in_sync(cx: &mut Test
         let (handle, _) = cx.update(|cx| {
             ccr_gpui::material::use_fixed_system(
                 SystemConditions {
-                    windows: true,
+                    platform: PlatformKind::Windows,
                     os_build: Some(26100),
                     high_contrast: Some(false),
                     direct_composition_disabled: false,
                     transparency_effects: Some(transparency_effects),
+                    reduce_transparency: Some(!transparency_effects),
+                    reduce_motion: Some(false),
                 },
                 cx,
             );
-            ccr_gpui::material::prepare(TransparencyPreference::FollowSystem, cx);
+            ccr_gpui::material::prepare(MaterialRequest::default(), cx);
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
@@ -4443,15 +4445,16 @@ fn material_plan_drives_the_root_fill_and_keeps_kit_tokens_in_sync(cx: &mut Test
                     .collect();
                 let solid =
                     gpui_kit::Background::from(gpui_kit::Hsla::from(gpui_kit::rgb(window_bg)));
-                match plan {
-                    MaterialPlan::Opaque => assert!(
+                if plan.uses_transparent_root() {
+                    assert!(
+                        full_window.is_empty(),
+                        "{mode:?}: translucent root must stay clear, found {full_window:?}"
+                    );
+                } else {
+                    assert!(
                         full_window.iter().any(|quad| quad.background == solid),
                         "{mode:?}: opaque root must paint #{window_bg:06x}"
-                    ),
-                    MaterialPlan::Mica => assert!(
-                        full_window.is_empty(),
-                        "{mode:?}: Mica root must stay clear, found {full_window:?}"
-                    ),
+                    );
                 }
                 // Kit 单一 Theme 与 Base tokens 同步；中性层随链切换，阅读面与弹层始终不透明。
                 let theme = Theme::global(cx);
@@ -4535,19 +4538,20 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
     cx: &mut TestAppContext,
 ) {
     use ccr_gpui::material::{
-        self, MaterialDecision, MaterialPlan, MaterialReason, SystemConditions,
-        TransparencyPreference,
+        self, MaterialPlan, MaterialReason, PlatformKind, SystemConditions, TransparencyPreference,
     };
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
     // 固定一台满足 Mica 门槛的 Windows 11；各步只改动被测的系统条件，结果与宿主无关。
     let host = |transparency_effects, high_contrast| SystemConditions {
-        windows: true,
+        platform: PlatformKind::Windows,
         os_build: Some(26100),
         high_contrast: Some(high_contrast),
         direct_composition_disabled: false,
         transparency_effects: Some(transparency_effects),
+        reduce_transparency: Some(!transparency_effects),
+        reduce_motion: Some(false),
     };
     let (handle, _) = cx.update(|cx| {
         ccr_gpui::init_ui(cx);
@@ -4587,13 +4591,11 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
     let expect = |window: &mut gpui_kit::Window,
                   cx: &mut gpui_kit::App,
                   selected: &str,
-                  decision: MaterialDecision,
+                  expected: (MaterialPlan, MaterialReason),
                   status: &str| {
         window.render_frame(cx);
-        assert_eq!(
-            material::state(cx).map(|state| state.decision),
-            Some(decision)
-        );
+        let actual = material::state(cx).map(|state| state.decision);
+        assert_eq!(actual.map(|d| (d.plan, d.reason)), Some(expected));
         for id in ["transparency-system", "transparency-on", "transparency-off"] {
             assert_eq!(window.find(id).checked(), Some(id == selected), "{id}");
         }
@@ -4603,8 +4605,11 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             gpui_kit::base::Theme::global(cx).tokens.colors,
             theme.semantic_tokens().colors
         );
-        if decision.plan.is_mica() {
-            assert!(fills.is_empty(), "Mica root must stay clear: {fills:?}");
+        if expected.0.uses_translucent_tokens() {
+            assert!(
+                fills.is_empty(),
+                "translucent root must stay clear: {fills:?}"
+            );
             assert!(theme.muted.a < 1. && theme.secondary.a < 1.);
         } else {
             assert!(fills.contains(&solid), "opaque root must paint window-bg");
@@ -4619,7 +4624,6 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             .to_owned();
         assert!(label.contains(status), "{label:?} lacks {status:?}");
     };
-    let decided = |plan, reason| MaterialDecision { plan, reason };
     cx.update_window(handle, |_, window, cx| {
         window.click("settings-nav-appearance", cx);
         click_setting(window, "settings-ui-larger", cx);
@@ -4627,7 +4631,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             window,
             cx,
             "transparency-system",
-            decided(MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
+            (MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
             "Windows transparency effects are off",
         );
         click_setting(window, "transparency-on", cx);
@@ -4635,7 +4639,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             window,
             cx,
             "transparency-on",
-            decided(MaterialPlan::Mica, MaterialReason::AppOn),
+            (MaterialPlan::Mica, MaterialReason::AppOn),
             "Mica",
         );
         click_setting(window, "transparency-off", cx);
@@ -4643,7 +4647,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             window,
             cx,
             "transparency-off",
-            decided(MaterialPlan::Opaque, MaterialReason::AppOff),
+            (MaterialPlan::SolidInstantMica, MaterialReason::AppOff),
             "solid background",
         );
         click_setting(window, "transparency-system", cx);
@@ -4651,7 +4655,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             window,
             cx,
             "transparency-system",
-            decided(MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
+            (MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
             "Windows transparency effects are off",
         );
         // 系统透明效果在外部被打开：下一次窗口激活时重新查询并切到 Mica。
@@ -4664,7 +4668,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             window,
             cx,
             "transparency-system",
-            decided(MaterialPlan::Mica, MaterialReason::SystemTransparencyOn),
+            (MaterialPlan::Mica, MaterialReason::SystemTransparencyOn),
             "Mica",
         );
         material::use_fixed_system(host(true, true), cx);
@@ -4677,7 +4681,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             window,
             cx,
             "transparency-system",
-            decided(MaterialPlan::Opaque, MaterialReason::HighContrast),
+            (MaterialPlan::Opaque, MaterialReason::HighContrast),
             "high contrast is on",
         );
         click_setting(window, "transparency-on", cx);
@@ -4685,7 +4689,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             window,
             cx,
             "transparency-on",
-            decided(MaterialPlan::Opaque, MaterialReason::HighContrast),
+            (MaterialPlan::Opaque, MaterialReason::HighContrast),
             "high contrast is on",
         );
         // 主题切换不重置透明效果偏好。

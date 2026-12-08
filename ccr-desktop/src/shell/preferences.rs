@@ -98,14 +98,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let material_request = value.material_request();
         self.preference = value.theme;
+        self.accent_preset = value.accent_preset;
+        self.accent_follow_os = value.accent_follow_os;
         self.settings_nav.active = value.settings_tab;
         self.typography = value.typography;
         self.close_guard.confirm.set(value.confirm_quit);
         cx.set_global(value.language);
         theme::apply(value.theme, window, cx);
         // 只在解析结果变化时切换窗口背景；重装 token 链后再恢复字体与字号。
-        material::refresh(value.transparency, window, cx);
+        material::refresh(material_request, window, cx);
         theme::apply_typography(&self.typography, cx);
         self.settings_nav.sync_fonts(cx);
         // Menu labels follow the same language owner as the window.
@@ -166,11 +169,16 @@ impl Shell {
     }
 
     pub(super) fn preference_snapshot(&self, cx: &Context<Self>) -> DesktopPreferences {
+        let current_material = material::request(cx);
         DesktopPreferences {
             settings_tab: self.settings_nav.active,
             environment: self.active_environment.id.clone(),
             theme: self.preference,
-            transparency: material::preference(cx),
+            transparency: current_material.transparency,
+            backdrop: current_material.backdrop,
+            solid_cleartype: current_material.solid_cleartype,
+            accent_preset: self.accent_preset,
+            accent_follow_os: self.accent_follow_os,
             language: *cx.global::<Language>(),
             confirm_quit: self.close_guard.confirm.get(),
             window: self.window_placement,
@@ -197,12 +205,15 @@ impl Shell {
     /// 窗口激活或系统设置变化后重新查询高对比度与系统透明效果，并按当前偏好重新解析。
     pub(super) fn requery_material(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = material::state(cx);
-        material::refresh(material::preference(cx), window, cx);
+        material::refresh(material::request(cx), window, cx);
         let after = material::state(cx);
         if after == before {
             return;
         }
-        if before.map(|state| state.decision.plan) != after.map(|state| state.decision.plan) {
+        if before.map(|state| state.decision.uses_translucent_tokens)
+            != after.map(|state| state.decision.uses_translucent_tokens)
+            || before.map(|state| state.decision.plan) != after.map(|state| state.decision.plan)
+        {
             // token 链重装会写回默认字体与字号。
             theme::apply_typography(&self.typography, cx);
         }
