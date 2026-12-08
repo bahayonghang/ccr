@@ -7,7 +7,8 @@
 - **主机**：Windows 11 (`10.0` build `26300`)，主显示器 `120 DPI`（`125%` 缩放）。
 - **宿主系统条件（全程只读查询，未改动任何系统设置）**：系统深色（`systemDark = true`）、透明效果开启（`AdvancedEffectsEnabled = true`）、高对比度关闭（`SPI_GETHIGHCONTRAST = false`）、客户端区域动画关闭（`SPI_GETCLIENTAREAANIMATION = false`）、系统强调色 `#E2241A`。
 - **被测 release 二进制**：
-  - 终版（含 `3a708c1f` Acrylic → Mica 残留合成属性修复）：`ccr-gpui.exe` SHA-256 `639e77f3782506dd3e2906ef0cdbe51b15163f86cc10761d9987586e540d6613`；
+  - 评审返修终版（`just gpui-ci` 全绿，含生命周期/守卫/边界修复）：`ccr-gpui.exe` SHA-256 `87ba7a895b73af24ad1caab298baa4f442dc433ecc6760dc0ad301fd4b703b0e`；
+  - 截图验收终版（含 `3a708c1f` Acrylic → Mica 残留合成属性修复，14/14 视觉复核 PASS）：`ccr-gpui.exe` SHA-256 `639e77f3782506dd3e2906ef0cdbe51b15163f86cc10761d9987586e540d6613`；
   - 首轮采集（用于全矩阵及发现缺陷对照）：`ccr-gpui.exe` SHA-256 `3d5b5709a55749f7b3f4299d381ca4306c782df729d49c72158a6dfe720a3037`。
 - **数据隔离**：全部采集使用系统临时目录中的独立合成 fixture（`--fixture-profiles` / `--fixture-registry` 与独立 `desktop-gpui/preferences.json`，`confirm_quit = false`），不读取或修改真实用户配置；全部采集脚本存放于仓库外临时目录，每次运行以 `WM_CLOSE` 正常退出（退出码 `0`）。
 - **桌面隔离说明（重要诚实边界）**：本会话终端运行于隔离沙箱桌面（非用户交互 `Default` 桌面），遵守安全边界铁律未跨桌面越权；因此跨桌面 `BitBlt` / `GetForegroundWindow()` 返回 `ERROR_ACCESS_DENIED (5)` / `0`。本报告中全部 Windows 11 原生截图均通过 `PER_MONITOR_AWARE_V2` 宿主调用 `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT = 2)` 捕获，配合真实 `DwmGetWindowAttribute`（attr 20 / 38 / 33）、`UIAutomationClient`（`FromHandle`）与系统 ETW `Microsoft-Windows-DXGI` 完成验收；用户交互 `Default` 桌面上的真前台无遮挡桌面合成器 `BitBlt` 采样如实列入第 6 节「未实测项」。
@@ -81,7 +82,8 @@
 ## 6. 未实测项（诚实边界，不宣称已验证）
 
 - **交互 `Default` 桌面真前台 `BitBlt` 合成截屏**：因沙箱隔离桌面边界无法直接对用户交互桌面抓屏，本轮使用 `PrintWindow(PW_RENDERFULLCONTENT=2)` + `DwmGetWindowAttribute` + DXGI ETW 完成验证；跨桌面实时壁纸透出（尤其是 Acrylic 实时模糊透出用户真实壁纸）与前台焦点遮挡检查仍记为未实测。
-- **macOS 实机渲染**：`NSVisualEffectView` Vibrancy、macOS `NSWorkspace` 减弱透明度 / 增加对比度 / 减弱动态实机回调与 VoiceOver 无障碍读屏。
+- **设置卡片窄窗控件自动折行原生截图**：`< 120px` 剩余文字宽度自动折行逻辑已由无头 UI 测试（`src/shell/settings/controls.rs`）验证；在最小支持窗口 `960×640` 下，折叠 `56px` 导航条后右侧内容区宽 `671px`（大于最宽字体卡片的 `618px` 折行阈值），故 `trackA-960-*.webp` 保持单行排布、未触发折行截图。
+- **macOS 实机渲染**：`NSVisualEffectView` Vibrancy、macOS `NSWorkspace` 减弱透明度 / 增加对比度 / 减弱动态实机回调、`NSColor.controlAccentColor` 按应用明暗极性（`NSAppearance`）解析与 VoiceOver 无障碍读屏。
 - **真实 Windows 10 发行版（`17763 <= build < 22621`）**：仅由单元测试与纯函数矩阵覆盖，未在真 Windows 10 主机实测 release 构建。
 - **Linux 实机渲染**：仅由条件编译与纯函数矩阵覆盖，未在 Linux Wayland/X11 实机运行。
 - **实时修改系统设置开关**：系统高对比度开启、系统透明效果关闭、系统浅色模式、系统减弱动态运行中切换（均需改动宿主 Windows 设置，未获授权）。
