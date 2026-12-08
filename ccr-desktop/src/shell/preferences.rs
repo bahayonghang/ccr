@@ -106,6 +106,7 @@ impl Shell {
         self.typography = value.typography;
         self.close_guard.confirm.set(value.confirm_quit);
         cx.set_global(value.language);
+        theme::set_accent_preference(value.accent_preset, value.accent_follow_os, cx);
         theme::apply(value.theme, window, cx);
         // 只在解析结果变化时切换窗口背景；重装 token 链后再恢复字体与字号。
         material::refresh(material_request, window, cx);
@@ -202,17 +203,21 @@ impl Shell {
         );
     }
 
-    /// 窗口激活或系统设置变化后重新查询高对比度与系统透明效果，并按当前偏好重新解析。
+    /// 窗口激活或系统设置变化后重新查询高对比度、系统透明效果与系统强调色，并按当前偏好重新解析。
     pub(super) fn requery_material(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = material::state(cx);
+        let before_accent = theme::accent_resolution(cx);
         material::refresh(material::request(cx), window, cx);
+        theme::refresh_os_accent(cx);
         let after = material::state(cx);
-        if after == before {
+        let after_accent = theme::accent_resolution(cx);
+        if after == before && after_accent == before_accent {
             return;
         }
         if before.map(|state| state.decision.uses_translucent_tokens)
             != after.map(|state| state.decision.uses_translucent_tokens)
             || before.map(|state| state.decision.plan) != after.map(|state| state.decision.plan)
+            || after_accent != before_accent
         {
             // token 链重装会写回默认字体与字号。
             theme::apply_typography(&self.typography, cx);

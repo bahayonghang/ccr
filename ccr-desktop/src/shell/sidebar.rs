@@ -246,6 +246,7 @@ fn nav_button(
     let colors = cx.theme();
     let settings = destination == Destination::Settings;
     let nav = theme::nav_colors(cx);
+    let _ = nav;
     let (icon_ink, icon_hover) = nav_icon_colors(destination, selected, cx);
     let mut copy = div()
         .flex_1()
@@ -255,10 +256,10 @@ fn nav_button(
         .gap(px(3.))
         .child(div().text_ellipsis().child(text(cx, en, zh)));
     if settings {
-        let mode = if colors.mode.is_dark() {
-            text(cx, "Dark", "深色")
-        } else {
-            text(cx, "Light", "浅色")
+        let mode = match theme::color_scheme(cx) {
+            theme::ColorScheme::Oled => text(cx, "OLED", "纯黑"),
+            theme::ColorScheme::Dark => text(cx, "Dark", "深色"),
+            theme::ColorScheme::Light => text(cx, "Light", "浅色"),
         };
         let summary = format!("{mode} · {}", text(cx, "English", "中文"));
         copy = copy.child(
@@ -272,7 +273,8 @@ fn nav_button(
                 .child(summary),
         );
     }
-    gpui_kit::base::Button::new(id)
+    let row_style = super::nav_indicator::row_style(cx);
+    let mut button = gpui_kit::base::Button::new(id)
         .accessibility_label(text(cx, en, zh))
         .aria_toggled(if selected {
             gpui_kit::accesskit::Toggled::True
@@ -280,6 +282,7 @@ fn nav_button(
             gpui_kit::accesskit::Toggled::False
         })
         .group(id)
+        .relative()
         .w_full()
         .flex_shrink_0()
         .h(theme::text_size(if settings {
@@ -288,24 +291,40 @@ fn nav_button(
             theme::NAV_ROW_HEIGHT
         }))
         .px(px(theme::CONTROL_GAP))
-        .rounded(px(theme::PILL_RADIUS))
+        .rounded(px(super::nav_indicator::NAV_SELECTION_RADIUS))
         // 2px 透明边框只为键盘焦点环预留位置，选中态不画边框。
         .border_2()
         .border_color(gpui_kit::transparent_black())
         .bg(if selected {
-            nav.selected
+            row_style.selected
         } else {
             gpui_kit::transparent_black()
         })
-        .text_color(if selected {
-            colors.primary
+        .text_color(colors.sidebar_foreground)
+        .font_weight(if selected {
+            gpui_kit::FontWeight::SEMIBOLD
         } else {
-            colors.sidebar_foreground
+            gpui_kit::FontWeight::NORMAL
         })
-        .font_weight(gpui_kit::FontWeight::MEDIUM)
-        .hover(|style| style.bg(if selected { nav.selected } else { nav.hover }))
-        .active(|style| style.bg(if selected { nav.selected } else { nav.pressed }))
-        .focus_visible(|style| style.border_color(colors.ring))
+        .hover(move |style| {
+            style.bg(if selected {
+                row_style.selected
+            } else {
+                row_style.hover
+            })
+        })
+        .active(move |style| {
+            style.bg(if selected {
+                row_style.selected
+            } else {
+                row_style.pressed
+            })
+        })
+        .focus_visible(|style| style.border_color(colors.ring));
+    if selected {
+        button = button.child(super::nav_indicator::left_pill(cx));
+    }
+    button
         .child(
             div()
                 .id(gpui_kit::SharedString::from(format!("{id}-content")))
@@ -346,7 +365,7 @@ fn section_title_label(
         .id(id)
         .line_height(gpui_kit::relative(1.))
         .text_size(crate::theme::text_size(theme::META_SIZE))
-        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .font_weight(gpui_kit::FontWeight::NORMAL)
         .text_color(cx.theme().muted_foreground)
         .child(label)
 }
@@ -482,7 +501,20 @@ mod tests {
                         quad.bounds == claude_bounds
                             && quad.background == gpui_kit::Background::from(nav.selected)
                     }),
-                    "missing tonal tint on selected sidebar row"
+                    "missing neutral selection fill on selected sidebar row"
+                );
+                // 选中项左侧绘出 3px 宽圆角强调色竖条。
+                let accent = gpui_kit::Background::from(cx.theme().primary);
+                let pill_w =
+                    crate::shell::nav_indicator::NAV_INDICATOR_WIDTH * window.scale_factor();
+                assert!(
+                    quads.iter().any(|quad| {
+                        quad.background == accent
+                            && (quad.bounds.size.width.as_f32() - pill_w).abs() <= 0.5
+                            && quad.bounds.origin.y.as_f32() >= claude_bounds.origin.y.as_f32()
+                            && quad.bounds.bottom().as_f32() <= claude_bounds.bottom().as_f32()
+                    }),
+                    "missing 3px left accent indicator pill on selected sidebar row"
                 );
                 assert!(
                     !quads.iter().any(|quad| {
@@ -546,7 +578,7 @@ mod tests {
                         theme::META_SIZE
                     )))
                 );
-                assert_eq!(style.text.font_weight, Some(gpui_kit::FontWeight::MEDIUM));
+                assert_eq!(style.text.font_weight, Some(gpui_kit::FontWeight::NORMAL));
                 assert_eq!(style.text.color, Some(expected_muted));
                 assert!(style.background.is_none());
                 assert!(style.box_shadow.is_none());

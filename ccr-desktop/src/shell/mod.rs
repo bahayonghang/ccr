@@ -9,6 +9,7 @@ mod environment;
 pub(crate) mod flat_tooltip;
 mod flyout;
 mod font_picker;
+pub(super) mod nav_indicator;
 mod navigation_guard;
 pub(crate) mod page_header;
 mod platform_navigation;
