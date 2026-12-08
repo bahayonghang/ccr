@@ -405,12 +405,12 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
         window.press("enter", cx);
         assert_eq!(window.find("settings-nav-workbench").checked(), Some(true));
         window.press("tab", cx);
-        assert_eq!(window.find("close-confirm").focused(), Some(true));
+        assert_eq!(window.find("settings-close-select").focused(), Some(true));
         for (nav, page, first_option) in [
             (
                 "settings-nav-workbench",
                 "settings-page-workbench",
-                "close-confirm",
+                "settings-close-select",
             ),
             (
                 "settings-nav-diagnostics",

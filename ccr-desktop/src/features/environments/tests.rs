@@ -311,7 +311,7 @@ async fn settings_shows_the_local_desktop_without_a_sample_distro(cx: &mut TestA
     .unwrap_or_else(|error| panic!("{error}"));
     cx.wait_for(handle, Duration::from_secs(5), |window, _| {
         window
-            .try_find("language-zh")
+            .try_find("settings-language-select")
             .is_some_and(|button| button.disabled() != Some(true))
     })
     .await;
@@ -336,13 +336,35 @@ async fn settings_shows_the_local_desktop_without_a_sample_distro(cx: &mut TestA
                 .contains("A system notification can be posted. Delivery is not confirmed.")
         );
         window.click("settings-nav-appearance", cx);
+        window.render_frame(cx);
+        window.scroll(
+            "settings-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-1000.))),
+            cx,
+        );
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        window.click("settings-language-select", cx);
+        window.render_frame(cx);
         window.click("language-zh", cx);
+        window.render_frame(cx);
         window.click("settings-nav-environment", cx);
         assert!(labels(window).contains(&local_line(true, os)));
         assert!(labels(window).contains(ssh_trust_line(true)));
         assert!(!labels(window).contains(ssh_trust_line(false)));
         window.click("settings-nav-appearance", cx);
+        window.render_frame(cx);
+        window.scroll(
+            "settings-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-1000.))),
+            cx,
+        );
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        window.click("settings-language-select", cx);
+        window.render_frame(cx);
         window.click("language-en", cx);
+        window.render_frame(cx);
         window.click("settings-nav-diagnostics", cx);
         window.click("env-notify", cx);
         assert!(labels(window).contains("Notification request posted. Delivery is not confirmed."));

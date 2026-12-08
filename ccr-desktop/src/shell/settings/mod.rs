@@ -1004,22 +1004,6 @@ impl Shell {
         container
     }
 
-    pub(super) fn option(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        selected: bool,
-        cx: &Context<Self>,
-    ) -> Control {
-        control(id, label, selected, cx)
-            .min_w(px(120.))
-            .h(px(44.))
-            .disabled(!self.preferences_loaded || self.preferences_closing)
-            .child(div().w(px(16.)).flex_shrink_0().when(selected, |el| {
-                el.child(Icon::new(IconName::Check).size(px(16.)))
-            }))
-    }
-
     fn preference_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (status, retry_label) = match (self.preferences_failed, self.preferences_loaded) {
             (true, true) => (
@@ -1085,18 +1069,6 @@ pub(super) fn badge_heading(title: &'static str, cx: &App) -> Div {
     badge::section_heading(title, None, cx)
 }
 
-pub(super) fn choice_row() -> Div {
-    div().flex().flex_wrap().gap(px(theme::CONTROL_GAP))
-}
-
-pub(super) fn hint(label: &'static str, cx: &App) -> Div {
-    div()
-        .text_color(cx.theme().muted_foreground)
-        .text_size(crate::theme::text_size(theme::META_SIZE))
-        .font_weight(FontWeight::NORMAL)
-        .child(label)
-}
-
 /// 外观/工作台选项的填充、墨水与字重（仅用 400 / 600）。
 pub(super) struct ChoiceFill {
     pub(super) rest: Hsla,
@@ -1125,32 +1097,6 @@ pub(super) fn choice_fill(selected: bool, cx: &App) -> ChoiceFill {
             weight: FontWeight::NORMAL,
         }
     }
-}
-
-fn control(id: &'static str, label: &'static str, selected: bool, cx: &App) -> Control {
-    let colors = cx.theme();
-    let fill = choice_fill(selected, cx);
-    Control::new(id)
-        .accessibility_label(label)
-        .aria_toggled(if selected {
-            Toggled::True
-        } else {
-            Toggled::False
-        })
-        .flex()
-        .items_center()
-        .justify_start()
-        .gap(px(theme::CONTROL_GAP))
-        .px(px(theme::SECTION_GAP))
-        .rounded(px(theme::INPUT_RADIUS))
-        .border_1()
-        .border_color(colors.input)
-        .bg(fill.rest)
-        .text_color(fill.ink)
-        .font_weight(fill.weight)
-        .hover(move |s| s.bg(fill.hover))
-        .active(move |s| s.bg(fill.pressed))
-        .focus_visible(|s| s.border_2().border_color(colors.ring))
 }
 
 #[cfg(test)]

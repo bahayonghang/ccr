@@ -116,7 +116,7 @@ fn quit_action_and_saved_preferences_share_the_window_close_policy(cx: &mut Test
             } else {
                 "initial preferences load"
             },
-            |window| window.find("theme-dark").disabled() != Some(true),
+            |window| window.find("settings-theme-select").disabled() != Some(true),
         );
         if !reopened {
             cx.update_window(handle, |_, window, cx| {
@@ -149,14 +149,20 @@ fn quit_action_and_saved_preferences_share_the_window_close_policy(cx: &mut Test
             });
             cx.update_window(handle, |_, window, cx| {
                 // Rapid preference changes are immediate and serialize on disk.
+                window.click("settings-theme-select", cx);
+                window.render_frame(cx);
                 window.click("theme-dark", cx);
+                window.render_frame(cx);
                 assert_eq!(
                     gpui_kit::component::Theme::global(cx).mode,
                     gpui_kit::component::ThemeMode::Dark,
                     "the theme click must reach the preference control"
                 );
-                reveal_setting(window,"language-zh",cx);
+                reveal_setting(window, "settings-language-select", cx);
+                window.click("settings-language-select", cx);
+                window.render_frame(cx);
                 window.click("language-zh", cx);
+                window.render_frame(cx);
                 window.click("settings-nav-workbench", cx);
                 assert!(matches!(
                     cx.global::<crate::locales::Language>(),
@@ -268,12 +274,19 @@ async fn window_bounds_are_saved_before_close_and_restored_by_the_launch_path(
         );
         window.render_frame(cx);
         window.click("nav-settings", cx);
+        window.render_frame(cx);
+        window.click("settings-theme-select", cx);
+        window.render_frame(cx);
         window.click("theme-dark", cx);
+        window.render_frame(cx);
         window.click("settings-nav-appearance", cx);
         window.render_frame(cx);
-        assert!(window.find("language-zh").visible());
-        reveal_setting(window, "language-zh", cx);
+        reveal_setting(window, "settings-language-select", cx);
+        assert!(window.find("settings-language-select").visible());
+        window.click("settings-language-select", cx);
+        window.render_frame(cx);
         window.click("language-zh", cx);
+        window.render_frame(cx);
         window.click("settings-nav-workbench", cx);
     })
     .unwrap();
@@ -405,8 +418,13 @@ async fn preference_retry_recovers_the_failed_read_or_write(cx: &mut TestAppCont
     })
     .await;
     std::fs::write(&path, b"{broken").unwrap();
-    cx.update_window(handle, |_, window, cx| window.click("theme-dark", cx))
-        .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-theme-select", cx);
+        window.render_frame(cx);
+        window.click("theme-dark", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
     wait_for(cx, handle, "failed save", |w| {
         w.try_find("preferences-retry").is_some()
     });
@@ -414,7 +432,7 @@ async fn preference_retry_recovers_the_failed_read_or_write(cx: &mut TestAppCont
     std::fs::write(&path, saved_light).unwrap();
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(window.find("preferences-retry").label(), Some("Retry save"));
-        assert_eq!(window.find("theme-dark").checked(), Some(true));
+        assert_eq!(window.find("settings-theme-select").value(), Some("Dark"));
         window.click("preferences-retry", cx);
     })
     .unwrap();
@@ -460,7 +478,9 @@ async fn corrupt_launch_preferences_remain_visible_and_are_not_replaced_on_quit(
         // The kit does not expose a disabled flag for every button snapshot.
         // Exercise the actual control instead: unreadable prefs cannot be
         // replaced by selecting a theme over default values.
-        window.click("theme-dark", cx);
+        window.click("settings-theme-select", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("theme-dark").is_none());
         assert!(shell.read(cx).preference == crate::theme::Preference::Light);
         assert_eq!(shell.read(cx).preferences_generation, 0);
         window.dispatch_action(Box::new(super::close::Quit), cx);
@@ -520,7 +540,7 @@ fn close_request_requires_confirmation_and_cancel_preserves_window(cx: &mut Test
         })
         .unwrap();
         wait_for(cx, handle, "close policy preferences load", |window| {
-            window.find("theme-dark").disabled() != Some(true)
+            window.find("settings-theme-select").disabled() != Some(true)
         });
         let mut visual = VisualTestContext::from_window(handle, cx);
         visual.update(|_, cx| cx.set_global(language));
@@ -772,7 +792,7 @@ fn quit_dialog_opens_without_an_opacity_fade_over_the_scrim(cx: &mut TestAppCont
     .unwrap();
     wait_for(cx, handle, "preferences loaded", |window| {
         window
-            .try_find("theme-dark")
+            .try_find("settings-theme-select")
             .is_some_and(|node| node.disabled() != Some(true))
     });
     let surfaces = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
