@@ -1,3 +1,5 @@
+pub mod controls;
+
 use super::{
     Destination, Lens, Shell,
     font_picker::{FontPickers, FontSlot},

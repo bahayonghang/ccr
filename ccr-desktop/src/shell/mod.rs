@@ -15,7 +15,7 @@ pub(crate) mod page_header;
 mod platform_navigation;
 mod preferences;
 pub(crate) mod semantics;
-mod settings;
+pub mod settings;
 mod sidebar;
 mod status;
 #[cfg(test)]
