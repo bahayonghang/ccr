@@ -734,6 +734,11 @@ pub fn refresh(
         }
         let next_bg = window_background(decision.plan);
         if next_bg != window_background(previous) {
+            // Leaving Acrylic (`Blurred`) on Windows leaves `ACCENT_ENABLE_ACRYLICBLURBEHIND`
+            // active unless GPUI's `Opaque` branch runs `ACCENT_DISABLED` before DWM Mica/MicaAlt.
+            if leaving_acrylic_needs_opaque_reset(previous, next_bg) {
+                window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+            }
             window.set_background_appearance(next_bg);
         }
         if decision.restore_default_corners {
@@ -742,6 +747,17 @@ pub fn refresh(
         window.refresh();
     }
     decision
+}
+
+/// Whether leaving `previous` for `next_bg` must first clear Windows's
+/// `ACCENT_ENABLE_ACRYLICBLURBEHIND` via GPUI's `Opaque` (`ACCENT_DISABLED`) branch
+/// so DWM `MicaBackdrop` / `MicaAltBackdrop` is not masked by stale black acrylic.
+pub(crate) const fn leaving_acrylic_needs_opaque_reset(
+    previous: MaterialPlan,
+    next_bg: WindowBackgroundAppearance,
+) -> bool {
+    matches!(previous, MaterialPlan::Acrylic)
+        && !matches!(next_bg, WindowBackgroundAppearance::Opaque)
 }
 
 #[cfg(test)]
@@ -1304,5 +1320,25 @@ mod tests {
             window.remove_window();
         })
         .unwrap_or_else(|e| panic!("transition: {e}"));
+    }
+
+    #[test]
+    fn leaving_acrylic_to_mica_family_resets_accent_via_opaque_first() {
+        assert!(super::leaving_acrylic_needs_opaque_reset(
+            MaterialPlan::Acrylic,
+            WindowBackgroundAppearance::MicaBackdrop
+        ));
+        assert!(super::leaving_acrylic_needs_opaque_reset(
+            MaterialPlan::Acrylic,
+            WindowBackgroundAppearance::MicaAltBackdrop
+        ));
+        assert!(!super::leaving_acrylic_needs_opaque_reset(
+            MaterialPlan::Acrylic,
+            WindowBackgroundAppearance::Opaque
+        ));
+        assert!(!super::leaving_acrylic_needs_opaque_reset(
+            MaterialPlan::Mica,
+            WindowBackgroundAppearance::MicaAltBackdrop
+        ));
     }
 }
