@@ -111,7 +111,7 @@ fn shell_writes_the_app_mode_before_the_first_frame_and_at_every_moment(cx: &mut
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window
-                    .try_find("theme-light")
+                    .try_find("settings-theme-select")
                     .is_some_and(|node| node.disabled() != Some(true))
             })
             .unwrap();
@@ -126,10 +126,17 @@ fn shell_writes_the_app_mode_before_the_first_frame_and_at_every_moment(cx: &mut
     for (id, dark) in [
         ("theme-light", false),
         ("theme-dark", true),
+        ("theme-black", true),
         ("theme-system", false),
     ] {
-        cx.update_window(handle, |_, window, cx| window.click(id, cx))
-            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.click("settings-theme-select", cx);
+            window.render_frame(cx);
+            drain(&log);
+            window.click(id, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
         let writes = drain(&log);
         assert_eq!(
             writes.last(),

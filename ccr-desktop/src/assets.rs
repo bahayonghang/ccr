@@ -7,8 +7,19 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, SharedString};
 
-// 默认包之外、源码里用到的图标：透明效果“开启”、设置“执行环境”tab、任务页锁定与帮助。
-gpui_kit::assets::icon_assets!(ExtraIcons, [CircleQuestionMark, Layers, Lock, Server]);
+// 默认包之外、源码里用到的图标：透明效果、设置分页、外观卡与任务页锁定/帮助。
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        CircleQuestionMark,
+        Layers,
+        Lock,
+        Palette,
+        RotateCcw,
+        Server,
+        Type
+    ]
+);
 
 /// The asset source registered on the application: the Kit default component
 /// icons plus the extra icons this app selects.

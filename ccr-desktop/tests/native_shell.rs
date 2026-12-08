@@ -45,7 +45,7 @@ fn wait_for_preferences(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHand
         let ready = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                window.find("theme-dark").disabled() != Some(true)
+                window.find("settings-theme-select").disabled() != Some(true)
             })
             .unwrap_or_else(|error| panic!("preferences: {error}"));
         if ready {
@@ -55,6 +55,18 @@ fn wait_for_preferences(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHand
         cx.executor().advance_clock(Duration::from_millis(10));
         std::thread::yield_now();
     }
+}
+
+fn select_dropdown(
+    window: &mut gpui_kit::Window,
+    trigger: &'static str,
+    option: &'static str,
+    cx: &mut gpui_kit::App,
+) {
+    window.click(trigger, cx);
+    window.render_frame(cx);
+    window.click(option, cx);
+    window.render_frame(cx);
 }
 
 #[gpui_kit::test]
@@ -128,7 +140,7 @@ async fn font_controls_select_independent_families_and_sizes_and_restore_after_r
             ("theme-system", None),
             ("theme-dark", Some(ThemeMode::Dark)),
         ] {
-            window.click(control, cx);
+            select_dropdown(window, "settings-theme-select", control, cx);
             if let Some(mode) = expected_mode {
                 assert_eq!(Theme::global(cx).mode, mode);
             }
@@ -408,7 +420,7 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
             (
                 "settings-nav-appearance",
                 "settings-page-appearance",
-                "theme-light",
+                "settings-theme-select",
             ),
         ] {
             window.click(nav, cx);
@@ -430,7 +442,7 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
         assert_eq!(window.find("settings-nav-appearance").checked(), Some(true));
         assert!(window.try_find("env-notify").is_none());
         window.click("settings-nav-appearance", cx);
-        window.click("theme-dark", cx);
+        select_dropdown(window, "settings-theme-select", "theme-dark", cx);
         assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
         assert_eq!(
             window.find("nav-settings-summary").label(),
@@ -448,7 +460,7 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
             Theme::global(cx).primary,
             gpui_kit::Hsla::from(gpui_kit::rgb(0x82c0ff))
         );
-        window.click("theme-light", cx);
+        select_dropdown(window, "settings-theme-select", "theme-light", cx);
         assert_eq!(Theme::global(cx).mode, ThemeMode::Light);
         assert_eq!(
             Theme::global(cx).colors.background,
@@ -462,24 +474,40 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
             gpui_kit::base::Theme::global(cx).tokens.colors,
             Theme::global(cx).semantic_tokens().colors
         );
+        click_setting(window, "settings-language-select", cx);
+        window.render_frame(cx);
         window.click("language-zh", cx);
+        window.render_frame(cx);
         assert!(matches!(cx.global::<Language>(), Language::Chinese));
         assert_eq!(
             window.find("nav-settings-summary").label(),
             Some("浅色 · 中文")
         );
         assert_eq!(window.find("nav-dashboard").label(), Some("运行概览"));
+        assert_eq!(
+            window.find("settings-language-select").value(),
+            Some("中文")
+        );
+        click_setting(window, "settings-theme-select", cx);
+        window.render_frame(cx);
         assert_eq!(window.find("theme-system").label(), Some("跟随系统"));
-        assert_eq!(window.find("language-zh").checked(), Some(true));
+        window.press("escape", cx);
+        window.render_frame(cx);
         assert!(
             window
                 .find("settings-summary")
                 .label()
                 .is_some_and(|label| label.ends_with("浅色  ·  中文"))
         );
+        click_setting(window, "settings-language-select", cx);
+        window.render_frame(cx);
         window.click("language-en", cx);
+        window.render_frame(cx);
         assert_eq!(window.find("nav-dashboard").label(), Some("Overview"));
+        click_setting(window, "settings-theme-select", cx);
+        window.render_frame(cx);
         window.click("theme-system", cx);
+        window.render_frame(cx);
         assert_eq!(
             gpui_kit::base::Theme::global(cx).tokens.colors,
             Theme::global(cx).semantic_tokens().colors
@@ -789,7 +817,7 @@ fn sheet_keeps_its_start_corner_beside_a_transparent_sidebar(cx: &mut TestAppCon
         window.render_frame(cx);
         for mode in ["theme-light", "theme-dark"] {
             window.click("nav-settings", cx);
-            window.click(mode, cx);
+            select_dropdown(window, "settings-theme-select", mode, cx);
             for page in [
                 "nav-dashboard",
                 "nav-agent-sessions",
@@ -3936,6 +3964,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
             Some("Light · English")
         );
 
+        click_no_refresh(window, "settings-theme-select", cx);
         let before_theme = shell.read(cx).chrome_render_counts(cx);
         click_no_refresh(window, "theme-dark", cx);
         let after_theme = shell.read(cx).chrome_render_counts(cx);
@@ -3963,6 +3992,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
             cx,
         );
         window.draw(cx).clear(cx);
+        click_no_refresh(window, "settings-language-select", cx);
         let before_lang = shell.read(cx).chrome_render_counts(cx);
         click_no_refresh(window, "language-zh", cx);
         let after_lang = shell.read(cx).chrome_render_counts(cx);
@@ -3994,6 +4024,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
                 .is_some_and(|label| label.contains("本地 · 就绪"))
         );
 
+        click_no_refresh(window, "settings-language-select", cx);
         click_no_refresh(window, "language-en", cx);
         let settings_center = window.find("settings-body").bounds().center();
         window.dispatch_event(
@@ -4006,6 +4037,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
             cx,
         );
         window.draw(cx).clear(cx);
+        click_no_refresh(window, "settings-theme-select", cx);
         click_no_refresh(window, "theme-light", cx);
         assert_eq!(
             window.find("nav-settings-summary").label(),
@@ -4629,6 +4661,7 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
     cx.update_window(handle, |_, window, cx| {
         window.click("settings-nav-appearance", cx);
         click_setting(window, "settings-ui-larger", cx);
+        click_setting(window, "settings-card-backdrop-header", cx);
         expect(
             window,
             cx,
@@ -4695,7 +4728,10 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
             "high contrast is on",
         );
         // 主题切换不重置透明效果偏好。
-        click_setting(window, "theme-dark", cx);
+        click_setting(window, "settings-theme-select", cx);
+        window.render_frame(cx);
+        window.click("theme-dark", cx);
+        window.render_frame(cx);
         assert_eq!(material::preference(cx), TransparencyPreference::On);
         assert_eq!(window.find("transparency-on").checked(), Some(true));
     })
