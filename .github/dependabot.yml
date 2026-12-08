@@ -2,21 +2,25 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
+    target-branch: dev
     schedule:
       interval: monthly
     labels: [dependencies, ci]
   - package-ecosystem: cargo
     directory: /
+    target-branch: dev
     schedule:
       interval: monthly
     labels: [dependencies, rust]
   - package-ecosystem: cargo
     directory: /ccr-ui/src-tauri
+    target-branch: dev
     schedule:
       interval: monthly
     labels: [dependencies, tauri]
   - package-ecosystem: bun
     directory: /ccr-ui
+    target-branch: dev
     schedule:
       interval: monthly
     labels: [dependencies, frontend]
@@ -29,13 +33,11 @@ updates:
         patterns:
           - "typescript-eslint"
           - "@typescript-eslint/*"
-    # typescript-eslint 8.x 仅支持 typescript <6.1.0（见 typescript-eslint/typescript-eslint#10940），
-    # 待上游支持 TS >=7.1 后移除此忽略。
-    ignore:
-      - dependency-name: "typescript"
-        versions: [">=7.0.0"]
+    # TypeScript 7 无稳定 JS API：typescript 别名到 @typescript/typescript6 供 typescript-eslint 使用，
+    # @typescript/native 指向 TS 7 原生编译器；待 typescript-eslint 支持 TS >=7.1 后移除别名（见 typescript-eslint#10940）。
   - package-ecosystem: npm
     directory: /ccr-vscode
+    target-branch: dev
     schedule:
       interval: monthly
     labels: [dependencies, vscode]
@@ -46,6 +48,7 @@ updates:
         versions: [">1.85.0"]
   - package-ecosystem: bun
     directory: /docs
+    target-branch: dev
     schedule:
       interval: monthly
     labels: [dependencies, docs]
