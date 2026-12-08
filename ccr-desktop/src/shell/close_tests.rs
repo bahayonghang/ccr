@@ -162,11 +162,14 @@ fn quit_action_and_saved_preferences_share_the_window_close_policy(cx: &mut Test
                     cx.global::<crate::locales::Language>(),
                     crate::locales::Language::Chinese
                 ));
+                window.click("settings-close-select", cx);
+                window.render_frame(cx);
                 window.click("close-direct", cx);
                 window.render_frame(cx);
+                assert!(!shell.read(cx).close_guard.confirm.get());
                 assert_eq!(
-                    window.find("close-direct").checked(),
-                    Some(true),
+                    window.find("settings-close-select").value(),
+                    Some("直接退出"),
                     "the direct-close click must change the rendered policy"
                 );
                 assert_eq!(
@@ -198,7 +201,11 @@ fn quit_action_and_saved_preferences_share_the_window_close_policy(cx: &mut Test
                     gpui_kit::component::ThemeMode::Dark
                 );
                 assert_eq!(window.find("nav-settings").label(), Some("设置"));
-                assert_eq!(window.find("close-direct").label(), Some("直接退出"));
+                assert!(!shell.read(cx).close_guard.confirm.get());
+                assert_eq!(
+                    window.find("settings-close-select").value(),
+                    Some("直接退出")
+                );
             })
             .unwrap();
             let mut visual = VisualTestContext::from_window(handle, cx);
@@ -386,10 +393,7 @@ async fn preference_retry_recovers_the_failed_read_or_write(cx: &mut TestAppCont
     let saved_light = br#"{"version":1,"theme":"light","language":"en","confirm_quit":true}"#;
     std::fs::write(&path, saved_light).unwrap();
     cx.update_window(handle, |_, window, cx| {
-        assert_eq!(
-            window.find("preferences-retry").label(),
-            Some("Reload preferences")
-        );
+        assert_eq!(window.find("preferences-retry").label(), Some("Retry load"));
         window.click("preferences-retry", cx);
         assert!(shell.read(cx).preferences_busy);
         assert!(!shell.read(cx).preferences_loaded);

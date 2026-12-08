@@ -1,5 +1,6 @@
-//! Execution environment Settings tab (search entries + 980px host wrapper).
+//! Execution environment Settings tab (search entries + 980px responsive host wrapper, #356).
 
+use super::controls::CARD_RADIUS;
 use super::search::SearchEntry;
 use crate::{locales::text, runtime::preferences::SettingsTab as Section, shell::Shell, theme};
 use gpui_kit::{
@@ -21,7 +22,7 @@ pub fn search_entries(cx: &App) -> Vec<SearchEntry> {
                 "Switch between local machine and remote SSH environments",
                 "切换本地环境或管理远程 SSH 执行环境",
             ),
-            keywords: "environment local wsl host 执行环境 本地 环境",
+            keywords: "environment local wsl host switch 执行环境 本地 环境 切换",
         },
         SearchEntry {
             id: "environment-ssh",
@@ -34,7 +35,7 @@ pub fn search_entries(cx: &App) -> Vec<SearchEntry> {
                 "Configure SSH host connections, credentials and detection",
                 "配置远程 SSH 主机连接、密钥校验与工具检测",
             ),
-            keywords: "ssh remote host key connection 远程 主机 连接 密钥",
+            keywords: "ssh remote host key credentials connection probe 远程 主机 连接 密钥 凭据",
         },
     ]
 }
@@ -48,32 +49,60 @@ impl Shell {
         });
         let hl_local = self.settings_nav.is_highlighted("settings-env-local");
         let hl_remote = self.settings_nav.is_highlighted("settings-env-remote");
+        let layers = theme::layers(cx);
+        let primary = cx.theme().primary;
+
         div()
             .w_full()
+            .min_w_0()
+            .overflow_x_hidden()
             .flex()
             .flex_col()
             .gap(px(theme::SECTION_GAP))
             .child(
                 div()
-                    .id("settings-env-local")
-                    .test_support()
-                    .when(hl_local, |el| {
-                        el.rounded(px(theme::INPUT_RADIUS))
-                            .border_1()
-                            .border_color(cx.theme().primary)
-                    })
-                    .child(self.environments.clone()),
+                    .w_full()
+                    .min_w_0()
+                    .children(self.settings_nav.scroll_reveal_marker("settings-env-local"))
+                    .child(
+                        div()
+                            .id("settings-env-local")
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .when(hl_local, |el| {
+                                el.rounded(px(CARD_RADIUS))
+                                    .border_1()
+                                    .border_color(primary)
+                                    .bg(layers.card_hover.color())
+                                    .p(px(4.))
+                            })
+                            .child(self.environments.clone()),
+                    ),
             )
             .child(
                 div()
-                    .id("settings-env-remote")
-                    .test_support()
-                    .when(hl_remote, |el| {
-                        el.rounded(px(theme::INPUT_RADIUS))
-                            .border_1()
-                            .border_color(cx.theme().primary)
-                    })
-                    .child(self.remote.clone()),
+                    .w_full()
+                    .min_w_0()
+                    .children(
+                        self.settings_nav
+                            .scroll_reveal_marker("settings-env-remote"),
+                    )
+                    .child(
+                        div()
+                            .id("settings-env-remote")
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .when(hl_remote, |el| {
+                                el.rounded(px(CARD_RADIUS))
+                                    .border_1()
+                                    .border_color(primary)
+                                    .bg(layers.card_hover.color())
+                                    .p(px(4.))
+                            })
+                            .child(self.remote.clone()),
+                    ),
             )
     }
 }
