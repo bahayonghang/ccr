@@ -1,6 +1,6 @@
 ---
 name: CCR GPUI Desktop
-description: Windows 11 Mica 系统材质上的原生工作台：侧栏直接落在窗口材质上，内容区是一层很浅的 Fluent 中性面，阅读面实色，蓝色主操作清晰；其他系统回退为同一套中性层预合成的实色窗口。
+description: 跨平台原生材质工作台（Windows 11 Mica / Mica Alt / Acrylic / 实色含 ClearType，Windows 10 主窗可选 Acrylic，macOS Vibrancy，Linux 实色）：侧栏落在窗口材质上并采用 Fluent 3px 左侧强调竖条，内容区为 Fluent 中性面，阅读面实色，支持 OLED 纯黑与 6 组 WCAG 守护强调色。
 colors:
   primary: "#1F6CB0"
   secondary: "#FDFDFD"
@@ -58,6 +58,39 @@ colors:
   sheet-edge-dark: "#FFFFFF14"
   stroke-strong-dark: "#FFFFFF24"
   control-edge-dark: "#FFFFFF8B"
+  # 设置页卡片、分隔线与 Fluent 导航中性选区槽位（精确值与 6 组色彩链以 `src/theme.rs` 为准）。
+  card-bg: "#FFFFFFBF"
+  card-hover: "#00000008"
+  divider: "#0000000F"
+  nav-selection: "#0000000F"
+  card-bg-dark: "#FFFFFF12"
+  card-hover-dark: "#FFFFFF17"
+  divider-dark: "#FFFFFF12"
+  nav-selection-dark: "#FFFFFF14"
+  # OLED 纯黑主题（`theme = "black"`，全链路 `alpha == 1.0`，无条件关闭透明材质）。
+  window-bg-oled: "#000000"
+  sheet-oled: "#0B0B0B"
+  layer-strong-oled: "#121212"
+  card-bg-oled: "#161616"
+  card-hover-oled: "#1E1E1E"
+  well-oled: "#121212"
+  control-face-oled: "#161616"
+  hover-oled: "#1E1E1E"
+  press-oled: "#262626"
+  nav-selection-oled: "#1F1F1F"
+  flyout-oled: "#1A1A1A"
+  tip-oled: "#1A1A1A"
+  sheet-solid-oled: "#0F0F0F"
+  scrim-oled: "#000000"
+  sheet-edge-oled: "#262626"
+  divider-oled: "#1F1F1F"
+  stroke-strong-oled: "#333333"
+  control-edge-oled: "#8A8A8A"
+  text-oled: "#F5F5F5"
+  text-muted-oled: "#ADADAD"
+  # 6 组精选强调色预设（默认 CCR 蓝 + design-atlas `style:native-glass` 5 组色板）：
+  # default: #1F6CB0 / #82C0FF; terracotta: #9E3E14 / #F2A072; emerald: #0E6B47 / #62D9A6;
+  # violet: #6B3FA0 / #C6A1FF; rose: #A62C4B / #FF94AD; graphite: #3B4D61 / #A8BCD2。
   info: "#0E6D7A"
   info-dark: "#6FD6E6"
   # 平台身份：只用于 8px 圆点、2px 细线与图表系列；omp 等未列来源回落 text-muted。
@@ -108,10 +141,12 @@ typography:
     lineHeight: 1.2
     fontFeature: "tnum"
   sourceScale: "12/14/16/20/24/32"
-  weights: "400, 500, 600"
+  weights: "400, 600 (settings & main sidebar); 400, 500, 600 (legacy workbench views)"
 rounded:
   sm: 4px
+  control: 6px
   md: 8px
+  card: 8px
   panel: 12px
   pill: 9999px
   capsule: 20px
@@ -121,20 +156,20 @@ spacing:
   md: 8px
   sourceScale: "4/8/12/16/24/32"
 ---
-<!-- design-md: entry=design-atlas system-backdrop (Fluent / Mica), implementation-gpui.md §4 "System-backdrop Fluent/Mica surfaces" + gpui-windows.md §1 R1; palette=sky (primary blue #1F6CB0 / #82C0FF kept from the original style:airy-glass sky palette); adaptation=spec #324 / ticket #327 -->
-<!-- customized: CCR native app shell, system fonts and CJK fallback, light/dark semantic contrast on two token chains (Mica reference + opaque()), compact data layouts, keyboard/IME states, event-driven performance budgets. 2026-12-07 the material route moved from the app-painted style:airy-glass scene (gradient field, two glows, translucent rail and paper, 20px frame with outer shadows) to the design-atlas system backdrop: Windows 11 MicaBackdrop resolved by the R1 table, Fluent neutral layers, and an opaque() fallback everywhere else. Primary blue, output purple, status, info (cyan-blue #0E6D7A / #6FD6E6) and platform identity colours are unchanged; neutrals moved from cool blue-grey to Fluent neutral grey. -->
+<!-- design-md: entry=design-atlas style:native-glass + system-backdrop (Fluent / Mica / Mica Alt / Acrylic / Vibrancy), desktop-shell-settings.md + desktop-materials.md + implementation-gpui.md §4 + gpui-windows.md §1 R1; palette=default CCR blue (#1F6CB0 / #82C0FF) + 5 curated native-glass presets (terracotta, emerald, violet, rose, graphite) + guarded OS accent; adaptation=spec #324 / #350 -->
+<!-- customized: CCR native app shell, system fonts and CJK fallback, six-group semantic contrast ({Light, Dark} x {Translucent, Opaque} + OLED Pure Black), two-pane 232px Settings with narrow icon-strip collapse and live search jump-and-highlight, unified 3px left-edge Fluent sidebar/settings indicator, cross-platform native backdrop stratification, compact data layouts, keyboard/IME states, event-driven performance budgets. -->
 
 ## Overview
 
-视觉主张：窗口本身就是外框。Windows 11 22H2（构建 22621）及以上且透明效果允许时窗口使用系统 Mica 材质，壁纸色调透过侧栏和标题栏；内容区是一层很浅的 Fluent 中性面，层次靠浅色层与 1px 细线区分，而不是阴影；表格、列表、输入、代码 / 日志与图表绘图区始终实色，由文字层级和对齐关系建立秩序。其他情况一律使用同一套中性层预合成的实色窗口。内容主张：先定位环境与平台，再显示真实状态，最后在当前上下文完成操作。交互主张：键盘与高频动作即时响应，指针按压给出短反馈，没有装饰性持续动画。
+视觉主张：窗口本身就是外框。Windows 11 22H2（构建 22621）及以上支持系统 Mica（默认）、Mica Alt、Acrylic 与实色（可选 ClearType 实色背板）；Windows 10（构建 17763–22620）默认实色并可选主窗 Acrylic（弹层与菜单始终不透明）；macOS 支持引擎原生 `NSVisualEffectView` 磨砂（Vibrancy，默认）与实色，遵循系统减弱透明度与增强对比度；Linux 及其他平台固定为预合成实色阶梯中性层。主侧栏与设置内侧栏统一采用 Fluent `6px` 圆角中性选区底与紧贴左缘的 `3px` 圆角强调色竖条；内容区是一层很浅的 Fluent 中性面，层次靠浅色层与 1px 细线区分而非阴影；表格、列表、输入、代码 / 日志与图表绘图区始终实色，由文字层级和对齐关系建立秩序。内容主张：先定位环境与平台，再显示真实状态，最后在当前上下文完成操作。交互主张：键盘与高频动作即时响应，指针按压给出短反馈，没有装饰性持续动画。
 
-用户是同时管理多个 AI CLI 平台、配置和用量的桌面开发者。设计签名是清晰的主列表与详情区、等宽数据列和克制的蓝色主操作，不用市场终端琥珀条或同形指标卡墙。原有 Tauri DESIGN.md 不变，新目录是独立产品设计根。
+用户是同时管理多个 AI CLI 平台、配置和用量的桌面开发者。设计签名是清晰的主列表与详情区、等宽数据列和克制的强调主操作，不用市场终端琥珀条或同形指标卡墙。原有 Tauri DESIGN.md 不变，新目录是独立产品设计根。
 
-材质路线采用 design-atlas 系统背景（Fluent / Mica），取代原 style:airy-glass 应用自绘光场；与 Tauri 共享工作台语言，保留原生系统字体和密度。主题默认跟随系统，用户可选 light/dark；两主题均必须验收。生产栈为 GPUI（`gpui-kit 0.12.0`，精确解析 `gpui-pre` / `gpui-pre-windows 0.3.15`），样式策略是 Rust 语义 token -> GPUI Kit Theme，不使用 CSS/Tailwind 或第二主题系统。界面始终从左到右布局：Kit 0.10 起会按系统首选语言推导 RTL，本应用在 Kit 初始化后显式锁定 LTR，不支持 RTL 镜像。
+材质路线采用 design-atlas `style:native-glass` 跨平台系统背景分层（不 fork 上游 GPUI 引擎，不引入 HyperGlass 实时折射管线）；与 Tauri 共享工作台语言，保留原生系统字体和密度。主题支持 `跟随系统 / 浅色 / 深色 / OLED 纯黑`（`theme = "black"` 强制 `#000000` 实色底与全链路 `alpha == 1.0`）；浅色、深色与 OLED 纯黑均须验收。生产栈为 GPUI（`gpui-kit 0.12.0`，精确解析 `gpui-pre` / `gpui-pre-windows` / `gpui-pre-macos 0.3.15`），样式策略是 Rust 语义 token -> GPUI Kit Theme，不使用 CSS/Tailwind 或第二主题系统。界面始终从左到右布局：Kit 0.10 起会按系统首选语言推导 RTL，本应用在 Kit 初始化后显式锁定 LTR，不支持 RTL 镜像。
 
 ## Colors
 
-主操作和链接使用蓝色（light #1F6CB0 / dark #82C0FF，取自原 design-atlas `style:airy-glass` `sky` 色板，材质路线变更后保持不变），主操作有独立的对比文字色（light #FFFFFF / dark #0B1524）。明确输出使用紫色（light #6D4BD6 / dark #B9A4F4）。info 状态语调向青蓝偏移（light #0E6D7A / dark #6FD6E6），与主操作蓝拉开色相，避免状态标签被误读为按钮。窗口、卡片、导航、细线和次要按钮一律是 Fluent 中性灰，不再使用冷调蓝灰；平台身份为小图标与文字，不给整个页面染色。success/warning/danger 仅表示真实状态，始终配文字或图标。上涨/下降不是成功/失败，不默认使用红绿。
+强调色默认使用 CCR 蓝色（light #1F6CB0 / dark & OLED #82C0FF，独立对比文字色 light #FFFFFF / dark & OLED #0B1524），同时提供 5 组对齐 `design-atlas` `style:native-glass` 的精选强调色板（`terracotta` 陶土暖橙、`emerald` 祖母绿、`violet` 紫罗兰、`rose` 玫瑰绯红、`graphite` 石墨灰蓝），以及可选的“跟随系统强调色”开关（仅用公开 OS API：Windows `UISettings::GetColorValue(AccentDark1 / AccentLight2)` 与 macOS `NSColor.controlAccentColor`，严禁未文档化注册表）。任何系统强调色均须通过全表面 WCAG AA 对比度守卫（`on-accent` 与 `accent-text` 全宿主 `≥ 4.5:1`，焦点环与 `3px` 指示条 `≥ 3.0:1`），任一表面不达标或不可读时自动回退至当前精选预设并在设置与诊断页内联说明原因。明确输出使用紫色（light #6D4BD6 / dark #B9A4F4）。info 状态语调向青蓝偏移（light #0E6D7A / dark #6FD6E6）。窗口、卡片、导航、细线和次要按钮一律是 Fluent 中性灰（OLED 纯黑为 `#000000` 起步的纯黑中性阶），不再使用冷调蓝灰；平台身份为小图标与文字，不给整个页面染色。success/warning/danger 仅表示真实状态，始终配文字或图标。上涨/下降不是成功/失败，不默认使用红绿。
 
 中性层按 Fluent 角色命名，唯一 owner 是 `src/theme.rs`，再映射进唯一的 Kit Theme：
 
@@ -150,26 +185,16 @@ spacing:
 | `flyout` / `tip` | #FCFCFC | #2C2C2C | 不透明菜单、下拉与 tooltip 面 |
 | `scrim` | #AAAAAA（黑 0.30 预合成到 window-bg） | #161616（同上） | 模态遮罩；两条链都不透明，Mica 下模态背后不透出壁纸 |
 | `sheet-edge` / `stroke-strong` | 黑 0.08 / 0.14 | 白 0.08 / 0.14 | 装饰细线（内容区与面板 / 菜单描边），不适用 3:1 |
-| `control-edge` | 黑 0.4458 | 白 0.5442 | 控件边界（Fluent ControlStrongStroke），≥3:1 |
+| `control-edge` | 黑 0.4458 | 白 0.5442 | 控件边界（Fluent ControlStrongStroke），≥3:1（OLED `#8A8A8A`） |
+| `card-bg` / `card-hover` | 白 0.75 / 黑 0.03 | 白 0.07 / 白 0.09 | 64px 设置卡片与展开卡底面及悬停（OLED `#161616` / `#1E1E1E`） |
+| `divider` | 黑 0.06 | 白 0.07 | 展开卡内部与列表 1px 装饰分隔线（OLED `#1F1F1F`），不适用 3:1 |
+| `nav-selection` | 黑 0.06 | 白 0.08 | 主侧栏与设置侧栏 6px 圆角中性选区底（配 3px 左侧强调竖条；OLED `#1F1F1F`） |
 
-两条 token 链：Mica 参照链把半透明层按 `window-bg → sheet → layer-strong / well / control-face / hover / press` 合成；`opaque()` 把每个半透明层预合成到父层，产出每个面 `alpha == 1.0` 的同一套颜色。`scrim` 不参与这条合成：它在 Mica 参照链里就已是黑 0.30 预合成到 `window-bg` 的实色，`opaque()` 原样保留，所以两条链的模态遮罩相同且都不透明（[#324](https://github.com/bahayonghang/ccr/issues/324) §6：对话框背后为不透明 `scrim`；design-atlas：Mica 上的遮罩与对话框面用不透明或预合成色）。`hover` / `press` 在 `opaque()` 里预合成到 `sheet` 而不是 `sheet-solid`：它们映射到 Kit 按钮（`button_*` / `secondary_*`，本应用数百处 `Button::new`，大多落在内容区 `sheet` 或 `control-face` 上）与侧栏 accent；Kit `list_hover` / `list_active` 所服务的 Kit 列表本应用不使用，自绘列表行的悬停用 `muted`（`well`）。因此在 `sheet-solid` 上画 `hover` / `press` 的少数位置（字体菜单行，落在 `flyout` 上）两条链色调相差 3–4 级灰阶（每通道），按主要宿主取父层，这一差异接受。不透明窗口使用 `opaque()`；Mica 窗口使用半透明链，壁纸未知，所以文字与边界在两条链的参照合成上都过门禁，而不是以一张截图为准。实色路径的派生值：`neutral`（well 预合成到 sheet-solid，读数井与热力图 0 档）、`border-subtle`（不透明装饰灰，虚线空态与空心点）、`border-control`（control-edge 预合成到 control-face，自绘控件的不透明边界）。
+六组 token 链：`{Light, Dark} × {半透明参照链, opaque()}` 加上 `OLED Pure Black`（参照链与 `opaque()` 均为全实色 `alpha == 1.0`，地面 `#000000`，阶梯中性层 `#0B0B0B / #121212 / #161616 / #1E1E1E / #1F1F1F / #262626`，阅读面 `#0F0F0F`，弹层 `#1A1A1A`，控件边 `#8A8A8A`，正文 `#F5F5F5`，辅助 `#ADADAD`）。半透明参照链按 `window-bg → sheet → layer-strong / card-bg / well / control-face / hover / press / nav-selection` 合成；`opaque()` 把每个半透明层预合成到父层，产出每个面 `alpha == 1.0` 的同一套颜色。`scrim` 在浅/深两条链都是黑 0.30 预合成到 `window-bg` 的实色（OLED 为 `#000000`），模态背后不透出壁纸。
 
-border-subtle、sheet-edge 与 stroke-strong 只做装饰分隔；需要表达控件边界时必须用 control-edge / border-control。focus 独立取 light #0A1F3D、dark #C2E0FF（深色原为 #A9D2FF，#327 提亮，因为 Kit 以 50% 透明度画外环，#A9D2FF 半透明合成后在新的中性宿主上达不到 3:1）。Kit 组件按钮将该色以 50% 透明度画在背景上，状态栏等自绘控件使用实色边框。两种绘制路径均以最终可见的焦点环在两条链全部宿主面上达到 3:1 为准。
+对比度门禁（`src/theme.rs` 单测）覆盖全部 **6 组色彩链 × 6 组精选强调色预设**：正文、次要正文、占位与禁用标签（muted）、主色文字（`accent-text`）、主操作（`on-accent` 落在 `accent / hover / active` 上）、输出与状态文字 `≥ 4.5:1`；`control-edge`、焦点环与 `3px` 左侧强调指示条 `≥ 3.0:1`；装饰细线豁免；断言不透明链与 OLED 链全部 `alpha == 1.0`、图表绘图区（`sheet-solid`）始终不透明；另覆盖系统强调色守卫对合格候选的放行与对低对比度候选（如 `#F38064`、`#0078D4`）的拒绝回退。
 
-分段控件是内容宽度胶囊：`well` 凹槽容器（1px 透明边保持几何不变），内部选项与平台文字 tab、筛选 chip 及全局设置左侧分页 tab 统一采用 Gemini 式主色调 tonal 填充——以 primary 预合成到 `sheet-solid` 上的实色填充（light hover 11% `#E6EFF6` / pressed 12.5% `#E3EDF5` / selected 14% `#E0EAF4`；dark hover 8% `#32373C` / pressed 12% `#353D44` / selected 16% `#39434D`），不增加半透明材质层；选中项无投影、无边框，配 primary 墨水，未选中项透明无边框，hover / pressed / 选中的 tonal 强度在 `window-bg`、`sheet`、`sheet-solid` 与两种 `well` 合成宿主上均单调递增。选中与未选中保持同一字重（500），切换时不引起文字宽度跳动；禁用态保持不透明 border-control 边界与 muted 填充/文字，选中样式不覆盖禁用色。主色墨水与正文在三态 tonal 填充上均 ≥4.5:1，独立焦点环（含 Kit 半透明外环与 2px 实色环）≥3:1；选中态由 tonal 填充、主色墨水与 toggled 语义共同表达。
-
-状态语调（`theme::tone_colors`）共 neutral / success / warning / danger / info 五种，ink 分别取辅助文字与对应状态色。fill 是 ink 在 light 10% / dark 18%、edge 是 ink 在 light 24% / dark 32% 预合成到 sheet-solid 的不透明色，不构成额外半透明层，所以标签放在阅读面或内容区上文字都只落在 fill 上：ink 对 fill ≥4.5:1。标签不是控件，由文字识别状态，edge 与 hairline 同属装饰描边，不适用控件边界 3:1；描边加重会让标签读作可点击的描边按钮，削弱“直角标签不可点、pill 可点”的形状区分。平台身份色覆盖 claude / codex / grok / antigravity（gemini）/ opencode / kimi（kimi_code）/ pi，omp 及其他未列来源回落 muted；基础身份色用于 8px 圆点、2px 细线与图表系列。下文的配置方案卡和 Antigravity 工作台卡使用独立的平台卡片色板。活动热力图（`theme::heat_level`）共 5 档：0 档是实色 neutral 格，1–4 档是 primary 以 25/45/70/100% 预合成到 sheet-solid 的不透明色，对阅读面的对比度逐档递增，第 4 档 ≥3:1。
-
-对比度门禁（`src/theme.rs` 单测）覆盖 `{light, dark} × {Mica 参照链, opaque()}` 四组：正文、次要正文、占位与禁用标签（muted）、选中导航（primary 落在侧栏选中 tint 上）、主操作（on-primary 落在 primary 上，primary 作为链接墨水）、输出与状态文字 ≥4.5:1；control-edge 与焦点环 ≥3:1；装饰细线豁免。另断言 `opaque()` 全部 `alpha == 1.0`、图表绘图区（sheet-solid）在两种材质下都不透明、tonal 三态单调。禁用文字保留可读对比度，通过禁用交互、图标与语义状态降低强调，不统一透明化整组内容。
-
-窗口明暗跟随应用的实际主题（唯一写入点 `src/theme/dark_mode.rs`）。Windows 上 Mica 的明暗色调与系统原生标题栏由 DWM 属性 `DWMWA_USE_IMMERSIVE_DARK_MODE` 决定；GPUI 在开窗时写入系统明暗；每次系统明暗变化时，它的 `WM_SETTINGCHANGE` 处理先把应用外观观察者排进前台任务，随即同步写回系统值。所以应用固定浅色或深色时，应用要自己写入实际明暗（Kit `Theme` 当前 mode：浅 0 / 深 1），在下面四个时机无条件写入，不管 token 是否变化：
-
-1. **首帧前**：外壳构建时按已加载的偏好套用主题（`theme::apply`），同时写入；之后在设置里切换 跟随系统 / 浅色 / 深色 也立即写入，无需重启。
-2. **每次系统外观回调**：回调里写一次（此时 GPUI 已写回系统值），随后的前台轮次再写一次兜底，以防平台写入晚于观察者到达（未观测到实际发生，见 Known Gaps #328 段）。
-3. **每次窗口激活**。
-4. **每次系统设置变化**：`UISettings` 的 `ColorValuesChanged` 与 `AdvancedEffectsEnabledChanged` 事件由唯一的系统设置源（`src/system_settings.rs`）转回前台，同一批事件合并为一次；外壳先重新查询并解析材质，再写入。
-
-选择跟随系统时，外观回调先重新套用主题（token 与材质链），再写 DWM，所以 Mica、标题栏与 token 保持一致。写入失败只记日志，不中断界面；窗口没有 Win32 句柄时（如测试平台）跳过；非 Windows 平台不做任何操作。
+窗口明暗跟随应用的实际主题（唯一写入点 `src/theme/dark_mode.rs`），`OLED 纯黑`（`theme = "black"`）视为深色并写入 `1`。Windows 上 Mica/Mica Alt/原生标题栏明暗由 DWM 属性 `DWMWA_USE_IMMERSIVE_DARK_MODE` 决定；应用在首帧前、每次系统外观回调（回调内与随后前台轮次）、每次窗口激活、每次系统设置变化（`UISettings` `ColorValuesChanged` / `AdvancedEffectsEnabledChanged` 经 `src/system_settings.rs` 合并，同时刷新材质与系统强调色）四个时机无条件写入，不因 token 未变而跳过。
 
 ## Typography
 
@@ -350,38 +375,39 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 
 ## Elevation & Depth
 
-材质由操作系统提供（design-atlas 系统背景路线）。窗口材质由纯函数材质解析器（`src/material.rs`）按 R1 表决定，先命中先生效：
+材质由操作系统提供（`design-atlas` `style:native-glass` 跨平台系统背景路线，不 fork 上游 GPUI 引擎）。窗口材质由纯函数材质解析器（`src/material.rs`）按严格优先级决定，先命中先生效：
+
+### 无条件覆盖优先级（高 → 低）
 
 | 顺序 | 条件 | 结果 |
 | --- | --- | --- |
-| 1 | 非 Windows（macOS、Linux） | 不透明 |
-| 2 | 构建号 `< 22621` 或读不到（`RtlGetVersion`） | 不透明 |
-| 3 | 系统高对比度开启，或查询失败读不到（`SystemParametersInfoW(SPI_GETHIGHCONTRAST)`；读不到按不透明处理） | 不透明 |
-| 4 | DirectComposition 被禁用（`GPUI_DISABLE_DIRECT_COMPOSITION` 为 `1` 或 `true`） | 不透明 |
-| 5 | 应用内透明效果“关闭” | 不透明 |
-| 6 | 应用内透明效果“开启” | Mica |
-| 7 | 跟随系统，系统透明效果关闭（`UISettings.AdvancedEffectsEnabled == false`） | 不透明 |
-| 8 | 跟随系统，系统透明效果开启 | Mica |
-| 9 | 跟随系统，系统透明设置读不到 | 不透明 |
+| 1 | 系统高对比度开启，或 Windows/macOS 高对比度查询失败（Win32 `SPI_GETHIGHCONTRAST` / macOS `NSWorkspace.accessibilityDisplayShouldIncreaseContrast`） | 不透明 `Opaque`（全 `alpha == 1.0`） |
+| 2 | `OLED 纯黑`（`theme = "black"`） | 不透明 `Opaque`（`#000000` 地面与全 `alpha == 1.0` OLED 链，保留已保存材质选择） |
+| 3 | Windows `DirectComposition` 被禁用（`GPUI_DISABLE_DIRECT_COMPOSITION` 为 `1` 或 `true`） | 不透明 `Opaque` |
+| 4 | 应用内减弱透明度（`transparency = "off"`），或跟随系统且系统透明关闭/读不到（WinRT `UISettings.AdvancedEffectsEnabled == false` / macOS `NSWorkspace.accessibilityDisplayShouldReduceTransparency == true`） | 不透明 `Opaque` |
+| 5 | OS 能力上限（Linux 固定实色；Windows `< 17763` 或构建号未知固定实色；跨平台同步带来的不支持材质名诚实降级） | 不透明 `Opaque` |
+| 6 | 用户材质选择（按当前宿主 OS 分层解析） | 见下表 |
 
-系统查询只用上表的文档化 API 与环境变量，不读注册表；任一查询失败按不透明处理。应用内偏好是全局设置外观页的“窗口透明效果”三态（跟随系统 / 开启 / 关闭，默认跟随系统），即第 5–9 行的输入。启动时、窗口每次激活、系统明暗变化（GPUI `observe_window_appearance`）以及每次系统设置变化（`UISettings` `ColorValuesChanged` / `AdvancedEffectsEnabledChanged`，与 DWM 明暗同一个前台合并的系统设置源）时都重新查询高对比度与系统透明效果并重新解析；Windows 设置里改了透明效果，CCR 保持前台也随之更新，回到 CCR 窗口时同样会再查一次。高对比度开关依赖 `ColorValuesChanged` 随系统配色变化触发（按 WinRT 文档推断，未原生验证），激活时的重新查询是兜底。仅 debug 构建可用应用专用环境变量 `CCR_GPUI_DEBUG_OS_BUILD` 覆盖构建号来测试回退，release 构建忽略它。
+另保留帧诊断开关 `CCR_GPUI_DIAG_DISABLE=material`（仅 `CCR_GPUI_FRAME_DIAGNOSTICS` 开启时生效）在解析后强制不透明用于 A/B 测量。
 
-解析结果同时决定三件事：
+### 跨平台 OS 能力分层
 
-1. **窗口背景**：首帧前在 `WindowOptions` 中设为 `MicaBackdrop` 或 `Opaque`；之后只在解析结果变化时调用 `set_background_appearance`。`WindowBackgroundAppearance` 只出现在材质模块。不使用 MicaAlt、Acrylic 或 macOS `Blurred`；保留系统原生标题栏。
-2. **根填充**：应用在 Kit 初始化之后注册自己的根插件，覆盖 Kit 默认的不透明根背景：Mica 下透明，不透明下为实色 `window-bg`。
-3. **token 链**：Mica 用半透明中性层，不透明用 `opaque()`。
+| 宿主分层 | 检测依据 | 可选材质（由材质模块提供） | 默认材质 | 窗口背景与 DWM 过渡规则 |
+| --- | --- | --- | --- | --- |
+| Windows 11（`build >= 22621`） | `RtlGetVersion`（debug 可用 `CCR_GPUI_DEBUG_OS_BUILD` 覆盖） | `Mica` / `Mica Alt` / `Acrylic` / `实色`（选实色时条件展开 `solid_cleartype` 子开关） | `Mica` | `MicaBackdrop` / `MicaAltBackdrop` / `Blurred` / `SolidInstantMica`（`solid_cleartype = false` 保留 Mica 背板与实色根即时无闪切换）或 `Opaque`（`solid_cleartype = true` 写 `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_NONE`）；切向 Acrylic 前写 `DWMSBT_NONE` 清除残留 Mica；离开 Acrylic 时显式写 `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DEFAULT` 恢复系统默认圆角 |
+| Windows 10（`17763 <= build < 22621`） | `RtlGetVersion` | `实色` / `Acrylic`（隐藏 `Mica` 与 `Mica Alt`） | `实色` | `Opaque` / 主窗 `Blurred`，内联声明仅主窗生效、弹层与菜单保持不透明 |
+| Windows 更低/未知构建 | `RtlGetVersion` | 仅只读 `实色` | `实色` | `Opaque` |
+| macOS | 编译目标 + `NSWorkspace` 公开属性 | `磨砂（Vibrancy）` / `实色`（隐藏 Windows 专属选项） | `Vibrancy` | `Blurred`（`gpui-pre-macos` 原生 `NSVisualEffectView`） / `Opaque`；严禁在 macOS 请求 `Mica*` |
+| Linux 及其他平台 | 编译目标 | 隐藏材质选择器，展示只读说明 | `实色` | `Opaque`（阶梯中性实色层） |
 
-运行时 Mica → 不透明靠实色根填充与 `opaque()` 让变化可见；GPUI 的 `Opaque` 分支不重置 `DWMWA_SYSTEMBACKDROP_TYPE`，回读仍为 2 不视为失败，应用也不自行写入 `DWMSBT_NONE`。
+系统查询只使用文档化 API 与环境变量，不读未文档化注册表；任一查询失败按不透明回退。启动时、窗口激活、系统外观回调以及 `UISettings` 系统设置变化时重新查询并解析；`WindowBackgroundAppearance::` 与全部 DWM 材质/圆角调用严格收口在 `src/material.rs` 与 `src/material/` 内。
 
 层次靠浅色层和细线，不靠阴影：
 
 - 侧栏直接位于窗口材质上，无填充、无描边、无外角。
 - 内容区是 `sheet` 层：起始侧上角 8px 圆角，上缘与起始侧 1px `sheet-edge`，另两边贴窗口边。底部 28px 状态区画在内容区里，不另铺背景。
-- 表格、列表、输入、代码 / 日志与图表绘图区是不透明 `sheet-solid`，两种材质下都不透明。
-- 卡片、面板、侧栏和内容区都不投影；应用不画渐变光场、光斑、外框阴影和场景边距，窗口内容铺满窗口。只有模态对话框保留阴影，背后是不透明 `scrim`。
-
-半透明面背后只能是窗口材质或 `window-bg`：内容区内不再叠第二层半透明面，分段凹槽、侧栏行 tonal tint、hover / press 只是所在面上的 tint。帧诊断开关 `CCR_GPUI_DIAG_DISABLE=material`（仅在 `CCR_GPUI_FRAME_DIAGNOSTICS` 开启时生效）把解析结果强制为不透明，用于材质开销的 A/B 测量。
+- 表格、列表、输入、代码 / 日志与图表绘图区是不透明 `sheet-solid`，在所有材质与 OLED 下都不透明。
+- 卡片、面板、侧栏和内容区都不投影；所有设置下拉、菜单与 tooltip 继续保持无阴影不透明 `flyout` / `tip` 基线（`src/shell/flyout.rs`、`src/shell/flat_tooltip.rs`）。只有模态对话框保留阴影，背后是不透明 `scrim`。
 
 弹层在 Mica 上保持扁平（[工单 #330](https://github.com/bahayonghang/ccr/issues/330)）。Kit 0.12 的 tooltip、`popover_style` 弹层与应用内通知都在组件内部写死外阴影（来源见 Known Gaps），`theme.shadow = false` 管不到它们；深色 Mica 上这些阴影与前景色描边环会显出亮晕。因此：
 
@@ -401,33 +427,36 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 
 ### 全局设置
 
-页头下方固定左侧 tab 导航，右侧一次只渲染选中的独立页面：外观（主题、字体与字号、语言、窗口透明效果）、工作台偏好、执行环境、诊断。tab 选择写入桌面偏好，执行环境入口直接打开该 tab；超高内容仅在页面内部纵向滚动，不再滚动定位或跟随高亮。保留稳定控件 id。短选项与字体控件按内容或有界宽度排布，不均分整屏。
+双栏设置工作台（参考 `rustyfiles` 与 `design-atlas` `desktop-shell-settings.md`）：
+- **左侧导航栏（`232px`）**：容纳设置标题（`20/600`）、摘要元信息、实时搜索框（`control-edge` 边框、`6px` 圆角、清除按钮、`/` 与 `Ctrl+F` 聚焦、`Esc` 清空）及 4 个分类导航行（外观 / 工作台偏好 / 执行环境 / 诊断），行高 `36px`、`6px` 圆角中性选区底 + `3px` 左侧强调色竖条，支持 `Up`/`Down`/`Home`/`End`/`Enter`/`Space` 键盘导航并保留稳定 `settings-nav-*` 标识。
+- **窄窗自动折叠**：在非滚动外层容器测量设置页可用宽度；可用宽度 `<= 760px`（含 `960×640` 最小窗）自动折叠为 `56px` 纯图标条（保留 `3px` 左侧指示条并挂载扁平 tooltip），搜索框收拢为图标触发按钮；严禁在滚动容器内插入全尺寸定位探针。
+- **右侧详情画布（`max-w: 980px`）**：直接落在半透明 `sheet` 上（移除旧整块大实色外框），独立纵向滚动。
+- **无阴影设置原语（仅 `400 / 600` 字重）**：通用自绘无阴影下拉（复用 `flyout::surface` + 键盘导航 + 焦点归还）、扁平无障碍开关（关闭态 `control-edge >= 3:1`、开启态强调色）、`64px` 标准设置卡片（`8px` 圆角、`1px` 描边、`18px` 左侧图标，文字剩余宽度 `< 120px` 时右侧控件自动换行，禁止卡中卡）与整行可点击展开卡（`64px` 头部、内嵌控件防冒泡、`1px` `divider` 接 `56px` 缩进 / `48px` 子行）。
+- **跨分页实时搜索与高亮**：声明式索引覆盖全部 4 页标题、描述、已折叠展开卡子行与中英文/配置关键词；选中结果后经导航草稿守卫（保护执行环境未保存 SSH 草稿）自动切页、展开所属折叠卡、滚动居中定位并施加约 `1.8s` 强调高亮（遵守系统减弱动态）。
+- **四页职责**：
+  1. **外观**：按「主题与材质」「文本与字体」「语言」分组，承载主题下拉（`跟随系统 / 浅色 / 深色 / OLED 纯黑`）、按 OS 分层的背景材质展开卡（含 Win11 `solid_cleartype` 与透明跟随策略、内联诚实原因）、6 组精选强调色与守护系统强调色跟随、界面/等宽字体可展开预览与字号步进器及语言下拉。
+  2. **工作台偏好**：`64px` 卡片承载关闭窗口行为下拉（`退出前询问 / 直接退出`）、脱敏偏好配置摘要与显示入口及「退出 CCR」，顶部保留偏好读写/失败重试状态条。
+  3. **执行环境**：平滑嵌入 `max-w: 980px` 画布，保留 Local / WSL / SSH 主机管理、连接探测、凭据掩码与未保存草稿确认守卫。
+  4. **诊断**：保留本机托盘、隐藏恢复与系统通知自检，并新增只读「显示与材质诊断」卡片，实时呈现 OS 能力分层与构建号、当前生效材质计划与原因、高对比度/透明效果/DirectComposition/减弱动态状态及强调色 WCAG 守卫结果。
 
-执行环境页保留本机与默认不探测的 WSL 结果。SSH 主机卡片显示名称、连接地址、认证方式、当前执行环境标记、连接状态和最近连接时间；操作横排并可换行。管理选中与当前执行环境分离，「设为当前」和「使用本地环境」均走外壳统一切换。当前 SSH 主机编辑、删除或修复凭据前，先显式切回本地，保存后再显式设为当前；测试使用独立临时连接。新建与编辑按连接、认证、远程主目录分组，认证用选项切换，凭据保存后清空且不回显。未保存草稿离页或跳 tab 先确认。远程设置通过平台设置 tab 管理，执行环境页只保留主机管理与次级 CLI 检测。诊断页只放本机托盘、窗口隐藏与恢复、系统通知能力与发送通知。
-
-外观页的“窗口透明效果”位于页末语言之后（不把字体与语言推出常用窗口高度），与主题选项同一交互语言：三枚等高选项（跟随系统 / 开启 / 关闭），选中项带勾号与 toggled 语义，键盘可达。选择写入桌面偏好文件（`transparency`：`system` / `on` / `off`；旧文件缺字段或值未知时按跟随系统读取），切换后立即生效，无需重启：解析结果变化时才切换窗口背景、根填充与 token 链。选项下方一行状态说明当前实际材质；R1 表第 1–4 行（非 Windows、构建号过低或读不到、高对比度开启或读不到、DirectComposition 禁用）或帧诊断跳过材质使窗口为实色时，状态写明原因，并说明选择已保存、条件满足后生效，不把选项显示为已生效。跟随系统且系统透明效果关闭或读不到时也写明原因。保存失败沿用页头“无法保存偏好，更改仅在当前会话生效”的提示；主题切换、系统明暗变化与窗口位置保存都不改动这一选择。
-
-外观页的主题、语言与窗口透明效果选项与左侧分页同用 tonal 三态：未选中为 `sheet-solid` 底，hover / pressed / 选中为预合成到 `sheet-solid` 的不透明主色调填充，选中项用主色墨水并带勾号；两态同为 500 字重、同一 2px `border` 边界，切换不改变文字宽度。不得用 `sidebar`（Mica 下为透明）或其混色作为任何填充。
+偏好文件保持 `version: 1` 与坏文件拒绝覆盖保护，扩展 `theme = "black"`、`backdrop`、`solid_cleartype`、`accent_preset`、`accent_follow_os` 并平滑迁移旧版缺失新增字段的文件（含旧版 `transparency = "off" | "on" | "system"`），未来未知枚举值安全降级，跨设备不支持材质名保留读取并在运行时诚实降级。
 
 ### Platform workbench and navigation
 
 The sidebar keeps all 13 destinations. Each 32px row has one 16px Lucide icon,
 an 8px gap and a left-aligned label; all icons share one alignment column.
 Group headings omit the trailing hairline and group routes by whitespace: each
-heading uses 12px medium (`500`) muted ink (≥ 4.5:1 on the window material reference `window-bg`),
+heading uses 12px regular (`400`) muted ink (≥ 4.5:1 on the window material reference `window-bg`),
 left-aligns with the navigation icon column, sits 16px below the previous row
 (12px top padding plus the 4px row gap), and places its first row 4px below the
 heading. The brand row has 12px of breathing room above the first destination.
 The rail has 12px padding and 4px row gaps. Settings stays pinned above a 12px
-version line, separated from the routes by its top hairline. Selection uses a
-Gemini-style primary
-tonal tint directly over the window material (a tint referenced on `window-bg`,
-not a second glass layer: light 6% / dark 16%), with primary text and icon, no drop shadow, no
-inset highlight rim, and no opaque border. Hover (light 2% / dark 6%), pressed
-(light 4% / dark 11%), and selected (light 6% / dark 16%) increase monotonically
-in tonal strength, both selected and unselected rows share the same medium
-weight (`500`) so labels never shift width, and keyboard focus keeps an
-independent 2px ring.
+version line, separated from the routes by its top hairline. Selection shares the
+Fluent `6px` neutral selection surface (`nav-selection`, hover/press stepped neutrally)
+paired with a `3px` wide rounded accent indicator pill (`1.5px` end radius) flush along
+the row's inner left edge, no drop shadow, no inset highlight rim, and no opaque border.
+Sidebar rows use two weights only (`400` unselected, `600` selected — never `500`),
+and keyboard focus keeps an independent 2px ring.
 Platform icons are neutral by default and show their identity color only on
 hover or selection; non-platform icons turn primary when selected.
 
@@ -598,8 +627,8 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 - 不使用默认卡片墙、渐变文字、紫蓝霓虹或动态装饰背景；应用不自绘渐变光场、光斑、外框阴影和场景边距，材质只来自系统 Mica。
 - 不叠玻璃，不把半透明材质盖在文字、图标、图片、列表等高频内容上；常规阅读面采用实色 `sheet-solid`。平台卡片的平台色渐变预合成为不透明面。
-- 不在材质模块之外设置窗口背景，不在系统条件不满足（R1 表）时请求 Mica，不在 DirectComposition 被禁用时留透明根（会显示为黑色）。
-- 不用 MicaAlt、Acrylic、macOS `Blurred` 或 Linux 模糊；不自行写入 `DWMSBT_NONE`；不读注册表判断透明效果或高对比度。
+- 不在材质模块之外设置窗口背景或 DWM 材质/圆角调用；不在系统条件不满足时请求透明材质；不在 macOS 请求 Mica/MicaAlt；不在 DirectComposition 被禁用时留透明根（会显示为黑色）。
+- 不读未文档化注册表判断透明效果、高对比度或系统强调色；不引入 HyperGlass 实时折射或 fork 上游 GPUI 引擎；在设置页与主侧栏新建/重构组件不使用 `FontWeight::MEDIUM (500)`。
 - 不在系统条件强制实色时把“开启”显示为已生效；不在主题、明暗或窗口位置变化时重置透明效果偏好。
 - 不随系统 RTL 语言镜像界面；依赖升级不得改变现有外观；材质路线只按本合同的系统背景规则变更。
 - 不在 render 中读取文件/SQLite、创建 runtime、启动进程。
@@ -628,6 +657,8 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA
+
+2026-12-08，设置页双栏重构、Fluent 导航统一与跨平台原生材质体系（[父规格 #350](https://github.com/bahayonghang/ccr/issues/350) · `#351–#357`）设计契约已冻结，代码与 Windows 11 双轨原生视觉验收正在按波次推进；原生实测数据与未实测矩阵（macOS 实机 Vibrancy 与无障碍回退、真实 Windows 10 发行版、Linux 实机、系统高对比度/透明开关实切换、150% DPI）将在 `#357` 收口时如实补录。
 
 2026-12-07，#324 复核修正（[父规格 #324](https://github.com/bahayonghang/ccr/issues/324)）。一、模态 `scrim` 在 Mica 链上改为不透明：轨 B 原生（release、合成 fixture、120 DPI、系统深色）在浅 / 深 Mica 上打开退出确认对话框，侧栏带由对话框前的 7–12 种壁纸色调变为单一 #AAAAAA / #161616（与预期偏差 0），卡片左侧内容区同色；卡片下方保留阴影（浅色最暗 #959595、83 行回到 scrim；深色最暗 #131313、44 行，只差 3 级）；约 160 ms 粒度的连续截帧中，第一张可见帧已等于稳定帧。二、系统设置变化（`UISettings` 两个事件）现在也重新查询并解析材质，与 DWM 明暗写入共用一个系统设置源；只有 headless 测试覆盖，真实系统开关未验证。[复核原生记录](../.trellis/research/gpui-mica-324/review-fix/native.md)
 
