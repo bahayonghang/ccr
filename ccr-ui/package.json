@@ -76,7 +76,7 @@
     "apexcharts": "^5.3.6",
     "clsx": "2.1.1",
     "cmdk": "1.1.1",
-    "dompurify": "^3.4.16",
+    "dompurify": "^3.5.0",
     "fuse.js": "^7.3.0",
     "i18next": "27.2.10",
     "motion": "14.14.0",
