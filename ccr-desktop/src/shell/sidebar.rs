@@ -32,7 +32,7 @@ impl SidebarView {
 }
 
 impl Render for SidebarView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders = self.renders.wrapping_add(1);
         let Some(shell) = self.shell.upgrade() else {
             return div().size_full().into_any_element();
@@ -46,14 +46,7 @@ impl Render for SidebarView {
                 shell.main_focus.clone(),
             )
         };
-        let mode = cx.theme().mode;
-        let material = theme::material(mode, window.viewport_size());
         let diag = crate::frame_diagnostics::overrides();
-        let chrome_bg = if diag.skip_material {
-            cx.theme().muted
-        } else {
-            material.chrome
-        };
         let nav_focus_key = navigation_focus.clone();
         let main_focus_key = main_focus.clone();
         let mut navigation = div()
@@ -88,19 +81,9 @@ impl Render for SidebarView {
             .flex()
             .flex_col()
             .p(px(theme::NAV_PADDING))
-            .gap(px(theme::NAV_ROW_GAP))
-            // chrome 导轨：与纸面并列（不嵌套），左侧 20px 外角，右侧亮边即分隔线。
-            .bg(chrome_bg)
-            .rounded_l(px(theme::SHEET_RADIUS))
-            .border_1()
-            .border_color(if diag.skip_material {
-                cx.theme().border
-            } else {
-                material.highlight
-            });
-        if !diag.skip_material {
-            navigation = navigation.shadow(vec![material.rim.clone()]);
-        }
+            // 侧栏不铺底色：直接坐在窗口材质（Mica 或不透明 window-bg）上，
+            // 与内容区的分隔由 sheet 起始侧细线承担。
+            .gap(px(theme::NAV_ROW_GAP));
         if !diag.skip_chrome {
             navigation = navigation.child(brand_header(self.brand.clone(), fixture, cx));
             let items = Shell::nav_items();
@@ -262,7 +245,7 @@ fn nav_button(
 ) -> gpui_kit::base::Button {
     let colors = cx.theme();
     let settings = destination == Destination::Settings;
-    let nav = theme::nav_colors(colors.mode);
+    let nav = theme::nav_colors(cx);
     let (icon_ink, icon_hover) = nav_icon_colors(destination, selected, cx);
     let mut copy = div()
         .flex_1()
@@ -488,7 +471,7 @@ mod tests {
                 // 点击切换侧栏目的地后，新选中项绘出 tonal tint 且无未聚焦边框。
                 window.click("nav-claude-code", cx);
                 window.render_frame(cx);
-                let nav = theme::nav_colors(mode);
+                let nav = theme::nav_colors(cx);
                 let claude_bounds = window
                     .find("nav-claude-code")
                     .bounds()

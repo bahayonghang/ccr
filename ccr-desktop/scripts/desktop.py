@@ -74,8 +74,14 @@ def isolated_target(metadata: dict, root: Path = ROOT) -> Path:
     target = Path(metadata["target_directory"])
     expected = root / "target"
     # Refuse inherited target overrides and junctions/symlinks outside this checkout.
-    if target.absolute() != expected or target.resolve() != expected.absolute():
+    if target.absolute() != expected:
         raise ValueError(f"Refusing non-isolated Cargo target: {target}")
+    resolved_target = target.resolve()
+    if resolved_target != expected:
+        raise ValueError(
+            f"Refusing non-isolated Cargo target: {target} resolves to {resolved_target}. "
+            "GPUI requires a workspace-local target directory (see ccr-desktop/README.md)."
+        )
     build = Path(metadata.get("build_directory", target))
     if build.absolute() != expected or build.resolve() != expected.absolute():
         raise ValueError(f"Refusing non-isolated Cargo build directory: {build}")

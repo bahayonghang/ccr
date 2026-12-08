@@ -162,15 +162,13 @@ async fn observer_setup_confirmation_cancels_then_saves_without_a_usage_database
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("claude-observer").is_some());
-        let input = gpui_kit::base::test_support::snapshots(window)
+        // kit 0.12 起输入框的可观测节点统一为 `input-state`，以所属 View 作为唯一作用域。
+        let node = gpui_kit::base::test_support::snapshots(window)
             .into_iter()
             .find(|node| node.label() == Some("Monthly price (USD)"))
-            .unwrap()
-            .path()
-            .last()
-            .unwrap()
-            .clone();
-        window.click(input, cx);
+            .unwrap();
+        let input = node.path()[node.path().len() - 2].clone();
+        window.within(input).click("input-state", cx);
         window.press("ctrl-a", cx);
         window.input("17.5", cx);
         window.click("observer-save", cx);

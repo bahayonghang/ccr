@@ -1,7 +1,6 @@
 //! Explicit native file delivery and metadata-only recoverable trash UI.
 use super::*;
 use crate::shell::badge;
-use gpui_kit::component::tooltip::Tooltip;
 
 const TRASH_PAGE_SIZE: usize = 6;
 
@@ -238,7 +237,7 @@ impl InsightsView {
         let pages = items.len().div_ceil(TRASH_PAGE_SIZE).max(1);
         let page = self.session_ops.trash_page.min(pages - 1);
         root = root.child(self.render_session_trash_pagination(page, pages, active, cx));
-        let hairline = theme::hairline(cx.theme().mode);
+        let hairline = theme::hairline(cx);
         for (position, (index, item)) in items
             .iter()
             .enumerate()
@@ -353,9 +352,7 @@ impl InsightsView {
                             .id("title")
                             .text_ellipsis()
                             .child(title.clone())
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(title.clone()).build(window, cx)
-                            }),
+                            .tooltip(crate::shell::flat_tooltip::flat(title)),
                     )
                     .child(
                         div()
@@ -365,9 +362,7 @@ impl InsightsView {
                             .text_size(cx.theme().mono_font_size)
                             .text_ellipsis()
                             .child(detail.clone())
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(detail.clone()).build(window, cx)
-                            }),
+                            .tooltip(crate::shell::flat_tooltip::flat(detail)),
                     ),
             )
             .child(semantics::button(

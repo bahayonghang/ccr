@@ -6,7 +6,7 @@ use ccr_gpui::{
     shell::Shell,
 };
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::test::{TestAppContextExt, TestWindowExt};
+use gpui_kit::test::{TestAppContextExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{AppContext, TestAppContext, WindowOptions};
 use std::time::{Duration, Instant};
 
@@ -211,6 +211,146 @@ async fn font_controls_select_independent_families_and_sizes_and_restore_after_r
     owner.shutdown();
 }
 
+/// Ticket #330: the font picker is a self-drawn, shadow-free flyout menu with
+/// full keyboard support and focus returning to its trigger.
+#[gpui_kit::test]
+async fn font_flyout_menu_keyboard_filters_chooses_and_returns_focus(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    let source = ConfigSource::Fixture {
+        profiles: root.path().join("profiles.toml"),
+        registry: root.path().join("config.toml"),
+        delay: Duration::ZERO,
+    };
+    let (handle, _) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(ccr_gpui::theme::FontCatalog(vec![
+            "Alpha Sans".into(),
+            "Fixture Mono".into(),
+            "Fixture UI".into(),
+        ]));
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
+        })
+        .unwrap_or_else(|e| panic!("window: {e}"))
+    });
+    wait_for_environment(cx, handle);
+    wait_for_preferences(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-nav-appearance", cx);
+        let trigger = window.find("settings-ui-font");
+        assert_eq!(trigger.role(), Some(gpui_kit::Role::ComboBox));
+        assert_eq!(trigger.label(), Some("Interface font"));
+        assert_eq!(trigger.value(), Some("System default"));
+        assert_eq!(trigger.expanded(), Some(false));
+        assert!(window.try_find("settings-ui-font-menu").is_none());
+
+        let layers = ccr_gpui::theme::layers(cx);
+        let flyout = gpui_kit::Background::from(layers.flyout.color());
+        let surfaces = |window: &gpui_kit::Window| {
+            let quads = window.painted_quads();
+            (
+                quads.iter().filter(|quad| quad.background == flyout).count(),
+                quads
+                    .iter()
+                    .filter(|quad| quad.border_color == layers.stroke_strong.color())
+                    .count(),
+            )
+        };
+        let closed = surfaces(window);
+        // 指针打开：菜单角色、不透明 flyout 填充与 stroke-strong 描边（无阴影由 flyout::surface 保证）。
+        window.click("settings-ui-font", cx);
+        window.render_frame(cx);
+        let menu = window.find("settings-ui-font-menu");
+        assert_eq!(menu.role(), Some(gpui_kit::Role::Menu));
+        assert_eq!(window.find("settings-ui-font").expanded(), Some(true));
+        // 弹层在触发控件下方展开、左对齐同宽，不盖住当前值（原生复检 D2）。
+        let trigger_box = window.find("settings-ui-font").bounds();
+        let menu_box = menu.bounds();
+        assert!(
+            menu_box.top() >= trigger_box.bottom(),
+            "the font flyout opens below its trigger: trigger {trigger_box:?}, menu {menu_box:?}"
+        );
+        assert!(
+            menu_box.top() - trigger_box.bottom() <= gpui_kit::px(8.),
+            "the font flyout stays attached to its trigger: trigger {trigger_box:?}, menu {menu_box:?}"
+        );
+        assert_eq!(menu_box.left(), trigger_box.left());
+        assert_eq!(menu_box.size.width, trigger_box.size.width);
+        let options = window.find_all_by_role(gpui_kit::Role::MenuItem);
+        let labels: Vec<_> = options.iter().filter_map(|node| node.label()).collect();
+        assert_eq!(
+            labels,
+            ["System default", "Alpha Sans", "Fixture Mono", "Fixture UI"]
+        );
+        // 当前项以菜单项的 toggled 状态暴露（UIA Toggle 模式），不只靠字重（原生复检 G1）。
+        let checked: Vec<_> = options.iter().map(|node| node.checked()).collect();
+        assert_eq!(checked, [Some(true), Some(false), Some(false), Some(false)]);
+        let open = surfaces(window);
+        assert!(
+            open.0 > closed.0 && open.1 > closed.1,
+            "the open menu paints an opaque flyout fill with a stroke-strong edge: {closed:?} -> {open:?}"
+        );
+
+        // ↓ ↑ 移动高亮（自当前值起），Escape 关闭并把焦点还给触发控件。
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("up", cx);
+        window.press("escape", cx);
+        assert!(window.try_find("settings-ui-font-menu").is_none());
+        assert_eq!(window.find("settings-ui-font").focused(), Some(true));
+        assert_eq!(
+            window.find("settings-ui-font").value(),
+            Some("System default"),
+            "Escape chooses nothing"
+        );
+
+        // 键盘打开（Space），End 跳到末项，筛选词为空时 Space 选择。
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-ui-font-menu").is_some());
+        window.press("end", cx);
+        window.press("space", cx);
+        assert!(window.try_find("settings-ui-font-menu").is_none());
+        assert_eq!(window.find("settings-ui-font").focused(), Some(true));
+    })
+    .unwrap_or_else(|e| panic!("keyboard: {e}"));
+    cx.wait_for(handle, Duration::from_secs(5), |window, _| {
+        window.find("settings-ui-font").value() == Some("Fixture UI")
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        // ↓ 打开；键入筛选（含空格）只留下匹配项，Enter 选择。
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.input("alpha s", cx);
+        let options = window.find_all_by_role(gpui_kit::Role::MenuItem);
+        let labels: Vec<_> = options.iter().filter_map(|node| node.label()).collect();
+        assert_eq!(labels, ["Alpha Sans"]);
+        window.press("enter", cx);
+        assert!(window.try_find("settings-ui-font-menu").is_none());
+        assert_eq!(window.find("settings-ui-font").focused(), Some(true));
+    })
+    .unwrap_or_else(|e| panic!("filter: {e}"));
+    cx.wait_for(handle, Duration::from_secs(5), |window, _| {
+        window.find("settings-ui-font").value() == Some("Alpha Sans")
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        // 点外部关闭，不选择。
+        window.click("settings-ui-font", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-ui-font-menu").is_some());
+        window.click("settings-fonts-reset", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-ui-font-menu").is_none());
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("dismiss: {e}"));
+    owner.shutdown();
+}
+
 #[gpui_kit::test]
 fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -296,7 +436,7 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
         );
         assert_eq!(
             Theme::global(cx).colors.background,
-            gpui_kit::Hsla::from(gpui_kit::rgb(0x18222f))
+            gpui_kit::Hsla::from(gpui_kit::rgb(0x2b2b2b))
         );
         assert_eq!(
             gpui_kit::base::Theme::global(cx).tokens.colors,
@@ -505,7 +645,9 @@ fn navigation_clears_converter_plaintext_and_acknowledgement(cx: &mut TestAppCon
     cx.update_window(handle,|_,window,cx|{
         window.render_frame(cx);window.click("nav-mcp-manager",cx);window.click("tool-converter",cx);window.click("converter-acknowledge",cx);
         let input=gpui_kit::base::test_support::snapshots(window).into_iter().find(|node|node.label()==Some("Source configuration")).unwrap_or_else(||panic!("source input"));
-        window.click(input.path().last().cloned().unwrap_or_else(||panic!("input identity")),cx);
+        // kit 0.12 起输入框的可观测节点统一为 `input-state`，以所属 View 作为唯一作用域。
+        let input_view=input.path().len().checked_sub(2).and_then(|ix|input.path().get(ix)).cloned().unwrap_or_else(||panic!("input identity"));
+        window.within(input_view).click("input-state",cx);
         window.input("{\"mcpServers\":{\"fixture\":{\"command\":\"fixture-command\",\"env\":{\"KEY\":\"converter-secret-sentinel\"}}}}",cx);
         window.click("converter-run",cx);window.click("nav-claude-code",cx);
         window.click("nav-mcp-manager",cx);window.click("tool-converter",cx);assert!(window.find("converter-acknowledge").visible());
@@ -602,7 +744,7 @@ fn mcp_manager_and_converter_embed_the_lens_on_their_heading_row(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn opaque_surface_quads_preserve_the_paper_corners(cx: &mut TestAppContext) {
+fn sheet_keeps_its_start_corner_beside_a_transparent_sidebar(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
@@ -667,57 +809,55 @@ fn opaque_surface_quads_preserve_the_paper_corners(cx: &mut TestAppContext) {
                 }
                 let quads = window.painted_quads();
                 let scale = window.scale_factor();
-                let material =
-                    ccr_gpui::theme::material(Theme::global(cx).mode, window.viewport_size());
+                let layers = ccr_gpui::theme::layers(cx);
                 let radius = ccr_gpui::theme::SHEET_RADIUS * scale;
-                let paper = quads
-                    .iter()
-                    .find(|quad| {
-                        quad.background == gpui_kit::Background::from(material.sheet)
-                            && quad.bounds.size.width.as_f32() > 500. * scale
-                            && quad.bounds.size.height.as_f32() > 100. * scale
-                    })
-                    .unwrap_or_else(|| panic!("painted paper on {page}"));
-                let sidebar = quads
-                    .iter()
-                    .find(|quad| {
-                        quad.background == gpui_kit::Background::from(material.chrome)
-                            && quad.bounds.size.height.as_f32() > 100. * scale
-                    })
-                    .unwrap_or_else(|| panic!("painted sidebar on {page}"));
-                // 侧栏 chrome 与纸面 sheet 并列（不嵌套玻璃），共同组成 20px 圆角框架。
-                assert!(material.sheet.a < 1. && material.chrome.a < 1.);
-                assert!(
-                    sidebar.bounds.right().as_f32() <= paper.bounds.left().as_f32() + scale,
-                    "sidebar overlaps the translucent paper on {page}"
-                );
-                assert_eq!(sidebar.corner_radii.top_left.as_f32(), radius);
-                assert_eq!(sidebar.corner_radii.bottom_left.as_f32(), radius);
-                assert_eq!(paper.corner_radii.top_right.as_f32(), radius);
-                assert_eq!(paper.corner_radii.bottom_right.as_f32(), radius);
+                let paper = shaped_quad(&quads, |quad| {
+                    quad.background == gpui_kit::Background::from(layers.sheet.color())
+                        && quad.bounds.size.width.as_f32() > 500. * scale
+                        && quad.bounds.size.height.as_f32() > 100. * scale
+                })
+                .unwrap_or_else(|| panic!("painted sheet on {page}"));
+                // 内容区 sheet 贴到窗口右下：只有起始侧顶角为 8px，其余直角。
+                assert_eq!(paper.corner_radii.top_left.as_f32(), radius, "{page}");
+                assert_eq!(paper.corner_radii.top_right.as_f32(), 0., "{page}");
+                assert_eq!(paper.corner_radii.bottom_left.as_f32(), 0., "{page}");
+                assert_eq!(paper.corner_radii.bottom_right.as_f32(), 0., "{page}");
+                // 拆分后的边框条带保留整块 bounds、由 content mask 限定可见区域。
+                let visible =
+                    |quad: &gpui_kit::Quad| quad.bounds.intersect(&quad.content_mask.bounds);
+                // 侧栏不铺底色：sheet 起始侧之外没有整列填充。
                 assert!(
                     !quads.iter().any(|quad| {
-                        quad.background == gpui_kit::Background::from(Theme::global(cx).status_bar)
-                            && quad.bounds.size.width.as_f32() > 500. * scale
-                            && quad.bounds.size.height.as_f32() < 40. * scale
-                            && quad.bounds.origin.y.as_f32()
+                        let shown = visible(quad);
+                        shown.right().as_f32() <= paper.bounds.left().as_f32() + scale
+                            && shown.size.height.as_f32() > 100. * scale
+                            && shown.size.width.as_f32() > 100. * scale
+                    }),
+                    "sidebar paints a fill on {page}"
+                );
+                // 状态栏不画底色：sheet 底部只有 1px 顶边细线，没有横贯的实色条。
+                assert!(
+                    !quads.iter().any(|quad| {
+                        let shown = visible(quad);
+                        quad.background != gpui_kit::Background::from(layers.sheet.color())
+                            && shown.size.width.as_f32() > 500. * scale
+                            && shown.size.height.as_f32() > 2. * scale
+                            && shown.size.height.as_f32() < 40. * scale
+                            && shown.origin.y.as_f32()
                                 > paper.bounds.bottom_right().y.as_f32() - 40. * scale
                     }),
-                    "status background covers paper bottom corners on {page}"
+                    "status background covers the sheet bottom on {page}"
                 );
                 if page == "nav-claude-code" {
-                    let reading = quads
-                        .iter()
-                        .find(|quad| {
-                            quad.background
-                                == gpui_kit::Background::from(Theme::global(cx).background)
-                                && quad.bounds.size.width.as_f32() > 500. * scale
-                                && quad.bounds.size.height.as_f32() > 100. * scale
-                                // 侧栏已移出纸面，阅读面从纸面左缘开始。
-                                && quad.bounds.origin.x >= paper.bounds.origin.x
-                        })
-                        .unwrap_or_else(|| panic!("painted configurations"));
-                    assert!(reading.corner_radii.top_right.as_f32() > 0.);
+                    let reading = shaped_quad(&quads, |quad| {
+                        quad.background == gpui_kit::Background::from(Theme::global(cx).background)
+                            && quad.bounds.size.width.as_f32() > 500. * scale
+                            && quad.bounds.size.height.as_f32() > 100. * scale
+                            && quad.bounds.origin.x >= paper.bounds.origin.x
+                    })
+                    .unwrap_or_else(|| panic!("painted configurations"));
+                    // 全宽阅读面在起始侧顶角重复内圆角，避免盖住 sheet 圆角。
+                    assert!(reading.corner_radii.top_left.as_f32() > 0.);
                 }
             }
         }
@@ -1352,9 +1492,9 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     // 宽、高、主列宽、右栏宽、格子：与 Geometry 的公式和真实外壳同时一致。
     for (width, height, main, rail, cell) in [
-        (1280., 800., 679., 280., 9.),
-        (2000., 1080., 1319., 360., 14.),
-        (1100., 800., 504., 280., 8.),
+        (1280., 800., 719., 280., 10.),
+        (2000., 1080., 1359., 360., 14.),
+        (1100., 800., 539., 280., 8.),
         (960., 640., 743., 743., 10.),
     ] {
         let services = Services::new(
@@ -3393,7 +3533,7 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
     use ccr_gpui::runtime::insights::InsightsPaths;
     use ccr_usage::fixtures::{SeedBucket, create_projection_db, seed_bucket};
     use chrono::Datelike;
-    use gpui_kit::{InputEvent, MouseMoveEvent, ScrollDelta, ScrollWheelEvent, point, px};
+    use gpui_kit::{InputEvent, MouseMoveEvent, ScrollDelta, ScrollEvent, point, px};
 
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
@@ -3504,7 +3644,7 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
 
         for _ in 0..5 {
             window.dispatch_event(
-                ScrollWheelEvent {
+                ScrollEvent {
                     position: overview_center,
                     delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
                     ..Default::default()
@@ -3587,7 +3727,7 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
         let before = shell.read(cx).chrome_render_counts(cx);
         for _ in 0..3 {
             window.dispatch_event(
-                ScrollWheelEvent {
+                ScrollEvent {
                     position: scroll_point,
                     delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
                     ..Default::default()
@@ -3675,7 +3815,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
     cx.update_window(handle, |_, window, cx| {
         use gpui_kit::{
             InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta,
-            ScrollWheelEvent,
+            ScrollEvent,
         };
 
         // 不调用 window.refresh() 的真实指针点击：只有外壳显式 notify_chrome 时，cached chrome 视图计数才会增长。
@@ -3812,7 +3952,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
 
         let settings_center = window.find("settings-body").bounds().center();
         window.dispatch_event(
-            ScrollWheelEvent {
+            ScrollEvent {
                 position: settings_center,
                 delta: ScrollDelta::Pixels(point(px(0.), px(-10000.))),
                 ..Default::default()
@@ -3855,7 +3995,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
         click_no_refresh(window, "language-en", cx);
         let settings_center = window.find("settings-body").bounds().center();
         window.dispatch_event(
-            ScrollWheelEvent {
+            ScrollEvent {
                 position: settings_center,
                 delta: ScrollDelta::Pixels(point(px(0.), px(10000.))),
                 ..Default::default()
@@ -4049,10 +4189,15 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
             "{viewport_tag} {mode:?}: version line missing CCR prefix"
         );
         let dock_scaled = dock.scale(scale);
+        let border = Theme::global(cx).sidebar_border;
         let has_settings_hairline = quads.iter().any(|quad| {
             quad.bounds == dock_scaled
-                && quad.border_widths.top.as_f32() >= 0.5 * scale
-                && quad.border_color == Theme::global(cx).sidebar_border
+                && ((quad.border_widths.top.as_f32() >= 0.5 * scale && quad.border_color == border)
+                    // gpui-pre 0.3.15 把实色直角边框拆成以边框色填充、按边带遮罩的整框 quad。
+                    || (quad.background == gpui_kit::Background::from(border)
+                        && quad.content_mask.bounds.top() == dock_scaled.top()
+                        && quad.content_mask.bounds.size.height.as_f32() >= 0.5 * scale
+                        && quad.content_mask.bounds.size.height.as_f32() <= 2.5 * scale))
         });
         assert!(
             has_settings_hairline,
@@ -4151,5 +4296,431 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
         })
         .unwrap_or_else(|e| panic!("sidebar group headings {viewport_tag}: {e}"));
     }
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn rtl_system_locale_does_not_mirror_the_shell(cx: &mut TestAppContext) {
+    use gpui_kit::base::LayoutDirection;
+    cx.executor().allow_parking();
+    // kit 0.10 起 init 按系统首选语言推导方向；阿拉伯语环境会得到 RTL。
+    assert_eq!(LayoutDirection::from_locale("ar-EG"), LayoutDirection::Rtl);
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    let (handle, _) = cx.update(|cx| {
+        // 模拟 RTL 系统语言下 Base 已推导出的全局方向，再走应用自己的初始化。
+        LayoutDirection::Rtl.set_global(cx);
+        ccr_gpui::init_ui(cx);
+        assert_eq!(LayoutDirection::global(cx), LayoutDirection::Ltr);
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| {
+                Shell::new(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("profiles.toml"),
+                            registry: root.path().join("config.toml"),
+                            delay: Duration::ZERO,
+                        },
+                    ),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap_or_else(|e| panic!("window: {e}"))
+    });
+    wait_for_environment(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(LayoutDirection::global(cx), LayoutDirection::Ltr);
+        let navigation = window.find("shell-navigation").bounds();
+        let main = window.find("overview-root").bounds();
+        assert!(
+            navigation.right() <= main.left(),
+            "sidebar stays on the left: navigation {navigation:?}, main {main:?}"
+        );
+    })
+    .unwrap_or_else(|e| panic!("layout: {e}"));
+}
+
+/// gpui-pre 0.3.15 把圆角 quad 拆成去圆角的遮罩内部与四条保留原圆角的边带；
+/// 取匹配片段中圆角最大的一块，代表元素实际绘制的形状。
+fn shaped_quad(
+    quads: &[gpui_kit::Quad],
+    matches: impl Fn(&gpui_kit::Quad) -> bool,
+) -> Option<&gpui_kit::Quad> {
+    let radius = |quad: &gpui_kit::Quad| {
+        let corners = &quad.corner_radii;
+        corners.top_left.as_f32()
+            + corners.top_right.as_f32()
+            + corners.bottom_left.as_f32()
+            + corners.bottom_right.as_f32()
+    };
+    quads
+        .iter()
+        .filter(|quad| matches(quad))
+        .max_by(|a, b| radius(a).total_cmp(&radius(b)))
+}
+
+#[gpui_kit::test]
+fn material_plan_drives_the_root_fill_and_keeps_kit_tokens_in_sync(cx: &mut TestAppContext) {
+    use ccr_gpui::material::{MaterialPlan, SystemConditions, TransparencyPreference};
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    cx.update(ccr_gpui::init_ui);
+    // 外壳载入偏好时会按当前系统条件重新解析，因此固定系统条件而不是直接安装决定。
+    for (plan, transparency_effects) in [(MaterialPlan::Opaque, false), (MaterialPlan::Mica, true)]
+    {
+        let (handle, _) = cx.update(|cx| {
+            ccr_gpui::material::use_fixed_system(
+                SystemConditions {
+                    windows: true,
+                    os_build: Some(26100),
+                    high_contrast: Some(false),
+                    direct_composition_disabled: false,
+                    transparency_effects: Some(transparency_effects),
+                },
+                cx,
+            );
+            ccr_gpui::material::prepare(TransparencyPreference::FollowSystem, cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+                        gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+                        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        Shell::new(
+                            Services::new(
+                                owner.handle(),
+                                ConfigSource::Fixture {
+                                    profiles: root.path().join("profiles.toml"),
+                                    registry: root.path().join("config.toml"),
+                                    delay: Duration::ZERO,
+                                },
+                            ),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap_or_else(|e| panic!("window: {e}"))
+        });
+        wait_for_environment(cx, handle);
+        wait_for_preferences(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            for (preference, mode, window_bg) in [
+                (
+                    ccr_gpui::theme::Preference::Light,
+                    ThemeMode::Light,
+                    0xf3f3f3,
+                ),
+                (ccr_gpui::theme::Preference::Dark, ThemeMode::Dark, 0x202020),
+            ] {
+                ccr_gpui::theme::apply(preference, window, cx);
+                window.render_frame(cx);
+                assert_eq!(Theme::global(cx).mode, mode);
+                let scale = window.scale_factor();
+                let viewport = window.viewport_size();
+                let quads = window.painted_quads();
+                // 覆盖整个窗口的根节点底色：不透明计划铺实色 window-bg，Mica 计划不画。
+                let full_window: Vec<_> = quads
+                    .iter()
+                    .filter(|quad| {
+                        quad.bounds.origin.x.as_f32() <= 0.
+                            && quad.bounds.origin.y.as_f32() <= 0.
+                            && quad.bounds.size.width.as_f32() >= f32::from(viewport.width) * scale
+                            && quad.bounds.size.height.as_f32()
+                                >= f32::from(viewport.height) * scale
+                    })
+                    .collect();
+                let solid =
+                    gpui_kit::Background::from(gpui_kit::Hsla::from(gpui_kit::rgb(window_bg)));
+                match plan {
+                    MaterialPlan::Opaque => assert!(
+                        full_window.iter().any(|quad| quad.background == solid),
+                        "{mode:?}: opaque root must paint #{window_bg:06x}"
+                    ),
+                    MaterialPlan::Mica => assert!(
+                        full_window.is_empty(),
+                        "{mode:?}: Mica root must stay clear, found {full_window:?}"
+                    ),
+                }
+                // Kit 单一 Theme 与 Base tokens 同步；中性层随链切换，阅读面与弹层始终不透明。
+                let theme = Theme::global(cx);
+                assert_eq!(
+                    gpui_kit::base::Theme::global(cx).tokens.colors,
+                    theme.semantic_tokens().colors
+                );
+                assert_eq!(theme.muted.a < 1., plan.is_mica(), "{mode:?} muted");
+                assert_eq!(theme.secondary.a < 1., plan.is_mica(), "{mode:?} secondary");
+                assert_eq!(theme.background.a, 1., "{mode:?} background");
+                assert_eq!(theme.popover.a, 1., "{mode:?} popover");
+                // 模态遮罩在两条链上都不透明（#324 §6）。
+                assert_eq!(theme.overlay.a, 1., "{mode:?} overlay");
+                let sheet = ccr_gpui::theme::layers(cx).sheet.color();
+                assert_eq!(sheet.a < 1., plan.is_mica(), "{mode:?} sheet");
+                assert!(
+                    quads
+                        .iter()
+                        .any(|quad| quad.background == gpui_kit::Background::from(sheet)),
+                    "{mode:?}: sheet not painted"
+                );
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("material {plan:?}: {e}"));
+    }
+    owner.shutdown();
+}
+
+/// 覆盖整个窗口的 quad 背景：不透明计划下根节点铺实色 window-bg，Mica 计划下没有。
+fn full_window_fills(window: &gpui_kit::Window) -> Vec<gpui_kit::Background> {
+    let scale = window.scale_factor();
+    let viewport = window.viewport_size();
+    window
+        .painted_quads()
+        .iter()
+        .filter(|quad| {
+            quad.bounds.origin.x.as_f32() <= 0.
+                && quad.bounds.origin.y.as_f32() <= 0.
+                && quad.bounds.size.width.as_f32() >= f32::from(viewport.width) * scale
+                && quad.bounds.size.height.as_f32() >= f32::from(viewport.height) * scale
+        })
+        .map(|quad| quad.background)
+        .collect()
+}
+
+/// 把设置页内的控件滚动到可见区域后再点击（外观页末尾的控件在 800px 高窗口里需要滚动）。
+fn click_setting(window: &mut gpui_kit::Window, id: &'static str, cx: &mut gpui_kit::App) {
+    for _ in 0..12 {
+        window.render_frame(cx);
+        let bounds = window.find(id).bounds();
+        let viewport = window.find("settings-body").bounds();
+        if bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom() {
+            window.click(id, cx);
+            return;
+        }
+        let delta = if bounds.top() < viewport.top() {
+            240.
+        } else {
+            -240.
+        };
+        window.scroll(
+            "settings-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(delta))),
+            cx,
+        );
+    }
+    panic!("setting is outside the page viewport: {id}");
+}
+
+/// 模拟用户切到别的窗口（例如 Windows 设置）再回到 CCR。
+fn reactivate(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    gpui_kit::VisualTestContext::from_window(handle, cx).deactivate_window();
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .unwrap_or_else(|e| panic!("reactivate: {e}"));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
+    cx: &mut TestAppContext,
+) {
+    use ccr_gpui::material::{
+        self, MaterialDecision, MaterialPlan, MaterialReason, SystemConditions,
+        TransparencyPreference,
+    };
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    // 固定一台满足 Mica 门槛的 Windows 11；各步只改动被测的系统条件，结果与宿主无关。
+    let host = |transparency_effects, high_contrast| SystemConditions {
+        windows: true,
+        os_build: Some(26100),
+        high_contrast: Some(high_contrast),
+        direct_composition_disabled: false,
+        transparency_effects: Some(transparency_effects),
+    };
+    let (handle, _) = cx.update(|cx| {
+        ccr_gpui::init_ui(cx);
+        material::use_fixed_system(host(false, false), cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+                    gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+                    gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                cx.new(|cx| {
+                    Shell::new(
+                        Services::new(
+                            owner.handle(),
+                            ConfigSource::Fixture {
+                                profiles: root.path().join("profiles.toml"),
+                                registry: root.path().join("config.toml"),
+                                delay: Duration::ZERO,
+                            },
+                        ),
+                        window,
+                        cx,
+                    )
+                })
+            },
+        )
+        .unwrap_or_else(|e| panic!("window: {e}"))
+    });
+    wait_for_environment(cx, handle);
+    wait_for_preferences(cx, handle);
+    let solid = gpui_kit::Background::from(gpui_kit::Hsla::from(gpui_kit::rgb(0xf3f3f3)));
+    // 同一窗口内断言：材质决定、根填充、token 链与 Kit/Base 同步、选项状态一起变化。
+    let expect = |window: &mut gpui_kit::Window,
+                  cx: &mut gpui_kit::App,
+                  selected: &str,
+                  decision: MaterialDecision,
+                  status: &str| {
+        window.render_frame(cx);
+        assert_eq!(
+            material::state(cx).map(|state| state.decision),
+            Some(decision)
+        );
+        for id in ["transparency-system", "transparency-on", "transparency-off"] {
+            assert_eq!(window.find(id).checked(), Some(id == selected), "{id}");
+        }
+        let fills = full_window_fills(window);
+        let theme = Theme::global(cx);
+        assert_eq!(
+            gpui_kit::base::Theme::global(cx).tokens.colors,
+            theme.semantic_tokens().colors
+        );
+        if decision.plan.is_mica() {
+            assert!(fills.is_empty(), "Mica root must stay clear: {fills:?}");
+            assert!(theme.muted.a < 1. && theme.secondary.a < 1.);
+        } else {
+            assert!(fills.contains(&solid), "opaque root must paint window-bg");
+            assert_eq!((theme.muted.a, theme.secondary.a), (1., 1.));
+        }
+        // 切换材质会重装 token 链，但不能冲掉已选字号。
+        assert_eq!(theme.font_size, gpui_kit::px(15.));
+        let label = window
+            .find("settings-transparency-status")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(label.contains(status), "{label:?} lacks {status:?}");
+    };
+    let decided = |plan, reason| MaterialDecision { plan, reason };
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-nav-appearance", cx);
+        click_setting(window, "settings-ui-larger", cx);
+        expect(
+            window,
+            cx,
+            "transparency-system",
+            decided(MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
+            "Windows transparency effects are off",
+        );
+        click_setting(window, "transparency-on", cx);
+        expect(
+            window,
+            cx,
+            "transparency-on",
+            decided(MaterialPlan::Mica, MaterialReason::AppOn),
+            "Mica",
+        );
+        click_setting(window, "transparency-off", cx);
+        expect(
+            window,
+            cx,
+            "transparency-off",
+            decided(MaterialPlan::Opaque, MaterialReason::AppOff),
+            "solid background",
+        );
+        click_setting(window, "transparency-system", cx);
+        expect(
+            window,
+            cx,
+            "transparency-system",
+            decided(MaterialPlan::Opaque, MaterialReason::SystemTransparencyOff),
+            "Windows transparency effects are off",
+        );
+        // 系统透明效果在外部被打开：下一次窗口激活时重新查询并切到 Mica。
+        material::use_fixed_system(host(true, false), cx);
+    })
+    .unwrap_or_else(|e| panic!("toggle: {e}"));
+    reactivate(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        expect(
+            window,
+            cx,
+            "transparency-system",
+            decided(MaterialPlan::Mica, MaterialReason::SystemTransparencyOn),
+            "Mica",
+        );
+        material::use_fixed_system(host(true, true), cx);
+    })
+    .unwrap_or_else(|e| panic!("activation: {e}"));
+    // 高对比度在窗口失焦期间开启：回到窗口时强制实色，并说明原因而不假装选择生效。
+    reactivate(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        expect(
+            window,
+            cx,
+            "transparency-system",
+            decided(MaterialPlan::Opaque, MaterialReason::HighContrast),
+            "high contrast is on",
+        );
+        click_setting(window, "transparency-on", cx);
+        expect(
+            window,
+            cx,
+            "transparency-on",
+            decided(MaterialPlan::Opaque, MaterialReason::HighContrast),
+            "high contrast is on",
+        );
+        // 主题切换不重置透明效果偏好。
+        click_setting(window, "theme-dark", cx);
+        assert_eq!(material::preference(cx), TransparencyPreference::On);
+        assert_eq!(window.find("transparency-on").checked(), Some(true));
+    })
+    .unwrap_or_else(|e| panic!("high contrast: {e}"));
+    let path = root.path().join("desktop-gpui/preferences.json");
+    cx.wait_for(handle, Duration::from_secs(10), |_, _| {
+        std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|v| v["transparency"] == "on" && v["theme"] == "dark")
+    })
+    .await;
+    // 保存失败沿用现有提示：本会话生效但未保存，已有文件保持原样。
+    std::fs::write(&path, b"{broken").unwrap_or_else(|e| panic!("fixture: {e}"));
+    cx.update_window(handle, |_, window, cx| {
+        click_setting(window, "transparency-off", cx)
+    })
+    .unwrap_or_else(|e| panic!("failed save: {e}"));
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        window.try_find("preferences-status").is_some_and(|node| {
+            node.label()
+                .is_some_and(|label| label.contains("could not be saved"))
+        })
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(material::preference(cx), TransparencyPreference::Off);
+        assert_eq!(window.find("transparency-off").checked(), Some(true));
+        assert_eq!(std::fs::read(&path).unwrap_or_default(), b"{broken");
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("close: {e}"));
     owner.shutdown();
 }

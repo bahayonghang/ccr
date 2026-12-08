@@ -1,5 +1,8 @@
 # Direct dependency decision — 2026-10-17
 
+> The Kit version, features and MSRV below were superseded on 2026-12-07; see
+> [GPUI Kit 0.12.0 upgrade](#gpui-kit-0120-upgrade--2026-12-07).
+
 Checked the official [crates.io API](https://crates.io/api/v1/crates/gpui-kit) on the implementation day.
 `max_stable_version` and `newest_version` both returned **0.7.3**, published
 2026-10-12, not yanked, Apache-2.0. Raw registry response is retained at
@@ -15,8 +18,8 @@ There are no other direct external or domain dependencies in the foundation prob
 The lockfile is application-owned and must be committed with the manifest. Registry versions and
 checksums were pinned there; the foundation used no git main, Cargo patch or local source override.
 The narrowly scoped task 02 Windows adapter exception is documented below.
-`cargo generate-lockfile` resolved 826 packages to the latest Rust 1.95 compatible requirements.
-That resolver choice is not execution evidence for the declared MSRV.
+`cargo generate-lockfile` resolved 826 packages; at that time (history, see the MSRV policy below)
+the resolver targeted the then-declared Rust 1.95. That resolver choice was not execution evidence for an MSRV.
 
 The Kit manifest binds the gpui-pre **0.3.9** family and Base / Component / Assets **0.7.3**.
 Normal target `cargo tree --locked --edges normal` contains neither Tauri nor GPUI Fast.
@@ -25,11 +28,21 @@ mean the normal application enables that backend. `gpui-fast`, profiler, inspect
 tree-sitter languages, WebView and JS extension features are not selected by this application.
 Component's own fixed transitive parsers / editor dependencies still appear in the lock graph.
 
-MSRV policy: this independent application declares Rust **1.95**, matching repository crates,
-with development compiler **1.98.0** inherited from `../rust-toolchain.toml`. Upstream Kit does
-not declare an MSRV, so only an actual `cargo +1.95 check --locked --all-targets` establishes
-compatibility for the tested platform. See task evidence for actual results and missing platforms.
-Development compiler success must not be substituted for MSRV evidence.
+MSRV policy (current since 2026-12-07): this independent workspace declares
+`rust-version = "1.100"` and pins its own `rust-toolchain.toml` to Rust **1.100.1**. The reason is
+gpui-pre 0.3.15, which gpui-kit 0.12.0 pins exactly: it calls `str::trim_prefix`, stable only from
+Rust 1.100 (1.98 and 1.99 fail with E0658). The repository root CLI and the Tauri app are unchanged:
+development toolchain 1.98.0 and MSRV 1.95, as required by
+[`dependency-governance.md`](../.trellis/spec/ccr/backend/dependency-governance.md), which records
+this desktop exception and whose checker validates both desktop values. Hosted CI does not build
+this workspace; only the local `just desktop-*` recipes compile it, on 1.100.1. Upstream Kit does
+not declare an MSRV, so the toolchain pin is the compatibility evidence for Windows; a real
+`cargo +1.100 check` on Linux/macOS was not run.
+
+History: from the 2026-10-17 foundation until the 2026-12-07 Kit 0.12.0 upgrade, the application
+declared Rust 1.95 to match the repository crates and inherited development compiler 1.98.0 from
+`../rust-toolchain.toml`; MSRV evidence then required an actual `cargo +1.95 check --locked
+--all-targets`.
 
 The upstream snapshot and defaults for platform text rendering are retained, including Kit's
 macOS font-kit configuration. [Upstream setup](https://gpui-kit.com/docs/getting-started/).
@@ -63,33 +76,37 @@ no manifest pin or permanent resolver override was added. Only newly needed
 shared-domain dependencies were resolved. Final `--locked` Windows metadata
 passes; native and platform acceptance are recorded separately.
 
-## Windows accessibility adapter exception — 2026-10-18
+## Windows accessibility adapter exception — 2026-10-18 (updated 2026-12-07)
 
-Only this independent desktop workspace patches `accesskit_windows` **0.34.0**
-to `vendor/accesskit_windows`. Its edition 2024, MSRV **1.85**, public API,
+Only this independent desktop workspace patches `accesskit_windows` **0.35.3**
+to `vendor/accesskit_windows`. Its edition 2024, MSRV **1.87**, public API,
 features and dependency requirements remain unchanged. Registry archive SHA-256:
-`106c2b961215864d1c2e703ee63269c25c4e80a577ffb2c1017b9c17dcdf83a1`.
+`2cf48dbd04039df6029473f97881c7302010896ff48fa1d967422f312f44a12c`.
 The crate's own VCS metadata pins upstream commit
-`c88605b96d04431f9c3c792464a0f2f253480e94`, `platforms/windows`.
+`6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8`, `adapters/windows`.
 MIT, Apache-2.0 and Chromium-derived license notices are retained in the vendor directory.
 
-The selected GPUI Windows 0.3.9 family requires the compatible `0.34` adapter.
-The official crates.io API was rechecked on 2026-10-18: latest stable is 0.35.1,
-and the only non-yanked compatible `0.34.*` release is 0.34.0 (declared MSRV 1.85).
-Raw response: `outputs/desktop/services/accesskit-close/accesskit-windows-registry.json`.
-Upstream 0.35.1 is a newer candidate with changed AccessKit dependencies; its
-changelog does not establish a fix, and inspected upstream main still unwraps
-`ClientToScreen`. Exact findings and sources are in task 02
-`research/native-close-race.md`. The local exception fixes the actual invalid-HWND
-panic observed during Alt+F4: fallible coordinate conversion propagates
-`UIA_E_ELEMENTNOTAVAILABLE` through four existing provider methods, retaining
-normal accessibility rather than disabling it. No made-up coordinates or panic
-catch is used in production. `vendor/accesskit_windows/CCR-PATCH.md` records the
-source, focused diff and reproducible no-window test gate.
+The selected GPUI Windows 0.3.15 family requires the compatible `0.35` adapter.
+The official crates.io API was rechecked on 2026-12-07: latest stable is 0.35.3
+(published 2026-12-06, not yanked, declared MSRV 1.87). Upstream 0.35.3 and
+upstream `main` at the pinned commit still unwrap `ClientToScreen`, so the
+exception is carried forward with identical semantics. The local exception fixes
+the actual invalid-HWND panic observed during Alt+F4: fallible coordinate
+conversion propagates `UIA_E_ELEMENTNOTAVAILABLE` through four existing provider
+methods, retaining normal accessibility rather than disabling it. No made-up
+coordinates or panic catch is used in production.
+`vendor/accesskit_windows/CCR-PATCH.md` records the source, focused diff, version
+history and reproducible no-window test gate.
 
-Only the adapter lock entry changes from registry checksum to a repository path;
-all other locked package versions/sources/dependency lists remain unchanged.
+Only the adapter lock entry changes from registry checksum to a repository path.
+The registry `accesskit_windows 0.34.0` entry remains in the lock only as the
+dependency of the optional, unselected GPUI Fast Windows backend; it is not built.
 Root CLI and Tauri workspaces do not inherit this `[patch.crates-io]` entry.
+
+History: from 2026-10-18 to 2026-12-07 the exception pinned 0.34.0 (upstream
+`c88605b96d04431f9c3c792464a0f2f253480e94`, `platforms/windows`, MSRV 1.85) for
+the GPUI Windows 0.3.9 family; task 02 `research/native-close-race.md` holds the
+original failure evidence.
 
 ## Command favorites/history domain reuse — 2026-10-18
 
@@ -161,3 +178,158 @@ it adds no image/network library or runtime asset lookup. These are existing
 MIT repository brand outputs; the canonical input/generator ownership stays
 with `branding/icon-source.png` and `ccr-ui/scripts/generate_icons.py`.
 Native taskbar/window appearance remains separate from build evidence.
+
+## GPUI Kit 0.12.0 upgrade — 2026-12-07
+
+#325 (spec #324) moves the only GPUI facade to `gpui-kit =0.12.0`. The official
+crates.io API returned `max_stable_version` = `newest_version` = **0.12.0**
+(published 2026-11-30, not yanked, Apache-2.0, `rust_version: null`).
+
+| Direct dependency | Selected | Features | Reason |
+| --- | --- | --- | --- |
+| gpui-kit (normal) | =0.12.0 | default-features=false; gpui-pre, component, assets, x11 | Same single facade. Since 0.10 the backend and Linux X11 are explicit features, so they are now named rather than inherited from defaults; `web-threads` stays off. |
+| gpui-kit (dev) | =0.12.0 | the same plus test-support | Kit headless control tests. |
+
+Kit 0.12.0 pins the gpui-pre **0.3.15** family (`gpui-pre`, `gpui-pre-windows`,
+`gpui-pre-platform`, Linux `gpui-pre-linux` with `x11rb`) and Base / Component /
+Assets **0.12.0**. The lock was refreshed with `cargo update -p gpui-kit` only;
+other direct dependencies are unchanged. The lock grows from 1012 to 1025
+packages (35 package names added, 13 removed). The Windows normal graph has a
+single `windows` / `windows-core` 0.62.2 family, and `cargo tree -i gpui-fast`
+selects nothing; GPUI Fast packages appear only as unselected optional lock entries.
+
+Toolchain / MSRV: gpui-pre 0.3.15 (`gpui-pre-macros`, `gpui-pre-linux`) calls
+`str::trim_prefix`, which is stable only from Rust 1.100; 1.98 and 1.99 fail with
+E0658. This independent workspace therefore pins `rust-toolchain.toml` to
+**1.100.1** and declares `rust-version = "1.100"`. The repository root CLI / Tauri
+toolchain remains 1.98.0. A real `cargo +1.100 check` on Linux/macOS was not run.
+
+One migration is behavioural: gpui-pre 0.3.15's static `KeyBinding::new` no longer
+parses the `secondary-` modifier and panics at startup, so the quit shortcut in
+`src/shell/close.rs` is now written per platform (`cmd-q` on macOS, `ctrl-q` elsewhere).
+
+API migration notes and the source probe for the following Mica tickets are in
+[`../.trellis/research/gpui-mica-324/upgrade-probe.md`](../.trellis/research/gpui-mica-324/upgrade-probe.md).
+
+Icon assets (#329): `gpui_kit::assets::Assets` embeds only the 106 component
+default icons in `gpui-kit-assets 0.12.0`'s `default-icons.txt`, while
+`gpui_kit::assets::IconName` names the full Lucide catalog. The app registers
+`src/assets.rs` `AppAssets`, which composes that default bundle with a few
+extra icons selected through the crate's own `icon_assets!` macro (SVG bytes
+borrowed from the already-locked crate at compile time). No dependency,
+feature, lock entry, network fetch or runtime lookup is added.
+
+## Direct `windows` dependency for material queries — 2026-12-07
+
+#327 (spec #324) adds one Windows-only direct dependency so the material
+adapter (`src/material/system.rs`) can read the facts the R1 table needs through
+documented APIs only:
+
+| Direct dependency | Selected | Features | Reason |
+| --- | --- | --- | --- |
+| windows (`cfg(target_os = "windows")`) | =0.62.2 | default-features=false; `Wdk_System_SystemServices`, `Win32_Foundation`, `Win32_Graphics_Dwm` (#328), `Win32_System_SystemInformation`, `Win32_UI_Accessibility`, `Win32_UI_WindowsAndMessaging`, `UI_ViewManagement` | `RtlGetVersion` (build number, not manifest-shimmed), `SystemParametersInfoW(SPI_GETHIGHCONTRAST)`, and `UISettings::AdvancedEffectsEnabled` (system transparency effects). |
+
+The version is pinned to the exact `windows` 0.62.2 that gpui-pre-windows
+0.3.15 already resolves, so the lock gains only one dependency edge under
+`ccr-gpui` and no new package. With `cargo tree --target x86_64-pc-windows-msvc
+-e normal,build,dev`, `-i windows@0.62.2` lists `ccr-gpui` beside
+gpui-pre-windows and accesskit_windows, while `-i windows@0.57.0` and
+`-i windows@0.61.3` print nothing: those lock entries belong to optional
+packages that the Windows graph does not select. Every query that
+fails returns `None`, and the resolver treats every unknown as opaque.
+
+## Window dark-mode writer — 2026-12-07
+
+#328 (spec #324) writes the application's effective light/dark into
+`DWMWA_USE_IMMERSIVE_DARK_MODE` (`src/theme/dark_mode.rs`). It adds the
+`Win32_Graphics_Dwm` feature to the direct `windows` entry above
+(`DwmSetWindowAttribute`) and one Windows-only direct dependency:
+
+| Direct dependency | Selected | Features | Reason |
+| --- | --- | --- | --- |
+| raw-window-handle (`cfg(target_os = "windows")`) | =0.6.2 | default | `HasWindowHandle` is how GPUI 0.3.15 exposes a window's Win32 `HWND`; gpui does not re-export the trait. |
+
+Both are already in the Windows build graph through gpui-pre-windows 0.3.15
+(which enables `Win32_Graphics_Dwm` and depends on raw-window-handle 0.6), so
+the lock gains one dependency edge under `ccr-gpui` and no new package. The
+system settings hook uses `UISettings.ColorValuesChanged` and
+`AdvancedEffectsEnabledChanged`, covered by the existing `UI_ViewManagement`
+feature.
+
+## Remaining direct dependencies and shared SQLite stack — 2026-12-07
+
+#326 (spec #324) moves every remaining desktop direct dependency to the latest
+stable crates.io release and moves the shared SQLite stack to upstream releases.
+The official crates.io API (`/api/v1/crates/<name>/versions`) was rechecked on
+the implementation day; yanked and pre-release versions were ignored.
+
+| Direct dependency | Latest stable (published) | Selected | Declared upstream MSRV | Notes |
+| --- | --- | --- | --- | --- |
+| `dirs` | 7.0.0 (2026-09-05) | =7.0.0 (was =6.0.0) | Not declared | Same `dirs-sys 0.5.0`. The only source change from 6.0.0 is Windows `preference_dir()` moving from Local to Roaming AppData; CCR does not call it. `home_dir`, `config_dir` and `data_local_dir` resolve the same (comparison below). The root and Tauri graphs were already on 7.0.0. |
+| `rusqlite` | 0.43.0 (2026-11-15) | =0.43.0 (was =0.41.1) | 1.89.0 | Same version as the root workspace. See the SQLite stack below. |
+| `serde_json` (desktop + ccr-app) | 1.0.157 (2026-12-07) | =1.0.157 (was =1.0.154) | 1.71 | `ccr-app` carries the same exact pin, so both move together; root and Tauri locks follow. |
+| `sysinfo` (desktop + ccr-app) | 0.40.5 (2026-11-30) | =0.40.5 (was =0.40.3) | 1.95 | Same shared pin as above. Root/Tauri locks also take `libc` 0.2.191, which 0.40.5 requires. |
+| `tokio` | 1.54.1 (2026-10-21) | =1.54.1 (was =1.53.3) | 1.85 | Desktop only. The workspace requirement stays `1.53.1`; root/Tauri locks are unchanged. |
+| `tokio-util` | 0.7.20 (2026-10-09) | 0.7.20 (was 0.7.19) | 1.85 | The desktop lock was already on 0.7.20; only the requirement moves. |
+| `toml` (desktop + ccr-app) | 1.2.3+spec-1.1.0 (2026-11-25) | =1.2.3 (was =1.1.8) | 1.85 | Same shared pin; the TOML family (`serde_spanned`, `toml_datetime`, `toml_parser`, `toml_writer`) moves with it in all three locks. |
+| `sha2` (dev) | 0.11.3 (2026-11-30) | =0.11.3 (was =0.11.1) | 1.88 | Test-only digest. |
+| `chrono` | 0.4.45 | =0.4.45 | 1.62.0 | Already latest. |
+| `reqwest` | 0.13.5 | =0.13.5 | 1.85.0 | Already latest. |
+| `tempfile` (dev) | 3.27.0 | =3.27.0 | 1.63 | Already latest. |
+| `embed-resource` (build) | 3.0.12 | =3.0.12 | 1.76 | Already latest. |
+| `gpui-kit` | 0.12.0 | =0.12.0 | Not declared | Unchanged since #325. |
+
+Nothing was held back. Every selected MSRV is at or below the root toolchain
+(1.98.0), so the root and Tauri graphs need no toolchain change. The desktop
+lock was refreshed with precise `cargo update -p` calls only; `dirs 6.0.0`
+left the desktop graph. `dirs 5.0.1` remains only as a build-time transitive
+dependency (`gpui-kit-assets` → `rust-embed-impl` → `shellexpand`).
+
+### Shared SQLite stack
+
+| Crate | Before | After | Source |
+| --- | --- | --- | --- |
+| `rusqlite` (root, Tauri, desktop) | 0.41.1 | 0.43.0 | crates.io |
+| `r2d2_sqlite` (root workspace) | 0.35.0 via local path patch | 0.38.0 | crates.io; requires `rusqlite ^0.43` |
+| `libsqlite3-sys` | 0.39.1 | 0.40.0 | crates.io, through `rusqlite` |
+
+Upstream `r2d2_sqlite 0.38.0` depends on `rusqlite ^0.43`, so the local copy
+under `third_party/r2d2-sqlite` and the three `[patch.crates-io]` entries
+(root, `ccr-ui/src-tauri`, `ccr-desktop`) are removed. No script, workflow,
+`deny.toml` or justfile referenced the copy. Each of the three locks resolves
+exactly one `libsqlite3-sys` (0.40.0).
+
+Behaviour review against the removed copy (upstream 0.35.0 with only the
+`rusqlite` requirement moved):
+
+- `r2d2_sqlite`: the in-memory source now always adds `SQLITE_OPEN_URI`; the
+  `Debug` output prints the flags field. CCR's in-memory pool uses the default
+  flags, which already contain `SQLITE_OPEN_URI`, and the read-only pool uses a
+  file source, so pool behaviour is unchanged.
+- `rusqlite` 0.42/0.43: bundled SQLite 3.54.1, several use-after-free fixes,
+  and `prepare` / `execute` now return `Error::Empty` for empty or
+  comment-only SQL; `execute_batch` still accepts it. CCR's dynamic SQL is
+  always built from non-empty fragments; the migration, pool and backup tests
+  pass in all three graphs.
+
+The governance contract is in
+[`../.trellis/spec/ccr/backend/dependency-governance.md`](../.trellis/spec/ccr/backend/dependency-governance.md)
+("SQLite native link compatibility").
+
+### `dirs` 6 → 7 resolution comparison
+
+A throwaway crate outside the repository linked both `dirs 6.0.0` and
+`dirs 7.0.0` and compared the results on Windows 11 for the same user:
+
+| Function | Equal | Used by CCR |
+| --- | --- | --- |
+| `home_dir` | yes | yes |
+| `config_dir` | yes | yes (desktop preferences) |
+| `config_local_dir` | yes | no |
+| `data_dir` | yes | no |
+| `data_local_dir` | yes | yes (desktop remote usage cache) |
+| `cache_dir` | yes | no |
+| `preference_dir` | no (Local → Roaming AppData) | no |
+
+Linux and macOS were not compared at runtime. The source diff shows no change
+for those platforms.

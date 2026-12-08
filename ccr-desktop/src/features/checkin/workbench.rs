@@ -502,22 +502,25 @@ impl CheckinView {
                             .child(
                                 self.origin_control(
                                     &format!("row-{}", account.id),
-                                    semantics::ghost_button(
-                                        Button::new(format!("checkin-account-{index}"))
-                                            .label(account.name.clone())
-                                            .max_w_full()
-                                            .tooltip(account.name.clone())
-                                            .accessibility_label(label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_account_detail(
-                                                    &id,
-                                                    &format!("row-{id}"),
-                                                    cx,
-                                                );
-                                            })),
-                                        false,
-                                        false,
-                                        cx,
+                                    crate::shell::flat_tooltip::button(
+                                        format!("checkin-account-tip-{index}"),
+                                        semantics::ghost_button(
+                                            Button::new(format!("checkin-account-{index}"))
+                                                .label(account.name.clone())
+                                                .max_w_full()
+                                                .accessibility_label(label)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.open_account_detail(
+                                                        &id,
+                                                        &format!("row-{id}"),
+                                                        cx,
+                                                    );
+                                                })),
+                                            false,
+                                            false,
+                                            cx,
+                                        ),
+                                        account.name.clone(),
                                     ),
                                 ),
                             )

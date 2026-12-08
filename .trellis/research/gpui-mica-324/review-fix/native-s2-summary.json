@@ -1,0 +1,581 @@
+{
+  "exe_sha256": "641cd4be61e761252f6ca0cf982d62f61f87e072cc65663a5c007ab1b3c3a97a",
+  "idle_wait_s": {
+    "light": 0.0,
+    "dark": 30.0
+  },
+  "light": {
+    "theme": "light",
+    "pid_launched": true,
+    "before_attrs": {
+      "dark_flag": 0,
+      "backdrop_type": 2,
+      "dpi": 120,
+      "client": [
+        1600,
+        1000
+      ]
+    },
+    "before_sidebar": {
+      "box_px": [
+        16,
+        851,
+        213,
+        865
+      ],
+      "pixels": 2758,
+      "distinct_colours": 12,
+      "colours_over_0_5pct": 11,
+      "top": [
+        {
+          "hex": "#F4F2F4",
+          "share": 0.215
+        },
+        {
+          "hex": "#F6F1F5",
+          "share": 0.165
+        },
+        {
+          "hex": "#F5F2F5",
+          "share": 0.1613
+        },
+        {
+          "hex": "#F5F1F5",
+          "share": 0.0859
+        },
+        {
+          "hex": "#F8F0F5",
+          "share": 0.0812
+        },
+        {
+          "hex": "#F9EFF6",
+          "share": 0.0761
+        }
+      ]
+    },
+    "settled_attrs": {
+      "dark_flag": 0,
+      "backdrop_type": 2
+    },
+    "expected_scrim": "#AAAAAA",
+    "dialog_sidebar": {
+      "box_px": [
+        16,
+        851,
+        213,
+        865
+      ],
+      "pixels": 2758,
+      "distinct_colours": 1,
+      "colours_over_0_5pct": 1,
+      "top": [
+        {
+          "hex": "#AAAAAA",
+          "share": 1.0
+        }
+      ],
+      "max_dev_from_expected": 0,
+      "share_within_tol": 1.0
+    },
+    "dialog_content_beside_card": {
+      "box_px": [
+        301,
+        588,
+        476,
+        658
+      ],
+      "pixels": 12250,
+      "distinct_colours": 1,
+      "colours_over_0_5pct": 1,
+      "top": [
+        {
+          "hex": "#AAAAAA",
+          "share": 1.0
+        }
+      ],
+      "max_dev_from_expected": 0,
+      "share_within_tol": 1.0
+    },
+    "dialog_buttons_uia": [
+      [
+        1010,
+        282,
+        86,
+        35
+      ],
+      [
+        1105,
+        282,
+        54,
+        35
+      ]
+    ],
+    "column_below_card": {
+      "x_px": 993,
+      "from_y_px": 265,
+      "card_hex": "#838E9D",
+      "card_bottom_offset": 2,
+      "scrim_from_offset": 60,
+      "shadow_rows": 58,
+      "profile": [
+        "#C0C5CD",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#FCFCFC",
+        "#E8E8E8",
+        "#959595",
+        "#959595",
+        "#969696",
+        "#979797",
+        "#989898",
+        "#989898",
+        "#999999",
+        "#999999",
+        "#9A9A9A",
+        "#9A9A9A",
+        "#9C9C9C",
+        "#9C9C9C",
+        "#9C9C9C",
+        "#9D9D9D",
+        "#9E9E9E",
+        "#9E9E9E",
+        "#9E9E9E",
+        "#9F9F9F",
+        "#9F9F9F",
+        "#A0A0A0",
+        "#A1A1A1"
+      ]
+    },
+    "frame_count": 5,
+    "frame_interval_ms": 158.5,
+    "first_visible_frame": {
+      "t_ms": 150.3,
+      "sidebar_changed_vs_before": 1.0,
+      "sidebar_equal_to_settled": 1.0,
+      "window_equal_to_settled": 1.0
+    },
+    "partial_frames": [],
+    "checks": {
+      "before_sidebar_has_mica_tints": true,
+      "dialog_sidebar_single_scrim_colour": true,
+      "content_beside_card_is_scrim": true,
+      "shadow_visible_below_card": true,
+      "first_visible_frame_complete": true,
+      "backdrop_type_2": true
+    },
+    "pass": true,
+    "close": {
+      "invoke": {
+        "ok": true,
+        "t_before": 1796669999668,
+        "how": "invoke",
+        "t_ms": 1796669999673
+      },
+      "exit_code": 0,
+      "panic_lines": []
+    },
+    "attempt": 1,
+    "shadow": {
+      "card_bottom_y_px": 285,
+      "shadow_rows_below_card": 40,
+      "shadow_profile": [
+        "#E8E8E8",
+        "#959595",
+        "#959595",
+        "#969696",
+        "#979797",
+        "#989898",
+        "#989898",
+        "#999999",
+        "#999999",
+        "#9A9A9A",
+        "#9A9A9A",
+        "#9C9C9C",
+        "#9C9C9C",
+        "#9C9C9C",
+        "#9D9D9D",
+        "#9E9E9E",
+        "#9E9E9E",
+        "#9E9E9E",
+        "#9F9F9F",
+        "#9F9F9F",
+        "#A0A0A0",
+        "#A1A1A1",
+        "#A1A1A1",
+        "#A1A1A1",
+        "#A2A2A2",
+        "#A2A2A2",
+        "#A2A2A2",
+        "#A2A2A2",
+        "#A2A2A2",
+        "#A3A3A3",
+        "#A4A4A4",
+        "#A4A4A4",
+        "#A4A4A4",
+        "#A5A5A5",
+        "#A5A5A5",
+        "#A5A5A5",
+        "#A5A5A5",
+        "#A5A5A5",
+        "#A5A5A5",
+        "#A5A5A5",
+        "#A6A6A6",
+        "#A6A6A6"
+      ],
+      "rows_until_exact_scrim": 83,
+      "exact_profile_red_channel": [
+        232,
+        149,
+        149,
+        150,
+        151,
+        152,
+        152,
+        153,
+        153,
+        154,
+        154,
+        156,
+        156,
+        156,
+        157,
+        158,
+        158,
+        158,
+        159,
+        159,
+        160,
+        161,
+        161,
+        161,
+        162,
+        162,
+        162,
+        162,
+        162,
+        163,
+        164,
+        164,
+        164,
+        165,
+        165,
+        165,
+        165,
+        165,
+        165,
+        165,
+        166,
+        166,
+        166,
+        166,
+        167,
+        167,
+        167,
+        167,
+        167,
+        167,
+        167,
+        167,
+        167,
+        167,
+        168,
+        168,
+        168,
+        168,
+        168,
+        168,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        169,
+        170,
+        170
+      ],
+      "min_below_card": 149
+    }
+  },
+  "dark": {
+    "theme": "dark",
+    "pid_launched": true,
+    "before_attrs": {
+      "dark_flag": 1,
+      "backdrop_type": 2,
+      "dpi": 120,
+      "client": [
+        1600,
+        1000
+      ]
+    },
+    "before_sidebar": {
+      "box_px": [
+        16,
+        851,
+        213,
+        865
+      ],
+      "pixels": 2758,
+      "distinct_colours": 7,
+      "colours_over_0_5pct": 7,
+      "top": [
+        {
+          "hex": "#211F21",
+          "share": 0.3753
+        },
+        {
+          "hex": "#221F21",
+          "share": 0.2687
+        },
+        {
+          "hex": "#212021",
+          "share": 0.2223
+        },
+        {
+          "hex": "#202020",
+          "share": 0.0906
+        },
+        {
+          "hex": "#212020",
+          "share": 0.0156
+        },
+        {
+          "hex": "#221E21",
+          "share": 0.0152
+        }
+      ]
+    },
+    "settled_attrs": {
+      "dark_flag": 1,
+      "backdrop_type": 2
+    },
+    "expected_scrim": "#161616",
+    "dialog_sidebar": {
+      "box_px": [
+        16,
+        851,
+        213,
+        865
+      ],
+      "pixels": 2758,
+      "distinct_colours": 1,
+      "colours_over_0_5pct": 1,
+      "top": [
+        {
+          "hex": "#161616",
+          "share": 1.0
+        }
+      ],
+      "max_dev_from_expected": 0,
+      "share_within_tol": 1.0
+    },
+    "dialog_content_beside_card": {
+      "box_px": [
+        301,
+        588,
+        476,
+        658
+      ],
+      "pixels": 12250,
+      "distinct_colours": 1,
+      "colours_over_0_5pct": 1,
+      "top": [
+        {
+          "hex": "#161616",
+          "share": 1.0
+        }
+      ],
+      "max_dev_from_expected": 0,
+      "share_within_tol": 1.0
+    },
+    "dialog_buttons_uia": [
+      [
+        1010,
+        282,
+        86,
+        35
+      ],
+      [
+        1105,
+        282,
+        54,
+        35
+      ]
+    ],
+    "column_below_card": {
+      "x_px": 993,
+      "from_y_px": 265,
+      "card_hex": "#778695",
+      "card_bottom_offset": 2,
+      "scrim_from_offset": 21,
+      "shadow_rows": 19,
+      "profile": [
+        "#515860",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#2C2C2C",
+        "#3D3D3D",
+        "#131313",
+        "#131313",
+        "#131313",
+        "#131313",
+        "#141414",
+        "#141414",
+        "#141414",
+        "#141414",
+        "#141414",
+        "#141414",
+        "#141414",
+        "#151515",
+        "#151515",
+        "#151515",
+        "#151515",
+        "#151515",
+        "#151515",
+        "#151515",
+        "#151515",
+        "#151515",
+        "#151515"
+      ]
+    },
+    "frame_count": 5,
+    "frame_interval_ms": 171.0,
+    "first_visible_frame": {
+      "t_ms": 172.6,
+      "sidebar_changed_vs_before": 1.0,
+      "sidebar_equal_to_settled": 1.0,
+      "window_equal_to_settled": 1.0
+    },
+    "partial_frames": [],
+    "checks": {
+      "before_sidebar_has_mica_tints": true,
+      "dialog_sidebar_single_scrim_colour": true,
+      "content_beside_card_is_scrim": true,
+      "shadow_visible_below_card": true,
+      "first_visible_frame_complete": true,
+      "backdrop_type_2": true
+    },
+    "pass": true,
+    "close": {
+      "invoke": {
+        "ok": true,
+        "t_before": 1796670045364,
+        "how": "invoke",
+        "t_ms": 1796670045368
+      },
+      "exit_code": 0,
+      "panic_lines": []
+    },
+    "attempt": 1,
+    "shadow": {
+      "card_bottom_y_px": 285,
+      "shadow_rows_below_card": 1,
+      "shadow_profile": [
+        "#3D3D3D",
+        "#131313",
+        "#131313"
+      ],
+      "rows_until_exact_scrim": 44,
+      "exact_profile_red_channel": [
+        61,
+        19,
+        19,
+        19,
+        19,
+        20,
+        20,
+        20,
+        20,
+        20,
+        20,
+        20,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        21,
+        22,
+        22
+      ],
+      "min_below_card": 19
+    }
+  },
+  "binary": {
+    "commit": "1ff513ba",
+    "profile": "release",
+    "built_by": "just desktop-ci (desktop-build)"
+  },
+  "note": "column_below_card starts at the lower edge of the dialog buttons (it includes the card padding); the shadow block measures from the card bottom edge and is authoritative."
+}

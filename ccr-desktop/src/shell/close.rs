@@ -3,7 +3,7 @@ use crate::locales::text;
 use gpui_kit::component::{
     ActiveTheme, WindowExt,
     button::{Button, ButtonVariants},
-    dialog::{Cancel, DialogAction, DialogClose, DialogFooter},
+    dialog::{Cancel, DialogAction, DialogClose, DialogEntrance, DialogFooter},
 };
 use gpui_kit::{
     App, AppContext, InteractiveElement, KeyBinding, ParentElement, Styled, Window, div,
@@ -21,6 +21,12 @@ pub(super) struct CloseGuard {
     finish: Rc<FinishClose>,
 }
 
+// gpui-pre 0.3.15 的静态 `KeyBinding::new` 不再解析 `secondary-` 别名（会 panic），按平台写出等价修饰键。
+#[cfg(target_os = "macos")]
+const QUIT_KEYSTROKE: &str = "cmd-q";
+#[cfg(not(target_os = "macos"))]
+const QUIT_KEYSTROKE: &str = "ctrl-q";
+
 pub(super) fn install(
     window: &Window,
     cx: &mut App,
@@ -28,7 +34,7 @@ pub(super) fn install(
 ) -> CloseGuard {
     // Kit's Dialog Enter binding otherwise confirms even while Cancel is focused.
     cx.bind_keys([KeyBinding::new("enter", Cancel, Some("CcrQuitCancel"))]);
-    cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
+    cx.bind_keys([KeyBinding::new(QUIT_KEYSTROKE, Quit, None)]);
     cx.set_menus(vec![gpui_kit::Menu::new("CCR").items([
         gpui_kit::MenuItem::action(text(cx, "Quit CCR", "退出 CCR"), Quit),
     ])]);
@@ -112,6 +118,8 @@ impl CloseGuard {
                         ))),
                 )
                 .bg(cx.theme().popover)
+                // 保留 Kit 对话框阴影与 scrim；不做整面透明度淡入淡出（默认 SlideDown 固定 250ms）。
+                .entrance(DialogEntrance::None)
                 .on_ok(move |_, window, cx| {
                     // A generic Enter can arrive while the modal root still has
                     // focus, before Cancel's first frame. That is a safe cancel.

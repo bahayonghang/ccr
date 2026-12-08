@@ -37,7 +37,11 @@ impl Navigation {
 }
 
 impl CheckinView {
-    pub(super) fn origin_control(&self, key: &str, button: Button) -> impl IntoElement + use<> {
+    pub(super) fn origin_control<E: IntoElement + 'static>(
+        &self,
+        key: &str,
+        button: E,
+    ) -> impl IntoElement + use<E> {
         let mut anchor = div()
             .id(format!("checkin-focus-{key}"))
             .flex_shrink_0()

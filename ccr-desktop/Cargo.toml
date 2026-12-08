@@ -2,7 +2,7 @@
 name = "ccr-gpui"
 version = "7.5.1"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 license = "MIT"
 publish = false
 description = "CCR native GPUI desktop client"
@@ -12,9 +12,6 @@ resolver = "3"
 
 [patch.crates-io]
 accesskit_windows = { path = "vendor/accesskit_windows" }
-# This workspace does not inherit the root patch. Upstream r2d2_sqlite 0.35.0
-# still requires rusqlite 0.40 / libsqlite3-sys 0.38 (RUSTSEC-2026-0459).
-r2d2_sqlite = { path = "../third_party/r2d2-sqlite" }
 
 [[bin]]
 name = "ccr-gpui"
@@ -36,27 +33,45 @@ ccr-sync = { path = "../crates/ccr-sync" }
 ccr-usage = { path = "../crates/ccr-usage" }
 ccr-types = { path = "../crates/ccr-types" }
 chrono = "=0.4.45"
-dirs = "=6.0.0"
-rusqlite = { version = "=0.41.1", features = ["bundled", "functions"] }
-serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
-sysinfo = { version = "=0.40.3", default-features = false, features = ["system"] }
-tokio = { version = "=1.53.3", features = ["rt", "sync", "time", "macros"] }
-tokio-util = { version = "0.7.19", features = ["rt"] }
-toml = "=1.1.8"
+dirs = "=7.0.0"
+rusqlite = { version = "=0.43.0", features = ["bundled", "functions"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
+tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "macros"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+toml = "=1.2.3"
 ccr-db = { path = "../crates/ccr-db" }
 ccr-core = { path = "../crates/ccr-core" }
 ccr-skills = { path = "../crates/ccr-skills" }
-gpui-kit = { version = "=0.7.3", default-features = false, features = ["component", "assets"] }
+gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+
+# Documented system queries for the window material (RtlGetVersion,
+# SPI_GETHIGHCONTRAST, UISettings.AdvancedEffectsEnabled). Same 0.62.2 family as
+# gpui-pre-windows; never a second `windows` version in the Windows build graph.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "=0.62.2", default-features = false, features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+    "UI_ViewManagement",
+] }
+# The window dark-mode writer reads the HWND through GPUI's `HasWindowHandle`
+# (DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)). Same 0.6.2 that
+# gpui-pre-windows already resolves; no new package.
+raw-window-handle = "=0.6.2"
 
 [dev-dependencies]
 ccr-checkin = { path = "../crates/ccr-checkin", features = ["test-support"] }
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 ccr-sync = { path = "../crates/ccr-sync", features = ["test-support"] }
 ccr-app = { path = "../crates/ccr-app", features = ["test-fixtures"] }
 ccr-cli = { path = "../crates/ccr-cli", features = ["test-support"] }
 ccr-usage = { path = "../crates/ccr-usage", features = ["test-fixtures"] }
 tempfile = "=3.27.0"
-gpui-kit = { version = "=0.7.3", default-features = false, features = ["component", "assets", "test-support"] }
+gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11", "test-support"] }
 
 [build-dependencies]
 embed-resource = "=3.0.12"

@@ -5,7 +5,7 @@ use ccr_app::usage::{
 };
 use ccr_usage::RecordedCost;
 use chrono::{DateTime, Datelike, Local, NaiveDate};
-use gpui_kit::{App, Div, Focusable, FontWeight, component::tooltip::Tooltip};
+use gpui_kit::{App, Div, Focusable, FontWeight};
 use std::cell::{Cell, OnceCell};
 
 const MODEL_FIELD: usize = 1;
@@ -155,39 +155,43 @@ impl InsightsView {
             ))
         };
         let local = controls.selected.timezone == ReportTimezone::Local;
-        let filters = row
-            .child(semantics::button(
-                Button::new("insights-timezone")
-                    .label(if local {
-                        text(cx, "Local", "本地")
-                    } else {
-                        "UTC"
-                    })
-                    .ghost()
-                    .tooltip(if local {
-                        text(
-                            cx,
-                            "Local report timezone. Switch to UTC",
-                            "本地报告时区，切换到 UTC",
-                        )
-                    } else {
-                        text(
-                            cx,
-                            "UTC report timezone. Switch to Local",
-                            "UTC 报告时区，切换到本地",
-                        )
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.usage_controls.selected.timezone =
-                            match this.usage_controls.selected.timezone {
-                                ReportTimezone::Local => ReportTimezone::Utc,
-                                ReportTimezone::Utc => ReportTimezone::Local,
-                            };
-                        this.refresh(cx);
-                    })),
-                false,
-                false,
+        let timezone_tip = if local {
+            text(
                 cx,
+                "Local report timezone. Switch to UTC",
+                "本地报告时区，切换到 UTC",
+            )
+        } else {
+            text(
+                cx,
+                "UTC report timezone. Switch to Local",
+                "UTC 报告时区，切换到本地",
+            )
+        };
+        let filters = row
+            .child(crate::shell::flat_tooltip::button(
+                "insights-timezone-tip",
+                semantics::button(
+                    Button::new("insights-timezone")
+                        .label(if local {
+                            text(cx, "Local", "本地")
+                        } else {
+                            "UTC"
+                        })
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.usage_controls.selected.timezone =
+                                match this.usage_controls.selected.timezone {
+                                    ReportTimezone::Local => ReportTimezone::Utc,
+                                    ReportTimezone::Utc => ReportTimezone::Local,
+                                };
+                            this.refresh(cx);
+                        })),
+                    false,
+                    false,
+                    cx,
+                ),
+                timezone_tip,
             ))
             .child(self.panel_button(
                 "usage-filters",
@@ -989,7 +993,7 @@ fn change_reading(
         .text_color(cx.theme().muted_foreground)
         .text_size(theme::text_size(theme::META_SIZE))
         .font_features(theme::tabular_figures())
-        .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
+        .tooltip(crate::shell::flat_tooltip::flat(description))
         .child(value)
 }
 
@@ -1021,7 +1025,7 @@ fn reading(
             theme::KPI_SIZE
         }))
         .line_height(gpui_kit::relative(1.2))
-        .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
+        .tooltip(crate::shell::flat_tooltip::flat(description))
         .child(value);
     div()
         .flex_1()

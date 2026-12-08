@@ -15,7 +15,7 @@ keyring = "4.2"
 keyring-core = "1.0"
 zeroize = "1"
 russh = { version = "~0.65.1", default-features = false, features = ["ring", "rsa", "flate2"] }
-russh-sftp = { version = "3", default-features = false }
+russh-sftp = { version = "4", default-features = false }
 base64 = { workspace = true }
 dirs = { workspace = true }
 tempfile = { workspace = true }
@@ -29,9 +29,9 @@ ccr-store = { path = "../ccr-store" }
 ccr-usage = { path = "../ccr-usage" }
 chrono = { workspace = true }
 serde = { workspace = true }
-serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 serde_yaml = "=0.9.34"
-toml = "=1.1.8"
+toml = "=1.2.3"
 walkdir = "=2.5.0"
 async-channel = "2.5.0"
 tokio = { workspace = true }
@@ -41,7 +41,7 @@ sha2 = { workspace = true }
 uuid = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
-sysinfo = { version = "=0.40.3", default-features = false, features = ["system"] }
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "=0.56.0"

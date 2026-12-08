@@ -1,20 +1,23 @@
-use super::{Destination, Lens, Shell, semantics};
+use super::{
+    Destination, Lens, Shell,
+    font_picker::{FontPickers, FontSlot},
+    semantics,
+};
 use crate::{
     locales::{Language, text},
-    runtime::preferences::{DesktopPreferences, SettingsTab as Section, TypographyPreferences},
+    material::{self, MaterialDecision, MaterialReason, TransparencyPreference},
+    runtime::preferences::{DesktopPreferences, SettingsTab as Section},
     theme::{self, Preference},
 };
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Window,
+    App, Context, Div, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::Toggled,
     assets::IconName,
     base::{Button as Control, TestSupportExt},
     component::{
-        ActiveTheme, Icon, IndexPath,
+        ActiveTheme, Icon,
         button::{Button, ButtonVariants},
-        select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     },
     div,
     prelude::FluentBuilder,
@@ -61,107 +64,26 @@ pub(super) struct Navigation {
     pub(super) active: Section,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    fonts: [Entity<SelectState<SearchableVec<FontChoice>>>; 2],
+    pub(super) fonts: FontPickers,
     language: Language,
-}
-
-#[derive(Clone)]
-struct FontChoice(Option<String>, SharedString);
-impl SelectItem for FontChoice {
-    type Value = Option<String>;
-    fn title(&self) -> SharedString {
-        self.0
-            .clone()
-            .map(SharedString::from)
-            .unwrap_or_else(|| self.1.clone())
-    }
-    fn value(&self) -> &Self::Value {
-        &self.0
-    }
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let title = self.title();
-        div()
-            .id(title.clone())
-            .role(gpui_kit::Role::Label)
-            .aria_label(title.clone())
-            .child(title)
-    }
-}
-
-fn font_choices(cx: &App) -> Vec<FontChoice> {
-    std::iter::once(FontChoice(
-        None,
-        text(cx, "System default", "系统默认").into(),
-    ))
-    .chain(
-        cx.global::<theme::FontCatalog>()
-            .0
-            .iter()
-            .cloned()
-            .map(|name| FontChoice(Some(name), SharedString::default())),
-    )
-    .collect()
 }
 
 impl Navigation {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let items = font_choices(cx);
-        let fonts = std::array::from_fn(|index| {
-            let select = cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(items.clone()),
-                    Some(IndexPath::default()),
-                    window,
-                    cx,
-                )
-                .searchable(true)
-            });
-            cx.subscribe_in(&select, window, move |this, _, event, window, cx| {
-                let SelectEvent::Confirm(Some(font)) = event else {
-                    return;
-                };
-                let mut value = this.preference_snapshot(cx);
-                if index == 0 {
-                    value.typography.ui_font = font.clone();
-                } else {
-                    value.typography.mono_font = font.clone();
-                }
-                this.save_preferences(value, window, cx);
-            })
-            .detach();
-            select
-        });
         Self {
             active: Section::Appearance,
             focus: cx.focus_handle().tab_stop(false),
             scroll: ScrollHandle::new(),
-            fonts,
+            fonts: FontPickers::new(window, cx),
             language: *cx.global::<Language>(),
         }
     }
 
-    pub(super) fn sync_fonts(
-        &mut self,
-        value: &TypographyPreferences,
-        window: &mut Window,
-        cx: &mut Context<Shell>,
-    ) {
-        let language_changed = self.language != *cx.global::<Language>();
-        if language_changed {
+    /// Relocalize the font pickers' "System default" entry after a language change.
+    pub(super) fn sync_fonts(&mut self, cx: &App) {
+        if self.language != *cx.global::<Language>() {
             self.language = *cx.global::<Language>();
-            let items = font_choices(cx);
-            for select in &self.fonts {
-                select.update(cx, |state, cx| {
-                    state.set_items(SearchableVec::new(items.clone()), window, cx)
-                });
-            }
-        }
-        for (select, selected) in self.fonts.iter().zip([&value.ui_font, &value.mono_font]) {
-            if language_changed || select.read(cx).selected_value() != Some(selected) {
-                select.update(cx, |state, cx| {
-                    state.set_selected_value(selected, window, cx)
-                });
-            }
+            self.fonts.relocalize(cx);
         }
     }
 }
@@ -302,7 +224,14 @@ impl Shell {
                     None,
                     cx,
                 ))
-                .child(self.language_choices(cx)),
+                .child(self.language_choices(cx))
+                // 放在页末，不把字体与语言推出常用窗口高度。
+                .child(super::badge::section_heading(
+                    text(cx, "Window transparency", "窗口透明效果"),
+                    None,
+                    cx,
+                ))
+                .child(self.transparency_choices(cx)),
             Section::Workbench => panel.child(self.workbench_controls(cx)),
             Section::Environment => {
                 self.environments
@@ -384,9 +313,9 @@ impl Shell {
 
     fn typography_controls(&self, cx: &mut Context<Self>) -> Div {
         let mut content = div().flex().flex_col().gap(px(theme::SECTION_GAP));
-        for (index, id, en, zh, size, range) in [
+        for (slot, id, en, zh, size, range) in [
             (
-                0,
+                FontSlot::Ui,
                 "settings-ui-font",
                 "Interface font",
                 "界面字体",
@@ -394,7 +323,7 @@ impl Shell {
                 12..=20,
             ),
             (
-                1,
+                FontSlot::Mono,
                 "settings-mono-font",
                 "Code and monospace font",
                 "等宽字体",
@@ -402,11 +331,7 @@ impl Shell {
                 11..=20,
             ),
         ] {
-            let family = if index == 0 {
-                &self.typography.ui_font
-            } else {
-                &self.typography.mono_font
-            };
+            let family = slot.family(&self.typography);
             let mut row = div()
                 .flex()
                 .flex_wrap()
@@ -420,25 +345,11 @@ impl Shell {
                         .flex_wrap()
                         .items_center()
                         .gap(px(theme::CONTROL_GAP))
-                        .child(
-                            div().w(px(240.)).child(
-                                Select::new(&self.settings_nav.fonts[index])
-                                    .placeholder(text(cx, "System default", "系统默认"))
-                                    .id(id)
-                                    .accessibility_label(text(cx, en, zh))
-                                    .search_placeholder(text(
-                                        cx,
-                                        "Search installed fonts",
-                                        "搜索本机字体",
-                                    ))
-                                    .disabled(!self.preferences_loaded || self.preferences_closing),
-                            ),
-                        )
-                        .child(self.font_size_control(index, size, range, cx)),
+                        .child(self.font_picker(slot, id, text(cx, en, zh), cx))
+                        .child(self.font_size_control(slot, size, range, cx)),
                 );
-            if let Some(missing) = family
-                .as_ref()
-                .filter(|name| !cx.global::<theme::FontCatalog>().0.contains(name))
+            if let Some(missing) =
+                family.filter(|name| !cx.global::<theme::FontCatalog>().0.contains(name))
             {
                 row = row.child(
                     div()
@@ -455,7 +366,7 @@ impl Shell {
                 );
             }
             content = content.child(row);
-            let preview = if index == 0 {
+            let preview = if slot == FontSlot::Ui {
                 div()
                     .id("settings-ui-preview")
                     .test_support()
@@ -507,19 +418,19 @@ impl Shell {
 
     fn font_size_control(
         &self,
-        index: usize,
+        slot: FontSlot,
         size: u8,
         range: std::ops::RangeInclusive<u8>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut controls = div()
-            .id(if index == 0 {
+            .id(if slot == FontSlot::Ui {
                 "settings-ui-size-controls"
             } else {
                 "settings-mono-size-controls"
             })
             .role(gpui_kit::Role::Group)
-            .aria_label(if index == 0 {
+            .aria_label(if slot == FontSlot::Ui {
                 text(cx, "Interface font size", "界面字号")
             } else {
                 text(cx, "Code font size", "等宽字号")
@@ -530,7 +441,7 @@ impl Shell {
         for (increase, id) in [
             (
                 false,
-                if index == 0 {
+                if slot == FontSlot::Ui {
                     "settings-ui-smaller"
                 } else {
                     "settings-mono-smaller"
@@ -538,7 +449,7 @@ impl Shell {
             ),
             (
                 true,
-                if index == 0 {
+                if slot == FontSlot::Ui {
                     "settings-ui-larger"
                 } else {
                     "settings-mono-larger"
@@ -586,7 +497,7 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let mut value = this.preference_snapshot(cx);
-                        let current = if index == 0 {
+                        let current = if slot == FontSlot::Ui {
                             &mut value.typography.ui_size
                         } else {
                             &mut value.typography.mono_size
@@ -596,14 +507,14 @@ impl Shell {
                         } else {
                             current.saturating_sub(1)
                         })
-                        .clamp(if index == 0 { 12 } else { 11 }, 20);
+                        .clamp(if slot == FontSlot::Ui { 12 } else { 11 }, 20);
                         this.save_preferences(value, window, cx);
                     })),
             );
             if !increase {
                 controls = controls.child(
                     div()
-                        .id(if index == 0 {
+                        .id(if slot == FontSlot::Ui {
                             "settings-ui-size"
                         } else {
                             "settings-mono-size"
@@ -666,6 +577,76 @@ impl Shell {
                 cx,
             ))
             .child(row)
+    }
+
+    fn transparency_choices(&self, cx: &mut Context<Self>) -> Div {
+        let selected = material::preference(cx);
+        let mut row = choice_row()
+            .id("settings-transparency")
+            .role(gpui_kit::Role::Group)
+            .aria_label(text(cx, "Window transparency", "窗口透明效果"));
+        for (id, preference, icon, en, zh) in [
+            (
+                "transparency-system",
+                TransparencyPreference::FollowSystem,
+                IconName::Settings,
+                "System",
+                "跟随系统",
+            ),
+            (
+                "transparency-on",
+                TransparencyPreference::On,
+                IconName::Layers,
+                "On",
+                "开启",
+            ),
+            (
+                "transparency-off",
+                TransparencyPreference::Off,
+                IconName::Square,
+                "Off",
+                "关闭",
+            ),
+        ] {
+            row = row.child(
+                self.option(id, text(cx, en, zh), selected == preference, cx)
+                    .child(Icon::new(icon).size(px(16.)))
+                    .child(text(cx, en, zh))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose_transparency(preference, window, cx)
+                    })),
+            );
+        }
+        let state = material::state(cx);
+        let forced = state.is_some_and(|state| state.decision.reason.overrides_preference());
+        let status = transparency_status(state.map(|state| state.decision), cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP))
+            .child(hint(
+                text(
+                    cx,
+                    "Mica lets the desktop color show through the window. System follows the Windows transparency effects setting.",
+                    "Mica 让桌面颜色透过窗口。跟随系统时使用 Windows 的“透明效果”设置。",
+                ),
+                cx,
+            ))
+            .child(row)
+            .child(
+                div()
+                    .id("settings-transparency-status")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(status.clone())
+                    .text_size(crate::theme::text_size(theme::META_SIZE))
+                    .text_color(if forced {
+                        cx.theme().warning
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(status),
+            )
     }
 
     fn language_choices(&self, cx: &mut Context<Self>) -> Div {
@@ -838,6 +819,72 @@ impl Shell {
     }
 }
 
+/// 当前实际材质及原因；系统条件强制实色时说明原因，不把用户的选择说成已生效。
+/// 哪些原因算“强制”只由 [`MaterialReason::overrides_preference`] 决定。
+fn transparency_status(decision: Option<MaterialDecision>, cx: &App) -> String {
+    let solid = text(cx, "Current: solid background.", "当前：实色背景。");
+    let Some(decision) = decision else {
+        return solid.to_owned();
+    };
+    if decision.plan.is_mica() {
+        return text(cx, "Current: Mica.", "当前：Mica 材质。").to_owned();
+    }
+    let reason = decision.reason;
+    match reason_detail(reason) {
+        Some((en, zh)) if reason.overrides_preference() => format!(
+            "{solid} {}{}{}",
+            text(cx, "Transparency is unavailable: ", "透明效果不可用："),
+            text(cx, en, zh),
+            text(
+                cx,
+                ". Your choice applies when transparency becomes available.",
+                "。条件满足后按你的选择生效。",
+            )
+        ),
+        Some((en, zh)) => format!("{solid} {}", text(cx, en, zh)),
+        None => solid.to_owned(),
+    }
+}
+
+/// 不透明原因的说明文字（英文、中文）；用户自己的选择不需要额外说明。
+fn reason_detail(reason: MaterialReason) -> Option<(&'static str, &'static str)> {
+    Some(match reason {
+        MaterialReason::AppOn | MaterialReason::SystemTransparencyOn | MaterialReason::AppOff => {
+            return None;
+        }
+        MaterialReason::SystemTransparencyOff => (
+            "Windows transparency effects are off.",
+            "Windows 透明效果已关闭。",
+        ),
+        MaterialReason::SystemTransparencyUnknown => (
+            "The Windows transparency effects setting could not be read.",
+            "无法读取 Windows 透明效果设置。",
+        ),
+        MaterialReason::NotWindows => ("Mica requires Windows 11", "Mica 需要 Windows 11"),
+        MaterialReason::BuildUnknown => (
+            "the Windows version could not be read",
+            "无法读取 Windows 版本",
+        ),
+        MaterialReason::BuildBelowMica => (
+            "Mica requires Windows 11 22H2 (build 22621) or later",
+            "Mica 需要 Windows 11 22H2（版本 22621）或更高版本",
+        ),
+        MaterialReason::HighContrastUnknown => (
+            "the high contrast setting could not be read",
+            "无法读取高对比度设置",
+        ),
+        MaterialReason::HighContrast => ("high contrast is on", "高对比度已开启"),
+        MaterialReason::DirectCompositionDisabled => (
+            "DirectComposition is disabled (GPUI_DISABLE_DIRECT_COMPOSITION)",
+            "DirectComposition 已禁用（GPUI_DISABLE_DIRECT_COMPOSITION）",
+        ),
+        MaterialReason::DiagnosticsSkipMaterial => (
+            "frame diagnostics skip the window material",
+            "帧诊断已跳过窗口材质",
+        ),
+    })
+}
+
 fn choice_row() -> Div {
     div().flex().flex_wrap().gap(px(theme::CONTROL_GAP))
 }
@@ -851,7 +898,7 @@ fn hint(label: &'static str, cx: &App) -> Div {
 
 fn settings_tab(id: &'static str, label: &'static str, selected: bool, cx: &App) -> Control {
     let colors = cx.theme();
-    let tabs = theme::tab_colors(colors.mode);
+    let tabs = theme::tab_colors(cx);
     Control::new(id)
         .accessibility_label(label)
         .role(gpui_kit::Role::Tab)
@@ -892,8 +939,40 @@ fn settings_tab(id: &'static str, label: &'static str, selected: bool, cx: &App)
         .focus_visible(|s| s.border_color(colors.ring))
 }
 
+/// 外观页选项（主题、语言、窗口透明效果）的填充、墨水与字重。
+pub(super) struct ChoiceFill {
+    pub(super) rest: Hsla,
+    pub(super) hover: Hsla,
+    pub(super) pressed: Hsla,
+    pub(super) ink: Hsla,
+    pub(super) weight: FontWeight,
+}
+
+pub(super) fn choice_fill(selected: bool, cx: &App) -> ChoiceFill {
+    // 与左侧分页同用预合成到 sheet-solid 的不透明 tonal 三态；`sidebar` 自 #327 起是透明的，不能当填充。
+    let tabs = theme::tab_colors(cx);
+    if selected {
+        ChoiceFill {
+            rest: tabs.selected,
+            hover: tabs.selected,
+            pressed: tabs.selected,
+            ink: tabs.selected_foreground,
+            weight: FontWeight::MEDIUM,
+        }
+    } else {
+        ChoiceFill {
+            rest: cx.theme().background,
+            hover: tabs.hover,
+            pressed: tabs.pressed,
+            ink: cx.theme().foreground,
+            weight: FontWeight::MEDIUM,
+        }
+    }
+}
+
 fn control(id: &'static str, label: &'static str, selected: bool, cx: &App) -> Control {
     let colors = cx.theme();
+    let fill = choice_fill(selected, cx);
     Control::new(id)
         .accessibility_label(label)
         .aria_toggled(if selected {
@@ -907,22 +986,61 @@ fn control(id: &'static str, label: &'static str, selected: bool, cx: &App) -> C
         .px(px(12.))
         .rounded(px(theme::SELECTION_RADIUS))
         .border_2()
-        .border_color(if selected {
-            colors.list_active
-        } else {
-            colors.border
-        })
-        .bg(if selected {
-            colors.sidebar.blend(colors.primary.opacity(0.14))
-        } else {
-            colors.background
-        })
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
-        .hover(|s| s.bg(colors.sidebar))
-        .active(|s| s.bg(colors.list_active))
+        .border_color(colors.border)
+        .bg(fill.rest)
+        .text_color(fill.ink)
+        .font_weight(fill.weight)
+        .hover(move |s| s.bg(fill.hover))
+        .active(move |s| s.bg(fill.pressed))
         .focus_visible(|s| s.border_color(colors.ring))
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::{choice_fill, control};
+    use gpui_kit::component::ThemeMode;
+    use gpui_kit::{Fill, FontWeight, Styled, TestAppContext};
+
+    /// 外观页选项落在不透明 `sheet-solid` 上：选中与悬停 / 按下必须是不透明的 tonal 填充，
+    /// 且与未选中不同；选中用主色墨水；两种状态同为 500 字重，切换不改变文字宽度。
+    #[gpui_kit::test]
+    fn appearance_choices_use_opaque_tonal_fills_primary_ink_and_one_weight(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                gpui_kit::component::Theme::global_mut(cx).mode = mode;
+                let off = choice_fill(false, cx);
+                let on = choice_fill(true, cx);
+                for (name, color) in [
+                    ("unselected rest", off.rest),
+                    ("unselected hover", off.hover),
+                    ("unselected pressed", off.pressed),
+                    ("selected rest", on.rest),
+                    ("selected hover", on.hover),
+                    ("selected pressed", on.pressed),
+                ] {
+                    assert_eq!(color.a, 1., "{mode:?}: {name} must be opaque");
+                }
+                assert_ne!(
+                    on.rest, off.rest,
+                    "{mode:?}: selected fill equals unselected"
+                );
+                assert_ne!(off.hover, off.rest, "{mode:?}: hover adds no step");
+                assert_ne!(off.pressed, off.hover, "{mode:?}: pressed equals hover");
+                assert_ne!(on.ink, off.ink, "{mode:?}: selected ink is not primary");
+                assert_eq!(on.weight, FontWeight::MEDIUM, "{mode:?}");
+                assert_eq!(off.weight, FontWeight::MEDIUM, "{mode:?}");
+                for selected in [false, true] {
+                    let fill = choice_fill(selected, cx);
+                    let mut button = control("choice", "Choice", selected, cx);
+                    let style = button.style();
+                    assert_eq!(style.background, Some(Fill::from(fill.rest)), "{mode:?}");
+                    assert_eq!(style.text.font_weight, Some(fill.weight), "{mode:?}");
+                }
+            }
+        });
+    }
 }

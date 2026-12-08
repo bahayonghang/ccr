@@ -51,6 +51,9 @@ just gpui-audit
 桌面命令仅在子进程中选择当前项目的 rustup Cargo，并配对同一工具链的 rustc/rustdoc。
 这保留桌面本地 target，不修改全局 PATH 或 mbx 设置；普通 Cargo 继续原样使用。
 无法确定 shim 身份时明确失败，避免静默改用共享目录。边界与真实退出码由 Python 回归覆盖。
+如果报错显示 `ccr-desktop/target` 指向外部目录，先停止使用该目录的构建，再移开链接本身，
+保留链接指向的产物。重新运行 `just gpui-dev` 会在工作区创建实际的 `target/` 目录。
+运行桌面 Cargo 命令时，从 `ccr-desktop/` 进入以加载其 `.cargo/config.toml`，避免对桌面工作区运行 `mbx adopt`。
 
 `gpui-ci` 顺序执行 fmt-check、check、lint、默认并行 test、release build；
 不会隐式执行 fmt 或 version-sync 修复。`gpui-fmt` 是单独的显式修复命令。
@@ -79,13 +82,15 @@ Linux doctor 同时检查 `xkbcommon` 和 `xkbcommon-x11` 的 pkg-config 开发�
 
 doctor 只读检查工具与 Cargo 路径；Windows 的链接器/SDK 由实际构建验证，GPU 必须
 启动原生窗口验证。它不安装系统软件，不将打印的先决条件清单计为已验证。
-项目遵循仓库 Rust 1.98.0 开发工具链，声明 MSRV 1.95；详见
-[依赖选择与验证](dependencies.md)。
+GPUI 栈为 `gpui-kit 0.12.0`（精确解析 `gpui-pre` / `gpui-pre-windows 0.3.15`），Windows
+无障碍适配器为打补丁的 `accesskit_windows 0.35.3`。gpui-pre 0.3.15 需要 Rust 1.100 才稳定的 API，
+因此本独立 workspace 由 `ccr-desktop/rust-toolchain.toml` 固定 Rust 1.100.1、声明 MSRV 1.100；
+仓库根 CLI / Tauri 仍使用 1.98.0。详见[依赖选择与验证](dependencies.md)。
 
 ## 设计与验证
 
-[DESIGN.md](DESIGN.md) 是已批准的 style:airy-glass 原生设计源；唯一 token 映射位于
-`src/theme.rs`。侧栏与纸面是已知静态场景（渐变与两个静态光斑）上的半透明材质，成立条件见 `DESIGN.md` Elevation；阅读面保持实色，不使用窗口级 Mica/Blurred，也不宣称背景采样模糊。`src/shell/` 实现连续工作面、真实导航和状态。设置提供 System / Light / Dark 与中英文切换；主题、语言和退出确认保存在独立 `ccr/desktop-gpui/preferences.json`，主题调色板通过 Kit Theme 同步 Base，不建立第二主题 owner。
+[DESIGN.md](DESIGN.md) 是已批准的原生设计源（design-atlas 系统背景 Fluent / Mica，保留 sky 主色）；唯一 token 映射位于
+`src/theme.rs`。窗口材质由 `src/material.rs` 按 `DESIGN.md` Elevation 的 R1 表解析：Windows 11 22H2（build 22621）起、非高对比度、未禁用 DirectComposition 且透明效果允许（应用内“窗口透明效果”跟随系统时看系统透明效果开关）时使用 Mica，侧栏透明坐在材质上、内容区为半透明 sheet；其余情况一律不透明，根节点铺实色 `window-bg` 并安装预合成的 `opaque()` token 链。阅读面、图表绘图区、弹层与 tooltip 在两种材质下都保持实色。弹层在 Mica 上保持扁平：所有 tooltip 经 `src/shell/flat_tooltip.rs`（不透明 `tip`、1px 细线、4px、无阴影），菜单与字体下拉为 `src/shell/flyout.rs` 自绘无阴影弹层（完整键盘与焦点返回），只有模态对话框保留阴影；`tests/style_guard.rs` 源码扫描阻止绕开扁平 tooltip、使用带写死阴影的 Kit 弹层或在材质模块外设置窗口背景。`src/shell/` 实现连续工作面、真实导航和状态。设置提供 System / Light / Dark、窗口透明效果（跟随系统 / 开启 / 关闭，运行时切换无需重启）与中英文切换，Windows 上 Mica 色调与原生标题栏的明暗跟随应用实际主题（`src/theme/dark_mode.rs` 在首帧前、系统外观回调、窗口激活与系统设置变化时写入 `DWMWA_USE_IMMERSIVE_DARK_MODE`）；系统设置变化来自唯一的 `src/system_settings.rs`（`UISettings` 配色与透明效果事件，前台合并），同一批事件先重新查询高对比度与系统透明效果并重新解析材质，再写明暗；模态对话框背后的 `scrim` 在两种材质下都是不透明实色；主题、透明效果、语言和退出确认保存在独立 `ccr/desktop-gpui/preferences.json`，主题调色板通过 Kit Theme 同步 Base，不建立第二主题 owner。
 
 默认关闭仍需确认；设置可明确选择直接退出。设置按钮、应用菜单与 Ctrl/Cmd+Q 复用同一确认和清理路径。
 直接调用平台应用退出的入口受锁定 GPUI 缺少公开 veto hook 限制，不能保证经过窗口确认。

@@ -11,7 +11,7 @@ use ccr_app::runtime::{
 use ccr_core::core::AtomicWriter;
 
 use super::{ConfigSource, Services};
-use crate::{locales::Language, theme::Preference};
+use crate::{locales::Language, material::TransparencyPreference, theme::Preference};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowPlacement {
@@ -93,6 +93,8 @@ pub struct DesktopPreferences {
     pub settings_tab: SettingsTab,
     pub environment: EnvironmentId,
     pub theme: Preference,
+    /// In-app window transparency; missing or unknown values follow the system.
+    pub transparency: TransparencyPreference,
     pub language: Language,
     pub confirm_quit: bool,
     pub window: Option<WindowPlacement>,
@@ -105,6 +107,7 @@ impl Default for DesktopPreferences {
             settings_tab: SettingsTab::Appearance,
             environment: EnvironmentId::Local("local".into()),
             theme: Preference::Light,
+            transparency: TransparencyPreference::FollowSystem,
             language: Language::English,
             confirm_quit: true,
             window: None,
@@ -269,6 +272,12 @@ fn read(path: Option<&std::path::Path>) -> Result<DesktopPreferences, Preference
             Some("dark") => Preference::Dark,
             _ => return Err(PreferencesError::Invalid),
         },
+        // 旧文件没有该字段、或写入了更新版本的取值时，都回退为跟随系统，不判整个文件无效。
+        transparency: value
+            .get("transparency")
+            .and_then(|v| v.as_str())
+            .and_then(transparency_from_key)
+            .unwrap_or_default(),
         language: match value.get("language").and_then(|v| v.as_str()) {
             Some("en") => Language::English,
             Some("zh") => Language::Chinese,
@@ -368,6 +377,7 @@ fn write(
         },
         "version": 1,
         "theme": match preferences.theme { Preference::System => "system", Preference::Light => "light", Preference::Dark => "dark" },
+        "transparency": transparency_key(preferences.transparency),
         "language": match preferences.language { Language::English => "en", Language::Chinese => "zh" },
         "confirm_quit": preferences.confirm_quit,
         "ui_font": preferences.typography.ui_font,
@@ -383,6 +393,26 @@ fn write(
     AtomicWriter::new(path)
         .write_string(&value.to_string())
         .map_err(|_| PreferencesError::Storage)
+}
+
+/// 透明效果偏好在偏好文件里的唯一取值映射（读写共用）。
+fn transparency_key(preference: TransparencyPreference) -> &'static str {
+    match preference {
+        TransparencyPreference::FollowSystem => "system",
+        TransparencyPreference::On => "on",
+        TransparencyPreference::Off => "off",
+    }
+}
+
+/// [`transparency_key`] 的逆映射；未知取值返回 `None`。
+fn transparency_from_key(key: &str) -> Option<TransparencyPreference> {
+    [
+        TransparencyPreference::FollowSystem,
+        TransparencyPreference::On,
+        TransparencyPreference::Off,
+    ]
+    .into_iter()
+    .find(|preference| transparency_key(*preference) == key)
 }
 
 #[cfg(test)]
@@ -419,6 +449,7 @@ mod tests {
             settings_tab: SettingsTab::Environment,
             environment: EnvironmentId::Ssh("fixture-host".into()),
             theme: Preference::Dark,
+            transparency: TransparencyPreference::Off,
             language: Language::Chinese,
             confirm_quit: false,
             window: Some(WindowPlacement {
@@ -504,6 +535,61 @@ mod tests {
         );
         write(Some(&path), &value).unwrap();
         assert!(read(Some(&path)).unwrap() == value);
+    }
+
+    #[test]
+    fn transparency_missing_or_unknown_follows_the_system_and_three_states_round_trip() {
+        use crate::material::TransparencyPreference;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("preferences.json");
+        // 旧文件没有该字段：按跟随系统读取，其余偏好照常保留。
+        std::fs::write(
+            &path,
+            r#"{"version":1,"theme":"dark","language":"zh","confirm_quit":false}"#,
+        )
+        .unwrap();
+        let legacy = read(Some(&path)).unwrap();
+        assert_eq!(legacy.transparency, TransparencyPreference::FollowSystem);
+        assert!(legacy.theme == Preference::Dark);
+        // 未知值或类型不对：回退为跟随系统，不把整个文件判为无效。
+        for unknown in [
+            serde_json::json!("glass"),
+            serde_json::json!(1),
+            serde_json::json!(null),
+        ] {
+            std::fs::write(
+                &path,
+                serde_json::json!({
+                    "version": 1, "theme": "light", "language": "en", "confirm_quit": true,
+                    "transparency": unknown,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let value = read(Some(&path)).unwrap();
+            assert_eq!(
+                value.transparency,
+                TransparencyPreference::FollowSystem,
+                "{unknown}"
+            );
+            assert!(value.language == Language::English);
+        }
+        for (transparency, stored) in [
+            (TransparencyPreference::FollowSystem, "system"),
+            (TransparencyPreference::On, "on"),
+            (TransparencyPreference::Off, "off"),
+        ] {
+            let selected = DesktopPreferences {
+                transparency,
+                theme: Preference::Dark,
+                ..DesktopPreferences::default()
+            };
+            write(Some(&path), &selected).unwrap();
+            let raw: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(raw["transparency"], stored);
+            assert!(read(Some(&path)).unwrap() == selected, "{stored}");
+        }
     }
 
     #[test]

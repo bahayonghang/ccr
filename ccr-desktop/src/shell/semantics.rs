@@ -5,7 +5,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{App, InteractiveElement, Interactivity, StatefulInteractiveElement, Styled};
 
-struct Builder<T>(T);
+/// Exposes an element (usually a Kit `Button`) as a stateful interactive
+/// element only to write accessibility properties on its own node; the
+/// wrapper itself is never rendered.
+pub(crate) struct Builder<T>(pub(crate) T);
 impl<T: InteractiveElement> InteractiveElement for Builder<T> {
     fn interactivity(&mut self) -> &mut Interactivity {
         self.0.interactivity()
@@ -75,7 +78,7 @@ fn states(button: Button, disabled: bool, busy: bool) -> Button {
 /// option widths never jitter; disabled items retain an opaque control border and
 /// muted colors even when selected.
 pub fn tab(button: Button, selected: bool, disabled: bool, cx: &App) -> Button {
-    let colors = crate::theme::tab_colors(cx.theme().mode);
+    let colors = crate::theme::tab_colors(cx);
     let custom = if disabled {
         ButtonCustomVariant::new(cx)
             .color(cx.theme().input)
@@ -299,7 +302,7 @@ mod tests {
                 }
 
                 // 选中项应绘制实色 tonal 填充、无可见边框；禁用+选中项保留 muted 背景与不透明 control 边框。
-                let tabs = crate::theme::tab_colors(cx.theme().mode);
+                let tabs = crate::theme::tab_colors(cx);
                 let selected_bounds = window
                     .find("tab-window")
                     .bounds()

@@ -1,10 +1,13 @@
 pub mod app;
+pub mod assets;
 pub mod features;
 pub mod frame_diagnostics;
 pub mod locales;
+pub mod material;
 pub mod probe;
 pub mod runtime;
 pub mod shell;
+pub mod system_settings;
 pub mod theme;
 
 use ccr_app::runtime::{Completion, TaskEvent};
@@ -24,6 +27,8 @@ fn window_options(
             cx,
         )),
         window_min_size: Some(size(px(theme::MIN_WIDTH), px(theme::MIN_HEIGHT))),
+        // 首帧之前就按材质计划设定窗口背景，避免先白后 Mica 的闪烁。
+        window_background: material::window_background(material::plan(cx)),
         app_id: Some("io.github.ccr.gpui".into()),
         ..Default::default()
     }
@@ -50,6 +55,12 @@ pub(crate) async fn open_app_window(
         }
     }
     cx.update(|cx| {
+        // 开窗前按已保存的透明效果偏好解析材质，首帧即为正确的背景与 token 链。
+        let transparency = loaded
+            .as_ref()
+            .map(|value| value.transparency)
+            .unwrap_or_default();
+        material::prepare(transparency, cx);
         let mut options = window_options(loaded.clone().ok(), cx);
         if let Some(title) = services.benchmark_title()
             && let Some(titlebar) = &mut options.titlebar
@@ -61,6 +72,18 @@ pub(crate) async fn open_app_window(
         })
         .map_err(|error| error.to_string())
     })
+}
+
+/// Initialize GPUI Kit and the application theme for this process.
+///
+/// The interface is always laid out left to right; this application does not
+/// support right-to-left locales.
+pub fn init_ui(cx: &mut gpui_kit::App) {
+    gpui_kit::init(cx);
+    // kit 0.10 起 Base 按系统首选语言推导布局方向，RTL 系统会镜像整个界面；本应用不支持 RTL，显式锁回 LTR。
+    gpui_kit::base::LayoutDirection::Ltr.set_global(cx);
+    theme::init(cx);
+    material::init(cx);
 }
 
 pub fn run() {
@@ -87,10 +110,9 @@ pub fn run() {
     let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let window_failed = failed.clone();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::AppAssets)
         .run(move |cx| {
-            gpui_kit::init(cx);
-            theme::init(cx);
+            init_ui(cx);
             cx.set_app_identity("io.github.ccr.gpui", "CCR Desktop (GPUI)");
             cx.set_quit_mode(QuitMode::LastWindowClosed);
             let shutdown = executor.clone();

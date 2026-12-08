@@ -10,7 +10,7 @@ use crate::{
     theme::{self, Tone},
 };
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, tooltip::Tooltip};
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::{
     AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, div, px, rgb,
@@ -96,7 +96,7 @@ fn source_chip(index: usize, source: McpSource, state: McpSourceState, cx: &App)
         .test_support()
         .role(Role::Label)
         .aria_label(line)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(crate::shell::flat_tooltip::flat(tip))
         .flex_shrink_0()
         .h(crate::theme::text_size(theme::TAG_HEIGHT))
         .flex()
@@ -126,7 +126,7 @@ fn source_chip(index: usize, source: McpSource, state: McpSourceState, cx: &App)
             .border_color(rgb(theme::palette(mode).subtle))
             .text_color(rgb(theme::palette(mode).secondary_text)),
         _ => chip
-            .border_color(theme::hairline(mode))
+            .border_color(theme::hairline(cx))
             .text_color(rgb(theme::palette(mode).secondary_text)),
     };
     chip.child(indicator(state, cx)).child(format!(

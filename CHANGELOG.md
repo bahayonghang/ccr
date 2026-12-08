@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `profile set-field` 改为走同一编辑用例。写入会校验 catalog 版本；编辑当前生效的 profile 会重新应用运行时。Grok 写入 `api_key` 时会移除 `env_key`，写入 `env_key` 时会移除 `api_key`。
 
+### 📦 依赖更新
+
+- 前端把 `dompurify` 升到 `3.5.0`（下限提高到 `^3.5.0`），并把锁文件中的 `minimatch` 11 升到上游补丁 `11.0.10`，修复 GHSA-hrxw-jjj6-2g2j、GHSA-qm7q-q8h9-jg8q 与 GHSA-3924-r96c-gp9w，Frontend Audit 恢复通过。
+- 前端升级到 TypeScript 7.0.2：`tsc` 使用原生编译器，`typescript` 别名到 `@typescript/typescript6` 供 typescript-eslint 使用，待其支持 TS 7.1 后移除别名。同时升级 `stylelint` 18（配置升到 `stylelint-config-standard` 41）、`tailwindcss` 4.3.5、`postcss` 8.5.34、`globals` 17.15、`@radix-ui/react-tabs` 1.2.1。
+- Rust 依赖升级 `reqwest_dav` 0.4、`russh-sftp` 4（适配测试里的 `SftpHandle`），并刷新根工作区与 Tauri 工作区的锁文件（`reqwest`、`keyring-core`、`clap`、`thiserror`、`tokio-util` 等补丁版本）。
+- Dependabot 的版本更新改为以 `dev` 为目标分支，并取消对 TypeScript 7 的忽略。
+
 ---
 
 ## [7.5.1] - 2026-11-09

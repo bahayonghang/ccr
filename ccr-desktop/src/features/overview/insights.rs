@@ -14,7 +14,6 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme,
     button::{Button, ButtonVariants},
-    tooltip::Tooltip,
 };
 use gpui_kit::{
     App, Bounds, Context, Corners, Div, Hsla, InteractiveElement, ParentElement, Pixels, Point,
@@ -384,7 +383,7 @@ fn leader_row(row: &LeaderRowModel, cx: &App) -> Node {
         .test_support()
         .role(Role::ListItem)
         .aria_label(detail.clone())
-        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+        .tooltip(crate::shell::flat_tooltip::flat(detail))
         .h(px(theme::OVERVIEW_LEADER_ROW_HEIGHT))
         .flex()
         .items_center()

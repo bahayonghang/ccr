@@ -224,7 +224,8 @@ pub fn skip_insights() -> bool {
     overrides().skip_insights
 }
 
-/// Diagnostic A/B toggle: flatten translucent material, glows, and frame shadows.
+/// Diagnostic A/B toggle: force the opaque material plan (solid `window-bg`
+/// root and the pre-composited token chain).
 #[inline]
 pub fn skip_material() -> bool {
     overrides().skip_material

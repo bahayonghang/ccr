@@ -308,21 +308,23 @@ fn chart_trims_to_one_day_before_the_first_record() {
 #[test]
 fn geometry_follows_the_viewport_and_the_shell_chrome() {
     let at = |width, height| Geometry::new(gpui_kit::size(px(width), px(height)));
-    // 1280×800：内容宽 975 = 1280 − 216 侧栏 − 40 场景边距 − 1 亮边 − 48 内边距。
+    // 1280×800：内容宽 1015 = 1280 − 216 侧栏 − 1 起始侧细线 − 48 内边距；
+    // 1015 × 0.24 = 243.6 收到下限 280，主列 1015 − 280 − 16 = 719。
     let default = at(1280., 800.);
-    assert_eq!((default.rail_w, default.main_w), (280., 679.));
-    assert_eq!(default.heat_cell(), 9.);
+    assert_eq!((default.rail_w, default.main_w), (280., 719.));
+    // 面板内宽 719 − 34 = 685，(685 − 28 − 104) / 53 = 10.4 → 10。
+    assert_eq!(default.heat_cell(), 10.);
     assert!(!default.summary_beside() && !default.heat_scrolls());
-    // 2000×1080：比例算出 408，收到上限 360；格子收到上限 14，摘要放到右侧。
+    // 2000×1080：内容宽 1735，比例算出 416，收到上限 360；格子收到上限 14，摘要放到右侧。
     let wide = at(2000., 1080.);
-    assert_eq!((wide.rail_w, wide.main_w), (360., 1319.));
+    assert_eq!((wide.rail_w, wide.main_w), (360., 1359.));
     assert_eq!(wide.heat_cell(), 14.);
     assert!(wide.summary_beside() && !wide.heat_scrolls());
-    // 比例落在上下限之间时取 8 的倍数：内容宽 1335 × 0.24 = 320.4。
-    assert_eq!(at(1640., 1000.).rail_w, 320.);
-    // 1040 宽：场景边距随高度余量收敛，主列放不下最小格，网格在面板内横滚。
+    // 比例落在上下限之间时取 8 的倍数：内容宽 1375 × 0.24 = 330 → 328。
+    assert_eq!(at(1640., 1000.).rail_w, 328.);
+    // 1040 宽：内容宽 775，主列 479 放不下最小格，网格在面板内横滚。
     let tight = at(1040., 800.);
-    assert_eq!((tight.rail_w, tight.main_w), (280., 459.));
+    assert_eq!((tight.rail_w, tight.main_w), (280., 479.));
     assert_eq!(tight.heat_cell(), theme::HEATMAP_CELL_MIN);
     assert!(tight.heat_scrolls());
     // 960×640：单列，内边距 16，主列就是内容宽。
@@ -452,7 +454,7 @@ fn read_model_builds_complete_english_and_chinese_projections() {
 #[gpui_kit::test]
 fn heatmap_cell_size_and_summary_side_follow_the_viewport(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    for (width, height, cell, beside) in [(1280., 800., 9., false), (2000., 1080., 14., true)] {
+    for (width, height, cell, beside) in [(1280., 800., 10., false), (2000., 1080., 14., true)] {
         let (handle, view) = stage.open(cx, width, height);
         cx.update_window(handle, |_, window, cx| {
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
@@ -1938,10 +1940,8 @@ struct ShellFramedOverview {
 impl Render for ShellFramedOverview {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let sheet_w = f32::from(viewport.width)
-            - theme::sidebar_width(viewport.width)
-            - 2. * theme::scene_inset(viewport)
-            - theme::SHEET_RIM;
+        let sheet_w =
+            f32::from(viewport.width) - theme::sidebar_width(viewport.width) - theme::SHEET_EDGE;
         div()
             .size_full()
             .flex()
@@ -2034,11 +2034,12 @@ fn dispatch_wheel(
         cx,
     );
     window.dispatch_event(
-        gpui_kit::PlatformInput::ScrollWheel(gpui_kit::ScrollWheelEvent {
+        gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
             position,
             delta,
             modifiers: gpui_kit::Modifiers::default(),
             touch_phase: gpui_kit::TouchPhase::Moved,
+            source: gpui_kit::ScrollSource::Pointer,
         }),
         cx,
     );
@@ -2291,7 +2292,15 @@ fn count_heat_quads_in_weeks(
                 && quad.bounds.top().as_f32() >= min_y
                 && quad.bounds.bottom().as_f32() <= max_y
         })
-        .count()
+        // gpui-pre 0.3.15 把圆角色块拆成内部矩形与四条遮罩边带，每条边带保留整格 bounds；按格子原点去重计数。
+        .map(|quad| {
+            (
+                quad.bounds.origin.x.as_f32().to_bits(),
+                quad.bounds.origin.y.as_f32().to_bits(),
+            )
+        })
+        .collect::<std::collections::HashSet<_>>()
+        .len()
 }
 
 fn has_heat_quad_at(
@@ -2364,7 +2373,7 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
     let stage = Stage::boot(cx);
     cx.update(theme::init);
     for (width, height, cell, scrolls) in [
-        (1280., 800., 9., false),
+        (1280., 800., 10., false),
         (960., 640., 10., false),
         (1040., 800., 8., true),
     ] {
@@ -2569,7 +2578,7 @@ fn heatmap_theme_switch_updates_canvas_and_active_quad_fills_immediately(cx: &mu
         scroll_heatmap_into_view(&view, window, cx);
         assert_eq!(view.read(cx).model_build_count(), 1);
 
-        let cell = 9.;
+        let cell = 10.;
         let step = cell + theme::HEATMAP_GAP;
         let weeks = window.find("overview-heat-weeks").bounds();
         let light_l0 = theme::heat_level(0, ThemeMode::Light);
@@ -2750,7 +2759,7 @@ fn active_heatmap_cell_hover_paints_tooltip_while_empty_cell_does_not(cx: &mut T
             theme::apply(theme::Preference::Light, window, cx);
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
             scroll_heatmap_into_view(&view, window, cx);
-            let cell = 9.;
+            let cell = 10.;
             let step = cell + theme::HEATMAP_GAP;
             let weeks = window.find("overview-heat-weeks").bounds();
             let empty_center = point(
