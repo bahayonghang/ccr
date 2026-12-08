@@ -49,7 +49,7 @@ fs4 = "1.1.0"
 indexmap = { workspace = true }
 once_cell = { workspace = true }
 rayon = "1.12.0"
-reqwest_dav = { version = "0.3.3", default-features = false, features = ["native-tls"] }
+reqwest_dav = { version = "0.4.0", default-features = false, features = ["native-tls"] }
 rpassword = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = "0.2.5"

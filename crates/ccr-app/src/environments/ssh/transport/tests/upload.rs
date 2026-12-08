@@ -80,11 +80,11 @@ impl russh_sftp::server::Handler for SftpPeer {
     async fn write(
         &mut self,
         id: u32,
-        handle: String,
+        handle: russh_sftp::protocol::SftpHandle,
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, StatusCode> {
-        assert_eq!(handle, "synthetic-write");
+        assert_eq!(handle, "synthetic-write".into());
         assert_eq!(offset, 0);
         assert_eq!(data, b"synthetic content");
         self.events.lock().unwrap().push("write".into());
@@ -94,8 +94,12 @@ impl russh_sftp::server::Handler for SftpPeer {
         Ok(ok(id))
     }
 
-    async fn close(&mut self, id: u32, handle: String) -> Result<Status, StatusCode> {
-        assert_eq!(handle, "synthetic-write");
+    async fn close(
+        &mut self,
+        id: u32,
+        handle: russh_sftp::protocol::SftpHandle,
+    ) -> Result<Status, StatusCode> {
+        assert_eq!(handle, "synthetic-write".into());
         self.events.lock().unwrap().push("close".into());
         Ok(ok(id))
     }
