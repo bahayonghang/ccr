@@ -658,7 +658,9 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 ## Known Gaps and Native QA
 
-2026-12-08，设置页双栏重构、Fluent 导航统一与跨平台原生材质体系（[父规格 #350](https://github.com/bahayonghang/ccr/issues/350) · `#351–#357`）设计契约已冻结，代码与 Windows 11 双轨原生视觉验收正在按波次推进；原生实测数据与未实测矩阵（macOS 实机 Vibrancy 与无障碍回退、真实 Windows 10 发行版、Linux 实机、系统高对比度/透明开关实切换、150% DPI）将在 `#357` 收口时如实补录。
+2026-12-08，设置页双栏重构、Fluent 导航统一与跨平台原生材质体系（[父规格 #350](https://github.com/bahayonghang/ccr/issues/350) · `#351–#357`）已完成全量工程门禁（`just gpui-ci`、`just desktop-test-ui`、`tests/style_guard.rs` 新增设置/侧栏 `400/600` 字重与主题外色值字面量守卫、`tests/icon_assets.rs` 与 `6×6` 对比度单测全绿）及 Windows 11 Build 26300（120 DPI、release SHA-256 `639e77f3…`）原生验证：
+- **已实测通过**：轨 A 非激活 `1280×800` / `960×640` × 浅/深/OLED 截图及全部 4 个设置分页 UIA 无障碍树快照（外观 56 / 工作台偏好 34 / 执行环境 34 / 诊断 36 节点）；沙箱 `PrintWindow(PW_RENDERFULLCONTENT=2)` 覆盖浅/深 × Mica / Mica Alt / Acrylic / Solid（即时与 ClearType）+ OLED 覆写 + Terracotta 强调色 + 诊断页读数 + 实时搜索跳转高亮；`DwmGetWindowAttribute`（attr 20/38/33）核验全部明暗、背板与实时进程内 `Acrylic → Mica → Acrylic → Solid ClearType` 切换（首轮由独立视觉子代理捕获 `gpui-pre-windows` 离开 Acrylic 未关闭 `ACCENT_ENABLE_ACRYLICBLURBEHIND` 导致的黑底回归，已在 `src/material.rs` 无 fork 修正并复拍 14/14 PASS，离开 Acrylic 后 `attr33` 恢复 `0 = DWMWCP_DEFAULT`）；ETW `Microsoft-Windows-DXGI` Event 42 实测 60s 空闲仅呈现 `1` 帧（对照主动切页 `6` 帧），满足 `<= 1` 帧预算。[原生验收记录](../.trellis/research/gpui-settings-350/native.md)
+- **未实测项（不记通过）**：用户交互 `Default` 桌面真前台 `BitBlt` 实时壁纸合成截屏（本机终端运行在隔离沙箱桌面，未跨桌面抓屏）、macOS 实机 Vibrancy 与无障碍回退、真实 Windows 10 发行版 release、Linux 实机、系统高对比度/透明效果/浅色模式/减弱动态实时切换，以及 `100% / 150% / 200%` DPI 矩阵（本轮仅实测 `120 DPI`）。
 
 2026-12-07，#324 复核修正（[父规格 #324](https://github.com/bahayonghang/ccr/issues/324)）。一、模态 `scrim` 在 Mica 链上改为不透明：轨 B 原生（release、合成 fixture、120 DPI、系统深色）在浅 / 深 Mica 上打开退出确认对话框，侧栏带由对话框前的 7–12 种壁纸色调变为单一 #AAAAAA / #161616（与预期偏差 0），卡片左侧内容区同色；卡片下方保留阴影（浅色最暗 #959595、83 行回到 scrim；深色最暗 #131313、44 行，只差 3 级）；约 160 ms 粒度的连续截帧中，第一张可见帧已等于稳定帧。二、系统设置变化（`UISettings` 两个事件）现在也重新查询并解析材质，与 DWM 明暗写入共用一个系统设置源；只有 headless 测试覆盖，真实系统开关未验证。[复核原生记录](../.trellis/research/gpui-mica-324/review-fix/native.md)
 

@@ -1,0 +1,1198 @@
+{
+  "host": {
+    "os": "10.0",
+    "build": 26300,
+    "dpi": 120,
+    "scale_percent": 125,
+    "high_contrast": false,
+    "client_area_animation": false,
+    "winrt_ui_settings": {
+      "advancedEffects": true,
+      "systemDark": true,
+      "accentHex": "#E2241A"
+    }
+  },
+  "binary_sha256": "639e77f3782506dd3e2906ef0cdbe51b15163f86cc10761d9987586e540d6613",
+  "track_a": {
+    "cases": [
+      {
+        "case": "trackA-1280-light",
+        "logical_size": [
+          1280,
+          800
+        ],
+        "theme": "light",
+        "backdrop": "mica",
+        "nav_uia": {
+          "ok": true,
+          "name": "Settings",
+          "controlType": "ControlType.Button",
+          "method": "toggle",
+          "center": [
+            235,
+            990
+          ],
+          "rect": [
+            115,
+            959,
+            355,
+            1021
+          ]
+        },
+        "non_activating_preserved": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 0,
+          "attr38_system_backdrop_type": 2,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_distinct_colors": 89,
+          "sidebar_top_rgb": [
+            {
+              "hex": "#F4F2F4",
+              "count": 8021
+            },
+            {
+              "hex": "#F5F2F5",
+              "count": 2664
+            },
+            {
+              "hex": "#F4F2F5",
+              "count": 1464
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#F3F3F4",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackA-1280-light.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackA-1280-dark",
+        "logical_size": [
+          1280,
+          800
+        ],
+        "theme": "dark",
+        "backdrop": "mica",
+        "nav_uia": {
+          "ok": true,
+          "name": "Settings",
+          "controlType": "ControlType.Button",
+          "method": "toggle",
+          "center": [
+            235,
+            990
+          ],
+          "rect": [
+            115,
+            959,
+            355,
+            1021
+          ]
+        },
+        "non_activating_preserved": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 2,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_distinct_colors": 77,
+          "sidebar_top_rgb": [
+            {
+              "hex": "#202020",
+              "count": 6881
+            },
+            {
+              "hex": "#212021",
+              "count": 3661
+            },
+            {
+              "hex": "#202021",
+              "count": 1702
+            }
+          ],
+          "titlebar_distinct_colors": 2,
+          "titlebar_top_hex": "#202020",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackA-1280-dark.webp",
+        "uia_tabs": {
+          "appearance": {
+            "invoke_ok": true,
+            "method": "select",
+            "node_count": 56,
+            "file": "trackA-1280-dark-appearance.uia.json"
+          },
+          "workbench": {
+            "invoke_ok": true,
+            "method": "select",
+            "node_count": 34,
+            "file": "trackA-1280-dark-workbench.uia.json"
+          },
+          "environment": {
+            "invoke_ok": true,
+            "method": "select",
+            "node_count": 34,
+            "file": "trackA-1280-dark-environment.uia.json"
+          },
+          "diagnostics": {
+            "invoke_ok": true,
+            "method": "select",
+            "node_count": 36,
+            "file": "trackA-1280-dark-diagnostics.uia.json"
+          }
+        },
+        "exit_code": 0
+      },
+      {
+        "case": "trackA-1280-oled",
+        "logical_size": [
+          1280,
+          800
+        ],
+        "theme": "black",
+        "backdrop": "mica",
+        "nav_uia": {
+          "ok": true,
+          "name": "Settings",
+          "controlType": "ControlType.Button",
+          "method": "toggle",
+          "center": [
+            235,
+            990
+          ],
+          "rect": [
+            115,
+            959,
+            355,
+            1021
+          ]
+        },
+        "non_activating_preserved": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 0,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_distinct_colors": 88,
+          "sidebar_top_rgb": [
+            {
+              "hex": "#000000",
+              "count": 13801
+            },
+            {
+              "hex": "#F5F5F5",
+              "count": 102
+            },
+            {
+              "hex": "#ADADAD",
+              "count": 88
+            }
+          ],
+          "titlebar_distinct_colors": 2,
+          "titlebar_top_hex": "#202020",
+          "interior_near_black_ratio": 0.154597
+        },
+        "file": "trackA-1280-oled.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackA-960-light",
+        "logical_size": [
+          960,
+          640
+        ],
+        "theme": "light",
+        "backdrop": "mica",
+        "nav_uia": {
+          "ok": true,
+          "name": "Settings",
+          "controlType": "ControlType.Button",
+          "method": "toggle",
+          "center": [
+            215,
+            790
+          ],
+          "rect": [
+            115,
+            759,
+            315,
+            821
+          ]
+        },
+        "non_activating_preserved": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 0,
+          "attr38_system_backdrop_type": 2,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1301,
+            866
+          ],
+          "client_size_px": [
+            1200,
+            800
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1218,
+            847
+          ],
+          "sidebar_distinct_colors": 76,
+          "sidebar_top_rgb": [
+            {
+              "hex": "#F3F3F4",
+              "count": 3491
+            },
+            {
+              "hex": "#F4F2F4",
+              "count": 2396
+            },
+            {
+              "hex": "#F3F2F4",
+              "count": 2356
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#F3F3F4",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackA-960-light.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackA-960-dark",
+        "logical_size": [
+          960,
+          640
+        ],
+        "theme": "dark",
+        "backdrop": "mica",
+        "nav_uia": {
+          "ok": true,
+          "name": "Settings",
+          "controlType": "ControlType.Button",
+          "method": "toggle",
+          "center": [
+            215,
+            790
+          ],
+          "rect": [
+            115,
+            759,
+            315,
+            821
+          ]
+        },
+        "non_activating_preserved": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 2,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1301,
+            866
+          ],
+          "client_size_px": [
+            1200,
+            800
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1218,
+            847
+          ],
+          "sidebar_distinct_colors": 53,
+          "sidebar_top_rgb": [
+            {
+              "hex": "#202020",
+              "count": 8216
+            },
+            {
+              "hex": "#B0B0B0",
+              "count": 170
+            },
+            {
+              "hex": "#6A6A6A",
+              "count": 146
+            }
+          ],
+          "titlebar_distinct_colors": 2,
+          "titlebar_top_hex": "#202020",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackA-960-dark.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackA-960-oled",
+        "logical_size": [
+          960,
+          640
+        ],
+        "theme": "black",
+        "backdrop": "mica",
+        "nav_uia": {
+          "ok": true,
+          "name": "Settings",
+          "controlType": "ControlType.Button",
+          "method": "toggle",
+          "center": [
+            215,
+            790
+          ],
+          "rect": [
+            115,
+            759,
+            315,
+            821
+          ]
+        },
+        "non_activating_preserved": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 0,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1301,
+            866
+          ],
+          "client_size_px": [
+            1200,
+            800
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1218,
+            847
+          ],
+          "sidebar_distinct_colors": 85,
+          "sidebar_top_rgb": [
+            {
+              "hex": "#000000",
+              "count": 8203
+            },
+            {
+              "hex": "#ADADAD",
+              "count": 148
+            },
+            {
+              "hex": "#5A5A5A",
+              "count": 135
+            }
+          ],
+          "titlebar_distinct_colors": 2,
+          "titlebar_top_hex": "#202020",
+          "interior_near_black_ratio": 0.17044
+        },
+        "file": "trackA-960-oled.webp",
+        "exit_code": 0
+      }
+    ]
+  },
+  "track_b_sandbox": {
+    "capture_track": "sandbox_printwindow_pw_renderfullcontent",
+    "default_desktop_bitblt_blocked_by_sandbox": true,
+    "uia_tabs_refreshed": {
+      "appearance": {
+        "invoke_ok": true,
+        "method": "select",
+        "node_count": 56,
+        "file": "trackA-1280-dark-appearance.uia.json"
+      },
+      "workbench": {
+        "invoke_ok": true,
+        "method": "select",
+        "node_count": 34,
+        "file": "trackA-1280-dark-workbench.uia.json"
+      },
+      "environment": {
+        "invoke_ok": true,
+        "method": "select",
+        "node_count": 34,
+        "file": "trackA-1280-dark-environment.uia.json"
+      },
+      "diagnostics": {
+        "invoke_ok": true,
+        "method": "select",
+        "node_count": 36,
+        "file": "trackA-1280-dark-diagnostics.uia.json"
+      }
+    },
+    "cases": [
+      {
+        "case": "trackB-light-mica",
+        "theme": "light",
+        "backdrop": "mica",
+        "solid_cleartype": false,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 0,
+          "attr38_system_backdrop_type": 2,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 4,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#F9F0F3",
+              "count": 10536
+            },
+            {
+              "hex": "#F9F0F4",
+              "count": 9498
+            },
+            {
+              "hex": "#F8F0F4",
+              "count": 290
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#F5F2F6",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackB-light-mica.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-light-mica-alt",
+        "theme": "light",
+        "backdrop": "mica_alt",
+        "solid_cleartype": false,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 0,
+          "attr38_system_backdrop_type": 4,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 19,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#E1D6DB",
+              "count": 4021
+            },
+            {
+              "hex": "#E2D6DB",
+              "count": 3336
+            },
+            {
+              "hex": "#E0D7DB",
+              "count": 2776
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#DCD9DD",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackB-light-mica-alt.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-light-acrylic",
+        "theme": "light",
+        "backdrop": "acrylic",
+        "solid_cleartype": false,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 0,
+          "attr38_system_backdrop_type": 0,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 6,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#070707",
+              "count": 9750
+            },
+            {
+              "hex": "#080808",
+              "count": 6828
+            },
+            {
+              "hex": "#060606",
+              "count": 2759
+            }
+          ],
+          "titlebar_distinct_colors": 1,
+          "titlebar_top_hex": "#FFFFFF",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackB-light-acrylic.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-light-solid-instant",
+        "theme": "light",
+        "backdrop": "solid",
+        "solid_cleartype": false,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 0,
+          "attr38_system_backdrop_type": 2,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 1,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#F3F3F3",
+              "count": 20370
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#F5F2F6",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackB-light-solid-instant.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-light-solid-cleartype",
+        "theme": "light",
+        "backdrop": "solid",
+        "solid_cleartype": true,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 0,
+          "attr38_system_backdrop_type": 0,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 1,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#F3F3F3",
+              "count": 20370
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#F5F2F6",
+          "interior_near_black_ratio": 0.002248
+        },
+        "file": "trackB-light-solid-cleartype.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-dark-mica",
+        "theme": "dark",
+        "backdrop": "mica",
+        "solid_cleartype": false,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 2,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 6,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#241E20",
+              "count": 7650
+            },
+            {
+              "hex": "#231E20",
+              "count": 7158
+            },
+            {
+              "hex": "#221F20",
+              "count": 2621
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#211F21",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackB-dark-mica.webp",
+        "diagnostics_shot": {
+          "invoke_ok": true,
+          "file": "trackB-dark-mica-diagnostics.webp"
+        },
+        "search_jump": {
+          "search_box": {
+            "ok": true,
+            "name": "Search settings",
+            "controlType": "ControlType.Edit",
+            "method": "none",
+            "center": [
+              560,
+              197
+            ],
+            "rect": [
+              441,
+              186,
+              678,
+              208
+            ]
+          },
+          "result_found": {
+            "ok": true,
+            "name": "ClearType solid swap chain — Appearance",
+            "controlType": "ControlType.Button",
+            "method": "none",
+            "center": [
+              1188,
+              186
+            ],
+            "rect": [
+              711,
+              146,
+              1665,
+              226
+            ]
+          },
+          "invoked": {
+            "ok": true,
+            "name": "ClearType solid swap chain — Appearance",
+            "controlType": "ControlType.Button",
+            "method": "invoke",
+            "center": [
+              1188,
+              186
+            ],
+            "rect": [
+              711,
+              146,
+              1665,
+              226
+            ]
+          },
+          "file": "trackB-dark-mica-search-jump.webp"
+        },
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-dark-mica-alt",
+        "theme": "dark",
+        "backdrop": "mica_alt",
+        "solid_cleartype": false,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 4,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 30,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#1D000B",
+              "count": 4176
+            },
+            {
+              "hex": "#17030C",
+              "count": 1801
+            },
+            {
+              "hex": "#1B010B",
+              "count": 1483
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#0D070F",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackB-dark-mica-alt.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-dark-acrylic",
+        "theme": "dark",
+        "backdrop": "acrylic",
+        "solid_cleartype": false,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 0,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 6,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#070707",
+              "count": 9750
+            },
+            {
+              "hex": "#080808",
+              "count": 6828
+            },
+            {
+              "hex": "#060606",
+              "count": 2759
+            }
+          ],
+          "titlebar_distinct_colors": 1,
+          "titlebar_top_hex": "#000000",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackB-dark-acrylic.webp",
+        "acrylic_recovery": {
+          "initial_acrylic_dwm": {
+            "attr20_immersive_dark_mode": 1,
+            "attr38_system_backdrop_type": 0,
+            "attr33_window_corner_preference": 0,
+            "extended_frame_bounds": [
+              99,
+              27,
+              1701,
+              1066
+            ],
+            "client_size_px": [
+              1600,
+              1000
+            ]
+          },
+          "after_mica_dwm": {
+            "attr20_immersive_dark_mode": 1,
+            "attr38_system_backdrop_type": 2,
+            "attr33_window_corner_preference": 0,
+            "extended_frame_bounds": [
+              99,
+              27,
+              1701,
+              1066
+            ],
+            "client_size_px": [
+              1600,
+              1000
+            ]
+          },
+          "after_mica_metrics": {
+            "image_size_px": [
+              1618,
+              1047
+            ],
+            "sidebar_empty_distinct_colors": 1,
+            "sidebar_empty_top_rgb": [
+              {
+                "hex": "#202020",
+                "count": 20370
+              }
+            ],
+            "titlebar_distinct_colors": 1,
+            "titlebar_top_hex": "#202020",
+            "interior_near_black_ratio": 0.0
+          },
+          "mica_file": "trackB-acrylic-to-mica-corner-recovery.webp",
+          "reentered_acrylic_dwm": {
+            "attr20_immersive_dark_mode": 1,
+            "attr38_system_backdrop_type": 1,
+            "attr33_window_corner_preference": 0,
+            "extended_frame_bounds": [
+              99,
+              27,
+              1701,
+              1066
+            ],
+            "client_size_px": [
+              1600,
+              1000
+            ]
+          },
+          "after_solid_cleartype_dwm": {
+            "attr20_immersive_dark_mode": 1,
+            "attr38_system_backdrop_type": 1,
+            "attr33_window_corner_preference": 0,
+            "extended_frame_bounds": [
+              99,
+              27,
+              1701,
+              1066
+            ],
+            "client_size_px": [
+              1600,
+              1000
+            ]
+          },
+          "after_solid_cleartype_metrics": {
+            "image_size_px": [
+              1618,
+              1047
+            ],
+            "sidebar_empty_distinct_colors": 1,
+            "sidebar_empty_top_rgb": [
+              {
+                "hex": "#202020",
+                "count": 20370
+              }
+            ],
+            "titlebar_distinct_colors": 1,
+            "titlebar_top_hex": "#2B2B2B",
+            "interior_near_black_ratio": 0.002248
+          },
+          "solid_cleartype_file": "trackB-acrylic-to-solid-cleartype-recovery.webp"
+        },
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-dark-solid-instant",
+        "theme": "dark",
+        "backdrop": "solid",
+        "solid_cleartype": false,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 2,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 1,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#202020",
+              "count": 20370
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#211F21",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackB-dark-solid-instant.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-dark-solid-cleartype",
+        "theme": "dark",
+        "backdrop": "solid",
+        "solid_cleartype": true,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 0,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 1,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#202020",
+              "count": 20370
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#211F21",
+          "interior_near_black_ratio": 0.002248
+        },
+        "file": "trackB-dark-solid-cleartype.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-oled-mica-override",
+        "theme": "black",
+        "backdrop": "mica",
+        "solid_cleartype": false,
+        "accent_preset": "default",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 0,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 1,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#000000",
+              "count": 20370
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#211F21",
+          "interior_near_black_ratio": 0.154597
+        },
+        "file": "trackB-oled-mica-override.webp",
+        "exit_code": 0
+      },
+      {
+        "case": "trackB-dark-mica-accent-terracotta",
+        "theme": "dark",
+        "backdrop": "mica",
+        "solid_cleartype": false,
+        "accent_preset": "terracotta",
+        "nav_ok": true,
+        "dwm": {
+          "attr20_immersive_dark_mode": 1,
+          "attr38_system_backdrop_type": 2,
+          "attr33_window_corner_preference": 0,
+          "extended_frame_bounds": [
+            99,
+            27,
+            1701,
+            1066
+          ],
+          "client_size_px": [
+            1600,
+            1000
+          ]
+        },
+        "metrics": {
+          "image_size_px": [
+            1618,
+            1047
+          ],
+          "sidebar_empty_distinct_colors": 6,
+          "sidebar_empty_top_rgb": [
+            {
+              "hex": "#241E20",
+              "count": 7650
+            },
+            {
+              "hex": "#231E20",
+              "count": 7158
+            },
+            {
+              "hex": "#221F20",
+              "count": 2621
+            }
+          ],
+          "titlebar_distinct_colors": 3,
+          "titlebar_top_hex": "#211F21",
+          "interior_near_black_ratio": 0.0
+        },
+        "file": "trackB-dark-mica-accent-terracotta.webp",
+        "exit_code": 0
+      }
+    ]
+  },
+  "idle_etw": {
+    "ok": true,
+    "control": {
+      "total_pid_dxgi_rows": 54,
+      "present_start_count": 6,
+      "sample_rows": [],
+      "pid": 21468,
+      "exit_code": 0
+    },
+    "idle_60s": {
+      "total_pid_dxgi_rows": 9,
+      "present_start_count": 1,
+      "sample_rows": [],
+      "pid": 42916,
+      "duration_s": 60.0,
+      "exit_code": 0
+    },
+    "budget_passed": true
+  }
+}
