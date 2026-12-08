@@ -2,8 +2,8 @@
 
 # 查看命令：just 或 just help
 # 完整 recipe：just --list --unsorted
-# CLI：just dev / build / release / run -- <参数> / ci
-# GPUI：just gpui-dev / gpui-build / gpui-ci
+# CLI：just verify / build / release / run -- <参数> / ci
+# GPUI：just dev（= gpui-dev）/ gpui-build / gpui-ci
 # 前置：Rust 工具链。修改二进制名需同步 BIN。
 
 # 二进制名称(与 Cargo.toml [[bin]] 保持一致)
@@ -119,8 +119,8 @@ help:
 HELP_TEXT := '''
    🦀 CCR
    ───────────────────────────────────────────────────────
-   CLI       dev  build  test  release  run  ci  lint  fmt
-   GPUI      gpui-dev  gpui-build  gpui-ci
+   CLI       verify  build  test  release  run  ci  lint  fmt
+   GPUI      dev  gpui-dev  gpui-build  gpui-ci
              gpui-check  gpui-test  gpui-doctor  gpui-package
    Tauri     tauri-dev  tauri-build  tauri-check  tauri-ci  tinstall
    前端      frontend-check-quick  frontend-check  frontend-coverage
@@ -433,10 +433,10 @@ _ensure-cargo-audit-macos:
 # 🚀 开发工作流命令
 # ═══════════════════════════════════════════════════════════
 
-# ⚡ 快速开发循环 (检查 → 测试)
-dev: check test
-    @just header "开发验证"
-    @just success "开发验证完成"
+# ⚡ 快速验证循环 (检查 → 测试)；启动 GPUI 窗口请用 `just dev`
+verify: check test
+    @just header "本地验证"
+    @just success "本地验证完成"
 
 # 👀 监控文件变化并自动重新编译
 watch:
@@ -1892,6 +1892,7 @@ alias desktop-help := gpui-help
 alias desktop-doctor := gpui-doctor
 [private]
 alias desktop-dev := gpui-dev
+alias dev := gpui-dev
 [private]
 alias desktop-build := gpui-build
 [private]
