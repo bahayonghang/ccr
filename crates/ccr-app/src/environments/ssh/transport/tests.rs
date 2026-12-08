@@ -170,11 +170,11 @@ impl russh_sftp::server::Handler for ReadServer {
     async fn read(
         &mut self,
         id: u32,
-        handle: String,
+        handle: russh_sftp::protocol::SftpHandle,
         offset: u64,
         length: u32,
     ) -> Result<russh_sftp::protocol::Data, StatusCode> {
-        assert_eq!(handle, "read-handle");
+        assert_eq!(handle, "read-handle".into());
         let content = self.content.as_ref().unwrap();
         if offset as usize >= content.len() {
             return Err(StatusCode::Eof);
@@ -188,7 +188,7 @@ impl russh_sftp::server::Handler for ReadServer {
     async fn close(
         &mut self,
         id: u32,
-        _: String,
+        _: russh_sftp::protocol::SftpHandle,
     ) -> Result<russh_sftp::protocol::Status, StatusCode> {
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(russh_sftp::protocol::Status {
