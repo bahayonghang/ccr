@@ -4,7 +4,6 @@ use super::claude::format_exact_usd;
 use super::format_recorded_cost;
 use super::*;
 use chrono::{Duration, NaiveDate};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{App, SharedString};
 
@@ -30,7 +29,7 @@ fn exact_fee(date: NaiveDate, value: f64, cx: &App) -> String {
 impl WorkbenchView {
     pub(super) fn claude_trend(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let mut section=div().id("workbench-claude-trend").test_support().flex_shrink_0().min_w_0().flex().flex_col().gap(px(8.))
-            .p(px(16.)).bg(cx.theme().background).rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::hairline(cx.theme().mode))
+            .p(px(16.)).bg(cx.theme().background).rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::hairline(cx))
             .child(div().text_size(crate::theme::text_size(16.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child(text(cx,"Daily recorded cost · 30 days (USD)","每日记录费用 · 30 天（USD）")))
             .child(div().text_size(crate::theme::text_size(12.)).text_color(cx.theme().muted_foreground).child(text(cx,"Missing dates are gaps. Tab to a recorded day, then press Enter for its exact estimate in the panel; hover shows the same line.","缺失日留空。Tab 到有记录的日期后按 Enter，可在本面板读到该日精确估算；hover 显示同一行。")));
         if let Some(usage) = self.claude_usage() {
@@ -71,7 +70,7 @@ impl WorkbenchView {
                         .border_2()
                         .border_color(gpui_kit::transparent_black())
                         .focus(|style| style.border_color(cx.theme().ring))
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tooltip(crate::shell::flat_tooltip::flat(tip))
                         .on_key_down(cx.listener(
                             move |this, event: &gpui_kit::KeyDownEvent, _, cx| {
                                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -111,7 +110,7 @@ impl WorkbenchView {
                         .text_size(crate::theme::text_size(12.))
                         .border_1()
                         .rounded(px(theme::PANEL_RADIUS))
-                        .border_color(theme::hairline(cx.theme().mode))
+                        .border_color(theme::hairline(cx))
                         .p(px(8.))
                         .child(description),
                 );

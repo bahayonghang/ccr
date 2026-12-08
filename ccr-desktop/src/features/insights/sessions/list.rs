@@ -14,7 +14,6 @@ use gpui_kit::component::{
     ActiveTheme, IconName, Sizable,
     button::{Button, ButtonVariants},
     input::Input,
-    tooltip::Tooltip,
 };
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -364,7 +363,7 @@ fn rows(view: &mut InsightsView, cx: &mut Context<InsightsView>) -> AnyElement {
         .flex()
         .flex_col()
         .p(px(theme::SELECTION_RADIUS))
-        .on_scroll_wheel(move |_, _, cx| {
+        .on_scroll(move |_, _, cx| {
             // 内层列表可滚动时截断滚轮冒泡，避免与外层 session-page 形成双层滚动链（E5）。
             if list_scroll.0.borrow().base_handle.max_offset().y > px(0.) {
                 cx.stop_propagation();
@@ -416,7 +415,7 @@ fn paging(view: &InsightsView, cx: &mut Context<InsightsView>) -> Option<AnyElem
         .px(px(theme::CONTROL_GAP))
         .py(px(theme::SELECTION_RADIUS + 2.))
         .border_t_1()
-        .border_color(theme::hairline(cx.theme().mode));
+        .border_color(theme::hairline(cx));
     if first {
         bar = bar.child(semantics::button(
             Button::new("session-first-page")
@@ -565,7 +564,7 @@ fn session_row(
                 .flex_shrink_0()
                 .mx(px(theme::CONTROL_GAP))
                 .h(px(1.))
-                .bg(theme::hairline(mode)),
+                .bg(theme::hairline(cx)),
         )
         .into_any_element()
 }
@@ -591,7 +590,7 @@ fn title_line(row: &AgentSessionArchiveRow, title: String, when: String, cx: &Ap
                 .text_size(crate::theme::text_size(theme::BODY_SIZE))
                 .line_height(px(20.))
                 .font_weight(FontWeight::MEDIUM)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(title),
         )
         .child(
@@ -645,7 +644,7 @@ fn meta_line(row: &AgentSessionArchiveRow, summary: String, cx: &App) -> Div {
                 .truncate()
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_size(cx.theme().mono_font_size)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(format!("· {}", row.cwd)),
         )
     };

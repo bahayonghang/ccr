@@ -349,7 +349,7 @@ impl OverviewView {
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.exact_x_scroll)
-            .on_scroll_wheel(move |event, _, cx| {
+            .on_scroll(move |event, _, cx| {
                 // 内层精确值表在对应方向存在溢出时截断滚轮冒泡，避免与外层 overview-root 双层同向滚动。
                 let max_y = exact_scroll.max_offset().y;
                 let max_x = exact_x_scroll.max_offset().x;

@@ -25,7 +25,6 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme, IconName,
     button::{Button, ButtonVariants},
-    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -854,7 +853,7 @@ fn record_row(
                 .font_family(mono)
                 .text_size(theme::text_size(theme::META_SIZE))
                 .text_color(muted)
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(line.clone())
                 .into_any_element();
             let id = row.id.clone();

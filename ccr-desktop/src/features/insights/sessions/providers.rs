@@ -131,20 +131,27 @@ fn provider_chip(
             .child(indicator)
             .child(label),
     );
-    // 不可读时 tooltip 给出提供方报告的错误类别，不含路径或正文。
-    if status.availability == ProviderAvailability::Error {
-        let category = status
+    // 不可读时 tooltip 给出提供方报告的错误类别，不含路径或正文；挂在外层包装上，禁用时也可见。
+    let error_tip = (status.availability == ProviderAvailability::Error).then(|| {
+        status
             .error_category
             .clone()
-            .unwrap_or_else(|| text(cx, "Unknown error", "未知错误").into());
-        button = button.tooltip(category);
-    }
+            .unwrap_or_else(|| text(cx, "Unknown error", "未知错误").into())
+    });
     if selectable {
         let agent_id = agent;
         button = button
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_session_agent(agent_id, cx)));
     }
     let chip = badge::filter_chip(button, pressed && selectable, !selectable, cx);
+    if let Some(category) = error_tip {
+        return crate::shell::flat_tooltip::button(
+            SharedString::from(format!("session-provider-tip-{}", agent.as_str())),
+            chip,
+            category,
+        )
+        .into_any_element();
+    }
     if status.availability == ProviderAvailability::NotInstalled {
         chip.border_dashed()
             .border_color(rgb(theme::palette(mode).subtle))

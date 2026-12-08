@@ -1,0 +1,102 @@
+{
+  "track": "B",
+  "pid": 28656,
+  "t_ms": 1796666981421,
+  "foreground_at_grab": true,
+  "unobstructed": true,
+  "dpi": 120,
+  "client": [
+    1200,
+    800
+  ],
+  "window_rect": [
+    99,
+    52,
+    1301,
+    891
+  ],
+  "client_origin": [
+    100,
+    90
+  ],
+  "dark_flag": 0,
+  "backdrop_type": 2,
+  "title_line": {
+    "y": 19,
+    "x0": 301,
+    "x1": 601,
+    "distinct": 5,
+    "first": "#F3F3F4",
+    "last": "#F3F2F7",
+    "min_luma": 242.4,
+    "max_luma": 243.1,
+    "sample": [
+      "#F3F3F4",
+      "#F3F3F4",
+      "#F3F3F5",
+      "#F3F3F5",
+      "#F3F3F5",
+      "#F3F2F5",
+      "#F3F2F6",
+      "#F3F2F6",
+      "#F3F2F7"
+    ],
+    "mean_luma": 0.952,
+    "polarity": "light"
+  },
+  "sidebar_line": {
+    "y": 694,
+    "x0": 16,
+    "x1": 213,
+    "distinct": 23,
+    "first": "#F3F2F4",
+    "last": "#F9EFF6",
+    "min_luma": 26.0,
+    "max_luma": 242.9,
+    "sample": [
+      "#F3F2F4",
+      "#F4F2F4",
+      "#1A1A1A",
+      "#E1DEE1",
+      "#F5F2F5",
+      "#F6F1F5",
+      "#F7F0F5",
+      "#F8F0F6",
+      "#F9EFF6"
+    ],
+    "mean_luma": 0.847,
+    "polarity": "light"
+  },
+  "near_black_ratio": 0.0,
+  "image": "native-960-light-mica-overview.webp",
+  "size_logical": [
+    960,
+    640
+  ],
+  "theme": "light",
+  "material": "mica",
+  "page": "overview",
+  "cursor_parked_at": [
+    1361,
+    112
+  ],
+  "sidebar_column": {
+    "x": 6,
+    "y0": 158,
+    "y1": 718,
+    "distinct": 4,
+    "first": "#F3F3F3",
+    "last": "#F3F3F4",
+    "mean_luma": 0.953,
+    "sample": [
+      "#F3F3F3",
+      "#F3F3F3",
+      "#F3F3F4",
+      "#F3F3F4",
+      "#F3F3F4",
+      "#F3F3F4",
+      "#F3F3F4",
+      "#F3F2F4"
+    ]
+  }
+}

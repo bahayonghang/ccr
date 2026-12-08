@@ -1,0 +1,25 @@
+{
+  "exe": "ccr-gpui.exe",
+  "theme": "light",
+  "pid": 43348,
+  "pages": {
+    "overview": {
+      "foreground_is_app": false
+    },
+    "settings": {
+      "invoke": "toggled",
+      "foreground_is_app": true
+    }
+  },
+  "hwnd": 55841334,
+  "dpi": 120,
+  "client": [
+    1600,
+    1000
+  ],
+  "client_after": [
+    1600,
+    1000
+  ],
+  "exit_code": 0
+}

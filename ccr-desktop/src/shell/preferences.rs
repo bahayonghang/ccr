@@ -1,6 +1,7 @@
 use super::{Shell, close};
 use crate::{
     locales::{Language, text},
+    material::{self, TransparencyPreference},
     runtime::preferences::{DesktopPreferences, PreferencesError},
     theme::{self, Preference},
 };
@@ -103,8 +104,10 @@ impl Shell {
         self.close_guard.confirm.set(value.confirm_quit);
         cx.set_global(value.language);
         theme::apply(value.theme, window, cx);
+        // 只在解析结果变化时切换窗口背景；重装 token 链后再恢复字体与字号。
+        material::refresh(value.transparency, window, cx);
         theme::apply_typography(&self.typography, cx);
-        self.settings_nav.sync_fonts(&self.typography, window, cx);
+        self.settings_nav.sync_fonts(cx);
         // Menu labels follow the same language owner as the window.
         cx.set_menus(vec![gpui_kit::Menu::new("CCR").items([
             gpui_kit::MenuItem::action(text(cx, "Quit CCR", "退出 CCR"), close::Quit),
@@ -167,11 +170,44 @@ impl Shell {
             settings_tab: self.settings_nav.active,
             environment: self.active_environment.id.clone(),
             theme: self.preference,
+            transparency: material::preference(cx),
             language: *cx.global::<Language>(),
             confirm_quit: self.close_guard.confirm.get(),
             window: self.window_placement,
             typography: self.typography.clone(),
         }
+    }
+
+    pub(super) fn choose_transparency(
+        &mut self,
+        transparency: TransparencyPreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_preferences(
+            DesktopPreferences {
+                transparency,
+                ..self.preference_snapshot(cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// 窗口激活或系统设置变化后重新查询高对比度与系统透明效果，并按当前偏好重新解析。
+    pub(super) fn requery_material(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = material::state(cx);
+        material::refresh(material::preference(cx), window, cx);
+        let after = material::state(cx);
+        if after == before {
+            return;
+        }
+        if before.map(|state| state.decision.plan) != after.map(|state| state.decision.plan) {
+            // token 链重装会写回默认字体与字号。
+            theme::apply_typography(&self.typography, cx);
+        }
+        self.notify_chrome(cx);
+        cx.notify();
     }
 
     pub(super) fn choose_theme(

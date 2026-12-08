@@ -16,7 +16,6 @@ use gpui_kit::component::{
     ActiveTheme, Icon, IconName,
     button::{Button, ButtonVariants},
     input::Input,
-    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -134,17 +133,20 @@ impl McpView {
             .items_center()
             .gap(px(theme::CONTROL_GAP))
             .when(self.platform_scope.is_none(), |row| {
-                row.child(semantics::button(
-                    Button::new("mcp-copy")
-                        .label(text(cx, "Copy to…", "复制到…"))
-                        .tooltip(text(cx, "Copy to another source", "复制到其他来源"))
-                        .ghost()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_sources(EditMode::Copy(copy.clone()), window, cx)
-                        })),
-                    self.busy,
-                    false,
-                    cx,
+                row.child(crate::shell::flat_tooltip::button(
+                    "mcp-copy-tip",
+                    semantics::button(
+                        Button::new("mcp-copy")
+                            .label(text(cx, "Copy to…", "复制到…"))
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_sources(EditMode::Copy(copy.clone()), window, cx)
+                            })),
+                        self.busy,
+                        false,
+                        cx,
+                    ),
+                    text(cx, "Copy to another source", "复制到其他来源"),
                 ))
             })
             .child(semantics::button(
@@ -201,7 +203,7 @@ impl McpView {
     }
 
     fn presets(&self, cx: &mut Context<Self>) -> Node {
-        let hairline = theme::hairline(cx.theme().mode);
+        let hairline = theme::hairline(cx);
         let mut list = div().flex().flex_col();
         for (index, preset) in ccr_skills::get_builtin_presets().into_iter().enumerate() {
             if index > 0 {
@@ -643,7 +645,7 @@ fn preset_row(preset: McpPreset, cx: &mut Context<McpView>) -> gpui_kit::base::B
                         .text_size(crate::theme::text_size(theme::META_SIZE))
                         .line_height(px(16.))
                         .text_color(colors.muted_foreground)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .tooltip(crate::shell::flat_tooltip::flat(tip))
                         .child(meta),
                 ),
         );

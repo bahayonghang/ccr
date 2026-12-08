@@ -105,7 +105,7 @@ pub fn identity(platform_id: &str, label: impl Into<SharedString>, cx: &App) -> 
 /// and hairline border even when selected so non-interactive state is preserved.
 pub fn filter_chip(button: Button, pressed: bool, disabled: bool, cx: &App) -> Button {
     let colors = cx.theme();
-    let tabs = theme::tab_colors(colors.mode);
+    let tabs = theme::tab_colors(cx);
     let active = pressed && !disabled;
     let custom = ButtonCustomVariant::new(cx)
         .color(if active {
@@ -494,7 +494,7 @@ mod tests {
                     width_selected, width_before,
                     "selecting filter chip must not change its width"
                 );
-                let tabs = theme::tab_colors(cx.theme().mode);
+                let tabs = theme::tab_colors(cx);
                 let chip_bounds = window
                     .find("chip-toggle")
                     .bounds()

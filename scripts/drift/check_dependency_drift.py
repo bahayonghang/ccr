@@ -28,6 +28,12 @@ TAURI_CARGO = REPO_ROOT / "ccr-ui" / "src-tauri" / "Cargo.toml"
 ALLOWLIST = REPO_ROOT / "scripts" / "drift" / "dependency-drift-allowlist.json"
 EXPECTED_MSRV = "1.95"
 EXPECTED_TOOLCHAIN = "1.98.0"
+# ccr-desktop 是独立 workspace（自有 lock 与工具链），gpui-pre 0.3.15 需要 Rust 1.100 的
+# `str::trim_prefix`；托管 CI 不构建它。根 / Tauri 的 1.95 / 1.98.0 规则不变。
+DESKTOP_CARGO = "ccr-desktop/Cargo.toml"
+DESKTOP_TOOLCHAIN_FILE = "ccr-desktop/rust-toolchain.toml"
+DESKTOP_MSRV = "1.100"
+DESKTOP_TOOLCHAIN = "1.100.1"
 INTERNAL_UMBRELLA_ALLOWLIST: frozenset[str] = frozenset()
 
 
@@ -110,6 +116,24 @@ def validate_msrv(root: Path = REPO_ROOT) -> list[str]:
         failures.append(
             f"rust-toolchain.toml channel={channel!r}, expected {EXPECTED_TOOLCHAIN!r}"
         )
+    failures.extend(validate_desktop_pin(root))
+    return failures
+
+
+def validate_desktop_pin(root: Path = REPO_ROOT) -> list[str]:
+    """独立 GPUI 桌面 workspace 的显式例外：自有 MSRV 与工具链，缺失文件同样失败。"""
+    failures: list[str] = []
+    for relative, section, key, expected in (
+        (DESKTOP_CARGO, "package", "rust-version", DESKTOP_MSRV),
+        (DESKTOP_TOOLCHAIN_FILE, "toolchain", "channel", DESKTOP_TOOLCHAIN),
+    ):
+        path = root / relative
+        if not path.is_file():
+            failures.append(f"{relative} is missing")
+            continue
+        actual = load_toml(path).get(section, {}).get(key)
+        if actual != expected:
+            failures.append(f"{relative} {key}={actual!r}, expected {expected!r}")
     return failures
 
 

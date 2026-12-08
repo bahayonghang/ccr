@@ -3,8 +3,12 @@ pub mod badge;
 mod close;
 #[cfg(test)]
 mod close_tests;
+#[cfg(test)]
+mod dark_mode_tests;
 mod environment;
-mod frame_shadow;
+pub(crate) mod flat_tooltip;
+mod flyout;
+mod font_picker;
 mod navigation_guard;
 pub(crate) mod page_header;
 mod platform_navigation;
@@ -13,6 +17,8 @@ pub(crate) mod semantics;
 mod settings;
 mod sidebar;
 mod status;
+#[cfg(test)]
+mod system_settings_tests;
 pub(crate) mod window_state;
 use crate::{
     app::ConfigurationApp,
@@ -154,6 +160,11 @@ pub struct Shell {
     status_focus: FocusHandle,
     _appearance: Subscription,
     _activation: Subscription,
+    /// Window activation and system appearance changes re-query the material.
+    _material_requery: [Subscription; 2],
+    /// DWM 明暗写入钩子（#328），注册在外壳自身外观观察者之后。
+    _dark_mode: theme::dark_mode::WindowSync,
+    _system_settings: crate::system_settings::SettingsWatch,
 }
 
 impl Shell {
@@ -233,6 +244,25 @@ impl Shell {
             if window.is_window_active() && window.focused(cx).is_none() {
                 this.focus_main(window, cx);
             }
+        });
+        // 材质重新查询（R1 高对比度与系统透明效果）：窗口激活、系统明暗变化，
+        // 以及下方 system_settings 的系统设置变化；与上面的外壳观察者分开登记。
+        let material_requery = [
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.requery_material(window, cx);
+                }
+            }),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.requery_material(window, cx);
+            }),
+        ];
+        // 必须晚于上面的外观观察者：跟随系统时先重套主题，再写 DWM 明暗。
+        let dark_mode = theme::dark_mode::attach(window, cx);
+        // 唯一的系统设置源：同一批事件先重新解析材质，再写 DWM 明暗。
+        let system_settings = crate::system_settings::watch(window, cx, |this, window, cx| {
+            this.requery_material(window, cx);
+            theme::dark_mode::on_settings_change(window, cx);
         });
         let remote = cx.new(|cx| {
             crate::features::environments::remote::RemoteView::new(services.clone(), window, cx)
@@ -348,6 +378,9 @@ impl Shell {
             status_focus: cx.focus_handle(),
             _appearance: appearance,
             _activation: activation,
+            _material_requery: material_requery,
+            _dark_mode: dark_mode,
+            _system_settings: system_settings,
         };
         let lens: gpui_kit::AnyView = shell.lens_bar.clone().into();
         shell
@@ -1067,15 +1100,10 @@ impl Render for Shell {
                 });
             });
         }
-        let mode = cx.theme().mode;
-        let material = theme::material(mode, window.viewport_size());
         let diag = crate::frame_diagnostics::overrides();
         let sidebar_width = theme::sidebar_width(window.viewport_size().width);
-        let sheet_bg = if diag.skip_material {
-            cx.theme().background
-        } else {
-            material.sheet
-        };
+        // 诊断跳过材质时，材质入口已强制安装不透明链，这里只读当前链。
+        let sheet_bg = theme::layers(cx).sheet.color();
         let navigation = self.sidebar.clone().cached(
             gpui_kit::StyleRefinement::default()
                 .w(px(sidebar_width))
@@ -1114,7 +1142,7 @@ impl Render for Shell {
                 .h(px(theme::STATUS_HEIGHT))
                 .flex_shrink_0(),
         );
-        let mut workspace = div()
+        let workspace = div()
             .id("application-sheet")
             .relative()
             .flex_1()
@@ -1123,21 +1151,13 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // sheet 材质：背后只有场景；侧栏位于左侧并列，因此左边不画亮边。
+            // 内容区 sheet 贴到窗口右下边缘：只有起始侧顶角圆 8px，
+            // 顶边与起始边各 1px sheet-edge 细线；不画阴影。
             .bg(sheet_bg)
-            .rounded_r(px(theme::SHEET_RADIUS))
-            .border_t(px(theme::SHEET_RIM))
-            .border_r(px(theme::SHEET_RIM))
-            .border_b(px(theme::SHEET_RIM))
-            .border_color(if diag.skip_material {
-                cx.theme().border
-            } else {
-                material.highlight
-            });
-        if !diag.skip_material {
-            workspace = workspace.shadow(vec![material.rim.clone()]);
-        }
-        let workspace = workspace
+            .rounded_tl(px(theme::SHEET_RADIUS))
+            .border_t(px(theme::SHEET_EDGE))
+            .border_l(px(theme::SHEET_EDGE))
+            .border_color(cx.theme().border)
             .child(
                 div()
                     .id("shell-main")
@@ -1152,11 +1172,10 @@ impl Render for Shell {
             )
             .child(status_bar);
         let workspace = workspace.children(self.environment_menu(window, cx));
-        let mut frame = div()
+        let frame = div()
             .id("application-frame")
             .size_full()
             .flex()
-            .rounded(px(theme::SHEET_RADIUS))
             .relative()
             .text_color(cx.theme().foreground)
             .font(theme::body_font(cx))
@@ -1180,35 +1199,13 @@ impl Render for Shell {
                     }
                 }),
             );
-        if !diag.skip_material {
-            frame = frame.child(frame_shadow::outside_frame(material.shadow));
-        }
         let frame = frame.child(navigation).child(workspace);
-        let mut root = div()
-            .id("ccr-shell")
-            .relative()
-            .size_full()
-            .p(material.inset);
-        if diag.skip_material {
-            root = root.bg(cx.theme().muted);
-        } else {
-            root = root
-                .bg(material.scene)
-                .children(material.glows.iter().map(scene_glow));
-        }
-        let root = root.child(frame);
+        // 外壳根不画底色：Mica 时窗口材质透出，不透明时由 Root 插件铺 window-bg。
+        let root = div().id("ccr-shell").relative().size_full().child(frame);
         if let Some(started_at) = frame_start {
             root.child(crate::frame_diagnostics::end_frame_marker(started_at))
         } else {
             root
         }
     }
-}
-
-fn scene_glow(glow: &theme::Glow) -> gpui_kit::Img {
-    gpui_kit::img(glow.image.clone())
-        .absolute()
-        .left(glow.origin.x)
-        .top(glow.origin.y)
-        .size(glow.diameter)
 }

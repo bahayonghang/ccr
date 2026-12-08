@@ -98,15 +98,26 @@ fn assert_absent(window: &gpui_kit::Window, state: &str, ids: &[&'static str]) {
 
 // Textarea exposes its accessibility label on the inner Input. Its native
 // accessibility_id is not a GPUI ElementId, so drive the actual input node.
+// kit 0.12 起每个输入框的可观测节点都叫 `input-state`，返回其所属 View 作为唯一作用域。
 fn patch_id(window: &gpui_kit::Window) -> gpui_kit::ElementId {
-    gpui_kit::base::test_support::snapshots(window)
+    let node = gpui_kit::base::test_support::snapshots(window)
         .into_iter()
         .find(|node| node.label() == Some("MCP JSON patch"))
-        .unwrap()
-        .path()
-        .last()
-        .unwrap()
-        .clone()
+        .unwrap();
+    let path = node.path();
+    path[path.len() - 2].clone()
+}
+/// JSON 补丁编辑器里 kit 输入框的当前文本。
+fn patch_value(window: &mut gpui_kit::Window) -> Option<String> {
+    window
+        .within(patch_id(window))
+        .find("input-state")
+        .value()
+        .map(str::to_owned)
+}
+/// 点击 JSON 补丁编辑器里的 kit 输入框。
+fn click_patch(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    window.within(patch_id(window)).click("input-state", cx);
 }
 fn editor_ready(shell: &Entity<Shell>, cx: &gpui_kit::App) -> bool {
     shell
@@ -225,7 +236,7 @@ async fn editor_wait_requires_the_queued_source_and_registered_advanced_input(
         window.render_frame(cx);
         assert!(editor_ready(&shell, cx));
         assert!(window.try_find("mcp-common-form").is_none());
-        assert_eq!(window.find(patch_id(window)).value(), Some("{}"));
+        assert_eq!(patch_value(window).as_deref(), Some("{}"));
         window.remove_window();
     })
     .unwrap();
@@ -1027,10 +1038,10 @@ async fn preset_and_cross_source_copy_use_real_controls_and_keep_stored_credenti
     wait_for_editor(cx, handle, &shell).await;
     cx.update_window(handle,|_,window,cx| {
         assert_eq!(window.find("mcp-name").value(),Some("fetch"));
-        let initial:serde_json::Value=serde_json::from_str(window.find(patch_id(window)).value().unwrap()).unwrap();
+        let initial:serde_json::Value=serde_json::from_str(patch_value(window).unwrap().as_str()).unwrap();
         assert_eq!(initial["command"],"uvx");
         assert_eq!(initial["args"][0],"mcp-server-fetch");
-        window.click(patch_id(window),cx);window.press("ctrl-a",cx);
+        click_patch(window, cx);window.press("ctrl-a",cx);
         window.input(r#"{"command":"uvx","args":["mcp-server-fetch"],"env":{"TOKEN":"copy-secret-sentinel"}}"#,cx);
         window.click("mcp-editor-save",cx);
         assert!(!codex.exists());
@@ -1114,7 +1125,7 @@ async fn mcp_native_actions_write_confirm_and_keep_conflicting_drafts(cx: &mut T
     cx.update_window(handle, |_, window, cx| {
         window.click("mcp-name", cx);
         window.input("native-server", cx);
-        window.click(patch_id(window), cx);
+        click_patch(window, cx);
         window.press("ctrl-a", cx);
         window.input(
             r#"{"command":"fixture-tool","env":{"TOKEN":"mcp-write-secret"},"extension":7}"#,
@@ -1122,19 +1133,13 @@ async fn mcp_native_actions_write_confirm_and_keep_conflicting_drafts(cx: &mut T
         );
         assert_eq!(window.find("mcp-name").value(), Some("native-server"));
         assert_eq!(
-            window.find(patch_id(window)).value(),
+            patch_value(window).as_deref(),
             Some(r#"{"command":"fixture-tool","env":{"TOKEN":"mcp-write-secret"},"extension":7}"#)
         );
         window.click("mcp-editor-save", cx);
         assert!(!path.exists(), "preparing confirmation must not write");
         window.click("mcp-confirm-cancel", cx);
-        assert!(
-            window
-                .find(patch_id(window))
-                .value()
-                .unwrap()
-                .contains("mcp-write-secret")
-        );
+        assert!(patch_value(window).unwrap().contains("mcp-write-secret"));
         window.click("mcp-editor-save", cx);
         window.click("mcp-confirm-save", cx);
     })
@@ -1153,11 +1158,11 @@ async fn mcp_native_actions_write_confirm_and_keep_conflicting_drafts(cx: &mut T
     fs::write(&path, serde_json::to_vec(&external).unwrap()).unwrap();
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
-            window.find(patch_id(window)).value(),
+            patch_value(window).as_deref(),
             Some("{}"),
             "existing secrets must not populate patch controls"
         );
-        window.click(patch_id(window), cx);
+        click_patch(window, cx);
         window.press("ctrl-a", cx);
         window.input(r#"{"disabled":true}"#, cx);
         window.click("mcp-editor-save", cx);
@@ -1169,10 +1174,7 @@ async fn mcp_native_actions_write_confirm_and_keep_conflicting_drafts(cx: &mut T
     })
     .await;
     cx.update_window(handle, |_, window, cx| {
-        assert_eq!(
-            window.find(patch_id(window)).value(),
-            Some(r#"{"disabled":true}"#)
-        );
+        assert_eq!(patch_value(window).as_deref(), Some(r#"{"disabled":true}"#));
         window.click("mcp-editor-close", cx);
     })
     .unwrap();
@@ -1181,7 +1183,7 @@ async fn mcp_native_actions_write_confirm_and_keep_conflicting_drafts(cx: &mut T
         .unwrap();
     wait_for_editor(cx, handle, &shell).await;
     cx.update_window(handle, |_, window, cx| {
-        window.click(patch_id(window), cx);
+        click_patch(window, cx);
         window.press("ctrl-a", cx);
         window.input(r#"{"disabled":true}"#, cx);
         window.click("mcp-editor-save", cx);

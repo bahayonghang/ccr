@@ -173,16 +173,19 @@ impl ConfigurationApp {
         } else {
             text(cx, "Refresh", "刷新")
         };
-        let refresh = semantics::ghost_button(
-            Button::new("configuration-refresh")
-                .icon(gpui_kit::component::IconName::RefreshCw)
-                .tooltip(refresh_label)
-                .accessibility_label(refresh_label)
-                .xsmall()
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            self.loading || blocked,
-            self.loading,
-            cx,
+        let refresh = crate::shell::flat_tooltip::button(
+            "configuration-refresh-tip",
+            semantics::ghost_button(
+                Button::new("configuration-refresh")
+                    .icon(gpui_kit::component::IconName::RefreshCw)
+                    .accessibility_label(refresh_label)
+                    .xsmall()
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                self.loading || blocked,
+                self.loading,
+                cx,
+            ),
+            refresh_label,
         );
         let left = div()
             .flex()

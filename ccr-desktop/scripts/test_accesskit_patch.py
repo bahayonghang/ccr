@@ -49,11 +49,11 @@ def main() -> int:
     desktop_lock = locked_packages(ROOT / "Cargo.lock")
     manifest = (vendor / "Cargo.toml").read_text(encoding="utf-8")
     tables = tomllib.loads(manifest)
-    expected = {"once_cell", "parking_lot", "scopeguard", "winit"}
+    expected = {"parking_lot", "raw-window-handle", "scopeguard", "winit"}
     if set(tables.get("dev-dependencies", {})) != expected:
         raise ValueError("Upstream test dependencies changed; review the isolated harness")
-    # These four tables are the manifest tail in the exact 0.34.0 source.
-    start = manifest.index("[dev-dependencies.once_cell]")
+    # These four tables are the manifest tail in the exact 0.35.3 source.
+    start = manifest.index("[dev-dependencies.parking_lot]")
     if any(line.startswith("[") and not line.startswith("[dev-dependencies.")
            for line in manifest[start:].splitlines()):
         raise ValueError("Unexpected manifest tail; refusing to remove production tables")

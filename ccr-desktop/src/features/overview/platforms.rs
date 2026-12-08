@@ -8,7 +8,7 @@ use super::{
 };
 use crate::theme;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     App, Bounds, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
     StatefulInteractiveElement, Styled, canvas, div, fill, point, prelude::FluentBuilder, px, size,
@@ -76,7 +76,7 @@ fn inline_metric(metric: &InlineMetricModel, cx: &App) -> gpui_kit::Div {
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .text_right()
                 .child(metric.short.clone())
-                .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx)),
+                .tooltip(crate::shell::flat_tooltip::flat(description)),
         )
 }
 

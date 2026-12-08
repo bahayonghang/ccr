@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use accesskit::{ActionHandler, ActionRequest, Node, NodeId, Rect, Role, Tree, TreeId, TreeUpdate};
+use accesskit::{ActionHandler, ActionRequest, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 use windows::{Win32::UI::Accessibility::*, core::*};
 
 use crate::{
@@ -36,7 +36,7 @@ fn retained_context(bounds: bool) -> Arc<Context> {
     let tree = accesskit_consumer::Tree::new(
         TreeUpdate {
             nodes: vec![(NodeId(0), input), (NodeId(1), text)],
-            tree: Some(Tree::new(NodeId(0))),
+            tree: Some(TreeInfo::new(NodeId(0))),
             tree_id: TreeId::ROOT,
             focus: NodeId(0),
         },

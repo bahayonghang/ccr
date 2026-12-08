@@ -569,11 +569,10 @@ struct Geometry {
 impl Geometry {
     fn new(viewport: Size<Pixels>) -> Self {
         let padding = theme::content_padding(viewport.width);
-        // 侧栏、场景边距和纸面亮边都取外壳实际使用的主题函数。
+        // 侧栏宽度与内容区起始侧细线都取外壳实际使用的主题函数。
         let content = f32::from(viewport.width)
             - theme::sidebar_width(viewport.width)
-            - 2. * theme::scene_inset(viewport)
-            - theme::SHEET_RIM
+            - theme::SHEET_EDGE
             - 2. * padding;
         let stacked = viewport.width < px(theme::NARROW_WIDTH);
         let rail_w = ((content * theme::OVERVIEW_RAIL_SHARE / 8.).round() * 8.)

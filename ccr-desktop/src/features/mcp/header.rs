@@ -79,24 +79,27 @@ impl McpView {
             .flex()
             .items_center()
             .gap(px(theme::CONTROL_GAP))
-            .child(semantics::ghost_button(
-                Button::new("mcp-read")
-                    .icon(IconName::RefreshCw)
-                    .label(if self.busy {
-                        text(cx, "Reading", "读取中")
-                    } else {
-                        text(cx, "Reload", "重新读取")
-                    })
-                    .tooltip(text(
-                        cx,
-                        "Read the local MCP files again",
-                        "重新读取本地 MCP 文件",
-                    ))
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                locked,
-                self.busy,
-                cx,
+            .child(crate::shell::flat_tooltip::button(
+                "mcp-read-tip",
+                semantics::ghost_button(
+                    Button::new("mcp-read")
+                        .icon(IconName::RefreshCw)
+                        .label(if self.busy {
+                            text(cx, "Reading", "读取中")
+                        } else {
+                            text(cx, "Reload", "重新读取")
+                        })
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    locked,
+                    self.busy,
+                    cx,
+                ),
+                text(
+                    cx,
+                    "Read the local MCP files again",
+                    "重新读取本地 MCP 文件",
+                ),
             ))
             .child(semantics::button(
                 Button::new("mcp-add")

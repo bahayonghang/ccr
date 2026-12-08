@@ -2167,6 +2167,14 @@ async fn keyboard_menu_selects_hosts_esc_restores_trigger_and_outside_or_navigat
             window.find("environment-menu").role(),
             Some(gpui_kit::Role::Menu)
         );
+        // 菜单从状态栏上沿向上展开，不覆盖状态栏里的触发控件（原生复检 D2 同类检查）。
+        let switcher = window.find("environment-switcher").bounds();
+        let menu = window.find("environment-menu").bounds();
+        assert!(
+            menu.bottom() <= switcher.top(),
+            "the environment menu opens above its trigger: trigger {switcher:?}, menu {menu:?}"
+        );
+        assert!(menu.size.height > gpui_kit::px(0.));
         assert_eq!(
             window.find("environment-local").role(),
             Some(gpui_kit::Role::MenuItem)
@@ -2294,7 +2302,9 @@ async fn ssh_offline_mcp_keeps_converter_navigation_input_and_focus(cx: &mut Tes
             .into_iter()
             .find(|node| node.label() == Some("Source configuration"))
             .unwrap();
-        window.click(input.path().last().cloned().unwrap(), cx);
+        // kit 0.12 起输入框的可观测节点统一为 `input-state`，以所属 View 作为唯一作用域。
+        let input_view = input.path()[input.path().len() - 2].clone();
+        window.within(input_view).click("input-state", cx);
         window.input(
             r#"{"mcpServers":{"fixture":{"command":"fixture-mcp"}}}"#,
             cx,
@@ -2316,21 +2326,27 @@ async fn ssh_offline_mcp_keeps_converter_navigation_input_and_focus(cx: &mut Tes
             .find(|node| node.label() == Some("Converted preview"))
             .unwrap();
         assert!(output.value().is_some_and(|value| !value.is_empty()));
-        let input_id = gpui_kit::base::test_support::snapshots(window)
+        // kit 0.12 起输入框的可观测节点统一为 `input-state`，以所属 View 作为唯一作用域。
+        let node = gpui_kit::base::test_support::snapshots(window)
             .into_iter()
             .find(|node| node.label() == Some("Source configuration"))
-            .unwrap()
-            .path()
-            .last()
-            .cloned()
             .unwrap();
+        let input_id = node.path()[node.path().len() - 2].clone();
         for _ in 0..3 {
             window.press("f6", cx);
-            if window.find(input_id.clone()).focused() == Some(true) {
+            if window
+                .within(input_id.clone())
+                .find("input-state")
+                .focused()
+                == Some(true)
+            {
                 break;
             }
         }
-        assert_eq!(window.find(input_id).focused(), Some(true));
+        assert_eq!(
+            window.within(input_id).find("input-state").focused(),
+            Some(true)
+        );
         window.click("tool-mcp", cx);
         window.render_frame(cx);
         assert!(

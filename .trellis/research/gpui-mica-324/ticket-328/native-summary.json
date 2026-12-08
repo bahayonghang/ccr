@@ -1,0 +1,321 @@
+{
+  "host": {
+    "build": 26300,
+    "version": "10.0",
+    "apps_use_light_theme": 0,
+    "system_uses_light_theme": 0,
+    "system_dark": 1,
+    "enable_transparency": 1,
+    "high_contrast_on": false
+  },
+  "N1": {
+    "track": "B",
+    "dpi": 120,
+    "client": [
+      1600,
+      1000
+    ],
+    "foreground_at_grab": true,
+    "dark_flag": 0,
+    "backdrop_type": 2,
+    "near_black_ratio": 0.0,
+    "sidebar_line": {
+      "distinct": 11,
+      "mean_luma": 0.95,
+      "polarity": "light",
+      "first": "#F4F2F4",
+      "last": "#F9EFF6"
+    },
+    "title_line": {
+      "distinct": 6,
+      "mean_luma": 0.952,
+      "polarity": "light",
+      "first": "#F3F3F5",
+      "last": "#F3F2F8"
+    },
+    "startup_transitions": [
+      {
+        "t_ms": 1796646196586,
+        "dark": 0,
+        "backdrop": 2
+      }
+    ],
+    "close": {
+      "foreground_before_key": true,
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "pass": true
+  },
+  "N2": {
+    "track": "B",
+    "dpi": 120,
+    "client": [
+      1600,
+      1000
+    ],
+    "foreground_at_grab": true,
+    "dark_flag": 1,
+    "backdrop_type": 2,
+    "near_black_ratio": 0.0,
+    "sidebar_line": {
+      "distinct": 6,
+      "mean_luma": 0.125,
+      "polarity": "dark",
+      "first": "#202020",
+      "last": "#221E21"
+    },
+    "title_line": {
+      "distinct": 3,
+      "mean_luma": 0.126,
+      "polarity": "dark",
+      "first": "#202021",
+      "last": "#202022"
+    },
+    "startup_transitions": [
+      {
+        "t_ms": 1796646205641,
+        "dark": 1,
+        "backdrop": 2
+      }
+    ],
+    "close": {
+      "foreground_before_key": true,
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "pass": true
+  },
+  "N3": {
+    "steps": [
+      {
+        "step": "start",
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "dark_flag": 0,
+        "backdrop_type": 2,
+        "near_black_ratio": 0.0,
+        "sidebar_line": {
+          "distinct": 11,
+          "mean_luma": 0.95,
+          "polarity": "light",
+          "first": "#F4F2F4",
+          "last": "#F9EFF6"
+        },
+        "title_line": {
+          "distinct": 6,
+          "mean_luma": 0.952,
+          "polarity": "light",
+          "first": "#F3F3F5",
+          "last": "#F3F2F8"
+        }
+      },
+      {
+        "step": "invoke 深色",
+        "expect_dark_flag": 1,
+        "latency_ms": 8,
+        "toggles": {
+          "浅色": "Off",
+          "深色": "On"
+        },
+        "header": "GPUI  ·  v7.5.1  ·  深色  ·  中文",
+        "foreground": true,
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "dark_flag": 1,
+        "backdrop_type": 2,
+        "near_black_ratio": 0.0,
+        "sidebar_line": {
+          "distinct": 6,
+          "mean_luma": 0.125,
+          "polarity": "dark",
+          "first": "#202020",
+          "last": "#221E21"
+        },
+        "title_line": {
+          "distinct": 3,
+          "mean_luma": 0.126,
+          "polarity": "dark",
+          "first": "#202021",
+          "last": "#202022"
+        },
+        "pass": true
+      },
+      {
+        "step": "invoke 浅色",
+        "expect_dark_flag": 0,
+        "latency_ms": 15,
+        "toggles": {
+          "浅色": "On",
+          "深色": "Off"
+        },
+        "header": "GPUI  ·  v7.5.1  ·  浅色  ·  中文",
+        "foreground": true,
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "dark_flag": 0,
+        "backdrop_type": 2,
+        "near_black_ratio": 0.0,
+        "sidebar_line": {
+          "distinct": 11,
+          "mean_luma": 0.95,
+          "polarity": "light",
+          "first": "#F4F2F4",
+          "last": "#F9EFF6"
+        },
+        "title_line": {
+          "distinct": 6,
+          "mean_luma": 0.952,
+          "polarity": "light",
+          "first": "#F3F3F5",
+          "last": "#F3F2F8"
+        },
+        "pass": true
+      },
+      {
+        "step": "invoke 跟随系统",
+        "expect_dark_flag": 1,
+        "latency_ms": 11,
+        "toggles": {
+          "浅色": "Off",
+          "深色": "Off"
+        },
+        "header": "GPUI  ·  v7.5.1  ·  跟随系统 (深色)  ·  中文",
+        "foreground": true,
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "dark_flag": 1,
+        "backdrop_type": 2,
+        "near_black_ratio": 0.0,
+        "sidebar_line": {
+          "distinct": 6,
+          "mean_luma": 0.125,
+          "polarity": "dark",
+          "first": "#202020",
+          "last": "#221E21"
+        },
+        "title_line": {
+          "distinct": 3,
+          "mean_luma": 0.126,
+          "polarity": "dark",
+          "first": "#202021",
+          "last": "#202022"
+        },
+        "pass": true
+      }
+    ],
+    "transitions": [
+      {
+        "t_ms": 1796646221103,
+        "dark": 0,
+        "backdrop": 2
+      },
+      {
+        "t_ms": 1796646223850,
+        "dark": 1,
+        "backdrop": 2
+      },
+      {
+        "t_ms": 1796646226886,
+        "dark": 0,
+        "backdrop": 2
+      },
+      {
+        "t_ms": 1796646230039,
+        "dark": 1,
+        "backdrop": 2
+      }
+    ],
+    "close": {
+      "foreground_before_key": true,
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "pass": true
+  },
+  "N4": {
+    "before": {
+      "dark_flag": 0,
+      "backdrop_type": 2
+    },
+    "other_window_foreground": true,
+    "ccr_inactive": true,
+    "inactive_attrs": {
+      "dark_flag": 0,
+      "backdrop_type": 2
+    },
+    "external_write_hresult": "0x00000000",
+    "after_external_write_attrs": {
+      "dark_flag": 1,
+      "backdrop_type": 2
+    },
+    "reactivated": true,
+    "reactivate_latency_ms": 17,
+    "transitions": [
+      {
+        "t_ms": 1796646242585,
+        "dark": 1,
+        "backdrop": 2
+      },
+      {
+        "t_ms": 1796646242602,
+        "dark": 0,
+        "backdrop": 2
+      }
+    ],
+    "track": "B",
+    "dpi": 120,
+    "client": [
+      1600,
+      1000
+    ],
+    "foreground_at_grab": true,
+    "dark_flag": 0,
+    "backdrop_type": 2,
+    "near_black_ratio": 0.0,
+    "sidebar_line": {
+      "distinct": 11,
+      "mean_luma": 0.95,
+      "polarity": "light",
+      "first": "#F4F2F4",
+      "last": "#F9EFF6"
+    },
+    "title_line": {
+      "distinct": 6,
+      "mean_luma": 0.952,
+      "polarity": "light",
+      "first": "#F3F3F5",
+      "last": "#F3F2F8"
+    },
+    "close": {
+      "foreground_before_key": true,
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "pass": true
+  }
+}

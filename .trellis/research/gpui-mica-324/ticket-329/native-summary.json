@@ -1,0 +1,866 @@
+{
+  "host": {
+    "build": 26300,
+    "version": "10.0",
+    "apps_use_light_theme": 0,
+    "system_uses_light_theme": 0,
+    "system_dark": 1,
+    "enable_transparency": 1,
+    "high_contrast_on": false
+  },
+  "N1": {
+    "dark": {
+      "pid": 5168,
+      "steps": [
+        {
+          "step": "start: transparency system (Mica)",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-n1-dark-1-system.webp",
+          "sidebar_line": {
+            "distinct": 6,
+            "mean_luma": 0.125,
+            "first": "#202020",
+            "last": "#221E21",
+            "sample": [
+              "#202020",
+              "#202020",
+              "#212021",
+              "#211F21",
+              "#211F21",
+              "#211F21",
+              "#221F21",
+              "#221F21",
+              "#221F21"
+            ]
+          },
+          "status": "当前：Mica 材质。",
+          "toggles": {
+            "跟随系统": "On",
+            "开启": "Off",
+            "关闭": "Off"
+          },
+          "sidebar_single_window_bg": false,
+          "sidebar_multi_tone": true
+        },
+        {
+          "step": "invoke 关闭",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-n1-dark-2-off.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "mean_luma": 0.125,
+            "first": "#202020",
+            "last": "#202020",
+            "sample": [
+              "#202020",
+              "#202020",
+              "#202020",
+              "#202020",
+              "#202020",
+              "#202020",
+              "#202020",
+              "#202020",
+              "#202020"
+            ]
+          },
+          "status": "当前：实色背景。",
+          "toggles": {
+            "跟随系统": "Off",
+            "开启": "Off",
+            "关闭": "On"
+          },
+          "sidebar_single_window_bg": true,
+          "sidebar_multi_tone": false
+        },
+        {
+          "step": "invoke 开启",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "dark_flag": 1,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-n1-dark-3-on.webp",
+          "sidebar_line": {
+            "distinct": 6,
+            "mean_luma": 0.125,
+            "first": "#202020",
+            "last": "#221E21",
+            "sample": [
+              "#202020",
+              "#202020",
+              "#212021",
+              "#211F21",
+              "#211F21",
+              "#211F21",
+              "#221F21",
+              "#221F21",
+              "#221F21"
+            ]
+          },
+          "status": "当前：Mica 材质。",
+          "toggles": {
+            "跟随系统": "Off",
+            "开启": "On",
+            "关闭": "Off"
+          },
+          "sidebar_single_window_bg": false,
+          "sidebar_multi_tone": true
+        }
+      ],
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "prefs_transparency_after_close": "on",
+      "restart": {
+        "step": "restart with saved preference",
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "dark_flag": 1,
+        "backdrop_type": 2,
+        "near_black_ratio": 0.0,
+        "image": "native-n1-dark-4-restart.webp",
+        "sidebar_line": {
+          "distinct": 6,
+          "mean_luma": 0.125,
+          "first": "#202020",
+          "last": "#221E21",
+          "sample": [
+            "#202020",
+            "#202020",
+            "#212021",
+            "#211F21",
+            "#211F21",
+            "#211F21",
+            "#221F21",
+            "#221F21",
+            "#221F21"
+          ]
+        },
+        "status": "当前：Mica 材质。",
+        "toggles": {
+          "跟随系统": "Off",
+          "开启": "On",
+          "关闭": "Off"
+        },
+        "sidebar_single_window_bg": false,
+        "sidebar_multi_tone": true,
+        "pid": 77932
+      },
+      "restart_close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "pass": true
+    },
+    "light": {
+      "pid": 40412,
+      "steps": [
+        {
+          "step": "start: transparency system (Mica)",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-n1-light-1-system.webp",
+          "sidebar_line": {
+            "distinct": 11,
+            "mean_luma": 0.95,
+            "first": "#F4F2F4",
+            "last": "#F9EFF6",
+            "sample": [
+              "#F4F2F4",
+              "#F4F2F4",
+              "#F5F2F5",
+              "#F5F2F5",
+              "#F5F1F5",
+              "#F6F1F5",
+              "#F7F0F5",
+              "#F8F0F5",
+              "#F9EFF6"
+            ]
+          },
+          "status": "当前：Mica 材质。",
+          "toggles": {
+            "跟随系统": "On",
+            "开启": "Off",
+            "关闭": "Off"
+          },
+          "sidebar_single_window_bg": false,
+          "sidebar_multi_tone": true
+        },
+        {
+          "step": "invoke 关闭",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-n1-light-2-off.webp",
+          "sidebar_line": {
+            "distinct": 1,
+            "mean_luma": 0.953,
+            "first": "#F3F3F3",
+            "last": "#F3F3F3",
+            "sample": [
+              "#F3F3F3",
+              "#F3F3F3",
+              "#F3F3F3",
+              "#F3F3F3",
+              "#F3F3F3",
+              "#F3F3F3",
+              "#F3F3F3",
+              "#F3F3F3",
+              "#F3F3F3"
+            ]
+          },
+          "status": "当前：实色背景。",
+          "toggles": {
+            "跟随系统": "Off",
+            "开启": "Off",
+            "关闭": "On"
+          },
+          "sidebar_single_window_bg": true,
+          "sidebar_multi_tone": false
+        },
+        {
+          "step": "invoke 开启",
+          "track": "B",
+          "dpi": 120,
+          "client": [
+            1600,
+            1000
+          ],
+          "foreground_at_grab": true,
+          "dark_flag": 0,
+          "backdrop_type": 2,
+          "near_black_ratio": 0.0,
+          "image": "native-n1-light-3-on.webp",
+          "sidebar_line": {
+            "distinct": 11,
+            "mean_luma": 0.95,
+            "first": "#F4F2F4",
+            "last": "#F9EFF6",
+            "sample": [
+              "#F4F2F4",
+              "#F4F2F4",
+              "#F5F2F5",
+              "#F5F2F5",
+              "#F5F1F5",
+              "#F6F1F5",
+              "#F7F0F5",
+              "#F8F0F5",
+              "#F9EFF6"
+            ]
+          },
+          "status": "当前：Mica 材质。",
+          "toggles": {
+            "跟随系统": "Off",
+            "开启": "On",
+            "关闭": "Off"
+          },
+          "sidebar_single_window_bg": false,
+          "sidebar_multi_tone": true
+        }
+      ],
+      "close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "prefs_transparency_after_close": "on",
+      "restart": {
+        "step": "restart with saved preference",
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "dark_flag": 0,
+        "backdrop_type": 2,
+        "near_black_ratio": 0.0,
+        "image": "native-n1-light-4-restart.webp",
+        "sidebar_line": {
+          "distinct": 11,
+          "mean_luma": 0.95,
+          "first": "#F4F2F4",
+          "last": "#F9EFF6",
+          "sample": [
+            "#F4F2F4",
+            "#F4F2F4",
+            "#F5F2F5",
+            "#F5F2F5",
+            "#F5F1F5",
+            "#F6F1F5",
+            "#F7F0F5",
+            "#F8F0F5",
+            "#F9EFF6"
+          ]
+        },
+        "status": "当前：Mica 材质。",
+        "toggles": {
+          "跟随系统": "Off",
+          "开启": "On",
+          "关闭": "Off"
+        },
+        "sidebar_single_window_bg": false,
+        "sidebar_multi_tone": true,
+        "pid": 69088
+      },
+      "restart_close": {
+        "foreground_before_key": true,
+        "exit_code": 0,
+        "panic_lines": [],
+        "dark_mode_failed_lines": []
+      },
+      "pass": true
+    },
+    "pass": true
+  },
+  "N2": {
+    "step": "startup with saved off",
+    "track": "B",
+    "dpi": 120,
+    "client": [
+      1600,
+      1000
+    ],
+    "foreground_at_grab": true,
+    "dark_flag": 1,
+    "backdrop_type": 0,
+    "near_black_ratio": 0.0,
+    "image": "native-n2-off-startup-dark.webp",
+    "sidebar_line": {
+      "distinct": 1,
+      "mean_luma": 0.125,
+      "first": "#202020",
+      "last": "#202020",
+      "sample": [
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020"
+      ]
+    },
+    "status": "当前：实色背景。",
+    "toggles": {
+      "跟随系统": "Off",
+      "开启": "Off",
+      "关闭": "On"
+    },
+    "sidebar_single_window_bg": true,
+    "sidebar_multi_tone": false,
+    "startup_transitions": [
+      {
+        "t_ms": 1796646505126,
+        "dark": 1,
+        "backdrop": 0
+      }
+    ],
+    "close": {
+      "foreground_before_key": true,
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "pass": true
+  },
+  "N5": {
+    "steps": [
+      {
+        "step": "DComp disabled, prefs on",
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "dark_flag": 1,
+        "backdrop_type": 0,
+        "near_black_ratio": 0.0,
+        "image": "native-n5-1-nodcomp-on-dark.webp",
+        "sidebar_line": {
+          "distinct": 1,
+          "mean_luma": 0.125,
+          "first": "#202020",
+          "last": "#202020",
+          "sample": [
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020"
+          ]
+        },
+        "status": "当前：实色背景。 透明效果不可用：DirectComposition 已禁用（GPUI_DISABLE_DIRECT_COMPOSITION）。条件满足后按你的选择生效。",
+        "toggles": {
+          "跟随系统": "Off",
+          "开启": "On",
+          "关闭": "Off"
+        },
+        "sidebar_single_window_bg": true,
+        "sidebar_multi_tone": false
+      },
+      {
+        "step": "invoke 关闭",
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "dark_flag": 1,
+        "backdrop_type": 0,
+        "near_black_ratio": 0.0,
+        "image": "native-n5-2-off-dark.webp",
+        "sidebar_line": {
+          "distinct": 1,
+          "mean_luma": 0.125,
+          "first": "#202020",
+          "last": "#202020",
+          "sample": [
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020"
+          ]
+        },
+        "status": "当前：实色背景。 透明效果不可用：DirectComposition 已禁用（GPUI_DISABLE_DIRECT_COMPOSITION）。条件满足后按你的选择生效。",
+        "toggles": {
+          "跟随系统": "Off",
+          "开启": "Off",
+          "关闭": "On"
+        },
+        "sidebar_single_window_bg": true,
+        "sidebar_multi_tone": false
+      },
+      {
+        "step": "invoke 开启",
+        "track": "B",
+        "dpi": 120,
+        "client": [
+          1600,
+          1000
+        ],
+        "foreground_at_grab": true,
+        "dark_flag": 1,
+        "backdrop_type": 0,
+        "near_black_ratio": 0.0,
+        "image": "native-n5-3-on-dark.webp",
+        "sidebar_line": {
+          "distinct": 1,
+          "mean_luma": 0.125,
+          "first": "#202020",
+          "last": "#202020",
+          "sample": [
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020",
+            "#202020"
+          ]
+        },
+        "status": "当前：实色背景。 透明效果不可用：DirectComposition 已禁用（GPUI_DISABLE_DIRECT_COMPOSITION）。条件满足后按你的选择生效。",
+        "toggles": {
+          "跟随系统": "Off",
+          "开启": "On",
+          "关闭": "Off"
+        },
+        "sidebar_single_window_bg": true,
+        "sidebar_multi_tone": false
+      }
+    ],
+    "close": {
+      "foreground_before_key": true,
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "pass": true
+  },
+  "N6": {
+    "step": "debug binary, CCR_GPUI_DEBUG_OS_BUILD=19045",
+    "track": "B",
+    "dpi": 120,
+    "client": [
+      1600,
+      1000
+    ],
+    "foreground_at_grab": true,
+    "dark_flag": 1,
+    "backdrop_type": 0,
+    "near_black_ratio": 0.0,
+    "image": "native-n6-build19045-dark.webp",
+    "sidebar_line": {
+      "distinct": 1,
+      "mean_luma": 0.125,
+      "first": "#202020",
+      "last": "#202020",
+      "sample": [
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020",
+        "#202020"
+      ]
+    },
+    "status": "当前：实色背景。 透明效果不可用：Mica 需要 Windows 11 22H2（版本 22621）或更高版本。条件满足后按你的选择生效。",
+    "toggles": {
+      "跟随系统": "Off",
+      "开启": "On",
+      "关闭": "Off"
+    },
+    "sidebar_single_window_bg": true,
+    "sidebar_multi_tone": false,
+    "close": {
+      "foreground_before_key": true,
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "pass": true
+  },
+  "N7": {
+    "group": {
+      "role": "Group",
+      "name": "窗口透明效果",
+      "rect": [
+        661,
+        916,
+        989,
+        55
+      ]
+    },
+    "options": [
+      {
+        "role": "Button",
+        "name": "跟随系统",
+        "toggle": "On",
+        "focusable": true
+      },
+      {
+        "role": "Button",
+        "name": "开启",
+        "toggle": "Off",
+        "focusable": true
+      },
+      {
+        "role": "Button",
+        "name": "关闭",
+        "toggle": "Off",
+        "focusable": true
+      }
+    ],
+    "status_element": {
+      "role": "StatusBar",
+      "name": "当前：Mica 材质。",
+      "focusable": false
+    },
+    "activation_cycle": {
+      "other_foreground": true,
+      "ccr_inactive": true,
+      "ccr_reactivated": true
+    },
+    "tab_sequence": [
+      {
+        "name": "中文",
+        "role": "Button",
+        "rect": [
+          821,
+          755,
+          150,
+          55
+        ],
+        "pid_is_app": true,
+        "app_foreground": true,
+        "has_keyboard_focus": [
+          "中文"
+        ]
+      },
+      {
+        "name": "跟随系统",
+        "role": "Button",
+        "rect": [
+          661,
+          916,
+          164,
+          55
+        ],
+        "pid_is_app": true,
+        "app_foreground": true,
+        "has_keyboard_focus": [
+          "跟随系统"
+        ]
+      },
+      {
+        "name": "开启",
+        "role": "Button",
+        "rect": [
+          835,
+          916,
+          150,
+          55
+        ],
+        "pid_is_app": true,
+        "app_foreground": true,
+        "has_keyboard_focus": [
+          "开启"
+        ]
+      },
+      {
+        "name": "关闭",
+        "role": "Button",
+        "rect": [
+          995,
+          916,
+          150,
+          55
+        ],
+        "pid_is_app": true,
+        "app_foreground": true,
+        "has_keyboard_focus": [
+          "关闭"
+        ]
+      }
+    ],
+    "space_on": "关闭",
+    "after_shift_tab_focus": "开启",
+    "before": {
+      "step": "focus on 关闭 before Space",
+      "track": "B",
+      "dpi": 120,
+      "client": [
+        1600,
+        1000
+      ],
+      "foreground_at_grab": true,
+      "dark_flag": 1,
+      "backdrop_type": 2,
+      "near_black_ratio": 0.0,
+      "image": "native-n7-1-before-space-dark.webp",
+      "sidebar_line": {
+        "distinct": 6,
+        "mean_luma": 0.125,
+        "first": "#202020",
+        "last": "#221E21",
+        "sample": [
+          "#202020",
+          "#202020",
+          "#212021",
+          "#211F21",
+          "#211F21",
+          "#211F21",
+          "#221F21",
+          "#221F21",
+          "#221F21"
+        ]
+      },
+      "status": "当前：Mica 材质。",
+      "toggles": {
+        "跟随系统": "On",
+        "开启": "Off",
+        "关闭": "Off"
+      },
+      "sidebar_single_window_bg": false,
+      "sidebar_multi_tone": true
+    },
+    "after_space": {
+      "step": "Space on 关闭",
+      "track": "B",
+      "dpi": 120,
+      "client": [
+        1600,
+        1000
+      ],
+      "foreground_at_grab": true,
+      "dark_flag": 1,
+      "backdrop_type": 2,
+      "near_black_ratio": 0.0,
+      "image": "native-n7-2-after-space-dark.webp",
+      "sidebar_line": {
+        "distinct": 1,
+        "mean_luma": 0.125,
+        "first": "#202020",
+        "last": "#202020",
+        "sample": [
+          "#202020",
+          "#202020",
+          "#202020",
+          "#202020",
+          "#202020",
+          "#202020",
+          "#202020",
+          "#202020",
+          "#202020"
+        ]
+      },
+      "status": "当前：实色背景。",
+      "toggles": {
+        "跟随系统": "Off",
+        "开启": "Off",
+        "关闭": "On"
+      },
+      "sidebar_single_window_bg": true,
+      "sidebar_multi_tone": false
+    },
+    "after_enter": {
+      "step": "Shift+Tab to 开启, Enter",
+      "track": "B",
+      "dpi": 120,
+      "client": [
+        1600,
+        1000
+      ],
+      "foreground_at_grab": true,
+      "dark_flag": 1,
+      "backdrop_type": 2,
+      "near_black_ratio": 0.0,
+      "image": "native-n7-3-after-enter-dark.webp",
+      "sidebar_line": {
+        "distinct": 6,
+        "mean_luma": 0.125,
+        "first": "#202020",
+        "last": "#221E21",
+        "sample": [
+          "#202020",
+          "#202020",
+          "#212021",
+          "#211F21",
+          "#211F21",
+          "#211F21",
+          "#221F21",
+          "#221F21",
+          "#221F21"
+        ]
+      },
+      "status": "当前：Mica 材质。",
+      "toggles": {
+        "跟随系统": "Off",
+        "开启": "On",
+        "关闭": "Off"
+      },
+      "sidebar_single_window_bg": false,
+      "sidebar_multi_tone": true
+    },
+    "close": {
+      "foreground_before_key": true,
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "pass": true
+  },
+  "N8": {
+    "start": "off",
+    "after_深色": {
+      "prefs": "off",
+      "theme": "dark",
+      "toggles": {
+        "跟随系统": "Off",
+        "开启": "Off",
+        "关闭": "On"
+      }
+    },
+    "after_浅色": {
+      "prefs": "off",
+      "theme": "light",
+      "toggles": {
+        "跟随系统": "Off",
+        "开启": "Off",
+        "关闭": "On"
+      }
+    },
+    "after_move_resize": {
+      "prefs": "off",
+      "window": {
+        "x": 118.4000015258789,
+        "y": 84.0,
+        "width": 1185.5999755859375,
+        "height": 722.4000244140625,
+        "maximized": false
+      },
+      "toggles": {
+        "跟随系统": "Off",
+        "开启": "Off",
+        "关闭": "On"
+      }
+    },
+    "close": {
+      "exit_code": 0,
+      "panic_lines": [],
+      "dark_mode_failed_lines": []
+    },
+    "prefs_after_close": "off",
+    "pass": true
+  }
+}

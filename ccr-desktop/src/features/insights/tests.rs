@@ -285,15 +285,13 @@ async fn shell_usage_exposes_policy_writes_without_a_usage_database(cx: &mut Tes
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let draft = gpui_kit::base::test_support::snapshots(window)
+        // kit 0.12 起输入框的可观测节点统一为 `input-state`，以所属 View 作为唯一作用域。
+        let node = gpui_kit::base::test_support::snapshots(window)
             .into_iter()
             .find(|node| node.label() == Some("Budget patch or pricing JSON"))
-            .unwrap()
-            .path()
-            .last()
-            .unwrap()
-            .clone();
-        window.click(draft, cx);
+            .unwrap();
+        let draft = node.path()[node.path().len() - 2].clone();
+        window.within(draft).click("input-state", cx);
         window.press("ctrl-a", cx);
         window.input(r#"{"dailyLimit":17.25}"#, cx);
         window.click("policy-save-budget", cx);

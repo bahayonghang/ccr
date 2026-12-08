@@ -1,17 +1,29 @@
 # CCR: unavailable window during an in-flight UIA coordinate query
 
-Vendored package: **accesskit_windows 0.34.0**, MIT OR Apache-2.0,
-edition 2024 / MSRV 1.85. `UPSTREAM.json` records the registry archive checksum,
+Vendored package: **accesskit_windows 0.35.3**, MIT OR Apache-2.0,
+edition 2024 / MSRV 1.87. `UPSTREAM.json` records the registry archive checksum,
 the crate's pinned upstream VCS identity, and every original file's SHA-256.
-`Cargo.toml`, `Cargo.toml.orig`, upstream `Cargo.lock`, examples, changelog and
-upstream tests are unchanged. `.cargo-ok` is local Cargo cache bookkeeping and
+`Cargo.toml`, `Cargo.toml.orig`, upstream `Cargo.lock`, changelog and upstream
+tests are unchanged (the 0.35.3 archive ships no `examples/`). `.cargo-ok` is local Cargo cache bookkeeping and
 is intentionally omitted.
 
-Source: [registry archive](https://static.crates.io/crates/accesskit_windows/accesskit_windows-0.34.0.crate),
-[upstream commit](https://github.com/AccessKit/accesskit/tree/c88605b96d04431f9c3c792464a0f2f253480e94/platforms/windows).
+Source: [registry archive](https://static.crates.io/crates/accesskit_windows/accesskit_windows-0.35.3.crate),
+[upstream commit](https://github.com/AccessKit/accesskit/tree/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/adapters/windows).
 The archive omits referenced license files; `LICENSE-APACHE`, `LICENSE-MIT` and
 `LICENSE.chromium` were retrieved byte-for-byte from the **same commit's root**.
 Original copyright and license headers are retained throughout.
+
+## Version history
+
+- 0.34.0 (upstream `c88605b`, `platforms/windows`): first vendored release.
+- 0.35.3 (upstream `6d0a5fe`, `adapters/windows`), #325 together with
+  gpui-kit 0.12.0 / gpui-pre-windows 0.3.15. Upstream 0.35.3 and upstream `main`
+  at that commit still `unwrap()` the `ClientToScreen` result, so the same patch
+  is re-applied with identical semantics. The upstream dev-dependencies changed
+  to `parking_lot`, `raw-window-handle`, `scopeguard` and `winit` (`once_cell` was
+  dropped); the gate expects exactly these four. The CCR close regression test
+  now builds its tree with `TreeInfo::new(NodeId(0))`, following the accesskit
+  0.25 tree schema.
 
 ## Production change
 
@@ -43,7 +55,8 @@ Windows runs three tests without creating any HWND:
 
 The script copies byte-identical sources into a temporary harness under the
 verified desktop target, removes only the upstream window-creating test module
-entry and its four unrelated dev-dependency tables, and checks all other source
+entry and its four unrelated dev-dependency tables
+(`parking_lot`, `raw-window-handle`, `scopeguard`, `winit`), and checks all other source
 bytes before/after execution. It reconciles the temporary lock offline, rejects
 any selected dependency version/source/checksum absent from the production lock,
 then tests with `--locked --offline` and default parallelism. Non-Windows prints
