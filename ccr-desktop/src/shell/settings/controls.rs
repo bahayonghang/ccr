@@ -490,7 +490,7 @@ pub fn setting_card(
     props: SettingCardProps,
     trailing: impl IntoElement,
     cx: &App,
-) -> impl IntoElement {
+) -> gpui_kit::AnyElement {
     let colors = cx.theme();
     let layers = theme::layers(cx);
     let border = if props.highlighted {
@@ -574,6 +574,7 @@ pub fn setting_card(
         .flex()
         .items_center()
         .child(body)
+        .into_any_element()
 }
 
 /// Wrap an interactive control placed inside an expander card header so pointer
@@ -606,7 +607,7 @@ pub fn expander_card(
     sub_rows: Vec<gpui_kit::AnyElement>,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
-) -> impl IntoElement {
+) -> gpui_kit::AnyElement {
     let colors = cx.theme();
     let layers = theme::layers(cx);
     let border = if props.highlighted {
@@ -732,7 +733,7 @@ pub fn expander_card(
             card = card.child(sub_row);
         }
     }
-    card
+    card.into_any_element()
 }
 
 /// Indented `48px` sub-row rendered inside an expanded [`expander_card`],
@@ -745,7 +746,7 @@ pub fn expander_sub_row(
     highlighted: bool,
     trailing: impl IntoElement,
     cx: &App,
-) -> impl IntoElement {
+) -> gpui_kit::AnyElement {
     let colors = cx.theme();
     let layers = theme::layers(cx);
     let copy = div()
@@ -808,6 +809,7 @@ pub fn expander_sub_row(
         .flex()
         .items_center()
         .child(body)
+        .into_any_element()
 }
 
 #[cfg(test)]

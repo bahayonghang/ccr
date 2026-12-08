@@ -386,6 +386,8 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
         window.input("retained query", cx);
         window.click("nav-settings", cx);
         window.press("f6", cx);
+        assert_eq!(window.find("settings-search").focused(), Some(true));
+        window.press("tab", cx);
         assert_eq!(window.find("settings-nav-appearance").focused(), Some(true));
         window.press("tab", cx);
         window.press("enter", cx);

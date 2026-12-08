@@ -4,6 +4,7 @@ use gpui_kit::component::FocusTrapElement;
 
 pub(super) struct Decision {
     pub settings_tab: Option<crate::runtime::preferences::SettingsTab>,
+    pub search_jump: Option<crate::shell::settings::search::SearchJump>,
     pub destination: Destination,
     pub lens: Lens,
     pub generation: u64,
@@ -97,6 +98,11 @@ impl Shell {
                                     this.remote.update(cx, |view, cx| {
                                         view.discard_for_environment_switch(window, cx)
                                     });
+                                    if let Some(jump) = decision.search_jump {
+                                        this.go(decision.destination, decision.lens, window, cx);
+                                        this.complete_search_jump(jump, window, cx);
+                                        return;
+                                    }
                                     if let Some(tab) = decision.settings_tab {
                                         this.go(decision.destination, decision.lens, window, cx);
                                         this.locate(tab, window, cx);

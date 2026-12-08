@@ -76,7 +76,14 @@ pub const HEATMAP_LABEL_WIDTH: f32 = 28.;
 pub const DISTRIBUTION_HEIGHT: f32 = 160.;
 /// 排行行高：8 行时与分布面板大致等高，不用列表页的 36px。
 pub const OVERVIEW_LEADER_ROW_HEIGHT: f32 = 28.;
-pub const SETTINGS_NAV_WIDTH: f32 = 176.;
+/// Settings left navigation rail width in wide viewports (`232px`).
+pub const SETTINGS_NAV_WIDTH: f32 = 232.;
+/// Settings collapsed icon-only rail width in narrow viewports (`56px`).
+pub const SETTINGS_NAV_COLLAPSED_WIDTH: f32 = 56.;
+/// Settings split-pane width threshold (`<= 760px` collapses rail to icon strip).
+pub const SETTINGS_NARROW_THRESHOLD: f32 = 760.;
+/// Maximum readable width of the right-hand Settings card canvas (`980px`).
+pub const SETTINGS_CONTENT_MAX_WIDTH: f32 = 980.;
 
 /// One process-local directory shared by the default resolver and both pickers.
 pub struct FontCatalog(pub Vec<String>);

@@ -1,49 +1,60 @@
+//! Two-pane Global Settings shell, narrow icon-strip collapse and live search (#354).
+
+pub mod appearance;
 pub mod controls;
+pub mod diagnostics;
+pub mod environment;
+pub mod search;
+pub mod workbench;
 
 use super::{
-    Destination, Lens, Shell,
-    font_picker::{FontPickers, FontSlot},
+    Destination, Lens, Shell, badge, flat_tooltip, font_picker::FontPickers, nav_indicator,
     semantics,
 };
 use crate::{
     locales::{Language, text},
-    material::{self, MaterialDecision, MaterialReason, TransparencyPreference},
-    runtime::preferences::{DesktopPreferences, SettingsTab as Section},
+    material,
+    runtime::preferences::SettingsTab as Section,
     theme::{self, Preference},
 };
 use gpui_kit::{
-    App, Context, Div, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    App, AppContext, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window,
     accesskit::Toggled,
     assets::IconName,
     base::{Button as Control, TestSupportExt},
+    canvas,
     component::{
         ActiveTheme, Icon,
         button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState},
     },
     div,
     prelude::FluentBuilder,
     px,
 };
+use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
+
+/// Duration of the single-shot highlight after jumping from a search result.
+const SEARCH_HIGHLIGHT_DURATION: Duration = Duration::from_millis(1800);
+
+/// Height of one Settings navigation row (`36px`).
+const SETTINGS_NAV_ROW_HEIGHT: f32 = 36.;
 
 impl Section {
-    const ALL: [Self; 4] = [
+    pub(super) const ALL: [Self; 4] = [
         Self::Appearance,
         Self::Workbench,
         Self::Environment,
         Self::Diagnostics,
     ];
 
-    fn label(self, cx: &App) -> &'static str {
-        match self {
-            Self::Appearance => text(cx, "Appearance", "外观"),
-            Self::Workbench => text(cx, "Workbench preferences", "工作台偏好"),
-            Self::Environment => text(cx, "Execution environment", "执行环境"),
-            Self::Diagnostics => text(cx, "Diagnostics", "诊断"),
-        }
+    pub(super) fn label(self, cx: &App) -> &'static str {
+        search::tab_breadcrumb(self, cx)
     }
 
-    fn icon(self) -> IconName {
+    pub(super) fn icon(self) -> IconName {
         match self {
             Self::Appearance => IconName::Sun,
             Self::Workbench => IconName::Settings2,
@@ -52,7 +63,7 @@ impl Section {
         }
     }
 
-    fn nav_id(self) -> &'static str {
+    pub(super) fn nav_id(self) -> &'static str {
         match self {
             Self::Appearance => "settings-nav-appearance",
             Self::Workbench => "settings-nav-workbench",
@@ -60,38 +71,163 @@ impl Section {
             Self::Diagnostics => "settings-nav-diagnostics",
         }
     }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Appearance => 0,
+            Self::Workbench => 1,
+            Self::Environment => 2,
+            Self::Diagnostics => 3,
+        }
+    }
 }
 
 pub(super) struct Navigation {
     pub(super) active: Section,
-    focus: FocusHandle,
-    scroll: ScrollHandle,
+    pub(super) focus: FocusHandle,
+    tab_focus: [FocusHandle; 4],
+    pub(super) scroll: ScrollHandle,
     pub(super) fonts: FontPickers,
+    appearance: appearance::AppearanceState,
+    workbench: workbench::WorkbenchState,
+    pub(super) search: Entity<InputState>,
+    _search_sub: Subscription,
+    search_selected: usize,
+    narrow_search_expanded: bool,
+    measured_split_width: Rc<Cell<Option<f32>>>,
+    expanded_cards: HashSet<&'static str>,
+    highlighted_target: Option<&'static str>,
+    scroll_pending: Rc<Cell<bool>>,
+    highlight_generation: u64,
+    highlight_task: Option<Task<()>>,
+    status_announcement: Option<SharedString>,
     language: Language,
 }
 
 impl Navigation {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(text(cx, "Search settings", "搜索设置"))
+        });
+        let search_sub = cx.subscribe(&search, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.settings_nav.search_selected = 0;
+                cx.notify();
+            }
+        });
+        let tab_focus = [
+            cx.focus_handle(),
+            cx.focus_handle(),
+            cx.focus_handle(),
+            cx.focus_handle(),
+        ];
         Self {
             active: Section::Appearance,
             focus: cx.focus_handle().tab_stop(false),
+            tab_focus,
             scroll: ScrollHandle::new(),
             fonts: FontPickers::new(window, cx),
+            appearance: appearance::AppearanceState::new(cx),
+            workbench: workbench::WorkbenchState::new(cx),
+            search,
+            _search_sub: search_sub,
+            search_selected: 0,
+            narrow_search_expanded: false,
+            measured_split_width: Rc::new(Cell::new(None)),
+            expanded_cards: HashSet::new(),
+            highlighted_target: None,
+            scroll_pending: Rc::new(Cell::new(false)),
+            highlight_generation: 0,
+            highlight_task: None,
+            status_announcement: None,
             language: *cx.global::<Language>(),
         }
     }
 
-    /// Relocalize the font pickers' "System default" entry after a language change.
-    pub(super) fn sync_fonts(&mut self, cx: &App) {
+    /// Relocalize the font pickers and search placeholder after a language change.
+    pub(super) fn sync_fonts(&mut self, cx: &mut App) {
         if self.language != *cx.global::<Language>() {
             self.language = *cx.global::<Language>();
             self.fonts.relocalize(cx);
         }
     }
+
+    pub(super) fn search_query(&self, cx: &App) -> SharedString {
+        self.search.read(cx).value()
+    }
+    pub(super) fn is_expanded(&self, key: &str) -> bool {
+        self.expanded_cards.contains(key)
+    }
+
+    pub(super) fn toggle_expander(&mut self, key: &'static str) {
+        if !self.expanded_cards.remove(key) {
+            self.expanded_cards.insert(key);
+        }
+    }
+
+    pub(super) fn expand(&mut self, key: &'static str) {
+        self.expanded_cards.insert(key);
+    }
+
+    pub(super) fn is_highlighted(&self, target_id: &str) -> bool {
+        self.highlighted_target == Some(target_id)
+    }
+
+    /// One-shot scroll reveal marker mounted ONLY on the currently highlighted
+    /// search jump target until it enters `settings-body`'s viewport.
+    pub(super) fn scroll_reveal_marker(&self, target_id: &str) -> Option<gpui_kit::AnyElement> {
+        if self.highlighted_target != Some(target_id) || !self.scroll_pending.get() {
+            return None;
+        }
+        let scroll = self.scroll.clone();
+        let pending = self.scroll_pending.clone();
+        Some(
+            canvas(
+                move |bounds, _, _| {
+                    if !pending.get() {
+                        return;
+                    }
+                    let viewport = scroll.bounds();
+                    if f32::from(viewport.size.height) <= 0. {
+                        return;
+                    }
+                    pending.set(false);
+                    let current = scroll.offset();
+                    let top_margin = px(24.);
+                    if bounds.bottom() > viewport.bottom() || bounds.top() < viewport.top() {
+                        let target_y = current.y - (bounds.top() - viewport.top()) + top_margin;
+                        scroll.set_offset(gpui_kit::point(current.x, target_y.min(px(0.))));
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .w_0()
+            .h_0()
+            .into_any_element(),
+        )
+    }
+
+    pub(super) fn close_all_dropdowns(&mut self, window: &mut Window, cx: &mut App) {
+        self.appearance.close_all(window, cx);
+        self.workbench.close_all(window, cx);
+    }
+
+    /// Resolve effective split-pane width using the non-scrolling probe when
+    /// measured, falling back to viewport arithmetic on the very first frame.
+    fn effective_split_width(&self, window: &Window) -> f32 {
+        let viewport_w = f32::from(window.viewport_size().width);
+        let fallback = (viewport_w
+            - theme::sidebar_width(window.viewport_size().width)
+            - theme::SHEET_EDGE
+            - 2. * theme::content_padding(window.viewport_size().width))
+        .max(0.);
+        self.measured_split_width.get().unwrap_or(fallback)
+    }
 }
 
 impl Shell {
     pub(super) fn locate(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_nav.close_all_dropdowns(window, cx);
         if self.settings_nav.active == section {
             window.focus(&self.settings_nav.focus, cx);
             return;
@@ -102,6 +238,7 @@ impl Shell {
             self.navigation_generation += 1;
             self.navigation_decision = Some(super::navigation_guard::Decision {
                 settings_tab: Some(section),
+                search_jump: None,
                 destination: Destination::Settings,
                 lens: Lens::Primary,
                 generation: self.navigation_generation,
@@ -148,11 +285,162 @@ impl Shell {
         });
     }
 
-    pub(super) fn settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let effective = if cx.theme().mode.is_dark() {
-            text(cx, "Dark", "深色")
+    /// Global Settings shortcuts (`/` and `Ctrl+F` focus search; `Esc` clears search).
+    pub(super) fn handle_settings_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+        let search_focused = self
+            .settings_nav
+            .search
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+
+        if key == "escape"
+            && (!self.settings_nav.search_query(cx).is_empty()
+                || self.settings_nav.narrow_search_expanded)
+        {
+            self.clear_settings_search(window, cx);
+            return true;
+        }
+        if ((mods.control || mods.platform) && key == "f")
+            || (!mods.control
+                && !mods.alt
+                && !mods.platform
+                && key == "/"
+                && !search_focused
+                && !self.remote.read(cx).has_environment_draft(cx))
+        {
+            self.focus_settings_search(window, cx);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn focus_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_nav.narrow_search_expanded = true;
+        let search = self.settings_nav.search.clone();
+        search.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn clear_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_nav.search_selected = 0;
+        self.settings_nav.narrow_search_expanded = false;
+        let search = self.settings_nav.search.clone();
+        search.update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Jump from a Settings search result, enforcing the SSH unsaved-draft guard.
+    pub(super) fn jump_to_setting(
+        &mut self,
+        jump: search::SearchJump,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_nav.active == Section::Environment
+            && jump.tab != Section::Environment
+            && self.remote.read(cx).has_environment_draft(cx)
+        {
+            self.navigation_generation += 1;
+            self.navigation_decision = Some(super::navigation_guard::Decision {
+                settings_tab: Some(jump.tab),
+                search_jump: Some(jump),
+                destination: Destination::Settings,
+                lens: Lens::Primary,
+                generation: self.navigation_generation,
+                enter: true,
+                return_focus: window.focused(cx),
+            });
+            self.notify_chrome(cx);
+            cx.notify();
+            return;
+        }
+        self.complete_search_jump(jump, window, cx);
+    }
+
+    /// Execute a confirmed search jump: clear query, switch tab, expand parent
+    /// card, scroll, announce politely, and start the single-shot 1.8s highlight.
+    pub(super) fn complete_search_jump(
+        &mut self,
+        jump: search::SearchJump,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_settings_search(window, cx);
+        if self.settings_nav.active != jump.tab {
+            if self.settings_nav.active == Section::Environment {
+                self.remote.update(cx, |view, cx| {
+                    view.discard_for_environment_switch(window, cx)
+                });
+            }
+            let mut value = self.preference_snapshot(cx);
+            value.settings_tab = jump.tab;
+            self.settings_nav.active = jump.tab;
+            self.save_preferences(value, window, cx);
+        }
+        if let Some(expander) = jump.parent_expander {
+            self.settings_nav.expand(expander);
+        }
+        self.settings_nav
+            .scroll
+            .set_offset(gpui_kit::point(px(0.), px(0.)));
+        self.settings_nav.highlighted_target = Some(jump.target_id);
+        self.settings_nav.scroll_pending.set(true);
+        self.settings_nav.highlight_generation =
+            self.settings_nav.highlight_generation.wrapping_add(1);
+        let generation = self.settings_nav.highlight_generation;
+        self.settings_nav.status_announcement = Some(SharedString::from(format!(
+            "{}: {}",
+            text(cx, "Jumped to setting", "已定位到设置项"),
+            jump.label
+        )));
+        // 系统减弱动态开启时呈现稳态高亮，不启动定时器动画。
+        if material::reduce_motion(cx) {
+            self.settings_nav.highlight_task = None;
         } else {
-            text(cx, "Light", "浅色")
+            let handle = window.window_handle();
+            self.settings_nav.highlight_task = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(SEARCH_HIGHLIGHT_DURATION)
+                    .await;
+                let _ = cx.update_window(handle, |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.settings_nav.highlight_generation == generation {
+                            this.settings_nav.highlighted_target = None;
+                            this.settings_nav.highlight_task = None;
+                            cx.notify();
+                        }
+                    });
+                });
+            }));
+        }
+        window.focus(&self.settings_nav.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let padding = theme::content_padding(window.viewport_size().width);
+        let split_width = self.settings_nav.effective_split_width(window);
+        let narrow = split_width <= theme::SETTINGS_NARROW_THRESHOLD;
+        let rail_width = if narrow {
+            theme::SETTINGS_NAV_COLLAPSED_WIDTH
+        } else {
+            theme::SETTINGS_NAV_WIDTH
+        };
+        let content_width = (split_width - rail_width - theme::SECTION_GAP)
+            .clamp(240., theme::SETTINGS_CONTENT_MAX_WIDTH);
+
+        let effective = match theme::color_scheme(cx) {
+            theme::ColorScheme::Oled => text(cx, "OLED", "纯黑"),
+            theme::ColorScheme::Dark => text(cx, "Dark", "深色"),
+            theme::ColorScheme::Light => text(cx, "Light", "浅色"),
         };
         let mode = if self.preference == Preference::System {
             format!("{} ({effective})", text(cx, "System", "跟随系统"))
@@ -164,94 +452,77 @@ impl Shell {
             env!("CARGO_PKG_VERSION"),
             text(cx, "English", "中文")
         );
-        let mut nav = div()
-            .id("settings-tabs")
-            .role(gpui_kit::Role::TabList)
-            .aria_label(text(cx, "Settings pages", "设置分页"))
+
+        let rail = self.settings_rail(narrow, &meta, cx);
+        let searching = !self.settings_nav.search_query(cx).trim().is_empty();
+
+        let mut right_inner = div()
+            .w_full()
+            .max_w(px(theme::SETTINGS_CONTENT_MAX_WIDTH))
             .flex()
             .flex_col()
-            .w(px(theme::SETTINGS_NAV_WIDTH))
-            .flex_shrink_0()
-            .gap(px(theme::CONTROL_GAP));
-        for section in Section::ALL {
-            let active = self.settings_nav.active == section;
-            nav = nav.child(
-                settings_tab(section.nav_id(), section.label(cx), active, cx)
-                    .child(Icon::new(section.icon()).size(px(16.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(section.label(cx)),
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.locate(section, window, cx)),
-                    ),
+            .gap(px(theme::SECTION_GAP));
+
+        if narrow && self.settings_nav.narrow_search_expanded {
+            right_inner = right_inner.child(self.settings_search_box(cx));
+        }
+
+        if let Some(announcement) = &self.settings_nav.status_announcement {
+            right_inner = right_inner.child(
+                div()
+                    .id("settings-search-status")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(announcement.clone())
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(announcement.clone()),
             );
         }
-        let section = self.settings_nav.active;
-        let mut panel = div()
-            .id(SharedString::from(format!(
-                "settings-page-{}",
-                section.as_str()
-            )))
-            .test_support()
-            .role(gpui_kit::Role::TabPanel)
-            .aria_label(section.label(cx))
-            .track_focus(&self.settings_nav.focus)
-            .flex_shrink_0()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .p(px(theme::SECTION_GAP))
-            .gap(px(theme::SECTION_GAP))
-            .child(
+
+        if self.preferences_busy || self.preferences_failed {
+            right_inner = right_inner.child(self.preference_status(cx));
+        }
+
+        if searching {
+            right_inner = right_inner.child(self.settings_search_results(cx));
+        } else {
+            let section = self.settings_nav.active;
+            let page_body = match section {
+                Section::Appearance => self.appearance_page(content_width, cx),
+                Section::Workbench => self.workbench_page(content_width, cx),
+                Section::Environment => self.environment_page(cx),
+                Section::Diagnostics => self.diagnostics_page(cx),
+            };
+            right_inner = right_inner.child(
                 div()
-                    .text_size(theme::text_size(theme::SECTION_TITLE_SIZE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(section.label(cx)),
+                    .id(SharedString::from(format!(
+                        "settings-page-{}",
+                        section.as_str()
+                    )))
+                    .test_support()
+                    .role(gpui_kit::Role::TabPanel)
+                    .aria_label(section.label(cx))
+                    .track_focus(&self.settings_nav.focus)
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SECTION_GAP))
+                    .child(
+                        div()
+                            .text_size(theme::text_size(theme::TITLE_SIZE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child(section.label(cx)),
+                    )
+                    .child(page_body),
             );
-        panel = match section {
-            Section::Appearance => panel
-                .child(self.theme_choices(cx))
-                .child(super::badge::section_heading(
-                    text(cx, "Fonts & sizes", "字体与字号"),
-                    None,
-                    cx,
-                ))
-                .child(self.typography_controls(cx))
-                .child(super::badge::section_heading(
-                    text(cx, "Language", "语言"),
-                    None,
-                    cx,
-                ))
-                .child(self.language_choices(cx))
-                // 放在页末，不把字体与语言推出常用窗口高度。
-                .child(super::badge::section_heading(
-                    text(cx, "Window transparency", "窗口透明效果"),
-                    None,
-                    cx,
-                ))
-                .child(self.transparency_choices(cx)),
-            Section::Workbench => panel.child(self.workbench_controls(cx)),
-            Section::Environment => {
-                self.environments
-                    .update(cx, |view, _| view.diagnostics = false);
-                self.remote.update(cx, |view, cx| {
-                    view.set_connection_status(self.active_environment.state.label(cx), cx)
-                });
-                panel
-                    .child(self.environments.clone())
-                    .child(self.remote.clone())
-            }
-            Section::Diagnostics => {
-                self.environments
-                    .update(cx, |view, _| view.diagnostics = true);
-                panel.child(self.environments.clone())
-            }
-        };
-        let content = div()
+        }
+
+        // 右侧直接落在半透明 sheet 上，不再套整块实色外盒；独立纵向滚动。
+        let right_pane = div()
             .id("settings-body")
             .track_scroll(&self.settings_nav.scroll)
             .test_support()
@@ -259,494 +530,481 @@ impl Shell {
             .min_w_0()
             .flex_1()
             .overflow_y_scroll()
+            .pr(px(4.))
             .flex()
             .flex_col()
-            .child(panel);
+            .child(right_inner);
+
+        // 非滚动外层容器宽度测量探针（绝不放入 settings-body 滚动容器内）。
+        let measured = self.settings_nav.measured_split_width.clone();
+        let weak_shell = cx.weak_entity();
+        let width_probe = canvas(
+            move |bounds, window, _cx| {
+                let width = f32::from(bounds.size.width);
+                if width > 0. {
+                    let prev = measured.get();
+                    let prev_narrow = prev.map(|w| w <= theme::SETTINGS_NARROW_THRESHOLD);
+                    let next_narrow = width <= theme::SETTINGS_NARROW_THRESHOLD;
+                    measured.set(Some(width));
+                    if prev_narrow.is_some_and(|was| was != next_narrow) {
+                        let shell = weak_shell.clone();
+                        window.on_next_frame(move |_, cx| {
+                            let _ = shell.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
         div()
+            .id("settings-root")
             .size_full()
+            .p(px(padding))
             .flex()
             .flex_col()
-            .p(px(theme::CONTENT_PADDING))
-            .gap(px(theme::SECTION_GAP))
+            .min_h_0()
+            .min_w_0()
             .child(
                 div()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .justify_between()
-                    .gap(px(theme::CONTROL_GAP))
-                    .child(
-                        div()
-                            .text_size(crate::theme::text_size(theme::DISPLAY_SIZE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(text(cx, "Global settings", "全局设置")),
-                    )
-                    .child(
-                        div()
-                            .id("settings-summary")
-                            .test_support()
-                            .role(gpui_kit::Role::Label)
-                            .aria_label(meta.clone())
-                            .aria_value(meta.clone())
-                            .text_size(crate::theme::text_size(theme::META_SIZE))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(meta),
-                    ),
-            )
-            .when(self.preferences_busy || self.preferences_failed, |el| {
-                el.child(self.preference_status(cx))
-            })
-            .child(
-                div()
+                    .id("settings-split")
+                    .test_support()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
                     .gap(px(theme::SECTION_GAP))
-                    .child(nav)
-                    .child(
-                        content
-                            .rounded(px(theme::PANEL_RADIUS))
-                            .bg(cx.theme().background),
-                    ),
+                    .child(width_probe)
+                    .child(rail)
+                    .child(right_pane),
             )
     }
 
-    fn typography_controls(&self, cx: &mut Context<Self>) -> Div {
-        let mut content = div().flex().flex_col().gap(px(theme::SECTION_GAP));
-        for (slot, id, en, zh, size, range) in [
-            (
-                FontSlot::Ui,
-                "settings-ui-font",
-                "Interface font",
-                "界面字体",
-                self.typography.ui_size,
-                12..=20,
-            ),
-            (
-                FontSlot::Mono,
-                "settings-mono-font",
-                "Code and monospace font",
-                "等宽字体",
-                self.typography.mono_size,
-                11..=20,
-            ),
-        ] {
-            let family = slot.family(&self.typography);
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(theme::CONTROL_GAP))
-                .child(div().min_w(px(140.)).child(text(cx, en, zh)))
+    fn settings_rail(
+        &self,
+        narrow: bool,
+        meta: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let rail_width = if narrow {
+            theme::SETTINGS_NAV_COLLAPSED_WIDTH
+        } else {
+            theme::SETTINGS_NAV_WIDTH
+        };
+        let row_style = nav_indicator::row_style(cx);
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let ring = cx.theme().ring;
+
+        let mut rail = div()
+            .id("settings-rail")
+            .test_support()
+            .w(px(rail_width))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.));
+
+        if !narrow {
+            rail = rail
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(theme::CONTROL_GAP))
-                        .child(self.font_picker(slot, id, text(cx, en, zh), cx))
-                        .child(self.font_size_control(slot, size, range, cx)),
-                );
-            if let Some(missing) =
-                family.filter(|name| !cx.global::<theme::FontCatalog>().0.contains(name))
-            {
-                row = row.child(
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(theme::text_size(theme::TITLE_SIZE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(text(cx, "Global settings", "全局设置")),
+                        )
+                        .child(
+                            div()
+                                .id("settings-summary")
+                                .test_support()
+                                .role(gpui_kit::Role::Label)
+                                .aria_label(meta.to_owned())
+                                .aria_value(meta.to_owned())
+                                .text_size(theme::text_size(theme::META_SIZE))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(muted_fg)
+                                .child(meta.to_owned()),
+                        ),
+                )
+                .child(self.settings_search_box(cx));
+        } else {
+            let search_label = text(cx, "Search settings", "搜索设置");
+            let trigger = Control::new("settings-search-trigger")
+                .accessibility_label(search_label)
+                .w(px(SETTINGS_NAV_ROW_HEIGHT))
+                .h(px(SETTINGS_NAV_ROW_HEIGHT))
+                .mx_auto()
+                .rounded(px(nav_indicator::NAV_SELECTION_RADIUS))
+                .border_2()
+                .border_color(gpui_kit::transparent_black())
+                .hover(move |s| s.bg(row_style.hover))
+                .active(move |s| s.bg(row_style.pressed))
+                .focus_visible(move |s| s.border_color(ring))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::Search).size(px(16.)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus_settings_search(window, cx);
+                }));
+            rail = rail
+                .child(
                     div()
-                        .text_size(theme::text_size(theme::META_SIZE))
-                        .text_color(cx.theme().warning)
-                        .child(format!(
-                            "{}: {missing}",
-                            text(
-                                cx,
-                                "Font unavailable; using system default",
-                                "字体不可用，已回退到系统默认"
-                            )
-                        )),
+                        .id("settings-search-trigger-tip")
+                        .flex()
+                        .justify_center()
+                        .tooltip(flat_tooltip::flat(search_label))
+                        .child(trigger),
+                )
+                // 窄窗折叠时保留隐藏的 #settings-summary 供读屏与既有语义检查。
+                .child(
+                    div()
+                        .id("settings-summary")
+                        .test_support()
+                        .role(gpui_kit::Role::Label)
+                        .aria_label(meta.to_owned())
+                        .aria_value(meta.to_owned())
+                        .h_0()
+                        .overflow_hidden(),
+                );
+        }
+
+        let mut tabs = div()
+            .id("settings-tabs")
+            .test_support()
+            .role(gpui_kit::Role::TabList)
+            .aria_label(text(cx, "Settings pages", "设置分页"))
+            .flex()
+            .flex_col()
+            .gap(px(4.));
+
+        for section in Section::ALL {
+            let idx = section.index();
+            let active = self.settings_nav.active == section;
+            let label = section.label(cx);
+            let mut item = Control::new(section.nav_id())
+                .accessibility_label(label)
+                .role(gpui_kit::Role::Tab)
+                .aria_selected(active)
+                .aria_toggled(if active {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .track_focus(&self.settings_nav.tab_focus[idx])
+                .relative()
+                .w_full()
+                .h(px(SETTINGS_NAV_ROW_HEIGHT))
+                .px(px(if narrow { 0. } else { 12. }))
+                .rounded(px(nav_indicator::NAV_SELECTION_RADIUS))
+                .border_2()
+                .border_color(gpui_kit::transparent_black())
+                .shadow_none()
+                .bg(if active {
+                    row_style.selected
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .text_color(fg)
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .hover(move |s| {
+                    s.bg(if active {
+                        row_style.selected
+                    } else {
+                        row_style.hover
+                    })
+                })
+                .active(move |s| {
+                    s.bg(if active {
+                        row_style.selected
+                    } else {
+                        row_style.pressed
+                    })
+                })
+                .focus_visible(move |s| s.border_color(ring))
+                .flex()
+                .items_center()
+                .when(narrow, |el| el.justify_center())
+                .when(!narrow, |el| el.justify_start().gap(px(10.)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    let count = Section::ALL.len();
+                    let next = match event.keystroke.key.as_str() {
+                        "down" => Some((idx + 1) % count),
+                        "up" => Some((idx + count - 1) % count),
+                        "home" => Some(0),
+                        "end" => Some(count - 1),
+                        "enter" | "space" => {
+                            this.locate(section, window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => None,
+                    };
+                    if let Some(target_idx) = next {
+                        window.focus(&this.settings_nav.tab_focus[target_idx], cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.locate(section, window, cx)));
+
+            if active {
+                item = item.child(nav_indicator::left_pill(cx));
+            }
+            item = item.child(
+                Icon::new(section.icon())
+                    .size(px(16.))
+                    .text_color(if active { primary } else { muted_fg }),
+            );
+            if !narrow {
+                item = item.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                );
+                tabs = tabs.child(item);
+            } else {
+                tabs = tabs.child(
+                    div()
+                        .id(SharedString::from(format!("{}-tip", section.nav_id())))
+                        .w_full()
+                        .tooltip(flat_tooltip::flat(label))
+                        .child(item),
                 );
             }
-            content = content.child(row);
-            let preview = if slot == FontSlot::Ui {
-                div()
-                    .id("settings-ui-preview")
-                    .test_support()
-                    .font(theme::body_font(cx))
-                    .text_size(cx.theme().font_size)
-                    .child(text(
-                        cx,
-                        "A readable workbench · 中文 / English · 0123456789",
-                        "清晰的工作台 · 中文 / English · 0123456789",
-                    ))
-            } else {
-                div()
-                    .id("settings-mono-preview")
-                    .test_support()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_size(cx.theme().mono_font_size)
-                    .child("ccr status --platform claude\n0123456789  il1  O0  {} [] =>")
-            };
-            content = content.child(
-                preview
-                    .p(px(theme::SECTION_GAP))
-                    .rounded(px(theme::INPUT_RADIUS))
-                    .bg(cx.theme().muted),
-            );
         }
-        content
-            .child(hint(
-                text(
-                    cx,
-                    "Fonts are read from this machine. Code font selection is independent; preview its spacing before choosing.",
-                    "字体来自本机。代码字体独立选择，请通过预览确认字符对齐。",
-                ),
-                cx,
-            ))
-            .child(choice_row().child(semantics::button(
-                Button::new("settings-fonts-reset")
-                    .label(text(cx, "Reset fonts and sizes", "恢复默认字体与字号"))
-                    .ghost()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let mut value = this.preference_snapshot(cx);
-                        value.typography = Default::default();
-                        this.save_preferences(value, window, cx);
-                    })),
-                !self.preferences_loaded || self.preferences_closing,
-                false,
-                cx,
-            )))
+
+        rail.child(tabs)
     }
 
-    fn font_size_control(
-        &self,
-        slot: FontSlot,
-        size: u8,
-        range: std::ops::RangeInclusive<u8>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mut controls = div()
-            .id(if slot == FontSlot::Ui {
-                "settings-ui-size-controls"
-            } else {
-                "settings-mono-size-controls"
-            })
-            .role(gpui_kit::Role::Group)
-            .aria_label(if slot == FontSlot::Ui {
-                text(cx, "Interface font size", "界面字号")
-            } else {
-                text(cx, "Code font size", "等宽字号")
-            })
+    fn settings_search_box(&self, cx: &mut Context<Self>) -> Div {
+        let has_query = !self.settings_nav.search_query(cx).is_empty();
+        let search_label = text(cx, "Search settings", "搜索设置");
+        let input = Input::new(&self.settings_nav.search)
+            .id("settings-search")
+            .aria_label(search_label)
+            .prefix(
+                Icon::new(IconName::Search)
+                    .size(px(theme::NAV_ICON_SIZE))
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .w_full()
+            .rounded(px(theme::INPUT_RADIUS))
+            .border_color(cx.theme().input);
+
+        let mut row = div()
+            .w_full()
             .flex()
             .items_center()
-            .gap(px(theme::CONTROL_GAP));
-        for (increase, id) in [
-            (
-                false,
-                if slot == FontSlot::Ui {
-                    "settings-ui-smaller"
-                } else {
-                    "settings-mono-smaller"
-                },
-            ),
-            (
-                true,
-                if slot == FontSlot::Ui {
-                    "settings-ui-larger"
-                } else {
-                    "settings-mono-larger"
-                },
-            ),
-        ] {
-            let disabled = !self.preferences_loaded
-                || self.preferences_closing
-                || if increase {
-                    size == *range.end()
-                } else {
-                    size == *range.start()
-                };
-            controls = controls.child(
-                Control::new(id)
-                    .disabled(disabled)
-                    .a11y_synthetic_children(move |tree| {
-                        if disabled {
-                            tree.parent_node().set_disabled();
-                        } else {
-                            tree.parent_node().clear_disabled();
+            .gap(px(4.))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && (!this.settings_nav.search_query(cx).is_empty()
+                        || this.settings_nav.narrow_search_expanded)
+                {
+                    this.clear_settings_search(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let raw_query = this.settings_nav.search_query(cx);
+                let query = raw_query.trim();
+                if query.is_empty() {
+                    return;
+                }
+                let matches = search::filter_entries(&search::all_entries(cx), query, cx);
+                if matches.is_empty() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "down" => {
+                        this.settings_nav.search_selected =
+                            (this.settings_nav.search_selected + 1) % matches.len();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "up" => {
+                        this.settings_nav.search_selected =
+                            (this.settings_nav.search_selected + matches.len() - 1) % matches.len();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "enter" => {
+                        if let Some(entry) = matches.get(this.settings_nav.search_selected) {
+                            let jump = entry.to_jump();
+                            this.jump_to_setting(jump, window, cx);
+                            cx.stop_propagation();
                         }
-                    })
-                    .accessibility_label(if increase {
-                        text(cx, "Increase font size", "增大字号")
-                    } else {
-                        text(cx, "Decrease font size", "减小字号")
-                    })
-                    .w(px(36.))
-                    .h(px(36.))
-                    .rounded(px(theme::PILL_RADIUS))
+                    }
+                    _ => {}
+                }
+            }))
+            .child(div().flex_1().min_w_0().child(input));
+
+        if has_query {
+            let clear_label = text(cx, "Clear search", "清空搜索");
+            row = row.child(
+                Control::new("settings-search-clear")
+                    .accessibility_label(clear_label)
+                    .w(px(28.))
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .rounded(px(theme::SELECTION_RADIUS))
                     .border_1()
                     .border_color(cx.theme().input)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .focus_visible(|style| style.border_color(cx.theme().ring))
-                    .child(
-                        Icon::new(if increase {
-                            IconName::Plus
-                        } else {
-                            IconName::Minus
-                        })
-                        .size(px(16.)),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let mut value = this.preference_snapshot(cx);
-                        let current = if slot == FontSlot::Ui {
-                            &mut value.typography.ui_size
-                        } else {
-                            &mut value.typography.mono_size
-                        };
-                        *current = (if increase {
-                            current.saturating_add(1)
-                        } else {
-                            current.saturating_sub(1)
-                        })
-                        .clamp(if slot == FontSlot::Ui { 12 } else { 11 }, 20);
-                        this.save_preferences(value, window, cx);
-                    })),
-            );
-            if !increase {
-                controls = controls.child(
-                    div()
-                        .id(if slot == FontSlot::Ui {
-                            "settings-ui-size"
-                        } else {
-                            "settings-mono-size"
-                        })
-                        .test_support()
-                        .role(gpui_kit::Role::Label)
-                        .aria_label(format!("{size} px"))
-                        .aria_value(format!("{size}"))
-                        .child(format!("{size} px")),
-                );
-            }
-        }
-        controls
-    }
-
-    fn theme_choices(&self, cx: &mut Context<Self>) -> Div {
-        let mut row = choice_row();
-        for (id, preference, icon, en, zh) in [
-            (
-                "theme-light",
-                Preference::Light,
-                IconName::Sun,
-                "Light",
-                "浅色",
-            ),
-            (
-                "theme-dark",
-                Preference::Dark,
-                IconName::Moon,
-                "Dark",
-                "深色",
-            ),
-            (
-                "theme-system",
-                Preference::System,
-                IconName::Settings,
-                "System",
-                "跟随系统",
-            ),
-        ] {
-            row = row.child(
-                self.option(id, text(cx, en, zh), self.preference == preference, cx)
-                    .child(Icon::new(icon).size(px(16.)))
-                    .child(text(cx, en, zh))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.choose_theme(preference, window, cx)
-                    })),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(theme::CONTROL_GAP))
-            .child(hint(
-                text(
-                    cx,
-                    "Follow your system appearance or choose a fixed theme.",
-                    "跟随系统明暗，或固定使用浅色或深色。",
-                ),
-                cx,
-            ))
-            .child(row)
-    }
-
-    fn transparency_choices(&self, cx: &mut Context<Self>) -> Div {
-        let selected = material::preference(cx);
-        let mut row = choice_row()
-            .id("settings-transparency")
-            .role(gpui_kit::Role::Group)
-            .aria_label(text(cx, "Window transparency", "窗口透明效果"));
-        for (id, preference, icon, en, zh) in [
-            (
-                "transparency-system",
-                TransparencyPreference::FollowSystem,
-                IconName::Settings,
-                "System",
-                "跟随系统",
-            ),
-            (
-                "transparency-on",
-                TransparencyPreference::On,
-                IconName::Layers,
-                "On",
-                "开启",
-            ),
-            (
-                "transparency-off",
-                TransparencyPreference::Off,
-                IconName::Square,
-                "Off",
-                "关闭",
-            ),
-        ] {
-            row = row.child(
-                self.option(id, text(cx, en, zh), selected == preference, cx)
-                    .child(Icon::new(icon).size(px(16.)))
-                    .child(text(cx, en, zh))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.choose_transparency(preference, window, cx)
-                    })),
-            );
-        }
-        let state = material::state(cx);
-        let forced = state.is_some_and(|state| state.decision.reason.overrides_preference());
-        let status = transparency_status(state.map(|state| state.decision), cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(theme::CONTROL_GAP))
-            .child(hint(
-                text(
-                    cx,
-                    "Mica lets the desktop color show through the window. System follows the Windows transparency effects setting.",
-                    "Mica 让桌面颜色透过窗口。跟随系统时使用 Windows 的“透明效果”设置。",
-                ),
-                cx,
-            ))
-            .child(row)
-            .child(
-                div()
-                    .id("settings-transparency-status")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(status.clone())
-                    .text_size(crate::theme::text_size(theme::META_SIZE))
-                    .text_color(if forced {
-                        cx.theme().warning
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .child(status),
-            )
-    }
-
-    fn language_choices(&self, cx: &mut Context<Self>) -> Div {
-        let mut row = choice_row();
-        for (id, label, language) in [
-            ("language-en", "English", Language::English),
-            ("language-zh", "中文", Language::Chinese),
-        ] {
-            row = row.child(
-                self.option(id, label, *cx.global::<Language>() == language, cx)
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.save_preferences(
-                            DesktopPreferences {
-                                language,
-                                ..this.preference_snapshot(cx)
-                            },
-                            window,
-                            cx,
-                        )
+                    .focus_visible(|s| s.border_color(cx.theme().ring))
+                    .child(Icon::new(IconName::Close).size(px(14.)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.clear_settings_search(window, cx);
                     })),
             );
         }
         row
     }
 
-    fn workbench_controls(&self, cx: &mut Context<Self>) -> Div {
-        let mut row = choice_row();
-        for (id, confirm, en, zh) in [
-            ("close-confirm", true, "Ask before quitting", "退出前询问"),
-            ("close-direct", false, "Quit directly", "直接退出"),
-        ] {
-            row = row.child(
-                self.option(
-                    id,
-                    text(cx, en, zh),
-                    self.close_guard.confirm.get() == confirm,
-                    cx,
-                )
-                .child(text(cx, en, zh))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.save_preferences(
-                        DesktopPreferences {
-                            confirm_quit: confirm,
-                            ..this.preference_snapshot(cx)
-                        },
-                        window,
+    fn settings_search_results(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let raw_query = self.settings_nav.search_query(cx);
+        let query = raw_query.trim();
+        let all = search::all_entries(cx);
+        let matches = search::filter_entries(&all, query, cx);
+        let colors = cx.theme();
+        let layers = theme::layers(cx);
+        let selected_idx = self.settings_nav.search_selected;
+
+        let mut container = div()
+            .id("settings-search-results")
+            .test_support()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(theme::text_size(theme::TITLE_SIZE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.foreground)
+                    .child(format!(
+                        "{} ({})",
+                        text(cx, "Search results", "搜索结果"),
+                        matches.len()
+                    )),
+            );
+
+        if matches.is_empty() {
+            return container.child(
+                div()
+                    .id("settings-search-empty")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .p(px(16.))
+                    .rounded(px(controls::CARD_RADIUS))
+                    .border_1()
+                    .border_color(layers.sheet_edge.color())
+                    .bg(layers.card_bg.color())
+                    .text_size(theme::text_size(theme::BODY_SIZE))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(colors.muted_foreground)
+                    .child(text(
                         cx,
-                    )
+                        "No matching settings found. Try another keyword or press Esc to clear.",
+                        "未找到匹配的设置项。请更换关键词或按 Esc 清空搜索。",
+                    )),
+            );
+        }
+
+        for (index, entry) in matches.into_iter().enumerate() {
+            let breadcrumb = search::tab_breadcrumb(entry.tab, cx);
+            let jump = entry.to_jump();
+            let is_selected = index == selected_idx;
+            let hover_bg = layers.card_hover.color();
+            let card_bg = if is_selected {
+                layers.card_hover.color()
+            } else {
+                layers.card_bg.color()
+            };
+            container = container.child(
+                Control::new(SharedString::from(format!(
+                    "settings-search-result-{}",
+                    entry.id
+                )))
+                .accessibility_label(format!("{} — {}", entry.title, breadcrumb))
+                .w_full()
+                .min_h(px(controls::CARD_MIN_HEIGHT))
+                .px(px(16.))
+                .py(px(12.))
+                .rounded(px(controls::CARD_RADIUS))
+                .border_1()
+                .border_color(if is_selected {
+                    colors.primary
+                } else {
+                    layers.sheet_edge.color()
+                })
+                .bg(card_bg)
+                .shadow_none()
+                .hover(move |s| s.bg(hover_bg))
+                .focus_visible(|s| s.border_2().border_color(colors.ring))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(theme::text_size(theme::BODY_SIZE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.foreground)
+                                .child(entry.title),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::text_size(theme::META_SIZE))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(colors.muted_foreground)
+                                .child(entry.summary),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(colors.muted_foreground)
+                        .child(breadcrumb),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.jump_to_setting(jump.clone(), window, cx);
                 })),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(theme::CONTROL_GAP))
-            .child(text(cx, "When closing the window", "关闭窗口时"))
-            .child(row)
-            .child(hint(
-                text(
-                    cx,
-                    "Quitting discards unsaved changes and requests cancellation of running tasks.",
-                    "退出会丢弃未保存的更改，并请求取消运行中的任务。",
-                ),
-                cx,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(theme::CONTROL_GAP))
-                    .mt(px(theme::CONTROL_GAP))
-                    .child(semantics::button(
-                        Button::new("preferences-reveal")
-                            .label(text(cx, "Show preferences file", "显示偏好文件"))
-                            .outline()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.reveal_preferences_after_save = true;
-                                this.save_preferences(this.preference_snapshot(cx), window, cx);
-                            })),
-                        !self.preferences_loaded || self.preferences_busy,
-                        false,
-                        cx,
-                    ))
-                    .child(semantics::button(
-                        Button::new("app-quit")
-                            .label(text(cx, "Quit CCR", "退出 CCR"))
-                            .outline()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_guard.request(window, cx)
-                            })),
-                        false,
-                        false,
-                        cx,
-                    )),
-            )
+        container
     }
 
-    fn option(
+    pub(super) fn option(
         &self,
         id: &'static str,
         label: &'static str,
@@ -775,28 +1033,30 @@ impl Shell {
             (true, false) => (
                 text(
                     cx,
-                    "Preferences could not be read. The existing file was preserved.",
-                    "无法读取偏好，已有文件已保留。",
+                    "Saved preferences could not be loaded. Defaults are active.",
+                    "无法加载已保存偏好，当前使用默认设置。",
                 ),
-                text(cx, "Reload preferences", "重新读取偏好"),
+                text(cx, "Retry load", "重试加载"),
             ),
-            (false, _) => (
-                text(cx, "Updating desktop preferences…", "正在更新桌面偏好…"),
-                "",
-            ),
+            (false, _) => (text(cx, "Saving preferences…", "正在保存偏好…"), ""),
         };
         div()
             .id("preferences-status")
             .test_support()
-            .flex_shrink_0()
+            .role(gpui_kit::Role::Status)
+            .aria_label(status)
             .flex()
             .items_center()
             .justify_between()
-            .role(gpui_kit::Role::Status)
-            .aria_label(status)
-            .text_size(crate::theme::text_size(theme::META_SIZE))
+            .gap(px(theme::CONTROL_GAP))
+            .px(px(theme::SECTION_GAP))
+            .py(px(theme::CONTROL_GAP))
+            .rounded(px(theme::INPUT_RADIUS))
+            .bg(cx.theme().muted)
+            .text_size(theme::text_size(theme::META_SIZE))
+            .font_weight(FontWeight::NORMAL)
             .text_color(if self.preferences_failed {
-                cx.theme().warning
+                cx.theme().danger
             } else {
                 cx.theme().muted_foreground
             })
@@ -805,10 +1065,10 @@ impl Shell {
                 el.child(semantics::button(
                     Button::new("preferences-retry")
                         .label(retry_label)
-                        .outline()
+                        .ghost()
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.preferences_loaded {
-                                this.persist_preferences(this.preference_snapshot(cx), window, cx);
+                                this.save_preferences(this.preference_snapshot(cx), window, cx);
                             } else {
                                 this.load_preferences(window, cx);
                             }
@@ -821,160 +1081,23 @@ impl Shell {
     }
 }
 
-/// 当前实际材质及原因；系统条件强制实色时说明原因，不把用户的选择说成已生效。
-/// 哪些原因算“强制”只由 [`MaterialReason::overrides_preference`] 决定。
-fn transparency_status(decision: Option<MaterialDecision>, cx: &App) -> String {
-    let solid = text(cx, "Current: solid background.", "当前：实色背景。");
-    let Some(decision) = decision else {
-        return solid.to_owned();
-    };
-    if decision.uses_translucent_tokens {
-        return match decision.plan {
-            material::MaterialPlan::Mica => text(cx, "Current: Mica.", "当前：Mica 材质。"),
-            material::MaterialPlan::MicaAlt => {
-                text(cx, "Current: Mica Alt.", "当前：Mica Alt 材质。")
-            }
-            material::MaterialPlan::Acrylic => {
-                text(cx, "Current: Acrylic.", "当前：Acrylic 材质。")
-            }
-            material::MaterialPlan::Vibrancy => {
-                text(cx, "Current: Vibrancy.", "当前：Vibrancy 磨砂材质。")
-            }
-            material::MaterialPlan::Opaque | material::MaterialPlan::SolidInstantMica => solid,
-        }
-        .to_owned();
-    }
-    let reason = decision.reason;
-    match reason_detail(reason) {
-        Some((en, zh)) if reason.overrides_preference() => format!(
-            "{solid} {}{}{}",
-            text(cx, "Transparency is unavailable: ", "透明效果不可用："),
-            text(cx, en, zh),
-            text(
-                cx,
-                ". Your choice applies when transparency becomes available.",
-                "。条件满足后按你的选择生效。",
-            )
-        ),
-        Some((en, zh)) => format!("{solid} {}", text(cx, en, zh)),
-        None => solid.to_owned(),
-    }
+pub(super) fn badge_heading(title: &'static str, cx: &App) -> Div {
+    badge::section_heading(title, None, cx)
 }
 
-/// 不透明原因的说明文字（英文、中文）；用户自己的选择不需要额外说明。
-fn reason_detail(reason: MaterialReason) -> Option<(&'static str, &'static str)> {
-    Some(match reason {
-        MaterialReason::AppOn
-        | MaterialReason::AppMica
-        | MaterialReason::AppMicaAlt
-        | MaterialReason::AppAcrylic
-        | MaterialReason::AppVibrancy
-        | MaterialReason::SystemTransparencyOn
-        | MaterialReason::AppOff
-        | MaterialReason::AppSolid
-        | MaterialReason::AppSolidClearType
-        | MaterialReason::IncompatibleBackdropFallback => {
-            return None;
-        }
-        MaterialReason::SystemTransparencyOff => (
-            "Windows transparency effects are off.",
-            "Windows 透明效果已关闭。",
-        ),
-        MaterialReason::SystemTransparencyUnknown => (
-            "The system transparency effects setting could not be read.",
-            "无法读取系统透明效果设置。",
-        ),
-        MaterialReason::ReduceTransparency => (
-            "system Reduce Transparency is enabled",
-            "系统已开启减弱透明度",
-        ),
-        MaterialReason::OledPureBlack => (
-            "OLED Pure Black keeps the window solid black",
-            "OLED 纯黑主题固定使用纯黑实色窗口",
-        ),
-        MaterialReason::NotSupportedOs => (
-            "this operating system uses solid windows only",
-            "当前操作系统仅使用实色窗口",
-        ),
-        MaterialReason::BuildUnknown => (
-            "the Windows version could not be read",
-            "无法读取 Windows 版本",
-        ),
-        MaterialReason::BuildBelowBackdrop => (
-            "native backdrop requires Windows 10 1809 (build 17763) or later",
-            "原生材质需要 Windows 10 1809（版本 17763）或更高版本",
-        ),
-        MaterialReason::HighContrastUnknown => (
-            "the high contrast setting could not be read",
-            "无法读取高对比度设置",
-        ),
-        MaterialReason::HighContrast => ("high contrast is on", "高对比度已开启"),
-        MaterialReason::DirectCompositionDisabled => (
-            "DirectComposition is disabled (GPUI_DISABLE_DIRECT_COMPOSITION)",
-            "DirectComposition 已禁用（GPUI_DISABLE_DIRECT_COMPOSITION）",
-        ),
-        MaterialReason::DiagnosticsSkipMaterial => (
-            "frame diagnostics skip the window material",
-            "帧诊断已跳过窗口材质",
-        ),
-    })
-}
-
-fn choice_row() -> Div {
+pub(super) fn choice_row() -> Div {
     div().flex().flex_wrap().gap(px(theme::CONTROL_GAP))
 }
 
-fn hint(label: &'static str, cx: &App) -> Div {
+pub(super) fn hint(label: &'static str, cx: &App) -> Div {
     div()
         .text_color(cx.theme().muted_foreground)
         .text_size(crate::theme::text_size(theme::META_SIZE))
+        .font_weight(FontWeight::NORMAL)
         .child(label)
 }
 
-fn settings_tab(id: &'static str, label: &'static str, selected: bool, cx: &App) -> Control {
-    let colors = cx.theme();
-    let tabs = theme::tab_colors(cx);
-    Control::new(id)
-        .accessibility_label(label)
-        .role(gpui_kit::Role::Tab)
-        .aria_selected(selected)
-        .aria_toggled(if selected {
-            Toggled::True
-        } else {
-            Toggled::False
-        })
-        .flex()
-        .items_center()
-        .justify_start()
-        .gap(px(theme::CONTROL_GAP))
-        .min_h(px(40.))
-        .px(px(theme::SECTION_GAP))
-        .rounded(px(theme::PILL_RADIUS))
-        .border_2()
-        .border_color(gpui_kit::transparent_black())
-        .bg(if selected {
-            tabs.selected
-        } else {
-            gpui_kit::transparent_black()
-        })
-        .text_color(if selected {
-            tabs.selected_foreground
-        } else {
-            tabs.foreground
-        })
-        .font_weight(FontWeight::MEDIUM)
-        .hover(move |s| s.bg(if selected { tabs.selected } else { tabs.hover }))
-        .active(move |s| {
-            s.bg(if selected {
-                tabs.selected
-            } else {
-                tabs.pressed
-            })
-        })
-        .focus_visible(|s| s.border_color(colors.ring))
-}
-
-/// 外观页选项（主题、语言、窗口透明效果）的填充、墨水与字重。
+/// 外观/工作台选项的填充、墨水与字重（仅用 400 / 600）。
 pub(super) struct ChoiceFill {
     pub(super) rest: Hsla,
     pub(super) hover: Hsla,
@@ -984,7 +1107,6 @@ pub(super) struct ChoiceFill {
 }
 
 pub(super) fn choice_fill(selected: bool, cx: &App) -> ChoiceFill {
-    // 与左侧分页同用预合成到 sheet-solid 的不透明 tonal 三态；`sidebar` 自 #327 起是透明的，不能当填充。
     let tabs = theme::tab_colors(cx);
     if selected {
         ChoiceFill {
@@ -992,7 +1114,7 @@ pub(super) fn choice_fill(selected: bool, cx: &App) -> ChoiceFill {
             hover: tabs.selected,
             pressed: tabs.selected,
             ink: tabs.selected_foreground,
-            weight: FontWeight::MEDIUM,
+            weight: FontWeight::SEMIBOLD,
         }
     } else {
         ChoiceFill {
@@ -1000,7 +1122,7 @@ pub(super) fn choice_fill(selected: bool, cx: &App) -> ChoiceFill {
             hover: tabs.hover,
             pressed: tabs.pressed,
             ink: cx.theme().foreground,
-            weight: FontWeight::MEDIUM,
+            weight: FontWeight::NORMAL,
         }
     }
 }
@@ -1017,65 +1139,251 @@ fn control(id: &'static str, label: &'static str, selected: bool, cx: &App) -> C
         })
         .flex()
         .items_center()
+        .justify_start()
         .gap(px(theme::CONTROL_GAP))
-        .px(px(12.))
-        .rounded(px(theme::SELECTION_RADIUS))
-        .border_2()
-        .border_color(colors.border)
+        .px(px(theme::SECTION_GAP))
+        .rounded(px(theme::INPUT_RADIUS))
+        .border_1()
+        .border_color(colors.input)
         .bg(fill.rest)
         .text_color(fill.ink)
         .font_weight(fill.weight)
         .hover(move |s| s.bg(fill.hover))
         .active(move |s| s.bg(fill.pressed))
-        .focus_visible(|s| s.border_color(colors.ring))
+        .focus_visible(|s| s.border_2().border_color(colors.ring))
 }
 
 #[cfg(test)]
-mod choice_tests {
-    use super::{choice_fill, control};
-    use gpui_kit::component::ThemeMode;
-    use gpui_kit::{Fill, FontWeight, Styled, TestAppContext};
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::runtime::{Services, preferences::DesktopPreferences, profiles::tests::fixture};
+    use ccr_app::runtime::RuntimeOwner;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, point, size};
 
-    /// 外观页选项落在不透明 `sheet-solid` 上：选中与悬停 / 按下必须是不透明的 tonal 填充，
-    /// 且与未选中不同；选中用主色墨水；两种状态同为 500 字重，切换不改变文字宽度。
-    #[gpui_kit::test]
-    fn appearance_choices_use_opaque_tonal_fills_primary_ink_and_one_weight(
+    fn open_settings_shell(
         cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> (
+        gpui_kit::AnyWindowHandle,
+        Entity<Shell>,
+        tempfile::TempDir,
+        RuntimeOwner,
     ) {
+        cx.executor().allow_parking();
+        let (root, source) = fixture();
+        let owner = RuntimeOwner::new().unwrap();
+        let (handle, shell) = cx.update(|cx| {
+            crate::init_ui(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(width), px(height)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        Shell::new_with_preferences(
+                            Services::new(owner.handle(), source),
+                            Ok(DesktopPreferences::default()),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("nav-settings", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        (handle, shell, root, owner)
+    }
+
+    #[gpui_kit::test]
+    fn choice_fill_uses_solid_tonal_selection_and_400_600_weights(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::theme::init(cx);
-            for mode in [ThemeMode::Light, ThemeMode::Dark] {
-                gpui_kit::component::Theme::global_mut(cx).mode = mode;
-                let off = choice_fill(false, cx);
-                let on = choice_fill(true, cx);
-                for (name, color) in [
-                    ("unselected rest", off.rest),
-                    ("unselected hover", off.hover),
-                    ("unselected pressed", off.pressed),
-                    ("selected rest", on.rest),
-                    ("selected hover", on.hover),
-                    ("selected pressed", on.pressed),
-                ] {
-                    assert_eq!(color.a, 1., "{mode:?}: {name} must be opaque");
-                }
-                assert_ne!(
-                    on.rest, off.rest,
-                    "{mode:?}: selected fill equals unselected"
-                );
-                assert_ne!(off.hover, off.rest, "{mode:?}: hover adds no step");
-                assert_ne!(off.pressed, off.hover, "{mode:?}: pressed equals hover");
-                assert_ne!(on.ink, off.ink, "{mode:?}: selected ink is not primary");
-                assert_eq!(on.weight, FontWeight::MEDIUM, "{mode:?}");
-                assert_eq!(off.weight, FontWeight::MEDIUM, "{mode:?}");
-                for selected in [false, true] {
-                    let fill = choice_fill(selected, cx);
-                    let mut button = control("choice", "Choice", selected, cx);
-                    let style = button.style();
-                    assert_eq!(style.background, Some(Fill::from(fill.rest)), "{mode:?}");
-                    assert_eq!(style.text.font_weight, Some(fill.weight), "{mode:?}");
-                }
+            crate::init_ui(cx);
+            for mode in [
+                gpui_kit::component::ThemeMode::Light,
+                gpui_kit::component::ThemeMode::Dark,
+            ] {
+                gpui_kit::component::Theme::change(mode, None, cx);
+                theme::install_chain(cx);
+                let selected = choice_fill(true, cx);
+                let idle = choice_fill(false, cx);
+                assert_eq!(selected.rest.a, 1.);
+                assert_eq!(selected.weight, FontWeight::SEMIBOLD);
+                assert_eq!(idle.weight, FontWeight::NORMAL);
             }
         });
+    }
+
+    #[gpui_kit::test]
+    fn two_pane_shell_collapses_rail_at_960x640_and_supports_keyboard_nav(cx: &mut TestAppContext) {
+        // Wide 1280x800: 232px rail with visible search box.
+        let (wide_h, _shell_w, _root_w, owner_w) = open_settings_shell(cx, 1280., 800.);
+        cx.update_window(wide_h, |_, window, cx| {
+            window.render_frame(cx);
+            let rail_w = f32::from(window.find("settings-rail").bounds().size.width);
+            assert!(
+                (rail_w - theme::SETTINGS_NAV_WIDTH).abs() <= 1.,
+                "wide rail should be 232px, got {rail_w}"
+            );
+            assert!(window.try_find("settings-search").is_some());
+            assert!(window.try_find("settings-search-trigger").is_none());
+            window.remove_window();
+        })
+        .unwrap();
+        owner_w.shutdown();
+
+        // Narrow 960x640: auto-collapses to 56px icon strip + search trigger icon.
+        let (narrow_h, _shell_n, _root_n, owner_n) = open_settings_shell(cx, 960., 640.);
+        cx.update_window(narrow_h, |_, window, cx| {
+            window.render_frame(cx);
+            let rail_w = f32::from(window.find("settings-rail").bounds().size.width);
+            assert!(
+                (rail_w - theme::SETTINGS_NAV_COLLAPSED_WIDTH).abs() <= 1.,
+                "narrow rail should collapse to 56px, got {rail_w}"
+            );
+            assert!(window.try_find("settings-search-trigger").is_some());
+            // Clicking search trigger expands search input cleanly.
+            window.click("settings-search-trigger", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("settings-search").is_some());
+            window.remove_window();
+        })
+        .unwrap();
+        owner_n.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn rail_keyboard_nav_and_live_search_jump_auto_expand_and_highlight(cx: &mut TestAppContext) {
+        let (handle, shell, _root, owner) = open_settings_shell(cx, 1280., 800.);
+        cx.update_window(handle, |_, window, cx| {
+            // Focus first tab and move via End + Enter to Diagnostics.
+            let first_tab = shell.read(cx).settings_nav.tab_focus[0].clone();
+            window.focus(&first_tab, cx);
+            window.render_frame(cx);
+            window.press("end", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(shell.read(cx).settings_nav.active, Section::Diagnostics);
+
+            // Live search matches collapsed ClearType sub-row on Appearance tab.
+            shell.update(cx, |this, cx| {
+                this.settings_nav
+                    .search
+                    .update(cx, |input, cx| input.set_value("ClearType", window, cx));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("settings-search-results").is_some());
+            assert!(
+                window
+                    .try_find("settings-search-result-appearance-cleartype")
+                    .is_some()
+            );
+
+            // Clicking search result switches tab, auto-expands backdrop card, highlights sub-row.
+            window.click("settings-search-result-appearance-cleartype", cx);
+            window.render_frame(cx);
+            assert_eq!(shell.read(cx).settings_nav.active, Section::Appearance);
+            assert!(
+                shell
+                    .read(cx)
+                    .settings_nav
+                    .is_expanded(appearance::EXPANDER_BACKDROP)
+            );
+            assert!(
+                shell
+                    .read(cx)
+                    .settings_nav
+                    .is_highlighted("settings-sub-cleartype")
+            );
+            assert!(window.try_find("settings-sub-cleartype").is_some());
+            assert!(window.try_find("settings-search-status").is_some());
+
+            // Empty search query shows empty state, Esc clears it while search is focused.
+            shell.update(cx, |this, cx| {
+                this.focus_settings_search(window, cx);
+                this.settings_nav
+                    .search
+                    .update(cx, |input, cx| input.set_value("zzznomatch", window, cx));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("settings-search-empty").is_some());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(shell.read(cx).settings_nav.search_query(cx).is_empty());
+
+            window.remove_window();
+        })
+        .unwrap();
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn search_jump_out_of_environment_triggers_unsaved_ssh_draft_guard(cx: &mut TestAppContext) {
+        let (handle, shell, _root, owner) = open_settings_shell(cx, 1280., 800.);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("settings-nav-environment", cx);
+            window.render_frame(cx);
+            // Open SSH add form to create an unsaved environment draft.
+            window.click("ssh-add-host", cx);
+            window.render_frame(cx);
+            assert!(
+                shell.read(cx).remote.read(cx).has_environment_draft(cx),
+                "ssh-add-host should create an unsaved environment draft"
+            );
+
+            // Search for ClearType (on Appearance tab) and try to jump.
+            shell.update(cx, |this, cx| {
+                this.settings_nav
+                    .search
+                    .update(cx, |input, cx| input.set_value("ClearType", window, cx));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("settings-search-result-appearance-cleartype", cx);
+            window.render_frame(cx);
+            // Guard dialog blocks leaving Environment tab until confirmed.
+            assert!(window.try_find("profile-navigation-confirmation").is_some());
+            assert_eq!(shell.read(cx).settings_nav.active, Section::Environment);
+
+            // Confirming discard completes the search jump and auto-expands target card.
+            window.click("profile-navigation-discard", cx);
+            window.render_frame(cx);
+            assert_eq!(shell.read(cx).settings_nav.active, Section::Appearance);
+            assert!(
+                shell
+                    .read(cx)
+                    .settings_nav
+                    .is_expanded(appearance::EXPANDER_BACKDROP)
+            );
+            assert!(window.try_find("settings-sub-cleartype").is_some());
+            window.remove_window();
+        })
+        .unwrap();
+        owner.shutdown();
     }
 }

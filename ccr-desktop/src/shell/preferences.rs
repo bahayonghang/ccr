@@ -241,4 +241,72 @@ impl Shell {
             cx,
         );
     }
+
+    #[allow(dead_code)]
+    pub(super) fn choose_backdrop(
+        &mut self,
+        backdrop: Option<material::BackdropPreference>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut value = self.preference_snapshot(cx);
+        value.backdrop = backdrop;
+        // 显式选择非实色材质时，若之前旧开关为 Off，则切回 FollowSystem 以让新选择生效。
+        if backdrop.is_some_and(|b| b != material::BackdropPreference::Solid)
+            && value.transparency == TransparencyPreference::Off
+        {
+            value.transparency = TransparencyPreference::FollowSystem;
+        }
+        self.save_preferences(value, window, cx);
+    }
+
+    pub(super) fn choose_solid_cleartype(
+        &mut self,
+        solid_cleartype: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_preferences(
+            DesktopPreferences {
+                solid_cleartype,
+                ..self.preference_snapshot(cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn choose_accent_preset(
+        &mut self,
+        accent_preset: theme::AccentPreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_preferences(
+            DesktopPreferences {
+                accent_preset,
+                ..self.preference_snapshot(cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn choose_accent_follow_os(
+        &mut self,
+        accent_follow_os: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_preferences(
+            DesktopPreferences {
+                accent_follow_os,
+                ..self.preference_snapshot(cx)
+            },
+            window,
+            cx,
+        );
+    }
 }
