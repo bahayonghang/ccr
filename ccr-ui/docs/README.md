@@ -19,7 +19,6 @@ Do not add new `plans/`, `spark/`, `superpowers/`, or `artifacts/` directories b
 
 ## Source Of Truth
 
-- Repository navigation: [`code_map.md`](../code_map.md)
 - Scoped contribution rules: [`AGENTS.md`](../AGENTS.md)
 - Routes and module registration: [`src/shell/router.tsx`](../src/shell/router.tsx)
 - Frontend API boundary: [`src/api/index.ts`](../src/api/index.ts)

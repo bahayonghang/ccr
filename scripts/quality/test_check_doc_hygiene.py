@@ -47,10 +47,14 @@ class DocHygieneTests(unittest.TestCase):
             ui = root / "ccr-ui"
             ui.mkdir()
             (ui / "PRODUCT.md").write_text("# Stale\n", encoding="utf-8")
+            (root / "code_map.md").write_text("# Map\n", encoding="utf-8")
+            (ui / ".tmp-probe.mjs").write_text("console.log('tmp')\n", encoding="utf-8")
             failures = check_doc_hygiene(root)
             self.assertTrue(any("DH002" in f and "HANDOFF-temp.md" in f for f in failures))
             self.assertTrue(any("DH002" in f and "TODO.md" in f for f in failures))
             self.assertTrue(any("DH002" in f and "ccr-ui/PRODUCT.md" in f for f in failures))
+            self.assertTrue(any("DH002" in f and "code_map.md" in f for f in failures))
+            self.assertTrue(any("DH002" in f and "ccr-ui/.tmp-probe.mjs" in f for f in failures))
 
     def test_guidance_ceiling_exceeded_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

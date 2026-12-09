@@ -32,8 +32,6 @@ ACTIVE_LINK_GLOBS: tuple[str, ...] = (
     "README_CN.md",
     "AGENTS.md",
     "*/AGENTS.md",
-    "code_map.md",
-    "*/code_map.md",
     ".github/**/*.md",
     "ccr-desktop/*.md",
     "ccr-ui/README*.md",
@@ -56,6 +54,9 @@ BANNED_RESIDUE_GLOBS: tuple[tuple[str, str], ...] = (
     ("ccr-ui/design-system/ccr-skill-hub/**", "retired ccr-skill-hub design system contradicting DESIGN.md"),
     ("ccr-ui/PRODUCT.md", "retired PRODUCT.md contradicting DESIGN.md"),
     (".trellis/research/*next-session-prompt*.md", "one-off next-session prompt"),
+    ("code_map.md", "retired root directory-layout restatement"),
+    ("*/code_map.md", "retired subsystem directory-layout restatement"),
+    ("ccr-ui/.tmp-*.mjs", "temporary local UI probe script"),
 )
 
 # Byte ceilings ratcheted down after approved instruction pruning (CRLF-safe).

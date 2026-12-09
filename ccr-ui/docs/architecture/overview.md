@@ -1,6 +1,6 @@
 # CCR UI Architecture Overview
 
-This document describes stable ownership boundaries. Use the [code map](../../code_map.md) for file-level navigation and the [published documentation](../../../docs/) for user-facing behavior.
+This document describes stable ownership boundaries. Use the [published documentation](../../../docs/) for user-facing behavior.
 
 ## Runtime Shape
 
