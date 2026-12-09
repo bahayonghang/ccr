@@ -340,11 +340,38 @@ export default [
       'no-restricted-imports': [
         'error',
         {
+          paths: [
+            {
+              name: 'vue',
+              message:
+                'ccr-ui uses React 19 + TanStack Query + Zustand + Tauri invoke; Vue imports are forbidden',
+            },
+            {
+              name: 'pinia',
+              message:
+                'ccr-ui uses React 19 + TanStack Query + Zustand + Tauri invoke; Pinia imports are forbidden',
+            },
+            {
+              name: 'vue-router',
+              message:
+                'ccr-ui uses React 19 + React Router; vue-router imports are forbidden',
+            },
+            {
+              name: 'axios',
+              message:
+                'ccr-ui uses Tauri invoke APIs; axios imports are forbidden',
+            },
+          ],
           patterns: [
             {
               group: ['**/api/tauri', '**/api/tauri.*'],
               message:
                 '冻结门面：禁止直接导入 src/api/tauri.ts，请从 "@/api" 或 "@/api/domains/<domain>" 导入',
+            },
+            {
+              group: ['vue/*', 'pinia/*', 'vue-router/*', 'axios/*'],
+              message:
+                'ccr-ui uses React 19 + TanStack Query + Zustand + Tauri invoke; Vue/Pinia/Axios imports are forbidden',
             },
           ],
         },

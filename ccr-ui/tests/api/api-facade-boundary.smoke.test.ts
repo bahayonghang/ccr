@@ -129,4 +129,28 @@ describe('API facade boundary', () => {
 
     expect(violations, 'manifest-typed commands must be invoked through generated clients').toEqual([])
   })
+
+  it('registers every frontend invoke() command in command-manifest.json', async () => {
+    const manifest = JSON.parse(
+      await readFile('src/api/generated/command-manifest.json', 'utf8'),
+    ) as { commands: Array<{ id: string }> }
+    const registeredCommands = new Set(manifest.commands.map((command) => command.id))
+    const files = await walkSourceFiles('src/api')
+    const unregistered: string[] = []
+
+    for (const file of files) {
+      const posixPath = toPosix(file)
+      const commands = extractInvokeCommands(await readFile(file, 'utf8'))
+      for (const command of commands) {
+        if (!registeredCommands.has(command)) {
+          unregistered.push(`${posixPath}:${command}`)
+        }
+      }
+    }
+
+    expect(
+      unregistered,
+      'Every frontend invoke() command under src/api/ must exist in command-manifest.json (F - H == ∅)',
+    ).toEqual([])
+  })
 })
