@@ -153,4 +153,18 @@ describe('API facade boundary', () => {
       'Every frontend invoke() command under src/api/ must exist in command-manifest.json (F - H == ∅)',
     ).toEqual([])
   })
+
+  it('freezes legacy exports in src/api/runtime/system.ts so new wrappers live in src/api/domains/*', async () => {
+    const source = await readFile('src/api/runtime/system.ts', 'utf8')
+    const code = stripTypeScriptComments(source)
+    const exportedValues = Array.from(
+      code.matchAll(/\bexport\s+(?:const|function|async\s+function)\s+([A-Za-z0-9_]+)/g),
+      (match) => match[1],
+    )
+
+    expect(
+      exportedValues,
+      'src/api/runtime/system.ts is a legacy compatibility layer; add new business API wrappers in src/api/domains/*',
+    ).toEqual(['getSystemInfo', 'healthCheck', 'getCliVersions', 'getCliVersion'])
+  })
 })
