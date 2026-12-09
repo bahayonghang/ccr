@@ -98,16 +98,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let material_request = value.material_request();
         self.preference = value.theme;
+        self.accent_preset = value.accent_preset;
+        self.accent_follow_os = value.accent_follow_os;
         self.settings_nav.active = value.settings_tab;
         self.typography = value.typography;
         self.close_guard.confirm.set(value.confirm_quit);
         cx.set_global(value.language);
+        theme::set_accent_preference(value.accent_preset, value.accent_follow_os, cx);
         theme::apply(value.theme, window, cx);
         // 只在解析结果变化时切换窗口背景；重装 token 链后再恢复字体与字号。
-        material::refresh(value.transparency, window, cx);
+        material::refresh(material_request, window, cx);
         theme::apply_typography(&self.typography, cx);
-        self.settings_nav.sync_fonts(cx);
+        self.settings_nav.sync_fonts(window, cx);
         // Menu labels follow the same language owner as the window.
         cx.set_menus(vec![gpui_kit::Menu::new("CCR").items([
             gpui_kit::MenuItem::action(text(cx, "Quit CCR", "退出 CCR"), close::Quit),
@@ -166,11 +170,16 @@ impl Shell {
     }
 
     pub(super) fn preference_snapshot(&self, cx: &Context<Self>) -> DesktopPreferences {
+        let current_material = material::request(cx);
         DesktopPreferences {
             settings_tab: self.settings_nav.active,
             environment: self.active_environment.id.clone(),
             theme: self.preference,
-            transparency: material::preference(cx),
+            transparency: current_material.transparency,
+            backdrop: current_material.backdrop,
+            solid_cleartype: current_material.solid_cleartype,
+            accent_preset: self.accent_preset,
+            accent_follow_os: self.accent_follow_os,
             language: *cx.global::<Language>(),
             confirm_quit: self.close_guard.confirm.get(),
             window: self.window_placement,
@@ -194,15 +203,22 @@ impl Shell {
         );
     }
 
-    /// 窗口激活或系统设置变化后重新查询高对比度与系统透明效果，并按当前偏好重新解析。
+    /// 窗口激活或系统设置变化后重新查询高对比度、系统透明效果与系统强调色，并按当前偏好重新解析。
     pub(super) fn requery_material(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let before = material::state(cx);
-        material::refresh(material::preference(cx), window, cx);
+        let before_accent = theme::accent_resolution(cx);
+        material::refresh(material::request(cx), window, cx);
+        theme::refresh_os_accent(cx);
         let after = material::state(cx);
-        if after == before {
+        let after_accent = theme::accent_resolution(cx);
+        if after == before && after_accent == before_accent {
             return;
         }
-        if before.map(|state| state.decision.plan) != after.map(|state| state.decision.plan) {
+        if before.map(|state| state.decision.uses_translucent_tokens)
+            != after.map(|state| state.decision.uses_translucent_tokens)
+            || before.map(|state| state.decision.plan) != after.map(|state| state.decision.plan)
+            || after_accent != before_accent
+        {
             // token 链重装会写回默认字体与字号。
             theme::apply_typography(&self.typography, cx);
         }
@@ -219,6 +235,71 @@ impl Shell {
         self.save_preferences(
             DesktopPreferences {
                 theme: preference,
+                ..self.preference_snapshot(cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn choose_backdrop(
+        &mut self,
+        backdrop: Option<material::BackdropPreference>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut value = self.preference_snapshot(cx);
+        value.backdrop = backdrop;
+        // 显式选择非实色材质时，若之前旧开关为 Off，则切回 FollowSystem 以让新选择生效。
+        if backdrop.is_some_and(|b| b != material::BackdropPreference::Solid)
+            && value.transparency == TransparencyPreference::Off
+        {
+            value.transparency = TransparencyPreference::FollowSystem;
+        }
+        self.save_preferences(value, window, cx);
+    }
+
+    pub(super) fn choose_solid_cleartype(
+        &mut self,
+        solid_cleartype: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_preferences(
+            DesktopPreferences {
+                solid_cleartype,
+                ..self.preference_snapshot(cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn choose_accent_preset(
+        &mut self,
+        accent_preset: theme::AccentPreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_preferences(
+            DesktopPreferences {
+                accent_preset,
+                ..self.preference_snapshot(cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn choose_accent_follow_os(
+        &mut self,
+        accent_follow_os: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_preferences(
+            DesktopPreferences {
+                accent_follow_os,
                 ..self.preference_snapshot(cx)
             },
             window,

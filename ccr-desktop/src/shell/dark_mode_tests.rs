@@ -111,7 +111,7 @@ fn shell_writes_the_app_mode_before_the_first_frame_and_at_every_moment(cx: &mut
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window
-                    .try_find("theme-light")
+                    .try_find("settings-theme-select")
                     .is_some_and(|node| node.disabled() != Some(true))
             })
             .unwrap();
@@ -126,10 +126,17 @@ fn shell_writes_the_app_mode_before_the_first_frame_and_at_every_moment(cx: &mut
     for (id, dark) in [
         ("theme-light", false),
         ("theme-dark", true),
+        ("theme-black", true),
         ("theme-system", false),
     ] {
-        cx.update_window(handle, |_, window, cx| window.click(id, cx))
-            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.click("settings-theme-select", cx);
+            window.render_frame(cx);
+            drain(&log);
+            window.click(id, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
         let writes = drain(&log);
         assert_eq!(
             writes.last(),
@@ -151,4 +158,83 @@ fn shell_writes_the_app_mode_before_the_first_frame_and_at_every_moment(cx: &mut
             write(Moment::AfterSystemAppearance, false),
         ]
     );
+}
+
+/// OLED 纯黑主题（`Preference::Black`）同样在四个时机无条件写入深色标志 `1`。
+#[gpui_kit::test]
+fn oled_pure_black_writes_dark_flag_at_all_four_moments(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, source) = fixture();
+    let owner = RuntimeOwner::new().unwrap();
+    let log: Log = Rc::default();
+    let sink = log.clone();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        install_sink(
+            move |_, write| {
+                sink.borrow_mut().push(write);
+                Ok(())
+            },
+            cx,
+        );
+    });
+    let preferences = DesktopPreferences {
+        theme: Preference::Black,
+        ..Default::default()
+    };
+    let before_first_frame: Log = Rc::default();
+    let snapshot = before_first_frame.clone();
+    let recorded = log.clone();
+    let (handle, shell) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let shell = cx.new(|cx| {
+                Shell::new_with_preferences(
+                    Services::new(owner.handle(), source),
+                    Ok(preferences),
+                    window,
+                    cx,
+                )
+            });
+            *snapshot.borrow_mut() = recorded.borrow().clone();
+            shell
+        })
+        .unwrap()
+    });
+    assert_eq!(
+        before_first_frame.borrow().last(),
+        Some(&write(Moment::ThemeApplied, true)),
+        "OLED must write dark=true before first frame"
+    );
+    assert_eq!(
+        cx.update(|cx| crate::theme::color_scheme(cx)),
+        crate::theme::ColorScheme::Oled
+    );
+    cx.run_until_parked();
+    drain(&log);
+
+    cx.simulate_window_decorations_change(handle, Decorations::Server);
+    cx.run_until_parked();
+    assert_eq!(
+        drain(&log),
+        [
+            write(Moment::SystemAppearance, true),
+            write(Moment::AfterSystemAppearance, true),
+        ]
+    );
+
+    let mut visual = gpui_kit::VisualTestContext::from_window(handle, cx);
+    visual.deactivate_window();
+    drain(&log);
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    assert_eq!(drain(&log), [write(Moment::Activation, true)]);
+
+    let notifier = shell.read_with(cx, |shell, _| shell._system_settings.notifier());
+    notifier.notify();
+    cx.run_until_parked();
+    assert_eq!(drain(&log), [write(Moment::SettingsChange, true)]);
+
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    owner.shutdown();
 }

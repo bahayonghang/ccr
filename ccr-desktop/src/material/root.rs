@@ -1,4 +1,4 @@
-//! 根节点底色插件：Mica 时透明让窗口材质透出，不透明时铺实色 `window-bg`。
+//! 根节点底色插件：半透明材质时透明让窗口背板透出，不透明/实色时铺实色 `window-bg`。
 
 use gpui_kit::base::RootPlugin;
 use gpui_kit::{
@@ -6,7 +6,7 @@ use gpui_kit::{
     div,
 };
 
-use super::{MaterialPlan, plan};
+use super::plan;
 
 /// Root fill that follows the installed material plan.
 pub(super) struct MaterialRoot;
@@ -26,9 +26,10 @@ impl Render for MaterialRoot {
 impl RootPlugin for MaterialRoot {
     fn style(&self, surface: &mut Stateful<Div>, _window: &mut Window, cx: &mut App) {
         // 晚于 Kit WindowState 注册，因此覆盖其 tokens.background 底色。
-        let fill = match plan(cx) {
-            MaterialPlan::Mica => gpui_kit::transparent_black(),
-            MaterialPlan::Opaque => crate::theme::layers(cx).window_bg.color(),
+        let fill = if plan(cx).uses_transparent_root() {
+            gpui_kit::transparent_black()
+        } else {
+            crate::theme::layers(cx).window_bg.color()
         };
         surface.style().refine(&StyleRefinement::default().bg(fill));
     }

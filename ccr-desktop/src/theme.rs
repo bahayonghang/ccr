@@ -1,9 +1,10 @@
 //! The single native semantic token mapping from DESIGN.md.
+pub mod accent;
 pub mod dark_mode;
 pub mod platform_card;
 use crate::material::MaterialPlan;
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Pixels, Window, px, rgb};
+use gpui_kit::{App, Global, Hsla, Pixels, Window, px, rgb};
 
 pub const WINDOW_WIDTH: f32 = 1280.;
 pub const WINDOW_HEIGHT: f32 = 800.;
@@ -75,7 +76,14 @@ pub const HEATMAP_LABEL_WIDTH: f32 = 28.;
 pub const DISTRIBUTION_HEIGHT: f32 = 160.;
 /// 排行行高：8 行时与分布面板大致等高，不用列表页的 36px。
 pub const OVERVIEW_LEADER_ROW_HEIGHT: f32 = 28.;
-pub const SETTINGS_NAV_WIDTH: f32 = 176.;
+/// Settings left navigation rail width in wide viewports (`232px`).
+pub const SETTINGS_NAV_WIDTH: f32 = 232.;
+/// Settings collapsed icon-only rail width in narrow viewports (`56px`).
+pub const SETTINGS_NAV_COLLAPSED_WIDTH: f32 = 56.;
+/// Settings split-pane width threshold (`<= 760px` collapses rail to icon strip).
+pub const SETTINGS_NARROW_THRESHOLD: f32 = 760.;
+/// Maximum readable width of the right-hand Settings card canvas (`980px`).
+pub const SETTINGS_CONTENT_MAX_WIDTH: f32 = 980.;
 
 /// One process-local directory shared by the default resolver and both pickers.
 pub struct FontCatalog(pub Vec<String>);
@@ -216,20 +224,52 @@ pub struct Layers {
     pub sheet: Tint,
     pub layer_strong: Tint,
     pub well: Tint,
+    pub card_bg: Tint,
+    pub card_hover: Tint,
     pub control_face: Tint,
     pub hover: Tint,
+    pub nav_selection: Tint,
     pub press: Tint,
     pub flyout: Tint,
     pub tip: Tint,
     pub sheet_solid: Tint,
     pub scrim: Tint,
     pub sheet_edge: Tint,
+    pub divider: Tint,
     pub stroke_strong: Tint,
     pub control_edge: Tint,
 }
 
+/// Effective colour scheme (Light, Dark, or OLED pure black).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorScheme {
+    #[default]
+    Light,
+    Dark,
+    Oled,
+}
+
+impl ColorScheme {
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Self::Dark | Self::Oled)
+    }
+
+    pub const fn is_oled(self) -> bool {
+        matches!(self, Self::Oled)
+    }
+
+    pub const fn theme_mode(self) -> ThemeMode {
+        if self.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        }
+    }
+}
+
 const LIGHT_WINDOW_BG: u32 = 0xf3f3f3;
 const DARK_WINDOW_BG: u32 = 0x202020;
+const OLED_WINDOW_BG: u32 = 0x000000;
 
 /// Modal scrim: black 0.30 pre-composited onto `window-bg`, opaque in both
 /// chains so the wallpaper never shows behind a dialog (#324 §6).
@@ -248,14 +288,18 @@ impl Layers {
                 sheet: Tint::new(0xffffff, 0.035),
                 layer_strong: Tint::new(0xffffff, 0.06),
                 well: Tint::new(0xffffff, 0.045),
+                card_bg: Tint::new(0xffffff, 0.0512),
+                card_hover: Tint::new(0xffffff, 0.0837),
                 control_face: Tint::new(0xffffff, 0.06),
                 hover: Tint::new(0xffffff, 0.06),
+                nav_selection: Tint::new(0xffffff, 0.075),
                 press: Tint::new(0xffffff, 0.09),
                 flyout: Tint::solid(0x2c2c2c),
                 tip: Tint::solid(0x2c2c2c),
                 sheet_solid: Tint::solid(0x2b2b2b),
                 scrim: scrim(DARK_WINDOW_BG),
                 sheet_edge: Tint::new(0xffffff, 0.08),
+                divider: Tint::new(0xffffff, 0.0837),
                 stroke_strong: Tint::new(0xffffff, 0.14),
                 // Fluent ControlStrongStroke。
                 control_edge: Tint::new(0xffffff, 0.5442),
@@ -266,24 +310,53 @@ impl Layers {
                 sheet: Tint::new(0xffffff, 0.50),
                 layer_strong: Tint::new(0xffffff, 0.78),
                 well: Tint::new(0x000000, 0.04),
+                card_bg: Tint::new(0xffffff, 0.70),
+                card_hover: Tint::new(0xffffff, 0.85),
                 control_face: Tint::new(0xffffff, 0.70),
                 hover: Tint::new(0x000000, 0.04),
+                nav_selection: Tint::new(0x000000, 0.042),
                 press: Tint::new(0x000000, 0.06),
                 flyout: Tint::solid(0xfcfcfc),
                 tip: Tint::solid(0xfcfcfc),
                 sheet_solid: Tint::solid(0xffffff),
                 scrim: scrim(LIGHT_WINDOW_BG),
                 sheet_edge: Tint::new(0x000000, 0.08),
+                divider: Tint::new(0x000000, 0.08),
                 stroke_strong: Tint::new(0x000000, 0.14),
                 control_edge: Tint::new(0x000000, 0.4458),
             }
         }
     }
 
+    /// OLED pure-black chain: `#000000` ground with stepped neutral surfaces,
+    /// every role strictly `alpha == 1.0`.
+    pub const fn oled() -> Self {
+        Self {
+            window_bg: Tint::solid(OLED_WINDOW_BG),
+            sheet: Tint::solid(0x0b0b0b),
+            layer_strong: Tint::solid(0x121212),
+            well: Tint::solid(0x121212),
+            card_bg: Tint::solid(0x161616),
+            card_hover: Tint::solid(0x1e1e1e),
+            control_face: Tint::solid(0x161616),
+            hover: Tint::solid(0x1e1e1e),
+            nav_selection: Tint::solid(0x1f1f1f),
+            press: Tint::solid(0x262626),
+            flyout: Tint::solid(0x1a1a1a),
+            tip: Tint::solid(0x1a1a1a),
+            sheet_solid: Tint::solid(0x0f0f0f),
+            scrim: Tint::solid(0x000000),
+            sheet_edge: Tint::solid(0x262626),
+            divider: Tint::solid(0x1f1f1f),
+            stroke_strong: Tint::solid(0x333333),
+            control_edge: Tint::solid(0x8a8a8a),
+        }
+    }
+
     /// The same chain with every translucent layer pre-composited onto its
-    /// parent: `window-bg ← sheet ← {layer-strong, well, control-face, hover,
-    /// press, sheet-edge, stroke-strong}`, and `control-face ← control-edge`.
-    /// The scrim is already opaque in both chains.
+    /// parent: `window-bg ← sheet ← {layer-strong, well, card-bg, card-hover,
+    /// control-face, hover, nav-selection, press, sheet-edge, divider,
+    /// stroke-strong}`, and `control-face ← control-edge`.
     pub fn opaque(self) -> Self {
         let window_bg = Tint::solid(self.window_bg.rgb);
         let sheet = self.sheet.over(window_bg);
@@ -293,42 +366,60 @@ impl Layers {
             sheet,
             layer_strong: self.layer_strong.over(sheet),
             well: self.well.over(sheet),
+            card_bg: self.card_bg.over(sheet),
+            card_hover: self.card_hover.over(sheet),
             control_face,
             hover: self.hover.over(sheet),
+            nav_selection: self.nav_selection.over(sheet),
             press: self.press.over(sheet),
             flyout: self.flyout.over(sheet),
             tip: self.tip.over(sheet),
             sheet_solid: self.sheet_solid.over(sheet),
             scrim: self.scrim.over(window_bg),
             sheet_edge: self.sheet_edge.over(sheet),
+            divider: self.divider.over(sheet),
             stroke_strong: self.stroke_strong.over(sheet),
             control_edge: self.control_edge.over(control_face),
         }
     }
 
+    /// The token chain a window with this colour scheme and material plan paints.
+    pub fn for_scheme(scheme: ColorScheme, plan: MaterialPlan) -> Self {
+        if scheme.is_oled() {
+            Self::oled()
+        } else {
+            Self::for_plan(scheme.theme_mode(), plan)
+        }
+    }
+
     /// The token chain a window with this material plan paints.
     pub fn for_plan(mode: ThemeMode, plan: MaterialPlan) -> Self {
-        match plan {
-            MaterialPlan::Mica => Self::mica(mode),
-            MaterialPlan::Opaque => Self::mica(mode).opaque(),
+        if plan.uses_translucent_tokens() {
+            Self::mica(mode)
+        } else {
+            Self::mica(mode).opaque()
         }
     }
 
     /// Every role, for whole-chain checks.
-    pub fn roles(&self) -> [(&'static str, Tint); 14] {
+    pub fn roles(&self) -> [(&'static str, Tint); 18] {
         [
             ("window-bg", self.window_bg),
             ("sheet", self.sheet),
             ("layer-strong", self.layer_strong),
             ("well", self.well),
+            ("card-bg", self.card_bg),
+            ("card-hover", self.card_hover),
             ("control-face", self.control_face),
             ("hover", self.hover),
+            ("nav-selection", self.nav_selection),
             ("press", self.press),
             ("flyout", self.flyout),
             ("tip", self.tip),
             ("sheet-solid", self.sheet_solid),
             ("scrim", self.scrim),
             ("sheet-edge", self.sheet_edge),
+            ("divider", self.divider),
             ("stroke-strong", self.stroke_strong),
             ("control-edge", self.control_edge),
         ]
@@ -341,9 +432,74 @@ pub fn installed_plan(cx: &App) -> MaterialPlan {
     crate::material::plan(cx)
 }
 
-/// The installed token chain in the current theme mode.
+/// Process-level theme state tracking the active colour scheme (including OLED)
+/// and guarded accent resolution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ThemeState {
+    scheme: ColorScheme,
+    accent_preset: AccentPreset,
+    accent_follow_os: bool,
+    accent: accent::AccentResolution,
+}
+
+impl Global for ThemeState {}
+
+fn current_theme_state(cx: &App) -> ThemeState {
+    if let Some(state) = cx.try_global::<ThemeState>() {
+        *state
+    } else {
+        let mode = Theme::global(cx).mode;
+        let scheme = if mode.is_dark() {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        };
+        let palette = accent::preset_palette(AccentPreset::Default, scheme.is_dark());
+        ThemeState {
+            scheme,
+            accent_preset: AccentPreset::Default,
+            accent_follow_os: false,
+            accent: accent::AccentResolution {
+                palette,
+                status: accent::AccentGuardStatus::ActivePreset(AccentPreset::Default),
+            },
+        }
+    }
+}
+
+/// Active colour scheme (Light, Dark, or OLED pure black).
+pub fn color_scheme(cx: &App) -> ColorScheme {
+    current_theme_state(cx).scheme
+}
+
+/// Active guarded accent resolution (for settings & diagnostics readouts).
+pub fn accent_resolution(cx: &App) -> accent::AccentResolution {
+    current_theme_state(cx).accent
+}
+
+/// Update the accent preset and follow-OS flag, re-running the contrast guard
+/// and reinstalling the theme palette.
+pub fn set_accent_preference(preset: AccentPreset, follow_os: bool, cx: &mut App) {
+    let mut state = current_theme_state(cx);
+    state.accent_preset = preset;
+    state.accent_follow_os = follow_os;
+    cx.set_global(state);
+    apply_palette(cx);
+}
+
+/// Re-query the host OS accent color (called on system settings change and
+/// window activation when follow-OS is active).
+pub fn refresh_os_accent(cx: &mut App) {
+    let state = current_theme_state(cx);
+    if !state.accent_follow_os {
+        return;
+    }
+    apply_palette(cx);
+}
+
+/// The installed token chain in the current colour scheme and material plan.
 pub fn layers(cx: &App) -> Layers {
-    Layers::for_plan(Theme::global(cx).mode, installed_plan(cx))
+    Layers::for_scheme(color_scheme(cx), installed_plan(cx))
 }
 
 /// Neutral non-peak sparkline bars retain graphic contrast (≥3:1) on the
@@ -388,13 +544,53 @@ pub struct Palette {
 }
 
 pub fn palette(mode: ThemeMode) -> Palette {
-    let layers = Layers::mica(mode);
+    let scheme = if mode.is_dark() {
+        ColorScheme::Dark
+    } else {
+        ColorScheme::Light
+    };
+    palette_for(
+        scheme,
+        accent::preset_palette(AccentPreset::Default, scheme.is_dark()),
+    )
+}
+
+/// Full palette for `scheme` (Light, Dark, or OLED) paired with `accent`.
+pub fn palette_for(scheme: ColorScheme, accent: accent::AccentPalette) -> Palette {
+    let layers = match scheme {
+        ColorScheme::Oled => Layers::oled(),
+        ColorScheme::Dark => Layers::mica(ThemeMode::Dark),
+        ColorScheme::Light => Layers::mica(ThemeMode::Light),
+    };
     let surface = layers.sheet_solid.rgb;
     let neutral = layers.well.over(layers.sheet_solid).rgb;
-    let control = layers.opaque().control_edge.rgb;
-    // Fluent 中性灰墨水；两条链上的对比度门禁见本文件单测。
-    if mode.is_dark() {
-        Palette {
+    let control = if scheme.is_oled() {
+        layers.control_edge.rgb
+    } else {
+        layers.opaque().control_edge.rgb
+    };
+    match scheme {
+        ColorScheme::Oled => Palette {
+            layers,
+            surface,
+            neutral,
+            text: 0xf5f5f5,
+            secondary_text: 0xd4d4d4,
+            muted: 0xadadad,
+            subtle: 0x333333,
+            control,
+            focus: 0xc2e0ff,
+            primary: accent.primary,
+            primary_hover: accent.primary_hover,
+            primary_active: accent.primary_active,
+            on_primary: accent.on_primary,
+            output: 0xb9a4f4,
+            success: 0x86efac,
+            warning: 0xfcd34d,
+            danger: 0xfca5a5,
+            info: 0x6fd6e6,
+        },
+        ColorScheme::Dark => Palette {
             layers,
             surface,
             neutral,
@@ -404,18 +600,17 @@ pub fn palette(mode: ThemeMode) -> Palette {
             subtle: 0x454545,
             control,
             focus: 0xc2e0ff,
-            primary: 0x82c0ff,
-            primary_hover: 0x9dceff,
-            primary_active: 0x6ab0f5,
-            on_primary: 0x0b1524,
+            primary: accent.primary,
+            primary_hover: accent.primary_hover,
+            primary_active: accent.primary_active,
+            on_primary: accent.on_primary,
             output: 0xb9a4f4,
             success: 0x86efac,
             warning: 0xfcd34d,
             danger: 0xfca5a5,
             info: 0x6fd6e6,
-        }
-    } else {
-        Palette {
+        },
+        ColorScheme::Light => Palette {
             layers,
             surface,
             neutral,
@@ -425,16 +620,16 @@ pub fn palette(mode: ThemeMode) -> Palette {
             subtle: 0xd1d1d1,
             control,
             focus: 0x0a1f3d,
-            primary: 0x1f6cb0,
-            primary_hover: 0x1c64a4,
-            primary_active: 0x175893,
-            on_primary: 0xffffff,
+            primary: accent.primary,
+            primary_hover: accent.primary_hover,
+            primary_active: accent.primary_active,
+            on_primary: accent.on_primary,
             output: 0x6d4bd6,
             success: 0x166534,
             warning: 0x92400e,
             danger: 0xb91c1c,
             info: 0x0e6d7a,
-        }
+        },
     }
 }
 
@@ -483,22 +678,35 @@ fn tab_tonal_alphas(mode: ThemeMode) -> [f32; 3] {
 }
 
 /// `[hover, pressed, selected]`：主色预合成到不透明阅读面 `sheet-solid` 上的实色 tonal 填充。
+fn tab_tonal_rgb_for(scheme: ColorScheme, accent: accent::AccentPalette) -> [u32; 3] {
+    let p = palette_for(scheme, accent);
+    tab_tonal_alphas(scheme.theme_mode()).map(|alpha| over(p.surface, p.primary, alpha))
+}
+
 fn tab_tonal_rgb(mode: ThemeMode) -> [u32; 3] {
-    let p = palette(mode);
-    tab_tonal_alphas(mode).map(|alpha| over(p.surface, p.primary, alpha))
+    let scheme = if mode.is_dark() {
+        ColorScheme::Dark
+    } else {
+        ColorScheme::Light
+    };
+    tab_tonal_rgb_for(
+        scheme,
+        accent::preset_palette(AccentPreset::Default, mode.is_dark()),
+    )
 }
 
 pub fn tab_colors(cx: &App) -> TabColors {
-    let mode = Theme::global(cx).mode;
-    let p = palette(mode);
-    let [hover, pressed, selected] = tab_tonal_rgb(mode).map(|color| Hsla::from(rgb(color)));
+    let state = current_theme_state(cx);
+    let p = palette_for(state.scheme, state.accent.palette);
+    let [hover, pressed, selected] =
+        tab_tonal_rgb_for(state.scheme, state.accent.palette).map(|color| Hsla::from(rgb(color)));
     TabColors {
         background: layers(cx).well.color(),
         hover,
         pressed,
         selected,
         foreground: rgb(p.secondary_text).into(),
-        selected_foreground: rgb(p.primary).into(),
+        selected_foreground: rgb(state.accent.palette.text).into(),
     }
 }
 
@@ -539,25 +747,15 @@ pub fn nav_alphas(mode: ThemeMode) -> [f32; 3] {
     }
 }
 
-/// Sidebar row tints of the installed chain: translucent primary over Mica, and
-/// pre-composited onto the opaque `window-bg` root otherwise.
+/// Neutral Fluent navigation row fills (shared by the main sidebar and
+/// Settings rail). Selection uses the neutral `nav_selection` fill paired with
+/// the `3px` left accent pill (`shell::nav_indicator`).
 pub fn nav_colors(cx: &App) -> NavColors {
-    let mode = Theme::global(cx).mode;
-    let primary = palette(mode).primary;
-    let window_bg = layers(cx).window_bg;
-    let tint = |alpha| {
-        let tint = Tint::new(primary, alpha);
-        if installed_plan(cx).is_mica() {
-            tint.color()
-        } else {
-            tint.over(window_bg).color()
-        }
-    };
-    let [hover, pressed, selected] = nav_alphas(mode).map(tint);
+    let l = layers(cx);
     NavColors {
-        hover,
-        pressed,
-        selected,
+        hover: l.hover.color(),
+        pressed: l.press.color(),
+        selected: l.nav_selection.color(),
     }
 }
 
@@ -697,12 +895,60 @@ pub const SHEET_EDGE: f32 = 1.;
 /// repeats the inner radius itself.
 pub const SHEET_CONTENT_RADIUS: f32 = SHEET_RADIUS - SHEET_EDGE;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preference {
     #[default]
     System,
     Light,
     Dark,
+    /// OLED pure-black dark theme (`theme = "black"`).
+    Black,
+}
+
+/// Curated accent presets (persisted as `"accent_preset"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccentPreset {
+    #[default]
+    Default,
+    Terracotta,
+    Emerald,
+    Violet,
+    Rose,
+    Graphite,
+}
+
+impl AccentPreset {
+    pub const ALL: [Self; 6] = [
+        Self::Default,
+        Self::Terracotta,
+        Self::Emerald,
+        Self::Violet,
+        Self::Rose,
+        Self::Graphite,
+    ];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Terracotta => "terracotta",
+            Self::Emerald => "emerald",
+            Self::Violet => "violet",
+            Self::Rose => "rose",
+            Self::Graphite => "graphite",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "default" => Some(Self::Default),
+            "terracotta" => Some(Self::Terracotta),
+            "emerald" => Some(Self::Emerald),
+            "violet" => Some(Self::Violet),
+            "rose" => Some(Self::Rose),
+            "graphite" => Some(Self::Graphite),
+            _ => None,
+        }
+    }
 }
 
 pub fn init(cx: &mut App) {
@@ -728,19 +974,29 @@ fn log_font_diagnostics(cx: &App) {
 }
 
 pub fn apply(preference: Preference, window: &mut Window, cx: &mut App) {
-    let mode = match preference {
+    let (scheme, mode) = match preference {
         Preference::System => {
             Theme::sync_system_appearance(Some(window), cx);
-            Theme::global(cx).mode
+            let mode = Theme::global(cx).mode;
+            let scheme = if mode.is_dark() {
+                ColorScheme::Dark
+            } else {
+                ColorScheme::Light
+            };
+            (scheme, mode)
         }
-        Preference::Light => ThemeMode::Light,
-        Preference::Dark => ThemeMode::Dark,
+        Preference::Light => (ColorScheme::Light, ThemeMode::Light),
+        Preference::Dark => (ColorScheme::Dark, ThemeMode::Dark),
+        Preference::Black => (ColorScheme::Oled, ThemeMode::Dark),
     };
+    let mut state = current_theme_state(cx);
+    state.scheme = scheme;
+    cx.set_global(state);
     Theme::change(mode, Some(window), cx);
     // Mode selection reloads Kit's palette. Apply CCR in a separate update,
     // which also synchronizes the Base and Component token owners.
     apply_palette(cx);
-    // 无条件写入窗口 DWM 明暗：外壳首帧前的这次调用覆盖 GPUI 开窗时写入的系统值。
+    // 无条件写入窗口 DWM 明暗：OLED 纯黑对应 ThemeMode::Dark，四个时机统一写 1。
     dark_mode::sync(dark_mode::Moment::ThemeApplied, window, cx);
 }
 
@@ -768,6 +1024,36 @@ fn apply_palette(cx: &mut App) {
     font_catalog(cx);
     let font_family = native_font(cx);
     let plan = installed_plan(cx);
+    let mut state = current_theme_state(cx);
+    let kit_mode = Theme::global(cx).mode;
+    // 若测试直接调用了 Theme::change 切明暗，保持 scheme 与 Kit mode 同步（保留显式 OLED）。
+    if !state.scheme.is_oled() {
+        state.scheme = if kit_mode.is_dark() {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        };
+    } else if !kit_mode.is_dark() {
+        state.scheme = ColorScheme::Light;
+    }
+    let l = Layers::for_scheme(state.scheme, plan);
+    let os_rgb = if state.accent_follow_os {
+        accent::current_os_accent(state.scheme.is_dark(), cx)
+    } else {
+        None
+    };
+    let resolved = accent::resolve_accent(
+        state.accent_preset,
+        state.accent_follow_os,
+        os_rgb,
+        state.scheme,
+        &l,
+    );
+    state.accent = resolved;
+    cx.set_global(state);
+
+    let p = palette_for(state.scheme, resolved.palette);
+    let tab_sel = tab_tonal_rgb_for(state.scheme, resolved.palette)[2];
     Theme::update(cx, |theme| {
         theme.font_family = font_family;
         theme.font_size = px(BODY_SIZE);
@@ -777,8 +1063,6 @@ fn apply_palette(cx: &mut App) {
         theme.motion.duration_fast = std::time::Duration::ZERO;
         theme.motion.duration_normal = std::time::Duration::ZERO;
         theme.motion.duration_slow = std::time::Duration::ZERO;
-        let p = palette(theme.mode);
-        let l = Layers::for_plan(theme.mode, plan);
         let color = |value| Hsla::from(rgb(value));
         let clear = gpui_kit::transparent_black();
         let c = &mut theme.colors;
@@ -814,7 +1098,7 @@ fn apply_palette(cx: &mut App) {
         c.list_hover = l.hover.color();
         c.list_active = l.press.color();
         c.list_active_border = color(p.primary);
-        c.selection = color(tab_selected(theme.mode));
+        c.selection = color(tab_sel);
         c.button = l.control_face.color();
         c.button_foreground = color(p.text);
         c.button_hover = l.hover.color();
@@ -827,7 +1111,7 @@ fn apply_palette(cx: &mut App) {
         c.button_secondary_foreground = color(p.text);
         c.button_secondary_hover = l.hover.color();
         c.button_secondary_active = l.press.color();
-        c.link = color(p.primary);
+        c.link = color(resolved.palette.text);
         c.link_hover = color(p.primary_hover);
         c.link_active = color(p.primary_active);
         c.danger = color(p.danger);
@@ -935,8 +1219,15 @@ mod tests {
             ("sheet", sheet),
             ("layer-strong", composite(sheet, tint(l.layer_strong))),
             ("well", composite(sheet, tint(l.well))),
+            ("card-bg", composite(sheet, tint(l.card_bg))),
+            ("card-hover", composite(sheet, tint(l.card_hover))),
             ("control-face", composite(sheet, tint(l.control_face))),
             ("hover", composite(sheet, tint(l.hover))),
+            ("nav-selection", composite(sheet, tint(l.nav_selection))),
+            (
+                "nav-selection on window-bg",
+                composite(window_bg, tint(l.nav_selection)),
+            ),
             ("press", composite(sheet, tint(l.press))),
             ("sheet-solid", solid),
             ("well on sheet-solid", composite(solid, tint(l.well))),
@@ -1003,10 +1294,13 @@ mod tests {
             assert_eq!(opaque.sheet.rgb, sheet);
             // 每个预合成值与测试内独立的浮点合成相差不超过取整误差。阅读面上的
             // 中性层在 opaque() 中按规范父层 sheet 预合成，故不参与逐一对照。
-            for ((role, a), (_, b)) in hosts(&mica)
-                .iter()
-                .zip(hosts(&opaque))
-                .filter(|((role, _), _)| !role.ends_with("on sheet-solid"))
+            for ((role, a), (_, b)) in
+                hosts(&mica)
+                    .iter()
+                    .zip(hosts(&opaque))
+                    .filter(|((role, _), _)| {
+                        !role.ends_with("on sheet-solid") && !role.ends_with("on window-bg")
+                    })
             {
                 for channel in 0..3 {
                     assert!(
@@ -1416,14 +1710,24 @@ mod tests {
                 for plan in [MaterialPlan::Mica, MaterialPlan::Opaque] {
                     crate::material::install(
                         crate::material::MaterialDecision {
+                            tier: crate::material::OsTier::Windows11,
                             plan,
-                            reason: if plan.is_mica() {
+                            reason: if plan.uses_translucent_tokens() {
                                 crate::material::MaterialReason::AppOn
                             } else {
                                 crate::material::MaterialReason::AppOff
                             },
+                            requested: if plan.uses_translucent_tokens() {
+                                crate::material::BackdropPreference::Mica
+                            } else {
+                                crate::material::BackdropPreference::Solid
+                            },
+                            uses_transparent_root: plan.uses_transparent_root(),
+                            uses_translucent_tokens: plan.uses_translucent_tokens(),
+                            restore_default_corners: false,
+                            clear_dwm_backdrop: false,
                         },
-                        crate::material::TransparencyPreference::default(),
+                        crate::material::MaterialRequest::default(),
                         cx,
                     );
                     let expected = Layers::for_plan(mode, plan);
@@ -1445,11 +1749,11 @@ mod tests {
                     }
                     assert_eq!(hairline(cx), expected.sheet_edge.color(), "{label}");
                     let nav = nav_colors(cx);
-                    let alphas = [nav.hover.a, nav.pressed.a, nav.selected.a];
-                    if plan.is_mica() {
+                    let alphas = [nav.hover.a, nav.selected.a, nav.pressed.a];
+                    if plan.uses_translucent_tokens() {
                         assert!(
                             alphas[0] < alphas[1] && alphas[1] < alphas[2] && alphas[2] < 1.,
-                            "{label}: sidebar tints stay translucent over Mica: {alphas:?}"
+                            "{label}: neutral sidebar fills stay translucent over Mica: {alphas:?}"
                         );
                         assert!(tabs.background.a < 1., "{label}: well is a tint");
                     } else {
@@ -1534,6 +1838,116 @@ mod tests {
                 p.info,
                 p.success
             );
+        }
+    }
+
+    #[test]
+    fn six_color_chains_and_six_accent_presets_satisfy_wcag_aa_and_opacity_gates() {
+        let six_chains: [(&str, ColorScheme, Layers, bool); 6] = [
+            (
+                "light-translucent",
+                ColorScheme::Light,
+                Layers::for_scheme(ColorScheme::Light, MaterialPlan::Mica),
+                false,
+            ),
+            (
+                "light-opaque",
+                ColorScheme::Light,
+                Layers::for_scheme(ColorScheme::Light, MaterialPlan::Opaque),
+                true,
+            ),
+            (
+                "dark-translucent",
+                ColorScheme::Dark,
+                Layers::for_scheme(ColorScheme::Dark, MaterialPlan::Mica),
+                false,
+            ),
+            (
+                "dark-opaque",
+                ColorScheme::Dark,
+                Layers::for_scheme(ColorScheme::Dark, MaterialPlan::Opaque),
+                true,
+            ),
+            (
+                "oled-pure-black",
+                ColorScheme::Oled,
+                Layers::for_scheme(ColorScheme::Oled, MaterialPlan::Opaque),
+                true,
+            ),
+            (
+                "dark-solid-instant-mica",
+                ColorScheme::Dark,
+                Layers::for_scheme(ColorScheme::Dark, MaterialPlan::SolidInstantMica),
+                true,
+            ),
+        ];
+
+        for (chain_name, scheme, layers, must_be_opaque) in six_chains {
+            if must_be_opaque {
+                for (role, value) in layers.roles() {
+                    assert_eq!(value.alpha, 1., "{chain_name} {role} must be opaque");
+                }
+            }
+            if scheme.is_oled() {
+                assert_eq!(layers.window_bg.rgb, 0x000000);
+            }
+            // 图表绘图区在全部六组链上始终不透明。
+            assert_eq!(layers.sheet_solid.alpha, 1., "{chain_name} chart plot area");
+
+            let surfaces = hosts(&layers);
+            for preset in AccentPreset::ALL {
+                let accent = accent::preset_palette(preset, scheme.is_dark());
+                let p = palette_for(scheme, accent);
+                let label = |role: &str| format!("{chain_name} {preset:?} {role}");
+                let mut reading = surfaces.clone();
+                reading.extend(
+                    tab_tonal_rgb_for(scheme, accent).map(|fill| ("tonal tab", channels(fill))),
+                );
+                // 正文、次要正文、muted >= 4.5:1。
+                for (role, ink) in [
+                    ("text", p.text),
+                    ("secondary", p.secondary_text),
+                    ("muted", p.muted),
+                ] {
+                    assert_min(&label(role), ink, &reading, 4.5);
+                }
+                // 主色墨水、强调文字、悬停/按下态 >= 4.5:1。
+                assert_min(&label("accent primary"), p.primary, &reading, 4.5);
+                assert_min(&label("accent text"), accent.text, &reading, 4.5);
+                for ink in [p.primary_hover, p.primary_active] {
+                    assert_min(&label("accent state"), ink, &surfaces, 4.5);
+                }
+                // on-accent >= 4.5:1。
+                for bg in [p.primary, p.primary_hover, p.primary_active] {
+                    let ratio = contrast(channels(p.on_primary), channels(bg));
+                    assert!(ratio >= 4.5, "{}: {ratio:.3}", label("on-accent"));
+                }
+                // 3px 左侧指示条与焦点环 >= 3.0:1。
+                assert_min(&label("focus"), p.focus, &reading, 3.0);
+                assert_min(
+                    &label("3px nav indicator"),
+                    p.primary,
+                    &[
+                        ("window-bg", host(&surfaces, "window-bg")),
+                        ("sheet", host(&surfaces, "sheet")),
+                        ("nav-selection", host(&surfaces, "nav-selection")),
+                        (
+                            "nav-selection on window-bg",
+                            host(&surfaces, "nav-selection on window-bg"),
+                        ),
+                    ],
+                    3.0,
+                );
+                // 控件边界 >= 3.0:1。
+                for h in control_hosts(&layers) {
+                    let edge = composite(h, tint(layers.control_edge));
+                    assert!(
+                        contrast(edge, h) >= 3.0,
+                        "{}: control-edge < 3:1",
+                        label("control-edge")
+                    );
+                }
+            }
         }
     }
 }

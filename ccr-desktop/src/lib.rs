@@ -55,12 +55,12 @@ pub(crate) async fn open_app_window(
         }
     }
     cx.update(|cx| {
-        // 开窗前按已保存的透明效果偏好解析材质，首帧即为正确的背景与 token 链。
-        let transparency = loaded
+        // 开窗前按已保存的材质与 OLED 偏好解析材质，首帧即为正确的背景与 token 链。
+        let material_request = loaded
             .as_ref()
-            .map(|value| value.transparency)
+            .map(runtime::preferences::DesktopPreferences::material_request)
             .unwrap_or_default();
-        material::prepare(transparency, cx);
+        material::prepare(material_request, cx);
         let mut options = window_options(loaded.clone().ok(), cx);
         if let Some(title) = services.benchmark_title()
             && let Some(titlebar) = &mut options.titlebar

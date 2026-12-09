@@ -398,7 +398,7 @@ class CommandContract(unittest.TestCase):
                     capture_output=True, text=True, encoding="utf-8",
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("GPUI      gpui-dev  gpui-build  gpui-ci", result.stdout)
+                self.assertIn("GPUI      dev  gpui-dev  gpui-build  gpui-ci", result.stdout)
                 self.assertIn("完整 recipe：just --list --unsorted", result.stdout)
                 self.assertGreater(len(result.stdout.splitlines()), 10)
                 outputs.append(result.stdout)

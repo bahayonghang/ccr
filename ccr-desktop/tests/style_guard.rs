@@ -17,6 +17,14 @@ const BANNED: [&str; 6] = [
     "Combobox::new(",
     "push_notification(",
 ];
+/// Hex color literal constructors only permitted inside the single theme module.
+const HEX_COLOR_LITERALS: [&str; 5] = [
+    "rgb(0x",
+    "rgba(0x",
+    "hsla(0x",
+    "Tint::new(0x",
+    "Tint::solid(0x",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Violation {
@@ -27,6 +35,18 @@ struct Violation {
 
 fn in_material_module(file: &str) -> bool {
     file == "src/material.rs" || file.starts_with("src/material/")
+}
+
+fn in_theme_module(file: &str) -> bool {
+    file == "src/theme.rs" || file.starts_with("src/theme/")
+}
+
+fn in_settings_or_sidebar(file: &str) -> bool {
+    file == "src/shell/sidebar.rs"
+        || file == "src/shell/nav_indicator.rs"
+        || file == "src/shell/font_picker.rs"
+        || file == "src/shell/settings.rs"
+        || file.starts_with("src/shell/settings/")
 }
 
 fn is_test_file(file: &str) -> bool {
@@ -101,6 +121,19 @@ fn scan(file: &str, source: &str) -> Vec<Violation> {
             if code.contains(banned) {
                 push(*line, banned);
             }
+        }
+        if in_settings_or_sidebar(file) && code.contains("FontWeight::MEDIUM") {
+            push(
+                *line,
+                "FontWeight::MEDIUM in settings or sidebar (use 400/600 only)",
+            );
+        }
+        if !in_theme_module(file)
+            && HEX_COLOR_LITERALS
+                .iter()
+                .any(|pattern| code.contains(pattern))
+        {
+            push(*line, "hardcoded hex color literal outside theme module");
         }
     }
     if file != FLAT_TOOLTIP {
@@ -224,4 +257,68 @@ mod tests {
     assert!(scan(FLAT_TOOLTIP, "Tooltip::new(text)").is_empty());
     assert!(scan("src/material/root.rs", "WindowBackgroundAppearance::Opaque").is_empty());
     assert!(scan("src/shell/close_tests.rs", "Tooltip::new(x)").is_empty());
+}
+
+#[test]
+fn settings_weight_and_theme_color_literal_guards_fire_and_allow_owned_modules() {
+    let weight_planted = r#"
+fn bad() {
+    let _ = FontWeight::MEDIUM;
+}
+#[cfg(test)]
+mod tests {
+    fn ok_in_test() { let _ = FontWeight::MEDIUM; }
+}
+"#;
+    for path in [
+        "src/shell/sidebar.rs",
+        "src/shell/nav_indicator.rs",
+        "src/shell/font_picker.rs",
+        "src/shell/settings/appearance.rs",
+    ] {
+        let found = scan(path, weight_planted);
+        assert_eq!(
+            found.iter().map(|v| (v.line, v.rule)).collect::<Vec<_>>(),
+            vec![(
+                3,
+                "FontWeight::MEDIUM in settings or sidebar (use 400/600 only)"
+            )],
+            "expected weight guard to fire on {path}"
+        );
+    }
+    assert!(scan("src/features/other.rs", weight_planted).is_empty());
+
+    let color_planted = r#"
+fn bad() {
+    let _ = rgb(0x1f6cb0);
+    let _ = rgba(0x1f6cb0ff);
+    let _ = hsla(0x123456);
+    let _ = Tint::new(0x000000, 0.5);
+    let _ = Tint::solid(0x000000);
+}
+#[cfg(test)]
+mod tests {
+    fn ok_in_test() { let _ = rgb(0xffffff); }
+}
+"#;
+    let found = scan("src/shell/settings/appearance.rs", color_planted);
+    assert_eq!(
+        found.iter().map(|v| (v.line, v.rule)).collect::<Vec<_>>(),
+        vec![
+            (3, "hardcoded hex color literal outside theme module"),
+            (4, "hardcoded hex color literal outside theme module"),
+            (5, "hardcoded hex color literal outside theme module"),
+            (6, "hardcoded hex color literal outside theme module"),
+            (7, "hardcoded hex color literal outside theme module"),
+        ]
+    );
+    assert!(scan("src/theme.rs", color_planted).is_empty());
+    assert!(scan("src/theme/accent.rs", color_planted).is_empty());
+    assert!(
+        scan(
+            "src/shell/sidebar.rs",
+            "let _ = rgb(theme::palette(mode).muted);"
+        )
+        .is_empty()
+    );
 }

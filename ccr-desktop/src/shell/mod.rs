@@ -9,12 +9,13 @@ mod environment;
 pub(crate) mod flat_tooltip;
 mod flyout;
 mod font_picker;
+pub(super) mod nav_indicator;
 mod navigation_guard;
 pub(crate) mod page_header;
 mod platform_navigation;
 mod preferences;
 pub(crate) mod semantics;
-mod settings;
+pub mod settings;
 mod sidebar;
 mod status;
 #[cfg(test)]
@@ -132,6 +133,8 @@ pub struct Shell {
     lens: Lens,
     settings_nav: settings::Navigation,
     preference: Preference,
+    accent_preset: theme::AccentPreset,
+    accent_follow_os: bool,
     typography: crate::runtime::preferences::TypographyPreferences,
     close_guard: close::CloseGuard,
     preferences_requests: crate::runtime::preferences::PreferencesRequests,
@@ -349,6 +352,8 @@ impl Shell {
             lens: Lens::Primary,
             settings_nav: settings::Navigation::new(window, cx),
             preference: Preference::Light,
+            accent_preset: theme::AccentPreset::Default,
+            accent_follow_os: false,
             typography: Default::default(),
             close_guard,
             preferences_requests: crate::runtime::preferences::PreferencesRequests::new(&services),
@@ -482,6 +487,7 @@ impl Shell {
         {
             self.navigation_decision = Some(navigation_guard::Decision {
                 settings_tab: None,
+                search_jump: None,
                 destination,
                 lens,
                 generation: self.navigation_generation,
@@ -493,6 +499,7 @@ impl Shell {
             return;
         }
         if self.destination == Destination::Settings && destination != Destination::Settings {
+            self.leave_settings(window, cx);
             self.remote.update(cx, |view, cx| {
                 view.discard_for_environment_switch(window, cx)
             });
@@ -931,7 +938,7 @@ impl Shell {
         })
     }
 
-    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.preferences_loaded && self.destination != Destination::Settings {
             return div()
                 .p(px(24.))
@@ -1070,7 +1077,7 @@ impl Shell {
                 | Destination::OpenCode
                 | Destination::Antigravity => self.workbench.clone().into_any_element(),
                 Destination::Commands => self.jobs.clone().into_any_element(),
-                Destination::Settings => self.settings(cx).into_any_element(),
+                Destination::Settings => self.settings(window, cx).into_any_element(),
                 Destination::McpManager => self.mcp.clone().into_any_element(),
                 Destination::Checkin => self.checkin.clone().into_any_element(),
                 Destination::Sync => self.sync.clone().into_any_element(),
@@ -1123,7 +1130,7 @@ impl Render for Shell {
         } else if self.navigation_decision.is_some() {
             self.confirm_navigation(window, cx)
         } else {
-            self.body(cx)
+            self.body(window, cx)
         };
         let mut page = div()
             .id(self.destination.page_id())
@@ -1195,6 +1202,13 @@ impl Render for Shell {
                     if event.keystroke.key == "f6" {
                         this.close_environment_menu(true, window, cx);
                         this.region(event.keystroke.modifiers.shift, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if this.destination == Destination::Settings
+                        && this.navigation_decision.is_none()
+                        && this.handle_settings_shortcut(event, window, cx)
+                    {
                         cx.stop_propagation();
                     }
                 }),

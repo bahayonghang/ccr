@@ -1385,7 +1385,11 @@ async fn persisted_ssh_starts_once_stays_on_failure_and_retries_without_local_da
     .unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.click("nav-settings", cx);
+        window.render_frame(cx);
+        window.click("settings-theme-select", cx);
+        window.render_frame(cx);
         window.click("theme-dark", cx);
+        window.render_frame(cx);
         window.click("nav-dashboard", cx);
     })
     .unwrap();
