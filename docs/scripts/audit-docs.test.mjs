@@ -157,4 +157,10 @@ test('auditDocBannedPatterns blocks retired/hidden commands, plaintext secret fl
     ].join('\n')
   )
   assert.equal(historicalAlwaysBanned.length, 5)
+
+  const staleFrontend = auditDocBannedPatterns(
+    'guide/ui-overview.md',
+    'CCR UI is a Vue 3 app with Vue view/store and Pinia.'
+  )
+  assert.equal(staleFrontend.length, 3)
 })

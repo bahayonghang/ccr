@@ -23,6 +23,7 @@ except ModuleNotFoundError:
 
 REQUIRED_FILES = (
     "ccr-ui/README.md",
+    "ccr-ui/README_CN.md",
     "ccr-ui/package.json",
     "ccr-ui/bun.lock",
     "ccr-ui/src-tauri/Cargo.toml",
@@ -56,7 +57,28 @@ STALE_PATTERNS = (
     "13 个命令",
     "Web 模式: 浏览器访问，通过 HTTP API",
     "自动检测环境，透明切换后端",
+    "Vue 3",
+    "Vue-3",
+    "Pinia",
+    "Vue Router",
+    "README.dev.md",
 )
+README_CN_REQUIRED_NEEDLES = (
+    "React 19",
+    "Tauri",
+    "bun.lock",
+)
+README_CN_STALE_PATTERNS = (
+    "3.9.4",
+    "Vue 3",
+    "Axum",
+    "Axios",
+    "Pinia",
+    "vue-router",
+    "vue-tsc",
+    "/api/mcp",
+)
+FOOTER_VERSION_RE = re.compile(r"\*\*Version\*\*:\s*(\d+\.\d+\.\d+)")
 
 
 def required_readme_needles(
@@ -67,6 +89,7 @@ def required_readme_needles(
 ) -> tuple[str, ...]:
     return (
         f"version-{frontend_version}",
+        "React 19",
         "Bun is the only maintained frontend package manager",
         "bun.lock is the dependency source of truth",
         f"Bun | `{package_manager}`",
@@ -145,6 +168,18 @@ def check_doc_drift(root: Path = REPO_ROOT) -> list[str]:
     for pattern in STALE_PATTERNS:
         if pattern in readme:
             failures.append(f"ccr-ui/README.md 仍包含过期描述: {pattern}")
+    for footer_match in FOOTER_VERSION_RE.finditer(readme):
+        if footer_match.group(1) != frontend_version:
+            failures.append(
+                f"ccr-ui/README.md 底部版本 ({footer_match.group(1)}) 与 package.json ({frontend_version}) 不一致"
+            )
+    readme_cn = (root / "ccr-ui" / "README_CN.md").read_text(encoding="utf-8")
+    for needle in README_CN_REQUIRED_NEEDLES:
+        if needle not in readme_cn:
+            failures.append(f"ccr-ui/README_CN.md 缺少当前事实: {needle}")
+    for pattern in README_CN_STALE_PATTERNS:
+        if pattern in readme_cn:
+            failures.append(f"ccr-ui/README_CN.md 仍包含过期描述: {pattern}")
     docs_readme = (root / "docs" / "README.md").read_text(encoding="utf-8")
     if DOCS_LOCK_AUTHORITY not in docs_readme:
         failures.append(
@@ -159,6 +194,13 @@ def check_doc_drift(root: Path = REPO_ROOT) -> list[str]:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     parser = argparse.ArgumentParser()
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()

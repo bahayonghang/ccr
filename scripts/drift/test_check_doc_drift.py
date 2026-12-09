@@ -36,6 +36,7 @@ class DocDriftTests(unittest.TestCase):
             "\n".join(
                 [
                     "version-1.2.3",
+                    "React 19",
                     "Bun is the only maintained frontend package manager",
                     "bun.lock is the dependency source of truth",
                     "Bun | `bun@1.4.0`",
@@ -47,6 +48,10 @@ class DocDriftTests(unittest.TestCase):
                     "",
                 ]
             ),
+            encoding="utf-8",
+        )
+        (ui / "README_CN.md").write_text(
+            "# CCR UI - React 19 + Tauri\n\n使用 bun.lock。\n",
             encoding="utf-8",
         )
         (docs / "package.json").write_text(
@@ -167,11 +172,27 @@ class DocDriftTests(unittest.TestCase):
             self._write_happy_tree(root)
             readme = root / "ccr-ui" / "README.md"
             readme.write_text(
-                readme.read_text(encoding="utf-8") + "Axios\n",
+                readme.read_text(encoding="utf-8") + "Axios\nVue 3\n**Version**: 7.1.1\n",
                 encoding="utf-8",
             )
             failures = check_doc_drift(root)
             self.assertTrue(any("Axios" in failure for failure in failures))
+            self.assertTrue(any("Vue 3" in failure for failure in failures))
+            self.assertTrue(any("7.1.1" in failure for failure in failures))
+
+    def test_stale_readme_cn_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_happy_tree(root)
+            readme_cn = root / "ccr-ui" / "README_CN.md"
+            readme_cn.write_text(
+                "# CCR UI - Vue 3 + Axum\n版本 3.9.4\n",
+                encoding="utf-8",
+            )
+            failures = check_doc_drift(root)
+            self.assertTrue(any("React 19" in failure for failure in failures))
+            self.assertTrue(any("Vue 3" in failure for failure in failures))
+            self.assertTrue(any("3.9.4" in failure for failure in failures))
 
     def test_happy_path_passes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -346,11 +346,24 @@ function checkWorkspaceCoverage() {
   const crates = [...membersBlock.matchAll(/"(crates\/[^"\n]+)"/g)].map(match => match[1])
   const zhMap = read('docs', 'reference', 'internals', 'crate-map.md')
   const enMap = read('docs', 'en', 'reference', 'internals', 'crate-map.md')
+  const zhArch = read('docs', 'reference', 'architecture.md')
+  const enArch = read('docs', 'en', 'reference', 'architecture.md')
 
   for (const crate of crates) {
     assert(zhMap.includes(`\`${crate}\``), `Chinese crate map missing workspace member: ${crate}`)
     assert(enMap.includes(`\`${crate}\``), `English crate map missing workspace member: ${crate}`)
+    assert(zhArch.includes(`\`${crate}\``), `Chinese architecture page missing workspace member: ${crate}`)
+    assert(enArch.includes(`\`${crate}\``), `English architecture page missing workspace member: ${crate}`)
   }
+
+  assert(
+    zhArch.includes(`${crates.length} 个 Rust workspace crate`),
+    `Chinese architecture page crate count must match Cargo.toml (${crates.length})`
+  )
+  assert(
+    enArch.includes(`${crates.length} Rust workspace crates`),
+    `English architecture page crate count must match Cargo.toml (${crates.length})`
+  )
 }
 
 function checkUiModuleCoverage() {
@@ -407,7 +420,13 @@ const activeOnlyBannedPatterns = [
     pattern: /--(?:auth-token|api-key)(?!-stdin)(?:\s+|=)/i,
     label: 'plaintext CLI secret flag'
   },
-  { pattern: /\bprofile set-field\b/i, label: 'hidden profile set-field command' }
+  { pattern: /\bprofile set-field\b/i, label: 'hidden profile set-field command' },
+  { pattern: /\bVue\s*3\b/i, label: 'stale Vue 3 frontend description' },
+  {
+    pattern: /\bVue\s+(?:view|usage|application|views)\b|Vue\/Tauri|Vue\s*前端|Vue\s*视图|由\s*Vue\s*直接/i,
+    label: 'stale Vue frontend reference'
+  },
+  { pattern: /\bPinia\b/i, label: 'stale Pinia store reference' }
 ]
 
 export function auditDocBannedPatterns(rel, content) {

@@ -4,7 +4,7 @@
 
 ## 当前架构与运行时契约
 
-- **主运行形态**：Tauri 2 桌面应用。前端通过 Tauri `invoke()` 与 Rust 命令层交互，直接复用工作区 domain crates（不再包含已移除的 Axum HTTP API / Axios 通信层）。
+- **主运行形态**：Tauri 2 桌面应用。前端通过 Tauri `invoke()` 与 Rust 命令层交互，直接复用工作区 domain crates。
 - **Web 预览模式**：`vite` 开发/预览入口仅用于前端迭代、视觉核查与 smoke test；纯浏览器环境下部分 Tauri 原生 `invoke()` 不可用属于运行时限制。
 - **包管理器**：仅维护 Bun（`packageManager: bun@1.4.0`）与 `bun.lock`，不维护 npm lockfile。
 - **技术栈**：React 19 + TypeScript 6.0 + Vite 8 + Tailwind CSS 4 + TanStack Query + Zustand + React Router + Tauri 2（Rust Edition 2024，MSRV `>= 1.95`）。

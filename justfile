@@ -698,7 +698,27 @@ docs-check:
     @just header "📚 文档构建检查"
     cd docs && bun install --frozen-lockfile && bun run audit && bun run build
     cd ccr-ui && bun run docs:audit
+    @just doc-hygiene-check
     @just success "文档构建检查完成"
+
+# 🧹 仓库级文档断链、残留与指令体积上限守卫
+doc-hygiene-check:
+    @just _doc-hygiene-check-{{os()}}
+
+[private]
+_doc-hygiene-check-windows:
+    python -m unittest scripts.quality.test_check_doc_hygiene
+    python scripts/quality/check_doc_hygiene.py
+
+[private]
+_doc-hygiene-check-linux:
+    python3 -m unittest scripts.quality.test_check_doc_hygiene
+    python3 scripts/quality/check_doc_hygiene.py
+
+[private]
+_doc-hygiene-check-macos:
+    python3 -m unittest scripts.quality.test_check_doc_hygiene
+    python3 scripts/quality/check_doc_hygiene.py
 
 # 🤖 GitHub Copilot 工作区资产检查
 copilot-check:

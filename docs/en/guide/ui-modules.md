@@ -67,7 +67,7 @@ Usage snapshots are limited to 64MiB with a ten-minute transfer deadline. Ordina
 - Product docs describe stable capability groups rather than every internal route.
 - When a route is added, removed, or converted to a redirect, update this page and its locale mirror.
 - Platform capability and UI route registration are separate contracts; call something a UI page only after the route exists.
-- Keep exact CLI flags in the [Command Reference](/en/reference/commands/) and internal Vue/Tauri boundaries in [Architecture](/en/reference/architecture).
+- Keep exact CLI flags in the [Command Reference](/en/reference/commands/) and internal React/Tauri boundaries in [Architecture](/en/reference/architecture).
 
 ## Related Pages
 

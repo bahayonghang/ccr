@@ -67,7 +67,7 @@ Codex 的 session 页面仍位于 `/codex/sessions`，与已下线的通用 Sess
 - 用户文档记录稳定能力组，不为每个内部 route 创建页面。
 - route 新增、删除或改为 redirect 时，同步检查本页和双语镜像。
 - 平台 capability 与 UI route 是不同契约；只有路由实际注册后才称为 UI 页面。
-- 精确 CLI 参数保留在 [命令参考](/reference/commands/)，内部 Vue/Tauri 边界保留在 [架构](/reference/architecture)。
+- 精确 CLI 参数保留在 [命令参考](/reference/commands/)，内部 React/Tauri 边界保留在 [架构](/reference/architecture)。
 
 ## 相关页面
 
