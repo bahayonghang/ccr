@@ -1,6 +1,6 @@
 # UI Overview
 
-CCR UI is the Vue 3 and Tauri graphical interface over the shared `~/.ccr/` configuration and runtime state. It uses the same Rust domain crates as the CLI and TUI; it is not a separate configuration system.
+CCR UI is the React 19 and Tauri graphical interface over the shared `~/.ccr/` configuration and runtime state. It uses the same Rust domain crates as the CLI and TUI; it is not a separate configuration system.
 
 ## Launch Entrypoints
 
@@ -49,14 +49,14 @@ SSH WebDAV supports four fixed file assets and bounded ordinary folders within t
 ## Tauri Data Boundary
 
 ```text
-Vue view/store
+React view/store
   -> src/api/domains/*
   -> Tauri invoke
   -> src-tauri/src/commands/*
   -> workspace domain crate
 ```
 
-`src/api/tauri.ts` is a legacy compatibility facade. New frontend business APIs belong in domain modules. Usage data is read through `ccr-usage` and the desktop llmusage adapter; Vue does not parse transcripts directly.
+`src/api/tauri.ts` is a legacy compatibility facade. New frontend business APIs belong in domain modules. Usage data is read through `ccr-usage` and the desktop llmusage adapter; React does not parse transcripts directly.
 
 ## When To Prefer The UI
 

@@ -1,6 +1,6 @@
 # CCR Architecture
 
-CCR combines 13 Rust workspace crates, a Vue 3 frontend, and a Tauri desktop shell. The installable `ccr` binary owns startup; separate crates own CLI, TUI, configuration, persistence, sync, and platform domains.
+CCR combines 14 Rust workspace crates, a React 19 frontend, and a Tauri desktop shell. The installable `ccr` binary owns startup; separate crates own CLI, TUI, application orchestration, configuration, persistence, sync, and platform domains.
 
 ## Workspace Composition
 
@@ -10,6 +10,7 @@ CCR combines 13 Rust workspace crates, a Vue 3 frontend, and a Tauri desktop she
 | Interaction | `crates/ccr-cli` | Clap definitions, dispatch, user-visible output, CLI application orchestration |
 | Interaction | `crates/ccr-tui` | Ratatui terminal UI and Claude/Codex interactive entrypoints |
 | Foundation | `crates/ccr-core` | errors, locking, atomic writes, HTTP, logging, shared application infrastructure |
+| App orchestration | `crates/ccr-app` | framework-independent config/resource/MCP, SSH workspace, and usage-observer orchestration shared by Tauri and GPUI |
 | Configuration | `crates/ccr-config` | platform/profile/settings types, registry, and conversion contracts |
 | Persistence | `crates/ccr-store` | CLI history, session index, and SQLite queries |
 | Platform | `crates/ccr-codex` | Codex auth, runtime, quota, usage, and session domain |
@@ -38,9 +39,12 @@ flowchart LR
   CLI --> SYNC[ccr-sync]
   CLI --> SKILLS[ccr-skills]
   DESKTOP[ccr-ui/src-tauri] --> CLI
+  DESKTOP --> APP[ccr-app]
   DESKTOP --> DB[ccr-db]
   DESKTOP --> CHECKIN[ccr-checkin]
   DESKTOP --> USAGE
+  APP --> CONFIG
+  APP --> USAGE
   CHECKIN --> DB
   CONFIG --> TYPES[ccr-types]
   STORE --> TYPES
@@ -48,7 +52,7 @@ flowchart LR
   DB --> TYPES
 ```
 
-Entrypoints and adapters depend on shared domains and contracts. New domain behavior should not accumulate in `crates/ccr` or Vue views.
+Entrypoints and adapters depend on shared domains and contracts. New domain behavior should not accumulate in `crates/ccr` or React views.
 
 ## CLI And TUI
 
@@ -58,10 +62,10 @@ Entrypoints and adapters depend on shared domains and contracts. New domain beha
 
 ## CCR UI And Tauri
 
-`ccr-ui/src/` is the Vue application. `ccr-ui/src-tauri/` registers Rust invoke handlers and links workspace crates directly. The current desktop architecture does not use the removed built-in HTTP API.
+`ccr-ui/src/` is the React 19 application. `ccr-ui/src-tauri/` registers Rust invoke handlers and links workspace crates directly. The current desktop architecture does not use the removed built-in HTTP API.
 
 ```text
-Vue view/store
+React view/store
   -> ccr-ui/src/api/domains/*
   -> Tauri invoke
   -> src-tauri/src/commands/*
@@ -93,14 +97,14 @@ The UI and CLI share `~/.ccr/` data and platform configuration. The UI is a grap
 1. `ccr-cli` enters the UI service.
 2. The service looks for a development checkout or `~/.ccr/ccr-ui/` installation.
 3. A missing installation enters the download/update path.
-4. The Vue/Tauri application continues to reuse the same workspace domains.
+4. The React/Tauri application continues to reuse the same workspace domains.
 
 ### Usage
 
 1. llmusage owns collection and database writes.
 2. `ccr-usage` and the desktop adapter read supported projections.
 3. Tauri commands return stable DTOs.
-4. Vue usage pages render capability, synchronization, and error states.
+4. React usage pages render capability, synchronization, and error states.
 
 ## Constraints
 

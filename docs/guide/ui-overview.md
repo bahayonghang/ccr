@@ -1,6 +1,6 @@
 # UI 概览
 
-CCR UI 是共享 `~/.ccr/` 配置与运行状态的 Vue 3 + Tauri 图形界面。它与 CLI/TUI 使用同一组 Rust domain crate，不是独立的配置系统。
+CCR UI 是共享 `~/.ccr/` 配置与运行状态的 React 19 + Tauri 图形界面。它与 CLI/TUI 使用同一组 Rust domain crate，不是独立的配置系统。
 
 ## 启动入口
 
@@ -49,14 +49,14 @@ SSH WebDAV 支持四个固定文件资产与远程 HOME 内有界普通文件夹
 ## Tauri 数据边界
 
 ```text
-Vue view/store
+React view/store
   -> src/api/domains/*
   -> Tauri invoke
   -> src-tauri/src/commands/*
   -> workspace domain crate
 ```
 
-`src/api/tauri.ts` 是 legacy compatibility facade。新增前端业务 API 应进入 domain module。Usage 数据通过 `ccr-usage` 和桌面 llmusage adapter 读取，不由 Vue 直接解析 transcript。
+`src/api/tauri.ts` 是 legacy compatibility facade。新增前端业务 API 应进入 domain module。Usage 数据通过 `ccr-usage` 和桌面 llmusage adapter 读取，不由 React 直接解析 transcript。
 
 ## 选择 UI 的场景
 

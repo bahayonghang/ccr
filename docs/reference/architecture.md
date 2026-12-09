@@ -1,6 +1,6 @@
 # CCR 架构
 
-CCR 由 13 个 Rust workspace crate、Vue 3 前端和 Tauri 桌面壳组成。可安装的 `ccr` 二进制负责入口，CLI、TUI、配置、持久化、同步和平台领域由独立 crate 持有。
+CCR 由 14 个 Rust workspace crate、React 19 前端和 Tauri 桌面壳组成。可安装的 `ccr` 二进制负责入口，CLI、TUI、应用编排、配置、持久化、同步和平台领域由独立 crate 持有。
 
 ## Workspace 组成
 
@@ -10,6 +10,7 @@ CCR 由 13 个 Rust workspace crate、Vue 3 前端和 Tauri 桌面壳组成。�
 | 交互 | `crates/ccr-cli` | Clap 定义、命令分发、用户可见输出和 CLI 应用编排 |
 | 交互 | `crates/ccr-tui` | Ratatui 终端界面和 Claude/Codex 交互入口 |
 | 基础 | `crates/ccr-core` | 错误、锁、原子写、HTTP、日志和共享应用基础设施 |
+| 应用编排 | `crates/ccr-app` | 与框架无关的配置/资源/MCP、SSH 工作区与用量观察编排层（Tauri 与 GPUI 共用） |
 | 配置 | `crates/ccr-config` | 平台/profile/settings 类型、注册表与配置转换契约 |
 | 持久化 | `crates/ccr-store` | CLI history、session 索引和 SQLite 查询 |
 | 平台 | `crates/ccr-codex` | Codex auth、runtime、quota、usage 和 session 领域 |
@@ -38,9 +39,12 @@ flowchart LR
   CLI --> SYNC[ccr-sync]
   CLI --> SKILLS[ccr-skills]
   DESKTOP[ccr-ui/src-tauri] --> CLI
+  DESKTOP --> APP[ccr-app]
   DESKTOP --> DB[ccr-db]
   DESKTOP --> CHECKIN[ccr-checkin]
   DESKTOP --> USAGE
+  APP --> CONFIG
+  APP --> USAGE
   CHECKIN --> DB
   CONFIG --> TYPES[ccr-types]
   STORE --> TYPES
@@ -48,7 +52,7 @@ flowchart LR
   DB --> TYPES
 ```
 
-依赖从入口和适配层指向共享领域与契约。新的领域行为不应重新堆回 `crates/ccr` 或 Vue 视图。
+依赖从入口和适配层指向共享领域与契约。新的领域行为不应重新堆回 `crates/ccr` 或 React 视图。
 
 ## CLI 与 TUI
 
@@ -58,10 +62,10 @@ TUI 渲染由 `ccr-tui` 持有，不应进入 `ccr-cli`。CLI 领域逻辑优先
 
 ## CCR UI 与 Tauri
 
-`ccr-ui/src/` 是 Vue 应用；`ccr-ui/src-tauri/` 注册 Rust invoke handlers，并直接依赖 workspace crate。当前桌面架构不经过已移除的内置 HTTP API。
+`ccr-ui/src/` 是 React 19 应用；`ccr-ui/src-tauri/` 注册 Rust invoke handlers，并直接依赖 workspace crate。当前桌面架构不经过已移除的内置 HTTP API。
 
 ```text
-Vue view/store
+React view/store
   -> ccr-ui/src/api/domains/*
   -> Tauri invoke
   -> src-tauri/src/commands/*
@@ -93,14 +97,14 @@ UI 与 CLI 共享 `~/.ccr/` 数据和平台配置。UI 是同一系统的图形�
 1. `ccr-cli` 进入 UI service。
 2. service 查找开发 checkout 或 `~/.ccr/ccr-ui/` 安装。
 3. 缺失时进入下载/更新流程。
-4. Vue/Tauri 应用继续复用同一 workspace 领域。
+4. React/Tauri 应用继续复用同一 workspace 领域。
 
 ### Usage
 
 1. llmusage 负责采集和数据库写入。
 2. `ccr-usage` 与桌面 adapter 读取受支持的投影。
 3. Tauri command 返回稳定 DTO。
-4. Vue usage 页面渲染 capability、同步和错误状态。
+4. React usage 页面渲染 capability、同步和错误状态。
 
 ## 约束
 

@@ -14,7 +14,7 @@ This checks the maintained document structure, archive lifecycle, local Markdown
 
 | Change | Focused checks |
 |---|---|
-| TypeScript, Vue, router, store, or composable | `bun run type-check`, `bun run lint`, `bun run test:smoke` |
+| TypeScript, React, router, store, or hook | `bun run type-check`, `bun run lint`, `bun run test:smoke` |
 | Visible or localized copy | `bun run test:i18n`, `bun run check:i18n` |
 | API wrapper or invoke boundary | `bun run test:smoke -- tests/api/api-facade-boundary.smoke.test.ts`, then type-check and lint |
 | Theme, tokens, fonts, or semantic surfaces | relevant theme smoke tests, type-check, lint, and browser inspection |

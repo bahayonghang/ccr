@@ -23,9 +23,7 @@ GPUI 使用 russh 持久连接与 SFTP，平台设置/方案/账户、指令/扩
 侧栏和 Claude Code、Codex、Grok、Antigravity、OpenCode 平台内的「用量」共享概览、明细与记录。概览默认最近 30 天，提供费用、Token、请求、活跃天数、上一等长周期和逐日精确值。明细包含排行与独立覆盖 366 天的请求热力图，记录可翻页和展开。平台内固定本平台。刷新只读取当前报表；同步使用独立的来源和日期范围，明确确认后才启动导入。Windows 合成导入的启动步骤见下方原生 fixture 说明。[用量重设计 #228](https://github.com/bahayonghang/ccr/issues/228)
 
 `just gpui-dev --probe` 保留 **01 原生输入探针**，仅使用内存状态，不读取个人配置。
-编译、headless interaction 与原生运行的证据分别记录在
-[01 evidence](../.trellis/tasks/10-17-gpui-01-foundation/evidence.md) 和
-[02 evidence](../.trellis/tasks/10-17-gpui-02-services/evidence.md)；外壳与配置集实施分别见 [03 evidence](../.trellis/tasks/10-17-gpui-03-shell/evidence.md) 和 [04 evidence](../.trellis/tasks/10-17-gpui-04-profiles/evidence.md)，未运行项不表示支持已验证。
+早期里程碑（`10-17-gpui-01-foundation` 至 `10-17-gpui-04-profiles`）的编译、headless interaction 与原生运行任务记录已完成归档，未运行项不表示支持已验证。
 
 ## 开发
 

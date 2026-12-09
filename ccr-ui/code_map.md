@@ -61,4 +61,4 @@ Legacy `src/views/` and `src/composables/` paths may still exist; new page work 
 ## Design navigation
 
 - Visual world, tokens, and rejected ruts: `./AGENTS.md` and `DESIGN.md`. Tokens mirror `src/styles/tokens.css`.
-- Design assets and Storybook live in `.storybook/`, `design-system/`, and Storybook scripts; generated Storybook output belongs in `storybook-static/` and should not be treated as source guidance.
+- Page templates and surface contracts live in `docs/design-system/page-templates-and-surfaces.md`.
