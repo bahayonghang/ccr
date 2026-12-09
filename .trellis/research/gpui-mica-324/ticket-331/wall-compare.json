@@ -1,7 +1,0 @@
-{
-  "method": "Two launches with the same settings (dark, 1280, Mica), one before and one after the matrix. Sidebar = client x 0..270 px (216 logical), full client height. The wallpaper file hash was read both times (its path is not recorded). Whole-frame differences are the status bar clock.",
-  "sidebar_px": 270000,
-  "sidebar_differing_px": 0,
-  "whole_frame_differing_px": 110,
-  "wallpaper_sha256_equal": true
-}

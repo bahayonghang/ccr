@@ -121,6 +121,8 @@ ccr-ui/src-tauri/bin/
 /.trellis/**/*.pdb
 /.trellis/**/*.tgz
 /.trellis/**/*.lock
+/.trellis/**/*.webp
+/.trellis/research/**/*.json
 
 # Archived Trellis research stays on disk locally and is not tracked in Git.
 /.trellis/research/archive/
