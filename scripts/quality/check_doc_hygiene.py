@@ -58,13 +58,13 @@ BANNED_RESIDUE_GLOBS: tuple[tuple[str, str], ...] = (
     (".trellis/research/*next-session-prompt*.md", "one-off next-session prompt"),
 )
 
-# Byte ceilings ratchet downward once pruned instruction drafts are approved.
+# Byte ceilings ratcheted down after approved instruction pruning (CRLF-safe).
 GUIDANCE_BYTE_CEILINGS: dict[str, int] = {
-    "AGENTS.md": 7_662,
-    "ccr-ui/AGENTS.md": 2_287,
-    "crates/AGENTS.md": 1_294,
-    "ccr-vscode/AGENTS.md": 1_135,
-    "docs/AGENTS.md": 647,
+    "AGENTS.md": 6_511,
+    "ccr-ui/AGENTS.md": 1_360,
+    "crates/AGENTS.md": 760,
+    "ccr-vscode/AGENTS.md": 750,
+    "docs/AGENTS.md": 460,
     ".github/copilot-instructions.md": 1_815,
     ".github/instructions/rust.instructions.md": 658,
     ".github/instructions/ui.instructions.md": 755,

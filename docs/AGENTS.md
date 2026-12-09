@@ -1,8 +1,6 @@
 # docs/ Agent Notes
 
-Scoped constraints for the VitePress documentation site (`docs/`), supplementing root `AGENTS.md`.
+Scoped constraints for `docs/`, supplementing root `AGENTS.md`.
 
-- Keep Chinese (`index.md`, `guide/`, `reference/`) and English (`en/`) active pages in locale parity unless explicitly excluded by `scripts/audit-docs.mjs`.
-- Update `.vitepress/config.mjs` whenever adding, moving, or removing navigable pages, and avoid documenting commands absent from the `justfile` or `package.json` scripts.
-- Verify docs changes with `bun run build && bun run audit` inside `docs/` (or root `just docs-check`).
-- Never hand-edit generated output under `.vitepress/dist/` or `.vitepress/cache/`.
+- Keep Chinese (`index.md`, `guide/`, `reference/`) and English (`en/`) pages in parity unless excluded by `scripts/audit-docs.mjs`, and update `.vitepress/config.mjs` when adding/moving/removing navigable pages.
+- Verify with `just docs-check` (or `cd docs && bun run audit && bun run build`). Never hand-edit `.vitepress/dist/` or `.vitepress/cache/`.

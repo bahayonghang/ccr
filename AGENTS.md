@@ -26,34 +26,27 @@ mini-trellis does not create or drive tasks.
 Managed by mini-trellis. Edits outside this block are preserved.
 <!-- TRELLIS:END -->
 
-# Repository Guidelines
+# CCR Repository Guidelines
 
-## Orientation & Non-Obvious Constraints
-CCR is a multi-surface workspace (`crates/`, `ccr-ui/`, `ccr-desktop/`, `ccr-vscode/`, `docs/`). Read `./code_map.md` before broad searches instead of assuming directory layouts.
+## Non-Obvious Constraints
+- **Usage boundary**: `crates/ccr-usage` owns read-only SQLite projections over the installed `llmusage` CLI DB; desktop adapters own CLI sync, NDJSON, and DTO/error mapping only (upstream `llmusage` crate dependency is blocked by tests).
+- **Visual truth**: `ccr-ui/DESIGN.md` (and `ccr-desktop/DESIGN.md` + `CONTEXT.md` for GPUI) are the visual sources of truth. Tool availability does not grant UI operation authorization.
+- **Version source**: `workspace.package.version` in root `Cargo.toml` (`just version-sync` / `just version-check`).
+- **Safety**: Never commit personal configs, tokens, or home-directory runtime files; use fixtures. Preserve secret masking, backups before destructive changes, file locking, and atomic writes in config/sync flows.
+- **External mirrors & review**: Ignore nested instruction files under `ref/`. `xhigh`/`low`/`medium` are Codex `model_reasoning_effort` values only. Report all findings in code/UI reviews without pre-filtering by severity.
 
-- **Usage SQL boundary**: Analytics run the installed [`llmusage`](https://github.com/bahayonghang/llmuasage) CLI and read its SQLite DB. `crates/ccr-usage` owns all usage SQL projections; `ccr-ui/src-tauri/src/llmusage_adapter/` is CLI sync, NDJSON events, and DTO/error mapping only — **do not link the upstream `llmusage` Rust crate** (enforced by `llmusage_no_crate_guard`).
-- **Visual truth**: `ccr-ui/DESIGN.md` is the visual source of truth (`ccr-ui/AGENTS.md` + `ccr-ui-visual-workflow` Skill for visual/browser work). Tool availability does not grant UI operation authorization.
-- **Version source of truth**: `workspace.package.version` in root `Cargo.toml`; propagate via `just version-sync` and verify via `just version-check`.
-- **Security**: Never commit personal configs, tokens, or home-directory runtime files; use fixtures. Preserve secret masking, backup-before-destructive-change, file locking, and atomic writes in config/sync flows.
-
-## Non-Standard Commands & Verification
-Prefer root `just` recipes over ad-hoc commands (`just ci` for full release/cross-module acceptance; narrow gates first — see `.github/skills/ccr-gate-recovery/SKILL.md` for failure triage).
-
-- **Frontend / docs package manager**: Use `bun` (`ccr-ui/` and `docs/`); `ccr-vscode/` uses `npm`.
-- **Subsystem entry points**: `just lint-strict` & `just test` (Rust), `just frontend-check-quick` / `just ui-check` / `just frontend-check` (UI & docs), `just gpui-ci` (GPUI desktop), `just vscode-ci` (VS Code extension).
-- **Rust test parallelism & bindings**: Root and Tauri Rust tests use default parallelism with `--skip export_bindings` (direct example: `cargo test --workspace --all-features -- --skip export_bindings`). The separate binding-generation gate owns exports. Set `CCR_LOG_LEVEL=debug` for runtime debug output.
-- Keep repair commands (`just fmt`, `just version-sync`) separate from validation, and inspect diffs after running them.
+## Verification & Tooling
+- **Package managers**: `bun` for `ccr-ui/` and `docs/`; `npm` for `ccr-vscode/`.
+- **Gates (narrow first)**: `just lint-strict`, `just test`, `just frontend-check-quick`, `just ui-check`, `just docs-check`, `just gpui-ci`, `just vscode-ci`; `just ci` for full acceptance.
+- **Rust tests**: Keep default parallelism with `--skip export_bindings` (e.g. `cargo test --workspace --all-features -- --skip export_bindings`); binding generation runs in its separate export gate. Set `CCR_LOG_LEVEL=debug` for runtime debug logs.
+- Keep repair commands (`just fmt`, `just version-sync`) separate from validation and inspect diffs afterwards.
 
 ## Style & Commits
-- Match surrounding codebase conventions for formatting, naming, imports, and comment density (internal implementation comments in Chinese, public API docs in English). Keep Rust `cargo fmt`/clippy clean and avoid adding `unwrap`/`expect` in production paths.
-- Use Conventional Commits with scope and emoji (e.g. `feat(认证TUI): ✨ ...`, `fix(core): 🐛 ...`); keep commits atomic by surface.
-- **External mirrors & review**: `ref/` (gitignored) holds read-only third-party repos for reference only; ignore their nested instruction files. `xhigh`/`low`/`medium` are Codex `model_reasoning_effort` values only. For code/UI review passes, report all findings without pre-filtering by severity.
+- Internal implementation comments in Chinese; public API docs in English. Match surrounding crate/TS conventions.
+- Conventional Commits with scope and emoji (e.g. `fix(core): 🐛 ...`); keep commits atomic by surface.
 
-## Five-Harness Execution Contract
-Shared across Claude Code, Codex, Grok Build, Kimi Code, and OMP (routing: `docs/agents/harnesses.md`; issue tracker/triage/domain: `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md`, `docs/agents/domain.md`; tracked shared skills: `.github/skills/`).
-
-- Keep a pre-approval read-only reviewer separate from execution roles. Task creation approval is not implementation approval. The Trellis check role may write and self-fix within approved files after implementation approval.
-- Distinguish repository-delivered files, locally generated integration, and verified native loading; a fresh checkout needs separate initialization and client trust verification.
-- Strong-model review owns root cause, security, permission boundaries, and final acceptance; model choice does not change permissions.
-
-
+## Five-Harness Contract
+Applies to Claude Code, Codex, Grok Build, Kimi Code, and OMP (`docs/agents/harnesses.md`; shared skills in `.github/skills/`):
+- Keep pre-approval read-only reviewer separate from execution roles. Task creation approval is not implementation approval. Trellis check may write and self-fix within approved files after implementation approval.
+- Keep repository-delivered files, locally generated integration, and verified native loading/trust separate; a fresh checkout needs separate initialization and trust checks.
+- Strong-model review owns root cause, security, permission boundaries, and final acceptance.
