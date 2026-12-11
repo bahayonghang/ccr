@@ -93,7 +93,7 @@ jobs:
         shell: bash
 
       - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.${{ matrix.archive }}
@@ -199,7 +199,7 @@ jobs:
           sha256sum ccr-vscode-${{ steps.get_version.outputs.version }}.vsix > ccr-vscode-${{ steps.get_version.outputs.version }}.vsix.sha256
 
       - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             ccr-vscode/ccr-vscode-${{ steps.get_version.outputs.version }}.vsix
