@@ -219,7 +219,7 @@ impl Storage {
                 .map(|a| AccountSummary {
                     id: a.id,
                     provider_id: a.provider_id,
-                    name: redact_log_text(&a.name),
+                    name: redact_provider_feedback(&a.name),
                     enabled: a.enabled,
                 })
                 .collect(),

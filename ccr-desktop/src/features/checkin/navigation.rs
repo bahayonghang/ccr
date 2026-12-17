@@ -12,6 +12,7 @@ pub(super) struct Navigation {
     editor: Option<Origin>,
     target: String,
     pending: bool,
+    return_offset: Option<Point<Pixels>>,
     mounted: Cell<bool>,
     anchor: FocusHandle,
 }
@@ -23,6 +24,7 @@ impl Navigation {
             editor: None,
             target: String::new(),
             pending: false,
+            return_offset: None,
             mounted: Cell::new(false),
             anchor: cx.focus_handle().tab_stop(false),
         }
@@ -33,6 +35,7 @@ impl Navigation {
         self.editor = None;
         self.target.clear();
         self.pending = false;
+        self.return_offset = None;
     }
 }
 
@@ -73,11 +76,25 @@ impl CheckinView {
     pub(super) fn focus_control(&mut self, key: &str) {
         self.navigation.target = key.to_owned();
         self.navigation.pending = true;
+        self.navigation.return_offset = None;
+    }
+
+    fn restore_origin(&mut self, origin: Origin) {
+        self.focus_control(&origin.control);
+        self.navigation.return_offset = Some(origin.offset);
     }
 
     pub(super) fn restore_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.navigation.pending && !self.busy && !self.operation.busy {
+        // 保存修复后会先重读账户，再读取流水。等原页挂载后才可恢复滚动和焦点。
+        let reading_page = self.tab == CheckinTab::Records
+            && self.navigation.target.starts_with("checkin-record-")
+            && self.data().is_some()
+            && self.history.waiting_for_records();
+        if self.navigation.pending && !self.busy && !self.operation.busy && !reading_page {
             self.navigation.pending = false;
+            if let Some(offset) = self.navigation.return_offset.take() {
+                self.scroll.set_offset(offset);
+            }
             let anchor = if self.navigation.mounted.get() {
                 self.navigation.anchor.clone()
             } else {
@@ -116,8 +133,7 @@ impl CheckinView {
         self.selected = None;
         self.cdk = None;
         if let Some(origin) = self.navigation.detail.take() {
-            self.scroll.set_offset(origin.offset);
-            self.focus_control(&origin.control);
+            self.restore_origin(origin);
         }
     }
 
@@ -162,8 +178,7 @@ impl CheckinView {
     pub(super) fn close_editor(&mut self) {
         self.editor = None;
         if let Some(origin) = self.navigation.editor.take() {
-            self.scroll.set_offset(origin.offset);
-            self.focus_control(&origin.control);
+            self.restore_origin(origin);
         }
     }
 }

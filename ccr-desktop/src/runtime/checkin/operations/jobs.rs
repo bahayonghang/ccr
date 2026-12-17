@@ -229,8 +229,8 @@ fn service_for_item(
     if account.enabled != target.enabled
         || !target.identity.matches(&account, &provider)
         || account.provider_id != target.provider_id
-        || redact_log_text(&account.name) != target.name
-        || redact_log_text(&provider.name) != target.provider
+        || redact_provider_feedback(&account.name) != target.name
+        || redact_provider_feedback(&provider.name) != target.provider
         || Some(provider.enabled) != target.provider_enabled
         || Some(EnrollmentTarget::capture(&provider)) != target.provider_revision
     {

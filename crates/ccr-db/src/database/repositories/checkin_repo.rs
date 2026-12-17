@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, NaiveTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
 use tracing::debug;
 
 use crate::models::checkin::{
@@ -839,24 +840,47 @@ pub fn get_all_balances(
     Ok(balances)
 }
 
-/// Get latest balance for all accounts (one per account)
-#[allow(dead_code)]
+/// Return one current snapshot per account with a determinable latest balance.
 pub fn get_latest_balances_for_all(
     conn: &Connection,
 ) -> Result<Vec<BalanceSnapshot>, rusqlite::Error> {
-    // Using window function to get latest per account
+    Ok(latest_balance_states(conn)?
+        .into_values()
+        .flatten()
+        .collect())
+}
+
+/// Missing keys have no samples. A present key with None means the latest
+/// sample cannot be established safely for that account.
+pub fn latest_balance_states(
+    conn: &Connection,
+) -> rusqlite::Result<HashMap<String, Option<BalanceSnapshot>>> {
+    // SQLite 先筛选最后一毫秒的候选行，再按 UTC 完整精度和稳定 ID 决胜。
+    // 无效时间无法确定先后，只将所属账户标为不可用，不能伪造当前时间。
     let mut stmt = conn.prepare_cached(
-        "SELECT id, account_id, total_quota, used_quota, remaining_quota, currency, recorded_at
-         FROM checkin_balances b1
-         WHERE recorded_at = (
-             SELECT MAX(recorded_at) FROM checkin_balances b2 WHERE b2.account_id = b1.account_id
-         )",
+        "WITH samples AS (
+             SELECT id, account_id, total_quota, used_quota, remaining_quota, currency, recorded_at,
+                    julianday(recorded_at) AS stamp,
+                    MAX(julianday(recorded_at)) OVER (PARTITION BY account_id) AS latest
+             FROM checkin_balances
+         )
+         SELECT id, account_id, total_quota, used_quota, remaining_quota, currency, recorded_at
+         FROM samples WHERE stamp IS NULL OR stamp = latest",
     )?;
-
-    let balances = stmt
-        .query_map([], row_to_balance)?
-        .collect::<Result<Vec<_>, _>>()?;
-
+    let mut balances = HashMap::<String, Option<BalanceSnapshot>>::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let account = row.get::<_, String>(1)?;
+        let candidate = row_to_balance(row).ok();
+        let replace = match (balances.get(&account), &candidate) {
+            (Some(Some(old)), Some(new)) => (new.recorded_at, &new.id) > (old.recorded_at, &old.id),
+            (Some(None), _) => false,
+            _ => true,
+        };
+        if replace {
+            balances.insert(account, candidate);
+        }
+    }
     Ok(balances)
 }
 
@@ -955,8 +979,8 @@ pub fn delete_waf_cookies_by_provider(
 // Row Conversion Helpers
 // ═══════════════════════════════════════════════════════════
 
-// SQLite 的 CURRENT_TIMESTAMP 写入无时区 UTC 时间，不能用读取瞬间替换创建时间。
-fn saved_time(value: &str, column: usize) -> rusqlite::Result<DateTime<Utc>> {
+/// Parse an RFC 3339 timestamp or a UTC value written by SQLite CURRENT_TIMESTAMP.
+pub fn saved_time(value: &str, column: usize) -> rusqlite::Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .map(|at| at.with_timezone(&Utc))
         .or_else(|_| {
@@ -1123,9 +1147,7 @@ fn row_to_balance(row: &rusqlite::Row) -> Result<BalanceSnapshot, rusqlite::Erro
     let currency: String = row.get(5)?;
     let recorded_at_str: String = row.get(6)?;
 
-    let recorded_at = DateTime::parse_from_rfc3339(&recorded_at_str)
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
+    let recorded_at = saved_time(&recorded_at_str, 6)?;
 
     Ok(BalanceSnapshot {
         id,
@@ -1422,6 +1444,21 @@ mod tests {
         assert_eq!(records[0].reward.as_deref(), Some("+10"));
         assert_eq!(records[0].balance_before, Some(100.0));
         assert_eq!(records[0].balance_after, Some(110.0));
+    }
+
+    #[test]
+    fn latest_balances_compare_mixed_utc_samples_at_full_precision() {
+        let conn = setup_test_db();
+        conn.execute_batch(
+            "INSERT INTO checkin_balances(id,account_id,total_quota,used_quota,remaining_quota,currency,recorded_at)
+             VALUES ('z','account-1',10,2,8,'USD','2025-01-01T09:00:00Z'),
+                    ('b','account-1',10,1,9,'USD','2025-01-01 12:00:00.000000001'),
+                    ('a','account-1',10,0,10,'USD','2025-01-01 12:00:00.000000002'),
+                    ('x','account-2',10,0,10,'USD','invalid');"
+        ).unwrap();
+        let latest = get_latest_balances_for_all(&conn).unwrap();
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].id, "a");
     }
 
     #[test]

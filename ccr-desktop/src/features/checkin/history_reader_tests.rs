@@ -1,5 +1,221 @@
 use super::*;
-use crate::runtime::checkin::history::RecordQuery;
+use crate::runtime::checkin::history::{AttemptStatus, RecordProvider, RecordQuery, RecordTarget};
+
+#[test]
+fn sqlite_utc_dates_preserve_the_ledger_target_order_and_local_day() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "UPDATE checkin_providers SET created_at='2023-12-01 00:00:00';
+         UPDATE checkin_accounts SET created_at='2024-01-01 00:00:00.125' WHERE id='measured';
+         INSERT INTO checkin_records(id,account_id,status,checked_in_at) VALUES
+           ('legacy','measured','success','2025-01-02 00:01:00'),
+           ('offset','measured','success','2025-01-02T08:00:59+08:00');",
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let day = at("2025-01-02T00:01:00Z")
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    let page = services(&owner, root.path())
+        .checkin_records(&RecordQuery {
+            from: Some(day),
+            through: Some(day),
+            provider: Some(RecordProvider::read(&db, "provider-1").unwrap().unwrap()),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.rows[0].id, "legacy");
+    let target = page.rows[0].target.as_ref().unwrap();
+    assert_eq!(target.created, at("2024-01-01T00:00:00.125Z"));
+    assert_eq!(target.provider_created, at("2023-12-01T00:00:00Z"));
+    let history = services(&owner, root.path())
+        .checkin_account_history(target, day, 0)
+        .unwrap()
+        .unwrap();
+    assert!(history.days.iter().any(|d| d.date == day && d.checked));
+    owner.shutdown();
+}
+
+#[test]
+fn account_filter_accepts_renames_but_rejects_replaced_providers() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path());
+    let q = RecordQuery {
+        account: Some(RecordTarget::read(&db, "measured").unwrap().unwrap()),
+        ..Default::default()
+    };
+    db.execute_batch(
+        "UPDATE checkin_accounts SET name='Renamed';
+        UPDATE checkin_providers SET name='Renamed site';
+        INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+        VALUES('new','measured','success','2025-04-03T06:00:00Z')",
+    )
+    .unwrap();
+    let page = services.checkin_records(&q).unwrap().unwrap();
+    assert!(!page.filter_changed);
+    assert_eq!(page.rows[0].account.as_deref(), Some("Renamed"));
+    assert_eq!(page.rows[0].provider.as_deref(), Some("Renamed site"));
+    db.execute_batch("UPDATE checkin_providers SET created_at='2025-01-01 00:00:00'")
+        .unwrap();
+    let stale = services.checkin_records(&q).unwrap().unwrap();
+    assert!(stale.filter_changed && stale.rows.is_empty() && stale.total == 0);
+    owner.shutdown();
+}
+
+#[test]
+fn a_recreated_site_cannot_claim_an_older_attempt_or_offer_repair() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "UPDATE checkin_providers SET created_at='2025-06-01T00:00:00Z', name='Replacement';
+         INSERT INTO checkin_records(id,account_id,status,error_code,checked_in_at) VALUES
+          ('old','measured','failed','cookie_expired','2025-04-03T06:00:00Z'),
+          ('new','measured','success',NULL,'2025-06-02T06:00:00Z');",
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path());
+    let mut query = RecordQuery::default();
+    let page = services.checkin_records(&query).unwrap().unwrap();
+    assert_eq!(page.total, 2);
+    let old = &page.rows[1];
+    assert!(old.provider.is_none() && old.target.is_none() && !old.needs_credentials());
+    query.provider = Some(RecordProvider::read(&db, "provider-1").unwrap().unwrap());
+    let page = services.checkin_records(&query).unwrap().unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.rows[0].id, "new");
+    owner.shutdown();
+}
+
+#[test]
+fn multiline_provider_json_never_exposes_session_values_or_search_hits() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let response = r#"{"reason":"needs verification","nested":[{"session":
+        "fixture-session-needle","cf_clearance": {"value":"fixture-clearance-needle"}}]}"#;
+    for (id, message) in [
+        ("json", response.to_string()),
+        ("http", format!("HTTP 403 Denied: {response} Check again")),
+        (
+            "nested",
+            "verification: [ { \"cf_clearance\" :\r\n [ {\"value\":\"nested-needle\"} ] } ]"
+                .to_owned(),
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO checkin_records(id,account_id,status,message,error_code,reward,checked_in_at)
+             VALUES(?1,'measured','success',?2,?2,?2,'2025-04-03T06:00:00Z')",
+            (id, message),
+        ).unwrap();
+    }
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path());
+    let mut query = RecordQuery {
+        keyword: "verification".into(),
+        ..Default::default()
+    };
+    let page = services.checkin_records(&query).unwrap().unwrap();
+    assert_eq!(page.total, 3);
+    assert!(format!("{page:?}").contains("HTTP 403"));
+    assert!(!format!("{page:?}").contains("-needle"));
+    query.keyword = "-needle".into();
+    assert_eq!(services.checkin_records(&query).unwrap().unwrap().total, 0);
+    owner.shutdown();
+}
+
+#[test]
+fn only_explicit_success_rewards_are_presented_as_earned() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO checkin_records(id,account_id,status,reward,checked_in_at) VALUES
+        ('a','measured','already_checked_in','1 USD','2025-05-01T00:00:00Z'),
+        ('b','measured','success','+$8.00（余额差推断）','2025-05-01T00:00:00Z'),
+        ('c','measured','success','0 USD','2025-05-01T00:00:00Z');",
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let page = services(&owner, root.path())
+        .checkin_records(&RecordQuery::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.total, 3);
+    let rewards: Vec<_> = page
+        .rows
+        .iter()
+        .map(|r| (r.id.as_str(), r.reward.as_deref()))
+        .collect();
+    assert_eq!(rewards, [("c", Some("0 USD")), ("b", None), ("a", None)]);
+    let original: String = db
+        .query_row("SELECT reward FROM checkin_records WHERE id='b'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(original, "+$8.00（余额差推断）");
+    owner.shutdown();
+}
+
+#[test]
+fn records_filter_unknown_attempts_without_searching_secrets() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO checkin_records (id, account_id, status, message, error_code, reward, checked_in_at) VALUES
+        ('a','measured','indeterminate','recheck session=hidden-message','session=hidden-code','session=hidden-reward','2025-04-03T16:00:00Z'),
+        ('b','measured','failed','recheck','result_unknown',NULL,'2025-04-03T16:00:00Z'),
+        ('c','measured','failed','expired','cookie_expired',NULL,'2025-04-03T16:00:00Z');",
+    ).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let service = services(&owner, root.path());
+    let mut q = RecordQuery {
+        status: Some(AttemptStatus::Unconfirmed),
+        ..Default::default()
+    };
+    let page = service.checkin_records(&q).unwrap().unwrap();
+    assert_eq!(page.total, 2);
+    assert!(page.rows.iter().all(|row| !row.needs_credentials()));
+    assert!(!format!("{page:?}").contains("hidden-"));
+    q.status = Some(AttemptStatus::Failed);
+    assert_eq!(service.checkin_records(&q).unwrap().unwrap().total, 1);
+    q.status = None;
+    for (keyword, count) in [("hidden-message", 0), ("%", 0), ("RECHECK", 2)] {
+        q.keyword = keyword.into();
+        assert_eq!(service.checkin_records(&q).unwrap().unwrap().total, count);
+    }
+    owner.shutdown();
+}
+
+#[test]
+fn today_does_not_count_an_uncertain_submission_as_a_failure() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "INSERT INTO checkin_records(id,account_id,status,message,error_code,checked_in_at)
+        VALUES('unknown','measured','failed','Check first','result_unknown',?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let page = services(&owner, root.path())
+        .checkin_records(&RecordQuery::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!((page.enabled, page.checked, page.failed), (2, 0, 0));
+    assert_eq!(page.unknown, 1);
+    owner.shutdown();
+}
 
 #[test]
 fn read_history_without_storage_never_creates_it() {
@@ -52,8 +268,9 @@ fn account_history_preserves_evidence_across_units_and_gaps() {
     let owner = RuntimeOwner::new().unwrap();
     let s = services(&owner, root.path());
     let april = NaiveDate::from_ymd_opt(2024, 4, 1).unwrap();
+    let target = RecordTarget::read(&conn, "unmeasured").unwrap().unwrap();
     let history = s
-        .checkin_account_history("unmeasured", april, 30)
+        .checkin_account_history(&target, april, 30)
         .unwrap()
         .unwrap();
     assert_eq!(history.days.len(), 30);
@@ -79,10 +296,7 @@ fn account_history_preserves_evidence_across_units_and_gaps() {
     ));
     assert!(matches!(history.days[9].balance, DayBalance::Missing));
     let may = NaiveDate::from_ymd_opt(2024, 5, 1).unwrap();
-    let next = s
-        .checkin_account_history("unmeasured", may, 7)
-        .unwrap()
-        .unwrap();
+    let next = s.checkin_account_history(&target, may, 7).unwrap().unwrap();
     assert!(
         matches!(&next.days[0].balance, DayBalance::CarriedForward(n) if n.unit=="USD" && n.source==april+chrono::Duration::days(10))
     );
@@ -122,11 +336,12 @@ fn filtered_records_retain_saved_fields_and_enabled_today_counts() {
     let owner = RuntimeOwner::new().unwrap();
     let s = services(&owner, root.path());
     let mut q = RecordQuery {
-        account: Some("measured".into()),
-        provider: Some("provider-1".into()),
-        status: Some("success".into()),
+        account: Some(RecordTarget::read(&db, "measured").unwrap().unwrap()),
+        provider: Some(RecordProvider::read(&db, "provider-1").unwrap().unwrap()),
+        status: Some(AttemptStatus::Success),
         keyword: "fixture provider".into(),
         page: 7,
+        ..Default::default()
     };
     let page = s.checkin_records(&q).unwrap().unwrap();
     assert_eq!(
@@ -151,7 +366,7 @@ fn filtered_records_retain_saved_fields_and_enabled_today_counts() {
         assert_eq!(s.checkin_records(&q).unwrap().unwrap().total, 0);
     }
     q.keyword = "refused".into();
-    q.status = Some("failed".into());
+    q.status = Some(AttemptStatus::Failed);
     let failed = s.checkin_records(&q).unwrap().unwrap();
     assert!(failed.rows[0].needs_credentials());
     let message = failed.rows[0].reason.as_deref().unwrap();

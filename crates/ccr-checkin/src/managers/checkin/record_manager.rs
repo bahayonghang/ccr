@@ -6,8 +6,42 @@ use crate::core::error::DbError;
 use crate::models::checkin::{
     CheckinRecord, CheckinRecordInfo, CheckinRecordsResponse, CheckinStatus,
 };
-use ccr_db::database::{self, repositories::checkin_repo};
+use ccr_db::database::{
+    self,
+    repositories::{checkin_history::AttemptStatus, checkin_repo},
+};
 use chrono::Utc;
+
+/// Keep unknown provider outcomes out of the failed and retryable buckets.
+pub fn history_page(
+    conn: &rusqlite::Connection,
+    query: &database::repositories::checkin_history::RecordQuery,
+) -> rusqlite::Result<database::repositories::checkin_history::Attempts> {
+    let mut page = database::repositories::checkin_history::read_page(
+        conn,
+        query,
+        |status, code| match (status, code) {
+            ("success", _) => AttemptStatus::Success,
+            ("already_checked_in", _) => AttemptStatus::AlreadyCheckedIn,
+            ("skipped", _) => AttemptStatus::Skipped,
+            ("failed", Some("unknown" | "result_unknown" | "unconfirmed")) => {
+                AttemptStatus::Unconfirmed
+            }
+            ("failed", _) => AttemptStatus::Failed,
+            _ => AttemptStatus::Unconfirmed,
+        },
+        crate::services::checkin_service::redact_provider_feedback,
+    )?;
+    // 旧版会把余额差推断写进 reward。只修改本次读取的投影，保留原始流水。
+    for row in &mut page.rows {
+        row.reward = row.reward.take().filter(|reward| {
+            row.status == AttemptStatus::Success
+                && !reward.trim().is_empty()
+                && !reward.contains("余额差推断")
+        });
+    }
+    Ok(page)
+}
 
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
