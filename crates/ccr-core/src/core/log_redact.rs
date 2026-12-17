@@ -132,8 +132,21 @@ fn redact_free_text(input: &str, additional: &[&str]) -> String {
     let mut output = String::with_capacity(input.len());
     let chars: Vec<char> = input.chars().collect();
     let mut index = 0;
+    let mut byte = 0;
 
     while index < chars.len() {
+        // 站点错误常在响应前后拼接 HTTP 状态和提示。只消费当前 JSON，后文继续扫描。
+        if !additional.is_empty() && matches!(chars[index], '{' | '[') {
+            let mut values =
+                serde_json::Deserializer::from_str(&input[byte..]).into_iter::<Value>();
+            if let Some(Ok(value)) = values.next() {
+                let end = byte + values.byte_offset();
+                output.push_str(&redact_value_inner(&value, 0, 0, additional).0.to_string());
+                index += input[byte..end].chars().count();
+                byte = end;
+                continue;
+            }
+        }
         if let Some((consumed, replacement)) = match_cookie_header(&chars, index)
             .or_else(|| match_bearer(&chars, index))
             .or_else(|| match_sk_token(&chars, index))
@@ -141,11 +154,16 @@ fn redact_free_text(input: &str, additional: &[&str]) -> String {
             .or_else(|| match_sensitive_assignment(&chars, index, additional))
         {
             output.push_str(&replacement);
+            byte += chars[index..index + consumed]
+                .iter()
+                .map(|ch| ch.len_utf8())
+                .sum::<usize>();
             index += consumed;
             continue;
         }
 
         output.push(chars[index]);
+        byte += chars[index].len_utf8();
         index += 1;
     }
 
@@ -188,14 +206,14 @@ fn match_sensitive_assignment(
         }
         cursor += 1;
     }
-    while cursor < chars.len() && matches!(chars[cursor], ' ' | '\t') {
+    while cursor < chars.len() && chars[cursor].is_ascii_whitespace() {
         cursor += 1;
     }
     if !matches!(chars.get(cursor), Some('=' | ':')) {
         return None;
     }
     cursor += 1;
-    while cursor < chars.len() && matches!(chars[cursor], ' ' | '\t') {
+    while cursor < chars.len() && chars[cursor].is_ascii_whitespace() {
         cursor += 1;
     }
     let quote = chars
@@ -404,6 +422,16 @@ fn is_jwt_char(ch: char) -> bool {
 mod tests {
     use super::*;
     use serde::Deserialize;
+
+    #[test]
+    fn embedded_provider_json_and_truncated_assignments_preserve_only_safe_context() {
+        let input = "拒绝🔒 session=first-needle HTTP 403: {\"nested\":[{\"s\\u0065ssion\":\n\"second-needle\"}]} more [{\"cf_clearance\":[\"third-needle\"]}] retry \"session\":\r\n\"last-needle";
+        let safe = redact_log_text_with_keys(input, &["session", "cfclearance"]);
+        assert!(!safe.contains("-needle"));
+        for part in ["拒绝🔒", "HTTP 403", "more", "retry"] {
+            assert!(safe.contains(part));
+        }
+    }
 
     #[derive(Deserialize)]
     struct VectorCase {

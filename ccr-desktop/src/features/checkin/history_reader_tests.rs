@@ -73,12 +73,21 @@ fn multiline_provider_json_never_exposes_session_values_or_search_hits() {
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     let response = r#"{"reason":"needs verification","nested":[{"session":
         "fixture-session-needle","cf_clearance": {"value":"fixture-clearance-needle"}}]}"#;
-    db.execute(
-        "INSERT INTO checkin_records(id,account_id,status,message,error_code,reward,checked_in_at)
-         VALUES('json','measured','success',?1,?1,?1,'2025-04-03T06:00:00Z')",
-        [response],
-    )
-    .unwrap();
+    for (id, message) in [
+        ("json", response.to_string()),
+        ("http", format!("HTTP 403 Denied: {response} Check again")),
+        (
+            "nested",
+            "verification: [ { \"cf_clearance\" :\r\n [ {\"value\":\"nested-needle\"} ] } ]"
+                .to_owned(),
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO checkin_records(id,account_id,status,message,error_code,reward,checked_in_at)
+             VALUES(?1,'measured','success',?2,?2,?2,'2025-04-03T06:00:00Z')",
+            (id, message),
+        ).unwrap();
+    }
     let owner = RuntimeOwner::new().unwrap();
     let services = services(&owner, root.path());
     let mut query = RecordQuery {
@@ -86,7 +95,8 @@ fn multiline_provider_json_never_exposes_session_values_or_search_hits() {
         ..Default::default()
     };
     let page = services.checkin_records(&query).unwrap().unwrap();
-    assert_eq!(page.total, 1);
+    assert_eq!(page.total, 3);
+    assert!(format!("{page:?}").contains("HTTP 403"));
     assert!(!format!("{page:?}").contains("-needle"));
     query.keyword = "-needle".into();
     assert_eq!(services.checkin_records(&query).unwrap().unwrap().total, 0);
