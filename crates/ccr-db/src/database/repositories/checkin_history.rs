@@ -1,0 +1,218 @@
+//! Read-only attempt ledger. The caller supplies the same status and redaction
+//! policies for counting, searching and displaying a page.
+use chrono::{DateTime, Local, NaiveDate, Utc};
+use rusqlite::{Connection, Result, functions::FunctionFlags, params};
+
+pub const RECORDS_PER_PAGE: usize = 20;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordQuery {
+    pub account: Option<String>,
+    pub provider: Option<String>,
+    pub status: Option<String>,
+    pub keyword: String,
+    /// Inclusive calendar dates in the machine's local time zone.
+    pub from: Option<NaiveDate>,
+    pub through: Option<NaiveDate>,
+    /// One-based. Out-of-range requests are clamped to an existing page.
+    pub page: usize,
+}
+
+impl RecordQuery {
+    pub fn filtered(&self) -> bool {
+        self.account.is_some()
+            || self.provider.is_some()
+            || self.status.is_some()
+            || self.from.is_some()
+            || self.through.is_some()
+            || !self.keyword.trim().is_empty()
+    }
+}
+
+/// Identity at the time the ledger page was read. Names are mutable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordTarget {
+    pub account: String,
+    pub created: DateTime<Utc>,
+    pub provider: String,
+    pub provider_created: DateTime<Utc>,
+}
+
+pub struct Attempt {
+    pub id: String,
+    pub target: Option<RecordTarget>,
+    pub account_id: String,
+    pub account: Option<String>,
+    pub provider: Option<String>,
+    pub status: String,
+    pub at: DateTime<Utc>,
+    pub reason: Option<String>,
+    pub error_code: Option<String>,
+    pub reward: Option<String>,
+    pub before: Option<f64>,
+    pub after: Option<f64>,
+}
+
+pub struct Attempts {
+    pub rows: Vec<Attempt>,
+    pub page: usize,
+    pub total: usize,
+    pub has_records: bool,
+    pub today: DayCounts,
+}
+
+#[derive(Default)]
+pub struct DayCounts {
+    pub enabled: usize,
+    pub checked: usize,
+    pub failed: usize,
+    pub unknown: usize,
+    pub skipped: usize,
+}
+
+// 今日摘要按启用账户去重，成功或已签到优先。未完成的账户按最近一次尝试呈现。
+fn today_counts(conn: &Connection) -> Result<DayCounts> {
+    let now = Local::now();
+    let mut stmt = conn.prepare(
+        "WITH daily AS (
+           SELECT a.id, ccr_result(r.status,r.error_code) AS outcome,
+                  row_number() OVER (PARTITION BY a.id
+                    ORDER BY (r.status IN ('success','already_checked_in')) DESC,
+                             ccr_instant(r.checked_in_at) DESC, r.id DESC) AS seq
+           FROM checkin_accounts a JOIN checkin_records r ON r.account_id=a.id
+           WHERE a.enabled=1 AND ccr_day(r.checked_in_at)=?1
+             AND ccr_instant(r.checked_in_at) BETWEEN ccr_instant(a.created_at) AND ?2
+         )
+         SELECT d.outcome FROM checkin_accounts a
+         LEFT JOIN daily d ON d.id=a.id AND d.seq=1 WHERE a.enabled=1",
+    )?;
+    let mut rows = stmt.query((
+        now.date_naive().to_string(),
+        now.with_timezone(&Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+    ))?;
+    let mut counts = DayCounts::default();
+    while let Some(row) = rows.next()? {
+        counts.enabled += 1;
+        match row.get::<_, Option<String>>(0)?.as_deref() {
+            Some("success" | "already_checked_in") => counts.checked += 1,
+            Some("failed") => counts.failed += 1,
+            Some("skipped") => counts.skipped += 1,
+            Some(_) => counts.unknown += 1,
+            None => {}
+        }
+    }
+    Ok(counts)
+}
+
+fn instant(value: &str) -> Result<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|at| at.with_timezone(&Utc))
+        .map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+/// Read a consistent count and bounded page within a short-lived reader transaction.
+pub fn read_page(
+    conn: &Connection,
+    query: &RecordQuery,
+    classify: fn(&str, Option<&str>) -> &'static str,
+    redact: fn(&str) -> String,
+) -> Result<Attempts> {
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DIRECTONLY
+        | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("ccr_result", 2, flags, move |ctx| {
+        Ok(classify(
+            &ctx.get::<String>(0)?,
+            ctx.get::<Option<String>>(1)?.as_deref(),
+        ))
+    })?;
+    conn.create_scalar_function("ccr_search", 1, flags, move |ctx| {
+        Ok(ctx
+            .get::<Option<String>>(0)?
+            .map(|s| redact(&s).to_lowercase()))
+    })?;
+    // 统一偏移量和亚秒精度，再以记录 ID 打破同一时刻的并列。
+    conn.create_scalar_function("ccr_instant", 1, flags, |ctx| {
+        Ok(instant(&ctx.get::<String>(0)?)?.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+    })?;
+    conn.create_scalar_function("ccr_day", 1, flags, |ctx| {
+        Ok(instant(&ctx.get::<String>(0)?)?
+            .with_timezone(&Local)
+            .date_naive()
+            .to_string())
+    })?;
+    let from = "FROM checkin_records r
+        LEFT JOIN checkin_accounts a ON a.id=r.account_id
+          AND ccr_instant(a.created_at)<=ccr_instant(r.checked_in_at)
+        LEFT JOIN checkin_providers p ON p.id=a.provider_id
+        WHERE (?1 IS NULL OR a.id=?1)
+          AND (?2 IS NULL OR p.id=?2)
+          AND (?3 IS NULL OR ccr_result(r.status,r.error_code)=?3)
+          AND (?4='' OR instr(ccr_search(a.name),?4)>0
+                     OR instr(ccr_search(p.name),?4)>0
+                     OR instr(ccr_search(r.message),?4)>0)
+          AND (?5 IS NULL OR ccr_day(r.checked_in_at)>=?5)
+          AND (?6 IS NULL OR ccr_day(r.checked_in_at)<=?6)";
+    let keyword = query.keyword.trim().to_lowercase();
+    let args = params![
+        query.account,
+        query.provider,
+        query.status,
+        keyword,
+        query.from.map(|d| d.to_string()),
+        query.through.map(|d| d.to_string())
+    ];
+    let count: i64 = conn.query_row(&format!("SELECT count(*) {from}"), args, |r| r.get(0))?;
+    let total = usize::try_from(count).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let page = query.page.clamp(1, total.div_ceil(RECORDS_PER_PAGE).max(1));
+    let offset = (page - 1) * RECORDS_PER_PAGE;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT r.id, r.account_id, a.name, p.name, ccr_result(r.status,r.error_code),
+                r.checked_in_at, r.message, r.error_code, r.reward, r.balance_before, r.balance_after,
+                a.created_at, p.id, p.created_at
+         {from} ORDER BY ccr_instant(r.checked_in_at) DESC, r.id DESC
+         LIMIT {RECORDS_PER_PAGE} OFFSET {offset}"
+    ))?;
+    let rows = stmt
+        .query_map(args, |r| {
+            let safe = |index| {
+                Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(index)?.as_deref().map(redact))
+            };
+            let target = match r.get::<_, Option<String>>(12)? {
+                Some(provider) => Some(RecordTarget {
+                    account: r.get(1)?,
+                    created: instant(&r.get::<_, String>(11)?)?,
+                    provider,
+                    provider_created: instant(&r.get::<_, String>(13)?)?,
+                }),
+                None => None,
+            };
+            Ok(Attempt {
+                target,
+                id: r.get(0)?,
+                account_id: r.get(1)?,
+                account: safe(2)?,
+                provider: safe(3)?,
+                status: r.get(4)?,
+                at: instant(&r.get::<_, String>(5)?)?,
+                reason: safe(6)?,
+                error_code: safe(7)?,
+                reward: safe(8)?,
+                before: r.get(9)?,
+                after: r.get(10)?,
+            })
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    let has_records = total > 0
+        || conn.query_row("SELECT EXISTS(SELECT 1 FROM checkin_records)", [], |r| {
+            r.get(0)
+        })?;
+    Ok(Attempts {
+        rows,
+        page,
+        total,
+        has_records,
+        today: today_counts(conn)?,
+    })
+}

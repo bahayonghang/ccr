@@ -9,6 +9,26 @@ use crate::models::checkin::{
 use ccr_db::database::{self, repositories::checkin_repo};
 use chrono::Utc;
 
+/// Keep unknown provider outcomes out of the failed and retryable buckets.
+pub fn history_page(
+    conn: &rusqlite::Connection,
+    query: &database::repositories::checkin_history::RecordQuery,
+) -> rusqlite::Result<database::repositories::checkin_history::Attempts> {
+    database::repositories::checkin_history::read_page(
+        conn,
+        query,
+        |status, code| match (status, code) {
+            ("success", _) => "success",
+            ("already_checked_in", _) => "already_checked_in",
+            ("skipped", _) => "skipped",
+            ("failed", Some("unknown" | "result_unknown" | "unconfirmed")) => "unknown",
+            ("failed", _) => "failed",
+            _ => "unknown",
+        },
+        crate::services::checkin_service::redact_provider_feedback,
+    )
+}
+
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
 pub enum RecordError {
