@@ -99,8 +99,7 @@ pub struct CdkService {
 impl CdkService {
     /// 创建新的 CDK 服务实例
     pub fn new(proxy_url: Option<String>) -> Self {
-        let mut client_builder = Client::builder()
-            .timeout(Duration::from_secs(30))
+        let mut client_builder = super::checkin_service::provider_client_builder()
             .cookie_store(true)
             .user_agent(DEFAULT_USER_AGENT)
             .no_proxy();

@@ -83,11 +83,8 @@ impl WafCookieManager {
     }
 
     pub fn policy_for_provider(provider: &CheckinProvider) -> Option<WafCookiePolicy> {
-        // builtin_id 优先：用户改名/改地址后仍能精确命中策略
-        if let Some(builtin_id) = provider.builtin_id.as_deref()
-            && let Some(policy) = Self::policy_for_builtin_id(builtin_id)
-        {
-            return Some(policy);
+        if super::builtin_providers::CatalogBinding::inspect(provider).requires_review() {
+            return None;
         }
 
         Self::policy_for_provider_parts(&provider.id, Some(&provider.name), &provider.base_url)
@@ -104,24 +101,18 @@ impl WafCookieManager {
 
     pub fn policy_for_provider_parts(
         provider_id: &str,
-        provider_name: Option<&str>,
+        _provider_name: Option<&str>,
         base_url: &str,
     ) -> Option<WafCookiePolicy> {
-        let provider_id = provider_id.to_ascii_lowercase();
-        let provider_name = provider_name.unwrap_or_default().to_ascii_lowercase();
-        let base_url = base_url.to_ascii_lowercase();
-
-        // 旧数据回退路径：遍历 catalog 中带 wafCookieNames 的条目，按 id/name/域名匹配
+        // Tauri 只查询策略时未传地址。已知地址时以规范化后的完整部署为准。
+        if base_url.is_empty() {
+            return Self::policy_for_builtin_id(provider_id);
+        }
+        let address = super::builtin_providers::normalized_base_url(base_url)?;
         get_providers_catalog().providers.iter().find_map(|entry| {
-            let policy = policy_from_catalog_entry(entry)?;
-
-            let id_match = provider_id == entry.id.to_ascii_lowercase();
-            let name_match =
-                !provider_name.is_empty() && provider_name == entry.name.to_ascii_lowercase();
-            let url_match =
-                !entry.domain.is_empty() && base_url.contains(&entry.domain.to_ascii_lowercase());
-
-            (id_match || name_match || url_match).then_some(policy)
+            let config = entry.checkin.as_ref()?;
+            (super::builtin_providers::normalized_base_url(&config.base_url)? == address)
+                .then(|| policy_from_catalog_entry(entry))?
         })
     }
 
@@ -347,11 +338,33 @@ mod tests {
     }
 
     #[test]
+    fn waf_requires_the_exact_catalog_site_even_for_names_and_old_ids() {
+        for address in [
+            "https://anyrouter.top.example",
+            "https://unrelated.invalid/anyrouter.top",
+            "https://anyrouter.top:444",
+            "https://anyrouter.top@unrelated.invalid",
+        ] {
+            let mut site = CheckinProvider::new("AnyRouter".into(), address.into());
+            site.builtin_id = Some("builtin-anyrouter".into());
+            assert!(WafCookieManager::policy_for_provider(&site).is_none());
+            assert!(
+                WafCookieManager::policy_for_provider_parts(
+                    "builtin-anyrouter",
+                    Some("AnyRouter"),
+                    address
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn test_renamed_provider_with_builtin_id_keeps_policy() {
-        // 改名 + 改地址后，builtin_id 仍能命中 catalog 中的 WAF 策略
+        // 改名和等价地址仍能命中目录策略。
         let mut provider = CheckinProvider::new(
             "改名后的站".to_string(),
-            "https://renamed.example".to_string(),
+            "https://ANYROUTER.top:443/".to_string(),
         );
         provider.builtin_id = Some("builtin-anyrouter".to_string());
 

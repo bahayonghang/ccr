@@ -727,6 +727,13 @@ fn build_checkin_request(
     request
 }
 
+/// Transport used for direct provider requests with explicit credentials.
+pub fn provider_client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+}
+
 impl CheckinService {
     /// 创建新的签到服务（默认使用系统代理）
     #[allow(dead_code)]
@@ -734,8 +741,7 @@ impl CheckinService {
         let proxy_settings = get_proxy_settings();
         let proxy_url = proxy_settings.as_ref().map(|(_, url)| url.clone());
 
-        let mut client_builder = Client::builder()
-            .timeout(Duration::from_secs(30))
+        let mut client_builder = provider_client_builder()
             .cookie_store(true)
             .user_agent(DEFAULT_USER_AGENT)
             .no_proxy();
@@ -2285,6 +2291,44 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let service = CheckinService::new(temp_dir.path().to_path_buf());
         (temp_dir, service)
+    }
+
+    #[test]
+    fn provider_transport_never_replays_a_redirected_request() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let source = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/self", source.local_addr().unwrap());
+        let destination = target.local_addr().unwrap();
+        let responder = std::thread::spawn(move || {
+            let (mut stream, _) = source.accept().unwrap();
+            let mut headers = [0; 1024];
+            assert!(stream.read(&mut headers).unwrap() > 0);
+            write!(stream, "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{destination}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let result = runtime.block_on(async {
+            provider_client_builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap()
+                .post(url)
+                .header("new-api-user", "fixture")
+                .send()
+                .await
+        });
+        responder.join().unwrap();
+        target.set_nonblocking(true).unwrap();
+        assert_eq!(
+            target.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            result.unwrap().status(),
+            reqwest::StatusCode::TEMPORARY_REDIRECT
+        );
     }
 
     #[test]

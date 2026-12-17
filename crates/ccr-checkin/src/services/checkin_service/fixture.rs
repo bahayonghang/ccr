@@ -44,9 +44,8 @@ impl CheckinService {
                 return Err(denied());
             }
         }
-        let client = Client::builder()
+        let client = provider_client_builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .build()
             .map_err(|_| CheckinServiceError::Network("Cannot create fixture client".into()))?;

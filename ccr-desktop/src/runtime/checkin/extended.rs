@@ -187,9 +187,7 @@ pub(super) async fn execute_extended(
                 .get(&account)
                 .map_err(|_| OperationError::Invalid)?;
             storage.require_existing_crypto()?;
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
+            let client = ccr_checkin::services::checkin_service::provider_client_builder()
                 .build()
                 .map_err(|_| OperationError::Network)?;
             let result = ccr_checkin::services::cdk_recharge::execute(
