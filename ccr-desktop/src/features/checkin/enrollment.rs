@@ -265,14 +265,19 @@ impl CheckinView {
         }
         if let Some(result) = &receipt.first {
             return Some(match result.status {
-                _ if result.checkin_outcome() == Some(AccountDay::PendingConfirmation) => warning(
-                    "enroll-checkin-pending",
-                    text(
+                _ if result.checkin_outcome() == Some(AccountDay::PendingConfirmation) => {
+                    // 首次回执只描述原请求，核实入口跟随该账户当日的持久状态。
+                    let history = text(
                         cx,
-                        "Account saved. First check-in pending confirmation. Verify the result to avoid a duplicate request.",
-                        "账户已保存，首次签到结果待确认。请先核实结果，避免重复提交。",
-                    ),
-                ),
+                        "Account saved. The first request could not confirm check-in.",
+                        "账户已保存，首次请求时未能确认签到结果。",
+                    );
+                    if account.today == AccountDay::PendingConfirmation {
+                        warning("enroll-checkin-pending", history)
+                    } else {
+                        feedback("enroll-checkin-history", history, true)
+                    }
+                }
                 JobStatus::Checked(CheckinStatus::Success) => feedback(
                     "enroll-checked",
                     text(

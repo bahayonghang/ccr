@@ -112,7 +112,18 @@ fn pending_first_checkin_verifies_with_get_and_never_posts_twice(cx: &mut TestAp
         FirstReply::Pending,
         CheckinStatus::Failed,
         "enroll-checkin-pending",
-        "Account saved. First check-in pending confirmation.",
+        "Account saved. The first request could not confirm check-in.",
+    );
+}
+
+#[gpui_kit::test]
+fn pending_first_checkin_confirmed_by_get_clears_the_verification_prompt(cx: &mut TestAppContext) {
+    first_checkin(
+        cx,
+        FirstReply::PendingThenConfirmed,
+        CheckinStatus::Failed,
+        "enroll-checkin-pending",
+        "Account saved. The first request could not confirm check-in.",
     );
 }
 
@@ -161,13 +172,20 @@ fn unknown_first_checkin_is_pending_and_does_not_offer_a_retry(cx: &mut TestAppC
     .unwrap();
     wait(cx, h, |w| w.try_find("enroll-first-checkin").is_some());
     let account = checkin_repo::get_all_accounts(&db).unwrap().remove(0);
+    let pending = ccr_db::models::checkin::CheckinRecord::failed(
+        account.id.clone(),
+        "Unconfirmed".into(),
+        Some("result_unknown".into()),
+    );
+    checkin_repo::insert_record(&db, &pending).unwrap();
     services.publish_pending_checkin_for_test(&account.id);
     wait(cx, h, |w| {
         w.try_find("enroll-checkin-failed").is_some()
             || w.try_find("enroll-checkin-pending").is_some()
     });
     cx.update_window(h, |_, w, _| {
-        assert!(labels(w).contains("First check-in pending confirmation."));
+        assert!(labels(w).contains("The first request could not confirm check-in."));
+        assert_eq!(w.find("checkin-execute").label(), Some("Verify status"));
         assert!(!labels(w).contains("Failed · Local account"));
         assert!(w.try_find("enroll-checkin-failed").is_none());
         assert!(w.try_find("enroll-first-checkin").is_none());
@@ -180,6 +198,7 @@ fn unknown_first_checkin_is_pending_and_does_not_offer_a_retry(cx: &mut TestAppC
 enum FirstReply {
     Submitted(&'static str),
     Pending,
+    PendingThenConfirmed,
     AlreadyCheckedIn,
 }
 
@@ -263,16 +282,14 @@ fn first_checkin(
     .unwrap();
     let probe = expect_request(&listener, "GET /api/user/self ");
     const READY: &str = r#"{"success":true,"data":{"id":123456,"is_checked_in":false}}"#;
+    const SIGNED: &str = r#"{"success":true,"data":{"id":123456,"is_checked_in":true}}"#;
     match response {
-        FirstReply::AlreadyCheckedIn => reply(
-            probe,
-            r#"{"success":true,"data":{"id":123456,"is_checked_in":true}}"#,
-        ),
+        FirstReply::AlreadyCheckedIn => reply(probe, SIGNED),
         FirstReply::Submitted(body) => {
             reply(probe, READY);
             reply(expect_request(&listener, "POST /api/user/checkin "), body);
         }
-        FirstReply::Pending => {
+        FirstReply::Pending | FirstReply::PendingThenConfirmed => {
             reply(probe, READY);
             reply(
                 expect_request(&listener, "POST /api/user/checkin "),
@@ -287,7 +304,11 @@ fn first_checkin(
     let records = checkin_repo::get_records_by_account(&db, &accounts[0].id, 2).unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].status, status);
-    if matches!(response, FirstReply::Pending) {
+    let confirmed = matches!(response, FirstReply::PendingThenConfirmed);
+    if matches!(
+        response,
+        FirstReply::Pending | FirstReply::PendingThenConfirmed
+    ) {
         assert_eq!(records[0].error_code.as_deref(), Some("result_unknown"));
         wait(cx, h, |w| {
             w.try_find("checkin-execute")
@@ -311,22 +332,52 @@ fn first_checkin(
             w.click("checkin-entry-confirm", cx);
         })
         .unwrap();
-        reply(expect_request(&listener, "GET /api/user/self "), READY);
+        reply(
+            expect_request(&listener, "GET /api/user/self "),
+            if confirmed { SIGNED } else { READY },
+        );
         wait(cx, h, |w| {
             assert!(
                 listener.accept().is_err(),
                 "Verification must never submit a second POST"
             );
-            !services.checkin_operation_state().busy && w.try_find(control).is_some()
+            !services.checkin_operation_state().busy
+                && w.try_find("checkin-execute").is_some_and(|button| {
+                    button.disabled() != Some(true)
+                        && button.label()
+                            == Some(if confirmed {
+                                "Check in now"
+                            } else {
+                                "Verify status"
+                            })
+                })
         });
-        let records = checkin_repo::get_records_by_account(&db, &accounts[0].id, 2).unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].error_code.as_deref(), Some("result_unknown"));
+        let after = checkin_repo::get_records_by_account(&db, &accounts[0].id, 2).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, records[0].id);
+        assert_eq!(after[0].checked_in_at, records[0].checked_in_at);
+        if confirmed {
+            assert_eq!(after[0].status, CheckinStatus::AlreadyCheckedIn);
+            assert!(after[0].error_code.is_none());
+        } else {
+            assert_eq!(after[0].error_code.as_deref(), Some("result_unknown"));
+        }
     }
     assert!(listener.accept().is_err());
     cx.update_window(h, |_, w, _| {
-        assert!(labels(w).contains(message));
-        if status == CheckinStatus::AlreadyCheckedIn {
+        if confirmed {
+            assert!(w.try_find("enroll-checkin-pending").is_none());
+            let visible = labels(w);
+            assert_eq!(w.find("enroll-checkin-history").label(), Some(message));
+            assert!(!visible.contains("Verify the result"));
+            assert!(!visible.contains("Verification only reads"));
+            assert!(!visible.contains("Verify status"));
+            assert!(!visible.contains("Needs confirmation"));
+            assert!(!visible.contains("result_unknown"));
+        } else {
+            assert!(labels(w).contains(message));
+        }
+        if confirmed || status == CheckinStatus::AlreadyCheckedIn {
             let item = w.find(format!("checkin-result-{}", accounts[0].id));
             let label = item.label().unwrap();
             assert!(label.contains("Already checked in"));
