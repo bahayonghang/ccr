@@ -69,7 +69,9 @@ impl ProviderManager {
 
     /// 获取所有提供商
     pub fn list(&self) -> Result<ProvidersResponse> {
-        let providers = self.db.with_connection(checkin_repo::get_all_providers)?;
+        let mut providers = self.load_all()?;
+        // 编辑入口会复用这些字段，不能用占位符替换请求配置。
+        providers.retain(|site| !crate::access::provider_contains_token(site));
         let total = providers.len();
         Ok(ProvidersResponse { providers, total })
     }
@@ -221,9 +223,7 @@ impl ProviderManager {
                 return Err(ProviderError::Invalid);
             }
             let changed = !crate::protocol::same_request_config(&provider, &before);
-            if changed && checkin_repo::provider_has_accounts(tx, id)? {
-                return Err(ProviderError::HasAccounts(id.to_owned()));
-            }
+            Self::check_linked_site(tx, &before, &provider)?;
             if changed || provider.name != before.name {
                 if provider.name.is_empty()
                     || validated_origin(&provider).is_none()
@@ -301,18 +301,54 @@ impl ProviderManager {
         imported: &mut usize,
         skipped: &mut usize,
     ) -> Result<()> {
-        let existing = self.db.with_connection(checkin_repo::get_all_providers)?;
-
-        for new_provider in providers_to_import {
-            if self.db.with_connection(|conn| {
-                Ok(Self::import_one(conn, &existing, new_provider, overwrite))
-            })?? {
-                *imported += 1;
-            } else {
-                *skipped += 1;
-            }
+        // 旧端不经过原生导入预览。在同一写锁内先核对全批关联，再写第一条站点。
+        if providers_to_import.is_empty() {
+            return Ok(());
         }
+        let total = providers_to_import.len();
+        let count = super::with_writer(&self.db, |tx| -> Result<usize> {
+            let existing = checkin_repo::get_all_providers(tx)?;
+            if overwrite {
+                for next in &providers_to_import {
+                    if let Some(saved) = existing.iter().find(|site| site.id == next.id) {
+                        Self::check_linked_site(tx, saved, next)?;
+                    }
+                }
+            }
+            let mut count = 0;
+            for next in providers_to_import {
+                count += usize::from(Self::import_one(tx, &existing, next, overwrite)?);
+            }
+            Ok(count)
+        })?;
+        *imported += count;
+        *skipped += total - count;
+        Ok(())
+    }
 
+    fn check_linked_site(
+        conn: &rusqlite::Connection,
+        saved: &CheckinProvider,
+        next: &CheckinProvider,
+    ) -> Result<()> {
+        if crate::access::provider_contains_token(next) {
+            return Err(ProviderError::Invalid);
+        }
+        if !crate::protocol::same_request_config(saved, next)
+            && checkin_repo::provider_has_accounts(conn, &saved.id)?
+        {
+            return Err(ProviderError::HasAccounts(saved.id.clone()));
+        }
+        if (saved.name != next.name
+            || saved.base_url != next.base_url
+            || saved.builtin_id != next.builtin_id)
+            && !crate::access::preserves_token_site(saved, next)
+            && checkin_repo::get_accounts_by_provider(conn, &saved.id)?
+                .iter()
+                .any(crate::access::uses_token)
+        {
+            return Err(ProviderError::Invalid);
+        }
         Ok(())
     }
 

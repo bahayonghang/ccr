@@ -37,16 +37,35 @@ fn raw_token(value: &str) -> bool {
 
 /// Reject a misplaced personal token even if its JSON key or value uses Unicode escapes.
 pub fn contains_token(text: &str) -> bool {
-    fn visit(value: &serde_json::Value) -> bool {
-        match value {
-            serde_json::Value::Object(map) => map.iter().any(|(key, v)| raw_token(key) || visit(v)),
-            serde_json::Value::Array(items) => items.iter().any(visit),
-            serde_json::Value::String(v) => raw_token(v),
-            _ => false,
+    if raw_token(text) {
+        return true;
+    }
+    if !text.contains(r#"\u"#) {
+        return false;
+    }
+    // 原串可能被回填或导出。按出现顺序解码所有键和值，不能先转成会覆盖同名字段的 Map。
+    let mut rest = text;
+    while let Some(start) = rest.find('"') {
+        let mut strings = serde_json::Deserializer::from_str(&rest[start..]).into_iter::<String>();
+        if let Some(Ok(decoded)) = strings.next() {
+            if raw_token(&decoded) {
+                return true;
+            }
+            rest = &rest[start + strings.byte_offset()..];
+        } else {
+            rest = &rest[start + 1..];
         }
     }
-    raw_token(text)
-        || (text.contains(r#"\u"#) && serde_json::from_str(text).is_ok_and(|value| visit(&value)))
+    false
+}
+
+/// Hide a misplaced personal token in a display-only label.
+pub fn display_label(value: &str) -> String {
+    if contains_token(value) {
+        "****".into()
+    } else {
+        value.to_owned()
+    }
 }
 
 pub(crate) fn provider_contains_token(site: &CheckinProvider) -> bool {
@@ -119,6 +138,15 @@ pub(crate) fn quota_unit(site: &CheckinProvider) -> String {
 
 pub fn uses_token(account: &CheckinAccount) -> bool {
     account.cookies_json_encrypted.starts_with(TAG)
+}
+
+// 更新站点不改本地创建时间。密文还绑定原始地址，规范化后等价也不能替换。
+pub(crate) fn preserves_token_site(saved: &CheckinProvider, next: &CheckinProvider) -> bool {
+    saved.id == next.id
+        && saved.base_url == next.base_url
+        && saved.builtin_id == next.builtin_id
+        && crate::protocol::same_request_config(saved, next)
+        && supported(next)
 }
 
 // 版本前缀不是 Base64，旧客户端直接拒绝。即使前缀被剥离，空 AAD 的 Cookie 解密仍然失败。

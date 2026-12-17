@@ -87,7 +87,7 @@ impl AccountManager {
     pub fn list(&self) -> Result<AccountsResponse> {
         let accounts = self.db.with_connection(checkin_repo::get_all_accounts)?;
 
-        let account_infos: Vec<AccountInfo> = accounts.iter().map(Self::to_account_info).collect();
+        let account_infos = Self::list_entries(&accounts);
 
         let total = account_infos.len();
         Ok(AccountsResponse {
@@ -102,7 +102,19 @@ impl AccountManager {
             .db
             .with_connection(|conn| checkin_repo::get_accounts_by_provider(conn, provider_id))?;
 
-        Ok(accounts.iter().map(Self::to_account_info).collect())
+        Ok(Self::list_entries(&accounts))
+    }
+
+    fn list_entries(accounts: &[CheckinAccount]) -> Vec<AccountInfo> {
+        // 列表中的 ID 仍用于后续操作，不能把掩码当另一个账户的查找键。
+        accounts
+            .iter()
+            .filter(|account| {
+                !crate::access::contains_token(&account.id)
+                    && !crate::access::contains_token(&account.provider_id)
+            })
+            .map(Self::to_account_info)
+            .collect()
     }
 
     /// 检查提供商是否有关联账号
@@ -121,16 +133,10 @@ impl AccountManager {
 
     /// 用给定掩码组装账号信息
     fn build_account_info(account: &CheckinAccount, cookies_masked: String) -> AccountInfo {
-        let visible = |field: &str| {
-            if crate::access::contains_token(field) {
-                "****".to_owned()
-            } else {
-                field.to_owned()
-            }
-        };
+        use crate::access::display_label as visible;
         AccountInfo {
-            id: account.id.clone(),
-            provider_id: account.provider_id.clone(),
+            id: visible(&account.id),
+            provider_id: visible(&account.provider_id),
             provider_name: None, // 由 Service 层填充
             name: visible(&account.name),
             cookies_masked,

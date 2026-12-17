@@ -162,15 +162,26 @@ fn check_links(
     accounts: &[CheckinAccount],
 ) -> Result<()> {
     for site in &data.providers {
-        if !providers.iter().any(|p| p.id == site.id) && recovery::provider_linked(conn, &site.id)?
-        {
+        if let Some(saved) = providers.iter().find(|p| p.id == site.id) {
+            if accounts
+                .iter()
+                .any(|a| a.provider_id == site.id && crate::access::uses_token(a))
+                && !crate::access::preserves_token_site(saved, site)
+            {
+                return Err(ExportError::AssociationRisk);
+            }
+        } else if recovery::provider_linked(conn, &site.id)? {
             return Err(ExportError::AssociationRisk);
         }
     }
     for row in &data.accounts {
         // 冲突覆盖只能更新原账户，不能借用旧 ID 更换站点或用户身份。
         let unsafe_link = match accounts.iter().find(|a| a.id == row.id) {
-            Some(saved) => saved.provider_id != row.provider_id || saved.api_user != row.api_user,
+            Some(saved) => {
+                crate::access::uses_token(saved)
+                    || saved.provider_id != row.provider_id
+                    || saved.api_user != row.api_user
+            }
             None => recovery::account_linked(conn, &row.id)?,
         };
         if unsafe_link {

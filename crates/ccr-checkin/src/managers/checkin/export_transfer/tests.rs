@@ -849,6 +849,8 @@ fn new_api_legacy_cookie_token_cannot_be_exported_to_old_clients_or_prefilled() 
     let mut unsafe_row = original.clone();
     let token = format!(r#"nap\u005f{}"#, "s".repeat(43));
     for cookies in [
+        format!(r#"{{"session":"{token}","session":"ok"}}"#),
+        format!(r#"{{"session":"{token}","\u0073ession":"ok"}}"#),
         format!(r#"{{"session":"{token}"}}"#),
         format!(r#"{{"{token}":"fixture"}}"#),
     ] {
@@ -911,6 +913,172 @@ fn new_api_legacy_cookie_token_cannot_be_exported_to_old_clients_or_prefilled() 
 }
 
 #[test]
+fn new_api_legacy_lists_and_conflict_preview_do_not_disclose_misplaced_tokens() {
+    use database::repositories::checkin_repo;
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let conn = pool.get().unwrap();
+    let db = DbAccess::Pool(pool);
+    let accounts = AccountManager::with_db(&session.root, db.clone());
+    let transfer = ExportManager::with_db(&session.root, db.clone());
+    let providers = ProviderManager::with_db(db);
+    let token = format!("nap_{}", "f".repeat(43));
+    let mut site = CheckinProvider::new(token.clone(), "https://local.invalid".into());
+    checkin_repo::insert_provider(&conn, &site).unwrap();
+    let saved = CheckinAccount::new(site.id.clone(), token.clone(), "unused".into(), "7".into());
+    checkin_repo::insert_account(&conn, &saved).unwrap();
+    let mut unsafe_id =
+        CheckinAccount::new(site.id.clone(), "Other".into(), "unused".into(), "8".into());
+    unsafe_id.id = token.clone();
+    checkin_repo::insert_account(&conn, &unsafe_id).unwrap();
+
+    site.name = "Ordinary incoming name".into();
+    let row = plain_account(&saved.id, &site.id, "7");
+    let mut data = ExportData::new(vec![site.clone()], vec![row]);
+    data.version = token.clone();
+    let preview = transfer.preview_import(&data).unwrap();
+    assert_eq!(
+        (preview.conflicting_accounts, preview.conflicting_providers),
+        (1, 1)
+    );
+    assert!(!serde_json::to_string(&preview).unwrap().contains(&token));
+    assert!(
+        !serde_json::to_string(&providers.list().unwrap())
+            .unwrap()
+            .contains(&token)
+    );
+    let list = accounts.list().unwrap();
+    assert!(!serde_json::to_string(&list).unwrap().contains(&token));
+    assert_eq!(list.total, 1);
+    assert_eq!(accounts.list_by_provider(&site.id).unwrap()[0].id, saved.id);
+    assert_eq!(accounts.list_by_provider(&site.id).unwrap().len(), 1);
+    assert_eq!(accounts.load_all().unwrap().len(), 2);
+    assert_eq!(providers.load_all().unwrap()[0].name, token);
+    assert!(transfer.export(&crate::ExportOptions::default()).is_err());
+}
+
+#[test]
+fn new_api_legacy_import_cannot_overwrite_a_bound_site_or_token_account() {
+    use database::repositories::checkin_repo;
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let conn = pool.get().unwrap();
+    let db = DbAccess::Pool(pool);
+    let accounts = AccountManager::with_db(&session.root, db.clone());
+    let transfer = ExportManager::with_db(&session.root, db.clone());
+    let provider = CheckinProvider::new("Local".into(), "https://local.invalid".into());
+    checkin_repo::insert_provider(&conn, &provider).unwrap();
+    let token =
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(accounts
+                .create_token_checked(
+                    crate::access::TokenEnrollment {
+                        provider_id: provider.id.clone(),
+                        name: "Private".into(),
+                        user: "7".into(),
+                        token: format!("nap_{}", "h".repeat(43)).into(),
+                        profile: "{}".into(),
+                    },
+                    |_| true,
+                )
+                .unwrap())
+        })
+        .unwrap();
+    let overwrite = ImportOptions {
+        conflict_strategy: ImportConflictStrategy::Overwrite,
+        ..Default::default()
+    };
+    let other = CheckinProvider::new("Other".into(), "https://other.invalid".into());
+    let mut moved = provider.clone();
+    moved.base_url = "https://moved.invalid".into();
+    let mut renamed = provider.clone();
+    renamed.name = "Renamed".into();
+    let cookie = plain_account(&token.id, &provider.id, "7");
+    let providers = ProviderManager::with_db(db);
+    let original = providers.get(&provider.id).unwrap();
+    for (target, rows) in [
+        (moved.clone(), vec![cookie.clone()]),
+        (renamed.clone(), vec![cookie.clone()]),
+        (moved.clone(), vec![]),
+        (
+            CheckinProvider {
+                base_url: format!("{}/", provider.base_url),
+                ..provider.clone()
+            },
+            vec![],
+        ),
+        (
+            CheckinProvider {
+                builtin_id: Some("foreign".into()),
+                ..provider.clone()
+            },
+            vec![],
+        ),
+    ] {
+        let data = ExportData::new(vec![other.clone(), target], rows);
+        assert!(transfer.import(data, &overwrite).is_err());
+        assert!(providers.get(&other.id).is_err());
+        let current = providers.get(&provider.id).unwrap();
+        assert_eq!(current.base_url, original.base_url);
+        assert_eq!(current.name, original.name);
+        assert_eq!(current.updated_at, original.updated_at);
+        assert_eq!(
+            accounts.get(&token.id).unwrap().cookies_json_encrypted,
+            token.cookies_json_encrypted
+        );
+    }
+    assert!(
+        providers
+            .import_batch(vec![other.clone(), moved.clone()], true)
+            .is_err()
+    );
+    assert!(providers.get(&other.id).is_err());
+    let skipped = transfer
+        .import(
+            ExportData::new(vec![moved], vec![cookie]),
+            &ImportOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        (skipped.providers_skipped, skipped.accounts_skipped),
+        (1, 1)
+    );
+    transfer
+        .import(ExportData::new(vec![renamed], vec![]), &overwrite)
+        .unwrap();
+    let saved = providers.get(&provider.id).unwrap();
+    assert_eq!(saved.name, "Renamed");
+    let key = CryptoManager::load_existing(&session.root).unwrap();
+    assert!(crate::access::open(&key, &accounts.get(&token.id).unwrap(), &saved).is_ok());
+}
+
+#[test]
+fn new_api_duplicate_json_keys_cannot_hide_tokens_in_cookie_imports() {
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let manager = ExportManager::with_db(&session.root, DbAccess::Pool(pool.clone()));
+    let provider = CheckinProvider::new("New site".into(), "https://fixture.invalid".into());
+    let mut account = plain_account("unsafe", &provider.id, "8");
+    let json = format!(
+        r#"{{"session":"n\u0061p\u005f{}","session":"ok"}}"#,
+        "q".repeat(43)
+    );
+    account.cookies_json = Secret::new(json);
+    let source = root.path().join("duplicate.json");
+    let data = ExportData::new(vec![provider], vec![account]);
+    std::fs::write(&source, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert!(manager.preview_file(&source).is_err());
+    assert!(manager.preview_import(&data).is_err());
+    assert!(manager.import(data, &ImportOptions::default()).is_err());
+    assert!(!session.root.exists());
+    assert!(
+        database::repositories::checkin_repo::get_all_providers(&pool.get().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn new_api_legacy_cookie_ciphertext_is_checked_before_any_provider_write() {
     use database::repositories::checkin_repo;
     let root = tempfile::tempdir().unwrap();
@@ -931,8 +1099,11 @@ fn new_api_legacy_cookie_ciphertext_is_checked_before_any_provider_write() {
     clean.cookies_json_encrypted = true;
     let mut unsafe_row = plain_account("unsafe", &provider.id, "8");
     unsafe_row.cookies_json = Secret::new(
-        key.encrypt(&format!(r#"{{"session":"nap\u005f{}"}}"#, "q".repeat(43)))
-            .unwrap(),
+        key.encrypt(&format!(
+            r#"{{"session":"nap\u005f{}","session":"ok"}}"#,
+            "q".repeat(43)
+        ))
+        .unwrap(),
     );
     unsafe_row.cookies_json_encrypted = true;
     let incoming = ExportData::new(vec![provider.clone()], vec![clean.clone(), unsafe_row]);

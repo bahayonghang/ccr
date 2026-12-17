@@ -219,6 +219,7 @@ impl ExportManager {
         existing_accounts: &[CheckinAccount],
     ) -> ImportPreviewResponse {
         let version_compatible = data.version == EXPORT_VERSION;
+        let export_version = crate::access::display_label(&data.version);
         let mut items = Vec::new();
         let mut new_providers = 0;
         let mut conflicting_providers = 0;
@@ -239,7 +240,7 @@ impl ExportManager {
                     name: provider.name.clone(),
                     id: provider.id.clone(),
                     has_conflict: true,
-                    conflict_with: conflict.map(|c| c.name.clone()),
+                    conflict_with: conflict.map(|c| crate::access::display_label(&c.name)),
                 });
             } else {
                 new_providers += 1;
@@ -266,7 +267,7 @@ impl ExportManager {
                     name: account.name.clone(),
                     id: account.id.clone(),
                     has_conflict: true,
-                    conflict_with: conflict.map(|c| c.name.clone()),
+                    conflict_with: conflict.map(|c| crate::access::display_label(&c.name)),
                 });
             } else {
                 new_accounts += 1;
@@ -291,13 +292,13 @@ impl ExportManager {
         if !version_compatible {
             warnings.push(format!(
                 "导出版本 ({}) 与当前版本 ({}) 不匹配，可能存在兼容性问题。",
-                data.version, EXPORT_VERSION
+                export_version, EXPORT_VERSION
             ));
         }
 
         ImportPreviewResponse {
             version_compatible,
-            export_version: data.version.clone(),
+            export_version,
             items,
             new_providers,
             conflicting_providers,
@@ -318,6 +319,22 @@ impl ExportManager {
         let existing_accounts = account_manager
             .load_all()
             .map_err(|error| ExportError::AccountError(error.to_string()))?;
+
+        let overwrite = options.conflict_strategy == ImportConflictStrategy::Overwrite;
+        if overwrite && !options.providers_only {
+            let token_accounts: std::collections::HashSet<_> = existing_accounts
+                .iter()
+                .filter(|account| crate::access::uses_token(account))
+                .map(|account| &account.id)
+                .collect();
+            if data
+                .accounts
+                .iter()
+                .any(|account| token_accounts.contains(&account.id))
+            {
+                return Err(ExportError::AssociationRisk);
+            }
+        }
 
         // 旧客户端也必须先验证本地密文，避免写入提供商后才发现密钥已丢失。
         let existing_key = if !options.providers_only
@@ -378,7 +395,6 @@ impl ExportManager {
                 return Err(ExportError::ExistingKeyUnavailable);
             }
         }
-        let overwrite = options.conflict_strategy == ImportConflictStrategy::Overwrite;
         if !options.accounts_only {
             provider_manager
                 .import_batch_counted(
