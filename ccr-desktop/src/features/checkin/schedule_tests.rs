@@ -172,6 +172,25 @@ fn checkin_notifications_settings_daily_timer_and_stable_account_navigation(
         ccr_checkin::CheckinRecord::success("measured".into(), None, Some("4 USD".into()));
     record.checked_in_at = before.to_utc();
     checkin_repo::insert_record(&db, &record).unwrap();
+    for (name, amount) in [("first", 3), ("second", 6)] {
+        let origin = format!("https://{name}.invalid");
+        let provider = CheckinProvider::new(name.into(), origin.clone());
+        checkin_repo::insert_provider(&db, &provider).unwrap();
+        let account = CheckinAccount::new(
+            provider.id,
+            name.into(),
+            "!new-api-pat-v1:fixture".into(),
+            String::new(),
+        );
+        checkin_repo::insert_account(&db, &account).unwrap();
+        let mut earned = ccr_checkin::CheckinRecord::success(
+            account.id,
+            None,
+            Some(format!("{amount} quota · {origin}")),
+        );
+        earned.checked_in_at = before.to_utc();
+        checkin_repo::insert_record(&db, &earned).unwrap();
+    }
     let measured = checkin_repo::get_account_by_id(&db, "measured")
         .unwrap()
         .unwrap();
@@ -234,11 +253,23 @@ fn checkin_notifications_settings_daily_timer_and_stable_account_navigation(
     wait(cx, h, |w| {
         labels(w).contains("2099-01-05") && labels(w).contains("4 USD")
     });
+    let verify_rewards = |cx: &mut TestAppContext| {
+        cx.update_window(h, |_, w, _| {
+            let label = labels(w);
+            assert!(label.contains("3 quota · https://first.invalid"));
+            assert!(label.contains("6 quota · https://second.invalid"));
+            assert!(label.contains("4 USD"));
+            assert!(!label.contains("private-invalid-receipt"));
+        })
+        .unwrap();
+    };
+    verify_rewards(cx);
     click(cx, "notice-read-0");
     // 无凭据绑定的旧签到行只读，任务回执仍可按原身份定位同名账户。
     wait(cx, h, |w| {
         labels(w).contains("Account missing or changed") && w.try_find("notice-account-0").is_none()
     });
+    verify_rewards(cx);
     click(cx, "notice-back");
     wait(cx, h, |w| w.try_find("notice-read-1").is_some());
     click(cx, "notice-read-1");

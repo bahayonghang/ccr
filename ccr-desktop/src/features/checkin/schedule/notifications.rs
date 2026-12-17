@@ -106,7 +106,7 @@ fn caption(cx: &App, event: &Event) -> String {
             day.pending
         );
         for (unit, value) in &day.rewards {
-            if ccr_checkin::overview::known_unit(unit).is_some() {
+            if let Some(unit) = ccr_checkin::overview::projected_unit(unit) {
                 label.push_str(&format!(" · {} {value} {unit}", text(cx, "Reward", "奖励")));
             }
         }
