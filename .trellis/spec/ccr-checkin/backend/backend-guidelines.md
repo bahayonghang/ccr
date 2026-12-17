@@ -207,7 +207,7 @@ const bp = resolveBuiltinProvider(builtinProviders, provider);
 ### 1. Scope / Trigger
 
 - Trigger: changing check-in/balance request construction, WAF/CF challenge detection, check-in response interpretation, result status semantics, or reward computation.
-- Scope: `crates/ccr-checkin/src/services/checkin_service.rs` (fingerprint builders, detection, unified interpretation, skip gate, reward fallback), `ccr-db` `CheckinStatus`/`CheckinRecord`, and the Tauri job layer (`ccr-ui/src-tauri/src/checkin_jobs.rs`, `commands/checkin.rs`).
+- Scope includes `crates/ccr-checkin/src/services/checkin_service.rs` and its `execution` module, `ccr-db` check-in records, GPUI jobs, and the Tauri job layer.
 
 ### 2. Signatures
 
@@ -215,7 +215,7 @@ const bp = resolveBuiltinProvider(builtinProviders, provider);
 - `is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool` / `is_waf_challenge(text: &str) -> bool` — runtime detection, evaluated on every response for every provider.
 - `interpret_checkin_json(status, &serde_json::Value) -> CheckinOutcome` (`Success` / `AlreadyCheckedIn` / `Failed`) — the single exit for all JSON check-in responses.
 - `evaluate_skip_reason(&CheckinAccount, &CheckinProvider) -> Option<(String, String)>` — skip gate before any HTTP is sent.
-- `parse_user_info_probe(&Value) -> UserInfoProbe` + `infer_reward_from_probes(before, after) -> Option<String>` — reward balance-diff fallback (`QUOTA_TOKENS_PER_USD = 500_000`).
+- `parse_user_info_probe(&Value) -> UserInfoProbe` reads explicit daily status fields and the balance sample. `CheckinService::checkin` is the shared submission path. `verify_pending` is always read-only toward the site.
 - `CheckinExecutionResult.skip_reason: Option<String>`; `CheckinStatus::{Success, AlreadyCheckedIn, Failed, Skipped}` (serde snake_case, DB TEXT, no migration — `skip_reason` persists through the `error_code` column).
 
 ### 3. Contracts
@@ -225,7 +225,10 @@ const bp = resolveBuiltinProvider(builtinProviders, provider);
 - Success = `success==true || status=="success" || ret==1 || code==0 || code==200`; message = `message || msg || data || error`; already-checked-in keyword normalization (`已签到/已经签到/重复签到/签到过/already checked/already signed/already`) takes priority over every failure branch, including HTTP 4xx. No `[ALREADY_CHECKED_IN]` string-prefix passing — status is typed.
 - Classify provider failures from the HTTP status and original response before masking display text. Keep the real status code and numeric reward in results. Remove cookie assignments and recognizable credential echoes before keeping messages or rewards in records. A bare short preference such as the value of `consent=1` does not by itself identify a credential.
 - Skipped results (`skip_reason`: `account_disabled` / `provider_disabled` / `provider_unsupported`) must not send HTTP, must not update check-in timestamps, and are not counted as failures in job summaries (`CheckinJobSummary.skipped` is a separate counter; AlreadyCheckedIn is also never a failure).
-- When a successful check-in response carries no reward, infer it from before/after `/api/user/self` probes: `(after_quota+after_used)-(before_quota+before_used)`, label the value as inferred (`余额差推断`), and backfill `balance_before`/`balance_after` on the record.
+- Count completed accounts once per business day. Use local calendar days unless a verified site rule specifies another reset. No live provider currently overrides the local day. Exclude disabled accounts, disabled providers, and unsupported sites from the eligible set. Keep earlier identities out of today's status when an ID is reused.
+- Only a success receipt with explicit reward evidence contributes a reward. Never infer rewards from balance differences. Already-checked-in responses carry no second reward. A failed balance refresh leaves the completion unchanged.
+- Hold an OS lock for one account across the request. A rejected preflight, stale identity, disabled account or provider, or unavailable original key blocks the POST. Before submission, recheck the admitted account and provider and persist an unresolved attempt in a short writer transaction. Resolve the original record conditionally, without overwriting newer results.
+- `failed` with code `result_unknown`, `unknown` or `unconfirmed` means pending confirmation. Interrupted, timed-out or ambiguous submissions remain pending. A supported read-only status probe may confirm completion. Missing, negative or conflicting evidence leaves the attempt pending for manual verification. Only `temporary` on a confirmed pre-submission failure allows automatic retry.
 
 ### 4. Validation & Error Matrix
 
@@ -246,6 +249,7 @@ const bp = resolveBuiltinProvider(builtinProviders, provider);
 - Interpretation matrix in `checkin_service.rs`: 5 success styles × already-checked-in variants (incl. HTTP 4xx shape) × CF four signatures (positive and negative) × non-JSON bodies.
 - Fingerprint header assertions on built requests (UA/Sec-Fetch-\*/Content-Type/X-Requested-With) and the `http2_prior_knowledge` compile-time feature guard.
 - `evaluate_skip_reason` matrix + end-to-end skip paths asserting a `skipped` record is persisted and no HTTP is sent.
+- `checkin_service/execution_tests.rs` covers two clients, interrupted submission and restart, read-only reconciliation, preflight races, credential and challenge denials, late responses, local day changes and a synthetic site reset.
 - Job-layer 4-state counting (`checkin_jobs.rs`) and `CheckinStatus::Skipped` DB roundtrip (`ccr-db`).
 - Error-message wording changes must update the `error_code()` keyword classification tests in `core/error.rs` in the same change.
 
