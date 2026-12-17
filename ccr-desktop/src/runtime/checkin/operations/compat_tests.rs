@@ -115,8 +115,22 @@ fn wrong_device_key_blocks_upgrade_and_later_credential_replacement() {
         panic!()
     };
     request.cookies_json = Some(Secret::new(r#"{"session":"new"}"#));
+    let conn = Connection::open(&path).unwrap();
+    let revision = credentials::revision(
+        &checkin_repo::get_account_by_id(&conn, &id)
+            .unwrap()
+            .unwrap(),
+        &checkin_repo::get_provider_by_id(&conn, "p")
+            .unwrap()
+            .unwrap(),
+    );
     assert_eq!(
-        run(&services, Operation::UpdateAccount(id, request), 3).result,
+        run(
+            &services,
+            Operation::EditCredentials(id, request, revision),
+            3
+        )
+        .result,
         Some(Err(OperationError::CryptoKeyUnavailable))
     );
     assert_eq!(
@@ -241,6 +255,10 @@ fn future_database_cannot_be_mistaken_for_an_empty_or_writable_catalog() {
         run(&services, rename("blocked"), 1).result,
         Some(Err(OperationError::Incompatible))
     );
+    assert_eq!(
+        run(&services, Operation::AddAccount(account("p".into())), 2).result,
+        Some(Err(OperationError::Incompatible))
+    );
     runtime.shutdown();
     assert!(std::fs::read(path).unwrap() == before);
     assert!(backups(root.path()).is_empty());
@@ -263,6 +281,19 @@ fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
         std::thread::sleep(Duration::from_millis(1));
         attempt < 5000
     }
+    fn commit_ahead_of(tx: rusqlite::Transaction<'_>, write: impl FnOnce() + Send) {
+        WAITING.store(false, Ordering::Release);
+        std::thread::scope(|scope| {
+            let updating = scope.spawn(write);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !WAITING.load(Ordering::Acquire) {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            tx.commit().unwrap();
+            updating.join().unwrap();
+        });
+    }
     let root = tempfile::tempdir().unwrap();
     legacy(root.path());
     let path = root.path().join("checkin.db");
@@ -282,7 +313,7 @@ fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
         .busy_handler(Some(wait_for_lock))
         .unwrap();
     let providers = ProviderManager::with_db(DbAccess::Pool(pool.clone()));
-    let manager = AccountManager::with_db(&crypto, DbAccess::Pool(pool));
+    let manager = AccountManager::with_db(&crypto, DbAccess::Pool(pool.clone()));
     let mut other = Connection::open(&path).unwrap();
     let tx = other
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -299,22 +330,48 @@ fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
     let Operation::UpdateAccount(id, request) = rename("new name") else {
         panic!()
     };
-    std::thread::scope(|scope| {
-        let updating = scope.spawn(|| manager.update(&id, request));
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !WAITING.load(Ordering::Acquire) {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        tx.commit().unwrap();
-        updating.join().unwrap().unwrap();
+    commit_ahead_of(tx, || {
+        manager.update(&id, request).unwrap();
     });
     let saved = manager.get("a").unwrap();
     assert_eq!(saved.name, "new name");
     assert_eq!(saved.extra_config, "{}");
     assert!(saved.cookies_json_encrypted == encrypted);
 
-    WAITING.store(false, Ordering::Release);
+    let Operation::UpdateAccount(id, mut unchecked) = rename("unreviewed") else {
+        panic!()
+    };
+    unchecked.api_user = Some("must stay out".into());
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    assert_eq!(
+        run(&services, Operation::UpdateAccount(id, unchecked), 3).result,
+        Some(Err(OperationError::TargetsChanged))
+    );
+    assert!(manager.get("a").unwrap().api_user == "7");
+    runtime.shutdown();
+
+    let tx = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute(
+        r#"UPDATE checkin_accounts SET extra_config='{"extension":42}' WHERE id='a'"#,
+        [],
+    )
+    .unwrap();
+    commit_ahead_of(tx, || {
+        ccr_checkin::services::cdk_recharge::update_credentials(
+            &crypto,
+            DbAccess::Pool(pool),
+            "a",
+            &Secret::new(r#"{"x666_access_token":"controlled"}"#),
+        )
+        .unwrap();
+    });
+    let extra: serde_json::Value =
+        serde_json::from_str(&manager.get("a").unwrap().extra_config).unwrap();
+    assert!(extra["extension"] == 42 && extra["x666_access_token"] == "controlled");
+
     let tx = other
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
@@ -324,15 +381,8 @@ fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
     )
     .unwrap();
     let request = serde_json::from_value(serde_json::json!({"name": "renamed"})).unwrap();
-    std::thread::scope(|scope| {
-        let updating = scope.spawn(|| providers.update("p", request));
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !WAITING.load(Ordering::Acquire) {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        tx.commit().unwrap();
-        updating.join().unwrap().unwrap();
+    commit_ahead_of(tx, || {
+        providers.update("p", request).unwrap();
     });
     let provider = providers.get("p").unwrap();
     assert_eq!(provider.name, "renamed");

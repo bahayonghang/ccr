@@ -14,13 +14,22 @@ pub struct AccountCredentials {
     pub revision: String,
 }
 
-pub(super) fn revision(account: &CheckinAccount) -> String {
+pub(super) fn revision(account: &CheckinAccount, provider: &CheckinProvider) -> String {
     use ccr_core::core::guarded_write::content_version_token;
-    format!(
-        "{}:{}",
-        content_version_token(account.cookies_json_encrypted.as_bytes()),
-        content_version_token(account.api_user.as_bytes())
-    )
+    [
+        &account.provider_id,
+        &provider.id,
+        &provider.base_url,
+        &provider.checkin_path,
+        &provider.balance_path,
+        &provider.user_info_path,
+        &provider.auth_header,
+        &provider.auth_prefix,
+        &account.cookies_json_encrypted,
+        &account.api_user,
+    ]
+    .map(|value| content_version_token(value.as_bytes()))
+    .join(":")
 }
 
 impl Services {
@@ -52,13 +61,17 @@ impl Services {
             let path = database_path(&source)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
-            let conn = open_reader(&path).map_err(|error| match error {
-                CheckinError::Incompatible => OperationError::Incompatible,
-                _ => OperationError::Storage,
-            })?;
-            let account = checkin_repo::get_account_by_id(&conn, &account_id)
+            let conn = open_reader(&path)?;
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|_| OperationError::Storage)?;
+            let account = checkin_repo::get_account_by_id(&tx, &account_id)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
+            let provider = checkin_repo::get_provider_by_id(&tx, &account.provider_id)
+                .map_err(|_| OperationError::Storage)?
+                .ok_or(OperationError::TargetsChanged)?;
+            tx.commit().map_err(|_| OperationError::Storage)?;
             let crypto_dir = match &source {
                 ConfigSource::Local => {
                     CheckinService::default_checkin_dir().map_err(|_| OperationError::Storage)?
@@ -78,7 +91,7 @@ impl Services {
             let cookies = crypto
                 .decrypt(&account.cookies_json_encrypted)
                 .map_err(|_| OperationError::CryptoKeyUnavailable)?;
-            let revision = revision(&account);
+            let revision = revision(&account, &provider);
             let api_user = account.api_user;
             if cancel.is_cancelled() {
                 return Err(OperationError::Interrupted);

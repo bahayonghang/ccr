@@ -492,9 +492,7 @@ pub async fn add_account(_state: State<'_, AppState>, data: Value) -> Result<Val
         let account = account_manager
             .create(req)
             .map_err(|e| format!("Failed to create account: {}", e))?;
-        let info = account_manager
-            .get_info(&account.id)
-            .map_err(|e| format!("Failed to get account info: {}", e))?;
+        let info = account_manager.saved_info(&account);
         serde_json::to_value(info).map_err(|e| format!("Serialization error: {}", e))
     })
     .await
@@ -514,9 +512,7 @@ pub async fn update_account(
         let account = account_manager
             .update(&id, req)
             .map_err(|e| format!("Failed to update account: {}", e))?;
-        let info = account_manager
-            .get_info(&account.id)
-            .map_err(|e| format!("Failed to get account info: {}", e))?;
+        let info = account_manager.saved_info(&account);
         serde_json::to_value(info).map_err(|e| format!("Serialization error: {}", e))
     })
     .await

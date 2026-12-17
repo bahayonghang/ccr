@@ -66,6 +66,16 @@ pub enum OperationError {
     TargetsChanged,
 }
 
+impl From<CheckinError> for OperationError {
+    fn from(error: CheckinError) -> Self {
+        match error {
+            CheckinError::Incompatible => Self::Incompatible,
+            CheckinError::Unsupported => Self::Unsupported,
+            CheckinError::Storage => Self::Storage,
+        }
+    }
+}
+
 impl From<database::checkin_compat::CompatibilityError> for OperationError {
     fn from(error: database::checkin_compat::CompatibilityError) -> Self {
         use database::checkin_compat::CompatibilityError as Error;
@@ -396,6 +406,11 @@ impl Services {
 /// Check creation against the existing local database before opening a writer.
 fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(), OperationError> {
     match operation {
+        Operation::UpdateAccount(_, request)
+            if request.cookies_json.is_some() || request.api_user.is_some() =>
+        {
+            Err(OperationError::TargetsChanged)
+        }
         Operation::Job(job) => job.revalidate(source),
         Operation::AddBuiltin(id) => get_builtin_provider_by_id(id)
             .map(|_| ())
@@ -409,7 +424,7 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
             let path = database_path(source)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
-            let conn = open_reader(&path).map_err(|_| OperationError::Storage)?;
+            let conn = open_reader(&path)?;
             checkin_repo::get_provider_by_id(&conn, &request.provider_id)
                 .map_err(|_| OperationError::Storage)?
                 .map(|_| ())
@@ -516,17 +531,23 @@ fn update_account(
     if let Some(secret) = &request.cookies_json {
         valid_cookies(secret)?;
     }
+    if expected_revision.is_none() && (request.cookies_json.is_some() || request.api_user.is_some())
+    {
+        return Err(OperationError::TargetsChanged);
+    }
     storage.scoped(|| {
-        storage
-            .accounts()
-            .update_checked(id, request, |account| {
-                expected_revision.is_none_or(|expected| credentials::revision(account) == expected)
-            })
-            .map_err(|error| match error {
-                AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
-                AccountError::NotFound(_) | AccountError::Changed => OperationError::TargetsChanged,
-                _ => OperationError::Storage,
-            })
+        let manager = storage.accounts();
+        match expected_revision {
+            Some(expected) => manager.update_checked(id, request, |account, provider| {
+                credentials::revision(account, provider) == expected
+            }),
+            None => manager.update(id, request),
+        }
+        .map_err(|error| match error {
+            AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
+            AccountError::NotFound(_) | AccountError::Changed => OperationError::TargetsChanged,
+            _ => OperationError::Storage,
+        })
     })?;
     Ok(Outcome::Saved)
 }

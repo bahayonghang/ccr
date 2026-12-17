@@ -120,6 +120,12 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
         })
         .unwrap();
     let encrypted = account.cookies_json_encrypted.clone();
+    ccr_checkin::WafCookieManager::with_db(storage.db.clone())
+        .save(
+            &provider.id,
+            std::collections::HashMap::from([("cf_clearance".into(), "fixture".into())]),
+        )
+        .unwrap();
     let key = storage.crypto.join("crypto.key");
     let original_key = std::fs::read(&key).unwrap();
     let manager = ccr_checkin::ExportManager::with_db(&storage.crypto, storage.db.clone());
@@ -141,8 +147,10 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
         .enable_all()
         .build()
         .unwrap();
-    for malformed in [false, true] {
-        if malformed {
+    for (malformed, wrong) in [(false, false), (true, false), (true, true)] {
+        if wrong {
+            std::fs::write(&key, b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+        } else if malformed {
             std::fs::write(&key, b"damaged-controlled-key").unwrap();
         } else {
             std::fs::remove_file(&key).unwrap();
@@ -154,7 +162,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
         });
         let operations = vec![
             Operation::AddAccount(account_request()),
-            Operation::UpdateAccount(
+            Operation::EditCredentials(
                 account.id.clone(),
                 UpdateAccountRequest {
                     name: Some("must-not-update".into()),
@@ -163,6 +171,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                     enabled: None,
                     extra_config: None,
                 },
+                credentials::revision(&account, &provider),
             ),
             Operation::Extended(ExtendedCommand::Export(export.clone())),
             Operation::Extended(ExtendedCommand::Import {
@@ -193,7 +202,12 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                 encrypted
             );
             assert_eq!(storage.accounts().load_all().unwrap().len(), 1);
-            if malformed {
+            if wrong {
+                assert_eq!(
+                    std::fs::read(&key).unwrap(),
+                    b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                );
+            } else if malformed {
                 assert_eq!(std::fs::read(&key).unwrap(), b"damaged-controlled-key");
             } else {
                 assert!(!key.exists());
@@ -264,7 +278,12 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                 .cookies_json_encrypted,
             encrypted
         );
-        if malformed {
+        if wrong {
+            assert_eq!(
+                std::fs::read(&key).unwrap(),
+                b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            );
+        } else if malformed {
             assert_eq!(std::fs::read(&key).unwrap(), b"damaged-controlled-key");
         } else {
             assert!(!key.exists());

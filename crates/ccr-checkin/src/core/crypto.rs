@@ -57,8 +57,8 @@ impl CryptoManager {
     pub fn new(checkin_dir: &PathBuf) -> Result<Self, CryptoError> {
         // 确保目录存在
         if !checkin_dir.exists() {
-            fs::create_dir_all(checkin_dir).map_err(|e| {
-                CryptoError::DirectoryError(format!("{}: {}", checkin_dir.display(), e))
+            fs::create_dir_all(checkin_dir).map_err(|_| {
+                CryptoError::DirectoryError("Check device key directory permissions".into())
             })?;
         }
 
@@ -128,8 +128,9 @@ impl CryptoManager {
             secret: true,
             ..Default::default()
         };
-        write_guarded_versioned(path, key_base64.as_bytes(), "", &opts)
-            .map_err(|e| CryptoError::KeyWriteError(format!("{}: {}", path.display(), e)))
+        write_guarded_versioned(path, key_base64.as_bytes(), "", &opts).map_err(|_| {
+            CryptoError::KeyWriteError("Check free space and device key permissions".into())
+        })
     }
 
     /// 加密明文

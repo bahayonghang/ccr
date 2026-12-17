@@ -192,7 +192,7 @@ pub(super) async fn execute_extended(
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|_| OperationError::Network)?;
-            let result = ccr_checkin::services::cdk_recharge::execute(
+            let result = ccr_checkin::services::cdk_recharge::execute_checked(
                 &storage.crypto,
                 storage.db.clone(),
                 client,
@@ -200,7 +200,7 @@ pub(super) async fn execute_extended(
                 &code,
             )
             .await
-            .map_err(|_| OperationError::Network)?;
+            .map_err(service_error)?;
             Ok(ExtendedReport::Recharged {
                 account,
                 success: result
