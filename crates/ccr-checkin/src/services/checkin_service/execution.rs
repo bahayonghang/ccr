@@ -286,7 +286,14 @@ impl CheckinService {
                 )
                 .await
             }
-            token::ExecutionAuth::Token(session) => session.submit(before_post).await,
+            token::ExecutionAuth::Token(session) => {
+                let date = if self.clock.reset(&provider.id).is_some() {
+                    start.date_naive()
+                } else {
+                    now.date_naive()
+                };
+                session.submit(date, before_post).await
+            }
         };
         if stopped {
             return Ok(receipt(CheckinRecord::skipped(

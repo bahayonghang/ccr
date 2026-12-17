@@ -125,13 +125,7 @@ impl AccountDay {
             },
             CheckinStatus::Failed => match code {
                 Some("result_unknown" | "unknown" | "unconfirmed") => Self::PendingConfirmation,
-                Some(
-                    "cookie_expired"
-                    | "token_invalid"
-                    | "profile_denied"
-                    | "wallet_read_denied"
-                    | "wallet_write_denied",
-                ) => Self::Credentials,
+                Some("cookie_expired" | "token_invalid") => Self::Credentials,
                 Some("temporary") => Self::Temporary,
                 Some("waf_blocked" | "cf_blocked") => Self::Verification,
                 _ => Self::Failed,

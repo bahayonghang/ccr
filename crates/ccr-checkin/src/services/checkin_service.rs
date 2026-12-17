@@ -365,6 +365,31 @@ fn is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool {
     !status.is_success() && has_cf_markers
 }
 
+fn turnstile_challenge(value: &serde_json::Value) -> bool {
+    response_messages(value).any(|message| {
+        let normalized = message.trim().to_ascii_lowercase();
+        normalized.starts_with("turnstile verification ")
+            || normalized.starts_with("turnstile token is empty")
+            || normalized.starts_with("turnstile 验证")
+            || normalized.starts_with("turnstile 令牌为空")
+    })
+}
+
+// 身份请求只采信明确挑战信号，昵称或设置中的同名字段不是验证要求。
+fn identity_challenge(status: reqwest::StatusCode, body: &str) -> Result<()> {
+    let cf = match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(json) => turnstile_challenge(&json),
+        Err(_) if is_waf_challenge(body) => {
+            return Err(CheckinServiceError::Api("WAF challenge".into()));
+        }
+        Err(_) => is_cf_challenge(status, body),
+    };
+    if cf {
+        return Err(CheckinServiceError::Api("Cloudflare challenge".into()));
+    }
+    Ok(())
+}
+
 // 仅识别完整的肯定短语，不能把「尚未签到过」或条件句中的片段当作已签证据。
 fn is_already_checked_in_message(message: &str) -> bool {
     let lower = message
@@ -1642,12 +1667,7 @@ impl CheckinService {
                 &cookie_header_string(&credentials.cookies),
             )
             .await?;
-        if is_cf_challenge(status, &body) || body.to_ascii_lowercase().contains("turnstile") {
-            return Err(CheckinServiceError::Api("Cloudflare challenge".into()));
-        }
-        if is_waf_challenge(&body) {
-            return Err(CheckinServiceError::Api("WAF challenge".into()));
-        }
+        identity_challenge(status, &body)?;
         if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
             return Err(CheckinServiceError::ProviderResponse {
                 code: "temporary",
@@ -1694,12 +1714,7 @@ impl CheckinService {
             .send_balance_request(&url, domain, &credentials, &cookie_string)
             .await?;
 
-        if is_cf_challenge(status, &body) || body.to_ascii_lowercase().contains("turnstile") {
-            return Err(CheckinServiceError::Api("Cloudflare challenge".into()));
-        }
-        if is_waf_challenge(&body) {
-            return Err(CheckinServiceError::Api("WAF challenge".into()));
-        }
+        identity_challenge(status, &body)?;
         Ok(Self::confirmed_user(status, &body, &credentials).is_some())
     }
 

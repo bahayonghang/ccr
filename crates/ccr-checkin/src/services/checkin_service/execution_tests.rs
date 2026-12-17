@@ -100,6 +100,12 @@ impl Site {
                     assert!(lower.contains(&format!("\r\nauthorization: bearer nap_{}\r\n", "a".repeat(43))));
                     assert!(lower.contains("\r\nnew-api-user: 7\r\n"));
                     assert!(!lower.contains("\r\ncookie:"));
+                    for header in ["user-agent", "accept-language", "referer", "origin", "sec-fetch-site", "x-requested-with"] {
+                        assert!(lower.contains(&format!("\r\n{header}: ")), "missing {header}");
+                    }
+                    if route == &SUBMIT {
+                        assert!(lower.contains("\r\ncontent-type: application/json\r\n"));
+                    }
                     reply(stream,body).await;
                 }
                 result = &mut call => {
@@ -152,18 +158,149 @@ const WALLET: (&str, &str) = (
     r#"{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":false}}}"#,
 );
 const SUBMIT: &str = "POST /api/user/checkin ";
+const SIGNED_TOKEN: &str =
+    r#"{"success":true,"data":{"checkin_date":"2099-12-17","quota_awarded":50}}"#;
+const WRONG_USER: &str =
+    r#"{"id":7,"success":true,"data":{"id":8,"enabled":true,"stats":{"checked_in_today":true}}}"#;
+
+fn token_client(site: &Site) -> (CheckinService, String) {
+    let account = AccountManager::with_db(site.root.path(), site.client().db)
+        .create_token_checked(token_request(site), |_| true)
+        .unwrap();
+    let client = site
+        .client()
+        .with_account_identity(AccountIdentity::capture(&account, Some(&site.provider)))
+        .with_fixture_day(
+            || "2099-12-17T10:00:00Z".parse().unwrap(),
+            Some(chrono::NaiveTime::MIN),
+        );
+    (client, account.id)
+}
+
+#[tokio::test]
+async fn new_api_mismatched_status_does_not_authorize_submission() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    for body in [
+        WRONG_USER,
+        r#"{"success":true,"data":{"enabled":true,"stats":{"user_id":8,"checked_in_today":false}}}"#,
+    ] {
+        let result = site
+            .exchange(client.checkin(&id), &[ME, (WALLET.0, body)])
+            .await
+            .unwrap();
+        assert_eq!(result.status, CheckinStatus::Failed);
+        assert!(result.reward.is_none());
+    }
+}
+
+#[tokio::test]
+async fn new_api_uncertain_receipts_retain_the_gate_across_wrong_user_verification() {
+    for body in [
+        SIGNED_TOKEN.replace("2099-12-17", "2099-12-16"),
+        SIGNED_TOKEN.replace("2099-12-17", "2099-12-18"),
+        SIGNED_TOKEN.replace("\"quota_awarded\"", "\"id\":8,\"quota_awarded\""),
+        format!("403 Forbidden\n{SIGNED_TOKEN}"),
+        format!("401 Unauthorized\n{SIGNED_TOKEN}"),
+        "403 Forbidden\n<html>unknown gateway</html>".into(),
+        "500 Server Error\n{\"success\":false,\"message\":\"Turnstile verification required\"}"
+            .into(),
+        SIGNED_TOKEN.replace(
+            "\"quota_awarded\"",
+            "\"message\":\"Turnstile verification required\",\"quota_awarded\"",
+        ),
+    ] {
+        let site = Site::new().await;
+        let (client, id) = token_client(&site);
+        for replies in [
+            vec![
+                ME,
+                WALLET,
+                (SUBMIT, body.as_str()),
+                ME,
+                (WALLET.0, WRONG_USER),
+            ],
+            vec![ME, WALLET],
+        ] {
+            let result = site.exchange(client.checkin(&id), &replies).await.unwrap();
+            assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+            assert!(result.reward.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn new_api_credentials_scope_and_business_failures_are_distinct() {
+    use crate::record_manager::AccountDay;
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    for (body, expected, day) in [
+        (
+            r#"{"success":false,"message":"not enabled"}"#,
+            "api_error",
+            AccountDay::Failed,
+        ),
+        (
+            "403 Forbidden\n{\"success\":false,\"message\":\"forbidden\"}",
+            "api_error",
+            AccountDay::Failed,
+        ),
+        (
+            "403 Forbidden\n{\"success\":false,\"code\":\"ACCESS_TOKEN_SCOPE_DENIED\"}",
+            "wallet_write_denied",
+            AccountDay::Failed,
+        ),
+        (
+            "401 Unauthorized\n{\"success\":false,\"message\":\"unauthorized\"}",
+            "token_invalid",
+            AccountDay::Credentials,
+        ),
+        (
+            "401 Unauthorized\n{\"success\":false,\"code\":\"ACCESS_TOKEN_EXPIRED\"}",
+            "token_invalid",
+            AccountDay::Credentials,
+        ),
+        (
+            r#"{"success":false,"message":"Turnstile token is empty"}"#,
+            "cf_blocked",
+            AccountDay::Verification,
+        ),
+    ] {
+        let result = site
+            .exchange(client.checkin(&id), &[ME, WALLET, (SUBMIT, body)])
+            .await
+            .unwrap();
+        assert_eq!(result.error_code.as_deref(), Some(expected));
+        assert_eq!(
+            AccountDay::classify(result.status, result.error_code.as_deref()),
+            day
+        );
+    }
+    let me = (
+        ME.0,
+        r#"{"success":true,"data":{"id":7,"name":"turnstile"}}"#,
+    );
+    let mut submitted = false;
+    let result = site
+        .exchange(
+            client.checkin_controlled(
+                &id,
+                || false,
+                || submitted = true,
+                &mut BalanceIdentity::default(),
+            ),
+            &[me, WALLET],
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.skip_reason.as_deref(), Some("stopped"));
+    assert!(!submitted);
+}
 
 #[tokio::test]
 async fn new_api_separates_profile_status_and_submission_and_retains_the_gate() {
     let site = Site::new().await;
-    let accounts = AccountManager::with_db(site.root.path(), site.client().db);
-    let account = accounts
-        .create_token_checked(token_request(&site), |_| true)
-        .unwrap();
-    let client = site
-        .client()
-        .with_account_identity(AccountIdentity::capture(&account, Some(&site.provider)));
-    let id = &account.id;
+    let (client, ref id) = token_client(&site);
     let balance = site
         .exchange(client.query_balance(id), &[ME])
         .await
@@ -190,9 +327,8 @@ async fn new_api_separates_profile_status_and_submission_and_retains_the_gate() 
         assert_eq!(result.error_code.as_deref(), Some(expected));
         assert!(!format!("{result:?}").contains("do-not-show"));
     }
-    let ok = r#"{"success":true,"data":{"checkin_date":"2026-12-17","quota_awarded":50}}"#;
     let result = site
-        .exchange(client.checkin(id), &[ME, WALLET, (SUBMIT, ok)])
+        .exchange(client.checkin(id), &[ME, WALLET, (SUBMIT, SIGNED_TOKEN)])
         .await
         .unwrap();
     assert_eq!(result.status, CheckinStatus::Success);

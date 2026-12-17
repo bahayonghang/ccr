@@ -164,6 +164,10 @@ mod tests {
             ("cf_blocked", "Complete verification on the site."),
             ("waf_blocked", "Complete verification on the site."),
             ("result_unknown", "Verify the check-in before retrying."),
+            ("api_error", "No reliable site response."),
+            ("api_error", "The site declined this operation."),
+            ("api_error", "Check-in is unavailable on this site."),
+            ("temporary", "Site temporarily unavailable."),
         ] {
             let error = CheckinServiceError::ProviderResponse {
                 code,
@@ -171,6 +175,14 @@ mod tests {
             };
             assert_eq!(error.error_code(), code);
         }
+        assert_eq!(
+            CheckinServiceError::Api("WAF challenge".into()).error_code(),
+            "waf_blocked"
+        );
+        assert_eq!(
+            CheckinServiceError::Api("Cloudflare challenge".into()).error_code(),
+            "cf_blocked"
+        );
     }
 
     #[test]

@@ -171,12 +171,17 @@ impl Session {
                 return Err(CheckinServiceError::Provider("Check-in unavailable".into()));
             }
             Route::Status => self.client.get(self.site.checkin_url()),
-            Route::Submit => self.client.post(self.site.checkin_url()),
-        }
-        .bearer_auth(self.token.expose())
-        .header("New-Api-User", &self.user)
-        .build()
-        .map_err(|_| invalid())?;
+            Route::Submit => self
+                .client
+                .post(self.site.checkin_url())
+                .header("Content-Type", "application/json"),
+        };
+        let request = apply_browser_headers(request, self.site.base_url.trim_end_matches('/'))
+            .header("X-Requested-With", "XMLHttpRequest")
+            .bearer_auth(self.token.expose())
+            .header("New-Api-User", &self.user)
+            .build()
+            .map_err(|_| invalid())?;
         before_send()?;
         let response = self
             .client
@@ -185,34 +190,79 @@ impl Session {
             .map_err(|_| transport())?;
         let status = response.status();
         let body = response.text().await.map_err(|_| transport())?;
-        if is_cf_challenge(status, &body) || body.to_ascii_lowercase().contains("turnstile") {
-            return Err(denied("cf_blocked", "Complete verification on the site."));
-        }
-        if is_waf_challenge(&body) {
-            return Err(denied("waf_blocked", "Complete verification on the site."));
+        self.interpret(route, status, &body)
+    }
+
+    fn interpret(&self, route: Route, status: reqwest::StatusCode, body: &str) -> Result<Value> {
+        if status.is_redirection() {
+            return Err(route.unknown());
         }
         if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
-            return Err(if matches!(route, Route::Submit) {
-                route.unknown()
-            } else {
-                denied("temporary", "Site temporarily unavailable.")
-            });
+            if matches!(route, Route::Submit) {
+                return Err(route.unknown());
+            }
+            identity_challenge(status, body)?;
+            return Err(denied("temporary", "Site temporarily unavailable."));
         }
-        if status.as_u16() == 401 {
-            return Err(invalid());
+        let Ok(mut json) = serde_json::from_str::<Value>(body) else {
+            identity_challenge(status, body)?;
+            return Err(route.unknown());
+        };
+        // 每一条路由独立核对身份，不允许用另一位用户的回执解锁本账户。
+        for object in [&json, &json["data"], &json["data"]["stats"]] {
+            for id in [object.get("id"), object.get("user_id")]
+                .into_iter()
+                .flatten()
+            {
+                if id.as_str() != Some(self.user.as_str())
+                    && id.as_u64().is_none_or(|id| id.to_string() != self.user)
+                {
+                    return Err(match route {
+                        Route::Profile => invalid(),
+                        _ => route.unknown(),
+                    });
+                }
+            }
         }
-        if status.as_u16() == 403 {
-            return Err(route.refused());
+        let scope = status == 403 && json["code"] == "ACCESS_TOKEN_SCOPE_DENIED";
+        let credentials = status == 401
+            && matches!(
+                json["code"].as_str(),
+                Some(
+                    "ACCESS_TOKEN_EXPIRED"
+                        | "AUTH_UNAUTHORIZED"
+                        | "AUTH_TOKEN_EXPIRED"
+                        | "ACCESS_TOKEN_LEGACY_RETIRED"
+                )
+            );
+        if scope || credentials {
+            // 通用证据解析器只识别数值 code。已验证的协议码另行区分。
+            if let Some(object) = json.as_object_mut() {
+                object.remove("code");
+            }
         }
-        let json: Value = serde_json::from_str(&body).map_err(|_| route.unknown())?;
         let signals = evidence(status, &json, false);
-        if signals == Evidence::Credentials {
-            return Err(invalid());
+        let challenge = turnstile_challenge(&json);
+        if json["success"] == false && matches!(signals, Evidence::Credentials | Evidence::Denied) {
+            if json["data"].get("quota_awarded").is_some()
+                || json["data"].get("checkin_date").is_some()
+                || (challenge && (scope || credentials))
+            {
+                return Err(route.unknown());
+            }
+            if challenge {
+                return Err(denied("cf_blocked", "Complete verification on the site."));
+            }
+            if scope {
+                return Err(route.refused());
+            }
+            if status == 401 {
+                return Err(invalid());
+            }
+            return Err(denied("api_error", "The site declined this operation."));
         }
-        if signals == Evidence::Denied {
-            return Err(route.refused());
-        }
-        if !status.is_success()
+        if challenge
+            || !status.is_success()
             || json["success"] != true
             || signals != Evidence::Accepted
             || !json["data"].is_object()
@@ -221,8 +271,7 @@ impl Session {
         }
         if matches!(route, Route::Profile)
             && (json["data"]["id"].as_u64().is_none()
-                || json["data"].get("status").is_some_and(|v| v != 1)
-                || response_user(&json).ok().flatten().as_ref() != Some(&self.user))
+                || json["data"].get("status").is_some_and(|v| v != 1))
         {
             return Err(invalid());
         }
@@ -264,6 +313,7 @@ impl Session {
 
     pub(super) async fn submit(
         &self,
+        expected_date: NaiveDate,
         before_post: impl FnOnce() -> Result<()>,
     ) -> Result<CheckinSuccessOutcome> {
         let response = self.request(Route::Submit, before_post).await?;
@@ -273,7 +323,9 @@ impl Session {
         let date = response["data"]["checkin_date"]
             .as_str()
             .ok_or_else(|| Route::Submit.unknown())?;
-        NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| Route::Submit.unknown())?;
+        if date != expected_date.to_string() {
+            return Err(Route::Submit.unknown());
+        }
         Ok(CheckinSuccessOutcome {
             status: CheckinStatus::Success,
             message: "Check-in confirmed.".into(),
