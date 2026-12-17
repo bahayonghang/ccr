@@ -1055,10 +1055,13 @@ impl CheckinService {
                 "Cloudflare verification required".into(),
             ));
         }
+        let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
         if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+            if let Some(refusal) = evidence::preflight_denial(&json, &body) {
+                return Err(refusal.failure(status, "User information denied", &cookies));
+            }
             return Err(temporary());
         }
-        let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
         Self::validated_user_info(status, &json, credentials, &cookies).map(Some)
     }
 

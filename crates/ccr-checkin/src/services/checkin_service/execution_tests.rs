@@ -845,6 +845,11 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
             "cookie_expired",
         ),
         ("503 Unavailable\n{}", "temporary"),
+        ("503 Unavailable\n{\"code\":403}", "cookie_expired"),
+        (
+            "429 Too Many Requests\n{\"data\":{\"message\":\"permission denied\"}}",
+            "api_error",
+        ),
         ("429 Too Many Requests\n{}", "temporary"),
     ] {
         let (failed, requests) = site.execute(&client, probe, SIGNED).await;

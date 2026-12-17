@@ -91,6 +91,22 @@ fn rejection(text: &str) -> Option<Evidence> {
     }
 }
 
+// 预查还没提交，网关状态不能盖过明确的凭据或权限拒绝。提交后的同类响应仍待确认。
+pub(super) fn preflight_denial(json: &Value, body: &str) -> Option<Evidence> {
+    let fields = std::iter::once(json).chain(json.get("data"));
+    if fields
+        .clone()
+        .any(|object| matches!(number(&object["code"]), Some(401 | 403)))
+    {
+        return Some(Evidence::Credentials);
+    }
+    std::iter::once(body)
+        .chain(fields.filter_map(|o| o["status"].as_str()))
+        .chain(response_messages(json))
+        .filter_map(rejection)
+        .find(|e| matches!(e, Evidence::Denied | Evidence::Credentials))
+}
+
 // HTTP 与外层业务字段共同判定。code=200 只能表示正常返回，不能抵消明确的拒绝。
 // 同时出现肯定和拒绝、超时或无效状态时，预查不得授权，提交后保留待确认。
 pub(super) fn evidence(status: reqwest::StatusCode, json: &Value, duplicate: bool) -> Evidence {
