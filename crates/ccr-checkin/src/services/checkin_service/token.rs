@@ -1,4 +1,5 @@
 //! Fixed New API routes for scoped personal access tokens (v1.0.0-rc.52).
+use super::evidence::response_levels;
 use super::*;
 use crate::{CheckinAccount, access};
 use ccr_core::Secret;
@@ -22,15 +23,17 @@ impl ExecutionAuth {
         service: &CheckinService,
         account: &CheckinAccount,
         site: &CheckinProvider,
+        expected_date: NaiveDate,
     ) -> Result<Option<UserInfoProbe>> {
         match self {
             Self::Cookies(c) => service.fetch_user_info_probe(site, c).await,
             Self::Token(session) => {
                 let profile = session.profile().await?;
+                Route::Profile.verify_date(&profile, expected_date)?;
                 service.request_target(&account.id)?;
                 // 等待身份响应时，账户、站点或密钥都可能已经变化。
                 let current = service.token_session(account, site)?;
-                let checked = current.checked().await?;
+                let checked = current.checked(expected_date).await?;
                 // 身份响应不能代替状态接口，但相互矛盾的两次读取不能授权签到或解除待确认。
                 if Route::Profile
                     .verify_status(&profile)?
@@ -147,14 +150,38 @@ enum Route {
 }
 
 impl Route {
+    fn verify_date(self, json: &Value, expected: NaiveDate) -> Result<()> {
+        let expected = expected.to_string();
+        if response_levels(json)
+            .into_iter()
+            .filter_map(|o| o.get("checkin_date"))
+            .any(|date| date.as_str() != Some(expected.as_str()))
+        {
+            return Err(self.unknown());
+        }
+        Ok(())
+    }
+
     fn verify_status(self, json: &Value) -> Result<Option<bool>> {
-        let objects = [json, &json["data"], &json["data"]["stats"]];
+        let objects = response_levels(json);
         let legacy = checked_status(objects, CHECKIN_FLAGS).map_err(|_| self.unknown())?;
         let current = checked_status(objects, &["checked_in_today"]).map_err(|_| self.unknown())?;
         let duplicate = response_messages(json).any(is_already_checked_in_message);
         let checked = legacy.or(current);
+        if json["success"] == true
+            && objects
+                .iter()
+                .filter_map(|o| o.get("enabled"))
+                .any(|enabled| enabled != true)
+        {
+            return Err(self.unknown());
+        }
         // 状态接口仍须明确返回 stats.checked_in_today。兼容字段只用于发现矛盾。
-        if legacy.zip(current).is_some_and(|(a, b)| a != b)
+        if json["data"]
+            .get("stats")
+            .is_some_and(|stats| !stats.is_object())
+            || (!matches!(self, Self::Profile) && json["data"]["status"].is_number())
+            || legacy.zip(current).is_some_and(|(a, b)| a != b)
             || (duplicate && checked == Some(false))
             || (matches!(self, Self::Submit)
                 && (duplicate || checked == Some(false) && json["success"] == true))
@@ -236,7 +263,7 @@ impl Session {
             return Err(route.unknown());
         };
         // 每一条路由独立核对身份，不允许用另一位用户的回执解锁本账户。
-        for object in [&json, &json["data"], &json["data"]["stats"]] {
+        for object in response_levels(&json) {
             for id in [object.get("id"), object.get("user_id")]
                 .into_iter()
                 .flatten()
@@ -272,9 +299,9 @@ impl Session {
         let signals = evidence(status, &json, false);
         let challenge = turnstile_challenge(&json);
         if json["success"] == false && matches!(signals, Evidence::Credentials | Evidence::Denied) {
-            if json["data"].get("quota_awarded").is_some()
-                || json["data"].get("checkin_date").is_some()
-                || (challenge && (scope || credentials))
+            if response_levels(&json).into_iter().any(|object| {
+                object.get("quota_awarded").is_some() || object.get("checkin_date").is_some()
+            }) || (challenge && (scope || credentials))
             {
                 return Err(route.unknown());
             }
@@ -329,8 +356,9 @@ impl Session {
         ))
     }
 
-    async fn checked(&self) -> Result<bool> {
+    async fn checked(&self, expected_date: NaiveDate) -> Result<bool> {
         let json = self.request(Route::Status, || Ok(())).await?;
+        Route::Status.verify_date(&json, expected_date)?;
         if json["data"]["enabled"] != true {
             return Err(denied("api_error", "Check-in is unavailable on this site."));
         }
@@ -348,10 +376,13 @@ impl Session {
         let amount = response["data"]["quota_awarded"]
             .as_u64()
             .ok_or_else(|| Route::Submit.unknown())?;
-        let date = response["data"]["checkin_date"]
-            .as_str()
-            .ok_or_else(|| Route::Submit.unknown())?;
-        if date != expected_date.to_string() {
+        Route::Submit.verify_date(&response, expected_date)?;
+        if response["data"].get("checkin_date").is_none()
+            || response_levels(&response)
+                .into_iter()
+                .filter_map(|o| o.get("quota_awarded"))
+                .any(|quota| quota.as_u64() != Some(amount))
+        {
             return Err(Route::Submit.unknown());
         }
         Ok(CheckinSuccessOutcome {

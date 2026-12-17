@@ -53,15 +53,18 @@ pub(super) fn response_user(json: &Value) -> super::Result<Option<String>> {
 
 const MESSAGE_KEYS: [&str; 4] = ["message", "msg", "data", "error"];
 
+// 用户令牌的签到状态位于 data.stats，不能只检查外层业务信号。
+pub(super) fn response_levels(json: &Value) -> [&Value; 3] {
+    [json, &json["data"], &json["data"]["stats"]]
+}
+
 // 解析、分类和展示使用同一组消息来源。不能让外层的普通提示遮住内层拒绝。
 pub(super) fn response_messages(json: &Value) -> impl Iterator<Item = &str> {
-    std::iter::once(json)
-        .chain(json.get("data"))
-        .flat_map(|object| {
-            MESSAGE_KEYS
-                .into_iter()
-                .filter_map(move |key| object.get(key)?.as_str())
-        })
+    response_levels(json).into_iter().flat_map(|object| {
+        MESSAGE_KEYS
+            .into_iter()
+            .filter_map(move |key| object.get(key)?.as_str())
+    })
 }
 
 pub(super) fn response_message(json: &Value) -> Option<&str> {
@@ -100,7 +103,7 @@ pub(super) fn evidence(status: reqwest::StatusCode, json: &Value, duplicate: boo
     let mut denied = matches!(status.as_u16(), 401 | 403).then_some(Evidence::Credentials);
     let mut affirmative = duplicate;
     let mut nested_success = false;
-    for (depth, object) in std::iter::once(json).chain(json.get("data")).enumerate() {
+    for (depth, object) in response_levels(json).into_iter().enumerate() {
         let mut accepted = false;
         let mut refused = false;
         if let Some(ret) = object.get("ret") {
@@ -139,7 +142,7 @@ pub(super) fn evidence(status: reqwest::StatusCode, json: &Value, duplicate: boo
                     Value::Bool(false) => refused = true,
                     Value::Bool(true) => {}
                     // 用户对象里的数字状态是账户元数据，不代表签到成功。
-                    Value::Number(_) if depth != 0 => {}
+                    Value::Number(_) if depth == 1 => {}
                     _ => return Evidence::Unknown,
                 },
                 None if key == "error"

@@ -191,7 +191,12 @@ impl CheckinService {
             false
         };
         let credentials = self.execution_auth(&account, &provider)?;
-        let probe = credentials.probe(self, &account, &provider).await;
+        let date = if self.clock.reset(&provider.id).is_some() {
+            start.date_naive()
+        } else {
+            now.date_naive()
+        };
+        let probe = credentials.probe(self, &account, &provider, date).await;
         let submitted = self.clock.now();
         if start_at(submitted)? != start {
             return Ok(receipt(CheckinRecord::skipped(
@@ -286,14 +291,7 @@ impl CheckinService {
                 )
                 .await
             }
-            token::ExecutionAuth::Token(session) => {
-                let date = if self.clock.reset(&provider.id).is_some() {
-                    start.date_naive()
-                } else {
-                    now.date_naive()
-                };
-                session.submit(date, before_post).await
-            }
+            token::ExecutionAuth::Token(session) => session.submit(date, before_post).await,
         };
         if stopped {
             return Ok(receipt(CheckinRecord::skipped(
@@ -320,7 +318,7 @@ impl CheckinService {
                     && accounts.admitted_account(account_id, &identity).is_ok()
                     && self.execution_auth(&account, &provider).is_ok()
                     && credentials
-                        .probe(self, &account, &provider)
+                        .probe(self, &account, &provider, date)
                         .await
                         .ok()
                         .flatten()

@@ -241,6 +241,96 @@ async fn new_api_mismatched_status_does_not_authorize_submission() {
 }
 
 #[tokio::test]
+async fn new_api_stats_denials_cannot_submit_or_confirm_pending_attempts() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let status = |fields: &str, checked| {
+        format!(
+            r#"{{"success":true,"data":{{"enabled":true,"stats":{{{fields},"checked_in_today":{checked}}}}}}}"#
+        )
+    };
+    let denials = [
+        r#""success":false,"status":"denied""#,
+        r#""code":403"#,
+        r#""ret":0"#,
+        r#""status":false"#,
+        r#""status":0"#,
+        r#""error":"Unauthorized request""#,
+        r#""msg":"gateway timeout""#,
+        r#""message":"Turnstile token is empty""#,
+        r#""enabled":false"#,
+        r#""checkin_date":"2099-12-16""#,
+    ];
+    for fields in denials.into_iter().chain([r#""msg":"今日已签到""#]) {
+        let body = status(fields, false);
+        let result = site
+            .exchange(client.checkin(&id), &[ME, (WALLET.0, &body)])
+            .await
+            .unwrap();
+        assert_eq!(result.status, CheckinStatus::Failed, "{fields}");
+        assert!(result.reward.is_none());
+    }
+    let result = site
+        .exchange(
+            client.checkin(&id),
+            &[ME, WALLET, (SUBMIT, "{}"), ME, WALLET],
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+    for fields in denials {
+        let body = status(fields, true);
+        let result = site
+            .exchange(client.checkin(&id), &[ME, (WALLET.0, &body)])
+            .await
+            .unwrap();
+        assert_eq!(
+            result.error_code.as_deref(),
+            Some("result_unknown"),
+            "{fields}"
+        );
+        assert!(result.reward.is_none());
+    }
+    let verified = status(
+        r#""success":true,"user_id":7,"checkin_date":"2099-12-17""#,
+        true,
+    );
+    let result = site
+        .exchange(client.checkin(&id), &[ME, (WALLET.0, &verified)])
+        .await
+        .unwrap();
+    assert_eq!(result.status, CheckinStatus::AlreadyCheckedIn);
+    assert!(result.reward.is_none());
+}
+
+#[tokio::test]
+async fn new_api_conflicting_receipt_layers_do_not_grant_a_reward_or_allow_a_retry() {
+    for body in [
+        r#"{"success":true,"data":{"quota_awarded":50,"checkin_date":"2099-12-17","stats":{"enabled":false}}}"#,
+        r#"{"success":true,"data":{"quota_awarded":50,"checkin_date":"2099-12-17","stats":{"success":false}}}"#,
+        r#"{"success":true,"data":{"quota_awarded":50,"checkin_date":"2099-12-17","stats":{"msg":"今日已签到"}}}"#,
+        r#"{"success":true,"data":{"quota_awarded":50,"checkin_date":"2099-12-17","stats":{"checkin_date":"2099-12-16"}}}"#,
+        r#"{"success":true,"checkin_date":"2099-12-16","data":{"quota_awarded":50,"checkin_date":"2099-12-17"}}"#,
+        r#"{"success":true,"data":{"quota_awarded":50,"checkin_date":"2099-12-17","stats":{"quota_awarded":60}}}"#,
+        r#"{"success":false,"data":{"stats":{"ret":1}}}"#,
+        r#"{"success":false,"data":{"stats":{"quota_awarded":50}}}"#,
+        r#"{"success":false,"checkin_date":"2099-12-17"}"#,
+        r#"{"success":false,"data":{"stats":{"user_id":8}}}"#,
+    ] {
+        let site = Site::new().await;
+        let (client, id) = token_client(&site);
+        for replies in [
+            vec![ME, WALLET, (SUBMIT, body), ME, WALLET],
+            vec![ME, WALLET],
+        ] {
+            let result = site.exchange(client.checkin(&id), &replies).await.unwrap();
+            assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+            assert!(result.reward.is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn new_api_uncertain_receipts_retain_the_gate_across_wrong_user_verification() {
     for body in [
         SIGNED_TOKEN.replace(
