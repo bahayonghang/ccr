@@ -22,18 +22,25 @@ pub fn mark_refresh_failed(tx: &Transaction<'_>, row: &super::CheckinRecord) -> 
         &at,
         super::status_text(row.status),
         REFRESH_FAILED,
+        &row.reward,
+        &row.message,
+        row.balance_before,
+        row.balance_after,
     );
     if tx.execute(
         "UPDATE checkin_records SET error_code=?5
-        WHERE id=?1 AND account_id=?2 AND checked_in_at=?3 AND status=?4 AND error_code IS NULL",
+        WHERE id=?1 AND account_id=?2 AND checked_in_at=?3 AND status=?4 AND error_code IS NULL
+          AND reward IS ?6 AND message IS ?7 AND balance_before IS ?8 AND balance_after IS ?9",
         key,
     )? != 1
     {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
+    // 触发器可能吞掉更新或改写原签到内容。NULL 值也必须与收到的回执一致。
     tx.query_row(
         "SELECT 1 FROM checkin_records
-        WHERE id=?1 AND account_id=?2 AND checked_in_at=?3 AND status=?4 AND error_code=?5",
+        WHERE id=?1 AND account_id=?2 AND checked_in_at=?3 AND status=?4 AND error_code=?5
+          AND reward IS ?6 AND message IS ?7 AND balance_before IS ?8 AND balance_after IS ?9",
         key,
         |_| Ok(()),
     )
@@ -109,6 +116,38 @@ pub fn save(tx: &Transaction<'_>, policy: &str) -> Result<()> {
     )?;
     if changes != 1 || load(tx)?.as_deref() != Some(policy) {
         return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn follow_up_marker_rolls_back_any_receipt_mutation() -> Result<()> {
+    let mut conn = Connection::open_in_memory()?;
+    conn.execute_batch("PRAGMA foreign_keys=OFF")?;
+    conn.execute_batch(crate::database::schema::CREATE_TABLES_SQL)?;
+    let mut row = super::CheckinRecord::success("fixture".into(), None, Some("4".into()));
+    row.id.insert_str(0, ATTEMPT_PREFIX);
+    super::insert_record(&conn, &row)?;
+    for change in [
+        "reward=NULL",
+        "message='rewritten'",
+        "balance_before=8",
+        "balance_after=9",
+    ] {
+        let tx = conn.transaction()?;
+        tx.execute_batch(&format!(
+            "CREATE TRIGGER mutate AFTER UPDATE OF error_code ON checkin_records
+            BEGIN UPDATE checkin_records SET {change} WHERE id=NEW.id; END"
+        ))?;
+        assert!(mark_refresh_failed(&tx, &row).is_err(), "{change}");
+        tx.rollback()?;
+        conn.query_row(
+            "SELECT 1 FROM checkin_records WHERE id=?1 AND reward='4' AND message IS NULL
+            AND balance_before IS NULL AND balance_after IS NULL AND error_code IS NULL",
+            [&row.id],
+            |_| Ok(()),
+        )?;
     }
     Ok(())
 }
