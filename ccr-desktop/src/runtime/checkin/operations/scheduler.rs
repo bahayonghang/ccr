@@ -143,6 +143,7 @@ impl Services {
                 state.last_job.as_ref()
             })
             && report.scheduled
+            && report.counts().completed < report.items.len()
         {
             report.stop();
         }

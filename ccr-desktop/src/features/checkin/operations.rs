@@ -270,8 +270,8 @@ impl CheckinView {
         }
         let mut updates = self.services.observe_checkin();
         self.operation = updates.borrow_and_update().clone();
-        if self.operation.background_job_running() {
-            self.job_panel.select_report(true);
+        if let Some(action) = self.operation.running_background_action() {
+            self.job_panel.select_report(Some(action));
         }
         let mut consumed = self.operation.foreground_revision;
         self.observation = Some(cx.spawn(async move |weak, cx| {
@@ -281,19 +281,12 @@ impl CheckinView {
                     .update(cx, |this, cx| {
                         let foreground = consumed != state.foreground_revision;
                         let refresh = foreground
-                            || (!state.busy
-                                && (this.operation.busy
-                                    || state.background_job.as_ref().is_some_and(|report| {
-                                        this.operation
-                                            .background_job
-                                            .as_ref()
-                                            .is_none_or(|old| !Arc::ptr_eq(report, old))
-                                    })));
+                            || this.operation.background_revision != state.background_revision;
                         // 每轮只自动切换一次，后续进度不能打断用户查阅另一份回执。
-                        if state.background_job_running()
-                            && !this.operation.background_job_running()
+                        if let Some(action) = state.running_background_action()
+                            && this.operation.running_background_action() != Some(action)
                         {
-                            this.job_panel.select_report(true);
+                            this.job_panel.select_report(Some(action));
                         }
                         // watch 可合并多次更新。只消费一次前台回执，后台进度不能重复关闭编辑器。
                         if foreground {

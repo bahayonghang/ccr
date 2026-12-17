@@ -82,6 +82,67 @@ fn run_now_rejects_oversize_while_automatic_batches_stay_bounded() {
 }
 
 #[test]
+fn interleaved_run_now_holds_both_timers_then_skips_repeated_submission() {
+    use ccr_checkin::schedule::Trigger;
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let services =
+        Services::new(owner.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let mut calls = queued_sites(&services, &network, 1, 1);
+    schedule(&services, eight());
+    services.set_checkin_at(day());
+    let sampling = data(&services).balance_schedule(Some(6)).unwrap();
+    *services.checkin_operations.balance_at.lock().unwrap() =
+        Some(chrono::Utc::now() - chrono::Duration::hours(7));
+    assert_eq!(
+        run(&services, Operation::BalancePlan(sampling), 770).result,
+        Some(Ok(Outcome::Saved))
+    );
+    *services.checkin_operations.balance_at.lock().unwrap() = None;
+    network.block_on(async {
+        let job = AccountJob::scheduled(&snapshot(&services).await, Trigger::RunNow)
+            .unwrap()
+            .unwrap();
+        services
+            .start_checkin(key(771), Operation::Job(job))
+            .unwrap();
+        let (_, headers, stream) = request(&mut calls).await;
+        assert!(headers.starts_with("GET "));
+        assert_eq!(
+            services.checkin_tick(key(772)).await,
+            Err(OperationError::Busy)
+        );
+        assert_eq!(
+            services.balance_tick(key(773)).await,
+            Err(OperationError::Busy)
+        );
+        reply(stream, r#"{"success":true,"data":{"id":1}}"#).await;
+        for (method, body) in [
+            ("POST ", r#"{"success":true,"data":{"reward":"1 USD"}}"#),
+            ("GET ", r#"{"success":true,"data":{"id":1,"balance":3}}"#),
+        ] {
+            let (_, headers, stream) = request(&mut calls).await;
+            assert!(headers.starts_with(method));
+            reply(stream, body).await;
+        }
+        let manual = terminal(&services).await;
+        assert_eq!(manual.counts().success, 1);
+        assert_eq!(
+            services.checkin_tick(key(774)).await,
+            Ok(Some(Duration::from_secs(16 * 3600)))
+        );
+        services.balance_tick(key(775)).await.unwrap();
+        let state = services.checkin_operation_state();
+        assert!(Arc::ptr_eq(state.last_job.as_ref().unwrap(), &manual));
+        assert_eq!(state.background_job.as_ref().unwrap().counts().recent, 1);
+        assert_eq!(state.result, Some(Ok(Outcome::JobFinished)));
+        assert!(calls.try_recv().is_err());
+    });
+    owner.shutdown();
+}
+
+#[test]
 fn competing_client_is_rechecked_without_replaying_its_preflight() {
     let root = tempfile::tempdir().unwrap();
     let owner = RuntimeOwner::new().unwrap();

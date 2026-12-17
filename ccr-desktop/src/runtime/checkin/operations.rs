@@ -152,9 +152,11 @@ pub struct OperationState {
     pub busy: bool,
     background: bool,
     pub foreground_revision: u64,
+    pub background_revision: u64,
     pub schedule_paused: bool,
     pub last_job: Option<Arc<JobReport>>,
     pub background_job: Option<Arc<JobReport>>,
+    other_background_job: Option<Arc<JobReport>>,
     pub environment: Option<EnvironmentId>,
     pub result: Option<Result<Outcome, OperationError>>,
     pub created_account: Option<String>,
@@ -165,6 +167,14 @@ pub struct OperationState {
 impl OperationState {
     fn store_job(&mut self, report: JobReport) {
         let slot = if self.background {
+            // 两类计时器各保留最新一批。进度更新只替换同源回执。
+            if self
+                .background_job
+                .as_ref()
+                .is_some_and(|old| old.action != report.action)
+            {
+                self.other_background_job = self.background_job.take();
+            }
             &mut self.background_job
         } else {
             &mut self.last_job
@@ -176,13 +186,24 @@ impl OperationState {
         self.busy && !self.background
     }
 
-    pub(crate) fn background_job_running(&self) -> bool {
-        self.background
-            && self
+    pub(crate) fn report(&self, background: Option<JobAction>) -> Option<&Arc<JobReport>> {
+        match background {
+            None => self.last_job.as_ref(),
+            Some(action) => self
                 .background_job
-                .as_ref()
-                .is_some_and(|report| report.counts().completed < report.items.len())
+                .iter()
+                .chain(&self.other_background_job)
+                .find(|r| r.action == action),
+        }
     }
+
+    pub(crate) fn running_background_action(&self) -> Option<JobAction> {
+        self.background_job
+            .as_ref()
+            .filter(|r| self.background && r.counts().completed < r.items.len())
+            .map(|r| r.action)
+    }
+
     /// Observations only apply to the exact provider revision used for the request.
     pub fn provider_status(&self, target: &EnrollmentTarget) -> ProviderCapabilities {
         self.observations
@@ -480,7 +501,10 @@ impl CheckinOperations {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.busy = false;
-        if !state.background {
+        if state.background {
+            // 空的余额采样周期也会推进下次时间，但没有逐项回执。
+            state.background_revision += 1;
+        } else {
             state.foreground_revision += 1;
             self.schedule_changes.send_replace(());
             state.result = Some(result);
