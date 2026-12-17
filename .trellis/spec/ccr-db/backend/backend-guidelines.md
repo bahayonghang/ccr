@@ -32,6 +32,8 @@ Use the existing record ID as the attempt ID. Before sending a check-in, persist
 
 `checkin_repo::balance_policy` reads missing tables as no consent and no thresholds. Only explicit settings writes create the optional tables in the admitted transaction. `checkin_balance_schedule` holds a single local plan. `checkin_balance_limits` stores one threshold per account and unit, bound to the reviewed identity. Keep the latest triggering sample ID and the original low timestamp together with the balance write. Do not create either table while browsing old databases.
 
+Before deleting an account, compare all its threshold rows with the verified backup under the same lock as the deletion. Treat a missing optional table as an empty set. This protects thresholds added or updated after the backup from cascade deletion.
+
 ## Database Patterns
 
 Use `rusqlite` and `r2d2_sqlite` through `DbPool`. Pool construction and PRAGMAs (`WAL`, `busy_timeout`, `foreign_keys`, ...) are owned by `ccr_core::core::sqlite` — the single SQLite seam for the whole workspace; `ccr_db::database` re-exports `DbPool`/`DbConnection`/`PoolConfig` from it and adds the `DbError` boundary. Do not add another pool factory or a forwarding `pool` submodule.

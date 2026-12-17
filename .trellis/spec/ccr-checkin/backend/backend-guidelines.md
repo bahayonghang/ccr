@@ -49,20 +49,22 @@ edited in the form to preserve the original text behind redacted display values
 and unrelated provider extensions. A reviewed enable, disable or deletion
 checks both the account and provider version for each target under its own
 write lock. Verify one full database backup before the first deletion. If a
-later account or its associated records or balances differ from that backup,
+later account or its associated records, balances or thresholds differ from that backup,
 reject its deletion and report the failure for that target.
 
 Network services use `reqwest` clients and proxy detection. Preserve explicit WAF/Cloudflare/cookie-expired error classification in `CheckinServiceError::error_code()`.
 
 A successful balance query commits its sample, the account's `last_balance_check_at` (the same instant), the matching low balance episode and retention cleanup in one transaction. If persistence fails, the previous snapshot and refresh time remain available together. Native single and batch queries skip successful refreshes aged at least zero and less than 30 seconds. Before dispatching each queued account, recheck its saved eligibility, provider identity and last successful sample. Pin the admitted provider for that request.
 
-Use `balance_policy` for independent sampling and account thresholds. The default interval is six hours with sampling disabled. Save reviewed identities only after confirmation. Claim a due cycle under the writer lock before dispatch. Recheck consent and identity before each request. Pause clears consent. The desktop owns the timer and shared operation admission.
+Use `balance_policy` for independent sampling and account thresholds. The default interval is six hours with sampling disabled. Save reviewed identities only after confirmation. Claim a due cycle under the writer lock before dispatch, even when it has no eligible accounts. Wait for the committed deadline or retry after a failed claim. Recheck consent and identity before each request. Pause clears consent. The desktop owns the timer and shared operation admission.
 
 Arm a threshold only for future successful samples in its recognized unit. A lower balance starts or continues one episode. A value at or above the threshold clears it. Project the episode only with the latest usable sample for this identity, within the same 24-hour window as the overview. Reject conflicting or unknown explicit currencies and unsupported quota conversions. See `ccr-desktop/src/runtime/checkin/operations/balance_tests.rs`.
 
 Native check-in and balance jobs bind the reviewed account, creation time,
 enabled state, provider, encrypted cookie and API user to one opaque identity.
 Revalidate it before decryption and within the transaction saving the result.
+When a caller such as Tauri supplies only an account ID, the service captures
+the original identity before decryption and checks it again when saving.
 Both check-in and balance writes recheck schema compatibility under the write
 lock. If another client upgraded the catalog while a balance request was in
 flight, preserve the previous sample and last refresh time.
