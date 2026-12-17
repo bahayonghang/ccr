@@ -1140,6 +1140,8 @@ impl CheckinService {
 
                 (record, result)
             }
+            // 请求前读取本地验证缓存失败，不写入站点拒绝记录。
+            Err(e @ CheckinServiceError::Balance(_)) => return Err(e),
             Err(e) => {
                 let error_code = e.error_code().to_string();
                 let error_msg = e.to_string();

@@ -8,6 +8,27 @@ use ccr_db::database::DbAccess;
 use serde_json::Value;
 use std::path::Path;
 
+fn can_redeem(kind: &str, extra: &CdkExtraConfig, has_code: bool, topup: bool) -> bool {
+    if has_code {
+        return topup;
+    }
+    match kind {
+        "runawaytime" => topup && extra.fuli_cookies.as_ref().is_some_and(|c| !c.is_empty()),
+        "b4u" => {
+            topup
+                && extra
+                    .b4u_cdk_cookies
+                    .as_ref()
+                    .is_some_and(|c| !c.is_empty())
+        }
+        "x666" => extra
+            .x666_access_token
+            .as_ref()
+            .is_some_and(|s| !s.trim().is_empty()),
+        _ => false,
+    }
+}
+
 pub async fn execute(
     checkin_dir: &Path,
     db: DbAccess,
@@ -77,7 +98,13 @@ pub async fn execute_checked(
         .map_err(|_| {
             CheckinServiceError::Account("Could not read the recharge account".into())
         })??;
-    if !code.expose().is_empty() {
+    let has_code = !code.expose().is_empty();
+    if !can_redeem(&config.cdk_type, &extra, has_code, topup.is_some()) {
+        return Err(CheckinServiceError::Provider(
+            "Check redemption method and CDK credentials".into(),
+        ));
+    }
+    if has_code {
         let url = topup.as_deref().ok_or_else(|| {
             CheckinServiceError::Provider(format!(
                 "No topup URL configured for provider {}",
@@ -198,6 +225,19 @@ pub fn update_credentials_checked(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn redemption_requires_an_applicable_code_or_valid_source_credentials() {
+        let empty = CdkExtraConfig::default();
+        for protocol in ["runawaytime", "b4u", "x666", "other"] {
+            assert!(!can_redeem(protocol, &empty, false, true));
+        }
+        assert!(can_redeem("b4u", &empty, true, true));
+        let token = CdkExtraConfig::from_json(r#"{"x666_access_token":"fixture"}"#);
+        assert!(!can_redeem("x666", &token, true, false));
+        assert!(can_redeem("x666", &token, false, false));
+        assert!(!can_redeem("b4u", &token, false, true));
+    }
 
     #[test]
     fn cdk_confirmation_requires_real_redemption_not_just_transport_or_discovery() {
