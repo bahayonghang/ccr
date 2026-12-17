@@ -138,6 +138,10 @@ impl HistoryUi {
         self.active = None;
         self.task = None;
     }
+
+    pub(super) fn waiting_for_records(&self) -> bool {
+        !self.invalid_dates && self.records.as_ref().is_none_or(|(q, _)| q != &self.filter)
+    }
 }
 
 impl CheckinView {

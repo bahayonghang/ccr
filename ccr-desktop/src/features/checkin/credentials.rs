@@ -414,6 +414,75 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn record_repair_restores_focus_and_scroll_after_saving(cx: &mut TestAppContext) {
+        use super::super::tests::history_tests::click_control;
+        let (root, owner, accounts, id, handle, view) =
+            seeded_editor(cx, FixtureKey::Original).await;
+        let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+        let previous = accounts.get(&id).unwrap().cookies_json_encrypted;
+        let now = chrono::Utc::now();
+        for i in 0..21 {
+            db.execute(
+                "INSERT INTO checkin_records(id,account_id,status,error_code,checked_in_at)
+                  VALUES(?1,?2,'failed','cookie_expired',?3)",
+                (
+                    format!("issue{i}"),
+                    &id,
+                    (now + chrono::Duration::seconds(i)).to_rfc3339(),
+                ),
+            )
+            .unwrap();
+        }
+        click_control(cx, handle, "checkin-cancel-edit");
+        click_control(cx, handle, "checkin-tab-records");
+        click_control(cx, handle, "checkin-filter-failed");
+        let timeout = Duration::from_secs(10);
+        cx.wait_for(handle, timeout, |w, _| {
+            w.try_find("checkin-records-next").is_some()
+        })
+        .await;
+        click_control(cx, handle, "checkin-records-next");
+        let source = "checkin-record-repair-issue0";
+        cx.wait_for(handle, timeout, |w, _| w.try_find(source).is_some())
+            .await;
+        click_control(cx, handle, source);
+        cx.wait_for(handle, timeout, |_, cx| {
+            view.read(cx)
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.credentials.revision.is_some())
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            let session = view.read(cx).editor.as_ref().unwrap().fields[3].clone();
+            session.update(cx, |state, cx| state.set_value("repaired", window, cx));
+        })
+        .unwrap();
+        click_control(cx, handle, "checkin-save");
+        cx.wait_for(handle, timeout, |w, _| w.try_find(source).is_some())
+            .await;
+        assert_ne!(accounts.get(&id).unwrap().cookies_json_encrypted, previous);
+        cx.update_window(handle, |_, w, cx| {
+            w.simulate_next_frame(cx);
+            w.render_frame(cx);
+            w.simulate_next_frame(cx);
+            w.render_frame(cx);
+            assert!(
+                w.find("checkin-record-count")
+                    .label()
+                    .unwrap()
+                    .contains("Page 2/2")
+            );
+            assert_eq!(w.find(source).focused(), Some(true));
+            assert!(w.find(source).visible());
+            view.update(cx, |this, cx| this.suspend(cx));
+            w.remove_window();
+        })
+        .unwrap();
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
     async fn advanced_rename_preserves_concurrent_edits(cx: &mut TestAppContext) {
         let (root, owner, accounts, id, handle, view) =
             seeded_editor(cx, FixtureKey::Original).await;
