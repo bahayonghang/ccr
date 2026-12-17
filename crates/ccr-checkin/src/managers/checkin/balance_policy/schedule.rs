@@ -49,7 +49,7 @@ impl Plan {
                 .is_some_and(|b| self.bindings.contains(&b))
     }
 
-    /// Malformed consent fails closed. A later explicit enable replaces it.
+    /// Missing consent defaults to off. An unreadable plan blocks edits and sampling.
     pub fn read(conn: &rusqlite::Connection) -> rusqlite::Result<Self> {
         let Some(raw) = store::schedule(conn)? else {
             return Ok(Self::default());

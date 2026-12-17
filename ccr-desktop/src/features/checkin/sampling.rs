@@ -135,6 +135,26 @@ impl CheckinView {
         data: &CheckinData,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        // 提醒来自已保存的有效样本，不依赖定期刷新计划是否可读。
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP))
+            .child(self.sampling_controls(data, cx))
+            .children(
+                data.accounts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, row)| low_warning(data, index, row, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn sampling_controls(
+        &self,
+        data: &CheckinData,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         let Some(plan) = &data.balance_plan else {
             return super::operations::warning(
                 "balance-plan-unavailable",
@@ -258,14 +278,7 @@ impl CheckinView {
                 ),
             ));
         }
-        section
-            .children(
-                data.accounts
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, row)| low_warning(data, index, row, cx)),
-            )
-            .into_any_element()
+        section.into_any_element()
     }
 
     fn save_threshold(&mut self, cx: &mut Context<Self>) {

@@ -45,6 +45,25 @@ fn balance_warning_uses_the_saved_sample_without_exposing_a_legacy_id(cx: &mut T
         assert!(label.contains("Unmeasured account") && label.contains("Fixture provider"));
         assert!(label.contains("0 USD < 4 USD") && label.contains("Saved sample"));
         assert!(!label.contains("old-private-token"));
+    })
+    .unwrap();
+    db.execute_batch(
+        "CREATE TABLE checkin_balance_schedule(id INTEGER, plan TEXT);
+        INSERT INTO checkin_balance_schedule VALUES(1, 'malformed');",
+    )
+    .unwrap();
+    click_control(cx, handle, "checkin-read");
+    wait(cx, handle, |w| {
+        w.try_find("balance-plan-unavailable").is_some()
+    });
+    cx.update_window(handle, |_, w, _| {
+        assert!(w.try_find("balance-enable").is_none());
+        assert!(
+            w.find("balance-low-0")
+                .label()
+                .unwrap()
+                .contains("0 USD < 4 USD")
+        );
         w.remove_window();
     })
     .unwrap();
