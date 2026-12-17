@@ -187,29 +187,38 @@ impl ProviderManager {
         let existing = self.db.with_connection(checkin_repo::get_all_providers)?;
 
         for new_provider in providers_to_import {
-            let exists = existing
-                .iter()
-                .any(|p| p.id == new_provider.id || p.name == new_provider.name);
-
-            if exists {
-                if overwrite {
-                    if !self.db.with_connection(|conn| {
-                        checkin_repo::update_provider(conn, &new_provider)
-                    })? {
-                        return Err(ProviderError::NotFound(new_provider.id));
-                    }
-                    *imported += 1;
-                } else {
-                    *skipped += 1;
-                }
-            } else {
-                self.db
-                    .with_connection(|conn| checkin_repo::insert_provider(conn, &new_provider))?;
+            if self.db.with_connection(|conn| {
+                Ok(Self::import_one(conn, &existing, new_provider, overwrite))
+            })?? {
                 *imported += 1;
+            } else {
+                *skipped += 1;
             }
         }
 
         Ok(())
+    }
+
+    pub(super) fn import_one(
+        conn: &rusqlite::Connection,
+        existing: &[CheckinProvider],
+        provider: CheckinProvider,
+        overwrite: bool,
+    ) -> Result<bool> {
+        if existing
+            .iter()
+            .any(|p| p.id == provider.id || p.name == provider.name)
+        {
+            if !overwrite {
+                return Ok(false);
+            }
+            if !checkin_repo::update_provider(conn, &provider).map_err(DbError::from)? {
+                return Err(ProviderError::NotFound(provider.id));
+            }
+        } else {
+            checkin_repo::insert_provider(conn, &provider).map_err(DbError::from)?;
+        }
+        Ok(true)
     }
 
     /// 加载所有提供商（兼容旧 API）

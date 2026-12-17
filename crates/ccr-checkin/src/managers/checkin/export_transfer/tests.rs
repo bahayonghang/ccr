@@ -247,6 +247,14 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
     )
     .unwrap();
     for overwrite in [false, true] {
+        if overwrite {
+            conn.execute_batch(
+                r#"CREATE TRIGGER preserve_local AFTER UPDATE ON checkin_providers
+                BEGIN UPDATE checkin_accounts SET extra_config='{"concurrent":true}',
+                last_checkin_at='2026-01-01T05:00:00Z' WHERE id='a'; END;"#,
+            )
+            .unwrap();
+        }
         let session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
         let result = apply(&session, &db, &crypto, overwrite, || {
             Ok(DbAccess::Pool(pool.clone()))
@@ -256,6 +264,13 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
         assert_eq!(result.providers_imported, usize::from(overwrite));
         assert_eq!(result.providers_skipped, usize::from(!overwrite));
         assert_eq!(result.accounts_imported, 1);
+        if overwrite {
+            let saved = AccountManager::with_db(&crypto, DbAccess::Pool(pool.clone()))
+                .get("a")
+                .unwrap();
+            assert!(saved.extra_config.contains("concurrent"));
+            assert!(saved.last_checkin_at.is_some());
+        }
         assert_eq!(
             repo.get(&local.id).unwrap().base_url,
             if overwrite {
@@ -448,11 +463,11 @@ fn deleted_provider_blocks_manual_enrollment() {
     concurrent_provider_deletion(ConcurrentWrite::Manual);
 }
 #[test]
-fn deleted_provider_blocks_import_insert_with_accurate_counts() {
+fn concurrent_provider_removal_rejects_insert_before_any_import_write() {
     concurrent_provider_deletion(ConcurrentWrite::ImportNew);
 }
 #[test]
-fn deleted_provider_blocks_import_move_with_accurate_counts() {
+fn concurrent_provider_removal_rejects_move_before_any_import_write() {
     concurrent_provider_deletion(ConcurrentWrite::ImportMove);
 }
 
@@ -501,7 +516,11 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
         api_user: "7".into(),
         extra_config: "{}".into(),
     };
-    let prior = accounts.create(req(&retained.id)).unwrap();
+    let prior =
+        ccr_core::core::LockManager::with_scoped_directory(&crypto.join("test-locks"), || {
+            Ok(accounts.create(req(&retained.id)).unwrap())
+        })
+        .unwrap();
     let moved_id = if write == ConcurrentWrite::ImportMove {
         prior.id.as_str()
     } else {
@@ -538,20 +557,12 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
                     Err(crate::account_manager::AccountError::ProviderNotFound(_))
                 ));
             } else {
-                let Err(ExportError::PartialImport(receipt)) =
+                let Err(ExportError::Conflict) =
                     apply(&session, &db, &crypto, true, || Ok(db_access.clone()))
                 else {
-                    panic!("must report the actual partial import")
+                    panic!("a changed target must be rejected before the first import write")
                 };
-                assert!(!receipt.counts.success);
-                assert_eq!(
-                    (
-                        receipt.counts.accounts_imported,
-                        receipt.counts.accounts_skipped
-                    ),
-                    (1, 0)
-                );
-                assert!(crypto.join("backups").join(receipt.backup_file).is_file());
+                assert!(!crypto.join("backups").exists());
             }
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -566,18 +577,11 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
         job.join().unwrap();
     });
     let saved = accounts.load_all().unwrap();
-    assert_eq!(
-        saved.len(),
-        if write == ConcurrentWrite::Manual {
-            1
-        } else {
-            2
-        }
-    );
+    assert_eq!(saved.len(), 1);
     assert!(saved.iter().all(|a| a.provider_id == retained.id));
     assert_eq!(accounts.get(&prior.id).unwrap().name, prior.name);
     if write != ConcurrentWrite::Manual {
-        assert!(accounts.get("first-row").is_ok());
+        assert!(accounts.get("first-row").is_err());
         checkin_repo::insert_provider(&other, &target).unwrap();
         let retry = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
         let receipt = apply(&retry, &db, &crypto, true, || Ok(db_access.clone())).unwrap();

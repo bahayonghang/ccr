@@ -258,17 +258,6 @@ impl ExportManager {
     /// 执行导入
     pub fn import(&self, data: ExportData, options: &ImportOptions) -> Result<ImportResult> {
         let mut result = ImportResult::success("导入完成");
-        self.import_counted(data, options, &mut result, None)?;
-        Ok(result)
-    }
-
-    fn import_counted(
-        &self,
-        data: ExportData,
-        options: &ImportOptions,
-        result: &mut ImportResult,
-        validated_key: Option<&CryptoManager>,
-    ) -> Result<()> {
         let provider_manager = ProviderManager::with_db(self.db.clone());
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
 
@@ -279,7 +268,6 @@ impl ExportManager {
         // 旧客户端也必须先验证本地密文，避免写入提供商后才发现密钥已丢失。
         let existing_key = if !options.providers_only
             && !data.accounts.is_empty()
-            && validated_key.is_none()
             && !existing_accounts.is_empty()
         {
             Some(
@@ -306,7 +294,7 @@ impl ExportManager {
         // 导入账号
         if !options.providers_only && (!data.accounts.is_empty() || existing_accounts.is_empty()) {
             let first_use;
-            let crypto = match validated_key.or(existing_key.as_ref()) {
+            let crypto = match existing_key.as_ref() {
                 Some(key) => key,
                 None => {
                     first_use = CryptoManager::new(&self.checkin_dir)
@@ -340,25 +328,7 @@ impl ExportManager {
                         .map_err(|e| ExportError::CryptoError(e.to_string()))?
                 };
 
-                let existing = existing_accounts
-                    .iter()
-                    .find(|account| account.id == export_account.id);
-                accounts_to_import.push(CheckinAccount {
-                    id: export_account.id,
-                    provider_id: export_account.provider_id,
-                    name: export_account.name,
-                    cookies_json_encrypted,
-                    api_user: export_account.api_user,
-                    enabled: export_account.enabled,
-                    created_at: export_account.created_at,
-                    updated_at: existing.and_then(|account| account.updated_at),
-                    last_checkin_at: existing.and_then(|account| account.last_checkin_at),
-                    last_balance_check_at: existing
-                        .and_then(|account| account.last_balance_check_at),
-                    extra_config: existing
-                        .map(|account| account.extra_config.clone())
-                        .unwrap_or_else(|| "{}".to_string()),
-                });
+                accounts_to_import.push(Self::import_row(export_account, cookies_json_encrypted));
             }
 
             let overwrite = options.conflict_strategy == ImportConflictStrategy::Overwrite;
@@ -381,6 +351,22 @@ impl ExportManager {
             }
         }
 
-        Ok(())
+        Ok(result)
+    }
+
+    fn import_row(account: ExportAccount, cookies_json_encrypted: String) -> CheckinAccount {
+        CheckinAccount {
+            id: account.id,
+            provider_id: account.provider_id,
+            name: account.name,
+            cookies_json_encrypted,
+            api_user: account.api_user,
+            enabled: account.enabled,
+            created_at: account.created_at,
+            updated_at: None,
+            last_checkin_at: None,
+            last_balance_check_at: None,
+            extra_config: "{}".into(),
+        }
     }
 }
