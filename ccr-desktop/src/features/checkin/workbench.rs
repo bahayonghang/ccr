@@ -11,6 +11,7 @@ pub(super) enum CheckinTab {
     Accounts,
     Providers,
     Records,
+    Schedule,
     Transfer,
 }
 
@@ -25,6 +26,7 @@ impl CheckinView {
         self.provider_detail = None;
         self.navigation.clear();
         self.editor = None;
+        self.schedule_draft = None;
         self.enrollment_receipt = None;
         self.directory.pending = None;
         self.scroll.set_offset(Default::default());
@@ -35,11 +37,13 @@ impl CheckinView {
         self.operation = self.services.checkin_operation_state();
         if tab == CheckinTab::Transfer {
             self.open_extended(window, cx);
+        } else if tab == CheckinTab::Schedule {
+            self.refresh(cx);
         }
         cx.notify();
     }
 
-    fn tabs(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn tabs(&self, compact: bool, cx: &mut Context<Self>) -> gpui_kit::Div {
         let mut tabs = page_header::capsule(cx);
         if !self.show_overview {
             tabs = tabs.child(semantics::tab(
@@ -79,16 +83,32 @@ impl CheckinView {
                 "签到记录",
             ),
             (
+                CheckinTab::Schedule,
+                "checkin-tab-schedule",
+                "Auto check-in",
+                "自动签到",
+            ),
+            (
                 CheckinTab::Transfer,
                 "checkin-tab-transfer",
                 "Import & export",
                 "导入导出",
             ),
         ] {
+            let caption = match tab {
+                CheckinTab::Accounts if compact && self.show_overview => "Overview",
+                CheckinTab::Records if compact => "Records",
+                CheckinTab::Transfer if compact => "Transfer",
+                _ => en,
+            };
             tabs = tabs.child(semantics::tab(
-                Button::new(id).ghost().label(text(cx, en, zh)).on_click(
-                    cx.listener(move |this, _, window, cx| this.switch_tab(tab, window, cx)),
-                ),
+                Button::new(id)
+                    .ghost()
+                    .label(text(cx, caption, zh))
+                    .accessibility_label(text(cx, en, zh))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.switch_tab(tab, window, cx)),
+                    ),
                 self.tab == tab,
                 false,
                 cx,
@@ -279,8 +299,11 @@ impl CheckinView {
             .track_scroll(&self.scroll)
             .p(px(theme::content_padding(window.viewport_size().width)));
         let scope = text(cx, "Local check-ins", "本机签到");
-        let show_jobs =
-            !matches!(self.tab, CheckinTab::Providers | CheckinTab::Transfer) && !self.enrolling();
+        let show_jobs = !matches!(
+            self.tab,
+            CheckinTab::Providers | CheckinTab::Transfer | CheckinTab::Schedule
+        ) && !self.enrolling()
+            && self.schedule_draft.is_none();
         let header = div()
             .flex()
             .flex_wrap()
@@ -386,15 +409,32 @@ impl CheckinView {
             let overview = (self.tab == CheckinTab::Overview).then_some(&self.dashboard);
             body = body.child(balances::summary(data, overview, cx));
         }
-        body = body.child(self.tabs(cx));
+        body = body.child(self.tabs(
+            window.viewport_size().width < theme::data_row_height(1180., cx),
+            cx,
+        ));
+        if self.tab == CheckinTab::Schedule || self.schedule_draft.is_some() {
+            body = body.child(super::operations::feedback(
+                "schedule-scope",
+                text(
+                    cx,
+                    "Preview only. Scheduling is not running. Saving changes local settings only.",
+                    "仅预览，调度尚未运行。保存只修改本机设置。",
+                ),
+                true,
+            ));
+        }
         if self.confirmation.is_none()
+            && self.schedule_draft.is_none()
             && self.editor.is_none()
             && (matches!(self.tab, CheckinTab::Overview | CheckinTab::Accounts)
                 || self.tab == self.job_tab)
         {
             body = body.children(self.job_report(cx));
         }
-        if self.confirmation.is_some() {
+        if let Some(draft) = &self.schedule_draft {
+            body = body.child(self.schedule_editor(draft, window, cx));
+        } else if self.confirmation.is_some() {
             body = body.child(self.entry_confirmation(cx));
         } else if self.editor.is_some() {
             if !self.enrolling()
@@ -475,6 +515,7 @@ impl CheckinView {
                 CheckinTab::Records => {
                     body = body.child(self.records_panel(cx));
                 }
+                CheckinTab::Schedule => body = body.child(self.schedule_panel(window, cx)),
                 CheckinTab::Transfer => {}
             }
         } else if matches!(
@@ -672,6 +713,7 @@ impl CheckinView {
                     cx,
                 ))
                 .children(identity)
+                .child(self.schedule_detail(account, cx))
                 .child(badge::section_heading(
                     text(cx, "Balance snapshot", "余额快照"),
                     None,

@@ -178,6 +178,7 @@ impl CheckinView {
 
     pub(super) fn close_editor(&mut self) {
         self.editor = None;
+        self.schedule_draft = None;
         if let Some(origin) = self.navigation.editor.take() {
             self.restore_origin(origin);
         }

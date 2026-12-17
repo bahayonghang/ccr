@@ -348,7 +348,7 @@ impl CheckinView {
         let id = row.id.clone();
         let identity = ccr_core::core::log_redact::redact_log_text(&id);
         let state = status_label(row.today, cx);
-        let auto = text(cx, "Not configured", "未配置");
+        let auto = self.schedule_label(row, cx);
         let last = row
             .last_checkin_at
             .as_deref()

@@ -152,6 +152,7 @@ pub struct CheckinProviderRow {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckinData {
+    pub schedule: Option<std::sync::Arc<ccr_checkin::schedule::Preview>>,
     pub accounts: Vec<CheckinAccountRow>,
     pub providers: Vec<CheckinProviderRow>,
     pub balances: SavedBalances,
@@ -268,6 +269,7 @@ fn project_data(
         })
         .collect();
     CheckinData {
+        schedule: None,
         accounts,
         providers,
         balances: summary,
@@ -287,10 +289,15 @@ fn read_connection(
     let overview =
         Overview::read(&tx, now, &accounts, &providers).map_err(|_| CheckinError::Storage)?;
     let balances = overview.latest_balance_states();
+    // 策略或流水损坏时关闭预览和保存，保留账户管理和其他修复入口。
+    let schedule = ccr_checkin::schedule::Preview::read(&tx, now, &accounts, &providers, |_| None)
+        .ok()
+        .map(std::sync::Arc::new);
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
     tx.commit().map_err(|_| CheckinError::Storage)?;
     let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
     data.overview = std::sync::Arc::new(overview);
+    data.schedule = schedule;
     let providers: HashMap<_, _> = data.providers.iter().map(|site| (&site.id, site)).collect();
     for account in &mut data.accounts {
         use ccr_checkin::record_manager::AccountDay;

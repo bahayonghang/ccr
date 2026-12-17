@@ -221,6 +221,7 @@ impl CheckinView {
                         .child(message)
                 }))
                 .children(controls)
+                .child(self.schedule_action("schedule-batch", self.checked_ids.clone(), None, cx))
                 .child(semantics::ghost_button(
                     Button::new("checkin-unselect")
                         .label(text(cx, "Clear selection", "取消选择"))

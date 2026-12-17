@@ -126,6 +126,8 @@ mod enrollment_tests;
 mod job_controls;
 #[path = "overview_tests.rs"]
 mod overview_tests;
+#[path = "schedule_tests.rs"]
+mod schedule_tests;
 
 fn labels(window: &gpui_kit::Window) -> String {
     gpui_kit::base::test_support::snapshots(window)

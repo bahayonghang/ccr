@@ -12,6 +12,7 @@ mod navigation;
 mod operations;
 mod overview;
 mod providers;
+mod schedule;
 mod status;
 mod workbench;
 use crate::runtime::checkin::OperationState;
@@ -96,6 +97,8 @@ pub struct CheckinView {
     )>,
     observation: Option<Task<()>>,
     editor: Option<Editor>,
+    schedule_draft: Option<schedule::Draft>,
+    schedule_focus: Vec<FocusHandle>,
     enrollment_receipt: Option<enrollment::Receipt>,
     confirmation: Option<Confirmation>,
     cdk: Option<CdkDraft>,
@@ -129,6 +132,8 @@ impl CheckinView {
             operation: services.checkin_operation_state(),
             observation: None,
             editor: None,
+            schedule_draft: None,
+            schedule_focus: Vec::new(),
             enrollment_receipt: None,
             confirmation: None,
             cdk: None,
@@ -162,6 +167,7 @@ impl CheckinView {
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         self.observation = None;
+        self.schedule_draft = None;
         self.editor = None;
         self.enrollment_receipt = None;
         self.extended = None;
@@ -307,6 +313,7 @@ impl CheckinView {
             self.close_detail();
         }
         self.snapshot = Some(snapshot);
+        self.refresh_draft_preview();
         self.reconcile_account_actions();
         self.show_overview = self.rows().is_empty();
         if self.tab == CheckinTab::Overview && self.show_overview {
@@ -478,6 +485,11 @@ impl Render for CheckinView {
         self.finish_catalog_add(window, cx);
         self.fill_account_credentials(window, cx);
         self.read_visible_history(cx);
+        if self.tab == CheckinTab::Schedule || self.schedule_draft.is_some() {
+            let count = self.rows().len();
+            self.schedule_focus
+                .resize_with(count, || cx.focus_handle().tab_stop(true));
+        }
         self.render_workbench(window, cx)
     }
 }
