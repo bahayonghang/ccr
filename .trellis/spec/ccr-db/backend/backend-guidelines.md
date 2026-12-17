@@ -34,6 +34,10 @@ GPUI command state and observer initialization use `local_metadata_pool()` to pr
 
 The native check-in writer and full application migrations share `database::checkin_compat`. Compare the schema and markers in a single snapshot. For missing check-in columns (or a full-client v10 balance rewrite), recheck under `BEGIN IMMEDIATE`, verify the original credentials, and verify a private SQLite snapshot before the schema change. Commit only once all expected columns and version markers survive. Native check-in writes never run v10 or unrelated application migrations.
 
+For the check-in account table, `checkin_repo::attempt_states` returns only
+attempt state fields in the supplied time window. The `ccr-checkin` facade
+owns the local day boundary and precedence of completed attempts.
+
 Explicit embedding/fixture initialization uses `initialize_app_pool_at(path,
 migration_home)`, which refuses an already-bound global pool and returns that
 same newly registered instance. `create_app_pool_at` creates an independent

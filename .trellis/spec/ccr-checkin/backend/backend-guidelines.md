@@ -40,6 +40,13 @@ if it is missing or damaged; it must never generate a replacement key. Cover
 both cases with an injected pool and captured temporary locks. This contract
 does not redefine account creation or other legacy import/export recovery flows.
 
+Account notes, groups and tags are plaintext display metadata under
+`extra_config.ccr_account_profile`. Project only these fields. Compare the
+reviewed profile inside the writer transaction and merge into the latest JSON
+object to preserve provider extensions. A reviewed enable, disable or deletion
+checks both the account and provider version for each target under its own
+write lock. Verify one full database backup before the first deletion.
+
 Network services use `reqwest` clients and proxy detection. Preserve explicit WAF/Cloudflare/cookie-expired error classification in `CheckinServiceError::error_code()`.
 
 A successful balance query commits its sample, the account's `last_balance_check_at` (the same instant), and retention cleanup in one transaction. If persistence fails, the previous snapshot and refresh time remain available together. Native batch jobs use that stored time for their 30-second window. A single explicit refresh can query immediately. Before dispatching each queued account, recheck its saved eligibility, provider identity and last successful sample. Pin the admitted provider for that request.
