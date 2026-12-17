@@ -23,6 +23,9 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) {
         self.tab = tab;
+        if tab != CheckinTab::Schedule {
+            self.schedule_calendar = None;
+        }
         self.provider_detail = None;
         self.navigation.clear();
         self.editor = None;

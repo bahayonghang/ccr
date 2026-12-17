@@ -1,7 +1,23 @@
 use super::*;
 
 #[gpui_kit::test]
+fn midnight_while_off_or_paused_only_updates_the_visible_preview(cx: &mut TestAppContext) {
+    midnight_preview(cx, ScheduleMode::Off);
+    midnight_preview(cx, ScheduleMode::Paused);
+}
+
+#[gpui_kit::test]
 fn midnight_with_no_due_job_refreshes_the_visible_schedule(cx: &mut TestAppContext) {
+    midnight_preview(cx, ScheduleMode::Enabled);
+}
+
+enum ScheduleMode {
+    Off,
+    Paused,
+    Enabled,
+}
+
+fn midnight_preview(cx: &mut TestAppContext, mode: ScheduleMode) {
     use chrono::{Local, TimeZone};
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
@@ -30,24 +46,51 @@ fn midnight_with_no_due_job_refreshes_the_visible_schedule(cx: &mut TestAppConte
     click(cx, "nav-checkin");
     wait(cx, h, |w| w.try_find("checkin-all").is_some());
     click(cx, "checkin-tab-schedule");
-    wait(cx, h, |w| w.try_find("schedule-toggle").is_some());
-    click(cx, "schedule-toggle");
     wait(cx, h, |w| {
-        w.try_find("schedule-run-now").is_some() && labels(w).contains("0 participating")
+        w.try_find("schedule-toggle").is_some() && labels(w).contains("Excluded · Completed")
     });
+    if !matches!(mode, ScheduleMode::Off) {
+        click(cx, "schedule-toggle");
+        wait(cx, h, |w| {
+            w.try_find("schedule-pause").is_some() && labels(w).contains("0 participating")
+        });
+    }
+    if matches!(mode, ScheduleMode::Paused) {
+        click(cx, "schedule-pause");
+        wait(cx, h, |w| labels(w).contains("Paused until"));
+    }
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
     service.set_checkin_at(last + chrono::Duration::minutes(1));
     cx.executor().advance_clock(Duration::from_secs(61));
-    wait(cx, h, |w| labels(w).contains("2 participating"));
-    click(cx, "schedule-run-now");
-    wait(cx, h, |w| w.try_find("checkin-confirmation").is_some());
+    wait(cx, h, |w| labels(w).contains("As of 00:00"));
+    let expected = match mode {
+        ScheduleMode::Off => "Global off",
+        ScheduleMode::Paused => "Paused until",
+        ScheduleMode::Enabled => "2 participating",
+    };
     cx.update_window(h, |_, w, _| {
-        let confirmation = w.find("checkin-confirmation");
-        let label = confirmation.label().unwrap();
-        assert!(label.contains("Desk account") && label.contains("Unmeasured account"));
-        w.remove_window();
+        assert!(!labels(w).contains("Excluded · Completed"));
+        assert!(labels(w).contains(expected));
     })
     .unwrap();
+    if matches!(mode, ScheduleMode::Enabled) {
+        click(cx, "schedule-run-now");
+        wait(cx, h, |w| w.try_find("checkin-confirmation").is_some());
+        cx.update_window(h, |_, w, _| {
+            let confirmation = w.find("checkin-confirmation");
+            let label = confirmation.label().unwrap();
+            assert!(label.contains("Desk account") && label.contains("Unmeasured account"));
+        })
+        .unwrap();
+    }
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    assert_eq!(before, version());
     assert!(service.checkin_operation_state().background_job.is_none());
+    assert!(!root.path().join("checkin-crypto/crypto.key").exists());
     owner.shutdown();
 }
 

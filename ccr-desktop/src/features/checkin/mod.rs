@@ -114,6 +114,7 @@ pub struct CheckinView {
     editor: Option<Editor>,
     schedule_draft: Option<schedule::Draft>,
     _schedule_task: Option<Task<()>>,
+    schedule_calendar: Option<Task<()>>,
     schedule_error: Option<crate::runtime::checkin::OperationError>,
     schedule_focus: Vec<FocusHandle>,
     enrollment_receipt: Option<enrollment::Receipt>,
@@ -151,6 +152,7 @@ impl CheckinView {
             editor: None,
             schedule_draft: None,
             _schedule_task: Self::start_schedule(&services, cx),
+            schedule_calendar: None,
             schedule_error: None,
             schedule_focus: Vec::new(),
             enrollment_receipt: None,
@@ -187,6 +189,7 @@ impl CheckinView {
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         self.observation = None;
+        self.schedule_calendar = None;
         self.schedule_draft = None;
         self.editor = None;
         self.enrollment_receipt = None;
@@ -237,6 +240,9 @@ impl CheckinView {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.observe(cx);
+        if self.tab == CheckinTab::Schedule {
+            self.schedule_calendar = Some(Self::watch_schedule_day(&self.services, cx));
+        }
         if self.busy {
             return;
         }

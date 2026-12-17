@@ -5,6 +5,32 @@ use chrono::Timelike;
 use std::time::Duration;
 
 impl CheckinView {
+    // 只在计划页可见时跟随本机日期。停用或暂停没有调度唤醒，跨日只重读页面。
+    pub(in crate::features::checkin) fn watch_schedule_day(
+        services: &Services,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let services = services.clone();
+        let start = services.checkin_now();
+        cx.spawn(async move |weak, cx| {
+            let mut now = start;
+            while now.date_naive() == start.date_naive() && now.offset() == start.offset() {
+                let seconds = 60 - u64::from(now.second());
+                cx.background_executor()
+                    .timer(Duration::from_secs(seconds))
+                    .await;
+                now = services.checkin_now();
+            }
+            let _ = weak.update(cx, |this, cx| {
+                if this.tab == CheckinTab::Schedule && this.observation.is_some() {
+                    // 旧日已经发出的读请求不能再覆盖刚切换的日期。
+                    this.busy = false;
+                    this.refresh(cx);
+                }
+            });
+        })
+    }
+
     pub(in crate::features::checkin) fn start_schedule(
         services: &Services,
         cx: &mut Context<Self>,
@@ -50,6 +76,7 @@ impl CheckinView {
                             && !this.operation.busy
                             && this.current_preview().is_some_and(|p| {
                                 p.now.date_naive() != now.date_naive()
+                                    || p.recheck_at.is_some_and(|at| at <= now.to_utc())
                                     || p.now.hour() != now.hour()
                                     || p.now.minute() != now.minute()
                                     || p.now.offset() != now.offset()
