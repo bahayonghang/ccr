@@ -30,6 +30,22 @@ impl std::fmt::Debug for AccountIdentity {
 }
 
 impl AccountIdentity {
+    // 仅 Cookie 登录时，把预查所得用户绑定到本次随机数；不保存站点用户明文。
+    fn bind_user(&self, nonce: &str, user: &str) -> Option<String> {
+        let bytes = serde_json::to_vec(&("site-user-v1", nonce, self.0.as_ref()?, user)).ok()?;
+        Some(format!("{nonce}~{}", content_version_token(&bytes)))
+    }
+
+    pub(crate) fn owns_user(&self, attempt_id: &str, user: Option<&str>) -> bool {
+        let Some((nonce, _)) = attempt_id.split_once('.') else {
+            return false;
+        };
+        let Some((base, _)) = nonce.split_once('~') else {
+            return false;
+        };
+        user.and_then(|user| self.bind_user(base, user)).as_deref() == Some(nonce)
+    }
+
     // 使用随机记录 ID 和原始时间为本次执行生成独立摘要，避免暴露可跨记录关联的身份指纹。
     fn attempt_id(&self, nonce: &str, at: chrono::DateTime<Utc>) -> Option<String> {
         let bytes = serde_json::to_vec(&("checkin-v1", nonce, at, self.0.as_ref()?)).ok()?;
@@ -125,6 +141,7 @@ impl AccountManager {
     pub(crate) fn begin_submission(
         &self,
         identity: &AccountIdentity,
+        site_user: Option<&str>,
         pending: &mut crate::CheckinRecord,
         start: chrono::DateTime<Utc>,
         current_in_day: impl FnOnce() -> Option<chrono::DateTime<Utc>>,
@@ -139,6 +156,11 @@ impl AccountManager {
                 return Err(AccountError::Changed);
             }
             pending.checked_in_at = now;
+            if let Some(user) = site_user {
+                pending.id = identity
+                    .bind_user(&pending.id, user)
+                    .ok_or(AccountError::Changed)?;
+            }
             pending.id = identity
                 .attempt_id(&pending.id, now)
                 .ok_or(AccountError::Changed)?;

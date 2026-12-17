@@ -193,7 +193,18 @@ impl CheckinService {
                 return Ok(receipt(failed));
             }
         };
-        if probe.is_some_and(|p| p.checked_in_today == Some(true)) {
+        let confirms = |p: &UserInfoProbe, pending: &CheckinRecord| {
+            p.checked_in_today == Some(true)
+                && (credentials.has_api_user()
+                    || identity.owns_user(&pending.id, p.site_user.as_deref()))
+        };
+        if probe.as_ref().is_some_and(|p| {
+            if resolving {
+                confirms(p, &pending)
+            } else {
+                p.checked_in_today == Some(true)
+            }
+        }) {
             let mut record = already();
             record.id.clone_from(&pending.id);
             record.checked_in_at = pending.checked_in_at;
@@ -210,23 +221,36 @@ impl CheckinService {
             return Ok(receipt(pending));
         }
 
+        let site_user = probe
+            .as_ref()
+            .and_then(|p| p.site_user.as_deref())
+            .filter(|_| !credentials.has_api_user());
         // HTTP 请求构建成功才获取写锁，事务内重验身份并持久化占位。网络等待期间不占用数据库。
         let outcome = self
-            .do_checkin(&provider, &credentials, account_id, &account.name, || {
-                accounts
-                    .begin_submission(&identity, &mut pending, start, || {
-                        let at = self.clock.now();
-                        (start_at(at).ok() == Some(start)).then_some(at.to_utc())
-                    })
-                    .map_err(|err| match err {
+            .do_checkin(
+                &provider,
+                &credentials,
+                site_user,
+                account_id,
+                &account.name,
+                || {
+                    accounts
+                        .begin_submission(&identity, site_user, &mut pending, start, || {
+                            let at = self.clock.now();
+                            (start_at(at).ok() == Some(start)).then_some(at.to_utc())
+                        })
+                        .map_err(|err| {
+                            match err {
                         crate::managers::checkin::account_manager::AccountError::CryptoError(
                             message,
                         ) => CheckinServiceError::Crypto(message),
                         _ => CheckinServiceError::Record(
                             "Check-in state changed or unavailable".into(),
                         ),
-                    })
-            })
+                    }
+                        })
+                },
+            )
             .await;
         let mut record = match outcome {
             Ok(outcome) if outcome.status == CheckinStatus::AlreadyCheckedIn => already(),
@@ -241,7 +265,7 @@ impl CheckinService {
             ) => return Err(e),
             Err(ref e) if matches!(e.error_code(), "network_error" | "result_unknown") => {
                 // 只有已经返回过正式状态字段的站点才自动发起一次只读核实。
-                if probe.is_some_and(|p| p.checked_in_today.is_some())
+                if probe.as_ref().is_some_and(|p| p.checked_in_today.is_some())
                     && start_at(self.clock.now()).ok() == Some(start)
                     && accounts.admitted_account(account_id, &identity).is_ok()
                     && credentials_for(&self.checkin_dir, &account).is_ok()
@@ -250,7 +274,7 @@ impl CheckinService {
                         .await
                         .ok()
                         .flatten()
-                        .is_some_and(|p| p.checked_in_today == Some(true))
+                        .is_some_and(|p| confirms(&p, &pending))
                     && start_at(self.clock.now()).ok() == Some(start)
                 {
                     already()

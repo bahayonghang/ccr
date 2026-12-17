@@ -86,12 +86,23 @@ impl Site {
         probe: &str,
         submission: &str,
     ) -> (CheckinExecutionResult, Vec<String>) {
+        self.execute_with_followup(client, probe, submission, probe)
+            .await
+    }
+
+    async fn execute_with_followup(
+        &self,
+        client: &CheckinService,
+        probe: &str,
+        submission: &str,
+        followup: &str,
+    ) -> (CheckinExecutionResult, Vec<String>) {
         let mut requests = Vec::new();
         let mut checkin = Box::pin(client.checkin(&self.id));
         loop {
             tokio::select! {
                 (method, stream) = self.receive() => {
-                    reply(stream, if method == "POST" { submission } else { probe }).await;
+                    reply(stream, if method == "POST" { submission } else if requests.is_empty() { probe } else { followup }).await;
                     requests.push(method);
                 }
                 result = &mut checkin => return (result.unwrap(), requests),
@@ -102,6 +113,154 @@ impl Site {
 
 const READY: &str = r#"{"success":true,"data":{"id":7,"check_in_today":false}}"#;
 const SIGNED: &str = r#"{"success":true,"data":{"reward":"1 USD"}}"#;
+
+#[tokio::test]
+async fn business_credential_denials_retain_the_repair_code_before_and_after_submission() {
+    for body in [
+        r#"{"code":401}"#,
+        r#"{"code":"403"}"#,
+        r#"{"status":"unauthorized"}"#,
+        r#"{"code":200,"message":"unauthorized"}"#,
+        r#"{"code":200,"msg":"Unauthorized"}"#,
+    ] {
+        let site = Site::new().await;
+        let client = site.client();
+        let (failure, requests) = site.execute(&client, body, SIGNED).await;
+        assert_eq!(requests, ["GET"], "{body}");
+        assert_eq!(
+            failure.error_code.as_deref(),
+            Some("cookie_expired"),
+            "{body}"
+        );
+        let (failure, requests) = site.execute(&client, READY, body).await;
+        assert_eq!(requests, ["GET", "POST"], "{body}");
+        assert_eq!(
+            failure.error_code.as_deref(),
+            Some("cookie_expired"),
+            "{body}"
+        );
+        let rows = client.get_all_records(None).unwrap().records;
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|r| r.error_code.as_deref() == Some("cookie_expired") && r.reward.is_none())
+        );
+    }
+}
+
+#[tokio::test]
+async fn envelope_codes_do_not_authorize_a_denied_or_timed_out_preflight() {
+    for body in [
+        r#"{"code":200,"message":"unauthorized"}"#,
+        r#"{"success":true,"data":{"msg":"Permission denied"}}"#,
+        r#"{"ret":1,"message":"Gateway timeout"}"#,
+        r#"{"success":true,"status":"timeout"}"#,
+        r#"{"code":200,"status":"pending"}"#,
+    ] {
+        let site = Site::new().await;
+        let (failure, requests) = site.execute(&site.client(), body, SIGNED).await;
+        assert_eq!(requests, ["GET"], "{body}");
+        assert_eq!(failure.status, CheckinStatus::Failed);
+    }
+}
+
+#[tokio::test]
+async fn rejection_conflicting_with_completion_cannot_release_the_gate() {
+    for body in [
+        r#"{"success":false,"data":{"check_in_today":true}}"#,
+        r#"{"ret":0,"check_in_today":true}"#,
+        r#"{"status":"failed","checkin_status":"checked"}"#,
+        r#"{"success":true,"message":"unauthorized","data":{"reward":1}}"#,
+        r#"{"code":200,"message":"Gateway timeout"}"#,
+        r#"{"code":200,"status":"pending"}"#,
+        r#"{"code":200,"status":504}"#,
+    ] {
+        assert_unknown_after_restart(body).await;
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_or_contradictory_http_errors_cannot_release_the_gate() {
+    for body in [
+        "400 Bad Request\n{\"code\":504}",
+        "409 Conflict\n{\"success\":true,\"check_in_today\":true}",
+        "400 Bad Request\n{\"success\":true,\"data\":{\"reward\":1}}",
+        "409 Conflict\n{\"code\":null}",
+    ] {
+        assert_unknown_after_restart(body).await;
+    }
+}
+
+const OTHER_USER: &str = r#"{"success":true,"data":{"id":8,"check_in_today":true,"reward":9}}"#;
+const SAME_USER: &str = r#"{"success":true,"data":{"id":"7","check_in_today":true}}"#;
+
+async fn site_without_api_user() -> Site {
+    let site = Site::new().await;
+    site.connection()
+        .execute("UPDATE checkin_accounts SET api_user=''", [])
+        .unwrap();
+    site
+}
+
+#[tokio::test]
+async fn cookie_only_checkin_binds_the_first_user_through_post_and_followup() {
+    for submission in [OTHER_USER, "{}"] {
+        let site = site_without_api_user().await;
+        let client = site.client();
+        let (pending, requests) = site
+            .execute_with_followup(&client, READY, submission, OTHER_USER)
+            .await;
+        assert_eq!(
+            pending.error_code.as_deref(),
+            Some("result_unknown"),
+            "{submission}"
+        );
+        assert_eq!(requests, ["GET", "POST", "GET"]);
+        assert_eq!(pending.reward, None);
+        assert_eq!(client.get_today_stats().unwrap().pending_confirmation, 1);
+        let (verified, requests) = site.execute(&client, SAME_USER, SIGNED).await;
+        assert_eq!(requests, ["GET"]);
+        assert_eq!(verified.status, CheckinStatus::AlreadyCheckedIn);
+        assert_eq!(verified.reward, None);
+    }
+}
+
+#[tokio::test]
+async fn cookie_only_attempt_does_not_adopt_the_first_user_seen_after_restart() {
+    let site = site_without_api_user().await;
+    let (pending, requests) = site.execute(&site.client(), READY, "{}").await;
+    assert_eq!(requests, ["GET", "POST", "GET"]);
+    assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
+    let restarted = site.client();
+    for probe in [OTHER_USER, r#"{"success":true,"check_in_today":true}"#] {
+        let (pending, requests) = site.execute(&restarted, probe, SIGNED).await;
+        assert_eq!(requests, ["GET"]);
+        assert_eq!(
+            pending.error_code.as_deref(),
+            Some("result_unknown"),
+            "{probe}"
+        );
+    }
+    let (verified, requests) = site.execute(&restarted, SAME_USER, SIGNED).await;
+    assert_eq!(requests, ["GET"]);
+    assert_eq!(verified.status, CheckinStatus::AlreadyCheckedIn);
+    assert_eq!(restarted.get_all_records(None).unwrap().records.len(), 1);
+}
+
+#[tokio::test]
+async fn a_cookie_only_attempt_without_a_probe_id_cannot_adopt_a_later_id() {
+    let site = site_without_api_user().await;
+    let anonymous = r#"{"success":true,"check_in_today":false}"#;
+    let (pending, requests) = site
+        .execute_with_followup(&site.client(), anonymous, OTHER_USER, OTHER_USER)
+        .await;
+    assert_eq!(requests, ["GET", "POST", "GET"]);
+    assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
+    let (pending, requests) = site.execute(&site.client(), OTHER_USER, SIGNED).await;
+    assert_eq!(requests, ["GET"]);
+    assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
+    assert_eq!(pending.reward, None);
+}
 
 #[tokio::test]
 async fn preflight_needs_positive_evidence_and_no_nested_denial() {
@@ -198,6 +357,8 @@ async fn ambiguous_codes_cannot_release_the_submission_gate() {
 #[tokio::test]
 async fn explicit_duplicate_ignores_reward_and_never_overrides_contradictory_receipts() {
     for body in [
+        r#"{"success":true,"message":"今日已签到过了","data":{"reward":5}}"#,
+        r#"{"success":true,"message":"您今天已经签到过了！","data":{"reward":5}}"#,
         r#"{"success":true,"message":"今日已签到","data":{"reward":4}}"#,
         r#"{"ret":1,"message":"already checked in today","data":{"check_in_today":true,"reward":1}}"#,
         r#"{"success":false,"message":"请勿重复签到","data":null}"#,
@@ -219,6 +380,8 @@ async fn negative_text_never_means_already_signed() {
     let site = Site::new().await;
     let client = site.client();
     for message in [
+        "今日尚未签到过了",
+        "今日还没有签到过",
         "今日尚未签到过",
         "今日没有签到过",
         "尚未重复签到",

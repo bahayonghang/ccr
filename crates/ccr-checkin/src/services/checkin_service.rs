@@ -23,7 +23,7 @@ use std::time::Duration;
 
 mod evidence;
 mod execution;
-use evidence::{Evidence, evidence, matching_user};
+use evidence::{Evidence, evidence, response_user};
 #[cfg(test)]
 mod execution_tests;
 #[cfg(any(test, feature = "test-support"))]
@@ -383,7 +383,7 @@ fn is_already_checked_in_message(message: &str) -> bool {
         .unwrap_or(phrase);
     matches!(
         zh.trim_end_matches('了'),
-        "已签到" | "已经签到" | "重复签到" | "请勿重复签到" | "签到过"
+        "已签到" | "已经签到" | "已签到过" | "已经签到过" | "重复签到" | "请勿重复签到" | "签到过"
     ) || matches!(
         en.strip_suffix(" today").unwrap_or(en),
         "already checked in" | "already signed in" | "already attended"
@@ -402,9 +402,10 @@ enum CheckinOutcome {
     AlreadyCheckedIn {
         message: String,
     },
-    /// 业务失败（消息进入 CheckinServiceError::Api 的 error_code 分类）
+    /// 明确的业务拒绝，保留站点凭据错误类型。
     Failed {
         message: String,
+        reason: Evidence,
     },
     Unconfirmed,
 }
@@ -431,15 +432,6 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
         .or(data["error"].as_str())
         .map(|s| s.to_string());
 
-    let failure = || CheckinOutcome::Failed {
-        message: message.clone().unwrap_or_else(|| "签到失败".to_string()),
-    };
-    if matches!(status.as_u16(), 401 | 403) {
-        return failure();
-    }
-    if status.is_server_error() || status.is_redirection() || status.as_u16() == 408 {
-        return CheckinOutcome::Unconfirmed;
-    }
     let Ok(probe) = parse_user_info_probe(data) else {
         return CheckinOutcome::Unconfirmed;
     };
@@ -447,7 +439,7 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
         && message
             .as_deref()
             .is_some_and(is_already_checked_in_message);
-    let signals = evidence(data, duplicate);
+    let signals = evidence(status, data, duplicate);
     if duplicate {
         return if signals == Evidence::Accepted && probe.checked_in_today != Some(false) {
             CheckinOutcome::AlreadyCheckedIn {
@@ -457,8 +449,13 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
             CheckinOutcome::Unconfirmed
         };
     }
-    if status.is_client_error() || signals == Evidence::Denied {
-        return failure();
+    if matches!(signals, Evidence::Denied | Evidence::Credentials)
+        && probe.checked_in_today != Some(true)
+    {
+        return CheckinOutcome::Failed {
+            message: message.unwrap_or_else(|| "签到失败".to_string()),
+            reason: signals,
+        };
     }
     if status.is_success() && signals == Evidence::Accepted && probe.checked_in_today != Some(false)
     {
@@ -640,8 +637,9 @@ fn cookie_header_string(cookies: &HashMap<String, String>) -> String {
 const QUOTA_TOKENS_PER_USD: f64 = 500_000.0;
 
 /// `/api/user/self` 预查解析结果（签到状态和当时的余额取样）
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Default)]
 struct UserInfoProbe {
+    site_user: Option<String>,
     /// 远程已签到标记（站点未提供相关字段时为 None）
     checked_in_today: Option<bool>,
     /// 剩余额度（token 数）
@@ -672,6 +670,7 @@ fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
         }
     }
     Ok(UserInfoProbe {
+        site_user: response_user(json)?,
         checked_in_today,
         quota: json
             .get("data")
@@ -1055,18 +1054,25 @@ impl CheckinService {
             return Err(temporary());
         }
         let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
-        if !status.is_success() || evidence(&json, false) != Evidence::Accepted {
+        let decision = evidence(status, &json, false);
+        if decision != Evidence::Accepted {
             let message = json["message"]
                 .as_str()
                 .or_else(|| json["msg"].as_str())
                 .or_else(|| json["error"].as_str())
                 .unwrap_or("Preflight denied");
-            return Err(provider_response_error(status, message, &cookies));
+            return Err(decision.failure(status, message, &cookies));
         }
-        if !matching_user(&json, credentials) {
+        let probe = parse_user_info_probe(&json)?;
+        if credentials.has_api_user()
+            && probe
+                .site_user
+                .as_ref()
+                .is_some_and(|user| user != &credentials.api_user)
+        {
             return Err(CheckinServiceError::InvalidCredentials);
         }
-        parse_user_info_probe(&json).map(Some)
+        Ok(Some(probe))
     }
 
     fn request_cookies(
@@ -1087,6 +1093,7 @@ impl CheckinService {
         &self,
         provider: &CheckinProvider,
         credentials: &CookieCredentials,
+        site_user: Option<&str>,
         account_id: &str,
         account_name: &str,
         before_post: impl FnOnce() -> Result<()>,
@@ -1119,7 +1126,15 @@ impl CheckinService {
             message: "Check-in outcome unknown".into(),
         };
         if let Ok(data) = serde_json::from_str::<serde_json::Value>(&body) {
-            if !matches!(status.as_u16(), 401 | 403) && !matching_user(&data, credentials) {
+            let expected = credentials
+                .has_api_user()
+                .then_some(credentials.api_user.as_str())
+                .or(site_user);
+            if response_user(&data)
+                .map_err(|_| unknown())?
+                .as_deref()
+                .is_some_and(|id| Some(id) != expected)
+            {
                 return Err(unknown());
             }
             return match interpret_checkin_json(status, &data) {
@@ -1133,8 +1148,8 @@ impl CheckinService {
                     message: safe_response_text(&message, &cookies),
                     reward: None,
                 }),
-                CheckinOutcome::Failed { message } => {
-                    Err(provider_response_error(status, &message, &cookies))
+                CheckinOutcome::Failed { message, reason } => {
+                    Err(reason.failure(status, &message, &cookies))
                 }
                 CheckinOutcome::Unconfirmed => Err(unknown()),
             };
@@ -2205,7 +2220,14 @@ mod tests {
                 r#"{"success":false,"code":200,"data":{"quota":10,"used_quota":1,"id":7}}"#;
             let ((), signed) = tokio::join!(
                 response("unsuccessful"),
-                service.do_checkin(&site, &credentials, &account.id, &account.name, || Ok(()))
+                service.do_checkin(
+                    &site,
+                    &credentials,
+                    None,
+                    &account.id,
+                    &account.name,
+                    || Ok(())
+                )
             );
             let ((), balance) = tokio::join!(response(denied), service.query_balance(&account.id));
             assert!(signed.is_err(), "ambiguous check-in text");
@@ -2243,6 +2265,14 @@ mod tests {
             ("<html>Login</html>", false),
             (r#"{"success":true,"id":8,"data":{"id":7}}"#, false),
             (r#"{"success":true,"ret":0,"data":{"id":7}}"#, false),
+            (
+                r#"{"success":true,"code":200,"message":"Unauthorized","data":{"id":7}}"#,
+                false,
+            ),
+            (
+                r#"{"success":true,"data":{"id":7,"msg":"Unauthorized"}}"#,
+                false,
+            ),
             (r#"{"success":true,"code":1,"data":{"id":7}}"#, false),
             (r#"{"success":true,"data":{"code":504,"id":7}}"#, false),
             (
@@ -2722,14 +2752,14 @@ mod tests {
         // 业务失败：消息原样透传（供 error_code 关键词分类）
         let data = serde_json::json!({"success": false, "message": "cookie 无效"});
         match interpret_checkin_json(reqwest::StatusCode::OK, &data) {
-            CheckinOutcome::Failed { message } => assert_eq!(message, "cookie 无效"),
+            CheckinOutcome::Failed { message, .. } => assert_eq!(message, "cookie 无效"),
             other => panic!("expected Failed, got {other:?}"),
         }
 
         // HTTP 错误 + JSON 错误体：原文和状态分开，脱敏后再组合显示。
         let data = serde_json::json!({"message": "未登录"});
         match interpret_checkin_json(reqwest::StatusCode::UNAUTHORIZED, &data) {
-            CheckinOutcome::Failed { message } => assert_eq!(message, "未登录"),
+            CheckinOutcome::Failed { message, .. } => assert_eq!(message, "未登录"),
             other => panic!("expected Failed, got {other:?}"),
         }
 
@@ -2869,6 +2899,7 @@ mod tests {
     #[test]
     fn test_probe_remaining_usd() {
         let probe = UserInfoProbe {
+            site_user: None,
             checked_in_today: None,
             quota: Some(2_500_000.0),
         };
