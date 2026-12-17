@@ -2,8 +2,8 @@
 use super::*;
 
 pub enum InspectionCommand {
-    Connection(String),
-    Waf(String),
+    Connection(String, EnrollmentTarget),
+    Waf(String, EnrollmentTarget),
 }
 #[derive(Clone)]
 pub enum InspectionReport {
@@ -24,21 +24,34 @@ pub(super) async fn inspect(
     owner: &CheckinOperations,
     command: InspectionCommand,
 ) -> Result<InspectionReport, OperationError> {
+    let (account, expected) = match &command {
+        InspectionCommand::Connection(id, expected) | InspectionCommand::Waf(id, expected) => {
+            (id, expected)
+        }
+    };
+    let (service, target) = super::super::service_for_account(storage, source, owner, account)?;
+    if !target.available() || &target != expected {
+        return Err(OperationError::TargetsChanged);
+    }
     match command {
-        InspectionCommand::Connection(account) => {
-            let service = super::super::service_for_account(storage, source, owner, &account)?;
-            let success = service
-                .test_connection(&account)
-                .await
-                .map_err(service_error)?;
+        InspectionCommand::Connection(account, _) => {
+            let result = service.test_connection(&account).await;
+            owner.observe_provider(
+                &target,
+                ProviderAction::Identity,
+                matches!(result, Ok(true)),
+            );
+            let success = result.map_err(service_error)?;
             Ok(InspectionReport::Connection { account, success })
         }
-        InspectionCommand::Waf(account) => {
-            let service = super::super::service_for_account(storage, source, owner, &account)?;
+        InspectionCommand::Waf(account, _) => {
             let result = service
                 .validate_cached_waf_access(&account)
                 .await
                 .map_err(service_error)?;
+            if result.status_code.is_some() {
+                owner.observe_provider(&target, ProviderAction::Verification, result.success);
+            }
             Ok(InspectionReport::Waf {
                 account,
                 success: result.success,

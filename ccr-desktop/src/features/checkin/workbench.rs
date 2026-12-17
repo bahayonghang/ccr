@@ -100,7 +100,10 @@ impl CheckinView {
             semantics::button(
                 Button::new(id)
                     .label(text(cx, en, zh))
-                    .when(self.show_overview, |b| b.primary())
+                    .when(
+                        self.show_overview || self.tab == CheckinTab::Providers,
+                        |b| b.primary(),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let kind = if provider {
                             EditorKind::Provider(None)
@@ -303,7 +306,9 @@ impl CheckinView {
                 self.busy,
                 cx,
             ))
-            .children(self.header_job_actions(cx));
+            .when(self.tab != CheckinTab::Providers, |header| {
+                header.children(self.header_job_actions(cx))
+            });
         let mut body = div()
             .flex()
             .flex_col()
@@ -323,7 +328,9 @@ impl CheckinView {
                     .child(status),
             );
         }
-        if let Some(data) = self.data().filter(|d| !d.accounts.is_empty()) {
+        if self.tab != CheckinTab::Providers
+            && let Some(data) = self.data().filter(|d| !d.accounts.is_empty())
+        {
             body = body.child(balances::summary(data, cx));
         }
         body = body.child(self.tabs(cx));

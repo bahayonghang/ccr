@@ -175,9 +175,11 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
             Operation::Balance(account.id.clone()),
             Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Connection(
                 account.id.clone(),
+                EnrollmentTarget::capture(&provider),
             ))),
             Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Waf(
                 account.id.clone(),
+                EnrollmentTarget::capture(&provider),
             ))),
         ];
         for operation in operations {
@@ -210,6 +212,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                 &ConfigSource::Local,
                 &owner,
                 Operation::Extended(ExtendedCommand::Recharge {
+                    target: EnrollmentTarget::capture(&provider),
                     account: account.id.clone(),
                     code: Secret::from("controlled-code")
                 })

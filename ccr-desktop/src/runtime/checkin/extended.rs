@@ -12,7 +12,7 @@ pub enum ExtendedCommand {
     Checkin(Vec<String>),
     Delete(Vec<String>),
     WafSave {
-        provider: String,
+        provider: EnrollmentTarget,
         cookies: Secret,
     },
     WafDelete(String),
@@ -27,6 +27,7 @@ pub enum ExtendedCommand {
         patch: Secret,
     },
     Recharge {
+        target: EnrollmentTarget,
         account: String,
         code: Secret,
     },
@@ -116,8 +117,11 @@ pub(super) async fn execute_extended(
         }
         ExtendedCommand::WafSave { provider, cookies } => {
             let entry = providers
-                .get(&provider)
+                .get(&provider.id)
                 .map_err(|_| OperationError::Invalid)?;
+            if !provider.available() || EnrollmentTarget::capture(&entry) != provider {
+                return Err(OperationError::TargetsChanged);
+            }
             let values: std::collections::HashMap<String, String> =
                 serde_json::from_str(cookies.expose()).map_err(|_| OperationError::Invalid)?;
             if values.is_empty() {
@@ -135,9 +139,15 @@ pub(super) async fn execute_extended(
             } else {
                 values
             };
-            WafCookieManager::with_db(storage.db.clone())
-                .save(&provider, values)
-                .map_err(|_| OperationError::Storage)?;
+            if !WafCookieManager::with_db(storage.db.clone())
+                .save_checked(&provider.id, values, |row| {
+                    EnrollmentTarget::capture(row) == provider
+                })
+                .map_err(|_| OperationError::Storage)?
+            {
+                return Err(OperationError::TargetsChanged);
+            }
+            owner.invalidate_verification(&provider.id);
             Ok(ExtendedReport::WafSaved)
         }
         ExtendedCommand::WafDelete(id) => {
@@ -145,6 +155,7 @@ pub(super) async fn execute_extended(
             WafCookieManager::with_db(storage.db.clone())
                 .delete(&id)
                 .map_err(|_| OperationError::Storage)?;
+            owner.invalidate_verification(&id);
             Ok(ExtendedReport::WafSaved)
         }
         ExtendedCommand::Export(path) => {
@@ -178,7 +189,11 @@ pub(super) async fn execute_extended(
             })?;
             Ok(ExtendedReport::CdkSaved { account })
         }
-        ExtendedCommand::Recharge { account, code } => {
+        ExtendedCommand::Recharge {
+            target,
+            account,
+            code,
+        } => {
             // Explicit recharge can resolve external builtin endpoints. Fixtures never call it.
             if source.is_fixture() {
                 return Err(OperationError::FixtureNetwork);
@@ -190,22 +205,20 @@ pub(super) async fn execute_extended(
             let client = ccr_checkin::services::checkin_service::provider_client_builder()
                 .build()
                 .map_err(|_| OperationError::Network)?;
-            let result = ccr_checkin::services::cdk_recharge::execute(
+            let expected = target.clone();
+            let result = ccr_checkin::services::cdk_recharge::execute_checked(
                 &storage.crypto,
                 storage.db.clone(),
                 client,
                 &account,
                 &code,
+                move |site| EnrollmentTarget::capture(site) == expected,
             )
             .await
             .map_err(|_| OperationError::Network)?;
-            Ok(ExtendedReport::Recharged {
-                account,
-                success: result
-                    .get("success")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false),
-            })
+            let success = ccr_checkin::services::cdk_recharge::confirmed_redemption(&result);
+            owner.observe_provider(&target, ProviderAction::Cdk, success);
+            Ok(ExtendedReport::Recharged { account, success })
         }
     }
 }

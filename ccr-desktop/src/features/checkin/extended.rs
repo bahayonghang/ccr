@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 pub(super) struct ExtendedUi {
     accounts: BTreeSet<String>,
-    provider: Option<String>,
+    provider: Option<crate::runtime::checkin::EnrollmentTarget>,
     path: Entity<InputState>,
     _path_changed: Subscription,
     preview: PreviewRead,
@@ -34,6 +34,19 @@ struct PreviewRead {
 }
 
 impl CheckinView {
+    pub(super) fn open_provider_verification(
+        &mut self,
+        target: crate::runtime::checkin::EnrollmentTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_extended(window, cx);
+        if let Some(editor) = &mut self.extended {
+            editor.provider = Some(target);
+        }
+        self.scroll.set_offset(Default::default());
+    }
+
     pub(super) fn open_extended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = cx.new(|cx| InputState::new(window, cx));
         let path_changed =
@@ -122,9 +135,19 @@ impl CheckinView {
         if self.tab != CheckinTab::Transfer {
             root = root.child(semantics::ghost_button(
                 Button::new("checkin-tools-close")
-                    .label(text(cx, "Back to accounts", "返回账户"))
+                    .label(if self.tab == CheckinTab::Providers {
+                        text(cx, "Back to providers", "返回提供商")
+                    } else {
+                        text(cx, "Back to accounts", "返回账户")
+                    })
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_tab(CheckinTab::Accounts, window, cx)
+                        if this.tab == CheckinTab::Providers {
+                            this.extended = None;
+                            this.close_editor();
+                            cx.notify();
+                        } else {
+                            this.switch_tab(CheckinTab::Accounts, window, cx);
+                        }
                     })),
                 blocked,
                 false,
@@ -147,8 +170,10 @@ impl CheckinView {
                 .into_any_element();
         }
         if let Some(snapshot) = self.data() {
-            root = root.children(self.render_batch_accounts(snapshot, cx));
-            root = root.children(self.render_selected_account_links(cx));
+            if self.tab != CheckinTab::Providers {
+                root = root.children(self.render_batch_accounts(snapshot, cx));
+                root = root.children(self.render_selected_account_links(cx));
+            }
             root = root.children(self.render_waf_controls(snapshot, cx));
         }
         root = root.child(self.render_inspection(cx));
@@ -483,19 +508,18 @@ impl CheckinView {
         let provider = editor.provider.clone();
         children.push((text(cx, "WAF cookies", "WAF Cookies")).into_any_element());
         for (index, item) in snapshot.providers.iter().enumerate() {
-            let id = item.id.clone();
+            let id = item.target.clone();
             children.push(
                 (semantics::button(
                     Button::new(SharedString::from(format!("checkin-waf-provider-{index}")))
-                        .label(item.name.clone())
+                        .label(item.address_label(cx))
                         .selected(provider.as_ref() == Some(&id))
                         .ghost()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(editor) = &mut this.extended {
                                 editor.provider = Some(id.clone());
-                                editor
-                                    .cookies
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                editor.cookies =
+                                    cx.new(|cx| InputState::new(window, cx).masked(true));
                             }
                             cx.notify();
                         })),
@@ -560,7 +584,7 @@ impl CheckinView {
             .into_any_element(),
         );
         if let Some(id) = provider {
-            let delete = id.clone();
+            let delete = id.id.clone();
             children.push(
                 (div()
                     .flex()

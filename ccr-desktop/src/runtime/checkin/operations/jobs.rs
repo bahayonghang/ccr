@@ -61,7 +61,7 @@ pub struct JobTarget {
     pub name: String,
     pub provider: String,
     provider_id: String,
-    provider_revision: Option<String>,
+    provider_revision: Option<EnrollmentTarget>,
     enabled: bool,
     provider_enabled: Option<bool>,
 }
@@ -92,7 +92,7 @@ impl AccountJob {
                     .provider_name
                     .clone()
                     .unwrap_or_else(|| row.provider_id.clone()),
-                provider_revision: provider.and_then(|p| p.updated_at.clone()),
+                provider_revision: provider.map(|p| p.target.clone()),
                 enabled: row.enabled,
                 provider_enabled: provider.map(|p| p.enabled),
             });
@@ -191,6 +191,17 @@ pub(super) async fn run_job(
                         .await
                         .map(|_| item.status = JobStatus::Updated),
                 };
+                if let Some(provider) = &item.target.provider_revision {
+                    match item.status {
+                        JobStatus::Checked(status) => owner.observe_checkin(provider, status),
+                        _ if job.action == JobAction::Balance => owner.observe_provider(
+                            provider,
+                            ProviderAction::Balance,
+                            result.is_ok(),
+                        ),
+                        _ => {}
+                    }
+                }
                 if let Err(error) = result {
                     item.error_code = Some(error.error_code().to_owned());
                     item.message = safe_message(&error.to_string());
@@ -220,7 +231,7 @@ fn service_for_item(
         || redact_log_text(&account.name) != target.name
         || redact_log_text(&provider.name) != target.provider
         || Some(provider.enabled) != target.provider_enabled
-        || provider.updated_at.map(|at| at.to_rfc3339()) != target.provider_revision
+        || Some(EnrollmentTarget::capture(&provider)) != target.provider_revision
     {
         return Err(OperationError::TargetsChanged);
     }

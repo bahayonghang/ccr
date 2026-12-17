@@ -3,10 +3,10 @@ use super::*;
 use crate::runtime::checkin::{
     ExtendedCommand, ExtendedReport, InspectionCommand, InspectionReport, Operation,
 };
-use ccr_checkin::managers::checkin::builtin_providers::get_builtin_provider_by_id;
 use gpui_kit::component::input::Input;
 
 pub(super) struct CdkDraft {
+    target: crate::runtime::checkin::EnrollmentTarget,
     code: Entity<InputState>,
     patch: Entity<InputState>,
 }
@@ -48,11 +48,16 @@ impl CheckinView {
         let Some(row) = self.rows().iter().find(|a| a.id == id) else {
             return;
         };
-        let target = format!(
-            "{} · {} · {message}",
-            row.name,
-            row.provider_name.as_deref().unwrap_or(&row.provider_id)
-        );
+        let site = self
+            .data()
+            .and_then(|data| data.providers.iter().find(|p| p.id == row.provider_id))
+            .map(|p| p.address_label(cx))
+            .unwrap_or_else(|| {
+                row.provider_name
+                    .clone()
+                    .unwrap_or_else(|| row.provider_id.clone())
+            });
+        let target = format!("{} · {site} · {message}", row.name);
         self.confirm_entry(operation, target, source, cx);
     }
 
@@ -159,6 +164,15 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let id = account.to_owned();
+        let target = self.data().and_then(|data| {
+            let row = data.accounts.iter().find(|r| r.id == account)?;
+            data.providers
+                .iter()
+                .find(|p| p.id == row.provider_id)
+                .filter(|p| p.enabled && p.target.capabilities.identity.available())
+                .map(|p| p.target.clone())
+        });
+        let disabled = self.operation.busy || target.is_none();
         let label = if waf {
             text(cx, "Validate cached WAF access", "校验已缓存 WAF 访问")
         } else {
@@ -167,9 +181,12 @@ impl CheckinView {
         let button = Button::new(source)
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
+            let Some(target) = &target else {
+                return;
+            };
             let (command, message) = if waf {
                 (
-                    InspectionCommand::Waf(id.clone()),
+                    InspectionCommand::Waf(id.clone(), target.clone()),
                     text(
                         cx,
                         "Contact this provider with saved credentials to validate cached access?",
@@ -178,7 +195,7 @@ impl CheckinView {
                 )
             } else {
                 (
-                    InspectionCommand::Connection(id.clone()),
+                    InspectionCommand::Connection(id.clone(), target.clone()),
                     text(
                         cx,
                         "Contact this provider with the saved account credentials to test access?",
@@ -194,10 +211,7 @@ impl CheckinView {
                 cx,
             );
         }));
-        self.origin_control(
-            source,
-            semantics::ghost_button(button, self.operation.busy, false, cx),
-        )
+        self.origin_control(source, semantics::ghost_button(button, disabled, false, cx))
     }
 
     pub(super) fn account_diagnostics(
@@ -206,29 +220,29 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let id = account.id.clone();
-        let cdk_supported = self
+        let cdk_target = self
             .data()
             .and_then(|data| data.providers.iter().find(|p| p.id == account.provider_id))
-            .and_then(|p| p.builtin_id.as_deref())
-            .and_then(get_builtin_provider_by_id)
-            .is_some_and(|p| p.cdk_config.is_some());
+            .filter(|p| p.enabled && p.target.capabilities.cdk.available())
+            .map(|p| p.target.clone());
         let mut actions = div()
             .flex()
             .flex_wrap()
             .gap(px(theme::CONTROL_GAP))
             .child(self.diagnostic_control(&id, "checkin-detail-connection", false, cx));
-        if cdk_supported {
+        if let Some(target) = cdk_target.clone() {
             actions = actions.child(
                 self.origin_control(
                     "cdk",
                     semantics::ghost_button(
                         Button::new("checkin-detail-cdk")
                             .label(text(cx, "CDK recharge", "CDK 充值"))
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.cdk = if this.cdk.is_some() {
                                     None
                                 } else {
                                     Some(CdkDraft {
+                                        target: target.clone(),
                                         code: cx.new(|cx| InputState::new(window, cx).masked(true)),
                                         patch: cx
                                             .new(|cx| InputState::new(window, cx).masked(true)),
@@ -248,7 +262,12 @@ impl CheckinView {
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
             .child(actions);
-        if let Some(draft) = self.cdk.as_ref().filter(|_| cdk_supported) {
+        if let Some(draft) = self
+            .cdk
+            .as_ref()
+            .filter(|draft| Some(&draft.target) == cdk_target.as_ref())
+        {
+            let target = draft.target.clone();
             let code = draft.code.clone();
             let patch = draft.patch.clone();
             let charge_account = account.id.clone();
@@ -256,15 +275,25 @@ impl CheckinView {
             let recharge = Button::new("checkin-cdk-recharge")
                 .label(text(cx, "Recharge", "充值"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let command = ExtendedCommand::Recharge {
-                        account: charge_account.clone(),
-                        code: code.read(cx).value().to_string().into(),
+                    let value = code.read(cx).value();
+                    let message = if value.is_empty() {
+                        text(
+                            cx,
+                            "Request and redeem available rewards now? This cannot be cancelled.",
+                            "立即领取并兑换可用奖励？提交后无法取消。",
+                        )
+                    } else {
+                        text(
+                            cx,
+                            "Send a recharge request? Redemption cannot be cancelled once sent.",
+                            "发送兑换请求？提交后无法取消。",
+                        )
                     };
-                    let message = text(
-                        cx,
-                        "Send a recharge request? Redemption cannot be cancelled once sent.",
-                        "发送兑换请求？提交后无法取消。",
-                    );
+                    let command = ExtendedCommand::Recharge {
+                        target: target.clone(),
+                        account: charge_account.clone(),
+                        code: value.to_string().into(),
+                    };
                     this.confirm_account(
                         &charge_account,
                         Operation::Extended(command),
@@ -340,7 +369,7 @@ impl CheckinView {
             }) if id == &account.id => Some(if *success {
                 text(cx, "Recharge succeeded.", "充值成功。")
             } else {
-                text(cx, "Recharge failed.", "充值失败。")
+                text(cx, "Redemption not confirmed.", "尚未确认兑换结果。")
             }),
             _ => None,
         };

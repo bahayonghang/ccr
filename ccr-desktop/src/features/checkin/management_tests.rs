@@ -1,6 +1,256 @@
 use super::*;
 
 #[gpui_kit::test]
+fn linked_provider_risk_and_verification_stay_reachable_at_large_type(cx: &mut TestAppContext) {
+    use crate::{
+        locales::Language,
+        runtime::preferences::{DesktopPreferences, TypographyPreferences},
+        theme::Preference,
+    };
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    for (theme, language) in [
+        (Preference::Light, Language::English),
+        (Preference::Dark, Language::Chinese),
+        (Preference::Black, Language::English),
+    ] {
+        let prefs = DesktopPreferences {
+            theme,
+            language,
+            typography: TypographyPreferences {
+                ui_size: 20,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let h = open_preferences(cx, services(&owner, root.path()), 960., 640., prefs);
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            if !w.find("nav-checkin").visible() {
+                w.scroll(
+                    "shell-nav-routes",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-240.))),
+                    cx,
+                );
+                w.render_frame(cx);
+            }
+            w.click("nav-checkin", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| w.try_find("checkin-account-0").is_some());
+        cx.update_window(h, |_, w, cx| {
+            w.click("checkin-tab-providers", cx);
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(("checkin-delete-provider", 0usize)).disabled(),
+                Some(true)
+            );
+            assert!(
+                w.find("checkin-provider-summary-0")
+                    .label()
+                    .unwrap()
+                    .contains('2')
+            );
+            assert!(w.try_find("catalog-summary").is_some());
+            w.click(("checkin-edit-provider", 0usize), cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("checkin-template-unknown").disabled(), Some(true));
+            assert!(
+                w.find("checkin-provider-impact")
+                    .label()
+                    .unwrap()
+                    .contains('2')
+            );
+            let page = w.find("checkin-page").bounds();
+            for id in [
+                "checkin-provider-impact",
+                "checkin-template-balance",
+                "checkin-cancel-edit",
+                "checkin-save",
+            ] {
+                let bounds = w.find(id).bounds();
+                assert!(
+                    bounds.origin.x >= page.origin.x && bounds.right() <= page.right(),
+                    "{id} {bounds:?} {page:?}"
+                );
+            }
+            w.press("escape", cx);
+            w.render_frame(cx);
+            for _ in 0..8 {
+                if w.find("checkin-provider-info-0").visible() {
+                    break;
+                }
+                w.scroll(
+                    "checkin-page",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-100.))),
+                    cx,
+                );
+                w.render_frame(cx);
+            }
+            w.click("checkin-provider-info-0", cx);
+            w.render_frame(cx);
+            assert!(
+                w.find("checkin-provider-status")
+                    .label()
+                    .unwrap()
+                    .contains("CDK")
+            );
+            for _ in 0..8 {
+                if w.find("checkin-provider-waf-0").visible() {
+                    break;
+                }
+                w.scroll(
+                    "checkin-page",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-100.))),
+                    cx,
+                );
+                w.render_frame(cx);
+            }
+            w.click("checkin-provider-waf-0", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("checkin-waf-save").is_some());
+            w.click("checkin-tools-close", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("checkin-provider-summary-0").is_some());
+            assert!(!labels(w).contains("checkin-secret-sentinel"));
+            w.remove_window();
+        })
+        .unwrap();
+    }
+    assert!(!root.path().join("checkin-crypto").exists());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn provider_editor_applies_templates_and_restores_the_selected_row(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let h = open_size(cx, &owner, root.path(), 960., 640.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-tab-providers", cx);
+        w.render_frame(cx);
+        w.click("checkin-new-provider", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-caption-2").is_none());
+        assert!(w.find("checkin-template-new-api").visible());
+        w.input("Example", cx);
+        w.press("tab", cx);
+        w.input("https://EXAMPLE.invalid:443/", cx);
+        w.click("checkin-template-balance", cx);
+        w.render_frame(cx);
+        w.click("checkin-provider-advanced", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-caption-3").is_some());
+        assert!(w.try_find("checkin-caption-5").is_some());
+        w.click("checkin-provider-advanced", cx);
+        w.render_frame(cx);
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-provider-summary-0").is_some()
+    });
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let row = &checkin_repo::get_all_providers(&db).unwrap()[0];
+    assert_eq!(row.base_url, "https://example.invalid");
+    assert_eq!(row.balance_path, "/api/user/self");
+    assert!(row.checkin_path.is_empty());
+    cx.update_window(h, |_, w, cx| {
+        let summary = w.find("checkin-provider-summary-0");
+        assert!(summary.label().unwrap().contains("0 accounts"));
+        assert!(summary.label().unwrap().contains("Not tested"));
+        w.click(("checkin-edit-provider", 0usize), cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("checkin-provider-impact")
+                .label()
+                .unwrap()
+                .contains("0 accounts")
+        );
+        w.press("escape", cx);
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(("checkin-edit-provider", 0usize)).focused(),
+            Some(true)
+        );
+        w.click("checkin-provider-add-0", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("checkin-enrollment-target")
+                .label()
+                .unwrap()
+                .contains("example.invalid")
+        );
+        w.press("escape", cx);
+        w.render_frame(cx);
+        w.click("checkin-provider-toggle-0", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-provider-summary-0")
+            .and_then(|node| node.label().map(|s| s.contains("Disabled")))
+            == Some(true)
+    });
+    assert!(!checkin_repo::get_all_providers(&db).unwrap()[0].enabled);
+    cx.update_window(h, |_, w, cx| {
+        w.click(("checkin-edit-provider", 0usize), cx);
+        w.render_frame(cx);
+        w.click("checkin-template-unknown", cx);
+        w.render_frame(cx);
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-provider-add-0")
+            .is_some_and(|node| node.disabled() == Some(true))
+    });
+    assert!(
+        checkin_repo::get_all_providers(&db).unwrap()[0]
+            .balance_path
+            .is_empty()
+    );
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-provider-info-0", cx);
+        w.render_frame(cx);
+        let details = w
+            .find("checkin-provider-status")
+            .label()
+            .unwrap()
+            .to_owned();
+        assert!(
+            details.contains("CDK · unknown") && details.contains("Review address or protocol"),
+            "{details}"
+        );
+        assert_eq!(w.find("checkin-provider-waf-0").disabled(), Some(true));
+        w.click(("checkin-delete-provider", 0usize), cx);
+        w.render_frame(cx);
+        let notice = w.find("checkin-confirmation").label().unwrap().to_owned();
+        assert!(notice.contains("example.invalid") && notice.contains("verification cache"));
+        w.click("checkin-confirm-delete", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-operation-status")
+            .is_some_and(|node| node.label() == Some("Deleted."))
+    });
+    assert!(checkin_repo::get_all_providers(&db).unwrap().is_empty());
+    assert!(!root.path().join("checkin-crypto").exists());
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn manual_first_account_opens_its_detail_and_can_toggle_without_credentials(
     cx: &mut TestAppContext,
 ) {
@@ -291,7 +541,7 @@ async fn provider_detail_reads_cf_cache_for_its_own_provider(cx: &mut TestAppCon
     seed(root.path());
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     db.execute(
-        "UPDATE checkin_providers SET builtin_id='builtin-runawaytime' WHERE id='provider-1'",
+        "UPDATE checkin_providers SET builtin_id='builtin-runawaytime',base_url='https://runanytime.hxi.me' WHERE id='provider-1'",
         [],
     )
     .unwrap();

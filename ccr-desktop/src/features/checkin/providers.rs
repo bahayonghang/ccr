@@ -4,6 +4,165 @@ use crate::runtime::checkin::Operation;
 use ccr_checkin::managers::checkin::builtin_providers::get_builtin_provider_by_id;
 use operations::EditorKind;
 
+use crate::runtime::checkin::CheckinProviderRow;
+use ccr_checkin::protocol::{Capability, ProviderTemplate};
+use gpui_kit::component::{Icon, IconName};
+
+impl Editor {
+    pub(super) fn provider_template(&self) -> ProviderTemplate {
+        if let Some(template) = self.template {
+            return template;
+        }
+        if let EditorKind::Provider(Some(target)) = &self.kind {
+            if target.capabilities == Default::default() {
+                return ProviderTemplate::Unknown;
+            }
+            if target.capabilities.checkin == Capability::Unsupported {
+                return ProviderTemplate::BalanceOnly;
+            }
+        }
+        ProviderTemplate::NewApi
+    }
+}
+
+impl CheckinView {
+    pub(super) fn linked_accounts(&self, editor: &Editor) -> usize {
+        if let EditorKind::Provider(Some(target)) = &editor.kind {
+            return self
+                .data()
+                .map_or(0, |data| account_count(data, &target.id));
+        }
+        0
+    }
+
+    pub(super) fn provider_settings(
+        &self,
+        editor: &Editor,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        use crate::shell::badge;
+        let linked = self.linked_accounts(editor);
+        let current = editor.provider_template();
+        let mut group = div().flex().flex_col().gap(px(8.));
+        if let EditorKind::Provider(Some(target)) = &editor.kind {
+            let local = self
+                .data()
+                .and_then(|data| data.providers.iter().find(|p| p.id == target.id));
+            let label = local.map(|row| row.address_label(cx)).unwrap_or_default();
+            let impact = format!(
+                "{label} · {linked} {} · {}",
+                text(cx, "accounts", "个关联账户"),
+                if linked > 0 {
+                    text(
+                        cx,
+                        "Disabling pauses provider requests for all linked accounts. To change endpoints, add a separate provider.",
+                        "停用后所有关联账户将停止请求。更换地址或路径请另建提供商。",
+                    )
+                } else {
+                    text(
+                        cx,
+                        "Leave fields blank to keep saved values. Endpoint changes clear verification caches.",
+                        "编辑时留空保留原值。更改地址或路径会清除验证缓存。",
+                    )
+                }
+            );
+            group = group.child(
+                div()
+                    .id("checkin-provider-impact")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(impact.clone())
+                    .child(impact),
+            );
+        }
+        let mut templates = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .child(text(cx, "Protocol", "协议模板"));
+        for (template, id, label) in [
+            (
+                ProviderTemplate::NewApi,
+                "new-api",
+                text(cx, "New API", "New API 兼容"),
+            ),
+            (
+                ProviderTemplate::BalanceOnly,
+                "balance",
+                text(cx, "Balance only", "仅余额"),
+            ),
+            (
+                ProviderTemplate::Unknown,
+                "unknown",
+                text(cx, "Unknown", "未知协议"),
+            ),
+        ] {
+            templates = templates.child(badge::filter_chip(
+                Button::new(format!("checkin-template-{id}"))
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(editor) = &mut this.editor
+                            && editor.provider_template() != template
+                        {
+                            editor.template = Some(template);
+                            cx.notify();
+                        }
+                    })),
+                current == template,
+                locked || linked > 0,
+                cx,
+            ));
+        }
+        group = group.child(templates);
+        if current == ProviderTemplate::Unknown {
+            return group.child(text(cx,"Save the site only. No credentials, tests or check-in requests until a compatible protocol is selected.", "仅保存站点，选择兼容协议后才能添加凭据、测试或签到。"));
+        }
+        let disclosure = Button::new("checkin-provider-advanced")
+            .label(if editor.advanced_provider {
+                text(cx, "Hide advanced settings", "收起高级设置")
+            } else {
+                text(cx, "Advanced settings", "高级设置")
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(editor) = &mut this.editor {
+                    editor.advanced_provider = !editor.advanced_provider;
+                    cx.notify();
+                }
+            }));
+        group = group.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(semantics::ghost_button(
+                    semantics::disclosure(disclosure, editor.advanced_provider),
+                    locked,
+                    false,
+                    cx,
+                ))
+                .child(text(
+                    cx,
+                    "HTTPS · Cookie · Not tested on save",
+                    "HTTPS · Cookie · 保存时不联网测试",
+                )),
+        );
+        if editor.advanced_provider {
+            group = group.child(text(cx, "Use paths starting with /. Header and prefix are metadata only. Do not enter keys here.", "路径以 / 开头。认证头与前缀仅记录配置，不在此处填写密钥。"));
+        }
+        group
+    }
+}
+
+fn account_count(data: &CheckinData, id: &str) -> usize {
+    data.accounts
+        .iter()
+        .filter(|row| row.provider_id == id)
+        .count()
+}
+
 impl CheckinView {
     pub(super) fn render_provider_rows(
         &self,
@@ -12,106 +171,277 @@ impl CheckinView {
     ) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
         let locked = self.operation.busy;
+        let layers = theme::layers(cx);
         for (index, p) in snapshot.providers.iter().enumerate() {
-            let id = p.id.clone();
-            let delete = id.clone();
-            let info = id.clone();
-            let locate = id.clone();
-            children.push(
-                (div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(theme::CONTROL_GAP))
-                    .child(
-                        div()
-                            .id(format!("checkin-provider-address-{index}"))
-                            .test_support()
-                            .role(gpui_kit::Role::Label)
-                            .aria_label(p.address_label(cx))
-                            .child(p.address_label(cx)),
-                    )
-                    .child(semantics::ghost_button(
-                        Button::new(format!("checkin-provider-info-{index}"))
-                            .label(text(cx, "Verification status", "验证状态"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.provider_detail = (this.provider_detail.as_ref()
-                                    != Some(&info))
-                                .then(|| info.clone());
-                                cx.notify();
-                            })),
-                        false,
-                        false,
-                        cx,
-                    ))
-                    .child(semantics::ghost_button(
-                        Button::new(format!("checkin-provider-accounts-{index}"))
-                            .label(text(cx, "View associated accounts", "查看关联账户"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.switch_tab(CheckinTab::Accounts, window, cx);
-                                this.provider_filter = Some(locate.clone());
-                                this.query.clear();
-                                this.search
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
-                                this.scroll.set_offset(Default::default());
-                                this.focus_control("checkin-new-account");
-                                cx.notify();
-                            })),
-                        false,
-                        false,
-                        cx,
-                    ))
-                    .child(
-                        self.origin_control(
-                            &format!("provider-{}", p.id),
-                            semantics::button(
-                                Button::new(("checkin-edit-provider", index))
-                                    .label(text(cx, "Edit provider", "编辑提供商"))
-                                    .ghost()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.remember_editor_source(&format!("provider-{id}"));
-                                        this.edit(
-                                            EditorKind::Provider(Some(id.clone())),
-                                            window,
-                                            cx,
-                                        )
-                                    })),
-                                locked,
-                                false,
-                                cx,
-                            ),
-                        ),
-                    )
-                    .child(self.origin_control(&format!("provider-delete-{}",p.id),semantics::button(
-                        Button::new(("checkin-delete-provider", index))
-                            .label(text(cx, "Delete provider", "删除提供商"))
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let Some(provider) = this.data().and_then(|data| data.providers.iter().find(|p| p.id == delete)) else { return; };
-                                let notice = format!("{} · {}", provider.name, text(cx,"Delete 1 saved provider? Associated accounts must be removed first.","删除 1 个已保存的提供商？需先移除关联账户。"));
-                                this.confirm_entry(Operation::DeleteProvider(delete.clone()), notice, &format!("provider-delete-{delete}"),cx);
-                            })),
-                        locked,
-                        false,
-                        cx,
-                    ))))
-                .into_any_element(),
+            let linked = account_count(snapshot, &p.id);
+            let policy = p.builtin_id.as_deref().and_then(get_builtin_provider_by_id);
+            let status = cache_status(p, policy.as_ref(), cx);
+            let caps = self.operation.provider_status(&p.target);
+            let connection = match caps.identity {
+                Capability::Verified => text(
+                    cx,
+                    "Connection · Verified this session",
+                    "连接 · 本次运行实测成功",
+                ),
+                Capability::Failed => text(
+                    cx,
+                    "Connection · Failed this session",
+                    "连接 · 本次运行实测失败",
+                ),
+                _ => text(
+                    cx,
+                    "Connection · Not tested this session",
+                    "连接 · 本次运行尚未测试",
+                ),
+            };
+            let enabled = if p.enabled {
+                text(cx, "Enabled", "已启用")
+            } else {
+                text(cx, "Disabled", "已停用")
+            };
+            let summary = format!(
+                "{enabled} · {linked} {} · {} · {status}",
+                text(cx, "accounts", "个关联账户"),
+                connection
             );
-            if self.provider_detail.as_ref() == Some(&p.id) {
-                let policy = p.builtin_id.as_deref().and_then(get_builtin_provider_by_id);
-                let label = cache_status(p, policy.as_ref(), cx);
-                children.push(
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(12.))
+                .min_w_0()
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(layers.divider.color())
+                .bg(layers.sheet_solid.color())
+                .child(
+                    div()
+                        .id(format!("checkin-provider-address-{index}"))
+                        .test_support()
+                        .role(gpui_kit::Role::Label)
+                        .aria_label(p.address_label(cx))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(p.address_label(cx)),
+                )
+                .child(
+                    div()
+                        .id(format!("checkin-provider-summary-{index}"))
+                        .test_support()
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(summary.clone())
+                        .flex()
+                        .gap(px(4.))
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .child(
+                            Icon::new(if !p.enabled || !p.target.available() {
+                                IconName::TriangleAlert
+                            } else {
+                                IconName::Info
+                            })
+                            .size(px(16.)),
+                        )
+                        .child(div().min_w_0().flex_1().child(summary)),
+                );
+            let add = p.target.clone();
+            let edit = p.target.clone();
+            let toggle = p.target.clone();
+            let info = p.id.clone();
+            let locate = p.id.clone();
+            let delete = p.target.clone();
+            let expanded = self.provider_detail.as_ref() == Some(&p.id);
+            let controls = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    self.origin_control(
+                        &format!("provider-add-{}", p.id),
+                        semantics::ghost_button(
+                            Button::new(format!("checkin-provider-add-{index}"))
+                                .label(text(cx, "Add account", "添加账户"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.remember_editor_source(&format!(
+                                        "provider-add-{}",
+                                        add.id
+                                    ));
+                                    this.edit(EditorKind::AddAccount(add.clone()), window, cx);
+                                })),
+                            locked || !p.target.available(),
+                            false,
+                            cx,
+                        ),
+                    ),
+                )
+                .child(semantics::ghost_button(
+                    Button::new(format!("checkin-provider-accounts-{index}"))
+                        .label(text(cx, "View associated accounts", "查看关联账户"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.switch_tab(CheckinTab::Accounts, window, cx);
+                            this.provider_filter = Some(locate.clone());
+                            this.query.clear();
+                            this.search
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            this.scroll.set_offset(Default::default());
+                            this.focus_control("checkin-new-account");
+                            cx.notify();
+                        })),
+                    linked == 0,
+                    false,
+                    cx,
+                ))
+                .child(
+                    self.origin_control(
+                        &format!("provider-{}", p.id),
+                        semantics::ghost_button(
+                            Button::new(("checkin-edit-provider", index))
+                                .label(text(cx, "Edit provider", "编辑提供商"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.remember_editor_source(&format!("provider-{}", edit.id));
+                                    this.edit(EditorKind::Provider(Some(edit.clone())), window, cx);
+                                })),
+                            locked,
+                            false,
+                            cx,
+                        ),
+                    ),
+                )
+                .child(semantics::ghost_button(
+                    Button::new(format!("checkin-provider-toggle-{index}"))
+                        .label(if p.enabled {
+                            text(cx, "Disable", "停用")
+                        } else {
+                            text(cx, "Enable", "启用")
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let request = ccr_db::models::checkin::UpdateProviderRequest {
+                                enabled: Some(!toggle.enabled),
+                                name: None,
+                                base_url: None,
+                                checkin_path: None,
+                                balance_path: None,
+                                user_info_path: None,
+                                auth_header: None,
+                                auth_prefix: None,
+                            };
+                            this.start(
+                                Operation::UpdateProvider(toggle.clone(), Box::new(request)),
+                                cx,
+                            );
+                        })),
+                    locked,
+                    false,
+                    cx,
+                ))
+                .child(semantics::ghost_button(
+                    semantics::disclosure(
+                        Button::new(format!("checkin-provider-info-{index}"))
+                            .label(text(cx, "Capabilities", "站点能力"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.provider_detail = (!expanded).then(|| info.clone());
+                                cx.notify();
+                            })),
+                        expanded,
+                    ),
+                    false,
+                    false,
+                    cx,
+                ))
+                .child(
+                    self.origin_control(
+                        &format!("provider-delete-{}", p.id),
+                        semantics::ghost_button(
+                            Button::new(("checkin-delete-provider", index))
+                                .label(text(cx, "Delete provider", "删除提供商"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let Some(provider) = this.data().and_then(|data| {
+                                        data.providers.iter().find(|p| p.target == delete)
+                                    }) else {
+                                        return;
+                                    };
+                                    let notice = format!(
+                                        "{} · {}",
+                                        provider.address_label(cx),
+                                        text(
+                                            cx,
+                                            "Delete this provider and its verification cache?",
+                                            "删除此提供商和验证缓存？"
+                                        )
+                                    );
+                                    this.confirm_entry(
+                                        Operation::DeleteProvider(delete.clone()),
+                                        notice,
+                                        &format!("provider-delete-{}", delete.id),
+                                        cx,
+                                    );
+                                })),
+                            locked || linked > 0,
+                            false,
+                            cx,
+                        ),
+                    ),
+                );
+            row = row.child(controls);
+            if linked > 0 {
+                row = row.child(
+                    div()
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .child(text(
+                            cx,
+                            "Remove linked accounts before deleting this provider.",
+                            "移除关联账户后才可删除此提供商。",
+                        )),
+                );
+            }
+            if expanded {
+                let details = format!("{} · {status}", capability_labels(caps, cx));
+                row = row.child(
                     div()
                         .id("checkin-provider-status")
                         .test_support()
                         .role(gpui_kit::Role::Status)
-                        .aria_label(label.clone())
-                        .child(label)
-                        .into_any_element(),
+                        .aria_label(details.clone())
+                        .child(details),
                 );
+                let target = p.target.clone();
+                row = row.child(
+                    self.origin_control(
+                        &format!("provider-waf-{}", p.id),
+                        semantics::ghost_button(
+                            Button::new(format!("checkin-provider-waf-{index}"))
+                                .label(text(cx, "Manage verification cookies", "管理验证 Cookie"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.remember_editor_source(&format!(
+                                        "provider-waf-{}",
+                                        target.id
+                                    ));
+                                    this.open_provider_verification(target.clone(), window, cx);
+                                })),
+                            locked || !p.target.available(),
+                            false,
+                            cx,
+                        ),
+                    ),
+                );
+                if linked == 1
+                    && let Some(account) = snapshot.accounts.iter().find(|a| a.provider_id == p.id)
+                {
+                    row = row.child(self.diagnostic_control(
+                        &account.id,
+                        "checkin-provider-test",
+                        false,
+                        cx,
+                    ));
+                } else if linked > 1 {
+                    row = row.child(text(
+                        cx,
+                        "Select a linked account to test the connection.",
+                        "选择一个关联账户测试连接。",
+                    ));
+                }
             }
+            children.push(row.into_any_element());
         }
-
         children
     }
 }
@@ -129,17 +459,56 @@ impl crate::runtime::checkin::CheckinProviderRow {
             format!(
                 "{} · {origin} · {}",
                 self.name,
-                text(cx, "Review address", "请核对地址")
+                text(cx, "Review address or protocol", "请核对地址或协议")
             )
         }
     }
 }
 
+fn capability_labels(caps: ccr_checkin::protocol::ProviderCapabilities, cx: &App) -> String {
+    [
+        (text(cx, "Check-in", "签到"), caps.checkin),
+        (text(cx, "Balance", "余额"), caps.balance),
+        (text(cx, "Identity test", "身份测试"), caps.identity),
+        (
+            text(cx, "Manual verification", "人工验证"),
+            caps.verification,
+        ),
+        ("CDK", caps.cdk),
+    ]
+    .into_iter()
+    .map(|(name, state)| {
+        let label = match state {
+            Capability::Declared => text(cx, "declared", "已声明"),
+            Capability::Verified => text(cx, "verified this session", "本次运行实测成功"),
+            Capability::Failed => text(cx, "failed this session", "本次运行实测失败"),
+            Capability::Unknown => text(cx, "unknown", "未知"),
+            Capability::Unsupported => text(cx, "unsupported", "不支持"),
+            Capability::KnownIssue => text(
+                cx,
+                "known issue, check-in blocked",
+                "存在已知异常，已阻止签到",
+            ),
+        };
+        format!("{name} · {label}")
+    })
+    .collect::<Vec<_>>()
+    .join("  /  ")
+}
+
 fn cache_status(
-    provider: &crate::runtime::checkin::CheckinProviderRow,
+    provider: &CheckinProviderRow,
     policy: Option<&ccr_checkin::builtin_providers::BuiltinProvider>,
     cx: &App,
 ) -> String {
+    if !provider.target.available() {
+        return text(
+            cx,
+            "Review address or protocol before verification",
+            "请先核对地址或协议，再进行验证",
+        )
+        .into();
+    }
     let mut states = Vec::new();
     for (name, cached, required) in [
         (
