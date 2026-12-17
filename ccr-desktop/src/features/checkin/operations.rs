@@ -312,11 +312,14 @@ impl CheckinView {
         }));
     }
     pub(super) fn start(&mut self, operation: Operation, cx: &mut Context<Self>) {
+        self.try_start(&mut Some(operation), cx);
+    }
+
+    pub(super) fn try_start(&mut self, operation: &mut Option<Operation>, cx: &mut Context<Self>) {
         if self.operation.busy {
             return;
         }
         self.observe(cx);
-        self.confirmation = None;
         self.generation += 1;
         let key = RequestKey {
             environment: EnvironmentId::Local("application".into()),
@@ -324,18 +327,23 @@ impl CheckinView {
             generation: self.generation,
             request_id: self.generation,
         };
-        let is_job = matches!(operation, Operation::Job(_));
-        self.detail_operation = self
-            .selected
-            .as_deref()
-            .and_then(|id| self.rows().iter().find(|row| row.id == id))
-            .and_then(|row| Some((row.record_target()?, row.into())));
-        if let Err(value) = self.services.start_checkin(key, operation) {
+        let is_job = matches!(operation, Some(Operation::Job(_)));
+        if let Err(value) = self.services.try_start_checkin(key, operation) {
+            if value == OperationError::Busy {
+                // 正在运行的状态由订阅更新，保留上一份前台回执。
+                return;
+            }
             let mut state = (*self.operation).clone();
             state.result = Some(Err(value));
             state.extended = None;
             self.operation = Arc::new(state);
         } else {
+            self.confirmation = None;
+            self.detail_operation = self
+                .selected
+                .as_deref()
+                .and_then(|id| self.rows().iter().find(|row| row.id == id))
+                .and_then(|row| Some((row.record_target()?, row.into())));
             if is_job {
                 self.job_tab = self.tab;
                 self.job_panel = Default::default();

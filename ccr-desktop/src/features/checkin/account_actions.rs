@@ -20,6 +20,17 @@ pub(super) struct Confirmation {
     offset: Point<Pixels>,
 }
 
+impl Confirmation {
+    fn is_cdk(&self) -> bool {
+        matches!(
+            self.operation,
+            Operation::Extended(
+                ExtendedCommand::Recharge { .. } | ExtendedCommand::CdkCredentials { .. }
+            )
+        )
+    }
+}
+
 impl CheckinView {
     pub(super) fn reconcile_account_actions(&mut self) {
         if self.threshold.as_ref().is_some_and(|draft| {
@@ -35,14 +46,7 @@ impl CheckinView {
                 || !self.report_matches(&draft.account, &draft.target))
         {
             self.cdk = None;
-            if self.confirmation.as_ref().is_some_and(|pending| {
-                matches!(
-                    pending.operation,
-                    Operation::Extended(
-                        ExtendedCommand::Recharge { .. } | ExtendedCommand::CdkCredentials { .. }
-                    )
-                )
-            }) {
+            if self.confirmation.as_ref().is_some_and(Confirmation::is_cdk) {
                 self.confirmation = None;
             }
         }
@@ -101,35 +105,45 @@ impl CheckinView {
     }
 
     fn finish_confirmation(&mut self, run: bool, cx: &mut Context<Self>) {
-        if let Some(pending) = self.confirmation.take() {
+        if run && (self.operation.busy || self.busy) {
+            return;
+        }
+        let Some(pending) = self.confirmation.take() else {
+            return;
+        };
+        let stale = run
+            && matches!(&pending.operation, Operation::Job(job)
+            if self.data().and_then(|data| job.current_targets_match(data).ok()) != Some(true));
+        if stale {
+            self.message =
+                Some("The targets changed. Review them again. / 操作对象已变化，请重新核对");
+        }
+        if !run || stale {
             self.scroll.set_offset(pending.offset);
             self.focus_control(&pending.source);
-            if run {
-                if matches!(
-                    pending.operation,
-                    Operation::Extended(
-                        ExtendedCommand::Recharge { .. } | ExtendedCommand::CdkCredentials { .. }
-                    )
-                ) {
-                    self.cdk = None;
-                    self.focus_control("cdk");
-                }
-                if let Operation::Job(job) = &pending.operation
-                    && !self
-                        .data()
-                        .and_then(|data| job.current_targets_match(data).ok())
-                        .unwrap_or(false)
-                {
-                    self.message = Some(
-                        "The targets changed. Review them again. / 操作对象已变化，请重新核对",
-                    );
-                    cx.notify();
-                    return;
-                }
-                self.start(pending.operation, cx);
-            }
+            cx.notify();
+            return;
         }
-        cx.notify();
+        let job = matches!(pending.operation, Operation::Job(_));
+        let cdk = pending.is_cdk();
+        let mut reviewed = Some(pending.operation);
+        self.try_start(&mut reviewed, cx);
+        if let Some(operation) = reviewed {
+            self.confirmation = Some(Confirmation {
+                operation,
+                ..pending
+            });
+            cx.notify();
+            return;
+        }
+        if job {
+            return;
+        }
+        if cdk {
+            self.cdk = None;
+        }
+        self.scroll.set_offset(pending.offset);
+        self.focus_control(if cdk { "cdk" } else { &pending.source });
     }
 
     pub(super) fn entry_confirmation(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -137,6 +151,15 @@ impl CheckinView {
             return div().into_any_element();
         };
         let mut notice = pending.notice.clone();
+        let waiting = self.operation.busy || self.busy;
+        if waiting {
+            notice.push('\n');
+            notice.push_str(text(
+                cx,
+                "Wait for the current task to finish or cancel this confirmation.",
+                "请等待当前任务完成，或取消本次确认。",
+            ));
+        }
         let mut pages = None;
         if let Operation::Job(job) = &pending.operation {
             let (names, navigation) = self.preview_targets(job, cx);
@@ -201,7 +224,7 @@ impl CheckinView {
                         Button::new(id).label(label).on_click(
                             cx.listener(|this, _, _, cx| this.finish_confirmation(true, cx)),
                         ),
-                        false,
+                        waiting,
                         false,
                         cx,
                     )),

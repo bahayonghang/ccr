@@ -2,24 +2,17 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-#[gpui_kit::test]
-fn balance_tick_while_away_keeps_both_reports_accessible(cx: &mut TestAppContext) {
-    use enrollment_tests::{expect_request, reply};
-    use history_tests::click_control;
-    cx.executor().allow_parking();
-    let root = tempfile::tempdir().unwrap();
-    seed(root.path());
-    let owner = RuntimeOwner::new().unwrap();
-    let services = services(&owner, root.path()).with_checkin_loopback_fixture();
+fn balance_fixture(root: &std::path::Path) -> (std::net::TcpListener, rusqlite::Connection) {
+    seed(root);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let path = root.path().join("checkin.db");
+    let path = root.join("checkin.db");
     let db = rusqlite::Connection::open(&path).unwrap();
-    let crypto = ccr_core::core::LockManager::with_scoped_directory(
-        &root.path().join("checkin-locks"),
-        || Ok(ccr_checkin::CryptoManager::new(&root.path().join("checkin-crypto")).unwrap()),
-    )
-    .unwrap();
+    let crypto =
+        ccr_core::core::LockManager::with_scoped_directory(&root.join("checkin-locks"), || {
+            Ok(ccr_checkin::CryptoManager::new(&root.join("checkin-crypto")).unwrap())
+        })
+        .unwrap();
     db.execute("DELETE FROM checkin_accounts WHERE id='unmeasured'", [])
         .unwrap();
     db.execute(
@@ -32,6 +25,40 @@ fn balance_tick_while_away_keeps_both_reports_accessible(cx: &mut TestAppContext
         [crypto.encrypt(r#"{"session":"fixture-session"}"#).unwrap()],
     )
     .unwrap();
+    (listener, db)
+}
+
+fn due_balance_request(root: &std::path::Path, db: &rusqlite::Connection) -> RequestKey {
+    let account = checkin_repo::get_account_by_id(db, "measured")
+        .unwrap()
+        .unwrap();
+    let provider = checkin_repo::get_provider_by_id(db, &account.provider_id).unwrap();
+    let identity =
+        ccr_checkin::account_manager::AccountIdentity::capture(&account, provider.as_ref());
+    let storage =
+        database::DbAccess::Pool(database::create_pool(&root.join("checkin.db"), None).unwrap());
+    ccr_checkin::balance_policy::Plan::default()
+        .change(Some(6), vec![(account.id, identity)])
+        .unwrap()
+        .save(&storage, chrono::Utc::now() - chrono::Duration::hours(7))
+        .unwrap();
+    RequestKey {
+        environment: EnvironmentId::Local("fixture".into()),
+        platform: Platform::Claude,
+        generation: 42,
+        request_id: 42,
+    }
+}
+
+#[gpui_kit::test]
+fn balance_tick_while_away_keeps_both_reports_accessible(cx: &mut TestAppContext) {
+    use enrollment_tests::{expect_request, reply};
+    use history_tests::click_control;
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let (listener, db) = balance_fixture(root.path());
     let h = open_services(cx, services.clone(), 1280., 800.);
     let navigate = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(h, |_, w, cx| {
@@ -55,25 +82,8 @@ fn balance_tick_while_away_keeps_both_reports_accessible(cx: &mut TestAppContext
     }
     let executor = tokio::runtime::Runtime::new().unwrap();
     executor.block_on(services.wait_checkin_idle()).unwrap();
-    let account = checkin_repo::get_account_by_id(&db, "measured")
-        .unwrap()
-        .unwrap();
-    let provider = checkin_repo::get_provider_by_id(&db, &account.provider_id).unwrap();
-    let identity =
-        ccr_checkin::account_manager::AccountIdentity::capture(&account, provider.as_ref());
-    let storage = database::DbAccess::Pool(database::create_pool(&path, None).unwrap());
-    ccr_checkin::balance_policy::Plan::default()
-        .change(Some(6), vec![(account.id, identity)])
-        .unwrap()
-        .save(&storage, chrono::Utc::now() - chrono::Duration::hours(7))
-        .unwrap();
     executor
-        .block_on(services.balance_tick(RequestKey {
-            environment: EnvironmentId::Local("fixture".into()),
-            platform: Platform::Claude,
-            generation: 42,
-            request_id: 42,
-        }))
+        .block_on(services.balance_tick(due_balance_request(root.path(), &db)))
         .unwrap();
     navigate(cx, "nav-checkin");
     wait(cx, h, |w| w.try_find("checkin-result-measured").is_some());
@@ -92,6 +102,149 @@ fn balance_tick_while_away_keeps_both_reports_accessible(cx: &mut TestAppContext
             );
         })
         .unwrap();
+    }
+    assert!(matches!(listener.accept(),Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn balance_tick_keeps_manual_confirmation_until_admitted(cx: &mut TestAppContext) {
+    balance_tick_during_confirmation(cx, Confirm::Job);
+}
+
+#[gpui_kit::test]
+fn balance_tick_keeps_cdk_draft_on_cancel(cx: &mut TestAppContext) {
+    balance_tick_during_confirmation(cx, Confirm::Cdk);
+}
+
+#[gpui_kit::test]
+fn balance_tick_keeps_export_confirmation_until_admitted(cx: &mut TestAppContext) {
+    balance_tick_during_confirmation(cx, Confirm::Export);
+}
+
+enum Confirm {
+    Job,
+    Cdk,
+    Export,
+}
+
+fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
+    use enrollment_tests::{expect_request, reply};
+    use history_tests::click_control;
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let (listener, db) = balance_fixture(root.path());
+    if matches!(case, Confirm::Cdk) {
+        let mut provider = CheckinProvider::new("Rewards".into(), "https://x666.me".into());
+        provider.builtin_id = Some("builtin-x666".into());
+        checkin_repo::insert_provider(&db, &provider).unwrap();
+        let mut account = checkin_repo::get_account_by_id(&db, "measured")
+            .unwrap()
+            .unwrap();
+        account.id = "cdk".into();
+        account.provider_id = provider.id;
+        account.created_at = at("2024-02-02T00:00:00Z");
+        account.extra_config = "{}".into();
+        checkin_repo::insert_account(&db, &account).unwrap();
+    }
+    let h = open_services(cx, services.clone(), 1280., 1000.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    let exported = root.path().join("fixture-export.json");
+    let confirm = match case {
+        Confirm::Export => {
+            wait(cx, h, |w| w.try_find("checkin-all").is_some());
+            click_control(cx, h, "checkin-tab-transfer");
+            click_control(cx, h, "checkin-choose-destination");
+            cx.simulate_new_path_selection(|_| Some(exported.clone()));
+            cx.run_until_parked();
+            click_control(cx, h, "checkin-export");
+            "checkin-tools-confirm"
+        }
+        Confirm::Cdk => {
+            enter_accounts(cx, h);
+            click_control(cx, h, "checkin-account-0");
+            click_control(cx, h, "checkin-detail-cdk");
+            click_control(cx, h, "checkin-cdk-credentials");
+            cx.update_window(h, |_, w, cx| {
+                w.input(r#"{"x666_access_token":"fixture"}"#, cx)
+            })
+            .unwrap();
+            click_control(cx, h, "checkin-cdk-save");
+            "checkin-entry-confirm"
+        }
+        Confirm::Job => {
+            wait(cx, h, |w| w.try_find("checkin-all").is_some());
+            click_control(cx, h, "checkin-all");
+            "checkin-entry-confirm"
+        }
+    };
+    // 让采样先领取执行权，停在 HTTP 响应之前。当前帧尚未消费运行时状态。
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let key = due_balance_request(root.path(), &db);
+    let background = services.clone();
+    let cycle = executor.spawn(async move { background.balance_tick(key).await });
+    let stream = expect_request(&listener, "GET ");
+    assert!(services.checkin_operation_state().busy);
+    cx.update_window(h, |_, w, cx| {
+        assert_ne!(w.find(confirm).disabled(), Some(true));
+        w.click(confirm, cx);
+        w.render_frame(cx);
+        assert!(w.try_find(confirm).is_some());
+    })
+    .unwrap();
+    wait(cx, h, |w| w.find(confirm).disabled() == Some(true));
+    if matches!(case, Confirm::Cdk) {
+        click_control(cx, h, "checkin-cancel-delete");
+        cx.update_window(h, |_, w, _| {
+            assert!(w.try_find("checkin-confirmation").is_none());
+            assert!(w.try_find("checkin-cdk-save").is_some());
+        })
+        .unwrap();
+    }
+    reply(stream, r#"{"success":true,"data":{"id":7,"balance":3}}"#);
+    executor.block_on(cycle).unwrap().unwrap();
+    if matches!(case, Confirm::Cdk) {
+        wait(cx, h, |w| {
+            w.try_find("checkin-cdk-save")
+                .is_some_and(|b| b.disabled() != Some(true))
+        });
+        click_control(cx, h, "checkin-cdk-save");
+    }
+    wait(cx, h, |w| {
+        w.try_find(confirm)
+            .is_some_and(|b| b.disabled() != Some(true))
+    });
+    assert!(!exported.exists());
+    click_control(cx, h, confirm);
+    match case {
+        Confirm::Export => {
+            wait(cx, h, |w| w.try_find("checkin-export-receipt").is_some());
+            assert!(exported.is_file());
+        }
+        Confirm::Cdk => {
+            wait(cx, h, |w| w.try_find("checkin-cdk-saved").is_some());
+        }
+        Confirm::Job => {
+            reply(
+                expect_request(&listener, "GET "),
+                r#"{"success":true,"data":{"id":7}}"#,
+            );
+            reply(
+                expect_request(&listener, "POST "),
+                r#"{"success":true,"data":{"reward":"1 USD"}}"#,
+            );
+            wait(cx, h, |w| {
+                w.try_find("checkin-result-measured")
+                    .is_some_and(|b| b.label().is_some_and(|l| l.contains("1 USD")))
+            });
+        }
     }
     assert!(matches!(listener.accept(),Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
     cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
