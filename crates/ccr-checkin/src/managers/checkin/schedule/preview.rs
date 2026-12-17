@@ -47,14 +47,32 @@ impl Day {
 }
 
 /// Preferences and day evidence from the same local snapshot.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Preview<T: TimeZone = Local> {
     pub book: Book,
     pub now: DateTime<T>,
     days: BTreeMap<String, Day>,
 }
 
+impl<T: TimeZone> PartialEq for Preview<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.book == other.book
+            && self.now == other.now
+            && self.now.offset().fix() == other.now.offset().fix()
+            && self.days == other.days
+    }
+}
+
 impl<T: TimeZone> Preview<T> {
+    /// A first-use preview before a local database exists.
+    pub fn empty(now: DateTime<T>) -> Self {
+        Self {
+            now,
+            book: Book::default(),
+            days: BTreeMap::new(),
+        }
+    }
+
     /// Pass only verified site-specific reset rules. Otherwise use local midnight.
     pub fn read(
         conn: &rusqlite::Connection,
