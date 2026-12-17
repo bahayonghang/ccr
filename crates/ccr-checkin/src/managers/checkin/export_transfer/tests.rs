@@ -713,6 +713,52 @@ fn transfer_rejects_shared_waf_and_cf_cache_keys_even_before_the_cache_is_filled
 }
 
 #[test]
+fn ambiguous_deployment_stops_skip_and_overwrite_before_any_write() {
+    use database::repositories::checkin_repo;
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("checkin.db");
+    let crypto = root.path().join("crypto");
+    let source = root.path().join("source.json");
+    let pool = database::create_pool(&db, None).unwrap();
+    let conn = pool.get().unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    let local = CheckinProvider::new("Shared".into(), "https://site.invalid/tenant".into());
+    checkin_repo::insert_provider(&conn, &local).unwrap();
+    let incoming = CheckinProvider::new(local.name.clone(), local.base_url.clone());
+    let account = plain_account("new", &incoming.id, "7");
+    let mut data = ExportData::new(vec![incoming], vec![account]);
+    std::fs::write(&source, serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
+    for suffix in ["//.", "//%2e"] {
+        data.providers[0].base_url = format!("{}{suffix}", local.base_url);
+        let bytes = serde_json::to_vec(&data).unwrap();
+        std::fs::write(&source, &bytes).unwrap();
+        assert!(matches!(
+            ExportManager::preview_file_at(&source, &db, &crypto),
+            Err(ExportError::AssociationRisk)
+        ));
+        // 模拟旧预览已接受同一份字节，验证两种提交模式在写锁内仍拒绝歧义部署。
+        session.version = guarded_write::content_version_token(&bytes);
+        for overwrite in [false, true] {
+            assert!(matches!(
+                apply(&session, &db, &crypto, overwrite, || Ok(DbAccess::Pool(
+                    pool.clone()
+                ))),
+                Err(ExportError::AssociationRisk)
+            ));
+        }
+    }
+    assert_eq!(
+        checkin_repo::get_all_providers(&conn).unwrap()[0].base_url,
+        local.base_url
+    );
+    assert!(checkin_repo::get_all_accounts(&conn).unwrap().is_empty());
+    assert!(!crypto.join("crypto.key").exists());
+    assert!(!crypto.join("backups").exists());
+}
+
+#[test]
 fn same_site_must_match_every_request_target_and_auth_field() {
     let local = CheckinProvider::new("Shared".into(), "https://site.invalid/tenant".into());
     let edits: [fn(&mut CheckinProvider); 6] = [

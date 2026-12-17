@@ -72,14 +72,13 @@ pub fn validated_origin(provider: &CheckinProvider) -> Option<String> {
             || path.contains(['\\', '?', '#', '%'])
             || path.chars().any(|c| c.is_whitespace() || c.is_control())
             || path.split('/').any(|s| matches!(s, "." | ".."))
-            || reqwest::Url::parse(&format!(
-                "{}{path}",
-                provider.base_url.trim_end_matches('/')
-            ))
-            .ok()?
-            .origin()
-                != origin
         {
+            return None;
+        }
+        // 单独规范化基址可能丢掉点路径前的空路径段。按请求层的方法先拼接，再比较完整目标。
+        let actual = reqwest::Url::parse(&provider.endpoint_url(path)).ok()?;
+        let expected = reqwest::Url::parse(&format!("{base}{path}")).ok()?;
+        if actual.origin() != origin || actual != expected {
             return None;
         }
     }
@@ -224,6 +223,46 @@ impl ProviderCapabilities {
 mod tests {
     use super::*;
     use crate::builtin_providers::get_builtin_provider_by_id;
+
+    #[test]
+    fn every_request_must_reach_the_full_normalized_endpoint() {
+        for suffix in ["//.", "//%2e"] {
+            for action in [
+                ProviderAction::Identity,
+                ProviderAction::Checkin,
+                ProviderAction::Balance,
+                ProviderAction::Verification,
+                ProviderAction::Cdk,
+            ] {
+                let mut site = match action {
+                    ProviderAction::Verification => get_builtin_provider_by_id("builtin-anyrouter")
+                        .unwrap()
+                        .to_checkin_provider(),
+                    ProviderAction::Cdk => get_builtin_provider_by_id("builtin-b4u")
+                        .unwrap()
+                        .to_checkin_provider(),
+                    _ => {
+                        CheckinProvider::new("Custom".into(), "https://site.invalid/tenant".into())
+                    }
+                };
+                site.checkin_path.clear();
+                site.balance_path.clear();
+                site.user_info_path.clear();
+                match action {
+                    ProviderAction::Identity => site.user_info_path = "/api/identity".into(),
+                    ProviderAction::Checkin => site.checkin_path = "/api/checkin".into(),
+                    ProviderAction::Balance => site.balance_path = "/api/balance".into(),
+                    _ => {}
+                }
+                let base = request_address(&site.base_url).unwrap();
+                site.base_url = format!("{base}///");
+                assert!(validated_origin(&site).is_some());
+                site.base_url = format!("{base}{suffix}");
+                assert_eq!(request_address(&site.base_url), Some(base));
+                assert!(validated_origin(&site).is_none());
+            }
+        }
+    }
 
     #[test]
     fn trim_form_input_before_saving_but_never_trim_a_stored_request_path() {

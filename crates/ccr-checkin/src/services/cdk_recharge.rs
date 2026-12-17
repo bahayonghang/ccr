@@ -138,7 +138,7 @@ pub async fn execute_checked(
             let topup = config
                 .topup_path
                 .as_ref()
-                .map(|path| format!("{}{}", provider.base_url.trim_end_matches('/'), path));
+                .map(|path| provider.endpoint_url(path));
             Ok::<_, CheckinServiceError>((
                 provider,
                 config,
