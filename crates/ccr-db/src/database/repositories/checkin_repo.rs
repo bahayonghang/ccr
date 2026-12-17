@@ -2,6 +2,7 @@
 // Replaces JSON file storage for providers, accounts, records, and balances
 
 pub mod overview;
+pub mod schedule;
 
 use super::checkin_history::AttemptStatus;
 use chrono::{DateTime, NaiveTime, Utc};

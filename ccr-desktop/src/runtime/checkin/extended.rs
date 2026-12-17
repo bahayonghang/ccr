@@ -33,7 +33,7 @@ impl From<&CheckinAccountRow> for ChangeTarget {
             provider: row
                 .provider_name
                 .clone()
-                .unwrap_or_else(|| redact_log_text(&row.provider_id)),
+                .unwrap_or_else(|| redact_provider_feedback(&row.provider_id)),
             version: row.version.clone(),
         }
     }
@@ -44,7 +44,7 @@ impl ChangeTarget {
         format!(
             "{} · {} · {}",
             self.name,
-            redact_log_text(&self.id),
+            redact_provider_feedback(&self.id),
             self.provider
         )
     }
@@ -190,7 +190,7 @@ pub(super) async fn execute_extended(
                 action,
                 completed,
                 failed,
-                skipped: remaining.map(|t| redact_log_text(&t.id)).collect(),
+                skipped: remaining.map(|t| redact_provider_feedback(&t.id)).collect(),
                 backup: batch.backup_file().map(str::to_owned),
             };
             if let Some(error) = fatal {

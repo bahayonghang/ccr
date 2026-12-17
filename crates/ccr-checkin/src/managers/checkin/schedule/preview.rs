@@ -1,0 +1,242 @@
+//! Reproducible wall-clock planning. No timers, writes, credential access or HTTP.
+use super::*;
+use crate::record_manager::{AccountDay, day_start};
+use ccr_db::database::repositories::checkin_history::AttemptStatus;
+use chrono::{DateTime, Duration, Local, NaiveTime, Offset, TimeZone, Utc};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exclusion {
+    GlobalOff,
+    AccountOff,
+    Status(AccountDay),
+    NoSlot,
+    RetryLimit,
+    RetryAfterReset,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Day {
+    start: DateTime<Utc>,
+    reset: Option<NaiveTime>,
+    since: DateTime<Utc>,
+    blocked: Option<AccountDay>,
+    latest: AccountDay,
+    temporary: Vec<DateTime<Utc>>,
+}
+
+impl Day {
+    fn observe(&mut self, attempt: repo::overview::Attempt) {
+        if attempt.checked_at < self.since {
+            return;
+        }
+        let error = attempt.error.as_deref();
+        let status = AttemptStatus::from_storage(&attempt.status, error);
+        // 未提交请求的停用和协议跳过由当前可用性判定，不能遮住此前的实际尝试。
+        if status == AttemptStatus::Skipped
+            && matches!(
+                AccountDay::classify(crate::CheckinStatus::Skipped, error),
+                AccountDay::Disabled | AccountDay::Unsupported
+            )
+        {
+            return;
+        }
+        let day = AccountDay::from_attempt(status, error);
+        if day == AccountDay::Temporary {
+            self.temporary.push(attempt.checked_at);
+        }
+        // 成功和待确认具有优先级。临时失败不得覆盖之前的人工处理要求。
+        match (self.latest, day) {
+            (_, AccountDay::Completed) => self.latest = day,
+            (AccountDay::Completed | AccountDay::PendingConfirmation, _) => (),
+            (AccountDay::NoRecord | AccountDay::Temporary, _) => self.latest = day,
+            (_, AccountDay::Temporary | AccountDay::Skipped) => (),
+            _ => self.latest = day,
+        }
+    }
+}
+
+/// Preferences and day evidence from the same local snapshot.
+#[derive(Clone, Debug)]
+pub struct Preview<T: TimeZone = Local> {
+    pub book: Book,
+    pub now: DateTime<T>,
+    days: BTreeMap<String, Day>,
+}
+
+impl<T: TimeZone> PartialEq for Preview<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.book == other.book
+            && self.now == other.now
+            && self.now.offset().fix() == other.now.offset().fix()
+            && self.days == other.days
+    }
+}
+
+impl<T: TimeZone> Preview<T> {
+    /// A first-use preview before a local database exists.
+    pub fn empty(now: DateTime<T>) -> Self {
+        Self {
+            now,
+            book: Book::default(),
+            days: BTreeMap::new(),
+        }
+    }
+
+    /// Pass only verified site-specific reset rules. Otherwise use local midnight.
+    pub fn read(
+        conn: &rusqlite::Connection,
+        now: DateTime<T>,
+        accounts: &[CheckinAccount],
+        providers: &[CheckinProvider],
+        reset_utc: impl Fn(&str) -> Option<NaiveTime>,
+    ) -> rusqlite::Result<Self> {
+        let book = Book::read(conn, accounts, providers)?;
+        let sites: HashMap<_, _> = providers.iter().map(|p| (&p.id, p)).collect();
+        let mut days = BTreeMap::new();
+        for a in accounts {
+            let reset = reset_utc(&a.provider_id);
+            let start = day_start(&now, reset)?;
+            let site = sites.get(&a.provider_id).copied();
+            let blocked = match site {
+                None => Some(AccountDay::Unsupported),
+                Some(site) => crate::services::checkin_service::evaluate_skip_reason(a, site).map(
+                    |(code, _)| AccountDay::classify(crate::CheckinStatus::Skipped, Some(&code)),
+                ),
+            };
+            let since = start
+                .max(a.created_at)
+                .max(site.map_or(start, |p| p.created_at));
+            days.insert(
+                a.id.clone(),
+                Day {
+                    reset,
+                    start,
+                    since,
+                    blocked,
+                    latest: AccountDay::NoRecord,
+                    temporary: vec![],
+                },
+            );
+        }
+        if let Some(start) = days.values().map(|d| d.start).min() {
+            for attempt in repo::overview::attempts(conn, start)? {
+                if attempt.checked_at <= now.to_utc()
+                    && let Some(day) = days.get_mut(&attempt.account)
+                {
+                    day.observe(attempt);
+                }
+            }
+        }
+        Ok(Self { book, now, days })
+    }
+
+    pub fn edited(&self, edit: &Edit) -> Result<Self, AccountError> {
+        Ok(Self {
+            book: self.book.edited(edit)?,
+            ..self.clone()
+        })
+    }
+
+    /// Keep an overdue slot intact when today's catch-up policy permits it.
+    pub fn slot(&self, id: &str) -> Result<DateTime<Utc>, Exclusion> {
+        let day = self.days.get(id).ok_or(Exclusion::NoSlot)?;
+        if let Some(blocked) = day.blocked {
+            return Err(Exclusion::Status(blocked));
+        }
+        if !matches!(day.latest, AccountDay::NoRecord | AccountDay::Temporary) {
+            return Err(Exclusion::Status(day.latest));
+        }
+        if !self.book.global().enabled {
+            return Err(Exclusion::GlobalOff);
+        }
+        let policy = match self.book.rule(id) {
+            Rule::Off => return Err(Exclusion::AccountOff),
+            Rule::Inherit => self.book.global().policy.clone(),
+            Rule::Custom(p) => p,
+        };
+        let key = &self.book.targets.get(id).ok_or(Exclusion::NoSlot)?.key;
+        let zone = self.now.timezone();
+        let eligible = |at| at >= self.now.to_utc() || policy.catch_up;
+        if let Some(last) = day.temporary.last() {
+            let delay = policy
+                .retry_minutes
+                .get(day.temporary.len() - 1)
+                .ok_or(Exclusion::RetryLimit)?;
+            let at = last
+                .checked_add_signed(Duration::minutes((*delay).into()))
+                .ok_or(Exclusion::NoSlot)?;
+            if day_start(&at.with_timezone(&zone), day.reset).ok() != Some(day.start) {
+                return Err(Exclusion::RetryAfterReset);
+            }
+            if eligible(at) {
+                return Ok(at);
+            }
+        }
+        let mut start = day.start;
+        for _ in 0..2 {
+            let local = start.with_timezone(&zone);
+            let next = if day.reset.is_some() {
+                start.checked_add_signed(Duration::days(1))
+            } else {
+                local
+                    .date_naive()
+                    .succ_opt()
+                    .and_then(|date| {
+                        zone.from_local_datetime(&date.and_time(NaiveTime::MIN))
+                            .earliest()
+                    })
+                    .map(|d| d.to_utc())
+            }
+            .ok_or(Exclusion::NoSlot)?;
+            // 当天已发生临时失败时，错过的重试不能换成一次新的初始签到。
+            if (start != day.start || day.temporary.is_empty())
+                && let Some(at) = self.draw(key, &policy, start, next)
+                && eligible(at)
+            {
+                return Ok(at);
+            }
+            start = next;
+        }
+        Err(Exclusion::NoSlot)
+    }
+
+    fn draw(
+        &self,
+        key: &str,
+        policy: &Policy,
+        start: DateTime<Utc>,
+        next: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let local = start.with_timezone(&self.now.timezone());
+        // 以账户、业务日和生效策略做确定性伪随机抽样。避免重读或重启导致二次抽签。
+        let seed = serde_json::to_vec(&(
+            "ccr-schedule-v1",
+            key,
+            start,
+            local.offset().fix().local_minus_utc(),
+            policy,
+        ))
+        .ok()?;
+        let token = content_version_token(&seed);
+        let width = u32::from(policy.end - policy.start);
+        let pick = u32::from_str_radix(&token[..8], 16).ok()? % width;
+        // 站点重置可能把本机窗口切为两段。跳过夏令时不存在的分钟，回拨时取最早有效时刻。
+        let midnight = local.date_naive().and_time(NaiveTime::MIN);
+        for offset in 0..width {
+            let minute = u32::from(policy.start) + (pick + offset) % width;
+            for date in [midnight, midnight.checked_add_signed(Duration::days(1))?] {
+                let wall = date.checked_add_signed(Duration::minutes(minute.into()))?;
+                let resolved = self.now.timezone().from_local_datetime(&wall);
+                for at in [resolved.clone().earliest(), resolved.latest()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if (start..next).contains(&at.to_utc()) {
+                        return Some(at.to_utc());
+                    }
+                }
+            }
+        }
+        None
+    }
+}

@@ -548,16 +548,30 @@ async fn new_api_token_is_never_a_cookie_and_replacement_preserves_other_account
     );
 }
 
-#[tokio::test]
-async fn checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys() {
+#[test]
+fn checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys() {
     use std::io::{Read, Seek};
 
-    let site = Site::with_ids(Some((
-        "cf_clearance=private-site",
-        "session=private-account",
-    )))
-    .await;
-    let client = site.client();
+    // tracing 的调用点缓存属于进程。精确匹配的子进程独占订阅器，不影响并行测试。
+    const NAME: &str = "services::checkin_service::execution_tests::checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys";
+    let args = ["--exact", NAME, "--skip", "export_bindings"];
+    if !std::env::args_os().skip(1).eq(args) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(args)
+            .output()
+            .unwrap();
+        // 不回显子进程输出。名称变更导致匹配零项时也须失败。
+        assert!(
+            output.status.success(),
+            "isolated trace test failed. Inspect with --exact {NAME} --skip export_bindings"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "expected one successful trace test"
+        );
+        return;
+    }
+
     let mut capture = tempfile::tempfile().unwrap();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
@@ -565,7 +579,41 @@ async fn checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys()
         .with_max_level(tracing::Level::DEBUG)
         .with_writer(capture.try_clone().unwrap())
         .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    // 让另一个线程首次触发真实调用点，回归线程局部订阅器漏记事件的情况。
+    std::thread::spawn(checkin_and_balance_exchange)
+        .join()
+        .unwrap();
+    capture.rewind().unwrap();
+    let mut logs = String::new();
+    capture.read_to_string(&mut logs).unwrap();
+    for event in [
+        "签到响应已接收",
+        "余额响应已接收",
+        "余额响应不是合法 JSON",
+        "Inserted balance snapshot",
+    ] {
+        assert!(logs.contains(event), "missing event {event}");
+    }
+    for secret in [
+        "private-account",
+        "private-site",
+        "private-key",
+        "private-malformed",
+        "synthetic-credential",
+    ] {
+        assert!(!logs.contains(secret), "sensitive field in trace");
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn checkin_and_balance_exchange() {
+    let site = Site::with_ids(Some((
+        "cf_clearance=private-site",
+        "session=private-account",
+    )))
+    .await;
+    let client = site.client();
     let (receipt, requests) = site.execute(&client, READY, SIGNED).await;
     assert_eq!(requests, ["GET", "POST"]);
     assert_eq!(receipt.status, CheckinStatus::Success);
@@ -587,7 +635,6 @@ async fn checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys()
             assert!(result.is_err());
         }
     }
-    drop(guard);
     let db = site.connection();
     let account = checkin_repo::get_account_by_id(&db, &site.id)
         .unwrap()
@@ -600,26 +647,6 @@ async fn checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys()
             .account_id,
         site.id
     );
-    capture.rewind().unwrap();
-    let mut logs = String::new();
-    capture.read_to_string(&mut logs).unwrap();
-    for event in [
-        "签到响应已接收",
-        "余额响应已接收",
-        "余额响应不是合法 JSON",
-        "Inserted balance snapshot",
-    ] {
-        assert!(logs.contains(event), "missing event {event}");
-    }
-    for secret in [
-        "private-account",
-        "private-site",
-        "private-key",
-        "private-malformed",
-        "synthetic-credential",
-    ] {
-        assert!(!logs.contains(secret), "sensitive field in trace");
-    }
 }
 
 #[tokio::test]

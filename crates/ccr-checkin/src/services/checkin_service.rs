@@ -539,6 +539,7 @@ const CHECKIN_COOKIE_KEYS: &[&str] = &[
 
 /// Project current or historical provider feedback without consulting stored credentials.
 pub fn redact_provider_feedback(message: &str) -> String {
+    // 旧库账户 ID 也可能包含个人令牌。完整遮蔽，避免前后缀进入控件和回执。
     if crate::access::contains_token(message) {
         return "****".into();
     }
@@ -2189,6 +2190,15 @@ mod tests {
 
     static SHARED_DB_TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> =
         LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+    #[test]
+    fn provider_feedback_hides_legacy_token_ids() {
+        let token = format!("nap_{}-_", "z".repeat(41));
+        for message in [token.clone(), format!("账户 ID ({token})")] {
+            assert_eq!(redact_provider_feedback(&message), "****");
+        }
+        assert_eq!(redact_provider_feedback("nap_schedule"), "nap_schedule");
+    }
 
     fn setup() -> (TempDir, CheckinService) {
         // Initialize in-memory database for tests

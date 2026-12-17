@@ -550,7 +550,8 @@ impl CheckinView {
                     )))
                 .into_any_element(),
             );
-            let key = format!("tools-detail-{account}");
+            let key = format!("tools-detail-{}", account_control_id(&account));
+            let source = key.clone();
             children.push(
                 self.origin_control(
                     &key,
@@ -558,11 +559,7 @@ impl CheckinView {
                         Button::new("checkin-tools-detail")
                             .label(text(cx, "Open account details", "打开账户详情"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_account_detail(
-                                    &account,
-                                    &format!("tools-detail-{account}"),
-                                    cx,
-                                )
+                                this.open_account_detail(&account, &source, cx)
                             })),
                         blocked,
                         false,

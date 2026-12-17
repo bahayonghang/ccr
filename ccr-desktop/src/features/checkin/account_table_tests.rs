@@ -223,7 +223,7 @@ fn account_table_filters_sort_status_and_keep_selection_off_filter(cx: &mut Test
         let label = row.label().unwrap();
         assert!(
             label.contains("Credentials expired")
-                && label.contains("Not configured")
+                && label.contains("Global off")
                 && label.contains("USD"),
             "{label}"
         );

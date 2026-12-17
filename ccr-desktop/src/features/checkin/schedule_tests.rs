@@ -1,0 +1,365 @@
+use super::*;
+
+#[gpui_kit::test]
+fn preview_and_cancel_do_not_write_create_a_key_or_start_any_jobs(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    let owner = RuntimeOwner::new().unwrap();
+    let service = services(&owner, root.path());
+    let h = open_services(cx, service.clone(), 1280., 1100.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    cx.update_window(h, |_, w, cx| {
+        assert!(w.try_find("checkin-tab-schedule").is_some());
+        w.click("checkin-tab-schedule", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("schedule-edit-global").is_some());
+    cx.update_window(h, |_, w, cx| {
+        assert!(labels(w).contains("Global off"));
+        assert!(labels(w).contains("No automatic runs"));
+        assert!(w.try_find("checkin-all").is_none());
+        for id in [
+            "schedule-edit-global",
+            "schedule-enabled",
+            "schedule-preview",
+        ] {
+            w.click(id, cx);
+            w.render_frame(cx);
+        }
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("schedule-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
+        let label = labels(w);
+        for expected in [
+            "Preview only",
+            "2 participating",
+            "Next",
+            "08:00",
+            "10:00",
+            "Desk account",
+        ] {
+            assert!(label.contains(expected), "{expected}: {label}");
+        }
+        assert!(!label.contains("sentinel"));
+        w.click("schedule-cancel", cx);
+        w.render_frame(cx);
+        assert!(labels(w).contains("Global off"));
+        w.remove_window();
+    })
+    .unwrap();
+    assert_eq!(version(), before);
+    assert!(!root.path().join("checkin-crypto").exists());
+    assert!(service.checkin_operation_state().result.is_none());
+    owner.shutdown();
+}
+
+#[test]
+fn control_ids_hide_tokens_and_cannot_alias_an_existing_digest() {
+    let mut keys = std::collections::HashSet::new();
+    for id in legacy_secret_ids()
+        .into_iter()
+        .chain([format!("nap_sentinel-{}", "b".repeat(34))])
+    {
+        let key = account_control_id(&id);
+        assert!(!key.contains("sentinel"));
+        assert_ne!(key, account_control_id(&key));
+        assert!(keys.insert(key.into_owned()));
+    }
+    assert_eq!(account_control_id("measured"), "measured");
+}
+
+#[gpui_kit::test]
+fn legacy_account_secrets_are_absent_from_plan_table_and_batch_controls(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for id in legacy_secret_ids() {
+        check_legacy_account_controls(cx, &id);
+    }
+}
+
+fn check_legacy_account_controls(cx: &mut TestAppContext, id: &str) {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "UPDATE checkin_accounts SET id=?1 WHERE id='unmeasured'",
+        [id],
+    )
+    .unwrap();
+    let key = account_control_id(id);
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 1200.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    let check = |w: &gpui_kit::Window| {
+        for node in gpui_kit::base::test_support::snapshots(w) {
+            for visible in [node.label(), node.value()].into_iter().flatten() {
+                assert!(!visible.contains("sentinel"));
+            }
+        }
+        for prefix in [
+            "overview-account",
+            "overview-open",
+            "schedule-edit-account",
+            "checkin-pick",
+            "checkin-row",
+            "checkin-more",
+            "checkin-run",
+            "checkin-refresh",
+            "checkin-focus-row",
+        ] {
+            assert!(w.try_find(format!("{prefix}-{id}")).is_none(), "{prefix}");
+        }
+    };
+    cx.update_window(h, |_, w, cx| {
+        check(w);
+        w.click("checkin-tab-accounts", cx);
+        w.render_frame(cx);
+        check(w);
+        w.click(format!("checkin-run-{key}"), cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-confirmation").is_some());
+        check(w);
+        w.click("checkin-cancel-delete", cx);
+        w.render_frame(cx);
+        w.click(format!("checkin-pick-{key}"), cx);
+        w.render_frame(cx);
+        w.click("checkin-pick-measured", cx);
+        w.render_frame(cx);
+        w.click("schedule-batch", cx);
+        w.render_frame(cx);
+        check(w);
+        assert!(
+            w.find("schedule-targets")
+                .label()
+                .unwrap()
+                .contains("Unmeasured account")
+        );
+        w.click("schedule-cancel", cx);
+        w.render_frame(cx);
+        w.click("checkin-tab-schedule", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("schedule-edit-global").is_some());
+    cx.update_window(h, |_, w, cx| {
+        check(w);
+        w.click(format!("schedule-edit-account-{key}"), cx);
+        w.render_frame(cx);
+        check(w);
+        assert!(
+            w.find("schedule-targets")
+                .label()
+                .unwrap()
+                .contains("Unmeasured account")
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn preview_reloads_completion_and_rejects_a_replaced_target(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 1100.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    cx.update_window(h, |_, w, cx| w.click("checkin-tab-schedule", cx))
+        .unwrap();
+    wait(cx, h, |w| w.try_find("schedule-edit-global").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("schedule-edit-global", cx);
+        w.render_frame(cx);
+        w.click("schedule-enabled", cx);
+        w.render_frame(cx);
+        let r = ccr_checkin::CheckinRecord::success(
+            "measured".into(),
+            Some("private-sentinel".into()),
+            None,
+        );
+        checkin_repo::insert_record(&db, &r).unwrap();
+        w.click("schedule-preview", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("schedule-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
+        let all = labels(w);
+        assert!(
+            all.contains("1 participating") && all.contains("Excluded · Completed"),
+            "{all}"
+        );
+        assert!(!all.contains("sentinel"));
+        db.execute(
+            "UPDATE checkin_accounts SET name='Replacement' WHERE id='measured'",
+            [],
+        )
+        .unwrap();
+        w.click("schedule-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("schedule-changed").is_some());
+    cx.update_window(h, |_, w, cx| {
+        assert_eq!(w.find("schedule-save").disabled(), Some(true));
+        w.click("schedule-cancel", cx);
+        w.render_frame(cx);
+        assert!(labels(w).contains("Global off"));
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(checkin_repo::schedule::load(&db).unwrap().is_none());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn save_correct_cancel_and_batch_overrides_use_the_reviewed_accounts(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let service = services(&owner, root.path());
+    let h = open_services(cx, service.clone(), 1280., 1200.);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(id).is_some(), "Missing {id}: {}", labels(w));
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+    };
+    click(cx, "nav-checkin");
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    click(cx, "checkin-tab-schedule");
+    wait(cx, h, |w| w.try_find("schedule-edit-global").is_some());
+    click(cx, "schedule-edit-global");
+    click(cx, "schedule-enabled");
+    let set_field = |cx: &mut TestAppContext, id: &'static str, value: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.click(id, cx);
+            w.press("ctrl-a", cx);
+            w.input(value, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+    };
+    set_field(cx, "schedule-start", "07:06");
+    set_field(cx, "schedule-end", "12:15");
+    set_field(cx, "schedule-retry", "4,12");
+    set_field(cx, "schedule-parallel", "5");
+    set_field(cx, "schedule-site", "6");
+    click(cx, "schedule-save");
+    assert!(
+        cx.update_window(h, |_, w, _| labels(w).contains("per site"))
+            .unwrap()
+    );
+    assert!(checkin_repo::schedule::load(&db).unwrap().is_none());
+    set_field(cx, "schedule-site", "2");
+    click(cx, "schedule-save");
+    wait(cx, h, |w| {
+        w.try_find("schedule-edit-global").is_some() && labels(w).contains("2 participating")
+    });
+    click(cx, "checkin-tab-accounts");
+    click(cx, "checkin-pick-measured");
+    click(cx, "checkin-pick-unmeasured");
+    click(cx, "schedule-batch");
+    click(cx, "schedule-off");
+    click(cx, "schedule-save");
+    wait(cx, h, |w| {
+        w.try_find("checkin-account-1").is_some() && labels(w).matches("Account off").count() >= 2
+    });
+    click(cx, "checkin-account-1");
+    wait(cx, h, |w| w.try_find("schedule-detail").is_some());
+    click(cx, "schedule-detail");
+    click(cx, "schedule-custom");
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("schedule-site").is_none());
+        assert!(w.try_find("schedule-parallel").is_none());
+    })
+    .unwrap();
+    click(cx, "schedule-catch");
+    click(cx, "schedule-save");
+    wait(cx, h, |w| {
+        w.try_find("schedule-detail").is_some() && labels(w).contains("Override")
+    });
+    click(cx, "checkin-tab-schedule");
+    wait(cx, h, |w| w.try_find("schedule-edit-global").is_some());
+    cx.update_window(h, |_, w, cx| {
+        let all = labels(w);
+        for expected in [
+            "1 participating",
+            "07:06–12:15",
+            "Temporary error retries 4, 12 min",
+            "Total concurrency 5",
+            "Per site 2",
+            "Account off",
+            "Override",
+            "Catch up today Off",
+        ] {
+            assert!(all.contains(expected), "{expected}: {all}");
+        }
+        w.click("schedule-edit-global", cx);
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("schedule-edit-global").focused(), Some(true));
+        for _ in 0..4 {
+            w.press("tab", cx);
+            w.render_frame(cx);
+            if w.find("schedule-account-0").focused() == Some(true) {
+                break;
+            }
+        }
+        assert_eq!(w.find("schedule-account-0").focused(), Some(true));
+        assert!(!all.contains("sentinel"));
+        assert!(w.try_find("schedule-edit-account-unmeasured").is_some());
+        w.click("schedule-edit-account-unmeasured", cx);
+        w.render_frame(cx);
+        let targets = w.find("schedule-targets");
+        assert!(targets.label().unwrap().contains("Unmeasured account"));
+        assert!(!targets.label().unwrap().contains("Desk account"));
+        w.click("schedule-inherit", cx);
+        w.render_frame(cx);
+        w.click("schedule-cancel", cx);
+        w.render_frame(cx);
+        assert!(labels(w).contains("1 participating"));
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(!root.path().join("checkin-crypto/crypto.key").exists());
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM checkin_records", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    owner.shutdown();
+}

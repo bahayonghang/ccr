@@ -287,6 +287,7 @@ impl CheckinView {
                         .child(message)
                 }))
                 .children(controls)
+                .child(self.schedule_action("schedule-batch", self.checked_ids.clone(), None, cx))
                 .child(semantics::ghost_button(
                     Button::new("checkin-unselect")
                         .label(text(cx, "Clear selection", "取消选择"))
@@ -309,18 +310,23 @@ impl CheckinView {
     ) -> gpui_kit::AnyElement {
         let scope = JobScope::Single(row.id.clone());
         let id = row.id.clone();
+        let key = account_control_id(&row.id);
         div()
             .flex()
             .items_center()
             .gap(px(4.))
             .child(
                 self.origin_control(
-                    &format!("more-{}", row.id),
+                    &format!("more-{key}"),
                     semantics::ghost_button(
-                        Button::new(format!("checkin-more-{}", row.id))
+                        Button::new(format!("checkin-more-{key}"))
                             .label(text(cx, "More", "更多"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_account_detail(&id, &format!("more-{id}"), cx)
+                                this.open_account_detail(
+                                    &id,
+                                    &format!("more-{}", account_control_id(&id)),
+                                    cx,
+                                )
                             })),
                         false,
                         false,
@@ -329,7 +335,7 @@ impl CheckinView {
                 ),
             )
             .child(self.job_button(
-                &format!("checkin-run-{}", row.id),
+                &format!("checkin-run-{key}"),
                 if row.today == ccr_checkin::record_manager::AccountDay::PendingConfirmation {
                     text(cx, "Verify status", "核实状态")
                 } else {
@@ -341,7 +347,7 @@ impl CheckinView {
                 cx,
             ))
             .child(self.job_button(
-                &format!("checkin-refresh-{}", row.id),
+                &format!("checkin-refresh-{key}"),
                 text(cx, "Balance", "刷新余额"),
                 JobAction::Balance,
                 scope,
