@@ -93,7 +93,10 @@ impl CheckinView {
             && self.navigation.target.starts_with("checkin-record-")
             && self.data().is_some()
             && self.history.waiting_for_records();
-        if self.navigation.pending && !self.busy && !self.operation.busy && !reading_page {
+        let panel = self.navigation.target == "job-toggle" && self.navigation.mounted.get();
+        if self.navigation.pending
+            && (panel || (!self.busy && !self.operation.busy && !reading_page))
+        {
             self.navigation.pending = false;
             if let Some(offset) = self.navigation.return_offset.take() {
                 self.scroll.set_offset(offset);
