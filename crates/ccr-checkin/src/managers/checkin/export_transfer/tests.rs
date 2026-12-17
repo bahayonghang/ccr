@@ -133,9 +133,10 @@ fn confirmed_import_checks_target_and_source_before_initializing_and_reports_bac
             .unwrap();
         Ok(DbAccess::Pool(pool))
     };
+    assert!(!crypto.join("crypto.key").exists());
     let result = apply(&session, &db, &crypto, false, open).unwrap();
     assert_eq!(result.counts.providers_imported, 1);
-    assert!(!crypto.join("crypto.key").exists());
+    assert!(crypto.join("crypto.key").is_file());
     assert!(!crypto.join("backups").exists());
     assert!(result.backup.is_none());
     let reviewed = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
@@ -976,7 +977,7 @@ fn new_api_legacy_cookie_ciphertext_is_checked_before_any_provider_write() {
 }
 
 #[test]
-fn new_api_provider_import_without_cookie_accounts_does_not_initialize_credentials() {
+fn new_api_legacy_preview_and_provider_only_mode_leave_key_initialization_to_confirmed_import() {
     let root = tempfile::tempdir().unwrap();
     let (pool, session) = two_provider_import(root.path());
     let manager = ExportManager::with_db(&session.root, DbAccess::Pool(pool));
@@ -984,12 +985,24 @@ fn new_api_provider_import_without_cookie_accounts_does_not_initialize_credentia
     let data = ExportData::new(vec![provider], vec![]);
     ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
         assert!(manager.preview_import(&data).is_ok());
-        let result = manager.import(data, &ImportOptions::default()).unwrap();
+        assert!(!session.root.exists());
+        let result = manager
+            .import(
+                data.clone(),
+                &ImportOptions {
+                    providers_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         assert_eq!(result.providers_imported, 1);
+        assert!(!session.root.exists());
+        let result = manager.import(data, &ImportOptions::default()).unwrap();
+        assert_eq!(result.providers_skipped, 1);
         Ok(())
     })
     .unwrap();
-    assert!(!session.root.exists());
+    assert!(session.root.join("crypto.key").is_file());
 }
 
 #[test]

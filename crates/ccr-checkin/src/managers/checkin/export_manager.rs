@@ -337,10 +337,10 @@ impl ExportManager {
             existing_key.as_ref().filter(|_| options.providers_only),
         )?;
 
-        // 在首笔站点写入前完成全部凭据核对和转换，仅在首次导入账户时初始化密钥。
+        // 在首笔站点写入前完成全部凭据核对和转换。空库确认完整导入时保留原初始化行为。
         let mut accounts_to_import = Vec::new();
         let mut need_reauth = 0;
-        if !options.providers_only && !data.accounts.is_empty() {
+        if !options.providers_only && (!data.accounts.is_empty() || existing_accounts.is_empty()) {
             let crypto = match existing_key {
                 Some(key) => key,
                 None => CryptoManager::new(&self.checkin_dir)

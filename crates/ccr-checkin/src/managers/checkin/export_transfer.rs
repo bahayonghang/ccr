@@ -665,25 +665,20 @@ impl ExportManager {
         session.reviewed_bytes().map_err(&uncommitted)?;
         session.recheck_key().map_err(&uncommitted)?;
         let key = match key {
-            Some(key) => Some(key),
-            None if validated.accounts.is_empty() => None,
-            None if session.key_revision.is_some() => Some(
+            Some(key) => key,
+            None if session.key_revision.is_some() => {
                 CryptoManager::load_existing(&self.checkin_dir)
-                    .map_err(|_| uncommitted(ExportError::ExistingKeyUnavailable))?,
-            ),
-            None => Some(
-                CryptoManager::new(&self.checkin_dir)
-                    .map_err(|error| match error {
-                        crate::CryptoError::DirectoryError(_)
-                        | crate::CryptoError::KeyWriteError(_) => {
-                            ExportError::Target(CompatibilityError::Storage(DbError::Io(
-                                "Cannot save device key".into(),
-                            )))
-                        }
-                        _ => ExportError::ExistingKeyUnavailable,
-                    })
-                    .map_err(&uncommitted)?,
-            ),
+                    .map_err(|_| uncommitted(ExportError::ExistingKeyUnavailable))?
+            }
+            None => CryptoManager::new(&self.checkin_dir)
+                .map_err(|error| match error {
+                    crate::CryptoError::DirectoryError(_)
+                    | crate::CryptoError::KeyWriteError(_) => ExportError::Target(
+                        CompatibilityError::Storage(DbError::Io("Cannot save device key".into())),
+                    ),
+                    _ => ExportError::ExistingKeyUnavailable,
+                })
+                .map_err(&uncommitted)?,
         };
         let mut counts = ImportResult::success("导入完成");
         let result = import_rows(
@@ -704,8 +699,6 @@ impl ExportManager {
                 &mut counts.accounts_skipped,
                 |conn, row| {
                     let encrypted = key
-                        .as_ref()
-                        .ok_or(ExportError::ExistingKeyUnavailable)?
                         .encrypt(row.cookies_json.expose())
                         .map_err(|error| ExportError::CryptoError(error.to_string()))?;
                     AccountManager::import_one(conn, Self::import_row(row, encrypted), overwrite)
@@ -713,12 +706,8 @@ impl ExportManager {
                 },
             )
         });
-        if let Some(key) = key {
-            if !key.still_current() {
-                return Err(uncommitted(ExportError::ExistingKeyUnavailable));
-            }
-        } else {
-            session.recheck_key().map_err(&uncommitted)?;
+        if !key.still_current() {
+            return Err(uncommitted(ExportError::ExistingKeyUnavailable));
         }
         if counts.providers_imported + counts.accounts_imported > 0
             && let (Some(snapshot), Some(digest)) = (&backup, &digest)
