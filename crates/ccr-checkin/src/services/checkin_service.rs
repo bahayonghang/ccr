@@ -21,7 +21,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod evidence;
 mod execution;
+use evidence::{Evidence, evidence, matching_user};
 #[cfg(test)]
 mod execution_tests;
 #[cfg(any(test, feature = "test-support"))]
@@ -363,23 +365,29 @@ fn is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool {
     !status.is_success() && has_cf_markers
 }
 
-/// 已签到消息关键词（与 PRD 契约一致的中英文变体清单，归一为 AlreadyCheckedIn）
-const ALREADY_CHECKED_IN_KEYWORDS: [&str; 7] = [
-    "已签到",
-    "已经签到",
-    "重复签到",
-    "签到过",
-    "already checked in",
-    "already signed in",
-    "already attended",
-];
-
-/// 判断签到响应消息是否表示「今日已签到」
+// 仅识别完整的肯定短语，不能把「尚未签到过」或条件句中的片段当作已签证据。
 fn is_already_checked_in_message(message: &str) -> bool {
-    let lower = message.to_lowercase();
-    ALREADY_CHECKED_IN_KEYWORDS
-        .iter()
-        .any(|keyword| lower.contains(keyword))
+    let lower = message
+        .trim()
+        .trim_end_matches(['!', '.', '！', '。'])
+        .to_lowercase();
+    let phrase = lower.as_str();
+    let zh = phrase.trim_start_matches(['您', '你']);
+    let zh = zh
+        .strip_prefix("今天")
+        .or_else(|| zh.strip_prefix("今日"))
+        .unwrap_or(zh);
+    let en = phrase
+        .strip_prefix("you have ")
+        .or_else(|| phrase.strip_prefix("you "))
+        .unwrap_or(phrase);
+    matches!(
+        zh.trim_end_matches('了'),
+        "已签到" | "已经签到" | "重复签到" | "请勿重复签到" | "签到过"
+    ) || matches!(
+        en.strip_suffix(" today").unwrap_or(en),
+        "already checked in" | "already signed in" | "already attended"
+    )
 }
 
 /// 签到 JSON 响应的统一判定结果
@@ -391,9 +399,14 @@ enum CheckinOutcome {
         reward: Option<String>,
     },
     /// 今日已签到（关键词归一，不计入失败）
-    AlreadyCheckedIn { message: String },
+    AlreadyCheckedIn {
+        message: String,
+    },
     /// 业务失败（消息进入 CheckinServiceError::Api 的 error_code 分类）
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
+    Unconfirmed,
 }
 
 /// `do_checkin` 的成功侧结果（status 仅为 Success / AlreadyCheckedIn；
@@ -411,12 +424,6 @@ struct CheckinSuccessOutcome {
 /// message 取 `message || msg || data`（字符串时）；
 /// 明确的重复签到提示兼容旧站点的 HTTP 400 响应，不能覆盖授权失败。
 fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value) -> CheckinOutcome {
-    let success = data["success"].as_bool() == Some(true)
-        || data["status"].as_str() == Some("success")
-        || data["ret"].as_i64() == Some(1)
-        || data["code"].as_i64() == Some(0)
-        || data["code"].as_i64() == Some(200);
-
     let message = data["message"]
         .as_str()
         .or(data["msg"].as_str())
@@ -424,23 +431,37 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
         .or(data["error"].as_str())
         .map(|s| s.to_string());
 
-    if matches!(status.as_u16(), 200..=299 | 400 | 409)
-        && !rejected_checkin_code(data)
-        && let Some(msg) = message.as_deref()
-        && is_already_checked_in_message(msg)
+    let failure = || CheckinOutcome::Failed {
+        message: message.clone().unwrap_or_else(|| "签到失败".to_string()),
+    };
+    if matches!(status.as_u16(), 401 | 403) {
+        return failure();
+    }
+    if status.is_server_error() || status.is_redirection() || status.as_u16() == 408 {
+        return CheckinOutcome::Unconfirmed;
+    }
+    let Ok(probe) = parse_user_info_probe(data) else {
+        return CheckinOutcome::Unconfirmed;
+    };
+    let duplicate = matches!(status.as_u16(), 200..=299 | 400 | 409)
+        && message
+            .as_deref()
+            .is_some_and(is_already_checked_in_message);
+    let signals = evidence(data, duplicate);
+    if duplicate {
+        return if signals == Evidence::Accepted && probe.checked_in_today != Some(false) {
+            CheckinOutcome::AlreadyCheckedIn {
+                message: message.unwrap_or_default(),
+            }
+        } else {
+            CheckinOutcome::Unconfirmed
+        };
+    }
+    if status.is_client_error() || signals == Evidence::Denied {
+        return failure();
+    }
+    if status.is_success() && signals == Evidence::Accepted && probe.checked_in_today != Some(false)
     {
-        return CheckinOutcome::AlreadyCheckedIn {
-            message: msg.to_string(),
-        };
-    }
-
-    if !status.is_success() || explicitly_denied(data) || rejected_checkin_code(data) {
-        return CheckinOutcome::Failed {
-            message: message.unwrap_or_else(|| "签到失败".to_string()),
-        };
-    }
-
-    if success {
         let reward = data["data"].as_object().and_then(|d| {
             if let Some(reward_str) = d.get("reward").and_then(|v| v.as_str()) {
                 Some(reward_str.to_string())
@@ -457,18 +478,8 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
             reward,
         }
     } else {
-        CheckinOutcome::Failed {
-            message: message.unwrap_or_else(|| "签到失败".to_string()),
-        }
+        CheckinOutcome::Unconfirmed
     }
-}
-
-// 明确的业务拒绝优先于附带的余额、奖励或兼容状态码。
-fn rejected_checkin_code(data: &serde_json::Value) -> bool {
-    data.get("ret").is_some_and(|v| v != 1 && v != "1")
-        || data
-            .get("code")
-            .is_some_and(|v| v != 0 && v != 200 && v != "0" && v != "200")
 }
 
 pub(super) fn explicitly_denied(data: &serde_json::Value) -> bool {
@@ -1044,26 +1055,15 @@ impl CheckinService {
             return Err(temporary());
         }
         let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
-        if !status.is_success()
-            || explicitly_denied(&json)
-            || rejected_checkin_code(&json)
-            || !json.is_object()
-        {
+        if !status.is_success() || evidence(&json, false) != Evidence::Accepted {
             let message = json["message"]
                 .as_str()
                 .or_else(|| json["msg"].as_str())
+                .or_else(|| json["error"].as_str())
                 .unwrap_or("Preflight denied");
             return Err(provider_response_error(status, message, &cookies));
         }
-        if let Some(id) = json.get("data").unwrap_or(&json).get("id")
-            && credentials.has_api_user()
-            && id
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| id.as_i64().map(|n| n.to_string()))
-                .as_deref()
-                != Some(credentials.api_user.as_str())
-        {
+        if !matching_user(&json, credentials) {
             return Err(CheckinServiceError::InvalidCredentials);
         }
         parse_user_info_probe(&json).map(Some)
@@ -1119,6 +1119,9 @@ impl CheckinService {
             message: "Check-in outcome unknown".into(),
         };
         if let Ok(data) = serde_json::from_str::<serde_json::Value>(&body) {
+            if !matches!(status.as_u16(), 401 | 403) && !matching_user(&data, credentials) {
+                return Err(unknown());
+            }
             return match interpret_checkin_json(status, &data) {
                 CheckinOutcome::Success { message, reward } => Ok(CheckinSuccessOutcome {
                     status: CheckinStatus::Success,
@@ -1130,17 +1133,10 @@ impl CheckinService {
                     message: safe_response_text(&message, &cookies),
                     reward: None,
                 }),
-                CheckinOutcome::Failed { message }
-                    if !status.is_server_error()
-                        && !status.is_redirection()
-                        && status.as_u16() != 408
-                        && (status.is_client_error()
-                            || explicitly_denied(&data)
-                            || rejected_checkin_code(&data)) =>
-                {
+                CheckinOutcome::Failed { message } => {
                     Err(provider_response_error(status, &message, &cookies))
                 }
-                CheckinOutcome::Failed { .. } => Err(unknown()),
+                CheckinOutcome::Unconfirmed => Err(unknown()),
             };
         }
         if is_waf_challenge(&body) {
@@ -1604,20 +1600,7 @@ impl CheckinService {
             .send_balance_request(&url, domain, &credentials, &cookie_string)
             .await?;
 
-        // 登录页、仅余额响应和其他用户的成功响应均不能确认此身份。
-        if !status.is_success() || is_waf_challenge(&body) || is_cf_challenge(status, &body) {
-            return Ok(false);
-        }
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
-            return Ok(false);
-        };
-        let user = &json["data"]["id"];
-        let id = user.as_u64().or_else(|| user.as_str()?.parse::<u64>().ok());
-        Ok(!explicitly_denied(&json)
-            && json["success"] == true
-            && id.is_some_and(|id| {
-                id > 0 && (!credentials.has_api_user() || credentials.api_user == id.to_string())
-            }))
+        Ok(Self::confirmed_user(status, &body, &credentials).is_some())
     }
 
     /// 使用已缓存的 WAF cookies 访问用户信息接口，验证 cookie 是否真实可用。
@@ -2258,6 +2241,15 @@ mod tests {
             CheckinService::with_loopback_fixture(dir.path().to_path_buf(), db, site).unwrap();
         for (body, expected) in [
             ("<html>Login</html>", false),
+            (r#"{"success":true,"id":8,"data":{"id":7}}"#, false),
+            (r#"{"success":true,"ret":0,"data":{"id":7}}"#, false),
+            (r#"{"success":true,"code":1,"data":{"id":7}}"#, false),
+            (r#"{"success":true,"data":{"code":504,"id":7}}"#, false),
+            (
+                r#"{"success":true,"data":{"id":7,"error":"denied"}}"#,
+                false,
+            ),
+            (r#"{"success":true,"id":7,"data":{"id":"7"}}"#, true),
             (r#"{"success":false,"data":{"id":7}}"#, false),
             (r#"{"success":true,"data":{"quota":50}}"#, false),
             (r#"{"success":true,"data":{"id":9}}"#, false),
@@ -2741,12 +2733,11 @@ mod tests {
             other => panic!("expected Failed, got {other:?}"),
         }
 
-        // 空对象：无成功标志 → 失败默认文案
-        let data = serde_json::json!({});
-        match interpret_checkin_json(reqwest::StatusCode::OK, &data) {
-            CheckinOutcome::Failed { message } => assert_eq!(message, "签到失败"),
-            other => panic!("expected Failed, got {other:?}"),
-        }
+        // 空对象也不能证明请求未生效。
+        assert_eq!(
+            interpret_checkin_json(reqwest::StatusCode::OK, &serde_json::json!({})),
+            CheckinOutcome::Unconfirmed
+        );
     }
 
     #[test]

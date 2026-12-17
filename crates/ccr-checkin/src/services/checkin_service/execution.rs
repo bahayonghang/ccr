@@ -195,10 +195,15 @@ impl CheckinService {
         };
         if probe.is_some_and(|p| p.checked_in_today == Some(true)) {
             let mut record = already();
-            record.id = pending.id;
+            record.id.clone_from(&pending.id);
             record.checked_in_at = pending.checked_in_at;
             record.balance_after = probe.as_ref().and_then(probe_remaining_usd);
-            save(&record, resolving)?;
+            if let Err(error) = save(&record, resolving) {
+                if resolving {
+                    return Ok(receipt(pending));
+                }
+                return Err(error);
+            }
             return Ok(receipt(record));
         }
         if resolving {

@@ -55,7 +55,7 @@ impl CheckinServiceError {
                     "cf_blocked"
                 } else if msg.contains("401")
                     || msg.contains("403")
-                    || msg.contains("Unauthorized")
+                    || msg.to_ascii_lowercase().contains("unauthorized")
                     || msg.contains("cookie")
                     || msg.contains("Cookie")
                     || msg.contains("token")
@@ -153,6 +153,7 @@ mod tests {
             "HTTP 401: 签到失败",
             "HTTP 403 Forbidden",
             "Unauthorized request",
+            "unauthorized",
             "cookie missing in request",
             "Cookie 无效",
             "token invalid",
