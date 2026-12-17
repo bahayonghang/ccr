@@ -54,7 +54,11 @@ reject its deletion and report the failure for that target.
 
 Network services use `reqwest` clients and proxy detection. Preserve explicit WAF/Cloudflare/cookie-expired error classification in `CheckinServiceError::error_code()`.
 
-A successful balance query commits its sample, the account's `last_balance_check_at` (the same instant), and retention cleanup in one transaction. If persistence fails, the previous snapshot and refresh time remain available together. Native batch jobs use that stored time for their 30-second window. A single explicit refresh can query immediately. Before dispatching each queued account, recheck its saved eligibility, provider identity and last successful sample. Pin the admitted provider for that request.
+A successful balance query commits its sample, the account's `last_balance_check_at` (the same instant), the matching low balance episode and retention cleanup in one transaction. If persistence fails, the previous snapshot and refresh time remain available together. Native single and batch queries skip successful refreshes aged at least zero and less than 30 seconds. Before dispatching each queued account, recheck its saved eligibility, provider identity and last successful sample. Pin the admitted provider for that request.
+
+Use `balance_policy` for independent sampling and account thresholds. The default interval is six hours with sampling disabled. Save reviewed identities only after confirmation. Claim a due cycle under the writer lock before dispatch. Recheck consent and identity before each request. Pause clears consent. The desktop owns the timer and shared operation admission.
+
+Arm a threshold only for future successful samples in its recognized unit. A lower balance starts or continues one episode. A value at or above the threshold clears it. Project the episode only with the latest usable sample for this identity, within the same 24-hour window as the overview. Reject conflicting or unknown explicit currencies and unsupported quota conversions. See `ccr-desktop/src/runtime/checkin/operations/balance_tests.rs`.
 
 Native check-in and balance jobs bind the reviewed account, creation time,
 enabled state, provider, encrypted cookie and API user to one opaque identity.
