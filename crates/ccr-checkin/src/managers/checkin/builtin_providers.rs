@@ -344,13 +344,17 @@ pub struct CatalogBinding {
     conflict: bool,
 }
 
+pub(super) fn normalized_base_url(url: &str) -> Option<reqwest::Url> {
+    reqwest::Url::parse(url.trim_end_matches('/')).ok()
+}
+
 impl CatalogBinding {
     /// Inspect the saved identity and address without modifying the provider.
     pub fn inspect(provider: &CheckinProvider) -> Self {
         let mut ids = Vec::new();
         let mut conflict = false;
         let derived_id = format!("builtin-{}", provider.name.to_lowercase());
-        let url = reqwest::Url::parse(provider.base_url.trim_end_matches('/')).ok();
+        let url = normalized_base_url(&provider.base_url);
         for entry in &get_providers_catalog().providers {
             let Some(config) = &entry.checkin else {
                 continue;
@@ -381,6 +385,10 @@ impl CatalogBinding {
     /// Any claim prevents adding a second copy of that catalog site.
     pub fn claims(&self, id: &str) -> bool {
         self.ids.iter().any(|saved| saved == id)
+    }
+
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        self.ids.iter().any(|id| other.claims(id))
     }
 
     /// Conflicting identities or addresses require review before enrollment.

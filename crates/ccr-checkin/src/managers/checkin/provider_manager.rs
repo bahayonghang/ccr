@@ -64,22 +64,31 @@ impl ProviderManager {
 
     /// Add one catalog site, rechecking all legacy aliases under the write lock.
     pub fn add_builtin(&self, id: &str) -> Result<()> {
-        use super::builtin_providers::{CatalogBinding, get_builtin_provider_by_id};
-        let provider = get_builtin_provider_by_id(id)
+        let provider = super::builtin_providers::get_builtin_provider_by_id(id)
             .ok_or_else(|| ProviderError::NotFound(id.to_owned()))?
             .to_checkin_provider();
+        self.add_distinct(&provider)
+    }
+
+    /// Add a site only if its identity and full base URL are both unclaimed.
+    pub fn add_distinct(&self, provider: &CheckinProvider) -> Result<()> {
+        use super::builtin_providers::{CatalogBinding, normalized_base_url};
+        let binding = CatalogBinding::inspect(provider);
+        let address = normalized_base_url(&provider.base_url);
         self.db.with_connection(|conn| {
             let tx = rusqlite::Transaction::new_unchecked(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
             )?;
-            if checkin_repo::get_all_providers(&tx)?
-                .iter()
-                .any(|row| CatalogBinding::inspect(row).claims(id))
-            {
-                return Ok(Err(ProviderError::AlreadyExists(id.to_owned())));
+            if checkin_repo::get_all_providers(&tx)?.iter().any(|row| {
+                row.id == provider.id
+                    || row.name == provider.name
+                    || (address.is_some() && normalized_base_url(&row.base_url) == address)
+                    || binding.overlaps(&CatalogBinding::inspect(row))
+            }) {
+                return Ok(Err(ProviderError::AlreadyExists(provider.id.clone())));
             }
-            checkin_repo::insert_provider(&tx, &provider)?;
+            checkin_repo::insert_provider(&tx, provider)?;
             tx.commit()?;
             Ok(Ok(()))
         })?

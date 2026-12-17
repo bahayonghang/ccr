@@ -502,6 +502,15 @@ fn service_for_provider(
     ))
 }
 
+fn provider_add_error(error: ccr_checkin::provider_manager::ProviderError) -> OperationError {
+    match error {
+        ccr_checkin::provider_manager::ProviderError::AlreadyExists(_) => {
+            OperationError::DuplicateProvider
+        }
+        _ => OperationError::Storage,
+    }
+}
+
 async fn execute(
     storage: &Storage,
     source: &ConfigSource,
@@ -531,17 +540,13 @@ async fn execute(
             Outcome::Extended
         }
         Operation::AddBuiltin(id) => {
-            use ccr_checkin::provider_manager::ProviderError;
-            providers.add_builtin(&id).map_err(|error| match error {
-                ProviderError::AlreadyExists(_) => OperationError::DuplicateProvider,
-                _ => OperationError::Storage,
-            })?;
+            providers.add_builtin(&id).map_err(provider_add_error)?;
             Outcome::Saved
         }
         Operation::AddProvider(request) => {
             providers
-                .create(request)
-                .map_err(|_| OperationError::Invalid)?;
+                .add_distinct(&request.into_provider())
+                .map_err(provider_add_error)?;
             Outcome::Saved
         }
         Operation::UpdateProvider(id, request) => {

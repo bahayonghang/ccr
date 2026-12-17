@@ -244,6 +244,43 @@ fn ignored_catalog_insert_is_not_reported_as_saved() {
 }
 
 #[test]
+fn custom_add_deduplicates_saved_urls_without_merging_distinct_deployments() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let first = run(
+        &services,
+        Operation::AddBuiltin("builtin-anyrouter".into()),
+        1,
+    );
+    assert_eq!(first.result, Some(Ok(Outcome::Saved)));
+    for (n, url, expected) in [
+        (
+            2,
+            "https://ANYROUTER.top:443///",
+            Err(OperationError::DuplicateProvider),
+        ),
+        (3, "https://anyrouter.top/tenant", Ok(Outcome::Saved)),
+        (
+            4,
+            "https://anyrouter.top/tenant/",
+            Err(OperationError::DuplicateProvider),
+        ),
+        (5, "https://anyrouter.top/other", Ok(Outcome::Saved)),
+    ] {
+        let mut request = provider(url);
+        request.name = format!("Tenant {n}");
+        assert_eq!(
+            run(&services, Operation::AddProvider(request), n).result,
+            Some(expected)
+        );
+    }
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    assert_eq!(checkin_repo::get_all_providers(&conn).unwrap().len(), 3);
+    runtime.shutdown();
+}
+
+#[test]
 fn explicit_builtin_add_recognizes_saved_identity_and_legacy_aliases() {
     for (name, url, saved_id) in [
         (
