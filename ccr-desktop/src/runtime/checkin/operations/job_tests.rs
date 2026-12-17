@@ -78,7 +78,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
     };
     run(
         &services,
-        Operation::UpdateAccount(ids["off"].clone(), toggle),
+        reviewed_edit(&services.source, &ids["off"], toggle, None),
         7,
     );
     assert_eq!(
@@ -126,7 +126,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
     assert!(!message.contains("private-echo") && !message.contains("fixture-secret"));
     let stored = services
         .checkin_records(&RecordQuery {
-            account: Some(ids["good"].clone()),
+            account: Some(record_target(&services, &ids["good"])),
             ..Default::default()
         })
         .unwrap()
@@ -355,6 +355,49 @@ fn documented_fixture_imports_via_preview_and_runs_the_marked_custom_provider() 
 }
 
 #[test]
+fn credentials_changed_after_service_admission_cannot_be_used_for_either_request() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let added = run(&services, Operation::AddProvider(provider(&base)), 1);
+    let site = &added.snapshot.as_ref().unwrap().providers[0].id;
+    run(&services, enroll(&services, account(site.clone())), 2);
+    let pending = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
+    let id = &pending.targets[0].id;
+    let owner = &services.checkin_operations;
+    let storage = owner.storage(&services.source).unwrap();
+    let (service, _) = service_for_account(&storage, &services.source, owner, id).unwrap();
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "UPDATE checkin_accounts SET api_user='changed',cookies_json_encrypted='unreadable'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        pending.revalidate(&services.source),
+        Err(OperationError::TargetsChanged)
+    );
+    let network = tokio::runtime::Runtime::new().unwrap();
+    network.block_on(async {
+        assert!(matches!(
+            service.checkin(id).await,
+            Err(ccr_checkin::CheckinServiceError::Account(_))
+        ));
+        assert!(matches!(
+            service.query_balance(id).await,
+            Err(ccr_checkin::CheckinServiceError::Account(_))
+        ));
+    });
+    assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    assert!(checkin_repo::get_all_records(&db, 1).unwrap().is_empty());
+    runtime.shutdown();
+}
+
+#[test]
 fn queued_balance_items_recheck_changes_from_another_client_before_sending() {
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();
@@ -383,7 +426,7 @@ fn queued_balance_items_recheck_changes_from_another_client_before_sending() {
     });
     let added = run(&services, Operation::AddProvider(provider(&base)), 1);
     let provider_id = &added.snapshot.as_ref().unwrap().providers[0].id;
-    for name in ["one", "two", "three"] {
+    for name in ["one", "two", "three", "four", "five"] {
         let mut request = account(provider_id.clone());
         request.name = name.into();
         assert_eq!(
@@ -394,6 +437,9 @@ fn queued_balance_items_recheck_changes_from_another_client_before_sending() {
     let job = plan(&services, JobAction::Balance, JobScope::AllEnabled);
     let disabled = job.targets[1].id.clone();
     let refreshed = job.targets[2].id.clone();
+    let changed_cookie = job.targets[3].id.clone();
+    let changed_user = job.targets[4].id.clone();
+    let in_flight = job.targets[0].id.clone();
     services.start_checkin(key(3), Operation::Job(job)).unwrap();
     reached.recv_timeout(Duration::from_secs(5)).unwrap();
     let connection = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
@@ -404,6 +450,18 @@ fn queued_balance_items_recheck_changes_from_another_client_before_sending() {
         )
         .unwrap();
     let sample = BalanceSnapshot::new(refreshed.clone(), 10., 2., 8., "USD".into());
+    connection
+        .execute(
+            "UPDATE checkin_accounts SET cookies_json_encrypted='changed' WHERE id=?1",
+            [&changed_cookie],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE checkin_accounts SET api_user='another' WHERE id IN (?1,?2)",
+            [&changed_user, &in_flight],
+        )
+        .unwrap();
     let tx = connection.unchecked_transaction().unwrap();
     checkin_repo::insert_balance(&tx, &sample).unwrap();
     tx.execute(
@@ -429,6 +487,15 @@ fn queued_balance_items_recheck_changes_from_another_client_before_sending() {
         Some(OperationError::TargetsChanged)
     );
     assert_eq!(results.items[2].status, JobStatus::Recent);
+    for item in &results.items[3..] {
+        assert_eq!(item.admission_error, Some(OperationError::TargetsChanged));
+    }
+    assert_eq!(results.items[0].status, JobStatus::Failed);
+    assert!(
+        checkin_repo::get_latest_balance(&connection, &in_flight)
+            .unwrap()
+            .is_none()
+    );
     server.abort();
     runtime.shutdown();
 }
@@ -439,6 +506,14 @@ fn selected_balance_limit_counts_only_eligible_existing_accounts() {
     for i in 0..1001 {
         let id = i.to_string();
         data.accounts.push(CheckinAccountRow {
+            today: ccr_checkin::record_manager::AccountDay::Unknown,
+            version: AccountVersion::capture(
+                &CheckinAccount::new("p".into(), id.clone(), String::new(), String::new()),
+                None,
+            ),
+            profile: Default::default(),
+            created: Default::default(),
+            provider_created: None,
             id: id.clone(),
             name: id,
             provider_id: "p".into(),

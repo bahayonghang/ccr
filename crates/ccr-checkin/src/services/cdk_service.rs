@@ -96,11 +96,18 @@ pub struct CdkService {
     client: Client,
 }
 
+// 仅供核对本次执行的结果，保持公共充值返回值兼容。
+#[derive(Serialize)]
+pub(super) struct CdkRun {
+    #[serde(flatten)]
+    result: CdkTopupResult,
+    spin_attempted: bool,
+}
+
 impl CdkService {
     /// 创建新的 CDK 服务实例
     pub fn new(proxy_url: Option<String>) -> Self {
-        let mut client_builder = Client::builder()
-            .timeout(Duration::from_secs(30))
+        let mut client_builder = super::checkin_service::provider_client_builder()
             .cookie_store(true)
             .user_agent(DEFAULT_USER_AGENT)
             .no_proxy();
@@ -130,7 +137,26 @@ impl CdkService {
         topup_cookies: &HashMap<String, String>,
         topup_api_user: &str,
     ) -> CdkTopupResult {
-        match cdk_type {
+        self.fetch_observed(
+            cdk_type,
+            extra_config,
+            topup_url,
+            topup_cookies,
+            topup_api_user,
+        )
+        .await
+        .result
+    }
+
+    pub(super) async fn fetch_observed(
+        &self,
+        cdk_type: &str,
+        extra_config: &CdkExtraConfig,
+        topup_url: Option<&str>,
+        topup_cookies: &HashMap<String, String>,
+        topup_api_user: &str,
+    ) -> CdkRun {
+        let result = match cdk_type {
             "runawaytime" => {
                 self.process_runawaytime(extra_config, topup_url, topup_cookies, topup_api_user)
                     .await
@@ -139,7 +165,7 @@ impl CdkService {
                 self.process_b4u(extra_config, topup_url, topup_cookies, topup_api_user)
                     .await
             }
-            "x666" => self.process_x666(extra_config).await,
+            "x666" => return self.process_x666(extra_config, "https://up.x666.me").await,
             _ => CdkTopupResult {
                 cdk_type: cdk_type.to_string(),
                 success: false,
@@ -149,6 +175,10 @@ impl CdkService {
                 failed_codes: vec![],
                 direct_reward: None,
             },
+        };
+        CdkRun {
+            result,
+            spin_attempted: false,
         }
     }
 
@@ -199,20 +229,20 @@ impl CdkService {
         // Step 1: 签到获取 CDK
         match self.runawaytime_checkin(&fuli_cookies).await {
             Ok(Some(code)) => {
-                info!("[RunAnytime] Checkin CDK: {}", code);
+                info!("[RunAnytime] Check-in code received");
                 all_codes.push(code);
             }
             Ok(None) => debug!("[RunAnytime] Checkin: already checked in or no code"),
-            Err(e) => warn!("[RunAnytime] Checkin failed: {}", e),
+            Err(_) => warn!("[RunAnytime] Check-in failed"),
         }
 
         // Step 2: 大转盘获取 CDK
         match self.runawaytime_wheel_spin(&fuli_cookies).await {
             Ok(codes) => {
-                info!("[RunAnytime] Wheel CDKs: {:?}", codes);
+                info!(count = codes.len(), "[RunAnytime] Wheel codes received");
                 all_codes.extend(codes);
             }
-            Err(e) => warn!("[RunAnytime] Wheel spin failed: {}", e),
+            Err(_) => warn!("[RunAnytime] Wheel spin failed"),
         }
 
         if all_codes.is_empty() {
@@ -362,8 +392,8 @@ impl CdkService {
                         }
                     }
                 }
-                Err(e) => {
-                    warn!("[RunAnytime] Wheel spin {} failed: {}", i + 1, e);
+                Err(_) => {
+                    warn!("[RunAnytime] Wheel spin {} failed", i + 1);
                 }
             }
 
@@ -474,8 +504,8 @@ impl CdkService {
 
         let remaining = match self.b4u_check_remaining(&cookie_str, base).await {
             Ok(n) => n,
-            Err(e) => {
-                warn!("[B4U] Failed to check remaining draws: {}", e);
+            Err(_) => {
+                warn!("[B4U] Failed to check remaining draws");
                 1 // 默认尝试 1 次
             }
         };
@@ -487,11 +517,11 @@ impl CdkService {
 
             match self.b4u_draw_once(&cookie_str, base).await {
                 Ok(Some(code)) => {
-                    info!("[B4U] Got CDK: {}", code);
+                    info!("[B4U] Code received");
                     codes.push(code);
                 }
                 Ok(None) => debug!("[B4U] Draw {}: no code (thank you prize)", i + 1),
-                Err(e) => warn!("[B4U] Draw {} failed: {}", i + 1, e),
+                Err(_) => warn!("[B4U] Draw {} failed", i + 1),
             }
 
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -583,23 +613,33 @@ impl CdkService {
     // ═══════════════════════════════════════════════════════════
 
     /// x666 流程: 抽奖 → 奖励直接到账 (无需 topup)
-    async fn process_x666(&self, extra_config: &CdkExtraConfig) -> CdkTopupResult {
+    async fn process_x666(&self, extra_config: &CdkExtraConfig, base: &str) -> CdkRun {
+        let outcome = |spin_attempted: bool,
+                       success: bool,
+                       message: String,
+                       direct_reward: Option<String>| CdkRun {
+            spin_attempted,
+            result: CdkTopupResult {
+                cdk_type: "x666".into(),
+                success,
+                message,
+                codes_found: vec![],
+                codes_redeemed: 0,
+                failed_codes: vec![],
+                direct_reward,
+            },
+        };
         let access_token = match &extra_config.x666_access_token {
             Some(t) if !t.is_empty() => t.clone(),
             _ => {
-                return CdkTopupResult {
-                    cdk_type: "x666".to_string(),
-                    success: false,
-                    message: "Missing x666 access_token in extra_config".to_string(),
-                    codes_found: vec![],
-                    codes_redeemed: 0,
-                    failed_codes: vec![],
-                    direct_reward: None,
-                };
+                return outcome(
+                    false,
+                    false,
+                    "Missing x666 access_token in extra_config".into(),
+                    None,
+                );
             }
         };
-
-        let base = "https://up.x666.me";
 
         // Step 1: 检查是否已抽奖
         let check_result = self
@@ -622,20 +662,12 @@ impl CdkService {
                         .unwrap_or(false);
 
                     if already_done {
-                        return CdkTopupResult {
-                            cdk_type: "x666".to_string(),
-                            success: true,
-                            message: "Already spun today".to_string(),
-                            codes_found: vec![],
-                            codes_redeemed: 0,
-                            failed_codes: vec![],
-                            direct_reward: None,
-                        };
+                        return outcome(false, true, "Already spun today".into(), None);
                     }
                 }
             }
-            Err(e) => {
-                warn!("[x666] Status check failed (continuing): {}", e);
+            Err(_) => {
+                warn!("[x666] Status check failed (continuing)");
             }
         }
 
@@ -655,62 +687,18 @@ impl CdkService {
                 let body = response.text().await.unwrap_or_default();
 
                 if !status.is_success() {
-                    return CdkTopupResult {
-                        cdk_type: "x666".to_string(),
-                        success: false,
-                        message: format!("Spin failed: {} - {}", status, body),
-                        codes_found: vec![],
-                        codes_redeemed: 0,
-                        failed_codes: vec![],
-                        direct_reward: None,
-                    };
+                    return outcome(true, false, format!("Spin failed: {status}"), None);
                 }
 
-                // 解析奖励
-                let reward = if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
-                    let reward_str = json
-                        .get("reward")
-                        .or_else(|| json.get("data").and_then(|d| d.get("reward")))
-                        .or_else(|| json.get("prize"))
-                        .map(|v| {
-                            if let Some(s) = v.as_str() {
-                                s.to_string()
-                            } else {
-                                v.to_string()
-                            }
-                        });
-
-                    let msg = json
-                        .get("message")
-                        .or_else(|| json.get("msg"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Spin completed");
-
-                    info!("[x666] Spin result: {} (reward: {:?})", msg, reward_str);
-                    reward_str
+                let reward = spin_reward(&body);
+                let message = if reward.is_some() {
+                    "Reward confirmed"
                 } else {
-                    Some(body.clone())
+                    "Reward unconfirmed"
                 };
-
-                CdkTopupResult {
-                    cdk_type: "x666".to_string(),
-                    success: true,
-                    message: "Spin completed, reward credited to account".to_string(),
-                    codes_found: vec![],
-                    codes_redeemed: 0,
-                    failed_codes: vec![],
-                    direct_reward: reward,
-                }
+                outcome(true, reward.is_some(), message.into(), reward)
             }
-            Err(e) => CdkTopupResult {
-                cdk_type: "x666".to_string(),
-                success: false,
-                message: format!("Spin request failed: {}", e),
-                codes_found: vec![],
-                codes_redeemed: 0,
-                failed_codes: vec![],
-                direct_reward: None,
-            },
+            Err(e) => outcome(!e.is_builder(), false, "Spin request failed".into(), None),
         }
     }
 
@@ -732,18 +720,18 @@ impl CdkService {
         for code in codes {
             match self.topup_single(topup_url, code, cookies, api_user).await {
                 Ok(true) => {
-                    info!("[Topup] Code {} redeemed successfully", code);
+                    info!("[Topup] Code redeemed successfully");
                     redeemed += 1;
                 }
                 Ok(false) => {
-                    warn!("[Topup] Code {} already used or invalid", code);
+                    warn!("[Topup] Code already used or invalid");
                     failed.push(CdkRedeemError {
                         code: code.clone(),
                         error: "Code already used or invalid".to_string(),
                     });
                 }
                 Err(e) => {
-                    warn!("[Topup] Code {} failed: {}", code, e);
+                    warn!("[Topup] Code redemption failed");
                     failed.push(CdkRedeemError {
                         code: code.clone(),
                         error: e.to_string(),
@@ -792,7 +780,7 @@ impl CdkService {
         let status = response.status();
         let response_body = response.text().await.unwrap_or_default();
 
-        debug!("[Topup] Response: {} - {}", status, response_body);
+        debug!("[Topup] Response: {}", status);
 
         if !status.is_success() {
             return Err(CdkError::TopupFailed(format!(
@@ -801,33 +789,12 @@ impl CdkService {
             )));
         }
 
-        // 解析响应
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&response_body) {
-            let success = json
-                .get("success")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-                || json.get("code").and_then(|v| v.as_i64()) == Some(0)
-                || json.get("code").and_then(|v| v.as_i64()) == Some(200)
-                || json
-                    .get("status")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-
-            if !success {
-                let msg = json
-                    .get("message")
-                    .or_else(|| json.get("msg"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Unknown error");
-                return Err(CdkError::TopupFailed(msg.to_string()));
-            }
-
-            return Ok(true);
+        // HTTP 200 也可能是登录页。优先使用明确的业务结果。
+        if confirmed_topup(&response_body) {
+            Ok(true)
+        } else {
+            Err(CdkError::TopupFailed("Redemption unconfirmed".into()))
         }
-
-        // 非 JSON 响应，按 HTTP 状态码判断
-        Ok(status.is_success())
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -888,6 +855,24 @@ impl CdkService {
 // ═══════════════════════════════════════════════════════════
 
 /// Cookie HashMap → header string
+fn spin_reward(body: &str) -> Option<String> {
+    let json = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    if super::checkin_service::explicitly_denied(&json) {
+        return None;
+    }
+    let reward = json
+        .get("reward")
+        .or_else(|| json["data"].get("reward"))
+        .or_else(|| json.get("prize"))?;
+    let value = reward
+        .as_str()
+        .map_or_else(|| reward.to_string(), str::to_owned);
+    value
+        .parse::<f64>()
+        .is_ok_and(|amount| amount.is_finite() && amount > 0.0)
+        .then_some(value)
+}
+
 fn cookie_header_string(cookies: &HashMap<String, String>) -> String {
     cookies
         .iter()
@@ -896,10 +881,135 @@ fn cookie_header_string(cookies: &HashMap<String, String>) -> String {
         .join("; ")
 }
 
+pub(super) fn confirmed_topup(body: &str) -> bool {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    if super::checkin_service::explicitly_denied(&json) {
+        return false;
+    }
+    json["success"]
+        .as_bool()
+        .or_else(|| json["status"].as_bool())
+        .unwrap_or_else(|| matches!(json["code"].as_i64(), Some(0 | 200)))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn topup_never_replays_another_sites_request_or_counts_a_login_page() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let destination = target.local_addr().unwrap();
+        for (status, body) in [
+            (
+                format!("307 Temporary Redirect\r\nLocation: http://{destination}/other"),
+                "",
+            ),
+            ("200 OK".into(), "<html>login</html>"),
+            ("200 OK".into(), r#"{"success":false,"code":200}"#),
+        ] {
+            let source = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/topup", source.local_addr().unwrap());
+            let responder = std::thread::spawn(move || {
+                let (mut stream, _) = source.accept().unwrap();
+                let mut headers = [0; 2048];
+                assert!(stream.read(&mut headers).unwrap() > 0);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let result = CdkService::new(None)
+                .topup_single(&url, "fixture", &HashMap::new(), "1")
+                .await;
+            responder.join().unwrap();
+            target.set_nonblocking(true).unwrap();
+            assert_eq!(
+                target.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            assert!(!matches!(result, Ok(true)));
+        }
+    }
+
+    #[test]
+    fn spin_only_confirms_a_positive_accepted_reward() {
+        for body in [
+            r#"{"success":false,"reward":1}"#,
+            r#"{"code":403,"data":{"reward":2}}"#,
+            r#"{"reward":0}"#,
+            r#"{"reward":"-1"}"#,
+        ] {
+            assert!(spin_reward(body).is_none());
+        }
+        assert_eq!(
+            spin_reward(r#"{"success":true,"data":{"reward":1}}"#).as_deref(),
+            Some("1")
+        );
+    }
+
+    #[tokio::test]
+    async fn x666_spin_denial_supersedes_success_but_status_only_does_not() {
+        use crate::protocol::{Capability, ProviderAction, ProviderCapabilities};
+        use crate::services::cdk_recharge::redemption_observation;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let extra = CdkExtraConfig::from_json(r#"{"x666_access_token":"fixture"}"#);
+        let service = CdkService::new(None);
+        let mut capabilities = ProviderCapabilities {
+            cdk: Capability::Declared,
+            ..Default::default()
+        };
+        let success = ("200 OK", r#"{"success":true,"reward":1}"#);
+        let denied = ("200 OK", r#"{"success":false,"reward":1}"#);
+        for (spin, expected) in [
+            (Some(success), Capability::Verified),
+            (None, Capability::Verified),
+            (Some(denied), Capability::Failed),
+            (Some(success), Capability::Verified),
+            (Some(("403 Forbidden", success.1)), Capability::Failed),
+            (Some(success), Capability::Verified),
+            (Some(("", "")), Capability::Failed),
+        ] {
+            let respond = async {
+                let status = if spin.is_none() {
+                    r#"{"has_spun":true}"#
+                } else {
+                    r#"{"has_spun":false}"#
+                };
+                let mut replies = vec![("GET /api/checkin/status ", "200 OK", status)];
+                if let Some((code, body)) = spin {
+                    replies.push(("POST /api/checkin/spin ", code, body));
+                }
+                for (path, code, body) in replies {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buf = [0; 2048];
+                    let count = stream.read(&mut buf).await.unwrap();
+                    assert!(buf[..count].starts_with(path.as_bytes()));
+                    if !code.is_empty() {
+                        stream.write_all(format!("HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                    }
+                }
+            };
+            let (result, ()) = tokio::join!(service.process_x666(&extra, &base), respond);
+            let value = serde_json::to_value(result).unwrap();
+            let observed = redemption_observation(&value);
+            if let Some(success) = observed {
+                capabilities.observe(ProviderAction::Cdk, success);
+            }
+            assert_eq!(capabilities.cdk, expected);
+            assert_eq!(observed.is_some(), spin.is_some());
+        }
+    }
 
     #[test]
     fn test_cdk_extra_config_parse() {

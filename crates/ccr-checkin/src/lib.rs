@@ -5,6 +5,7 @@
 pub mod core;
 pub mod managers;
 pub mod overview;
+pub mod protocol;
 pub mod services;
 
 pub mod models {

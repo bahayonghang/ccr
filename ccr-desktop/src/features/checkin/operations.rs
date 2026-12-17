@@ -2,6 +2,7 @@ use super::*;
 use crate::runtime::checkin::{
     EnrollmentTarget, ExtendedCommand, ExtendedReport, Operation, OperationError, Outcome,
 };
+use ccr_checkin::{AccountProfile, protocol::ProviderTemplate};
 use ccr_core::Secret;
 use ccr_db::models::checkin::{
     CheckinStatus, CreateAccountRequest, CreateProviderRequest, UpdateAccountRequest,
@@ -15,7 +16,7 @@ use gpui_kit::{AppContext, Entity};
 use std::sync::Arc;
 
 pub(super) enum EditorKind {
-    Provider(Option<String>),
+    Provider(Option<EnrollmentTarget>),
     Account(String),
     AddAccount(EnrollmentTarget),
 }
@@ -24,8 +25,12 @@ pub(super) struct Editor {
     pub(super) fields: Vec<Entity<InputState>>,
     pub(super) initial_name: Option<String>,
     pub(super) reviewed_site: Option<EnrollmentTarget>,
+    pub(super) initial_account: Option<CheckinAccountRow>,
+    show_profile: bool,
     initial_enabled: bool,
     enabled: bool,
+    pub(super) template: Option<ProviderTemplate>,
+    pub(super) advanced_provider: bool,
     pub(super) credentials: super::credentials::CredentialRead,
 }
 pub(super) fn status(cx: &App, value: CheckinStatus) -> &'static str {
@@ -45,6 +50,14 @@ pub(super) fn status(cx: &App, value: CheckinStatus) -> &'static str {
     }
 }
 pub(super) fn warning(id: &'static str, message: &'static str) -> gpui_kit::AnyElement {
+    feedback(id, message, false)
+}
+
+pub(super) fn feedback(
+    id: &'static str,
+    message: &'static str,
+    success: bool,
+) -> gpui_kit::AnyElement {
     use gpui_kit::component::{Icon, IconName};
     div()
         .id(id)
@@ -58,7 +71,14 @@ pub(super) fn warning(id: &'static str, message: &'static str) -> gpui_kit::AnyE
                 .id(format!("{id}-icon"))
                 .test_support()
                 .flex_shrink_0()
-                .child(Icon::new(IconName::TriangleAlert).size(px(theme::NAV_ICON_SIZE))),
+                .child(
+                    Icon::new(if success {
+                        IconName::Info
+                    } else {
+                        IconName::TriangleAlert
+                    })
+                    .size(px(theme::NAV_ICON_SIZE)),
+                ),
         )
         .child(div().min_w_0().child(message))
         .into_any_element()
@@ -70,6 +90,11 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             cx,
             "The accounts or providers changed. Review the targets again.",
             "账户或提供商已变化，请重新核对操作对象。",
+        ),
+        OperationError::ExportFailed => text(
+            cx,
+            "Could not export. Choose a new file in a writable folder and check disk space.",
+            "导出失败。请在有写入权限的目录选择新文件，并检查剩余空间。",
         ),
         OperationError::ExportDestinationExists => text(
             cx,
@@ -86,10 +111,30 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             "Import rejected: encrypted cookies require the matching existing key, or a source with readable cookies. Existing credentials were retained.",
             "导入被拒绝：加密 Cookies 需要匹配的既有密钥，或使用可解密的来源；已有凭据已保留。",
         ),
+        OperationError::ImportAssociation => text(
+            cx,
+            "Import blocked. Include a site for each account. Existing accounts must keep their site and user ID. Check request paths, authentication and cached credentials.",
+            "导入已阻止。每个账户需要来源站点，已有账户不能改绑站点或用户 ID。请核对站点地址、请求路径、认证方式和缓存凭据。",
+        ),
+        OperationError::NoBackup => text(
+            cx,
+            "No import to undo. A first-time import has no previous database.",
+            "没有可撤销的导入。首次建库没有旧库备份。",
+        ),
+        OperationError::RestoreConflict => text(
+            cx,
+            "Recovery stopped. Check the backup, changed configuration or new account history and site cache. No rows restored.",
+            "恢复已停止。请检查备份、配置变更、新增流水或站点缓存。未恢复任何记录。",
+        ),
+        OperationError::PickerUnavailable => text(
+            cx,
+            "File picker unavailable. Enter an absolute file path below.",
+            "文件选择器不可用，请手动输入绝对路径。",
+        ),
         OperationError::ImportConflict => text(
             cx,
-            "Import source or local configuration changed. Preview again before importing.",
-            "导入来源或本地配置已变化，请重新预览后导入。",
+            "Source, key or local configuration changed. Preview again before importing.",
+            "来源、密钥或本地配置已变化，请重新预览后导入。",
         ),
         OperationError::ImportInvalid => text(
             cx,
@@ -148,8 +193,23 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
         ),
         OperationError::ProviderInUse => text(
             cx,
-            "Delete the provider's accounts first.",
-            "请先删除此提供商关联的账户。",
+            "Linked accounts block deletion and endpoint changes. Add a separate site to change destinations.",
+            "关联账户阻止删除或更改请求目标。更换地址请另建站点。",
+        ),
+        OperationError::ProviderUnavailable => text(
+            cx,
+            "This operation is unavailable for the selected provider. Check the protocol and enabled state.",
+            "此站点暂不支持该操作，请核对协议和启停状态。",
+        ),
+        OperationError::CdkConfiguration => text(
+            cx,
+            "Check the CDK credentials and redemption method for this provider.",
+            "请检查该提供商的 CDK 凭据和兑换方式。",
+        ),
+        OperationError::VerificationCookies => text(
+            cx,
+            "Use only the listed challenge cookies. Do not include session credentials.",
+            "请只填写列出的验证 Cookie，不要包含会话凭据。",
         ),
         OperationError::Network => text(
             cx,
@@ -231,6 +291,7 @@ impl CheckinView {
         if let Err(value) = self.services.start_checkin(key, operation) {
             let mut state = (*self.operation).clone();
             state.result = Some(Err(value));
+            state.extended = None;
             self.operation = Arc::new(state);
         } else {
             if is_job {
@@ -244,25 +305,20 @@ impl CheckinView {
         if self.operation.busy {
             return;
         }
-        let count = match kind {
-            EditorKind::Provider(_) => 7,
-            EditorKind::Account(_) | EditorKind::AddAccount(_) => 4,
-        };
+        self.scroll.set_offset(Default::default());
+        let provider = matches!(kind, EditorKind::Provider(_));
+        let mut initial_account = None;
         let mut account_name = None;
         let mut reviewed_site = None;
         let mut enabled = true;
         match &kind {
-            EditorKind::Provider(Some(id)) => {
-                if let Some(p) = self
-                    .data()
-                    .and_then(|s| s.providers.iter().find(|p| &p.id == id))
-                {
-                    enabled = p.enabled;
-                }
+            EditorKind::Provider(Some(target)) => {
+                enabled = target.enabled;
             }
             EditorKind::Account(id) => {
                 if let Some(a) = self.rows().iter().find(|a| &a.id == id) {
                     account_name = Some(a.name.clone());
+                    initial_account = Some(a.clone());
                     enabled = a.enabled;
                     reviewed_site = self
                         .data()
@@ -276,14 +332,30 @@ impl CheckinView {
             kind,
             reviewed_site,
             enabled,
+            template: None,
+            advanced_provider: false,
             initial_enabled: enabled,
             credentials: super::credentials::CredentialRead::default(),
             initial_name: account_name.clone(),
-            fields: (0..count)
+            fields: (0..7)
                 .map(|index| {
-                    cx.new(|cx| InputState::new(window, cx).masked(count == 4 && index != 0))
+                    let field = cx.new(|cx| {
+                        InputState::new(window, cx).masked(!provider && (1..=3).contains(&index))
+                    });
+                    if let Some(row) = &initial_account {
+                        let value = match index {
+                            4 => row.profile.note.clone(),
+                            5 => row.profile.group.clone(),
+                            6 => row.profile.tags.join(", "),
+                            _ => return field,
+                        };
+                        field.update(cx, |state, cx| state.set_value(value, window, cx));
+                    }
+                    field
                 })
                 .collect(),
+            initial_account,
+            show_profile: false,
         });
         if let Some(field) = self
             .editor
@@ -302,7 +374,7 @@ impl CheckinView {
     }
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
-        if editor.credentials.loading {
+        if editor.credentials.loading || self.provider_review_pending(editor) {
             return;
         }
         let cookies = if !matches!(editor.kind, EditorKind::Provider(_)) {
@@ -325,20 +397,10 @@ impl CheckinView {
             (!field.is_empty()).then_some(field)
         };
         let enabled = (editor.enabled != editor.initial_enabled).then_some(editor.enabled);
+        let profile = || AccountProfile::from_fields(&value(4), &value(5), &value(6));
         let operation = match &editor.kind {
-            EditorKind::Provider(None) => Operation::AddProvider(CreateProviderRequest {
-                name: value(0),
-                base_url: value(1),
-                checkin_path: optional(2),
-                balance_path: optional(3),
-                user_info_path: optional(4),
-                auth_header: optional(5),
-                auth_prefix: optional(6),
-                builtin_id: None,
-            }),
-            EditorKind::Provider(Some(id)) => Operation::UpdateProvider(
-                id.clone(),
-                UpdateProviderRequest {
+            EditorKind::Provider(target) => {
+                let mut request = UpdateProviderRequest {
                     name: optional(0),
                     base_url: optional(1),
                     checkin_path: optional(2),
@@ -347,19 +409,40 @@ impl CheckinView {
                     auth_header: optional(5),
                     auth_prefix: optional(6),
                     enabled,
-                },
-            ),
+                };
+                if let Some(template) = editor.template {
+                    template.apply(&mut request);
+                }
+                if let Some(target) = target {
+                    Operation::UpdateProvider(
+                        target.clone(),
+                        Box::new(request),
+                        self.linked_accounts(editor),
+                    )
+                } else {
+                    Operation::AddProvider(CreateProviderRequest {
+                        name: value(0),
+                        base_url: value(1),
+                        checkin_path: request.checkin_path,
+                        balance_path: request.balance_path,
+                        user_info_path: request.user_info_path,
+                        auth_header: request.auth_header,
+                        auth_prefix: request.auth_prefix,
+                        builtin_id: None,
+                    })
+                }
+            }
             EditorKind::AddAccount(target) => Operation::AddAccount(
                 CreateAccountRequest {
                     provider_id: target.id.clone(),
                     name: value(0),
                     cookies_json: cookies.unwrap_or_else(|| Secret::new("")),
                     api_user: value(2),
-                    extra_config: "{}".into(),
+                    extra_config: profile().initial_config(),
                 },
                 target.clone(),
             ),
-            EditorKind::Account(id) => {
+            EditorKind::Account(_) => {
                 let request = UpdateAccountRequest {
                     name: optional(0).filter(|name| Some(name) != editor.initial_name.as_ref()),
                     cookies_json: cookies,
@@ -367,14 +450,39 @@ impl CheckinView {
                     enabled,
                     extra_config: None,
                 };
-                if request.cookies_json.is_some() || request.api_user.is_some() {
+                let Some(initial) = &editor.initial_account else {
+                    return;
+                };
+                let mut next = profile();
+                // 仅规范化改过的输入，保留旧备注的空格和含逗号的单个标签。
+                if value(4) == initial.profile.note {
+                    next.note.clone_from(&initial.profile.note);
+                }
+                if value(5) == initial.profile.group {
+                    next.group.clone_from(&initial.profile.group);
+                }
+                if value(6) == initial.profile.tags.join(", ") {
+                    next.tags.clone_from(&initial.profile.tags);
+                }
+                let revision = if self.tab == CheckinTab::Records
+                    || request.cookies_json.is_some()
+                    || request.api_user.is_some()
+                {
                     let Some(revision) = &editor.credentials.revision else {
                         return;
                     };
-                    Operation::EditCredentials(id.clone(), request, revision.clone())
+                    Some(revision.clone())
                 } else {
-                    Operation::UpdateAccount(id.clone(), request)
-                }
+                    None
+                };
+                Operation::EditAccount(
+                    request,
+                    Box::new(crate::runtime::checkin::AccountReview {
+                        initial: initial.clone(),
+                        revision,
+                        profile: (next != initial.profile).then_some(next),
+                    }),
+                )
             }
         };
         self.start(operation, cx);
@@ -382,11 +490,18 @@ impl CheckinView {
     pub(super) fn render_operation_result(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locked = self.operation.busy;
         let mut section = div().flex_shrink_0();
+        if !locked
+            && self.tab == CheckinTab::Transfer
+            && self.extended.as_ref().is_some_and(|e| e.hide_previous)
+        {
+            return section;
+        }
         if self.tab == CheckinTab::Transfer
             && matches!(
                 self.operation.extended.as_deref(),
                 Some(
                     crate::runtime::checkin::ExtendedReport::Imported(_)
+                        | crate::runtime::checkin::ExtendedReport::Restored { .. }
                         | crate::runtime::checkin::ExtendedReport::Exported { .. }
                 )
             )
@@ -396,20 +511,34 @@ impl CheckinView {
         }
         if locked {
             section=section.child(text(cx,"Operation running. You may leave this page; it will retain the result. Active provider calls cannot be cancelled.","操作正在运行。离开此页仍会保留结果；进行中的提供商请求无法取消。"));
-        } else if let Some(ExtendedReport::Deleted {
+        } else if let Some(ExtendedReport::Changed {
+            action,
+            backup,
             completed,
             failed,
             skipped,
         }) = self.operation.extended.as_deref()
         {
+            use crate::runtime::checkin::AccountChange;
+            let verb = match action {
+                AccountChange::Delete => text(cx, "Deleted", "已删除"),
+                AccountChange::Enabled(true) => text(cx, "Enabled", "已启用"),
+                AccountChange::Enabled(false) => text(cx, "Disabled", "已停用"),
+            };
             let mut summary = format!(
                 "{}: {}; {}: {}",
-                text(cx, "Deleted", "已删除"),
+                verb,
                 completed.len(),
                 text(cx, "Failed", "失败"),
                 failed.len()
             );
             let not_attempted = text(cx, "Not attempted", "未尝试");
+            if let Some(name) = backup {
+                summary.push_str(&format!(
+                    " · {} · backups/{name}",
+                    text(cx, "Verified database backup", "已验证数据库备份")
+                ));
+            }
             if let Some(Err(value)) = self.operation.result {
                 section = section.child(warning("checkin-operation-status", error(cx, value)));
                 summary = format!("{summary}; {not_attempted}: {}", skipped.len());
@@ -423,7 +552,7 @@ impl CheckinView {
                 .flex_col()
                 .child(summary);
             for (items, verb) in [
-                (completed, text(cx, "Deleted", "已删除")),
+                (completed, verb),
                 (failed, text(cx, "Failed", "失败")),
                 (skipped, not_attempted),
             ] {
@@ -441,6 +570,19 @@ impl CheckinView {
             section = section.child(report);
         } else if let Some(result) = self.operation.result {
             let message = match result {
+                Ok(Outcome::Extended)
+                    if matches!(
+                        self.operation.extended.as_deref(),
+                        Some(
+                            ExtendedReport::Inspection(_)
+                                | ExtendedReport::WafSaved(_)
+                                | ExtendedReport::CdkSaved { .. }
+                                | ExtendedReport::Recharged { .. }
+                        )
+                    ) =>
+                {
+                    return section;
+                }
                 Ok(Outcome::Extended) => text(
                     cx,
                     "Account operation completed; see the result below.",
@@ -454,18 +596,27 @@ impl CheckinView {
                 Ok(Outcome::BalanceUpdated) => {
                     text(cx, "Balance refreshed and stored.", "余额已刷新并保存。")
                 }
+                Err(OperationError::Invalid)
+                    if matches!(
+                        self.editor.as_ref().map(|e| &e.kind),
+                        Some(EditorKind::Provider(_))
+                    ) =>
+                {
+                    return section.child(warning("checkin-operation-status", text(
+                        cx,
+                        "Check the required fields, HTTPS address and paths starting with /. Built-in names must match the catalog address.",
+                        "请核对必填项、HTTPS 地址和以 / 开头的路径。内置名称须匹配目录地址。",
+                    )));
+                }
                 Err(value) => {
                     return section.child(warning("checkin-operation-status", error(cx, value)));
                 }
             };
-            section = section.child(
-                div()
-                    .id("checkin-operation-status")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(message)
-                    .child(message),
-            );
+            section = section.child(feedback(
+                "checkin-operation-status",
+                message,
+                !matches!(result, Ok(Outcome::Checked(CheckinStatus::Failed))),
+            ));
         }
         section
     }
@@ -476,7 +627,8 @@ impl CheckinView {
         let mut children = Vec::new();
         let locked = self.operation.busy;
         if let Some(id) = self.selected.clone() {
-            let records = id.clone();
+            let records = self.record_target_for(&id);
+            let records_locked = locked || records.is_none();
             children.push(
                 (div()
                     .flex()
@@ -502,9 +654,9 @@ impl CheckinView {
                         Button::new("checkin-records")
                             .label(text(cx, "Read records", "读取记录"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_records(Some(records.clone()), window, cx)
+                                this.open_records(records.clone(), window, cx)
                             })),
-                        locked,
+                        records_locked,
                         false,
                         cx,
                     )))
@@ -530,7 +682,7 @@ impl CheckinView {
         {
             let id = a.id.clone();
             let delete = id.clone();
-            let toggle = id.clone();
+            let toggle = crate::runtime::checkin::ChangeTarget::from(a);
             let enabled = a.enabled;
             children.push(
                 (div()
@@ -550,16 +702,12 @@ impl CheckinView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.focus_control("toggle");
                                         this.start(
-                                            Operation::UpdateAccount(
-                                                toggle.clone(),
-                                                UpdateAccountRequest {
-                                                    name: None,
-                                                    cookies_json: None,
-                                                    api_user: None,
-                                                    enabled: Some(!enabled),
-                                                    extra_config: None,
-                                                },
-                                            ),
+                                            Operation::Extended(ExtendedCommand::Change(
+                                                crate::runtime::checkin::AccountChange::Enabled(
+                                                    !enabled,
+                                                ),
+                                                vec![toggle.clone()],
+                                            )),
                                             cx,
                                         );
                                     })),
@@ -585,18 +733,27 @@ impl CheckinView {
                             ),
                         ),
                     )
-                    .child(self.origin_control("account-delete",semantics::button(
-                        Button::new(("checkin-delete-account", index))
-                            .label(text(cx, "Delete account", "删除账户"))
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let message = text(cx,"Delete 1 account and its check-in records and balance history?","删除 1 个账户及其签到记录和余额历史？");
-                                this.confirm_account(&delete, Operation::Extended(ExtendedCommand::Delete(vec![delete.clone()])), message, "account-delete", cx);
-                            })),
-                        locked,
-                        false,
-                        cx,
-                    ))))
+                    .child(
+                        self.origin_control(
+                            "account-delete",
+                            semantics::button(
+                                Button::new(("checkin-delete-account", index))
+                                    .label(text(cx, "Delete account", "删除账户"))
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.confirm_change(
+                                            crate::runtime::checkin::AccountChange::Delete,
+                                            [delete.clone()].into(),
+                                            "account-delete",
+                                            cx,
+                                        );
+                                    })),
+                                locked,
+                                false,
+                                cx,
+                            ),
+                        ),
+                    ))
                 .into_any_element(),
             );
         }
@@ -621,6 +778,8 @@ impl CheckinView {
             let adding_account = matches!(editor.kind, EditorKind::AddAccount(_));
             let locked = self.operation.busy
                 || editor.credentials.loading
+                || (self.tab == CheckinTab::Records && editor.credentials_locked())
+                || self.provider_review_pending(editor)
                 || (adding_account && enrollment.is_none());
             let provider = matches!(editor.kind, EditorKind::Provider(_));
             let labels = if provider {
@@ -639,18 +798,30 @@ impl CheckinView {
                     ("Cookies JSON", "Cookies JSON"),
                     ("API user", "API 用户标识"),
                     ("Session cookie", "Session Cookie"),
+                    ("Note", "备注"),
+                    ("Group", "分组"),
+                    ("Tags (comma separated)", "标签（逗号分隔）"),
                 ]
             };
-            let mut form=div().id("checkin-editor").test_support()
-                .on_key_down(cx.listener(|this,event: &gpui_kit::KeyDownEvent,_,cx| {
+            let mut form = div()
+                .id("checkin-editor")
+                .test_support()
+                .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" && !this.operation.busy {
-                        this.close_editor(); cx.stop_propagation(); cx.notify();
+                        this.close_editor();
+                        cx.stop_propagation();
+                        cx.notify();
                     }
-                })).flex().flex_col().gap(px(theme::CONTROL_GAP))
+                }))
+                .flex()
+                .flex_col()
+                .gap(px(theme::CONTROL_GAP))
                 .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
                 .rounded(px(theme::INPUT_RADIUS))
-                .p(px(theme::CONTROL_GAP))
-                .child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
+                .p(px(12.));
+            if !provider {
+                form = form.child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
+            }
             if !provider && self.snapshot.is_some() {
                 let label = enrollment
                     .map(|p| p.address_label(cx))
@@ -683,14 +854,43 @@ impl CheckinView {
             if let Some(error) = editor.credentials.failed {
                 form = form.child(super::credentials::read_error_notice(error, cx));
             }
-            let order: &[usize] = if provider {
+            let order: &[usize] = if provider
+                && (!editor.advanced_provider
+                    || editor.provider_template() == ProviderTemplate::Unknown)
+            {
+                &[0, 1]
+            } else if provider && editor.provider_template() == ProviderTemplate::BalanceOnly {
+                &[0, 1, 3, 4, 5, 6]
+            } else if provider {
                 &[0, 1, 2, 3, 4, 5, 6]
             } else if editor.credentials.advanced {
-                &[0, 1, 2]
+                &[0, 1, 2, 4, 5, 6]
             } else {
-                &[0, 3, 2]
+                &[0, 3, 2, 4, 5, 6]
             };
             for &index in order {
+                if !provider && index == 4 {
+                    form = form.child(semantics::disclosure(
+                        semantics::ghost_button(
+                            Button::new("checkin-edit-profile")
+                                .self_start()
+                                .label(text(cx, "Note, group and tags", "备注、分组和标签"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(editor) = this.editor.as_mut() {
+                                        editor.show_profile = !editor.show_profile;
+                                    }
+                                    cx.notify();
+                                })),
+                            locked,
+                            false,
+                            cx,
+                        ),
+                        editor.show_profile,
+                    ));
+                }
+                if !provider && index >= 4 && !editor.show_profile {
+                    continue;
+                }
                 let field = &editor.fields[index];
                 let label = text(cx, labels[index].0, labels[index].1);
                 form = form.child(
@@ -712,12 +912,22 @@ impl CheckinView {
                             div().min_w_0().flex_1().child(
                                 Input::new(field)
                                     .id(format!("checkin-input-{index}"))
-                                    .disabled(locked || (index != 0 && editor.credentials_locked()))
+                                    .disabled(
+                                        locked
+                                            || ((1..=3).contains(&index)
+                                                && editor.credentials_locked())
+                                            || (provider
+                                                && index != 0
+                                                && self.linked_accounts(editor) > 0),
+                                    )
                                     .aria_label(label)
                                     .accessibility_id(format!("checkin-field-{index}")),
                             ),
                         ),
                 );
+                if provider && index == 1 {
+                    form = form.child(self.provider_settings(editor, locked, cx));
+                }
             }
             if !provider && !editor.credentials.advanced {
                 form = form.child(semantics::button(
@@ -802,6 +1012,7 @@ impl CheckinView {
                         .gap(px(theme::CONTROL_GAP))
                         .child(semantics::button(
                             Button::new("checkin-save")
+                                .primary()
                                 .label(text(cx, "Save", "保存"))
                                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                             locked,

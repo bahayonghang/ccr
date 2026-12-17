@@ -31,6 +31,9 @@ impl CheckinService {
             &provider.balance_path,
             &provider.user_info_path,
         ] {
+            if path.is_empty() {
+                continue;
+            }
             let target = Url::parse(&format!(
                 "{}{path}",
                 provider.base_url.trim_end_matches('/')
@@ -44,9 +47,8 @@ impl CheckinService {
                 return Err(denied());
             }
         }
-        let client = Client::builder()
+        let client = provider_client_builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .build()
             .map_err(|_| CheckinServiceError::Network("Cannot create fixture client".into()))?;

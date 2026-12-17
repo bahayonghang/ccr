@@ -18,6 +18,8 @@ pub(super) fn revision(account: &CheckinAccount, provider: &CheckinProvider) -> 
     use ccr_core::core::guarded_write::content_version_token;
     let site = EnrollmentTarget::capture(provider);
     [
+        account.created_at.to_rfc3339().as_bytes(),
+        provider.created_at.to_rfc3339().as_bytes(),
         account.provider_id.as_bytes(),
         site.id.as_bytes(),
         &site.fingerprint,
@@ -34,6 +36,7 @@ impl Services {
         key: RequestKey,
         account_id: String,
         reviewed_site: Option<EnrollmentTarget>,
+        reviewed_identity: Option<AccountIdentity>,
     ) -> Result<TaskSubscription<AccountCredentials, OperationError>, AdmissionError> {
         let local = EnvironmentPolicy::Independent
             .admit(&key.environment)
@@ -69,7 +72,10 @@ impl Services {
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::TargetsChanged)?;
             let site = EnrollmentTarget::capture(&provider);
-            if !site.available() || reviewed_site.as_ref() != Some(&site) {
+            if !site.available()
+                || reviewed_site.as_ref() != Some(&site)
+                || !reviewed_identity.is_some_and(|identity| identity.matches(&account, &provider))
+            {
                 return Err(OperationError::TargetsChanged);
             }
             tx.commit().map_err(|_| OperationError::Storage)?;
@@ -99,7 +105,7 @@ impl Services {
             }
             Ok(AccountCredentials {
                 account_id,
-                name: account.name,
+                name: redact_provider_feedback(&account.name),
                 cookies,
                 api_user: api_user.into(),
                 revision,
@@ -135,6 +141,7 @@ mod tests {
                     request_id: 1,
                 },
                 "vanished".into(),
+                None,
                 None,
             )
             .unwrap();
@@ -250,10 +257,15 @@ mod tests {
             }),
             3,
         );
-        for root in [source_root.path(), target_root.path()] {
-            assert!(root.join("checkin-crypto/crypto.key").is_file());
-            assert!(root.join("checkin-locks").is_dir());
-        }
+        assert!(!source_root.path().join("checkin-crypto").exists());
+        assert!(!source_root.path().join("checkin-locks").exists());
+        assert!(
+            target_root
+                .path()
+                .join("checkin-crypto/crypto.key")
+                .is_file()
+        );
+        assert!(target_root.path().join("checkin-locks").is_dir());
         runtime.shutdown();
     }
 
@@ -328,6 +340,7 @@ mod tests {
                     },
                     id,
                     Some(EnrollmentTarget::capture(&provider)),
+                    Some(AccountIdentity::capture(&account, Some(&provider))),
                 )
                 .unwrap();
             loop {
@@ -375,6 +388,7 @@ mod tests {
                 },
                 account.id.clone(),
                 Some(EnrollmentTarget::capture(&provider)),
+                Some(AccountIdentity::capture(&account, Some(&provider))),
             )
             .unwrap();
         loop {
@@ -391,8 +405,9 @@ mod tests {
             &storage,
             &services.source,
             &services.checkin_operations,
-            Operation::UpdateAccount(
-                account.id.clone(),
+            super::super::tests::reviewed_edit(
+                &services.source,
+                &account.id,
                 ccr_db::models::checkin::UpdateAccountRequest {
                     name: Some("metadata-preserved".into()),
                     cookies_json: None,
@@ -400,6 +415,7 @@ mod tests {
                     enabled: None,
                     extra_config: None,
                 },
+                None,
             ),
         )
         .await;
@@ -415,8 +431,9 @@ mod tests {
             &storage,
             &services.source,
             &services.checkin_operations,
-            Operation::UpdateAccount(
-                account.id.clone(),
+            super::super::tests::reviewed_edit(
+                &services.source,
+                &account.id,
                 ccr_db::models::checkin::UpdateAccountRequest {
                     name: Some("must-not-save".into()),
                     cookies_json: Some(r#"{"session":"replacement"}"#.into()),
@@ -424,6 +441,7 @@ mod tests {
                     enabled: None,
                     extra_config: None,
                 },
+                Some(revision(&unchanged, &provider)),
             ),
         )
         .await;

@@ -55,16 +55,7 @@ pub struct AccountHistory {
 }
 
 fn timestamp(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<DateTime<Utc>> {
-    let stamp: String = row.get(index)?;
-    DateTime::parse_from_rfc3339(&stamp)
-        .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|err| {
-            rusqlite::Error::FromSqlConversionFailure(
-                index,
-                rusqlite::types::Type::Text,
-                Box::new(err),
-            )
-        })
+    checkin_repo::saved_time(&row.get::<_, String>(index)?, index)
 }
 
 fn sample(row: &rusqlite::Row<'_>) -> rusqlite::Result<BalanceSample> {
@@ -94,12 +85,12 @@ fn sample(row: &rusqlite::Row<'_>) -> rusqlite::Result<BalanceSample> {
 
 fn read_samples(
     conn: &Connection,
-    account: &str,
+    target: &RecordTarget,
     start: NaiveDate,
     until: NaiveDate,
 ) -> rusqlite::Result<(Option<DayNumbers>, Vec<BalanceSample>)> {
-    // The repository persists checked/recorded timestamps from DateTime<Utc>
-    // as RFC3339. Bare ISO dates bound their entire UTC day, including fractions.
+    let account = &target.account;
+    let since = target.created.max(target.provider_created);
     let fields = "SELECT recorded_at, currency, remaining_quota, total_quota, used_quota
         FROM checkin_balances WHERE account_id = ?1";
     let before =
@@ -108,20 +99,22 @@ fn read_samples(
     let previous = conn
         .query_row(&before, (account, &start), sample)
         .optional()?
+        .filter(|(at, _)| *at >= since)
         .and_then(|(_, balance)| balance.numbers().cloned());
     let within =
         format!("{fields} AND recorded_at >= ?2 AND recorded_at < ?3 ORDER BY recorded_at, id");
-    let samples = conn
+    let mut samples = conn
         .prepare(&within)?
         .query_map((account, start, until.to_string()), sample)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    samples.retain(|(at, _)| *at >= since);
     Ok((previous, samples))
 }
 
 impl Services {
     pub fn checkin_account_history(
         &self,
-        account: &str,
+        target: &RecordTarget,
         month: NaiveDate,
         trend_days: u32,
     ) -> Result<Option<AccountHistory>, CheckinError> {
@@ -143,13 +136,12 @@ impl Services {
             _ => return Err(CheckinError::Storage),
         };
         self.read_checkin_history(|conn| {
-            conn.query_row(
-                "SELECT 1 FROM checkin_accounts WHERE id=?1",
-                [account],
-                |_| Ok(()),
-            )?;
+            // 详情和缓存都绑定到账户与站点的创建时间，旧 ID 被复用时拒绝串读。
+            if RecordTarget::read(conn, &target.account)?.as_ref() != Some(target) {
+                return Ok(None);
+            }
             let first = start.min(trend_from);
-            let (mut last_known, samples) = read_samples(conn, account, first, until)?;
+            let (mut last_known, samples) = read_samples(conn, target, first, until)?;
             let mut latest = BTreeMap::new();
             for (at, balance) in &samples {
                 latest.insert(at.date_naive(), balance);
@@ -160,9 +152,13 @@ impl Services {
                 "SELECT checked_in_at,reward FROM checkin_records WHERE account_id = ?1
                 AND status IN ('success','already_checked_in') ORDER BY checked_in_at,id",
             )?;
-            let mut records = stmt.query([account])?;
+            let mut records = stmt.query([&target.account])?;
             while let Some(row) = records.next()? {
-                let date = timestamp(row, 0)?.with_timezone(&Local).date_naive();
+                let at = timestamp(row, 0)?;
+                if at < target.created.max(target.provider_created) {
+                    continue;
+                }
+                let date = at.with_timezone(&Local).date_naive();
                 let reward: Option<String> = row.get(1)?;
                 let saved = checked.entry(date).or_insert(None);
                 if let Some(reward) = reward {
@@ -205,14 +201,15 @@ impl Services {
                     balance,
                 });
             }
-            Ok(AccountHistory {
+            Ok(Some(AccountHistory {
                 days,
                 month: start,
                 trend_from,
                 trend_to,
                 current_streak,
                 samples,
-            })
+            }))
         })
+        .map(Option::flatten)
     }
 }

@@ -61,7 +61,8 @@ pub struct JobTarget {
     pub name: String,
     pub provider: String,
     provider_id: String,
-    provider_revision: Option<String>,
+    pub identity: AccountIdentity,
+    pub provider_revision: Option<EnrollmentTarget>,
     enabled: bool,
     provider_enabled: Option<bool>,
 }
@@ -88,11 +89,12 @@ impl AccountJob {
                 id: row.id.clone(),
                 name: row.name.clone(),
                 provider_id: row.provider_id.clone(),
+                identity: row.version.identity.clone(),
                 provider: row
                     .provider_name
                     .clone()
                     .unwrap_or_else(|| row.provider_id.clone()),
-                provider_revision: provider.and_then(|p| p.updated_at.clone()),
+                provider_revision: provider.map(|p| p.target.clone()),
                 enabled: row.enabled,
                 provider_enabled: provider.map(|p| p.enabled),
             });
@@ -189,6 +191,17 @@ pub(super) async fn run_job(
                         .await
                         .map(|_| item.status = JobStatus::Updated),
                 };
+                if let Some(provider) = &item.target.provider_revision {
+                    match item.status {
+                        JobStatus::Checked(status) => owner.observe_checkin(provider, status),
+                        _ if job.action == JobAction::Balance => owner.observe_result(
+                            provider,
+                            ProviderAction::Balance,
+                            result.as_ref().map(|_| true),
+                        ),
+                        _ => {}
+                    }
+                }
                 if let Err(error) = result {
                     item.error_code = Some(error.error_code().to_owned());
                     item.message = safe_message(&error.to_string());
@@ -214,11 +227,12 @@ fn service_for_item(
 ) -> Result<Option<CheckinService>, OperationError> {
     let (account, provider) = network_target(storage, source, &target.id)?;
     if account.enabled != target.enabled
+        || !target.identity.matches(&account, &provider)
         || account.provider_id != target.provider_id
-        || redact_log_text(&account.name) != target.name
-        || redact_log_text(&provider.name) != target.provider
+        || redact_provider_feedback(&account.name) != target.name
+        || redact_provider_feedback(&provider.name) != target.provider
         || Some(provider.enabled) != target.provider_enabled
-        || provider.updated_at.map(|at| at.to_rfc3339()) != target.provider_revision
+        || Some(EnrollmentTarget::capture(&provider)) != target.provider_revision
     {
         return Err(OperationError::TargetsChanged);
     }
@@ -229,5 +243,6 @@ fn service_for_item(
     {
         return Ok(None);
     }
-    service_for_provider(storage, source, owner, provider).map(Some)
+    service_for_provider(storage, source, owner, provider)
+        .map(|s| Some(s.with_account_identity(target.identity.clone())))
 }

@@ -5,6 +5,7 @@
 
 pub mod backup;
 pub mod checkin_compat;
+pub mod checkin_recovery;
 pub mod migrations;
 pub mod repositories;
 pub mod schema;

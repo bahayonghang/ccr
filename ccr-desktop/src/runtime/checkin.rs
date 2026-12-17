@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ccr_checkin::services::checkin_service::redact_provider_feedback;
 use ccr_core::core::log_redact::redact_log_text;
 use ccr_db::{database::repositories::checkin_repo, models::checkin::BalanceSnapshot};
 use rusqlite::OpenFlags;
@@ -65,6 +66,11 @@ pub enum StoredBalance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckinAccountRow {
     pub id: String,
+    pub today: ccr_checkin::record_manager::AccountDay,
+    pub version: ccr_checkin::account_manager::AccountVersion,
+    pub profile: ccr_checkin::AccountProfile,
+    pub created: chrono::DateTime<chrono::Utc>,
+    pub provider_created: Option<chrono::DateTime<chrono::Utc>>,
     pub name: String,
     pub provider_id: String,
     pub provider_name: Option<String>,
@@ -76,9 +82,12 @@ pub struct CheckinAccountRow {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct EnrollmentTarget {
+    pub created: chrono::DateTime<chrono::Utc>,
     pub id: String,
     pub catalog: ccr_checkin::builtin_providers::CatalogBinding,
     pub origin: Option<String>,
+    pub capabilities: ccr_checkin::protocol::ProviderCapabilities,
+    pub enabled: bool,
     fingerprint: [u8; 32],
 }
 
@@ -90,13 +99,19 @@ impl std::fmt::Debug for EnrollmentTarget {
 
 impl EnrollmentTarget {
     pub fn available(&self) -> bool {
-        self.origin.is_some() && !self.catalog.requires_review()
+        self.origin.is_some()
+            && !self.catalog.requires_review()
+            && self.capabilities != Default::default()
     }
 
     pub(crate) fn capture(provider: &ccr_db::models::checkin::CheckinProvider) -> Self {
         use sha2::{Digest, Sha256};
         // 不把 URL 或认证参数带入编辑器。旧客户端可能改址但不更新 updated_at。
         let mut digest = Sha256::new();
+        digest.update(provider.created_at.to_rfc3339());
+        if let Some(timestamp) = provider.updated_at {
+            digest.update(timestamp.to_rfc3339());
+        }
         for value in [
             &provider.name,
             provider.builtin_id.as_deref().unwrap_or_default(),
@@ -111,9 +126,12 @@ impl EnrollmentTarget {
             digest.update(value.as_bytes());
         }
         Self {
+            created: provider.created_at,
             id: provider.id.clone(),
             catalog: ccr_checkin::builtin_providers::CatalogBinding::inspect(provider),
-            origin: operations::enrollment_origin(provider),
+            origin: ccr_checkin::protocol::validated_origin(provider),
+            capabilities: ccr_checkin::protocol::ProviderCapabilities::inspect(provider),
+            enabled: provider.enabled,
             fingerprint: digest.finalize().into(),
         }
     }
@@ -180,25 +198,29 @@ fn stored_balance(balance: &BalanceSnapshot) -> StoredBalance {
 fn project_data(
     accounts: Vec<ccr_db::models::checkin::CheckinAccount>,
     providers: Vec<ccr_db::models::checkin::CheckinProvider>,
-    balances: HashMap<String, BalanceSnapshot>,
+    balances: HashMap<String, Option<BalanceSnapshot>>,
     cached: &std::collections::BTreeSet<String>,
 ) -> CheckinData {
+    let sites: HashMap<_, _> = providers.iter().map(|p| (&p.id, p)).collect();
     let providers: Vec<_> = providers
-        .into_iter()
+        .iter()
         .map(|provider| {
-            let builtin = ccr_checkin::builtin_providers::resolve_builtin_for_provider(&provider);
+            let builtin = ccr_checkin::builtin_providers::resolve_builtin_for_provider(provider);
             CheckinProviderRow {
-                target: EnrollmentTarget::capture(&provider),
-                waf_cookie_names: ccr_checkin::WafCookieManager::policy_for_provider(&provider)
+                target: EnrollmentTarget::capture(provider),
+                waf_cookie_names: ccr_checkin::WafCookieManager::policy_for_provider(provider)
                     .map(|p| p.required_cookie_names)
                     .unwrap_or_default(),
                 waf_cached: cached.contains(&provider.id),
                 cf_cached: cached
                     .contains(&ccr_checkin::CheckinService::cf_cache_key(&provider.id)),
                 updated_at: provider.updated_at.map(|t| t.to_rfc3339()),
-                builtin_id: provider.builtin_id.or_else(|| builtin.map(|p| p.id)),
-                id: provider.id,
-                name: redact_log_text(&provider.name),
+                builtin_id: provider
+                    .builtin_id
+                    .clone()
+                    .or_else(|| builtin.map(|p| p.id)),
+                id: provider.id.clone(),
+                name: redact_provider_feedback(&provider.name),
                 enabled: provider.enabled,
             }
         })
@@ -208,17 +230,46 @@ fn project_data(
     let accounts = accounts
         .into_iter()
         .map(|account| {
-            let latest = balances.get(&account.id);
-            let balance = latest.map(stored_balance).unwrap_or(StoredBalance::Missing);
-            summary.add(latest, None, None);
+            let provider_created = sites.get(&account.provider_id).map(|site| site.created_at);
+            let since = account
+                .created_at
+                .max(provider_created.unwrap_or(account.created_at));
+            let saved = balances.get(&account.id);
+            let latest = saved
+                .and_then(Option::as_ref)
+                .filter(|b| b.recorded_at >= since);
+            let balance = if matches!(saved, Some(None)) {
+                StoredBalance::Unusable
+            } else {
+                latest.map(stored_balance).unwrap_or(StoredBalance::Missing)
+            };
+            if let Some(None) = saved {
+                summary.unusable += 1;
+            } else {
+                summary.add(latest, None, None);
+            }
             CheckinAccountRow {
+                today: ccr_checkin::record_manager::AccountDay::Unknown,
+                version: ccr_checkin::account_manager::AccountVersion::capture(
+                    &account,
+                    sites.get(&account.provider_id).copied(),
+                ),
+                profile: ccr_checkin::AccountProfile::read(&account.extra_config),
+                created: account.created_at,
+                provider_created,
                 id: account.id,
-                name: redact_log_text(&account.name),
+                name: redact_provider_feedback(&account.name),
                 provider_name: names.get(&account.provider_id).map(|name| (*name).clone()),
                 provider_id: account.provider_id,
                 enabled: account.enabled,
-                last_checkin_at: account.last_checkin_at.map(|time| time.to_rfc3339()),
-                last_balance_check_at: account.last_balance_check_at.map(|time| time.to_rfc3339()),
+                last_checkin_at: account
+                    .last_checkin_at
+                    .filter(|t| *t >= since)
+                    .map(|time| time.to_rfc3339()),
+                last_balance_check_at: account
+                    .last_balance_check_at
+                    .filter(|t| *t >= since)
+                    .map(|time| time.to_rfc3339()),
                 balance,
             }
         })
@@ -239,15 +290,30 @@ fn read_connection(conn: &rusqlite::Connection) -> Result<CheckinSnapshot, Check
     let providers = checkin_repo::get_all_providers(&tx).map_err(|_| CheckinError::Storage)?;
     let overview = Overview::read(&tx, chrono::Local::now(), &accounts, &providers)
         .map_err(|_| CheckinError::Storage)?;
+    let balances = checkin_repo::latest_balance_states(&tx).map_err(|_| CheckinError::Storage)?;
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
+    let statuses = ccr_checkin::record_manager::account_day_statuses(&tx, chrono::Local::now());
     tx.commit().map_err(|_| CheckinError::Storage)?;
-    let mut data = project_data(
-        accounts,
-        providers,
-        overview.latest(),
-        &cached.into_iter().collect(),
-    );
+    let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
     data.overview = std::sync::Arc::new(overview);
+    let providers: HashMap<_, _> = data
+        .providers
+        .iter()
+        .map(|site| (&site.id, site.enabled))
+        .collect();
+    for account in &mut data.accounts {
+        use ccr_checkin::record_manager::AccountDay;
+        account.today = if !account.enabled || providers.get(&account.provider_id) == Some(&false) {
+            AccountDay::Disabled
+        } else if let Ok(statuses) = &statuses {
+            statuses
+                .get(&account.id)
+                .copied()
+                .unwrap_or(AccountDay::NoRecord)
+        } else {
+            AccountDay::Unknown
+        };
+    }
     Ok(CheckinSnapshot::Accounts(data))
 }
 
@@ -369,11 +435,13 @@ mod tests {
         account.id = "account-1".into();
         account.extra_config = r#"{"token":"checkin-secret-sentinel"}"#.into();
         let mut snapshot = balance(7.5, 10.0, 2.5, "USD");
+        account.created_at = snapshot.recorded_at;
+        provider.created_at = snapshot.recorded_at;
         snapshot.account_id = account.id.clone();
         let rows = project_data(
             vec![account],
             vec![provider],
-            HashMap::from([(snapshot.account_id.clone(), snapshot)]),
+            HashMap::from([(snapshot.account_id.clone(), Some(snapshot))]),
             &Default::default(),
         );
         let rendered = format!("{rows:?}");
@@ -429,6 +497,42 @@ mod tests {
     }
 
     #[test]
+    fn malformed_sample_time_is_local_to_the_affected_account() {
+        use ccr_db::models::checkin::{CheckinAccount, CheckinProvider};
+        let root = tempfile::tempdir().unwrap();
+        let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+        ccr_db::database::migrations::run_all_migrations(&conn, root.path()).unwrap();
+        let mut provider = CheckinProvider::new("Example".into(), "https://example.invalid".into());
+        provider.created_at = balance(0., 0., 0., "").recorded_at;
+        checkin_repo::insert_provider(&conn, &provider).unwrap();
+        for id in ["mixed", "bad"] {
+            let mut account =
+                CheckinAccount::new(provider.id.clone(), id.into(), String::new(), String::new());
+            account.id = id.into();
+            account.created_at = provider.created_at;
+            checkin_repo::insert_account(&conn, &account).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO checkin_balances(id, account_id, total_quota, used_quota, remaining_quota, currency, recorded_at) VALUES
+               ('earlier','mixed',20,11,9,'USD','2025-04-03T09:00:00Z'),
+               ('later','mixed',20,8,12,'USD','2025-04-03 12:00:00'),
+               ('offset','mixed',20,9,11,'USD','2025-04-03T15:00:00+04:00'),
+               ('bad-date','bad',20,1,19,'USD','invalid');"
+        ).unwrap();
+        let CheckinSnapshot::Accounts(data) = public_read(root.path()).unwrap() else {
+            panic!("expected the remaining accounts");
+        };
+        assert_eq!(data.accounts.len(), 2);
+        assert_eq!(data.balances.unusable, 1);
+        let bad = data.accounts.iter().find(|a| a.id == "bad").unwrap();
+        assert_eq!(bad.balance, StoredBalance::Unusable);
+        let mixed = data.accounts.iter().find(|a| a.id == "mixed").unwrap();
+        assert!(
+            matches!(&mixed.balance, StoredBalance::Numbers(v) if v.remaining == "12" && v.recorded_at == "2025-04-03T12:00:00+00:00")
+        );
+    }
+
+    #[test]
     fn local_snapshot_groups_only_latest_usable_current_accounts() {
         use ccr_db::{
             database,
@@ -438,12 +542,14 @@ mod tests {
         let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
         database::migrations::run_all_migrations(&conn, root.path()).unwrap();
         let mut provider = CheckinProvider::new("Example".into(), "https://example.invalid".into());
+        provider.created_at = balance(0., 0., 0., "").recorded_at;
         provider.builtin_id = Some("example".into());
         checkin_repo::insert_provider(&conn, &provider).unwrap();
         for id in ["a", "b", "zero", "missing", "invalid", "unknown"] {
             let mut account =
                 CheckinAccount::new(provider.id.clone(), id.into(), "secret".into(), "7".into());
             account.id = id.into();
+            account.created_at = provider.created_at;
             account.enabled = id != "b";
             account.last_balance_check_at = Some(balance(0., 0., 0., "").recorded_at);
             checkin_repo::insert_account(&conn, &account).unwrap();

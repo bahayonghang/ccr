@@ -6,8 +6,42 @@ use crate::core::error::DbError;
 use crate::models::checkin::{
     CheckinRecord, CheckinRecordInfo, CheckinRecordsResponse, CheckinStatus,
 };
-use ccr_db::database::{self, repositories::checkin_repo};
+use ccr_db::database::{
+    self,
+    repositories::{checkin_history::AttemptStatus, checkin_repo},
+};
 use chrono::Utc;
+
+/// Keep unknown provider outcomes out of the failed and retryable buckets.
+pub fn history_page(
+    conn: &rusqlite::Connection,
+    query: &database::repositories::checkin_history::RecordQuery,
+) -> rusqlite::Result<database::repositories::checkin_history::Attempts> {
+    let mut page = database::repositories::checkin_history::read_page(
+        conn,
+        query,
+        |status, code| match (status, code) {
+            ("success", _) => AttemptStatus::Success,
+            ("already_checked_in", _) => AttemptStatus::AlreadyCheckedIn,
+            ("skipped", _) => AttemptStatus::Skipped,
+            ("failed", Some("unknown" | "result_unknown" | "unconfirmed")) => {
+                AttemptStatus::Unconfirmed
+            }
+            ("failed", _) => AttemptStatus::Failed,
+            _ => AttemptStatus::Unconfirmed,
+        },
+        crate::services::checkin_service::redact_provider_feedback,
+    )?;
+    // 旧版会把余额差推断写进 reward。只修改本次读取的投影，保留原始流水。
+    for row in &mut page.rows {
+        row.reward = row.reward.take().filter(|reward| {
+            row.status == AttemptStatus::Success
+                && !reward.trim().is_empty()
+                && !reward.contains("余额差推断")
+        });
+    }
+    Ok(page)
+}
 
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
@@ -19,6 +53,51 @@ pub enum RecordError {
 }
 
 pub type Result<T> = std::result::Result<T, RecordError>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AccountDay {
+    Unknown,
+    NoRecord,
+    Completed,
+    Failed,
+    Credentials,
+    Skipped,
+    Disabled,
+}
+
+/// A completed local day stays complete if a later attempt fails.
+pub fn account_day_statuses<T: chrono::TimeZone>(
+    conn: &rusqlite::Connection,
+    now: chrono::DateTime<T>,
+) -> rusqlite::Result<std::collections::HashMap<String, AccountDay>> {
+    let midnight = now.date_naive().and_time(chrono::NaiveTime::MIN);
+    let start = now
+        .timezone()
+        .from_local_datetime(&midnight)
+        .earliest()
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let attempts =
+        checkin_repo::attempt_states(conn, start.with_timezone(&Utc), now.with_timezone(&Utc))?;
+    let mut today = std::collections::HashMap::new();
+    for attempt in attempts {
+        let account = attempt.account;
+        let day = match attempt.status.as_str() {
+            "success" | "already_checked_in" => AccountDay::Completed,
+            "skipped" => AccountDay::Skipped,
+            "failed" if attempt.error_code.as_deref() == Some("cookie_expired") => {
+                AccountDay::Credentials
+            }
+            "failed" => AccountDay::Failed,
+            _ => AccountDay::Unknown,
+        };
+        if day == AccountDay::Completed {
+            today.insert(account, day);
+        } else {
+            today.entry(account).or_insert(day);
+        }
+    }
+    Ok(today)
+}
 
 /// 签到记录管理器
 /// 使用 SQLite 统一存储
@@ -264,6 +343,32 @@ mod tests {
         let conn = TEST_DB.lock().unwrap();
         conn.execute("DELETE FROM checkin_records", []).unwrap();
         f(&conn)
+    }
+
+    #[test]
+    fn account_states_use_local_midnight_and_keep_completion() {
+        with_test_db(|conn| {
+            let now = chrono::DateTime::parse_from_rfc3339("2026-04-03T01:00:00+08:00").unwrap();
+            for (id, minutes, success) in [
+                ("a", 60, true),
+                ("a", 10, false),
+                ("b", 61, true),
+                ("c", -1, true),
+                ("d", 5, false),
+            ] {
+                let mut record = if success {
+                    CheckinRecord::success(id.into(), None, None)
+                } else {
+                    CheckinRecord::failed(id.into(), String::new(), Some("cookie_expired".into()))
+                };
+                record.checked_in_at = now.with_timezone(&Utc) - chrono::Duration::minutes(minutes);
+                checkin_repo::insert_record(conn, &record).unwrap();
+            }
+            let statuses = account_day_statuses(conn, now).unwrap();
+            assert_eq!(statuses.len(), 2);
+            assert_eq!(statuses["a"], AccountDay::Completed);
+            assert_eq!(statuses["d"], AccountDay::Credentials);
+        });
     }
 
     #[test]

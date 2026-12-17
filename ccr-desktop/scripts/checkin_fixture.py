@@ -46,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.command == "POST" and self.path.endswith("/checkin"):
             status, body = 200, {"success": True, "message": "Fixture check-in saved", "data": {"reward": "1 USD"}}
         elif self.command == "GET" and self.path.endswith("/self"):
-            status, body = 200, {"success": True, "data": {"check_in_today": user == "102", "quota": 500000, "used_quota": 100000}}
+            status, body = 200, {"success": True, "data": {"id": user, "check_in_today": user == "102", "quota": 500000, "used_quota": 100000}}
         else:
             status, body = 405, {"message": "Unexpected method"}
         time.sleep(self.server.delay)

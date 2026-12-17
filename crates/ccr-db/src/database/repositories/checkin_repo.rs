@@ -5,6 +5,7 @@ pub mod overview;
 
 use chrono::{DateTime, NaiveTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
 use tracing::debug;
 
 use crate::models::checkin::{
@@ -58,7 +59,7 @@ pub fn insert_provider(
     if inserted != 1 {
         return Err(rusqlite::Error::StatementChangedRows(inserted));
     }
-    debug!("Inserted provider: {} ({})", provider.name, provider.id);
+    debug!("Inserted check-in provider");
     Ok(())
 }
 
@@ -190,7 +191,7 @@ pub fn insert_account(conn: &Connection, account: &CheckinAccount) -> Result<(),
     if inserted != 1 {
         return Err(rusqlite::Error::StatementChangedRows(inserted));
     }
-    debug!("Inserted account: {} ({})", account.name, account.id);
+    debug!("Inserted check-in account");
     Ok(())
 }
 
@@ -613,7 +614,35 @@ pub fn get_records_filtered_advanced(
     Ok(records)
 }
 
-/// Aggregate today's status for a set of accounts in a single query.
+pub struct AttemptState {
+    pub account: String,
+    pub status: String,
+    pub error_code: Option<String>,
+}
+
+/// Read attempt classifications in a bounded window without loading provider messages.
+pub fn attempt_states(
+    conn: &Connection,
+    since: DateTime<Utc>,
+    through: DateTime<Utc>,
+) -> rusqlite::Result<Vec<AttemptState>> {
+    let mut statement = conn.prepare(
+        "SELECT account_id,status,error_code FROM checkin_records
+         WHERE julianday(checked_in_at) BETWEEN julianday(?1) AND julianday(?2)
+         ORDER BY julianday(checked_in_at) DESC,id DESC",
+    )?;
+    statement
+        .query_map([since.to_rfc3339(), through.to_rfc3339()], |r| {
+            Ok(AttemptState {
+                account: r.get(0)?,
+                status: r.get(1)?,
+                error_code: r.get(2)?,
+            })
+        })?
+        .collect()
+}
+
+/// Aggregate today's local status for a set of accounts in a single query.
 /// Returns (checked_in_count, failed_count).
 #[allow(dead_code)]
 pub fn get_today_status_counts(
@@ -624,42 +653,45 @@ pub fn get_today_status_counts(
         return Ok((0, 0));
     }
 
-    let today_start_str = today_start_utc_rfc3339();
-
+    // 先用索引限定可能的日期范围，再按本机日历日精确判断，避免小数秒舍入或夏令时错位。
+    let today = chrono::Local::now().date_naive();
+    let lower = (today - chrono::Days::new(2)).to_string();
+    let upper = (today + chrono::Days::new(3)).to_string();
     let placeholders = (0..account_ids.len())
-        .map(|idx| format!("?{}", idx + 2))
+        .map(|idx| format!("?{}", idx + 3))
         .collect::<Vec<_>>()
         .join(", ");
 
     let sql = format!(
-        "SELECT r.account_id,
-                MAX(CASE
+        "SELECT r.account_id, r.checked_in_at,
+                CASE
                       WHEN r.status IN ('success', 'already_checked_in') THEN 2
                       WHEN r.status = 'failed' THEN 1
                       ELSE 0
-                    END) AS state
+                    END AS state
          FROM checkin_records r
-         WHERE r.checked_in_at >= ?1
-           AND r.account_id IN ({})
-         GROUP BY r.account_id",
+         WHERE r.checked_in_at >= ?1 AND r.checked_in_at < ?2
+           AND r.account_id IN ({})",
         placeholders
     );
 
-    let mut params: Vec<Box<dyn rusqlite::types::ToSql>> =
-        Vec::with_capacity(account_ids.len() + 1);
-    params.push(Box::new(today_start_str));
-    for account_id in account_ids {
-        params.push(Box::new(account_id.clone()));
-    }
-    let params_ref: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_ref.as_slice(), |row| row.get::<_, i64>(1))?;
+    let params = [&lower, &upper].into_iter().chain(account_ids);
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    let mut states = std::collections::HashMap::<String, u8>::new();
+    while let Some(row) = rows.next()? {
+        let stamp: String = row.get(1)?;
+        let at = saved_time(&stamp, 1)?;
+        if at.with_timezone(&chrono::Local).date_naive() == today {
+            let state = states.entry(row.get(0)?).or_default();
+            *state = (*state).max(row.get(2)?);
+        }
+    }
 
     let mut checked_in = 0usize;
     let mut failed = 0usize;
-    for state in rows {
-        match state? {
+    for state in states.into_values() {
+        match state {
             2 => checked_in += 1,
             1 => failed += 1,
             _ => {}
@@ -810,24 +842,47 @@ pub fn get_all_balances(
     Ok(balances)
 }
 
-/// Get latest balance for all accounts (one per account)
-#[allow(dead_code)]
+/// Return one current snapshot per account with a determinable latest balance.
 pub fn get_latest_balances_for_all(
     conn: &Connection,
 ) -> Result<Vec<BalanceSnapshot>, rusqlite::Error> {
-    // Using window function to get latest per account
+    Ok(latest_balance_states(conn)?
+        .into_values()
+        .flatten()
+        .collect())
+}
+
+/// Missing keys have no samples. A present key with None means the latest
+/// sample cannot be established safely for that account.
+pub fn latest_balance_states(
+    conn: &Connection,
+) -> rusqlite::Result<HashMap<String, Option<BalanceSnapshot>>> {
+    // SQLite 先筛选最后一毫秒的候选行，再按 UTC 完整精度和稳定 ID 决胜。
+    // 无效时间无法确定先后，只将所属账户标为不可用，不能伪造当前时间。
     let mut stmt = conn.prepare_cached(
-        "SELECT id, account_id, total_quota, used_quota, remaining_quota, currency, recorded_at
-         FROM checkin_balances b1
-         WHERE recorded_at = (
-             SELECT MAX(recorded_at) FROM checkin_balances b2 WHERE b2.account_id = b1.account_id
-         )",
+        "WITH samples AS (
+             SELECT id, account_id, total_quota, used_quota, remaining_quota, currency, recorded_at,
+                    julianday(recorded_at) AS stamp,
+                    MAX(julianday(recorded_at)) OVER (PARTITION BY account_id) AS latest
+             FROM checkin_balances
+         )
+         SELECT id, account_id, total_quota, used_quota, remaining_quota, currency, recorded_at
+         FROM samples WHERE stamp IS NULL OR stamp = latest",
     )?;
-
-    let balances = stmt
-        .query_map([], row_to_balance)?
-        .collect::<Result<Vec<_>, _>>()?;
-
+    let mut balances = HashMap::<String, Option<BalanceSnapshot>>::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let account = row.get::<_, String>(1)?;
+        let candidate = row_to_balance(row).ok();
+        let replace = match (balances.get(&account), &candidate) {
+            (Some(Some(old)), Some(new)) => (new.recorded_at, &new.id) > (old.recorded_at, &old.id),
+            (Some(None), _) => false,
+            _ => true,
+        };
+        if replace {
+            balances.insert(account, candidate);
+        }
+    }
     Ok(balances)
 }
 
@@ -845,6 +900,11 @@ pub fn delete_old_balances(conn: &Connection, days: i64) -> Result<usize, rusqli
 // ═══════════════════════════════════════════════════════════
 // WAF Cookies Operations
 // ═══════════════════════════════════════════════════════════
+
+/// Cloudflare and WAF credentials share a table with separate key spaces.
+pub fn cf_cache_key(provider_id: &str) -> String {
+    format!("cf-{provider_id}")
+}
 
 /// Upsert WAF cookies for a provider
 #[allow(dead_code)]
@@ -921,6 +981,60 @@ pub fn delete_waf_cookies_by_provider(
 // Row Conversion Helpers
 // ═══════════════════════════════════════════════════════════
 
+/// Parse an RFC 3339 timestamp or a UTC value written by SQLite CURRENT_TIMESTAMP.
+pub fn saved_time(value: &str, column: usize) -> rusqlite::Result<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|at| at.with_timezone(&Utc))
+        .or_else(|_| {
+            chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f")
+                .map(|at| at.and_utc())
+        })
+        .map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(
+                column,
+                rusqlite::types::Type::Text,
+                Box::new(e),
+            )
+        })
+}
+
+/// Compare every stored column removed by account deletion against the verified backup.
+/// The caller holds the live write lock. Stream rows in key order to bound memory.
+pub fn matches_delete_backup(
+    live: &Connection,
+    backup: &Connection,
+    id: &str,
+) -> rusqlite::Result<bool> {
+    for sql in [
+        "SELECT * FROM checkin_accounts WHERE id=?1",
+        "SELECT * FROM checkin_records WHERE account_id=?1 ORDER BY id",
+        "SELECT * FROM checkin_balances WHERE account_id=?1 ORDER BY id",
+    ] {
+        let mut current = live.prepare(sql)?;
+        let mut saved = backup.prepare(sql)?;
+        if !current.column_names().eq(saved.column_names()) {
+            return Ok(false);
+        }
+        let columns = current.column_count();
+        let mut current = current.query([id])?;
+        let mut saved = saved.query([id])?;
+        loop {
+            match (current.next()?, saved.next()?) {
+                (Some(a), Some(b)) => {
+                    for index in 0..columns {
+                        if a.get_ref(index)? != b.get_ref(index)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                (None, None) => break,
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn row_to_provider(row: &rusqlite::Row) -> Result<CheckinProvider, rusqlite::Error> {
     let id: String = row.get(0)?;
     let name: String = row.get(1)?;
@@ -935,15 +1049,8 @@ fn row_to_provider(row: &rusqlite::Row) -> Result<CheckinProvider, rusqlite::Err
     let updated_at_str: Option<String> = row.get(10)?;
     let builtin_id: Option<String> = row.get(11)?;
 
-    let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
-
-    let updated_at = updated_at_str.and_then(|s| {
-        DateTime::parse_from_rfc3339(&s)
-            .map(|dt| dt.with_timezone(&Utc))
-            .ok()
-    });
+    let created_at = saved_time(&created_at_str, 9)?;
+    let updated_at = updated_at_str.map(|s| saved_time(&s, 10)).transpose()?;
 
     Ok(CheckinProvider {
         id,
@@ -976,27 +1083,12 @@ fn row_to_account(row: &rusqlite::Row) -> Result<CheckinAccount, rusqlite::Error
         .get::<_, Option<String>>(10)?
         .unwrap_or_else(|| "{}".to_string());
 
-    let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
-
-    let updated_at = updated_at_str.and_then(|s| {
-        DateTime::parse_from_rfc3339(&s)
-            .map(|dt| dt.with_timezone(&Utc))
-            .ok()
-    });
-
-    let last_checkin_at = last_checkin_at_str.and_then(|s| {
-        DateTime::parse_from_rfc3339(&s)
-            .map(|dt| dt.with_timezone(&Utc))
-            .ok()
-    });
-
-    let last_balance_check_at = last_balance_check_at_str.and_then(|s| {
-        DateTime::parse_from_rfc3339(&s)
-            .map(|dt| dt.with_timezone(&Utc))
-            .ok()
-    });
+    let created_at = saved_time(&created_at_str, 6)?;
+    let updated_at = updated_at_str.map(|s| saved_time(&s, 7)).transpose()?;
+    let last_checkin_at = last_checkin_at_str.map(|s| saved_time(&s, 8)).transpose()?;
+    let last_balance_check_at = last_balance_check_at_str
+        .map(|s| saved_time(&s, 9))
+        .transpose()?;
 
     Ok(CheckinAccount {
         id,
@@ -1057,9 +1149,7 @@ fn row_to_balance(row: &rusqlite::Row) -> Result<BalanceSnapshot, rusqlite::Erro
     let currency: String = row.get(5)?;
     let recorded_at_str: String = row.get(6)?;
 
-    let recorded_at = DateTime::parse_from_rfc3339(&recorded_at_str)
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
+    let recorded_at = saved_time(&recorded_at_str, 6)?;
 
     Ok(BalanceSnapshot {
         id,
@@ -1111,6 +1201,31 @@ mod tests {
 
         let providers = get_all_providers(&conn).unwrap();
         assert_eq!(providers.len(), 0);
+    }
+
+    #[test]
+    fn sqlite_created_dates_are_stable_across_account_and_provider_reads() {
+        let conn = setup_test_db();
+        let site = CheckinProvider::new("P".into(), "https://example.invalid".into());
+        let account =
+            CheckinAccount::new(site.id.clone(), "A".into(), "encrypted".into(), "7".into());
+        insert_provider(&conn, &site).unwrap();
+        insert_account(&conn, &account).unwrap();
+        conn.execute_batch(
+            "UPDATE checkin_providers SET created_at='2026-01-01 00:00:00', updated_at='2026-01-01 00:00:00.125';
+             UPDATE checkin_accounts SET created_at='2026-01-01 00:00:00', last_balance_check_at='2026-01-01 00:00:00.125';"
+        ).unwrap();
+        let created = "2026-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let changed = Some(created + chrono::Duration::milliseconds(125));
+        for _ in 0..2 {
+            let p = get_provider_by_id(&conn, &site.id).unwrap().unwrap();
+            let a = get_account_by_id(&conn, &account.id).unwrap().unwrap();
+            assert_eq!((p.created_at, p.updated_at), (created, changed));
+            assert_eq!((a.created_at, a.last_balance_check_at), (created, changed));
+        }
+        conn.execute("UPDATE checkin_accounts SET created_at='not-a-date'", [])
+            .unwrap();
+        assert!(get_account_by_id(&conn, &account.id).is_err());
     }
 
     #[test]
@@ -1331,6 +1446,21 @@ mod tests {
         assert_eq!(records[0].reward.as_deref(), Some("+10"));
         assert_eq!(records[0].balance_before, Some(100.0));
         assert_eq!(records[0].balance_after, Some(110.0));
+    }
+
+    #[test]
+    fn latest_balances_compare_mixed_utc_samples_at_full_precision() {
+        let conn = setup_test_db();
+        conn.execute_batch(
+            "INSERT INTO checkin_balances(id,account_id,total_quota,used_quota,remaining_quota,currency,recorded_at)
+             VALUES ('z','account-1',10,2,8,'USD','2025-01-01T09:00:00Z'),
+                    ('b','account-1',10,1,9,'USD','2025-01-01 12:00:00.000000001'),
+                    ('a','account-1',10,0,10,'USD','2025-01-01 12:00:00.000000002'),
+                    ('x','account-2',10,0,10,'USD','invalid');"
+        ).unwrap();
+        let latest = get_latest_balances_for_all(&conn).unwrap();
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].id, "a");
     }
 
     #[test]

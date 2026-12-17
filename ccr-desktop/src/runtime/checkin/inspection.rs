@@ -2,16 +2,18 @@
 use super::*;
 
 pub enum InspectionCommand {
-    Connection(String),
-    Waf(String),
+    Connection(String, EnrollmentTarget),
+    Waf(String, EnrollmentTarget),
 }
 #[derive(Clone)]
 pub enum InspectionReport {
     Connection {
+        target: EnrollmentTarget,
         account: String,
         success: bool,
     },
     Waf {
+        target: EnrollmentTarget,
         account: String,
         success: bool,
         status: Option<u16>,
@@ -24,22 +26,40 @@ pub(super) async fn inspect(
     owner: &CheckinOperations,
     command: InspectionCommand,
 ) -> Result<InspectionReport, OperationError> {
-    match command {
-        InspectionCommand::Connection(account) => {
-            let service = super::super::service_for_account(storage, source, owner, &account)?;
-            let success = service
-                .test_connection(&account)
-                .await
-                .map_err(service_error)?;
-            Ok(InspectionReport::Connection { account, success })
+    let (account, expected) = match &command {
+        InspectionCommand::Connection(id, expected) | InspectionCommand::Waf(id, expected) => {
+            (id, expected)
         }
-        InspectionCommand::Waf(account) => {
-            let service = super::super::service_for_account(storage, source, owner, &account)?;
-            let result = service
-                .validate_cached_waf_access(&account)
-                .await
-                .map_err(service_error)?;
+    };
+    let (service, target) = super::super::service_for_account(storage, source, owner, account)?;
+    if !target.available() || &target != expected {
+        return Err(OperationError::TargetsChanged);
+    }
+    match command {
+        InspectionCommand::Connection(account, _) => {
+            let result = service.test_connection(&account).await;
+            owner.observe_result(&target, ProviderAction::Identity, result.as_ref().copied());
+            let success = result.map_err(service_error)?;
+            Ok(InspectionReport::Connection {
+                target,
+                account,
+                success,
+            })
+        }
+        InspectionCommand::Waf(account, _) => {
+            let result = service.validate_cached_waf_access(&account).await;
+            if result.as_ref().is_ok_and(|r| r.status_code.is_none()) {
+                owner.invalidate_verification(&target.id);
+            } else {
+                owner.observe_result(
+                    &target,
+                    ProviderAction::Verification,
+                    result.as_ref().map(|r| r.success),
+                );
+            }
+            let result = result.map_err(service_error)?;
             Ok(InspectionReport::Waf {
+                target,
                 account,
                 success: result.success,
                 status: result.status_code,

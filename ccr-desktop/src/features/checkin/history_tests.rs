@@ -1,6 +1,485 @@
 use super::*;
 
 #[gpui_kit::test]
+fn record_filters_reject_reused_ids_when_paging_or_changing_dates(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for (field, option) in [("account", 2), ("provider", 1)] {
+        let root = tempfile::tempdir().unwrap();
+        seed(root.path());
+        let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+        for i in 0..21 {
+            db.execute(
+                "INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+                        VALUES(?1,'measured','success','2025-04-01T00:00:00Z')",
+                [format!("old{i}")],
+            )
+            .unwrap();
+        }
+        let owner = RuntimeOwner::new().unwrap();
+        let h = open(cx, &owner, root.path());
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("nav-checkin", cx);
+        })
+        .unwrap();
+        enter_accounts(cx, h);
+        wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+        click_control(cx, h, "checkin-tab-records");
+        click_control(cx, h, &format!("checkin-record-choose-{field}"));
+        click_control(cx, h, &format!("checkin-record-option-{option}"));
+        wait_ui(cx, h, |w| {
+            labels(w).contains("Matching records: 21 · Page 1/2")
+        });
+        db.execute_batch(if field == "account" {
+            "UPDATE checkin_accounts SET created_at='2025-05-01 00:00:00', name='New owner' WHERE id='measured'"
+        } else {
+            "UPDATE checkin_providers SET created_at='2025-05-01 00:00:00', name='New site'"
+        }).unwrap();
+        db.execute_batch(
+            "INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+                          VALUES('replacement','measured','success','2025-06-01T00:00:00Z')",
+        )
+        .unwrap();
+        if field == "account" {
+            click_control(cx, h, "checkin-records-next");
+        } else {
+            click_control(cx, h, "checkin-record-from");
+            cx.update_window(h, |_, w, cx| {
+                w.input("2025-01-01", cx);
+                w.render_frame(cx);
+            })
+            .unwrap();
+        }
+        wait_ui(cx, h, |w| {
+            w.try_find("checkin-record-filter-changed").is_some()
+                || w.try_find("checkin-record-row-replacement").is_some()
+        });
+        cx.update_window(h, |_, w, _| {
+            assert!(
+                w.try_find("checkin-record-row-replacement").is_none(),
+                "{field}"
+            );
+            assert!(w.try_find("checkin-record-filter-changed").is_some());
+        })
+        .unwrap();
+        click_control(cx, h, "checkin-record-clear");
+        wait_ui(cx, h, |w| {
+            w.try_find("checkin-record-row-replacement").is_some()
+        });
+        cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+        owner.shutdown();
+    }
+}
+
+#[gpui_kit::test]
+fn broken_balance_time_does_not_hide_other_accounts_or_records(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "UPDATE checkin_balances SET recorded_at='invalid';
+        INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+        VALUES('ok','unmeasured','success','2025-04-03T00:00:00Z')",
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    click_control(cx, h, "checkin-tab-records");
+    wait_ui(cx, h, |w| w.try_find("checkin-record-row-ok").is_some());
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn record_detail_masks_provider_and_account_names(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "UPDATE checkin_accounts SET name='Account session=hidden-account' WHERE id='measured';
+         UPDATE checkin_providers SET name='Provider session=hidden-provider';
+         INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+           VALUES('name','measured','success','2025-04-03T06:00:00Z');",
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    click_control(cx, h, "checkin-tab-records");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-record-detail-name").is_some()
+    });
+    click_control(cx, h, "checkin-record-detail-name");
+    wait_ui(cx, h, |w| w.try_find("checkin-calendar-summary").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(!labels(w).contains("hidden-"));
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn record_detail_does_not_cache_or_read_another_identity(cx: &mut TestAppContext) {
+    use chrono::{Datelike, Local, TimeZone};
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let month = Local::now();
+    db.execute_batch("UPDATE checkin_balances SET recorded_at='2024-04-04 00:00:00'")
+        .unwrap();
+    let stamp = |day| {
+        Local
+            .with_ymd_and_hms(month.year(), month.month(), day, 12, 0, 0)
+            .single()
+            .unwrap()
+            .to_rfc3339()
+    };
+    db.execute(
+        "INSERT INTO checkin_records(id,account_id,status,checked_in_at) VALUES
+           ('first','measured','success',?1), ('later','measured','success',?2)",
+        (stamp(1), stamp(3)),
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    click_control(cx, h, "checkin-tab-records");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-record-detail-first").is_some()
+    });
+    click_control(cx, h, "checkin-record-detail-first");
+    wait_ui(cx, h, |w| labels(w).contains("Checked days: 2"));
+    click_control(cx, h, "checkin-back");
+    db.execute("UPDATE checkin_providers SET created_at=?1", [stamp(2)])
+        .unwrap();
+    click_control(cx, h, "checkin-filter-success");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-record-unavailable-first").is_some()
+    });
+    click_control(cx, h, "checkin-record-detail-later");
+    wait_ui(cx, h, |w| w.try_find("checkin-calendar-summary").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(labels(w).contains("Checked days: 1"));
+        assert!(!labels(w).contains("7.5 USD"));
+    })
+    .unwrap();
+    db.execute(
+        "UPDATE checkin_accounts SET created_at=?1 WHERE id='measured'",
+        [stamp(4)],
+    )
+    .unwrap();
+    click_control(cx, h, "checkin-month-prev");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-history-unavailable").is_some()
+    });
+    db.execute_batch(
+        "UPDATE checkin_accounts SET created_at='2024-01-01T00:00:00Z' WHERE id='measured'",
+    )
+    .unwrap();
+    db.execute("UPDATE checkin_providers SET created_at=?1", [stamp(4)])
+        .unwrap();
+    click_control(cx, h, "checkin-read");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-record-unavailable-later").is_some()
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("checkin-detail").is_none());
+        assert!(w.try_find("checkin-calendar-summary").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn records_can_page_and_filter_alongside_an_open_detail(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    use chrono::TimeZone;
+    for i in 0..21 {
+        db.execute(
+            "INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+             VALUES(?1,'measured','success',?2)",
+            (
+                format!("r{i:02}"),
+                chrono::Local
+                    .with_ymd_and_hms(2025, 4, i + 1, 12, 0, 0)
+                    .single()
+                    .unwrap()
+                    .to_rfc3339(),
+            ),
+        )
+        .unwrap();
+    }
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    click_control(cx, h, "checkin-tab-records");
+    wait_ui(cx, h, |w| w.try_find("checkin-record-detail-r20").is_some());
+    click_control(cx, h, "checkin-record-detail-r20");
+    wait_ui(cx, h, |w| w.try_find("checkin-calendar-summary").is_some());
+    click_control(cx, h, "checkin-records-next");
+    wait_ui(cx, h, |w| w.try_find("checkin-record-row-r00").is_some());
+    click_control(cx, h, "checkin-record-through");
+    cx.update_window(h, |_, w, cx| {
+        w.input("2025-04-05", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    wait_ui(cx, h, |w| {
+        labels(w).contains("Matching records: 5 · Page 1/1")
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("checkin-calendar-summary").is_some());
+        assert!(w.try_find("checkin-record-row-r04").is_some());
+    })
+    .unwrap();
+    click_control(cx, h, "checkin-back");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-detail").is_none()
+            && labels(w).contains("Matching records: 5 · Page 1/1")
+    });
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn keyboard_reaches_full_safe_reason_and_distinguishes_namesakes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let reason = format!(
+        "{}session=hidden-message. Review the account.",
+        "Try after verification. ".repeat(12)
+    );
+    db.execute("UPDATE checkin_accounts SET name='Twin'", [])
+        .unwrap();
+    for (id, account) in [("a", "measured"), ("b", "unmeasured")] {
+        db.execute(
+            "INSERT INTO checkin_records
+            (id,account_id,status,message,error_code,checked_in_at)
+            VALUES(?1,?2,'failed',?3,'cookie_expired','2025-05-04T06:00:00Z')",
+            (id, account, &reason),
+        )
+        .unwrap();
+    }
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    click_control(cx, h, "checkin-tab-records");
+    wait_ui(cx, h, |w| w.try_find("checkin-record-row-b").is_some());
+    cx.update_window(h, |_, w, cx| {
+        let a = w.find("checkin-record-row-a").label().unwrap().to_owned();
+        let b = w.find("checkin-record-row-b").label().unwrap().to_owned();
+        assert_ne!(a, b);
+        w.click("checkin-record-through", cx);
+        for _ in 0..12 {
+            w.press("tab", cx);
+            w.render_frame(cx);
+            if w.find("checkin-record-fields-b").focused() == Some(true) {
+                break;
+            }
+        }
+        let fields = w.find("checkin-record-fields-b");
+        assert_eq!(fields.focused(), Some(true));
+        let label = fields.label().unwrap();
+        assert!(label.contains("Review the account.") && label.contains("cookie_expired"));
+        assert!(!label.contains("hidden-message"));
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn records_follow_renames_but_reject_deleted_or_reused_accounts(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch("UPDATE checkin_accounts SET name='Twin';
+        INSERT INTO checkin_records(id,account_id,status,message,error_code,checked_in_at) VALUES
+        ('source','measured','failed','Read the full reason session=hidden-message','cookie_expired','2025-05-04T06:00:00Z'),
+        ('peer','unmeasured','skipped','Disabled','account_disabled','2025-05-01T06:00:00Z');"
+    ).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    click_control(cx, h, "checkin-tab-records");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-record-detail-source").is_some()
+    });
+    db.execute(
+        "UPDATE checkin_accounts SET name='Renamed' WHERE id='measured'",
+        [],
+    )
+    .unwrap();
+    click_control(cx, h, "checkin-record-detail-source");
+    wait_ui(cx, h, |w| w.try_find("checkin-detail").is_some());
+    cx.update_window(h, |_, w, _| {
+        let detail = w.find("checkin-detail").label().unwrap().to_string();
+        assert!(detail.contains("Renamed") && detail.contains("7.5 USD"));
+    })
+    .unwrap();
+    click_control(cx, h, "checkin-back");
+    db.execute_batch("DELETE FROM checkin_accounts WHERE id='unmeasured';
+        UPDATE checkin_accounts SET created_at='2026-01-01T00:00:00Z', name='Replacement' WHERE id='measured';").unwrap();
+    for (id, action) in [("peer", "detail"), ("source", "repair")] {
+        click_control(cx, h, &format!("checkin-record-{action}-{id}"));
+        wait_ui(cx, h, |w| {
+            w.try_find(format!("checkin-record-unavailable-{id}"))
+                .is_some()
+        });
+        cx.update_window(h, |_, w, _| {
+            assert!(w.try_find("checkin-detail").is_none());
+            assert!(w.try_find("checkin-editor").is_none());
+        })
+        .unwrap();
+    }
+    click_control(cx, h, "checkin-read");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-record-unavailable-source").is_some()
+            && w.try_find("checkin-record-unavailable-peer").is_some()
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("checkin-record-repair-source").is_none());
+        assert!(!labels(w).contains("Replacement"));
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(!root.path().join("checkin-crypto").exists());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn local_dates_include_both_end_dates_and_preserve_unknown_attempts(cx: &mut TestAppContext) {
+    use chrono::{Local, TimeZone};
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let midnight = |day| {
+        Local
+            .with_ymd_and_hms(2025, 4, day, 0, 0, 0)
+            .single()
+            .unwrap()
+    };
+    for (id, time) in [
+        ("early", midnight(3) - chrono::Duration::nanoseconds(1)),
+        ("first", midnight(3)),
+        ("last", midnight(5) - chrono::Duration::nanoseconds(1)),
+        ("late", midnight(5)),
+    ] {
+        db.execute(
+            "INSERT INTO checkin_records(id,account_id,status,message,error_code,checked_in_at)
+             VALUES(?1,'measured','pending','Verify manually session=hidden-record','result_unknown',?2)",
+            (id, time.with_timezone(&chrono::Utc).to_rfc3339()),
+        ).unwrap();
+    }
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    click_control(cx, h, "checkin-tab-records");
+    click_control(cx, h, "checkin-filter-unknown");
+    for (id, value) in [("from", "2025-04-03"), ("through", "2025-04-04")] {
+        click_control(cx, h, &format!("checkin-record-{id}"));
+        cx.update_window(h, |_, w, cx| {
+            w.input(value, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+    }
+    wait_ui(cx, h, |w| {
+        labels(w).contains("Matching records: 2 · Page 1/1")
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(
+            w.find("checkin-record-row-first")
+                .label()
+                .unwrap()
+                .contains("2025-04-03 00:00:00")
+        );
+        assert!(
+            w.find("checkin-record-row-last")
+                .label()
+                .unwrap()
+                .contains("Unconfirmed")
+        );
+        assert!(labels(w).contains("Verify manually"));
+        assert!(!labels(w).contains("hidden-record"));
+    })
+    .unwrap();
+    click_control(cx, h, "checkin-record-from");
+    cx.update_window(h, |_, w, cx| {
+        w.input("9", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    wait_ui(cx, h, |w| w.try_find("checkin-record-date-error").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("checkin-record-count").is_none());
+    })
+    .unwrap();
+    click_control(cx, h, "checkin-record-clear");
+    wait_ui(cx, h, |w| {
+        labels(w).contains("Matching records: 4 · Page 1/1")
+    });
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    assert!(!root.path().join("checkin-crypto").exists());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn sidebar_records_filter_and_return_to_the_failed_account(cx: &mut TestAppContext) {
     use ccr_db::models::checkin::CheckinRecord;
     cx.executor().allow_parking();

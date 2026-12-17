@@ -3,10 +3,10 @@ use super::*;
 use crate::runtime::checkin::{
     ExtendedCommand, ExtendedReport, InspectionCommand, InspectionReport, Operation,
 };
-use ccr_checkin::managers::checkin::builtin_providers::get_builtin_provider_by_id;
 use gpui_kit::component::input::Input;
 
 pub(super) struct CdkDraft {
+    target: crate::runtime::checkin::EnrollmentTarget,
     code: Entity<InputState>,
     patch: Entity<InputState>,
 }
@@ -48,11 +48,16 @@ impl CheckinView {
         let Some(row) = self.rows().iter().find(|a| a.id == id) else {
             return;
         };
-        let target = format!(
-            "{} · {} · {message}",
-            row.name,
-            row.provider_name.as_deref().unwrap_or(&row.provider_id)
-        );
+        let site = self
+            .data()
+            .and_then(|data| data.providers.iter().find(|p| p.id == row.provider_id))
+            .map(|p| p.address_label(cx))
+            .unwrap_or_else(|| {
+                row.provider_name
+                    .clone()
+                    .unwrap_or_else(|| row.provider_id.clone())
+            });
+        let target = format!("{} · {site} · {message}", row.name);
         self.confirm_entry(operation, target, source, cx);
     }
 
@@ -93,13 +98,18 @@ impl CheckinView {
             return div().into_any_element();
         };
         let (id, label) = match pending.operation {
-            Operation::Extended(ExtendedCommand::Delete(_)) if pending.source == "batch-delete" => {
-                (
-                    "checkin-tools-confirm",
-                    text(cx, "Confirm deletion", "确认删除"),
-                )
-            }
-            Operation::Extended(ExtendedCommand::Delete(_)) | Operation::DeleteProvider(_) => (
+            Operation::Extended(ExtendedCommand::Change(
+                crate::runtime::checkin::AccountChange::Delete,
+                _,
+            )) if pending.source == "batch-delete" => (
+                "checkin-tools-confirm",
+                text(cx, "Confirm deletion", "确认删除"),
+            ),
+            Operation::Extended(ExtendedCommand::Change(
+                crate::runtime::checkin::AccountChange::Delete,
+                _,
+            ))
+            | Operation::DeleteProvider(_) => (
                 "checkin-confirm-delete",
                 text(cx, "Confirm deletion", "确认删除"),
             ),
@@ -159,6 +169,15 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let id = account.to_owned();
+        let target = self.data().and_then(|data| {
+            let row = data.accounts.iter().find(|r| r.id == account)?;
+            data.providers
+                .iter()
+                .find(|p| p.id == row.provider_id)
+                .filter(|p| p.enabled && p.target.capabilities.identity.available())
+                .map(|p| p.target.clone())
+        });
+        let disabled = self.operation.busy || target.is_none();
         let label = if waf {
             text(cx, "Validate cached WAF access", "校验已缓存 WAF 访问")
         } else {
@@ -167,9 +186,12 @@ impl CheckinView {
         let button = Button::new(source)
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
+            let Some(target) = &target else {
+                return;
+            };
             let (command, message) = if waf {
                 (
-                    InspectionCommand::Waf(id.clone()),
+                    InspectionCommand::Waf(id.clone(), target.clone()),
                     text(
                         cx,
                         "Contact this provider with saved credentials to validate cached access?",
@@ -178,7 +200,7 @@ impl CheckinView {
                 )
             } else {
                 (
-                    InspectionCommand::Connection(id.clone()),
+                    InspectionCommand::Connection(id.clone(), target.clone()),
                     text(
                         cx,
                         "Contact this provider with the saved account credentials to test access?",
@@ -194,10 +216,7 @@ impl CheckinView {
                 cx,
             );
         }));
-        self.origin_control(
-            source,
-            semantics::ghost_button(button, self.operation.busy, false, cx),
-        )
+        self.origin_control(source, semantics::ghost_button(button, disabled, false, cx))
     }
 
     pub(super) fn account_diagnostics(
@@ -206,29 +225,33 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let id = account.id.clone();
-        let cdk_supported = self
+        let cdk_site = self
             .data()
             .and_then(|data| data.providers.iter().find(|p| p.id == account.provider_id))
+            .filter(|p| p.enabled && p.target.capabilities.cdk.available());
+        let config = cdk_site
             .and_then(|p| p.builtin_id.as_deref())
-            .and_then(get_builtin_provider_by_id)
-            .is_some_and(|p| p.cdk_config.is_some());
+            .and_then(ccr_checkin::builtin_providers::get_builtin_provider_by_id)
+            .and_then(|p| p.cdk_config);
+        let cdk_target = cdk_site.map(|p| p.target.clone());
         let mut actions = div()
             .flex()
             .flex_wrap()
             .gap(px(theme::CONTROL_GAP))
             .child(self.diagnostic_control(&id, "checkin-detail-connection", false, cx));
-        if cdk_supported {
+        if let Some(target) = cdk_target.clone() {
             actions = actions.child(
                 self.origin_control(
                     "cdk",
                     semantics::ghost_button(
                         Button::new("checkin-detail-cdk")
                             .label(text(cx, "CDK recharge", "CDK 充值"))
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.cdk = if this.cdk.is_some() {
                                     None
                                 } else {
                                     Some(CdkDraft {
+                                        target: target.clone(),
                                         code: cx.new(|cx| InputState::new(window, cx).masked(true)),
                                         patch: cx
                                             .new(|cx| InputState::new(window, cx).masked(true)),
@@ -248,7 +271,16 @@ impl CheckinView {
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
             .child(actions);
-        if let Some(draft) = self.cdk.as_ref().filter(|_| cdk_supported) {
+        if let Some(draft) = self
+            .cdk
+            .as_ref()
+            .filter(|draft| Some(&draft.target) == cdk_target.as_ref())
+            && let Some(config) = config
+        {
+            let accepts_code = config.topup_path.is_some();
+            let source = config.cdk_source_url;
+            let target = draft.target.clone();
+            let save_target = target.clone();
             let code = draft.code.clone();
             let patch = draft.patch.clone();
             let charge_account = account.id.clone();
@@ -256,19 +288,29 @@ impl CheckinView {
             let recharge = Button::new("checkin-cdk-recharge")
                 .label(text(cx, "Recharge", "充值"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let command = ExtendedCommand::Recharge {
-                        account: charge_account.clone(),
-                        code: code.read(cx).value().to_string().into(),
+                    let value = code.read(cx).value();
+                    let message = if value.is_empty() {
+                        format!("{source} · {}", text(
+                            cx,
+                            "Send separate CDK credentials to this service and redeem available rewards? This cannot be cancelled.",
+                            "向此独立服务发送已保存的 CDK 凭据并兑换可用奖励？提交后无法取消。",
+                        ))
+                    } else {
+                        text(
+                            cx,
+                            "Send a recharge request? Redemption cannot be cancelled once sent.",
+                            "发送兑换请求？提交后无法取消。",
+                        ).to_owned()
                     };
-                    let message = text(
-                        cx,
-                        "Send a recharge request? Redemption cannot be cancelled once sent.",
-                        "发送兑换请求？提交后无法取消。",
-                    );
+                    let command = ExtendedCommand::Recharge {
+                        target: target.clone(),
+                        account: charge_account.clone(),
+                        code: value.to_string().into(),
+                    };
                     this.confirm_account(
                         &charge_account,
                         Operation::Extended(command),
-                        message,
+                        &message,
                         "recharge",
                         cx,
                     );
@@ -277,6 +319,7 @@ impl CheckinView {
                 .label(text(cx, "Save CDK credentials", "保存 CDK 凭据"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let command = ExtendedCommand::CdkCredentials {
+                        target: save_target.clone(),
                         account: save_account.clone(),
                         patch: patch.read(cx).value().to_string().into(),
                     };
@@ -295,21 +338,28 @@ impl CheckinView {
                 }));
             let code_label = text(
                 cx,
-                "Recharge code (blank to request a code from the provider)",
-                "充值码（留空将向提供商获取充值码）",
+                "Recharge code (leave blank to use the external reward service)",
+                "充值码（留空将使用独立奖励服务）",
             );
             let patch_label = text(
                 cx,
                 "CDK credential patch (JSON). Supported fields: fuli_cookies, b4u_cdk_cookies, x666_access_token. Omitted fields retain saved values.",
                 "CDK 凭据补丁（JSON）。支持 fuli_cookies、b4u_cdk_cookies、x666_access_token，省略字段保留已有值。",
             );
-            panel = panel
-                .child(code_label)
-                .child(
+            if accepts_code {
+                panel = panel.child(code_label).child(
                     Input::new(&draft.code)
                         .id("checkin-cdk-code")
                         .aria_label(code_label),
-                )
+                );
+            } else {
+                panel = panel.child(text(
+                    cx,
+                    "Direct rewards only. This site cannot redeem a code.",
+                    "该站点仅支持直接领取奖励，不支持输入兑换码。",
+                ));
+            }
+            panel = panel
                 .child(self.origin_control(
                     "recharge",
                     semantics::button(recharge, self.operation.busy, false, cx),
@@ -331,21 +381,24 @@ impl CheckinView {
             panel = panel.child(self.render_inspection_report(report, cx));
         }
         let message = match self.operation.extended.as_deref() {
-            Some(ExtendedReport::CdkSaved { account: id }) if id == &account.id => {
+            Some(ExtendedReport::CdkSaved {
+                account: id,
+                target,
+            }) if id == &account.id && self.report_matches(id, target) => {
                 Some(text(cx, "CDK credentials saved.", "CDK 凭据已保存。"))
             }
             Some(ExtendedReport::Recharged {
                 account: id,
                 success,
-            }) if id == &account.id => Some(if *success {
-                text(cx, "Recharge succeeded.", "充值成功。")
-            } else {
-                text(cx, "Recharge failed.", "充值失败。")
-            }),
+                target,
+            }) if id == &account.id && self.report_matches(id, target) => {
+                panel = panel.child(Self::redemption_feedback(*success, cx));
+                None
+            }
             _ => None,
         };
         if let Some(message) = message {
-            panel = panel.child(message);
+            panel = panel.child(operations::feedback("checkin-cdk-saved", message, true));
         }
         panel
     }

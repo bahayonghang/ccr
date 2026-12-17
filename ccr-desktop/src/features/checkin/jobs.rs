@@ -33,7 +33,19 @@ impl CheckinView {
                 let names = job
                     .targets
                     .iter()
-                    .map(|target| format!("{} · {} ({})", target.name, target.provider, target.id))
+                    .map(|target| {
+                        format!(
+                            "{} · {} ({}) · {}",
+                            target.name,
+                            target.provider,
+                            ccr_core::core::log_redact::redact_log_text(&target.id),
+                            target
+                                .provider_revision
+                                .as_ref()
+                                .and_then(|site| site.origin.as_deref())
+                                .unwrap_or_else(|| text(cx, "Check address", "核对地址"))
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("\n");
                 let notice = format!(
@@ -101,7 +113,59 @@ impl CheckinView {
         if self.checked_ids.is_empty() {
             return None;
         }
+        use crate::runtime::checkin::AccountChange;
+        let mut controls = Vec::new();
+        for (id, label, action, source) in [
+            (
+                "checkin-selected-enable",
+                text(cx, "Enable", "启用"),
+                AccountChange::Enabled(true),
+                "batch-enable",
+            ),
+            (
+                "checkin-selected-disable",
+                text(cx, "Disable", "停用"),
+                AccountChange::Enabled(false),
+                "batch-disable",
+            ),
+            (
+                "checkin-batch-delete",
+                text(cx, "Delete selected", "删除所选"),
+                AccountChange::Delete,
+                "batch-delete",
+            ),
+        ] {
+            let button =
+                Button::new(id)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirm_change(action, this.checked_ids.clone(), source, cx)
+                    }));
+            controls.push(self.origin_control(
+                source,
+                semantics::ghost_button(
+                    button,
+                    self.operation.busy
+                        || self.checked_ids.len() > crate::runtime::checkin::MAX_JOB_TARGETS,
+                    false,
+                    cx,
+                ),
+            ));
+        }
         let scope = JobScope::Selected(self.checked_ids.clone());
+        let selected = self
+            .rows()
+            .iter()
+            .filter(|r| self.checked_ids.contains(&r.id));
+        let enabled = selected.clone().filter(|r| r.enabled).count();
+        let hidden = selected.filter(|r| !self.matches_account(r)).count();
+        let counts = format!(
+            "{} {} · {} {enabled} · {} {hidden}",
+            self.checked_ids.len(),
+            text(cx, "selected", "项已选"),
+            text(cx, "Balance targets", "余额目标"),
+            text(cx, "Hidden", "已隐藏")
+        );
         let balance_enabled = scope.can_start(JobAction::Balance, self.rows());
         let hint = if self.checked_ids.len() > crate::runtime::checkin::MAX_JOB_TARGETS {
             Some(text(
@@ -124,11 +188,14 @@ impl CheckinView {
                 .flex_wrap()
                 .items_center()
                 .gap(px(theme::CONTROL_GAP))
-                .child(format!(
-                    "{} {}",
-                    self.checked_ids.len(),
-                    text(cx, "selected", "项已选")
-                ))
+                .child(
+                    div()
+                        .id("checkin-selection-count")
+                        .test_support()
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(counts.clone())
+                        .child(counts),
+                )
                 .child(self.job_button(
                     "checkin-selected-run",
                     text(cx, "Check in selected", "签到所选"),
@@ -153,6 +220,18 @@ impl CheckinView {
                         .aria_label(message)
                         .child(message)
                 }))
+                .children(controls)
+                .child(semantics::ghost_button(
+                    Button::new("checkin-unselect")
+                        .label(text(cx, "Clear selection", "取消选择"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.checked_ids.clear();
+                            cx.notify();
+                        })),
+                    self.operation.busy,
+                    false,
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -162,38 +241,27 @@ impl CheckinView {
         row: &CheckinAccountRow,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        let scope = JobScope::Single(row.id.clone());
         let id = row.id.clone();
-        let scope = JobScope::Single(id.clone());
-        let selected = self.checked_ids.contains(&id);
         div()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap(px(theme::CONTROL_GAP))
-            .child(semantics::button(
-                Button::new(format!("checkin-pick-{id}"))
-                    .ghost()
-                    .selected(selected)
-                    .label(if selected {
-                        text(cx, "Selected", "已选")
-                    } else {
-                        text(cx, "Select", "选择")
-                    })
-                    .accessibility_label(format!(
-                        "{} · {}",
-                        text(cx, "Select account", "选择账户"),
-                        row.name
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.checked_ids.remove(&id) {
-                            this.checked_ids.insert(id.clone());
-                        }
-                        cx.notify();
-                    })),
-                self.operation.busy,
-                false,
-                cx,
-            ))
+            .gap(px(4.))
+            .child(
+                self.origin_control(
+                    &format!("more-{}", row.id),
+                    semantics::ghost_button(
+                        Button::new(format!("checkin-more-{}", row.id))
+                            .label(text(cx, "More", "更多"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_account_detail(&id, &format!("more-{id}"), cx)
+                            })),
+                        false,
+                        false,
+                        cx,
+                    ),
+                ),
+            )
             .child(self.job_button(
                 &format!("checkin-run-{}", row.id),
                 text(cx, "Check in", "签到"),
@@ -288,11 +356,15 @@ impl CheckinView {
                 .gap(px(theme::CONTROL_GAP))
                 .child(line);
             if crate::runtime::checkin::credential_error_code(item.error_code.as_deref())
-                && self.rows().iter().any(|r| &r.id == id)
+                && self
+                    .rows()
+                    .iter()
+                    .any(|r| &r.id == id && r.version.identity == item.target.identity)
             {
                 let source = format!("result-edit-{id}");
                 let button_id = source.clone();
                 let id = id.clone();
+                let identity = item.target.identity.clone();
                 row = row.child(
                     self.origin_control(
                         &source,
@@ -306,7 +378,13 @@ impl CheckinView {
                                     item.target.provider
                                 ))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_account_credentials(&id, &button_id, window, cx)
+                                    if this
+                                        .rows()
+                                        .iter()
+                                        .any(|r| r.id == id && r.version.identity == identity)
+                                    {
+                                        this.open_account_credentials(&id, &button_id, window, cx)
+                                    }
                                 })),
                             self.operation.busy,
                             false,

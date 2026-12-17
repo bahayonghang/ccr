@@ -345,7 +345,7 @@ pub struct CatalogBinding {
     conflict: bool,
 }
 
-pub(super) fn normalized_base_url(url: &str) -> Option<String> {
+pub(crate) fn normalized_base_url(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
