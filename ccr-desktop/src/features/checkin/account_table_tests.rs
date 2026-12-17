@@ -12,6 +12,7 @@ fn reloading_drops_the_selection_if_the_same_id_is_reassigned(cx: &mut TestAppCo
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait(cx, h, |w| w.try_find("checkin-pick-measured").is_some());
     cx.update_window(h, |_, w, cx| {
         w.click("checkin-pick-measured", cx);
@@ -50,6 +51,7 @@ fn revalidate_site_before_a_confirmed_request_or_delete(cx: &mut TestAppContext)
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait(cx, h, |w| w.try_find("checkin-run-measured").is_some());
     cx.update_window(h, |_, w, cx| {
         w.click("checkin-run-measured", cx);
@@ -116,6 +118,7 @@ fn many_accounts_allow_keyboard_selection_and_return_to_scrolled_duplicate(
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait(cx, h, |w| w.try_find("checkin-account-0").is_some());
     cx.update_window(h, |_, w, cx| {
         w.click("checkin-search", cx);
@@ -209,6 +212,7 @@ fn account_table_filters_sort_status_and_keep_selection_off_filter(cx: &mut Test
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait(cx, h, |w| w.try_find("checkin-account-1").is_some());
     cx.update_window(h, |_, w, cx| {
         let row = w.find("checkin-account-1");
@@ -285,6 +289,7 @@ fn selected_changes_pin_duplicate_targets_and_back_up_before_deletion(cx: &mut T
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait(cx, h, |w| w.try_find("checkin-pick-measured").is_some());
     cx.update_window(h, |_, w, cx| {
         w.click("checkin-pick-measured", cx);
@@ -379,6 +384,7 @@ fn open_profile_without_key(cx: &mut TestAppContext, handle: gpui_kit::AnyWindow
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, handle);
     wait(cx, handle, |w| w.try_find("checkin-account-1").is_some());
     cx.update_window(handle, |_, w, cx| {
         w.click("checkin-account-1", cx);

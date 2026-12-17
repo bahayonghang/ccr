@@ -39,6 +39,7 @@ fn linked_provider_risk_and_verification_stay_reachable_at_large_type(cx: &mut T
             w.click("nav-checkin", cx);
         })
         .unwrap();
+        enter_accounts(cx, h);
         wait(cx, h, |w| w.try_find("checkin-account-0").is_some());
         cx.update_window(h, |_, w, cx| {
             w.click("checkin-tab-providers", cx);
@@ -98,7 +99,9 @@ fn linked_provider_risk_and_verification_stay_reachable_at_large_type(cx: &mut T
                     .contains("CDK")
             );
             for _ in 0..8 {
-                if w.find("checkin-provider-waf-0").visible() {
+                // 露出几像素时 visible() 已为真，点击中心仍可能在滚动区外。
+                let waf = w.find("checkin-provider-waf-0");
+                if waf.visible() && waf.bounds().bottom() <= page.bottom() {
                     break;
                 }
                 w.scroll(
@@ -108,6 +111,7 @@ fn linked_provider_risk_and_verification_stay_reachable_at_large_type(cx: &mut T
                 );
                 w.render_frame(cx);
             }
+            assert!(w.find("checkin-provider-waf-0").bounds().bottom() <= page.bottom());
             w.click("checkin-provider-waf-0", cx);
             w.render_frame(cx);
             assert!(w.try_find("checkin-waf-save").is_some());
@@ -137,6 +141,7 @@ fn provider_actions_disclose_impact_and_direct_reward_destination(cx: &mut TestA
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait(cx, h, |w| w.try_find("checkin-account-1").is_some());
     cx.update_window(h, |_, w, cx| {
         w.click("checkin-account-1", cx);
@@ -161,6 +166,7 @@ fn provider_actions_disclose_impact_and_direct_reward_destination(cx: &mut TestA
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait(cx, h, |w| w.try_find("checkin-account-1").is_some());
     cx.update_window(h, |_, w, cx| {
         w.click("checkin-tab-providers", cx);
@@ -403,10 +409,7 @@ async fn detail_connection_names_the_target_before_dispatch_and_fixture_refuses(
         window.click("nav-checkin", cx);
     })
     .unwrap();
-    cx.wait_for(handle, Duration::from_secs(10), |w, _| {
-        w.try_find("checkin-account-1").is_some()
-    })
-    .await;
+    enter_accounts(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("checkin-account-1", cx);
@@ -452,10 +455,7 @@ async fn editing_an_account_removed_by_another_client_restores_the_account_list(
         window.click("nav-checkin", cx);
     })
     .unwrap();
-    cx.wait_for(handle, Duration::from_secs(10), |w, _| {
-        w.try_find("checkin-account-1").is_some()
-    })
-    .await;
+    enter_accounts(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("checkin-account-1", cx);
@@ -498,7 +498,7 @@ async fn account_tools_read_fresh_balances_from_current_accounts(cx: &mut TestAp
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait(cx, handle, |w| w.try_find("checkin-tools-open").is_some());
+    enter_accounts(cx, handle);
     cx.update_window(handle, |_, w, cx| {
         w.click("checkin-tools-open", cx);
         w.render_frame(cx);
@@ -570,7 +570,7 @@ async fn account_tools_read_waf_status_without_cleaning_or_initializing(cx: &mut
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait(cx, handle, |w| w.try_find("checkin-tools-open").is_some());
+    enter_accounts(cx, handle);
     cx.update_window(handle, |_, w, cx| {
         w.click("checkin-tools-open", cx);
         w.render_frame(cx);
@@ -632,7 +632,7 @@ async fn provider_detail_reads_cf_cache_for_its_own_provider(cx: &mut TestAppCon
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait(cx, handle, |w| w.try_find("checkin-tools-open").is_some());
+    wait(cx, handle, |w| w.try_find("checkin-all").is_some());
     cx.update_window(handle, |_, w, cx| {
         w.click("checkin-tab-providers", cx);
         w.render_frame(cx);

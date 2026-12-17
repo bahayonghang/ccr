@@ -1,0 +1,427 @@
+//! Read-only, local-calendar check-in summaries over existing accounts.
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use ccr_db::database::repositories::checkin_repo::overview as repo;
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
+
+use crate::{
+    BalanceSnapshot, CheckinAccount, CheckinProvider,
+    services::checkin_service::evaluate_skip_reason,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Completed,
+    Already,
+    Pending,
+    Credentials,
+    DeviceKey,
+    Verification,
+    Failed,
+    Unconfirmed,
+    Skipped,
+    Disabled,
+    SiteDisabled,
+    Unsupported,
+    MissingSite,
+}
+
+impl Outcome {
+    fn from_record(r: &repo::Attempt) -> Self {
+        match (r.status.as_str(), r.error.as_deref()) {
+            ("success", _) => Self::Completed,
+            ("already_checked_in", _) => Self::Already,
+            ("skipped", _) => Self::Skipped,
+            ("failed", Some("cookie_expired")) => Self::Credentials,
+            ("failed", Some("crypto_error")) => Self::DeviceKey,
+            ("failed", Some("waf_blocked" | "cf_blocked")) => Self::Verification,
+            ("failed", Some("unknown" | "result_unknown" | "unconfirmed")) => Self::Unconfirmed,
+            ("failed", _) => Self::Failed,
+            _ => Self::Unconfirmed,
+        }
+    }
+
+    pub fn complete(self) -> bool {
+        matches!(self, Self::Completed | Self::Already)
+    }
+}
+
+// 旧库的单位字段可能包含任意文本。只保留明确的货币代码或计量单位。
+/// Return a recognized unit without assigning a currency to an ambiguous symbol.
+pub fn known_unit(s: &str) -> Option<&str> {
+    match s.trim() {
+        "积分" | "points" => Some("points"),
+        "美元" => Some("USD"),
+        "天" => Some("days"),
+        "€" => Some("EUR"),
+        unit @ ("credits" | "tokens" | "days" | "$" | "¥" | "£") => Some(unit),
+        unit @ ("USD" | "CNY" | "EUR" | "GBP" | "JPY" | "HKD" | "TWD" | "CAD" | "AUD" | "SGD"
+        | "KRW" | "INR" | "CHF" | "BRL" | "USDT" | "USDC") => Some(unit),
+        _ => None,
+    }
+}
+
+// 只接受带明确单位的整段数值。余额差推断、说明文本及裸数字都没有足够证据。
+fn explicit_reward(value: &str) -> Option<(String, f64)> {
+    let value = value.trim();
+    let value = value.strip_prefix('+').unwrap_or(value);
+    let (unit, number) = if let Some(amount) = value.strip_prefix('$') {
+        ("$", amount)
+    } else if let Some(amount) = value.strip_prefix('€') {
+        ("EUR", amount)
+    } else {
+        let (amount, unit) = value.split_at(value.find(|c: char| !c.is_ascii_digit() && c != '.')?);
+        (known_unit(unit)?, amount)
+    };
+    if !number.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let amount: f64 = number.parse().ok()?;
+    amount.is_finite().then(|| (unit.to_owned(), amount))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attempt {
+    pub account: String,
+    pub at: NaiveDateTime,
+    pub outcome: Outcome,
+    pub reward: Option<(String, f64)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub provider: Option<String>,
+    pub account: Option<String>,
+    pub unit: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Day {
+    pub completed: usize,
+    pub rewards: BTreeMap<String, f64>,
+    pub trend: BTreeMap<String, BalanceGroup>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BalanceGroup {
+    pub accounts: usize,
+    pub remaining: f64,
+    pub total: f64,
+    pub used: f64,
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedBalances {
+    pub groups: BTreeMap<String, BalanceGroup>,
+    pub missing: usize,
+    pub unusable: usize,
+    pub unknown_unit: usize,
+    pub stale: usize,
+}
+
+fn usable(b: &BalanceSnapshot) -> bool {
+    [b.remaining_quota, b.total_quota, b.used_quota]
+        .into_iter()
+        .all(f64::is_finite)
+}
+
+fn include(groups: &mut BTreeMap<String, BalanceGroup>, b: &BalanceSnapshot, unit: &str) {
+    let group = groups.entry(unit.to_owned()).or_insert(BalanceGroup {
+        accounts: 0,
+        remaining: 0.,
+        total: 0.,
+        used: 0.,
+        from: b.recorded_at,
+        to: b.recorded_at,
+    });
+    group.accounts += 1;
+    group.remaining += b.remaining_quota;
+    group.total += b.total_quota;
+    group.used += b.used_quota;
+    group.from = group.from.min(b.recorded_at);
+    group.to = group.to.max(b.recorded_at);
+}
+
+impl SavedBalances {
+    /// The accounts list also exposes dated historical values, without a freshness cutoff.
+    pub fn add(
+        &mut self,
+        sample: Option<&BalanceSnapshot>,
+        cutoff: Option<DateTime<Utc>>,
+        unit: Option<&str>,
+    ) {
+        match sample {
+            None => self.missing += 1,
+            Some(b) if !usable(b) => self.unusable += 1,
+            Some(b) => match known_unit(&b.currency) {
+                None => self.unknown_unit += 1,
+                Some(currency) if unit.is_some_and(|u| u != currency) => (),
+                Some(_) if cutoff.is_some_and(|t| b.recorded_at < t) => self.stale += 1,
+                Some(currency) => include(&mut self.groups, b, currency),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    pub today: NaiveDate,
+    pub history_available: bool,
+    pub targets: usize,
+    pub completed: usize,
+    pub excluded: usize,
+    pub attention: Vec<(String, Outcome)>,
+    pub exclusions: Vec<(String, Outcome)>,
+    pub recent: Vec<Attempt>,
+    pub days: BTreeMap<NaiveDate, Day>,
+    pub balances: SavedBalances,
+}
+
+impl Report {
+    /// Earliest selectable date across this month and the rolling trend window.
+    pub fn calendar_start(&self) -> NaiveDate {
+        calendar_start(self.today)
+    }
+
+    /// First day of the rolling 30-day balance chart.
+    pub fn trend_start(&self) -> NaiveDate {
+        self.today - Duration::days(29)
+    }
+
+    /// Sum each account's verified daily award once, including today.
+    pub fn rewards(&self, days: i64) -> BTreeMap<String, f64> {
+        let mut rewards = BTreeMap::new();
+        for (date, day) in &self.days {
+            if (self.today - *date).num_days() < days {
+                for (unit, value) in &day.rewards {
+                    *rewards.entry(unit.clone()).or_default() += value;
+                }
+            }
+        }
+        rewards
+    }
+}
+
+fn calendar_start(today: NaiveDate) -> NaiveDate {
+    today - Duration::days(i64::from(today.day0()).max(29))
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Overview {
+    today: NaiveDate,
+    accounts: BTreeMap<String, (String, Option<Outcome>)>,
+    attempts: Option<Vec<Attempt>>,
+    samples: HashMap<String, BTreeMap<NaiveDate, Option<BalanceSnapshot>>>,
+    invalid: HashSet<String>,
+    pub units: BTreeSet<String>,
+    through: DateTime<Utc>,
+}
+
+impl Overview {
+    /// Use one transaction and clock for accounts, history and balance samples.
+    pub fn read<T: TimeZone>(
+        conn: &rusqlite::Connection,
+        now: DateTime<T>,
+        accounts: &[CheckinAccount],
+        providers: &[CheckinProvider],
+    ) -> rusqlite::Result<Self> {
+        let sites: HashMap<_, _> = providers.iter().map(|p| (&p.id, p)).collect();
+        let mut created = HashMap::new();
+        let accounts = accounts
+            .iter()
+            .map(|a| {
+                let since = sites
+                    .get(&a.provider_id)
+                    .map_or(a.created_at, |p| p.created_at.max(a.created_at));
+                created.insert(a.id.as_str(), since);
+                let excluded = match sites.get(&a.provider_id) {
+                    None => Some(Outcome::MissingSite),
+                    Some(p) => evaluate_skip_reason(a, p).map(|(code, _)| match code.as_str() {
+                        "account_disabled" => Outcome::Disabled,
+                        "provider_disabled" => Outcome::SiteDisabled,
+                        _ => Outcome::Unsupported,
+                    }),
+                };
+                (a.id.clone(), (a.provider_id.clone(), excluded))
+            })
+            .collect();
+        let today = now.date_naive();
+        let first = calendar_start(today);
+        let through = now.with_timezone(&Utc);
+        // 多取一天覆盖时区和夏令时偏移，最终以本机日界线精确筛选。
+        let since = through - Duration::days(32);
+        let attempts: Option<Vec<_>> = repo::attempts(conn, since).ok().map(|rows| {
+            rows.into_iter()
+                .filter_map(|r| {
+                    let at = r.checked_at.with_timezone(&now.timezone()).naive_local();
+                    if r.checked_at > through
+                        || at.date() < first
+                        || r.checked_at < *created.get(r.account.as_str())?
+                    {
+                        return None;
+                    }
+                    let outcome = Outcome::from_record(&r);
+                    let reward = r
+                        .reward
+                        .as_deref()
+                        .filter(|_| outcome == Outcome::Completed)
+                        .and_then(explicit_reward);
+                    Some(Attempt {
+                        account: r.account,
+                        at,
+                        outcome,
+                        reward,
+                    })
+                })
+                .collect()
+        });
+        let mut units: BTreeSet<_> = attempts
+            .iter()
+            .flatten()
+            .filter_map(|r| r.reward.as_ref().map(|(unit, _)| unit.clone()))
+            .collect();
+        let mut samples = HashMap::new();
+        let mut invalid = HashSet::new();
+        for (id, rows) in repo::samples(conn, since)? {
+            let Some(start) = created.get(id.as_str()) else {
+                continue;
+            };
+            let Some(rows) = rows else {
+                invalid.insert(id);
+                continue;
+            };
+            let account = samples.entry(id).or_insert_with(BTreeMap::new);
+            for row in rows {
+                if row.at > through || row.at < *start {
+                    continue;
+                }
+                let date = row.at.with_timezone(&now.timezone()).date_naive();
+                // 行已按时间和 ID 排序。末次金额损坏只影响该日，不能回退到更早的值。
+                account.insert(
+                    date,
+                    row.value.map(|mut sample| {
+                        sample.currency =
+                            known_unit(&sample.currency).unwrap_or_default().to_owned();
+                        sample
+                    }),
+                );
+            }
+        }
+        for row in samples.values().flat_map(|days| days.values()).flatten() {
+            if !row.currency.is_empty() && usable(row) {
+                units.insert(row.currency.clone());
+            }
+        }
+        Ok(Self {
+            today,
+            accounts,
+            attempts,
+            samples,
+            invalid,
+            units,
+            through,
+        })
+    }
+
+    /// Use the same identity, clock and ordering for the account list as for the overview.
+    /// Missing keys mean no observation. A present key without a value means unusable.
+    pub fn latest_balance_states(&self) -> HashMap<String, Option<BalanceSnapshot>> {
+        self.samples
+            .iter()
+            .filter_map(|(id, days)| Some((id.clone(), days.values().next_back()?.clone())))
+            .chain(self.invalid.iter().map(|id| (id.clone(), None)))
+            .collect()
+    }
+
+    /// Site and account scope apply to the view. A unit restricts amounts only.
+    pub fn report(&self, filter: &Filter) -> Report {
+        let mut report = Report {
+            today: self.today,
+            history_available: self.attempts.is_some(),
+            ..Default::default()
+        };
+        let accounts: BTreeMap<_, _> = self
+            .accounts
+            .iter()
+            .filter(|(id, (site, _))| {
+                filter.account.as_ref().is_none_or(|a| a == *id)
+                    && filter.provider.as_ref().is_none_or(|p| p == site)
+            })
+            .collect();
+        let mut statuses = HashMap::new();
+        let mut completed = HashSet::new();
+        let mut awarded = HashSet::new();
+        for attempt in self.attempts.iter().flatten().filter(|r| {
+            accounts
+                .get(&r.account)
+                .is_some_and(|(_, excluded)| excluded.is_none())
+        }) {
+            let date = attempt.at.date();
+            let key = (date, &attempt.account);
+            let day = report.days.entry(date).or_default();
+            if attempt.outcome.complete() && completed.insert(key) {
+                day.completed += 1;
+            }
+            if let Some((unit, value)) = &attempt.reward
+                && awarded.insert(key)
+                && filter.unit.as_ref().is_none_or(|u| unit == u)
+            {
+                *day.rewards.entry(unit.clone()).or_default() += value;
+            }
+            if date == self.today && !completed.contains(&key) {
+                statuses.insert(&attempt.account, attempt.outcome);
+            }
+        }
+        for (id, (_, exclusion)) in &accounts {
+            let days = self.samples.get(*id);
+            let latest = days.and_then(|days| days.values().next_back());
+            if self.invalid.contains(*id) || matches!(latest, Some(None)) {
+                report.balances.unusable += 1;
+            } else {
+                report.balances.add(
+                    latest.and_then(Option::as_ref),
+                    Some(self.through - Duration::hours(24)),
+                    filter.unit.as_deref(),
+                );
+            }
+            for (day, sample) in days.into_iter().flatten() {
+                if let Some(b) = sample
+                    && *day >= report.calendar_start()
+                    && usable(b)
+                    && !b.currency.is_empty()
+                    && filter.unit.as_ref().is_none_or(|unit| *unit == b.currency)
+                {
+                    include(
+                        &mut report.days.entry(*day).or_default().trend,
+                        b,
+                        &b.currency,
+                    );
+                }
+            }
+            if let Some(reason) = exclusion {
+                report.exclusions.push(((*id).clone(), *reason));
+            } else if completed.contains(&(self.today, *id)) {
+                report.completed += 1;
+            } else if report.history_available {
+                let status = statuses.get(id).copied().unwrap_or(Outcome::Pending);
+                report.attention.push(((*id).clone(), status));
+            }
+        }
+        report.excluded = report.exclusions.len();
+        report.targets = accounts.len() - report.excluded;
+        report.recent = self
+            .attempts
+            .iter()
+            .flatten()
+            .rev()
+            .filter(|r| {
+                accounts.contains_key(&r.account) && (self.today - r.at.date()).num_days() < 30
+            })
+            .take(8)
+            .cloned()
+            .collect();
+        report
+    }
+}

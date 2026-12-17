@@ -22,6 +22,7 @@ fn record_filters_reject_reused_ids_when_paging_or_changing_dates(cx: &mut TestA
             w.click("nav-checkin", cx);
         })
         .unwrap();
+        enter_accounts(cx, h);
         wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
         click_control(cx, h, "checkin-tab-records");
         click_control(cx, h, &format!("checkin-record-choose-{field}"));
@@ -89,6 +90,7 @@ fn broken_balance_time_does_not_hide_other_accounts_or_records(cx: &mut TestAppC
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
     click_control(cx, h, "checkin-tab-records");
     wait_ui(cx, h, |w| w.try_find("checkin-record-row-ok").is_some());
@@ -116,6 +118,7 @@ fn record_detail_masks_provider_and_account_names(cx: &mut TestAppContext) {
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
     click_control(cx, h, "checkin-tab-records");
     wait_ui(cx, h, |w| {
@@ -161,6 +164,7 @@ fn record_detail_does_not_cache_or_read_another_identity(cx: &mut TestAppContext
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
     click_control(cx, h, "checkin-tab-records");
     wait_ui(cx, h, |w| {
@@ -239,6 +243,7 @@ fn records_can_page_and_filter_alongside_an_open_detail(cx: &mut TestAppContext)
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
     click_control(cx, h, "checkin-tab-records");
     wait_ui(cx, h, |w| w.try_find("checkin-record-detail-r20").is_some());
@@ -297,6 +302,7 @@ fn keyboard_reaches_full_safe_reason_and_distinguishes_namesakes(cx: &mut TestAp
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
     click_control(cx, h, "checkin-tab-records");
     wait_ui(cx, h, |w| w.try_find("checkin-record-row-b").is_some());
@@ -341,6 +347,7 @@ fn records_follow_renames_but_reject_deleted_or_reused_accounts(cx: &mut TestApp
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
     click_control(cx, h, "checkin-tab-records");
     wait_ui(cx, h, |w| {
@@ -420,6 +427,7 @@ fn local_dates_include_both_end_dates_and_preserve_unknown_attempts(cx: &mut Tes
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, h);
     wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
     click_control(cx, h, "checkin-tab-records");
     click_control(cx, h, "checkin-filter-unknown");
@@ -502,7 +510,7 @@ fn sidebar_records_filter_and_return_to_the_failed_account(cx: &mut TestAppConte
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait_ui(cx, handle, |w| w.try_find("checkin-account-1").is_some());
+    wait_ui(cx, handle, |w| w.try_find("checkin-all").is_some());
     cx.update_window(handle, |_, w, cx| {
         w.click("checkin-tab-records", cx);
         w.render_frame(cx);
@@ -682,7 +690,7 @@ fn wide_detail_shares_calendar_observations_with_the_trend_and_rejects_replaced_
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    enter_accounts(cx, h);
     click_control(cx, h, "checkin-account-0");
     click_control(cx, h, "checkin-month-prev");
     wait_ui(cx, h, |w| {
@@ -761,7 +769,7 @@ fn records_read_error_retries_to_an_empty_database_without_initializing_it(
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    wait_ui(cx, h, |w| w.try_find("overview-history-error").is_some());
     click_control(cx, h, "checkin-tab-records");
     wait_ui(cx, h, |w| w.try_find("checkin-history-error").is_some());
     db.execute_batch("ALTER TABLE unavailable_records RENAME TO checkin_records")

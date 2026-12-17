@@ -10,6 +10,7 @@ mod history;
 mod jobs;
 mod navigation;
 mod operations;
+mod overview;
 mod providers;
 mod workbench;
 use crate::runtime::checkin::OperationState;
@@ -43,10 +44,21 @@ use gpui_kit::{
 };
 use gpui_kit::{AppContext, Entity, Pixels, Point, ScrollHandle, Subscription};
 
+#[derive(PartialEq, Eq)]
 struct PriorAccount {
     created: chrono::DateTime<chrono::Utc>,
     provider_id: String,
     provider_created: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl From<&CheckinAccountRow> for PriorAccount {
+    fn from(row: &CheckinAccountRow) -> Self {
+        Self {
+            created: row.created,
+            provider_id: row.provider_id.clone(),
+            provider_created: row.provider_created,
+        }
+    }
 }
 
 pub struct CheckinView {
@@ -54,6 +66,7 @@ pub struct CheckinView {
     snapshot: Option<CheckinSnapshot>,
     // 只在读成功后切换分段，重读期间不从已清空的快照推断账户状态。
     show_overview: bool,
+    dashboard: overview::Dashboard,
     selected: Option<String>,
     checked_ids: std::collections::BTreeSet<String>,
     // 重读时快照会被释放；仅保留有交互的账户身份，防止其他客户端复用旧 ID。
@@ -120,10 +133,11 @@ impl CheckinView {
             services,
             snapshot: None,
             show_overview: false,
+            dashboard: Default::default(),
             selected: None,
             checked_ids: Default::default(),
             prior_accounts: Default::default(),
-            tab: CheckinTab::Accounts,
+            tab: CheckinTab::Overview,
             job_tab: CheckinTab::Accounts,
             generation: 0,
             gate: ResponseGate::default(),
@@ -147,7 +161,11 @@ impl CheckinView {
         self.extended = None;
         self.directory.pending = None;
         self.provider_detail = None;
-        self.tab = CheckinTab::Accounts;
+        self.tab = if self.operation.busy {
+            self.job_tab
+        } else {
+            CheckinTab::Overview
+        };
         self.checked_ids.clear();
         self.prior_accounts.clear();
         self.selected = None;
@@ -180,16 +198,7 @@ impl CheckinView {
                             .as_ref()
                             .is_some_and(|ui| ui.accounts.contains(&row.id))
                 })
-                .map(|row| {
-                    (
-                        row.id.clone(),
-                        PriorAccount {
-                            created: row.created,
-                            provider_id: row.provider_id.clone(),
-                            provider_created: row.provider_created,
-                        },
-                    )
-                })
+                .map(|row| (row.id.clone(), PriorAccount::from(row)))
                 .collect();
         }
     }
@@ -255,6 +264,9 @@ impl CheckinView {
 
     fn accept(&mut self, snapshot: CheckinSnapshot) {
         self.invalidate_enrollment(&snapshot);
+        if let CheckinSnapshot::Accounts(data) = &snapshot {
+            self.dashboard.refresh(data);
+        }
         let prior = std::mem::take(&mut self.prior_accounts);
         let rows = match &snapshot {
             CheckinSnapshot::Accounts(data) => data.accounts.as_slice(),
@@ -290,6 +302,9 @@ impl CheckinView {
         }
         self.snapshot = Some(snapshot);
         self.show_overview = self.rows().is_empty();
+        if self.tab == CheckinTab::Overview && self.show_overview {
+            self.tab = CheckinTab::Accounts;
+        }
         if self.tab == CheckinTab::Accounts && self.show_overview {
             self.extended = None;
         }
@@ -362,7 +377,7 @@ fn numbers_line(cx: &App, numbers: &StoredNumbers) -> String {
     let currency = numbers
         .currency
         .as_deref()
-        .unwrap_or_else(|| text(cx, "currency not stored", "未保存货币"));
+        .unwrap_or_else(|| text(cx, "unknown unit", "单位未知"));
     if is_chinese(cx) {
         format!(
             "已保存剩余 {} {currency}。已保存总额 {}。已保存已用 {}。记录时间 {}。",
