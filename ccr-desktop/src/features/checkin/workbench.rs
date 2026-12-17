@@ -37,18 +37,22 @@ impl CheckinView {
         cx.notify();
     }
 
+    fn first_use_known(&self) -> bool {
+        self.snapshot.is_some() && self.rows().is_empty()
+    }
+
     fn tabs(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let mut tabs = page_header::capsule(cx);
         for (tab, id, en, zh) in [
             (
                 CheckinTab::Accounts,
                 "checkin-tab-accounts",
-                if self.rows().is_empty() {
+                if self.first_use_known() {
                     "Check-in overview"
                 } else {
                     "Accounts"
                 },
-                if self.rows().is_empty() {
+                if self.first_use_known() {
                     "签到总览"
                 } else {
                     "账户管理"
@@ -96,7 +100,7 @@ impl CheckinView {
             semantics::button(
                 Button::new(id)
                     .label(text(cx, en, zh))
-                    .when(self.rows().is_empty(), |b| b.primary())
+                    .when(self.first_use_known(), |b| b.primary())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.remember_editor_source(id);
                         this.edit(
@@ -371,7 +375,7 @@ impl CheckinView {
             body = body.child(self.render_operation_result(cx));
             match self.tab {
                 CheckinTab::Accounts => {
-                    if self.rows().is_empty() {
+                    if self.first_use_known() {
                         body = body
                             .child(self.first_use(cx))
                             .child(self.builtin_catalog(cx));
