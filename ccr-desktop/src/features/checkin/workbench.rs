@@ -24,6 +24,7 @@ impl CheckinView {
         self.provider_detail = None;
         self.navigation.clear();
         self.editor = None;
+        self.enrollment_receipt = None;
         self.directory.pending = None;
         self.scroll.set_offset(Default::default());
         self.confirmation = None;
@@ -108,7 +109,7 @@ impl CheckinView {
                         let kind = if provider {
                             EditorKind::Provider(None)
                         } else if let Some(p) = this.selected_provider() {
-                            EditorKind::AddAccount(p.target.clone())
+                            EditorKind::AddAccount(p.target.clone(), enrollment::Step::Site)
                         } else {
                             return;
                         };
@@ -264,7 +265,8 @@ impl CheckinView {
             .track_scroll(&self.scroll)
             .p(px(theme::content_padding(window.viewport_size().width)));
         let scope = text(cx, "Local check-ins", "本机签到");
-        let show_jobs = !matches!(self.tab, CheckinTab::Providers | CheckinTab::Transfer);
+        let show_jobs =
+            !matches!(self.tab, CheckinTab::Providers | CheckinTab::Transfer) && !self.enrolling();
         let header = div()
             .flex()
             .flex_wrap()
@@ -346,9 +348,13 @@ impl CheckinView {
         if self.confirmation.is_some() {
             body = body.child(self.entry_confirmation(cx));
         } else if self.editor.is_some() {
-            body = body
-                .child(self.render_operation_result(cx))
-                .children(self.render_management_editor(cx));
+            if !self.enrolling()
+                || self.operation.busy
+                || matches!(self.operation.result, Some(Err(_)))
+            {
+                body = body.child(self.render_operation_result(cx));
+            }
+            body = body.children(self.render_management_editor(cx));
         } else if self.selected.is_some() && self.data().is_some() {
             body = body.child(self.render_operation_result(cx));
             let wide = window.viewport_size().width >= px(1150.)
@@ -560,6 +566,7 @@ impl CheckinView {
                 ),
             );
             panel = panel.child(div().flex().items_start().child(back));
+            panel = panel.children(self.enrollment_result(account, cx));
             let lines = detail_lines(cx, account);
             let mut detail = div()
                 .id("checkin-detail")

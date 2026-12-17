@@ -4,6 +4,7 @@ mod account_table;
 mod balances;
 mod catalog;
 mod credentials;
+mod enrollment;
 mod extended;
 mod history;
 mod jobs;
@@ -71,6 +72,7 @@ pub struct CheckinView {
     operation: Arc<OperationState>,
     observation: Option<Task<()>>,
     editor: Option<Editor>,
+    enrollment_receipt: Option<enrollment::Receipt>,
     confirmation: Option<Confirmation>,
     cdk: Option<CdkDraft>,
     directory: catalog::Directory,
@@ -103,6 +105,7 @@ impl CheckinView {
             operation: services.checkin_operation_state(),
             observation: None,
             editor: None,
+            enrollment_receipt: None,
             confirmation: None,
             cdk: None,
             directory: catalog::Directory::new(window, cx),
@@ -134,6 +137,7 @@ impl CheckinView {
         self.task = None;
         self.observation = None;
         self.editor = None;
+        self.enrollment_receipt = None;
         self.extended = None;
         self.directory.pending = None;
         self.provider_detail = None;

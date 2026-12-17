@@ -343,9 +343,15 @@ async fn manual_first_account_opens_its_detail_and_can_toggle_without_credential
         window.render_frame(cx);
         window.click("checkin-new-account", cx);
         window.render_frame(cx);
+        window.click(("checkin-provider-choice", 0usize), cx);
+        window.render_frame(cx);
+        window.click("enroll-cookie", cx);
+        window.render_frame(cx);
         window.input("New account", cx);
         window.press("tab", cx);
         window.input("synthetic-session-247", cx);
+        window.click("enroll-skip", cx);
+        window.render_frame(cx);
         window.click("checkin-save", cx);
     })
     .unwrap();

@@ -302,7 +302,14 @@ impl CheckinView {
                                         "provider-add-{}",
                                         add.id
                                     ));
-                                    this.edit(EditorKind::AddAccount(add.clone()), window, cx);
+                                    this.edit(
+                                        EditorKind::AddAccount(
+                                            add.clone(),
+                                            enrollment::Step::Method,
+                                        ),
+                                        window,
+                                        cx,
+                                    );
                                 })),
                             locked || !p.target.available(),
                             false,
