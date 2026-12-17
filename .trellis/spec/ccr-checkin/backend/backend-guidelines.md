@@ -94,6 +94,29 @@ A preflight skip for a disabled account or disabled/unsupported site preserves
 prior attempt evidence and the remaining retry budget.
 The preview performs no dispatch. See `crates/ccr-checkin/tests/schedule.rs`.
 
+## Scheduled execution (#373)
+
+An old preview-only document has no execution consent. Preserve its policy and
+overrides but require an explicit global enable before issuing a permit.
+Only a saved preview can authorize a request. Run now may advance an initial
+attempt but cannot bypass a retry delay, exhaustion, completion or ambiguity.
+The first minute from a slot counts as on time, including a timer wake after
+the exact second. Later wakes obey the effective catch-up policy.
+
+Use the same account lock and provisional record as manual jobs. Recheck
+the saved policy digest, identity, business day and attempt evidence after
+admission and inside the submission transaction. Check cancellation again
+before any follow-up GET. Never abandon a submitted POST because of pause
+or shutdown. A 503 or 429 during preflight with an explicit credential or
+permission denial cannot authorize a retry. Count only recorded temporary
+preflight failures for retry intervals, including after restart.
+
+Desktop timers resolve the next wake from a read-only snapshot, share the
+task panel and retain unconsumed foreground receipts. Keep the per-origin
+slot through the optional balance refresh. A storage failure with no recorded
+attempt suppresses the same permit in this session. Verify with
+`execution_tests.rs` and the desktop runtime and view `schedule_tests.rs`.
+
 ## Native attempt history (#367)
 
 - Use `record_manager::history_page` for GPUI record browsing. Apply the same provider redaction before keyword matching and display, including account and provider names in the detail and repair editor. Use `AttemptStatus` for filters, rows and the daily summary of enabled accounts on enabled sites supporting check-in. Unknown persisted states and uncertain failure codes remain unconfirmed. Keep the existing four-state Tauri wire model unchanged.
