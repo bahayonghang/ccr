@@ -1049,6 +1049,8 @@ mod management;
 #[path = "history_reader_tests.rs"]
 mod history_reader;
 
+#[path = "balance_tests.rs"]
+mod balance_tests;
 #[path = "history_tests.rs"]
 pub(super) mod history_tests;
 

@@ -22,6 +22,14 @@ pub(super) struct Confirmation {
 
 impl CheckinView {
     pub(super) fn reconcile_account_actions(&mut self) {
+        if self.threshold.as_ref().is_some_and(|draft| {
+            !self
+                .rows()
+                .iter()
+                .any(|row| self.selected.as_ref() == Some(&row.id) && draft.matches(row))
+        }) {
+            self.threshold = None;
+        }
         if let Some(draft) = &self.cdk
             && (self.selected.as_ref() != Some(&draft.account.id)
                 || !self.report_matches(&draft.account, &draft.target))

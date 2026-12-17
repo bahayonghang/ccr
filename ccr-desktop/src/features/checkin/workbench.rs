@@ -387,6 +387,16 @@ impl CheckinView {
             body = body.child(balances::summary(data, overview, cx));
         }
         body = body.child(self.tabs(cx));
+        if self.tab == CheckinTab::Overview
+            && self.confirmation.is_none()
+            && self.editor.is_none()
+            && self.selected.is_none()
+            && let Some(data) = self
+                .data()
+                .filter(|d| !d.accounts.is_empty() || d.balance_plan.due().is_some())
+        {
+            body = body.child(self.balance_sampling(data, cx));
+        }
         if self.confirmation.is_none()
             && self.editor.is_none()
             && (matches!(self.tab, CheckinTab::Overview | CheckinTab::Accounts)
@@ -678,6 +688,7 @@ impl CheckinView {
                     cx,
                 ))
                 .child(div().flex().flex_col().text_right().children(balance))
+                .child(self.threshold_controls(account, cx))
                 .children(self.render_selected_actions(account.today, cx))
                 .child(self.calendar_panel(cx))
                 .child(self.account_danger(account, cx));

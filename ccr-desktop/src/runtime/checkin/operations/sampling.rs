@@ -49,6 +49,15 @@ pub(super) fn check_plan(
 }
 
 impl Services {
+    /// Unmarked fixtures and benchmark sources never start a network timer.
+    pub fn balance_timer_available(&self) -> bool {
+        #[cfg(any(test, feature = "native-checkin-fixture"))]
+        if self.source.is_fixture() {
+            return self.checkin_operations.loopback_fixture;
+        }
+        !cfg!(test) && matches!(self.source, ConfigSource::Local)
+    }
+
     pub fn observe_balance_plan(&self) -> watch::Receiver<()> {
         self.checkin_operations.plan_changes.subscribe()
     }

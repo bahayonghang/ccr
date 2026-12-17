@@ -12,6 +12,7 @@ mod navigation;
 mod operations;
 mod overview;
 mod providers;
+mod sampling;
 mod status;
 mod workbench;
 use crate::runtime::checkin::OperationState;
@@ -95,6 +96,9 @@ pub struct CheckinView {
         crate::runtime::checkin::CredentialTarget,
     )>,
     observation: Option<Task<()>>,
+    _balance_timer: Option<Task<()>>,
+    interval_options: bool,
+    threshold: Option<sampling::Draft>,
     editor: Option<Editor>,
     enrollment_receipt: Option<enrollment::Receipt>,
     confirmation: Option<Confirmation>,
@@ -128,6 +132,11 @@ impl CheckinView {
             _search_changed: search_changed,
             operation: services.checkin_operation_state(),
             observation: None,
+            _balance_timer: services
+                .balance_timer_available()
+                .then(|| sampling::timer(services.clone(), cx)),
+            interval_options: false,
+            threshold: None,
             editor: None,
             enrollment_receipt: None,
             confirmation: None,
@@ -160,6 +169,8 @@ impl CheckinView {
     }
 
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.threshold = None;
+        self.interval_options = false;
         self.task = None;
         self.observation = None;
         self.editor = None;
