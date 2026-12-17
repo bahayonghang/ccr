@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 pub enum AccountError {
     #[error("Account not found: {0}")]
     NotFound(String),
+    #[error("Account changed while editing")]
+    Changed,
     #[error("Provider not found: {0}")]
     ProviderNotFound(String),
     #[error("Database error: {0}")]
@@ -225,7 +227,20 @@ impl AccountManager {
 
     /// 更新账号
     pub fn update(&self, id: &str, request: UpdateAccountRequest) -> Result<CheckinAccount> {
+        self.update_checked(id, request, |_| true)
+    }
+
+    /// Check the edited fields against the locked row. The predicate must not perform I/O or acquire locks.
+    pub fn update_checked(
+        &self,
+        id: &str,
+        request: UpdateAccountRequest,
+        is_current: impl FnOnce(&CheckinAccount) -> bool,
+    ) -> Result<CheckinAccount> {
         self.edit(id, |tx, account| {
+            if !is_current(account) {
+                return Err(AccountError::Changed);
+            }
             if let Some(name) = request.name {
                 account.name = name;
             }
@@ -415,6 +430,45 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn existing_ciphertext_never_regenerates_a_missing_key() {
+        let (dir, manager) = manager_with_memory_db();
+        let account = CheckinAccount::new(
+            "provider-1".into(),
+            "Fixture".into(),
+            "unreadable".into(),
+            "7".into(),
+        );
+        manager
+            .db
+            .with_connection(|conn| checkin_repo::insert_account(conn, &account))
+            .unwrap();
+        let key = dir.path().join("crypto.key");
+        let service = crate::CheckinService::with_db(dir.path().to_owned(), manager.db.clone());
+        let transfer = crate::ExportManager::with_db(dir.path(), manager.db.clone());
+        assert!(manager.get_cookies_json(&account.id).is_err());
+        assert!(service.checkin(&account.id).await.is_err());
+        assert!(service.query_balance(&account.id).await.is_err());
+        assert!(service.test_connection(&account.id).await.is_err());
+        assert!(
+            !service
+                .validate_cached_waf_access(&account.id)
+                .await
+                .unwrap()
+                .success
+        );
+        assert!(!key.exists());
+        let encrypted = transfer.export(&crate::ExportOptions::default()).unwrap();
+        assert!(encrypted.accounts[0].cookies_json_encrypted);
+        assert!(!key.exists());
+        assert!(
+            transfer
+                .import(encrypted, &crate::ImportOptions::default())
+                .is_err()
+        );
+        assert!(!key.exists());
+    }
+
     #[test]
     fn deleting_an_account_and_its_history_rolls_back_together() {
         use crate::models::checkin::{BalanceSnapshot, CheckinRecord};
@@ -533,6 +587,34 @@ mod tests {
         assert_eq!(info.api_user, "12345");
         // 占位掩码不应泄露任何密文片段
         assert!(!info.cookies_masked.contains("not-a-valid"));
+    }
+
+    #[test]
+    fn ignored_account_insert_never_reports_creation_or_import() {
+        let (directory, manager) = manager_with_memory_db();
+        manager
+            .db
+            .with_connection(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER skip_insert BEFORE INSERT ON checkin_accounts
+             BEGIN SELECT RAISE(IGNORE); END;",
+                )
+            })
+            .unwrap();
+        let result = ccr_core::core::LockManager::with_scoped_directory(
+            &directory.path().join("locks"),
+            || Ok(manager.create(create_request("New", "{}"))),
+        )
+        .unwrap();
+        assert!(result.is_err());
+        let row = CheckinAccount::new(
+            "provider-1".into(),
+            "Import".into(),
+            "fixture".into(),
+            "1".into(),
+        );
+        assert!(manager.import_batch(vec![row], false).is_err());
+        assert_eq!(manager.list().unwrap().total, 0);
     }
 
     #[test]

@@ -163,7 +163,7 @@ pub fn insert_account(conn: &Connection, account: &CheckinAccount) -> Result<(),
     let last_checkin_at = account.last_checkin_at.map(|dt| dt.to_rfc3339());
     let last_balance_check_at = account.last_balance_check_at.map(|dt| dt.to_rfc3339());
 
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT INTO checkin_accounts (id, provider_id, name, cookies_json_encrypted, api_user,
          enabled, created_at, updated_at, last_checkin_at, last_balance_check_at, extra_config)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
@@ -182,6 +182,9 @@ pub fn insert_account(conn: &Connection, account: &CheckinAccount) -> Result<(),
         ],
     )?;
 
+    if inserted != 1 {
+        return Err(rusqlite::Error::StatementChangedRows(inserted));
+    }
     debug!("Inserted account: {} ({})", account.name, account.id);
     Ok(())
 }

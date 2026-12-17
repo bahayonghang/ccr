@@ -909,8 +909,6 @@ impl CheckinService {
     pub async fn checkin(&self, account_id: &str) -> Result<CheckinExecutionResult> {
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let record_manager = RecordManager::with_db(self.db.clone());
-        let crypto = CryptoManager::new(&self.checkin_dir)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         // 获取账号信息
         let account = account_manager
@@ -992,8 +990,8 @@ impl CheckinService {
         }
 
         // 解密 Cookies JSON 并创建凭证
-        let cookies_json = crypto
-            .decrypt(&account.cookies_json_encrypted)
+        let cookies_json = CryptoManager::load_existing(&self.checkin_dir)
+            .and_then(|crypto| crypto.decrypt(&account.cookies_json_encrypted))
             .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         let credentials =
@@ -1362,8 +1360,6 @@ impl CheckinService {
     pub async fn query_balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let balance_manager = BalanceManager::with_db(self.db.clone());
-        let crypto = CryptoManager::new(&self.checkin_dir)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         let account = account_manager
             .get(account_id)
@@ -1371,8 +1367,8 @@ impl CheckinService {
 
         let provider = self.provider(&account.provider_id)?;
 
-        let cookies_json = crypto
-            .decrypt(&account.cookies_json_encrypted)
+        let cookies_json = CryptoManager::load_existing(&self.checkin_dir)
+            .and_then(|crypto| crypto.decrypt(&account.cookies_json_encrypted))
             .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         let credentials =
@@ -1767,8 +1763,6 @@ impl CheckinService {
     /// 测试账号连接
     pub async fn test_connection(&self, account_id: &str) -> Result<bool> {
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
-        let crypto = CryptoManager::new(&self.checkin_dir)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         let account = account_manager
             .get(account_id)
@@ -1776,8 +1770,8 @@ impl CheckinService {
 
         let provider = self.provider(&account.provider_id)?;
 
-        let cookies_json = crypto
-            .decrypt(&account.cookies_json_encrypted)
+        let cookies_json = CryptoManager::load_existing(&self.checkin_dir)
+            .and_then(|crypto| crypto.decrypt(&account.cookies_json_encrypted))
             .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         let credentials =
@@ -1817,8 +1811,6 @@ impl CheckinService {
         account_id: &str,
     ) -> Result<WafCookieValidationResult> {
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
-        let crypto = CryptoManager::new(&self.checkin_dir)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         let account = account_manager
             .get(account_id)
@@ -1843,8 +1835,8 @@ impl CheckinService {
             });
         }
 
-        let cookies_json = crypto
-            .decrypt(&account.cookies_json_encrypted)
+        let cookies_json = CryptoManager::load_existing(&self.checkin_dir)
+            .and_then(|crypto| crypto.decrypt(&account.cookies_json_encrypted))
             .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         let credentials =
