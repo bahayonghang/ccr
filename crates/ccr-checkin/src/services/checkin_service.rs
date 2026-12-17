@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 mod fixture;
 
 pub type Result<T> = std::result::Result<T, CheckinServiceError>;
@@ -33,8 +33,16 @@ pub(super) fn credentials_for(
     let cookies = CryptoManager::load_existing(checkin_dir)
         .and_then(|crypto| crypto.decrypt(&account.cookies_json_encrypted))
         .map_err(|_| CheckinServiceError::Crypto("Check the original device key".into()))?;
-    CookieCredentials::from_json(cookies.expose(), account.api_user.clone())
-        .map_err(|_| CheckinServiceError::InvalidCredentials)
+    let credentials = CookieCredentials::from_json(cookies.expose(), account.api_user.clone())
+        .map_err(|_| CheckinServiceError::InvalidCredentials)?;
+    // 独立奖励服务会先取码，必须在此之前排除本地账号请求头错误。
+    if reqwest::header::HeaderValue::from_str(&credentials.api_user).is_err()
+        || reqwest::header::HeaderValue::from_str(&cookie_header_string(&credentials.cookies))
+            .is_err()
+    {
+        return Err(CheckinServiceError::InvalidCredentials);
+    }
+    Ok(credentials)
 }
 
 /// new-api 标准签到响应（保留用于参考，实际使用 serde_json::Value 解析）
@@ -422,7 +430,7 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
         };
     }
 
-    if !status.is_success() {
+    if !status.is_success() || explicitly_denied(data) {
         return CheckinOutcome::Failed {
             message: message.unwrap_or_else(|| "签到失败".to_string()),
         };
@@ -449,13 +457,28 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
     }
 }
 
+// 明确的业务拒绝优先于附带的余额、奖励或兼容状态码。
+pub(super) fn explicitly_denied(data: &serde_json::Value) -> bool {
+    data["success"] == false
+        || data["status"] == false
+        || matches!(
+            data["status"].as_str(),
+            Some("failed" | "failure" | "error" | "denied")
+        )
+        || data["code"]
+            .as_i64()
+            .is_some_and(|code| !(0..=299).contains(&code))
+}
+
 fn merge_cookies(
     base: &HashMap<String, String>,
     extra: &HashMap<String, String>,
 ) -> HashMap<String, String> {
     let mut merged = base.clone();
     for (k, v) in extra {
-        merged.insert(k.clone(), v.clone());
+        if WafCookieManager::safe_challenge(k, v) {
+            merged.insert(k.clone(), v.clone());
+        }
     }
     merged
 }
@@ -665,15 +688,13 @@ fn evaluate_skip_reason(
         ));
     }
 
-    // 内置站标记为不支持签到（balance_only 等），或自定义站清空了签到路径
-    let builtin_unsupported =
-        crate::managers::checkin::builtin_providers::resolve_builtin_for_provider(provider)
-            .map(|bp| !bp.supports_checkin)
-            .unwrap_or(false);
-    if builtin_unsupported || provider.checkin_path.trim().is_empty() {
+    if !crate::protocol::ProviderCapabilities::inspect(provider)
+        .checkin
+        .available()
+    {
         return Some((
             "provider_unsupported".to_string(),
-            "该站点不支持签到（仅余额查询），跳过".to_string(),
+            "该站点不支持签到或协议需要核对，已跳过".to_string(),
         ));
     }
 
@@ -740,6 +761,13 @@ fn build_checkin_request(
     request
 }
 
+/// Transport used for direct provider requests with explicit credentials.
+pub fn provider_client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+}
+
 impl CheckinService {
     /// 创建新的签到服务（默认使用系统代理）
     #[allow(dead_code)]
@@ -747,8 +775,7 @@ impl CheckinService {
         let proxy_settings = get_proxy_settings();
         let proxy_url = proxy_settings.as_ref().map(|(_, url)| url.clone());
 
-        let mut client_builder = Client::builder()
-            .timeout(Duration::from_secs(30))
+        let mut client_builder = provider_client_builder()
             .cookie_store(true)
             .user_agent(DEFAULT_USER_AGENT)
             .no_proxy();
@@ -894,10 +921,19 @@ impl CheckinService {
         Ok(home.join(".ccr").join("checkin"))
     }
 
-    fn get_cached_waf_cookies(&self, provider_id: &str) -> Result<Option<HashMap<String, String>>> {
-        let manager = WafCookieManager::with_db(self.db.clone());
-        manager
-            .get_valid(provider_id)
+    fn get_cached_waf_cookies(
+        &self,
+        provider: &CheckinProvider,
+    ) -> Result<Option<HashMap<String, String>>> {
+        WafCookieManager::with_db(self.db.clone())
+            .get_valid(&provider.id)
+            // 旧版本将独立的 CF 凭据存入普通键。专用 CF 键在后续合并时优先。
+            .map(|cache| {
+                cache.filter(|values| {
+                    WafCookieManager::matches_challenge(provider, values)
+                        || WafCookieManager::is_clearance(values)
+                })
+            })
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
     }
 
@@ -911,6 +947,7 @@ impl CheckinService {
         let manager = WafCookieManager::with_db(self.db.clone());
         manager
             .get_valid(&Self::cf_cache_key(provider_id))
+            .map(|cache| cache.filter(WafCookieManager::is_clearance))
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
     }
 
@@ -923,8 +960,12 @@ impl CheckinService {
     ) -> Result<(reqwest::StatusCode, String)> {
         let request = build_balance_request(&self.client, url, domain, credentials, cookie_string);
 
-        let response = request
-            .send()
+        let request = request
+            .build()
+            .map_err(|_| CheckinServiceError::InvalidCredentials)?;
+        let response = self
+            .client
+            .execute(request)
             .await
             .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
 
@@ -947,8 +988,12 @@ impl CheckinService {
     ) -> Result<(reqwest::StatusCode, String)> {
         let request = build_checkin_request(&self.client, url, domain, credentials, cookie_string);
 
-        let response = request
-            .send()
+        let request = request
+            .build()
+            .map_err(|_| CheckinServiceError::InvalidCredentials)?;
+        let response = self
+            .client
+            .execute(request)
             .await
             .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
 
@@ -1134,6 +1179,10 @@ impl CheckinService {
 
                 (record, result)
             }
+            // 请求前读取本地验证缓存失败，不写入站点拒绝记录。
+            Err(
+                e @ (CheckinServiceError::Balance(_) | CheckinServiceError::InvalidCredentials),
+            ) => return Err(e),
             Err(e) => {
                 let error_code = e.error_code().to_string();
                 let error_msg = e.to_string();
@@ -1191,6 +1240,12 @@ impl CheckinService {
         credentials: &CookieCredentials,
         account_name: &str,
     ) -> Option<UserInfoProbe> {
+        if !crate::protocol::ProviderCapabilities::inspect(provider)
+            .identity
+            .available()
+        {
+            return None;
+        }
         let url = format!(
             "{}{}",
             provider.base_url.trim_end_matches('/'),
@@ -1200,7 +1255,7 @@ impl CheckinService {
         let domain = provider.base_url.trim_end_matches('/');
 
         let mut cookies = credentials.cookies.clone();
-        if let Ok(Some(waf_cookies)) = self.get_cached_waf_cookies(&provider.id) {
+        if let Ok(Some(waf_cookies)) = self.get_cached_waf_cookies(provider) {
             cookies = merge_cookies(&cookies, &waf_cookies);
         }
         if let Ok(Some(cf_cookies)) = self.get_cached_cf_cookies(&provider.id) {
@@ -1212,7 +1267,7 @@ impl CheckinService {
             .send_balance_request(&url, domain, credentials, &cookie_string)
             .await;
 
-        let (_status, body) = match result {
+        let (status, body) = match result {
             Ok(r) => r,
             Err(e) => {
                 tracing::debug!("[{}] User info pre-check failed: {}", account_name, e);
@@ -1221,6 +1276,9 @@ impl CheckinService {
         };
 
         let json: serde_json::Value = serde_json::from_str(&body).ok()?;
+        if !status.is_success() || explicitly_denied(&json) {
+            return None;
+        }
         let probe = parse_user_info_probe(&json);
 
         tracing::debug!(
@@ -1264,7 +1322,7 @@ impl CheckinService {
         let domain = provider.base_url.trim_end_matches('/');
 
         let mut cookies = credentials.cookies.clone();
-        if let Some(waf_cookies) = self.get_cached_waf_cookies(&provider.id)? {
+        if let Some(waf_cookies) = self.get_cached_waf_cookies(provider)? {
             cookies = merge_cookies(&cookies, &waf_cookies);
         }
         if let Some(cf_cookies) = self.get_cached_cf_cookies(&provider.id)? {
@@ -1369,7 +1427,8 @@ impl CheckinService {
             ));
         }
 
-        if body.to_lowercase().contains("success") || body.contains("成功") {
+        if body.trim().eq_ignore_ascii_case("success") || matches!(body.trim(), "成功" | "签到成功")
+        {
             Ok(CheckinSuccessOutcome {
                 status: CheckinStatus::Success,
                 message: "签到成功".to_string(),
@@ -1386,6 +1445,15 @@ impl CheckinService {
     pub async fn query_balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
         let balance_manager = BalanceManager::with_db(self.db.clone());
         let (account, provider) = self.request_target(account_id)?;
+        if !provider.enabled
+            || !crate::protocol::ProviderCapabilities::inspect(&provider)
+                .balance
+                .available()
+        {
+            return Err(CheckinServiceError::Provider(
+                "Balance query unavailable".into(),
+            ));
+        }
 
         let credentials = credentials_for(&self.checkin_dir, &account)?;
 
@@ -1419,7 +1487,7 @@ impl CheckinService {
         tracing::debug!("Querying balance for account {}: {}", account_id, url);
 
         let mut cookies = credentials.cookies.clone();
-        if let Some(waf_cookies) = self.get_cached_waf_cookies(&provider.id)? {
+        if let Some(waf_cookies) = self.get_cached_waf_cookies(provider)? {
             cookies = merge_cookies(&cookies, &waf_cookies);
         }
         if let Some(cf_cookies) = self.get_cached_cf_cookies(&provider.id)? {
@@ -1504,7 +1572,7 @@ impl CheckinService {
             "余额响应解析为 JSON"
         );
 
-        if data["data"].is_null() {
+        if explicitly_denied(&data) || data["data"].is_null() {
             let error_msg = data["message"]
                 .as_str()
                 .or_else(|| data["msg"].as_str())
@@ -1784,6 +1852,15 @@ impl CheckinService {
             .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
 
         let provider = self.provider(&account.provider_id)?;
+        if !provider.enabled
+            || !crate::protocol::ProviderCapabilities::inspect(&provider)
+                .identity
+                .available()
+        {
+            return Err(CheckinServiceError::Provider(
+                "Identity test unavailable".into(),
+            ));
+        }
 
         let credentials = credentials_for(&self.checkin_dir, &account)?;
 
@@ -1796,7 +1873,7 @@ impl CheckinService {
         let domain = provider.base_url.trim_end_matches('/');
 
         let mut cookies = credentials.cookies.clone();
-        if let Some(waf_cookies) = self.get_cached_waf_cookies(&provider.id)? {
+        if let Some(waf_cookies) = self.get_cached_waf_cookies(&provider)? {
             cookies = merge_cookies(&cookies, &waf_cookies);
         }
         if let Some(cf_cookies) = self.get_cached_cf_cookies(&provider.id)? {
@@ -1808,8 +1885,20 @@ impl CheckinService {
             .send_balance_request(&url, domain, &credentials, &cookie_string)
             .await?;
 
-        // WAF/CF cookie 由前端 WebView 补救获取；此处仅用缓存 cookie 测试连通性。
-        Ok(status.is_success() && !is_waf_challenge(&body) && !is_cf_challenge(status, &body))
+        // 登录页、仅余额响应和其他用户的成功响应均不能确认此身份。
+        if !status.is_success() || is_waf_challenge(&body) || is_cf_challenge(status, &body) {
+            return Ok(false);
+        }
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
+            return Ok(false);
+        };
+        let user = &json["data"]["id"];
+        let id = user.as_u64().or_else(|| user.as_str()?.parse::<u64>().ok());
+        Ok(!explicitly_denied(&json)
+            && json["success"] == true
+            && id.is_some_and(|id| {
+                id > 0 && (!credentials.has_api_user() || credentials.api_user == id.to_string())
+            }))
     }
 
     /// 使用已缓存的 WAF cookies 访问用户信息接口，验证 cookie 是否真实可用。
@@ -1827,11 +1916,19 @@ impl CheckinService {
 
         let provider = self.provider(&account.provider_id)?;
 
-        let cached_waf_cookies = self.get_cached_waf_cookies(&provider.id)?;
-        if cached_waf_cookies
-            .as_ref()
-            .map(|cookies| cookies.is_empty())
-            .unwrap_or(true)
+        if !provider.enabled
+            || !crate::protocol::ProviderCapabilities::inspect(&provider)
+                .identity
+                .available()
+        {
+            return Err(CheckinServiceError::Provider(
+                "Verification unavailable".into(),
+            ));
+        }
+        let cached_waf_cookies = self.get_cached_waf_cookies(&provider)?;
+        let cached_cf_cookies = self.get_cached_cf_cookies(&provider.id)?;
+        if cached_waf_cookies.as_ref().is_none_or(HashMap::is_empty)
+            && cached_cf_cookies.as_ref().is_none_or(HashMap::is_empty)
         {
             return Ok(WafCookieValidationResult {
                 account_id: account.id,
@@ -1860,7 +1957,7 @@ impl CheckinService {
         if let Some(waf_cookies) = cached_waf_cookies {
             cookies = merge_cookies(&cookies, &waf_cookies);
         }
-        if let Some(cf_cookies) = self.get_cached_cf_cookies(&provider.id)? {
+        if let Some(cf_cookies) = cached_cf_cookies {
             cookies = merge_cookies(&cookies, &cf_cookies);
         }
         let cookie_string = cookie_header_string(&cookies);
@@ -1873,7 +1970,8 @@ impl CheckinService {
         let success = status.is_success()
             && !is_waf_challenge(&body)
             && !is_cf_challenge(status, &body)
-            && response_content_kind(&body) != "html";
+            && serde_json::from_str::<serde_json::Value>(&body)
+                .is_ok_and(|json| json["success"] == true && !explicitly_denied(&json));
         let message = if success {
             "WAF Cookie 验证通过".to_string()
         } else if challenge == "waf" {
@@ -2280,6 +2378,238 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let service = CheckinService::new(temp_dir.path().to_path_buf());
         (temp_dir, service)
+    }
+
+    async fn user_fixture() -> (
+        TempDir,
+        tokio::net::TcpListener,
+        CheckinProvider,
+        crate::CheckinAccount,
+        database::DbAccess,
+    ) {
+        use ccr_db::database::repositories::checkin_repo;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_path_buf();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = CheckinProvider::new(
+            "Fixture".into(),
+            format!("http://{}", listener.local_addr().unwrap()),
+        );
+        let encrypted = CryptoManager::new(&path)
+            .unwrap()
+            .encrypt(r#"{"session":"synthetic"}"#)
+            .unwrap();
+        let account =
+            crate::CheckinAccount::new(site.id.clone(), "A".into(), encrypted, "7".into());
+        let pool = database::create_memory_pool().unwrap();
+        {
+            let conn = pool.get().unwrap();
+            conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+                .unwrap();
+            checkin_repo::insert_provider(&conn, &site).unwrap();
+            checkin_repo::insert_account(&conn, &account).unwrap();
+        }
+        (dir, listener, site, account, database::DbAccess::Pool(pool))
+    }
+
+    #[tokio::test]
+    async fn malformed_local_headers_are_not_network_failures() {
+        let (dir, _listener, site, account, db) = user_fixture().await;
+        let mut malformed = account.clone();
+        malformed.cookies_json_encrypted = CryptoManager::load_existing(dir.path())
+            .unwrap()
+            .encrypt(r#"{"session":"bad\nvalue"}"#)
+            .unwrap();
+        assert!(matches!(
+            credentials_for(dir.path(), &malformed),
+            Err(CheckinServiceError::InvalidCredentials)
+        ));
+        let credentials = credentials_for(dir.path(), &account).unwrap();
+        let service =
+            CheckinService::with_loopback_fixture(dir.path().to_path_buf(), db, site.clone())
+                .unwrap();
+        let url = &site.base_url;
+        let cookie = "session=bad\nvalue";
+        assert!(matches!(
+            service
+                .send_balance_request(url, url, &credentials, cookie)
+                .await,
+            Err(CheckinServiceError::InvalidCredentials)
+        ));
+        assert!(matches!(
+            service
+                .send_checkin_request(url, url, &credentials, cookie)
+                .await,
+            Err(CheckinServiceError::InvalidCredentials)
+        ));
+    }
+
+    #[tokio::test]
+    async fn cached_challenges_require_the_site_policy_and_preserve_legacy_clearance() {
+        let (dir, _listener, mut site, _, db) = user_fixture().await;
+        let manager = WafCookieManager::with_db(db.clone());
+        let service =
+            CheckinService::with_loopback_fixture(dir.path().to_path_buf(), db, site.clone())
+                .unwrap();
+        let full: HashMap<String, String> = ["acw_tc", "cdn_sec_tc", "acw_sc__v2"]
+            .into_iter()
+            .map(|k| (k.into(), "fixture".into()))
+            .collect();
+        manager.save(&site.id, full.clone()).unwrap();
+        assert_eq!(service.get_cached_waf_cookies(&site).unwrap(), None);
+        site.base_url = "https://anyrouter.top".into();
+        assert_eq!(service.get_cached_waf_cookies(&site).unwrap(), Some(full));
+        manager
+            .save(&site.id, [("acw_tc".into(), "partial".into())].into())
+            .unwrap();
+        assert_eq!(service.get_cached_waf_cookies(&site).unwrap(), None);
+        let legacy: HashMap<String, String> = [("cf_clearance".into(), "fixture".into())].into();
+        manager.save(&site.id, legacy.clone()).unwrap();
+        assert_eq!(service.get_cached_waf_cookies(&site).unwrap(), Some(legacy));
+    }
+
+    #[tokio::test]
+    async fn denied_responses_are_never_confirmed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (dir, listener, site, account, db) = user_fixture().await;
+        let path = dir.path().to_path_buf();
+        let credentials = credentials_for(&path, &account).unwrap();
+        WafCookieManager::with_db(db.clone())
+            .save(
+                &CheckinService::cf_cache_key(&site.id),
+                [("cf_clearance".into(), "fixture".into())].into(),
+            )
+            .unwrap();
+        let service = CheckinService::with_loopback_fixture(path, db, site.clone()).unwrap();
+        let listener = &listener;
+        let response = |body: &'static str| async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut headers = [0u8; 4096];
+            assert!(stream.read(&mut headers).await.unwrap() > 0);
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let denied =
+                r#"{"success":false,"code":200,"data":{"quota":10,"used_quota":1,"id":7}}"#;
+            let ((), signed) = tokio::join!(
+                response("unsuccessful"),
+                service.do_checkin(&site, &credentials, &account.id, &account.name)
+            );
+            let ((), balance) = tokio::join!(response(denied), service.query_balance(&account.id));
+            assert!(signed.is_err(), "ambiguous check-in text");
+            assert!(balance.is_err(), "denied balance");
+            assert!(matches!(
+                interpret_checkin_json(
+                    reqwest::StatusCode::OK,
+                    &serde_json::from_str(denied).unwrap()
+                ),
+                CheckinOutcome::Failed { .. }
+            ));
+            for (body, expected) in [
+                (denied, false),
+                ("denied", false),
+                (r#"{"success":true,"data":{"id":7}}"#, true),
+            ] {
+                let ((), verification) = tokio::join!(
+                    response(body),
+                    service.validate_cached_waf_access(&account.id)
+                );
+                assert_eq!(verification.unwrap().success, expected);
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn identity_confirmation_requires_a_matching_user_not_just_http_success() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (dir, listener, site, account, db) = user_fixture().await;
+        let service =
+            CheckinService::with_loopback_fixture(dir.path().to_path_buf(), db, site).unwrap();
+        for (body, expected) in [
+            ("<html>Login</html>", false),
+            (r#"{"success":false,"data":{"id":7}}"#, false),
+            (r#"{"success":true,"data":{"quota":50}}"#, false),
+            (r#"{"success":true,"data":{"id":9}}"#, false),
+            (r#"{"success":true,"data":{"id":7}}"#, true),
+        ] {
+            let response = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut headers = [0u8; 4096];
+                let size = stream.read(&mut headers).await.unwrap();
+                assert!(headers[..size].starts_with(b"GET /api/user/self"));
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            };
+            let ((), confirmed) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(response, service.test_connection(&account.id))
+            })
+            .await
+            .unwrap();
+            assert_eq!(confirmed.unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn old_cache_cannot_override_an_encrypted_session_or_add_authentication() {
+        let base = [("session".into(), "account".into())].into();
+        let extra = [
+            ("session".into(), "legacy".into()),
+            ("token".into(), "secret".into()),
+            ("cf_clearance".into(), "clearance".into()),
+        ]
+        .into();
+        let merged = merge_cookies(&base, &extra);
+        assert_eq!(merged["session"], "account");
+        assert!(!merged.contains_key("token"));
+        assert_eq!(merged["cf_clearance"], "clearance");
+    }
+
+    #[test]
+    fn provider_transport_never_replays_a_redirected_request() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let source = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/self", source.local_addr().unwrap());
+        let destination = target.local_addr().unwrap();
+        let responder = std::thread::spawn(move || {
+            let (mut stream, _) = source.accept().unwrap();
+            let mut headers = [0; 1024];
+            assert!(stream.read(&mut headers).unwrap() > 0);
+            write!(stream, "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{destination}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let result = runtime.block_on(async {
+            provider_client_builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap()
+                .post(url)
+                .header("new-api-user", "fixture")
+                .send()
+                .await
+        });
+        responder.join().unwrap();
+        target.set_nonblocking(true).unwrap();
+        assert_eq!(
+            target.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            result.unwrap().status(),
+            reqwest::StatusCode::TEMPORARY_REDIRECT
+        );
     }
 
     #[test]
@@ -2909,11 +3239,31 @@ mod tests {
             evaluate_skip_reason(&skip_test_account(true), &skip_test_provider(None)).is_none()
         );
 
-        // 支持签到的内置站 → 不跳过
+        // 声明有已知异常且目录没有 POST 路径，不能用默认路径试探。
+        let agent = crate::builtin_providers::get_builtin_provider_by_id("builtin-agentrouter")
+            .unwrap()
+            .to_checkin_provider();
+        assert_eq!(
+            evaluate_skip_reason(&skip_test_account(true), &agent)
+                .unwrap()
+                .0,
+            "provider_unsupported"
+        );
+        // 旧内置标识与实际地址冲突，禁止发送旧凭据。
         assert!(
             evaluate_skip_reason(
                 &skip_test_account(true),
                 &skip_test_provider(Some("builtin-anyrouter"))
+            )
+            .is_some()
+        );
+        // 支持签到的内置站 → 不跳过
+        assert!(
+            evaluate_skip_reason(
+                &skip_test_account(true),
+                &crate::builtin_providers::get_builtin_provider_by_id("builtin-anyrouter")
+                    .unwrap()
+                    .to_checkin_provider()
             )
             .is_none()
         );

@@ -35,10 +35,15 @@ impl CheckinView {
                     .iter()
                     .map(|target| {
                         format!(
-                            "{} · {} ({})",
+                            "{} · {} ({}) · {}",
                             target.name,
                             target.provider,
-                            ccr_core::core::log_redact::redact_log_text(&target.id)
+                            ccr_core::core::log_redact::redact_log_text(&target.id),
+                            target
+                                .provider_revision
+                                .as_ref()
+                                .and_then(|site| site.origin.as_deref())
+                                .unwrap_or_else(|| text(cx, "Check address", "核对地址"))
                         )
                     })
                     .collect::<Vec<_>>()

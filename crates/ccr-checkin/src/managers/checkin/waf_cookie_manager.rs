@@ -85,11 +85,8 @@ impl WafCookieManager {
     }
 
     pub fn policy_for_provider(provider: &CheckinProvider) -> Option<WafCookiePolicy> {
-        // builtin_id 优先：用户改名/改地址后仍能精确命中策略
-        if let Some(builtin_id) = provider.builtin_id.as_deref()
-            && let Some(policy) = Self::policy_for_builtin_id(builtin_id)
-        {
-            return Some(policy);
+        if super::builtin_providers::CatalogBinding::inspect(provider).requires_review() {
+            return None;
         }
 
         Self::policy_for_provider_parts(&provider.id, Some(&provider.name), &provider.base_url)
@@ -106,24 +103,18 @@ impl WafCookieManager {
 
     pub fn policy_for_provider_parts(
         provider_id: &str,
-        provider_name: Option<&str>,
+        _provider_name: Option<&str>,
         base_url: &str,
     ) -> Option<WafCookiePolicy> {
-        let provider_id = provider_id.to_ascii_lowercase();
-        let provider_name = provider_name.unwrap_or_default().to_ascii_lowercase();
-        let base_url = base_url.to_ascii_lowercase();
-
-        // 旧数据回退路径：遍历 catalog 中带 wafCookieNames 的条目，按 id/name/域名匹配
+        // Tauri 只查询策略时未传地址。已知地址时以规范化后的完整部署为准。
+        if base_url.is_empty() {
+            return Self::policy_for_builtin_id(provider_id);
+        }
+        let address = crate::protocol::normalized_address(base_url)?;
         get_providers_catalog().providers.iter().find_map(|entry| {
-            let policy = policy_from_catalog_entry(entry)?;
-
-            let id_match = provider_id == entry.id.to_ascii_lowercase();
-            let name_match =
-                !provider_name.is_empty() && provider_name == entry.name.to_ascii_lowercase();
-            let url_match =
-                !entry.domain.is_empty() && base_url.contains(&entry.domain.to_ascii_lowercase());
-
-            (id_match || name_match || url_match).then_some(policy)
+            let config = entry.checkin.as_ref()?;
+            (super::builtin_providers::normalized_base_url(&config.base_url)? == address)
+                .then(|| policy_from_catalog_entry(entry))?
         })
     }
 
@@ -183,29 +174,111 @@ impl WafCookieManager {
         }
     }
 
-    /// 保存 WAF cookies（默认缓存 24 小时）
-    pub fn save(&self, provider_id: &str, cookies: HashMap<String, String>) -> Result<()> {
-        let cookies_json = serde_json::to_string(&cookies)
+    fn persist(
+        conn: &rusqlite::Connection,
+        key: &str,
+        cookies: &HashMap<String, String>,
+    ) -> Result<()> {
+        let json = serde_json::to_string(cookies)
             .map_err(|e| WafCookieError::ParseError(e.to_string()))?;
-
-        let fetched_at = Utc::now();
-        let expires_at = fetched_at + Duration::hours(DEFAULT_CACHE_HOURS);
-
-        super::with_writer(&self.db, |conn| -> Result<()> {
-            checkin_repo::delete_expired_waf_cookies(conn).map_err(DbError::from)?;
-            checkin_repo::upsert_waf_cookies(
-                conn,
-                provider_id,
-                &cookies_json,
-                fetched_at,
-                expires_at,
-            )
-            .map_err(DbError::from)?;
-            Ok(())
-        })?;
-
-        tracing::debug!("Saved WAF cookies for provider: {}", provider_id);
+        let now = Utc::now();
+        checkin_repo::delete_expired_waf_cookies(conn).map_err(DbError::from)?;
+        checkin_repo::upsert_waf_cookies(
+            conn,
+            key,
+            &json,
+            now,
+            now + Duration::hours(DEFAULT_CACHE_HOURS),
+        )
+        .map_err(DbError::from)?;
         Ok(())
+    }
+
+    /// Persist a caller-selected verification cache.
+    pub fn save(&self, provider_id: &str, cookies: HashMap<String, String>) -> Result<()> {
+        super::with_writer(&self.db, |tx| Self::persist(tx, provider_id, &cookies))
+    }
+
+    // 只允许挑战 Cookie，拒绝拼接其他 Cookie、控制字符和空值。
+    pub(crate) fn safe_challenge(name: &str, value: &str) -> bool {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b';' | b',' | b'"' | b'\\'))
+            && (name == "cf_clearance"
+                || get_providers_catalog()
+                    .providers
+                    .iter()
+                    .filter_map(|p| p.checkin.as_ref()?.waf_cookie_names.as_ref())
+                    .flatten()
+                    .any(|n| n == name))
+    }
+
+    pub(crate) fn matches_challenge(
+        provider: &CheckinProvider,
+        cookies: &HashMap<String, String>,
+    ) -> bool {
+        Self::policy_for_provider(provider).is_some_and(|policy| {
+            policy.required_cookie_names.len() == cookies.len()
+                && policy.required_cookie_names.iter().all(|key| {
+                    cookies
+                        .get(key)
+                        .is_some_and(|value| Self::safe_challenge(key, value))
+                })
+        })
+    }
+
+    pub(crate) fn is_clearance(cookies: &HashMap<String, String>) -> bool {
+        cookies.len() == 1
+            && cookies
+                .get("cf_clearance")
+                .is_some_and(|value| Self::safe_challenge("cf_clearance", value))
+    }
+
+    /// Accept only complete challenge cookies for the reviewed site, never account sessions.
+    pub fn save_checked(
+        &self,
+        provider_id: &str,
+        cookies: HashMap<String, String>,
+        reviewed: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<bool> {
+        super::with_writer(&self.db, |tx| {
+            let Some(site) =
+                checkin_repo::get_provider_by_id(tx, provider_id).map_err(DbError::from)?
+            else {
+                return Ok(false);
+            };
+            if !reviewed(&site) {
+                return Ok(false);
+            }
+            let key = if Self::matches_challenge(&site, &cookies) {
+                site.id
+            } else if Self::policy_for_provider(&site).is_none() && Self::is_clearance(&cookies) {
+                crate::CheckinService::cf_cache_key(provider_id)
+            } else {
+                return Err(WafCookieError::ParseError(
+                    "Invalid verification cookies for this site".into(),
+                ));
+            };
+            Self::persist(tx, &key, &cookies)?;
+            Ok(true)
+        })
+    }
+
+    /// Clear both challenge caches only if the reviewed deployment still matches.
+    pub fn delete_checked(
+        &self,
+        provider_id: &str,
+        reviewed: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<bool> {
+        super::with_writer(&self.db, |tx| {
+            let site = checkin_repo::get_provider_by_id(tx, provider_id).map_err(DbError::from)?;
+            if !site.as_ref().is_some_and(reviewed) {
+                return Ok(false);
+            }
+            super::provider_manager::clear_verification(tx, provider_id).map_err(DbError::from)?;
+            Ok(true)
+        })
     }
 
     /// 删除某个 provider 的缓存
@@ -271,6 +344,39 @@ mod tests {
         let conn = TEST_DB.lock().unwrap();
         conn.execute("DELETE FROM checkin_waf_cookies", []).unwrap();
         f(&conn)
+    }
+
+    #[test]
+    fn manual_verification_accepts_only_safe_challenge_cookies_for_the_reviewed_site() {
+        let pool = database::create_memory_pool().unwrap();
+        let site = CheckinProvider::new("Fixture".into(), "https://fixture.invalid".into());
+        {
+            let conn = pool.get().unwrap();
+            conn.execute_batch(CREATE_TABLES_SQL).unwrap();
+            checkin_repo::insert_provider(&conn, &site).unwrap();
+        }
+        let cache = WafCookieManager::with_db(database::DbAccess::Pool(pool));
+        let save = |key: &str, value: &str| {
+            cache.save_checked(
+                &site.id,
+                [(key.to_owned(), value.to_owned())].into(),
+                |_| true,
+            )
+        };
+        for (key, value) in [
+            ("session", "private"),
+            ("cf_clearance", "v; session=private"),
+            ("cf_clearance", ""),
+        ] {
+            assert!(save(key, value).is_err());
+        }
+        assert!(save("cf_clearance", "test").unwrap());
+        assert!(cache.get_valid(&site.id).unwrap().is_none());
+        let cf = crate::CheckinService::cf_cache_key(&site.id);
+        assert_eq!(
+            cache.get_valid(&cf).unwrap().unwrap()["cf_clearance"],
+            "test"
+        );
     }
 
     #[test]
@@ -349,11 +455,33 @@ mod tests {
     }
 
     #[test]
+    fn waf_requires_the_exact_catalog_site_even_for_names_and_old_ids() {
+        for address in [
+            "https://anyrouter.top.example",
+            "https://unrelated.invalid/anyrouter.top",
+            "https://anyrouter.top:444",
+            "https://anyrouter.top@unrelated.invalid",
+        ] {
+            let mut site = CheckinProvider::new("AnyRouter".into(), address.into());
+            site.builtin_id = Some("builtin-anyrouter".into());
+            assert!(WafCookieManager::policy_for_provider(&site).is_none());
+            assert!(
+                WafCookieManager::policy_for_provider_parts(
+                    "builtin-anyrouter",
+                    Some("AnyRouter"),
+                    address
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn test_renamed_provider_with_builtin_id_keeps_policy() {
-        // 改名 + 改地址后，builtin_id 仍能命中 catalog 中的 WAF 策略
+        // 改名和等价地址仍能命中目录策略。
         let mut provider = CheckinProvider::new(
             "改名后的站".to_string(),
-            "https://renamed.example".to_string(),
+            "https://ANYROUTER.top:443/".to_string(),
         );
         provider.builtin_id = Some("builtin-anyrouter".to_string());
 

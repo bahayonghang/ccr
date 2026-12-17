@@ -403,8 +403,9 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
     let CheckinSnapshot::Accounts(data) = read_source(&source).unwrap() else {
         panic!()
     };
-    let target = ChangeTarget::from(&data.accounts[0]);
+    let account_target = ChangeTarget::from(&data.accounts[0]);
     let pending_rename = rename(root.path(), "changed");
+    let target = EnrollmentTarget::capture(&storage.providers().get("p").unwrap());
     let other = advance_schema(root.path());
     let version = || {
         other
@@ -416,27 +417,29 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
         Operation::AddProvider(provider("https://another.invalid")),
         Operation::AddBuiltin("builtin-anyrouter".into()),
         Operation::UpdateProvider(
-            "p".into(),
-            serde_json::from_str(r#"{"name":"changed"}"#).unwrap(),
+            target.clone(),
+            Box::new(serde_json::from_str(r#"{"name":"changed"}"#).unwrap()),
+            1,
         ),
-        Operation::DeleteProvider("p".into()),
+        Operation::DeleteProvider(target.clone()),
         pending_rename,
         Operation::Extended(ExtendedCommand::CdkCredentials {
+            target: target.clone(),
             account: "a".into(),
             patch: Secret::from(r#"{"x666_access_token":"fixture"}"#),
         }),
         Operation::Extended(ExtendedCommand::WafSave {
-            provider: "p".into(),
+            provider: target.clone(),
             cookies: Secret::from(r#"{"cookie":"fixture"}"#),
         }),
-        Operation::Extended(ExtendedCommand::WafDelete("p".into())),
+        Operation::Extended(ExtendedCommand::WafDelete(target)),
         Operation::Extended(ExtendedCommand::Change(
             AccountChange::Delete,
-            vec![target.clone()],
+            vec![account_target.clone()],
         )),
         Operation::Extended(ExtendedCommand::Change(
             AccountChange::Enabled(false),
-            vec![target],
+            vec![account_target],
         )),
     ];
     for (index, command) in commands.into_iter().enumerate() {
@@ -465,8 +468,8 @@ async fn management_waf_cleanup_rollback_cannot_autocommit_a_new_cookie() {
     )
     .unwrap();
     let command = Operation::Extended(ExtendedCommand::WafSave {
-        provider: "p".into(),
-        cookies: Secret::from(r#"{"cookie":"fixture"}"#),
+        provider: EnrollmentTarget::capture(&storage.providers().get("p").unwrap()),
+        cookies: Secret::from(r#"{"cf_clearance":"fixture"}"#),
     });
     assert_eq!(
         execute(&storage, &source, &owner, command).await,
@@ -489,6 +492,7 @@ async fn management_provider_reads_recognize_an_incompatible_renamed_column() {
     let source = source(root.path());
     let owner = CheckinOperations::default();
     let storage = owner.storage(&source).unwrap();
+    let target = EnrollmentTarget::capture(&storage.providers().get("p").unwrap());
     let other = advance_schema(root.path());
     other
         .execute_batch("ALTER TABLE checkin_providers RENAME COLUMN builtin_id TO future_id")
@@ -496,14 +500,15 @@ async fn management_provider_reads_recognize_an_incompatible_renamed_column() {
     let mut errors = Vec::new();
     for command in [
         Operation::UpdateProvider(
-            "p".into(),
-            serde_json::from_str(r#"{"name":"changed"}"#).unwrap(),
+            target.clone(),
+            Box::new(serde_json::from_str(r#"{"name":"changed"}"#).unwrap()),
+            1,
         ),
         Operation::Extended(ExtendedCommand::WafSave {
-            provider: "p".into(),
+            provider: target.clone(),
             cookies: Secret::from(r#"{"cookie":"fixture"}"#),
         }),
-        Operation::Extended(ExtendedCommand::WafDelete("p".into())),
+        Operation::Extended(ExtendedCommand::WafDelete(target.clone())),
     ] {
         errors.push(execute(&storage, &source, &owner, command).await);
     }
@@ -709,7 +714,7 @@ fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
     });
     let extra: serde_json::Value =
         serde_json::from_str(&manager.get("a").unwrap().extra_config).unwrap();
-    assert!(extra["extension"] == 42 && extra["x666_access_token"] == "controlled");
+    assert!(extra["extension"] == 42 && !extra.to_string().contains("controlled"));
 
     let tx = other
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

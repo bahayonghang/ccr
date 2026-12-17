@@ -100,6 +100,107 @@ fn run(services: &Services, operation: Operation, n: u64) -> Arc<OperationState>
     }
 }
 #[test]
+fn stale_provider_selection_refuses_diagnostics_or_cookie_replay_to_another_address() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let destination = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    destination.set_nonblocking(true).unwrap();
+    let created = run(
+        &services,
+        Operation::AddProvider(provider("http://127.0.0.1:1")),
+        1,
+    );
+    let provider = &created.snapshot.as_ref().unwrap().providers[0];
+    let target = EnrollmentTarget::capture(provider);
+    let id = run(
+        &services,
+        enroll(&services, account(provider.id.clone())),
+        2,
+    )
+    .created_account
+    .clone()
+    .unwrap();
+    let storage = services
+        .checkin_operations
+        .storage(&services.source)
+        .unwrap();
+    let changed = format!("http://{}", destination.local_addr().unwrap());
+    let toggle = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+    assert_eq!(
+        run(
+            &services,
+            Operation::UpdateProvider(target.clone(), Box::new(toggle), 0),
+            3
+        )
+        .result,
+        Some(Err(OperationError::TargetsChanged))
+    );
+    assert!(storage.providers().get(&target.id).unwrap().enabled);
+    let before = storage.accounts().get(&id).unwrap().extra_config;
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    conn.execute("UPDATE checkin_providers SET base_url=?1", [changed])
+        .unwrap();
+    let cache = ccr_checkin::WafCookieManager::with_db(storage.db.clone());
+    cache
+        .save(&target.id, [("acw_tc".into(), "new".into())].into())
+        .unwrap();
+    for command in [
+        ExtendedCommand::CdkCredentials {
+            target: target.clone(),
+            account: id.clone(),
+            patch: Secret::new(r#"{"x666_access_token":"stale"}"#),
+        },
+        ExtendedCommand::WafDelete(target.clone()),
+        ExtendedCommand::WafSave {
+            provider: target.clone(),
+            cookies: Secret::new(r#"{"session":"test-only"}"#),
+        },
+        ExtendedCommand::Inspect(InspectionCommand::Connection(id.clone(), target.clone())),
+        ExtendedCommand::Inspect(InspectionCommand::Waf(id.clone(), target.clone())),
+    ] {
+        assert_eq!(
+            run(&services, Operation::Extended(command), 3).result,
+            Some(Err(OperationError::TargetsChanged))
+        );
+    }
+    assert_eq!(
+        cache.get_valid(&target.id).unwrap().unwrap()["acw_tc"],
+        "new"
+    );
+    assert!(storage.accounts().get(&id).unwrap().extra_config == before);
+    assert!(matches!(destination.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    runtime.shutdown();
+}
+
+#[test]
+fn provider_form_validates_before_initialization_and_normalizes_the_saved_site() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let mut invalid = provider("https://safe.invalid");
+    invalid.balance_path = Some(".other.invalid/quota".into());
+    let mut injected = provider("https://safe.invalid");
+    injected.auth_header = Some("Header\r\nX-Injection".into());
+    for candidate in [invalid, injected, provider("http://untrusted.invalid")] {
+        assert_eq!(
+            run(&services, Operation::AddProvider(candidate), 1).result,
+            Some(Err(OperationError::Invalid))
+        );
+        assert!(!root.path().join("checkin.db").exists());
+    }
+    let mut valid = provider(" https://SAFE.invalid:443/deployment/ ");
+    valid.name = " Custom ".into();
+    let saved = run(&services, Operation::AddProvider(valid), 2);
+    let saved = &saved.snapshot.as_ref().unwrap().providers[0];
+    assert_eq!(saved.name, "Custom");
+    assert_eq!(saved.base_url, "https://safe.invalid/deployment");
+    assert!(!root.path().join("checkin-crypto").exists());
+    runtime.shutdown();
+}
+
+#[test]
 fn invalid_first_save_and_vanished_provider_leave_empty_fixture_untouched() {
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();
@@ -138,6 +239,7 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     );
     assert_eq!(result.result, Some(Ok(Outcome::Saved)));
     let id = result.snapshot.as_ref().unwrap().providers[0].id.clone();
+    let target = EnrollmentTarget::capture(&result.snapshot.as_ref().unwrap().providers[0]);
     let result = run(&services, enroll(&services, account(id.clone())), 2);
     let account_id = result.snapshot.as_ref().unwrap().accounts[0].id.clone();
     let storage = services
@@ -184,7 +286,7 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
         encrypted
     );
     assert_eq!(
-        run(&services, Operation::DeleteProvider(id.clone()), 4).result,
+        run(&services, Operation::DeleteProvider(target.clone()), 4).result,
         Some(Err(OperationError::ProviderInUse))
     );
     assert_eq!(
@@ -225,19 +327,22 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     let CheckinSnapshot::Accounts(data) = read_source(&services.source).unwrap() else {
         panic!()
     };
-    let target = ChangeTarget::from(&data.accounts[0]);
-    assert_eq!(target.id, account_id);
+    let account_target = ChangeTarget::from(&data.accounts[0]);
+    assert_eq!(account_target.id, account_id);
     assert_eq!(
         run(
             &services,
-            Operation::Extended(ExtendedCommand::Change(AccountChange::Delete, vec![target])),
+            Operation::Extended(ExtendedCommand::Change(
+                AccountChange::Delete,
+                vec![account_target],
+            )),
             8
         )
         .result,
         Some(Ok(Outcome::Extended))
     );
     assert_eq!(
-        run(&services, Operation::DeleteProvider(id), 9).result,
+        run(&services, Operation::DeleteProvider(target), 9).result,
         Some(Ok(Outcome::Deleted))
     );
     let late = services.observe_checkin();
@@ -324,7 +429,7 @@ fn normalized_legacy_site_uses_its_catalog_protocol_without_backfilling() {
     let services = Services::new(runtime.handle(), source(root.path()));
     let mut renamed = provider("https://X666.ME:443/");
     renamed.name = "Renamed".into();
-    let result = run(&services, Operation::AddProvider(renamed), 1);
+    let result = seed_legacy_site(&services, renamed);
     let saved = &result.snapshot.as_ref().unwrap().providers[0];
     let target = EnrollmentTarget::capture(saved);
     assert!(target.available() && target.catalog.claims("builtin-x666"));
@@ -338,6 +443,18 @@ fn normalized_legacy_site_uses_its_catalog_protocol_without_backfilling() {
     assert_eq!(stored[0].base_url, "https://X666.ME:443/");
     assert!(!root.path().join("checkin-crypto").exists());
     runtime.shutdown();
+}
+
+fn seed_legacy_site(services: &Services, request: CreateProviderRequest) -> Arc<OperationState> {
+    let storage = services
+        .checkin_operations
+        .storage(&services.source)
+        .unwrap();
+    storage
+        .db
+        .with_connection(|db| checkin_repo::insert_provider(db, &request.into_provider()))
+        .unwrap();
+    run(services, Operation::Manage, 1)
 }
 
 #[test]
@@ -364,8 +481,8 @@ fn explicit_builtin_add_recognizes_saved_identity_and_legacy_aliases() {
         let mut row = provider(url);
         row.name = name.into();
         row.builtin_id = saved_id.map(str::to_owned);
-        let first = run(&services, Operation::AddProvider(row), 1);
-        assert_eq!(first.result, Some(Ok(Outcome::Saved)));
+        let first = seed_legacy_site(&services, row);
+        assert_eq!(first.result, Some(Ok(Outcome::Loaded)));
         let repeated = run(
             &services,
             Operation::AddBuiltin("builtin-anyrouter".into()),
@@ -396,7 +513,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
             let (mut stream,_)=listener.accept().await.unwrap();let mut data=Vec::new();let mut buf=[0u8;4096];
             while !data.windows(4).any(|s|s==b"\r\n\r\n") {let n=stream.read(&mut buf).await.unwrap();assert!(n>0);data.extend_from_slice(&buf[..n]);}
             let request=String::from_utf8(data).unwrap();assert!(request.starts_with(expected));assert!(request.lines().any(|line|line.to_ascii_lowercase().starts_with("cookie:")&&line.contains("session=fixture-secret")));
-            let body=if expected.starts_with("POST") {r#"{"success":true,"message":"ok","data":{"reward":"1 USD"}}"#}else{r#"{"success":true,"data":{"quota":500000,"used_quota":100000}}"#};
+            let body=if expected.starts_with("POST") {r#"{"success":true,"message":"ok","data":{"reward":"1 USD"}}"#}else{r#"{"success":true,"data":{"id":7,"quota":500000,"used_quota":100000}}"#};
             let response=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
             stream.write_all(response.as_bytes()).await.unwrap();
         }
@@ -429,10 +546,19 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
         run(&services, Operation::Balance(id.clone()), 4).result,
         Some(Ok(Outcome::BalanceUpdated))
     );
+    let reviewed = EnrollmentTarget::capture(
+        &services
+            .checkin_operation_state()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .providers[0],
+    );
     let connection = run(
         &services,
         Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Connection(
             id.clone(),
+            reviewed.clone(),
         ))),
         5,
     );
@@ -448,22 +574,55 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
         .storage(&services.source)
         .unwrap();
     let provider_id = storage.accounts().get(&id).unwrap().provider_id;
+    use ccr_checkin::protocol::Capability;
+    let mut site = storage.providers().get(&provider_id).unwrap();
+    let verified = connection.provider_status(&EnrollmentTarget::capture(&site));
+    assert_eq!(verified.identity, Capability::Verified);
+    assert_eq!(verified.checkin, Capability::Verified);
+    assert_eq!(verified.balance, Capability::Verified);
+    assert_eq!(verified.verification, Capability::Unknown);
+    site.updated_at = Some(chrono::Utc::now());
+    assert_eq!(
+        connection
+            .provider_status(&EnrollmentTarget::capture(&site))
+            .identity,
+        Capability::Declared
+    );
+    site.updated_at = None;
+    site.base_url = "https://changed.invalid".into();
+    assert_eq!(
+        connection
+            .provider_status(&EnrollmentTarget::capture(&site))
+            .checkin,
+        Capability::Declared
+    );
     run(
         &services,
         Operation::Extended(ExtendedCommand::WafSave {
-            provider: provider_id,
-            cookies: Secret::new(r#"{"waf":"fixture"}"#),
+            provider: reviewed.clone(),
+            cookies: Secret::new(r#"{"cf_clearance":"fixture"}"#),
         }),
         6,
     );
     let validation = run(
         &services,
-        Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Waf(id.clone()))),
+        Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Waf(
+            id.clone(),
+            reviewed.clone(),
+        ))),
         7,
     );
     let ExtendedReport::Inspection(result) = validation.extended.as_deref().unwrap() else {
         panic!("expected WAF result")
     };
+    assert_eq!(
+        validation
+            .provider_status(&EnrollmentTarget::capture(
+                &storage.providers().get(&site.id).unwrap()
+            ))
+            .verification,
+        Capability::Verified
+    );
     assert!(matches!(
         result.as_ref(),
         InspectionReport::Waf {
@@ -499,6 +658,41 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
             .unwrap()
             .unwrap()
     });
+    let failed = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Waf(
+            id.clone(),
+            reviewed.clone(),
+        ))),
+        8,
+    );
+    assert_eq!(
+        failed.provider_status(&reviewed).verification,
+        Capability::Failed
+    );
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    conn.execute(
+        "UPDATE checkin_accounts SET cookies_json_encrypted='not-encrypted'",
+        [],
+    )
+    .unwrap();
+    let local = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Connection(
+            id.clone(),
+            reviewed.clone(),
+        ))),
+        9,
+    );
+    assert_eq!(
+        local.provider_status(&reviewed).identity,
+        Capability::Verified
+    );
+    let local = run(&services, Operation::Balance(id.clone()), 10);
+    assert_eq!(
+        local.provider_status(&reviewed).balance,
+        Capability::Verified
+    );
     let storage = services
         .checkin_operations
         .storage(&services.source)
@@ -549,28 +743,37 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
         .accounts[0]
         .id
         .clone();
+    let storage = services
+        .checkin_operations
+        .storage(&services.source)
+        .unwrap();
     let result = run(
         &services,
         Operation::Extended(ExtendedCommand::CdkCredentials {
+            target: EnrollmentTarget::capture(&storage.providers().get(&provider_id).unwrap()),
             account: id.clone(),
             patch: Secret::new(r#"{"fuli_cookies":{"session":"new-fixture-secret"}}"#),
         }),
         3,
     );
     assert_eq!(result.result, Some(Ok(Outcome::Extended)));
-    let storage = services
-        .checkin_operations
-        .storage(&services.source)
-        .unwrap();
     let config: serde_json::Value =
         serde_json::from_str(&storage.accounts().get(&id).unwrap().extra_config).unwrap();
     assert_eq!(config["future"]["keep"], true);
-    assert_eq!(config["fuli_cookies"]["old"], "retained");
+    assert!(!config.to_string().contains("new-fixture-secret"));
+    assert!(!config.to_string().contains("retained"));
+    let key = ccr_checkin::CryptoManager::load_existing(&storage.crypto).unwrap();
+    let clear = key
+        .decrypt(config["ccr_cdk_encrypted_v1"].as_str().unwrap())
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_str(clear.expose()).unwrap();
+    assert!(saved["fuli_cookies"]["old"] == "retained");
+    assert!(saved["fuli_cookies"]["session"] == "new-fixture-secret");
     let result = run(
         &services,
         Operation::Extended(ExtendedCommand::WafSave {
-            provider: provider_id.clone(),
-            cookies: Secret::new(r#"{"fixture":"waf-private"}"#),
+            provider: EnrollmentTarget::capture(&storage.providers().get(&provider_id).unwrap()),
+            cookies: Secret::new(r#"{"cf_clearance":"waf-private"}"#),
         }),
         4,
     );
@@ -589,6 +792,7 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
         run(
             &services,
             Operation::Extended(ExtendedCommand::Recharge {
+                target: EnrollmentTarget::capture(&storage.providers().get(&provider_id).unwrap()),
                 account: id.clone(),
                 code: Secret::new("fixture-code")
             }),
@@ -702,7 +906,7 @@ fn fixture_refuses_legacy_catalog_identity_before_opening_a_socket() {
         let conflicts = candidate.name == "AnyRouter"
             || candidate.builtin_id.is_some()
             || candidate.balance_path.as_deref() == Some("balance");
-        let added = run(&services, Operation::AddProvider(candidate), 1);
+        let added = seed_legacy_site(&services, candidate);
         let provider_id = added.snapshot.as_ref().unwrap().providers[0].id.clone();
         let enrollment = run(
             &services,
@@ -845,7 +1049,7 @@ fn concurrent_provider_changes_do_not_orphan_accounts_or_duplicate_sites() {
                 String::new(),
             );
             checkin_repo::insert_account(&tx, &row).unwrap();
-            Operation::DeleteProvider(provider.id.clone())
+            Operation::DeleteProvider(EnrollmentTarget::capture(&provider))
         };
         WRITER_WAITING.store(false, Ordering::Release);
         services.start_checkin(key(1), operation).unwrap();

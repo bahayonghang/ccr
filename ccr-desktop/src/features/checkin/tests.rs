@@ -213,6 +213,9 @@ async fn checkin_page_without_a_database_stays_absent(cx: &mut TestAppContext) {
         window.click("checkin-new-provider", cx);
         window.render_frame(cx);
         assert!(window.try_find("checkin-editor").is_some());
+        assert!(window.try_find("checkin-caption-2").is_none());
+        window.click("checkin-provider-advanced", cx);
+        window.render_frame(cx);
         for (index, label) in [
             (0, "Name"),
             (1, "Base URL"),
@@ -889,7 +892,7 @@ async fn provider_details_show_only_cache_status_and_locate_associated_accounts(
     seed(root.path());
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     db.execute(
-        "UPDATE checkin_providers SET builtin_id='builtin-anyrouter' WHERE id='provider-1'",
+        "UPDATE checkin_providers SET builtin_id='builtin-anyrouter',base_url='https://anyrouter.top' WHERE id='provider-1'",
         [],
     )
     .unwrap();

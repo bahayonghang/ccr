@@ -370,7 +370,7 @@ fn credentials_changed_after_service_admission_cannot_be_used_for_either_request
     let id = &pending.targets[0].id;
     let owner = &services.checkin_operations;
     let storage = owner.storage(&services.source).unwrap();
-    let service = service_for_account(&storage, &services.source, owner, id).unwrap();
+    let (service, _) = service_for_account(&storage, &services.source, owner, id).unwrap();
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     db.execute(
         "UPDATE checkin_accounts SET api_user='changed',cookies_json_encrypted='unreadable'",
