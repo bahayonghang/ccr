@@ -547,7 +547,9 @@ impl CheckinView {
     ) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
         if let Some(editor) = &self.editor {
-            let locked = self.operation.busy || editor.credentials.loading;
+            let stale = matches!(&editor.kind, EditorKind::AddAccount(target)
+                if !self.data().is_some_and(|data| data.providers.iter().any(|p| &p.target == target)));
+            let locked = self.operation.busy || editor.credentials.loading || stale;
             let provider = matches!(editor.kind, EditorKind::Provider(_));
             let labels = if provider {
                 vec![
@@ -577,6 +579,22 @@ impl CheckinView {
                 .rounded(px(theme::INPUT_RADIUS))
                 .p(px(theme::CONTROL_GAP))
                 .child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
+            if let EditorKind::AddAccount(target) = &editor.kind {
+                let label = self
+                    .data()
+                    .and_then(|data| data.providers.iter().find(|p| &p.target == target))
+                    .map(|p| p.address_label(cx))
+                    .unwrap_or_else(|| error(cx, OperationError::TargetsChanged).to_owned());
+                form = form.child(
+                    div()
+                        .id("checkin-enrollment-target")
+                        .test_support()
+                        .role(gpui_kit::Role::Label)
+                        .aria_label(label.clone())
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(label),
+                );
+            }
             if editor.credentials.loading {
                 let status = text(
                     cx,
@@ -656,7 +674,7 @@ impl CheckinView {
                     form = form.child(semantics::button(
                         Button::new(("checkin-provider-choice", index))
                             .self_start()
-                            .label(ccr_core::core::log_redact::redact_log_text(&p.name))
+                            .label(p.address_label(cx))
                             .selected(target == &choice)
                             .ghost()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -665,7 +683,7 @@ impl CheckinView {
                                 }
                                 cx.notify();
                             })),
-                        locked,
+                        locked || !p.target.available(),
                         false,
                         cx,
                     ));

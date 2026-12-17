@@ -91,7 +91,7 @@ impl Directory {
 enum Site<'a> {
     New,
     Configured(&'a str),
-    Review,
+    Review { id: &'a str, duplicate: bool },
 }
 
 impl CheckinView {
@@ -102,13 +102,18 @@ impl CheckinView {
         let mut matches = data
             .providers
             .iter()
-            .filter(|row| row.builtin_id.as_deref() == Some(builtin));
+            .filter(|row| row.target.catalog.claims(builtin));
         match matches.next() {
             None => Site::New,
-            Some(row) if row.catalog_address_matches && matches.next().is_none() => {
-                Site::Configured(&row.id)
-            }
-            Some(_) => Site::Review,
+            Some(row) if matches.next().is_some() => Site::Review {
+                id: &row.id,
+                duplicate: true,
+            },
+            Some(row) if row.target.available() => Site::Configured(&row.id),
+            Some(row) => Site::Review {
+                id: &row.id,
+                duplicate: false,
+            },
         }
     }
 
@@ -123,7 +128,12 @@ impl CheckinView {
                 self.directory.pending = Some(builtin.to_owned());
                 self.start(Operation::AddBuiltin(builtin.to_owned()), cx);
             }
-            Site::Review => self.close_editor(),
+            Site::Review { id, .. } => {
+                let id = id.to_owned();
+                self.switch_tab(CheckinTab::Providers, window, cx);
+                self.focus_control(&format!("provider-{id}"));
+                self.provider_detail = Some(id);
+            }
         }
     }
 
@@ -272,16 +282,19 @@ impl CheckinView {
         let action = match site {
             Site::New => text(cx, "Add", "添加"),
             Site::Configured(_) => text(cx, "Configured · Add account", "已添加 · 添加账户"),
-            Site::Review => text(
+            Site::Review {
+                duplicate: true, ..
+            } => text(cx, "Multiple saved providers", "存在多个已保存的提供商"),
+            Site::Review { .. } => text(
                 cx,
-                "Configured · Review saved address in Providers",
-                "已添加 · 请在提供商中核对地址",
+                "Configured · Review saved address",
+                "已添加 · 请核对已保存地址",
             ),
         };
         let key = format!("catalog-action-{}", p.id);
         let layers = theme::layers(cx);
-        let warning =
-            p.checkin_bugged || Capability::Verification.matches(p) || matches!(site, Site::Review);
+        let review = matches!(site, Site::Review { .. });
+        let warning = p.checkin_bugged || Capability::Verification.matches(p) || review;
         div()
             .id(format!("catalog-{}", p.id))
             .test_support()
@@ -349,10 +362,25 @@ impl CheckinView {
                     )
                     .child(div().min_w_0().flex_1().child(details)),
             )
-            .child(if matches!(site, Site::Review) {
+            .child(if review {
                 div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
                     .text_size(theme::text_size(theme::META_SIZE))
                     .child(action)
+                    .child(semantics::ghost_button(
+                        Button::new(format!("catalog-review-{}", p.id))
+                            .label(text(cx, "View providers", "查看提供商"))
+                            .accessibility_label(format!("{action} · {}", p.name))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_site(&p.id, window, cx)
+                            })),
+                        self.operation.busy,
+                        false,
+                        cx,
+                    ))
             } else {
                 div().flex().child(
                     self.origin_control(

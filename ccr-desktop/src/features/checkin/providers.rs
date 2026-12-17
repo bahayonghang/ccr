@@ -23,7 +23,14 @@ impl CheckinView {
                     .flex_wrap()
                     .items_center()
                     .gap(px(theme::CONTROL_GAP))
-                    .child(p.name.clone())
+                    .child(
+                        div()
+                            .id(format!("checkin-provider-address-{index}"))
+                            .test_support()
+                            .role(gpui_kit::Role::Label)
+                            .aria_label(p.address_label(cx))
+                            .child(p.address_label(cx)),
+                    )
                     .child(semantics::ghost_button(
                         Button::new(format!("checkin-provider-info-{index}"))
                             .label(text(cx, "Verification status", "验证状态"))
@@ -106,6 +113,25 @@ impl CheckinView {
         }
 
         children
+    }
+}
+
+impl crate::runtime::checkin::CheckinProviderRow {
+    pub(super) fn address_label(&self, cx: &App) -> String {
+        let origin = self
+            .target
+            .origin
+            .as_deref()
+            .unwrap_or_else(|| text(cx, "Invalid address", "无效地址"));
+        if self.target.available() {
+            format!("{} · {origin}", self.name)
+        } else {
+            format!(
+                "{} · {origin} · {}",
+                self.name,
+                text(cx, "Review address", "请核对地址")
+            )
+        }
     }
 }
 

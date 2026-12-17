@@ -42,6 +42,12 @@ fn keyboard_catalog_add_reloads_and_continues_with_selected_provider(cx: &mut Te
     wait(cx, h, |w| w.try_find("checkin-editor").is_some());
     assert!(!root.path().join("checkin-crypto").exists());
     cx.update_window(h, |_, w, cx| {
+        assert!(
+            w.find("checkin-enrollment-target")
+                .label()
+                .unwrap()
+                .contains("https://anyrouter.top")
+        );
         w.press("escape", cx);
         w.render_frame(cx);
         w.simulate_next_frame(cx);
@@ -113,11 +119,24 @@ fn legacy_catalog_identity_is_read_only_and_wrong_endpoint_cannot_continue(
                 .contains("Review saved address")
         );
         assert!(!labels(w).contains("token-sentinel"));
+        assert!(labels(w).contains("https://other.invalid"));
+        w.click("checkin-new-account", cx);
+        w.render_frame(cx);
+        let selected = w.find("checkin-enrollment-target");
+        assert!(selected.label().unwrap().contains("https://anyrouter.top"));
+        assert!(!labels(w).contains("token-sentinel"));
+        w.press("escape", cx);
+        w.render_frame(cx);
         w.click("catalog-action-builtin-anyrouter", cx);
         w.render_frame(cx);
         assert!(w.try_find("checkin-editor").is_some());
         w.press("escape", cx);
         w.render_frame(cx);
+        w.click("catalog-review-builtin-agentrouter", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-provider-status").is_some());
+        assert!(labels(w).contains("https://other.invalid"));
+        assert!(!labels(w).contains("token-sentinel"));
         w.remove_window();
     })
     .unwrap();
@@ -127,6 +146,115 @@ fn legacy_catalog_identity_is_read_only_and_wrong_endpoint_cannot_continue(
         rows.iter()
             .any(|p| p.name == "Renamed" && p.builtin_id.is_none())
     );
+    assert!(!root.path().join("checkin-crypto").exists());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn stale_enrollment_cannot_bind_a_cookie_to_a_replaced_address(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let db = configured(
+        root.path(),
+        &CheckinProvider::new("Renamed".into(), "https://anyrouter.top".into()),
+    );
+    let h = open_size(cx, &owner, root.path(), 960., 640.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("catalog-action-builtin-anyrouter", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("checkin-enrollment-target")
+                .label()
+                .unwrap()
+                .contains("https://anyrouter.top")
+        );
+        w.input("Test account", cx);
+        w.press("tab", cx);
+        w.input("synthetic-session-359", cx);
+        db.execute(
+            "UPDATE checkin_providers SET base_url='https://changed.invalid/hidden-359'",
+            [],
+        )
+        .unwrap();
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-status").is_none() && labels(w).contains("Review the targets again")
+    });
+    cx.update_window(h, |_, w, cx| {
+        assert!(!labels(w).contains("synthetic-session-359"));
+        assert!(!labels(w).contains("hidden-359"));
+        w.click("checkin-save", cx);
+        w.render_frame(cx);
+        w.click("checkin-cancel-edit", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-editor").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(checkin_repo::get_all_accounts(&db).unwrap().is_empty());
+    assert!(!root.path().join("checkin-crypto").exists());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn conflicting_catalog_claims_require_review_before_enrollment(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let db = configured(
+        root.path(),
+        &CheckinProvider::new("AnyRouter".into(), "https://agentrouter.org/".into()),
+    );
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
+        for id in ["builtin-anyrouter", "builtin-agentrouter"] {
+            assert!(
+                w.find(format!("catalog-{id}"))
+                    .label()
+                    .unwrap()
+                    .contains("Review saved address")
+            );
+            assert!(w.try_find(format!("catalog-action-{id}")).is_none());
+        }
+        w.click("checkin-new-account", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-editor").is_none());
+        checkin_repo::insert_provider(
+            &db,
+            &CheckinProvider::new("Second".into(), "https://agentrouter.org".into()),
+        )
+        .unwrap();
+        w.click("checkin-read", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(
+            w.find("catalog-builtin-agentrouter")
+                .label()
+                .unwrap()
+                .contains("Multiple saved providers")
+        );
+        assert!(w.try_find("catalog-action-builtin-agentrouter").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(checkin_repo::get_all_accounts(&db).unwrap().is_empty());
     assert!(!root.path().join("checkin-crypto").exists());
     owner.shutdown();
 }

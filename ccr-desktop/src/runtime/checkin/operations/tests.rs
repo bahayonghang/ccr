@@ -524,10 +524,34 @@ fn fixture_refuses_legacy_catalog_identity_before_opening_a_socket() {
         if admitted {
             services = services.with_checkin_loopback_fixture();
         }
+        let conflicts = candidate.name == "AnyRouter" || candidate.builtin_id.is_some();
         let added = run(&services, Operation::AddProvider(candidate), 1);
         let provider_id = added.snapshot.as_ref().unwrap().providers[0].id.clone();
-        let added = run(&services, enroll(&services, account(provider_id)), 2);
-        let id = added.created_account.clone().unwrap();
+        let enrollment = run(
+            &services,
+            enroll(&services, account(provider_id.clone())),
+            2,
+        );
+        let id = if conflicts {
+            assert_eq!(enrollment.result, Some(Err(OperationError::TargetsChanged)));
+            assert!(!root.path().join("checkin-crypto").exists());
+            // 旧库中可能已经存在无法通过新开户检查的账户，仍要验证网络边界。
+            let storage = services
+                .checkin_operations
+                .storage(&services.source)
+                .unwrap();
+            storage
+                .scoped(|| {
+                    storage
+                        .accounts()
+                        .create(account(provider_id))
+                        .map(|row| row.id)
+                        .map_err(|_| OperationError::Storage)
+                })
+                .unwrap()
+        } else {
+            enrollment.created_account.clone().unwrap()
+        };
         assert_eq!(
             run(&services, Operation::Balance(id), 3).result,
             Some(Err(OperationError::FixtureNetwork))

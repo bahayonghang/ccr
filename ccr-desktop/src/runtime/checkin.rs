@@ -69,13 +69,25 @@ pub struct CheckinAccountRow {
     pub balance: StoredBalance,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct EnrollmentTarget {
     pub id: String,
+    pub catalog: ccr_checkin::builtin_providers::CatalogBinding,
+    pub origin: Option<String>,
     fingerprint: [u8; 32],
 }
 
+impl std::fmt::Debug for EnrollmentTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnrollmentTarget").finish_non_exhaustive()
+    }
+}
+
 impl EnrollmentTarget {
+    pub fn available(&self) -> bool {
+        self.origin.is_some() && !self.catalog.requires_review()
+    }
+
     pub(crate) fn capture(provider: &ccr_db::models::checkin::CheckinProvider) -> Self {
         use sha2::{Digest, Sha256};
         // 不把 URL 或认证参数带入编辑器。旧客户端可能改址但不更新 updated_at。
@@ -95,6 +107,9 @@ impl EnrollmentTarget {
         }
         Self {
             id: provider.id.clone(),
+            catalog: ccr_checkin::builtin_providers::CatalogBinding::inspect(provider),
+            origin: operations::provider_url(&provider.base_url)
+                .map(|url| url.origin().ascii_serialization()),
             fingerprint: digest.finalize().into(),
         }
     }
@@ -105,7 +120,6 @@ pub struct CheckinProviderRow {
     pub id: String,
     pub name: String,
     pub builtin_id: Option<String>,
-    pub catalog_address_matches: bool,
     pub target: EnrollmentTarget,
     pub waf_cookie_names: Vec<String>,
     pub waf_cached: bool,
@@ -195,10 +209,6 @@ fn project_data(
                 cf_cached: cached
                     .contains(&ccr_checkin::CheckinService::cf_cache_key(&provider.id)),
                 updated_at: provider.updated_at.map(|t| t.to_rfc3339()),
-                // 旧记录的名称匹配不能证明地址可信，视图也不应拿到原始 URL。
-                catalog_address_matches: builtin.as_ref().is_some_and(|p| {
-                    p.base_url.trim_end_matches('/') == provider.base_url.trim_end_matches('/')
-                }),
                 builtin_id: provider.builtin_id.or_else(|| builtin.map(|p| p.id)),
                 id: provider.id,
                 name: redact_log_text(&provider.name),

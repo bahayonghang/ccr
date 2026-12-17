@@ -407,7 +407,7 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
             let provider = checkin_repo::get_provider_by_id(&conn, &request.provider_id)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
-            if EnrollmentTarget::capture(&provider) != *target {
+            if !target.available() || EnrollmentTarget::capture(&provider) != *target {
                 return Err(OperationError::TargetsChanged);
             }
             Ok(())
@@ -417,18 +417,21 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
 }
 
 fn valid_provider(name: &str, url: &str) -> Result<(), OperationError> {
-    let url = reqwest::Url::parse(url).map_err(|_| OperationError::Invalid)?;
-    if name.trim().is_empty()
-        || !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
+    if name.trim().is_empty() || provider_url(url).is_none() {
         return Err(OperationError::Invalid);
     }
     Ok(())
+}
+
+pub(super) fn provider_url(url: &str) -> Option<reqwest::Url> {
+    reqwest::Url::parse(url).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
 }
 fn valid_cookies(secret: &ccr_core::Secret) -> Result<(), OperationError> {
     CookieCredentials::from_json(secret.expose(), String::new())

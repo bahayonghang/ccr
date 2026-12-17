@@ -91,8 +91,9 @@ impl CheckinView {
 
     fn selected_provider(&self) -> Option<&crate::runtime::checkin::CheckinProviderRow> {
         let rows = &self.data()?.providers;
-        rows.iter()
-            .find(|p| self.provider_filter.as_ref().is_none_or(|id| p.id == *id))
+        rows.iter().find(|p| {
+            p.target.available() && self.provider_filter.as_ref().is_none_or(|id| p.id == *id)
+        })
     }
 
     fn add_button(&self, provider: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -230,13 +231,13 @@ impl CheckinView {
                 let id = p.id.clone();
                 options = options.child(badge::filter_chip(
                     Button::new(format!("checkin-onboarding-provider-{index}"))
-                        .label(p.name.clone())
+                        .label(p.address_label(cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.provider_filter = Some(id.clone());
                             cx.notify();
                         })),
                     current == Some(&p.id),
-                    false,
+                    !p.target.available() || self.operation.busy,
                     cx,
                 ));
             }
