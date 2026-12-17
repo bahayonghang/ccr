@@ -277,7 +277,8 @@ async fn checkin_page_shows_stored_rows_and_hides_secrets(cx: &mut TestAppContex
         assert!(text.contains("Unmeasured account"));
         assert!(text.contains("Desk account"));
         assert!(text.contains("No stored balance."));
-        assert!(text.contains("No check-in is recorded for this account."));
+        assert!(text.contains("Last check-in time was not recorded."));
+        assert!(!text.contains("No check-in is recorded for this account."));
         assert!(text.contains("7.5"));
         assert!(!text.contains("checkin-secret-sentinel"));
         assert!(!text.contains("example.invalid"));

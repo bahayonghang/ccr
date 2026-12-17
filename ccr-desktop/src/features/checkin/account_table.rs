@@ -349,11 +349,10 @@ impl CheckinView {
         let identity = ccr_core::core::log_redact::redact_log_text(&id);
         let state = status_label(row.today, cx);
         let auto = text(cx, "Not configured", "未配置");
-        let last = row.last_checkin_at.as_deref().unwrap_or(text(
-            cx,
-            "No check-in is recorded for this account.",
-            "尚无签到记录",
-        ));
+        let last = row
+            .last_checkin_at
+            .as_deref()
+            .unwrap_or_else(|| missing_last_checkin_time(cx));
         let (balance, time) = amount(&row.balance, cx);
         let label = format!(
             "{} · {identity} · {provider} · {state} · {balance} {time} · {} · {auto} · {last}",

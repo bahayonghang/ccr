@@ -187,6 +187,76 @@ fn detail_keeps_the_full_name_and_deletes_only_the_current_account(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn detail_uses_the_selected_day_when_the_last_checkin_time_is_absent(cx: &mut TestAppContext) {
+    use crate::{locales::Language, runtime::preferences::DesktopPreferences};
+    use ccr_db::models::checkin::CheckinRecord;
+    use chrono::{Datelike, Local, Months, TimeZone};
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let date = Local::now()
+        .date_naive()
+        .with_day(1)
+        .unwrap()
+        .checked_sub_months(Months::new(1))
+        .unwrap();
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let mut previous = CheckinRecord::already_checked_in("unmeasured".into(), None);
+    previous.checked_in_at = Local
+        .from_local_datetime(&date.and_hms_opt(12, 0, 0).unwrap())
+        .single()
+        .unwrap()
+        .to_utc();
+    checkin_repo::insert_record(&db, &previous).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_preferences(
+        cx,
+        services(&owner, root.path()),
+        1280.,
+        800.,
+        DesktopPreferences {
+            language: Language::Chinese,
+            ..Default::default()
+        },
+    );
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    click_control(cx, h, "checkin-account-0");
+    click_control(cx, h, "checkin-month-prev");
+    wait_ui(cx, h, |w| {
+        w.try_find(format!("checkin-calendar-{date}")).is_some()
+    });
+    click_control(cx, h, &format!("checkin-calendar-{date}"));
+    click_control(cx, h, "checkin-history-values");
+    cx.update_window(h, |_, w, _| {
+        for key in [
+            "checkin-selected-day".to_owned(),
+            format!("checkin-trend-day-{date}"),
+        ] {
+            let day = w.find(key);
+            let status = day.label().unwrap();
+            assert!(
+                status.contains("当日已签") && !status.contains("今日已签"),
+                "{status}"
+            );
+        }
+        let detail = w.find("checkin-detail");
+        let summary = detail.label().unwrap();
+        assert!(
+            summary.contains("未记录上次签到时间") && !summary.contains("没有签到记录"),
+            "{summary}"
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn detail_shows_daily_outcomes_verified_reward_points_and_keyboard_values(cx: &mut TestAppContext) {
     use chrono::{Datelike, Local, Months, TimeZone};
     cx.executor().allow_parking();

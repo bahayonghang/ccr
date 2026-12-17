@@ -393,6 +393,14 @@ fn numbers_line(cx: &App, numbers: &StoredNumbers) -> String {
     }
 }
 
+fn missing_last_checkin_time(cx: &App) -> &'static str {
+    text(
+        cx,
+        "Last check-in time was not recorded.",
+        "未记录上次签到时间。",
+    )
+}
+
 fn identity_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
     let mut lines = vec![account.name.clone()];
     lines.push(format!(
@@ -435,12 +443,7 @@ fn identity_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
                 format!("Last check-in at {time}.")
             }
         }
-        None => text(
-            cx,
-            "No check-in is recorded for this account.",
-            "这个账户没有签到记录。",
-        )
-        .to_string(),
+        None => missing_last_checkin_time(cx).to_string(),
     });
     lines
 }

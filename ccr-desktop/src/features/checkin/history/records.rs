@@ -362,7 +362,7 @@ impl CheckinView {
         match status {
             AttemptStatus::Success => (IconName::Check, text(cx, "Succeeded", "成功")),
             AttemptStatus::AlreadyCheckedIn => {
-                (IconName::Check, text(cx, "Already checked in", "今日已签"))
+                (IconName::Check, text(cx, "Already checked in", "当日已签"))
             }
             AttemptStatus::Skipped => (IconName::Info, text(cx, "Skipped", "跳过")),
             AttemptStatus::Failed => (IconName::TriangleAlert, text(cx, "Failed", "失败")),
