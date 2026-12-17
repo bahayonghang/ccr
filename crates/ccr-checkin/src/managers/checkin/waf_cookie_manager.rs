@@ -78,7 +78,8 @@ impl WafCookieManager {
             Some(json) => {
                 let cookies: HashMap<String, String> = serde_json::from_str(&json)
                     .map_err(|e| WafCookieError::ParseError(e.to_string()))?;
-                Ok(Some(cookies))
+                // 旧版本可能写入了误填的凭据，视为未命中，不能合并到其他账号。
+                Ok((!crate::access::cookies_contain_token(&cookies)).then_some(cookies))
             }
             None => Ok(None),
         }
@@ -179,6 +180,11 @@ impl WafCookieManager {
         key: &str,
         cookies: &HashMap<String, String>,
     ) -> Result<()> {
+        if crate::access::cookies_contain_token(cookies) {
+            return Err(WafCookieError::ParseError(
+                "Invalid verification cookies for this site".into(),
+            ));
+        }
         let json = serde_json::to_string(cookies)
             .map_err(|e| WafCookieError::ParseError(e.to_string()))?;
         let now = Utc::now();
@@ -202,6 +208,7 @@ impl WafCookieManager {
     // 只允许挑战 Cookie，拒绝拼接其他 Cookie、控制字符和空值。
     pub(crate) fn safe_challenge(name: &str, value: &str) -> bool {
         !value.is_empty()
+            && !crate::access::contains_token(value)
             && value
                 .bytes()
                 .all(|b| b.is_ascii_graphic() && !matches!(b, b';' | b',' | b'"' | b'\\'))

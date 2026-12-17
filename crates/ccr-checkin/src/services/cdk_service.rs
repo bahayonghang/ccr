@@ -56,6 +56,20 @@ pub struct CdkExtraConfig {
 }
 
 impl CdkExtraConfig {
+    pub(super) fn contains_personal_token(&self) -> bool {
+        self.fuli_cookies
+            .as_ref()
+            .is_some_and(crate::access::cookies_contain_token)
+            || self
+                .b4u_cdk_cookies
+                .as_ref()
+                .is_some_and(crate::access::cookies_contain_token)
+            || self
+                .x666_access_token
+                .as_deref()
+                .is_some_and(crate::access::json_contains_token)
+    }
+
     /// 从 JSON 字符串解析
     pub fn from_json(json: &str) -> Self {
         serde_json::from_str(json).unwrap_or_default()
@@ -102,6 +116,18 @@ pub(super) struct CdkRun {
     #[serde(flatten)]
     result: CdkTopupResult,
     spin_attempted: bool,
+}
+
+fn rejected_credentials() -> CdkTopupResult {
+    CdkTopupResult {
+        cdk_type: String::new(),
+        success: false,
+        message: "Check redemption method and CDK credentials".into(),
+        codes_found: vec![],
+        codes_redeemed: 0,
+        failed_codes: vec![],
+        direct_reward: None,
+    }
 }
 
 impl CdkService {
@@ -156,6 +182,17 @@ impl CdkService {
         topup_cookies: &HashMap<String, String>,
         topup_api_user: &str,
     ) -> CdkRun {
+        if extra_config.contains_personal_token()
+            || crate::access::cookies_contain_token(topup_cookies)
+            || crate::access::json_contains_token(topup_api_user)
+            || crate::access::json_contains_token(cdk_type)
+            || topup_url.is_some_and(crate::access::contains_token)
+        {
+            return CdkRun {
+                result: rejected_credentials(),
+                spin_attempted: false,
+            };
+        }
         let result = match cdk_type {
             "runawaytime" => {
                 self.process_runawaytime(extra_config, topup_url, topup_cookies, topup_api_user)
@@ -245,6 +282,12 @@ impl CdkService {
             Err(_) => warn!("[RunAnytime] Wheel spin failed"),
         }
 
+        if all_codes
+            .iter()
+            .any(|code| crate::access::json_contains_token(code))
+        {
+            return rejected_credentials();
+        }
         if all_codes.is_empty() {
             return CdkTopupResult {
                 cdk_type: "runawaytime".to_string(),
@@ -462,6 +505,12 @@ impl CdkService {
             }
         };
 
+        if all_codes
+            .iter()
+            .any(|code| crate::access::json_contains_token(code))
+        {
+            return rejected_credentials();
+        }
         if all_codes.is_empty() {
             return CdkTopupResult {
                 cdk_type: "b4u".to_string(),

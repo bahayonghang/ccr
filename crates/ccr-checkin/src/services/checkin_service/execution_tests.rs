@@ -148,6 +148,42 @@ impl Site {
 }
 
 const READY: &str = r#"{"success":true,"data":{"id":7,"check_in_today":false}}"#;
+
+#[tokio::test]
+async fn new_api_token_cannot_enter_verification_caches_or_reach_cookie_requests() {
+    let site = Site::new().await;
+    let client = site.client();
+    let manager = WafCookieManager::with_db(client.db.clone());
+    let escaped = format!(r#"{{"cf_clearance":"nap\u005f{}"}}"#, "k".repeat(43));
+    let cookies: HashMap<String, String> = serde_json::from_str(&escaped).unwrap();
+    let provider = &site.provider.id;
+    assert!(
+        manager
+            .save_checked(provider, cookies.clone(), |_| true)
+            .is_err()
+    );
+    assert!(manager.save(provider, cookies).is_err());
+    let now = chrono::Utc::now();
+    for key in [provider.clone(), CheckinService::cf_cache_key(provider)] {
+        assert!(manager.get_valid(&key).unwrap().is_none());
+        checkin_repo::upsert_waf_cookies(
+            &site.connection(),
+            &key,
+            &escaped,
+            now,
+            now + chrono::Duration::hours(1),
+        )
+        .unwrap();
+        assert!(manager.get_valid(&key).unwrap().is_none());
+    }
+    let (result, _) = tokio::join!(client.test_connection(&site.id), async {
+        let (headers, stream) = site.headers().await;
+        assert!(headers.contains("session=synthetic-credential"));
+        assert!(!headers.contains("nap_"));
+        reply(stream, READY).await;
+    });
+    assert!(result.is_ok());
+}
 const SIGNED: &str = r#"{"success":true,"data":{"reward":"1 USD"}}"#;
 const ME: (&str, &str) = (
     "GET /api/user/self ",

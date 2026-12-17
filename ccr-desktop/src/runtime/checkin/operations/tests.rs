@@ -860,6 +860,26 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
         .checkin_operations
         .storage(&services.source)
         .unwrap();
+    let misplaced = format!(r#"nap\u005f{}"#, "k".repeat(43));
+    let original = storage.accounts().get(&id).unwrap().extra_config;
+    let site = storage.providers().get(&provider_id).unwrap();
+    for command in [
+        ExtendedCommand::WafSave {
+            provider: EnrollmentTarget::capture(&site),
+            cookies: Secret::new(format!(r#"{{"cf_clearance":"{misplaced}"}}"#)),
+        },
+        ExtendedCommand::CdkCredentials {
+            target: EnrollmentTarget::capture(&site),
+            account: credential_target(&services, &id),
+            patch: Secret::new(format!(r#"{{"fuli_cookies":{{"session":"{misplaced}"}}}}"#)),
+        },
+    ] {
+        assert!(matches!(
+            run(&services, Operation::Extended(command), 3).result,
+            Some(Err(_))
+        ));
+        assert_eq!(storage.accounts().get(&id).unwrap().extra_config, original);
+    }
     let result = run(
         &services,
         Operation::Extended(ExtendedCommand::CdkCredentials {

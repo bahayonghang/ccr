@@ -52,6 +52,12 @@ pub fn json_contains_token(text: &str) -> bool {
         || (text.contains(r#"\u"#) && serde_json::from_str(text).is_ok_and(|value| visit(&value)))
 }
 
+pub(crate) fn cookies_contain_token(cookies: &std::collections::HashMap<String, String>) -> bool {
+    cookies
+        .iter()
+        .any(|(key, value)| json_contains_token(key) || json_contains_token(value))
+}
+
 fn token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
 }
