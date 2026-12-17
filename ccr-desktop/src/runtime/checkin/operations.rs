@@ -4,6 +4,7 @@ use ccr_app::environments::EnvironmentPolicy;
 mod credentials;
 mod crypto_guard;
 mod jobs;
+mod notifications;
 mod sampling;
 mod scheduler;
 #[path = "transfer.rs"]
@@ -19,6 +20,9 @@ use ccr_app::runtime::Completion;
 use ccr_checkin::account_manager::AccountError;
 pub use ccr_checkin::account_manager::{AccountChange, AccountIdentity, AccountVersion};
 use ccr_checkin::builtin_providers::get_builtin_provider_by_id;
+use ccr_checkin::notifications::{
+    Request as NotificationRequest, Settings as NotificationSettings,
+};
 use ccr_checkin::protocol::{ProviderAction, ProviderCapabilities};
 use ccr_checkin::provider_manager::ProviderError;
 use ccr_checkin::{AccountManager, CheckinService, ProviderManager};
@@ -34,6 +38,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 pub enum Operation {
+    Daily(chrono::DateTime<chrono::Local>),
+    Notifications(NotificationSettings, NotificationSettings),
     Schedule(
         Arc<ccr_checkin::schedule::Preview>,
         ccr_checkin::schedule::Edit,
@@ -148,6 +154,7 @@ pub struct ManagementSnapshot {
 }
 #[derive(Clone, Default)]
 pub struct OperationState {
+    pub inbox_error: bool,
     observations: std::collections::HashMap<String, (EnrollmentTarget, ProviderCapabilities)>,
     pub busy: bool,
     background: bool,
@@ -213,6 +220,7 @@ impl OperationState {
     }
 }
 pub struct CheckinOperations {
+    notifications: tokio::sync::broadcast::Sender<NotificationRequest>,
     dispatched: Mutex<ccr_checkin::schedule::DispatchHistory>,
     schedule_changes: watch::Sender<()>,
     plan_changes: watch::Sender<()>,
@@ -227,6 +235,7 @@ pub struct CheckinOperations {
 impl Default for CheckinOperations {
     fn default() -> Self {
         Self {
+            notifications: tokio::sync::broadcast::channel(32).0,
             dispatched: Mutex::default(),
             schedule_changes: watch::channel(()).0,
             plan_changes: watch::channel(()).0,
@@ -467,7 +476,7 @@ impl CheckinOperations {
         }
         let account_job = matches!(
             operation,
-            Operation::Job(_) | Operation::AdvanceBalancePlan(_)
+            Operation::Job(_) | Operation::AdvanceBalancePlan(_) | Operation::Daily(_)
         );
         let exporting = matches!(
             operation,
@@ -567,7 +576,7 @@ impl Services {
     ) -> Result<Outcome, OperationError> {
         if !matches!(
             operation,
-            Operation::Job(_) | Operation::AdvanceBalancePlan(_)
+            Operation::Job(_) | Operation::AdvanceBalancePlan(_) | Operation::Daily(_)
         ) {
             return Err(OperationError::Invalid);
         }
@@ -911,6 +920,16 @@ async fn execute(
     let providers = storage.providers();
     let accounts = storage.accounts();
     let outcome = match operation {
+        Operation::Daily(now) => {
+            if let Some(request) = ccr_checkin::notifications::Summary::close(&storage.db, now)? {
+                let _ = owner.notifications.send(request);
+            }
+            Outcome::Saved
+        }
+        Operation::Notifications(previous, next) => {
+            previous.save(&storage.db, next)?;
+            Outcome::Saved
+        }
         Operation::Schedule(plan, edit) => {
             plan.book
                 .save(&storage.db, &edit)
@@ -951,6 +970,13 @@ async fn execute(
                 }
             }
             let report = jobs::run_job(storage, source, owner, job).await;
+            let at = chrono::Utc::now();
+            #[cfg(test)]
+            let at = dispatch
+                .as_ref()
+                .and_then(|d| d.clock)
+                .map_or(at, |t| t.to_utc());
+            let inbox_error = notifications::record(&storage.db, owner, &report, at).is_err();
             if let Some(dispatch) = dispatch {
                 let mut history = owner
                     .dispatched
@@ -958,11 +984,9 @@ async fn execute(
                     .map_err(|_| OperationError::Storage)?;
                 dispatch.record(&report, &mut history);
             }
-            owner
-                .state
-                .lock()
-                .map_err(|_| OperationError::Storage)?
-                .store_job(report);
+            let mut state = owner.state.lock().map_err(|_| OperationError::Storage)?;
+            state.inbox_error = inbox_error;
+            state.store_job(report);
             Outcome::JobFinished
         }
         Operation::Extended(command) => {

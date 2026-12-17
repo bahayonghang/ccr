@@ -433,6 +433,7 @@ fn scheduled_tick_honors_both_limits_and_pauses_unsent_items_only() {
 
 #[test]
 fn scheduled_tick_waits_then_catches_up_only_once_and_keeps_foreground_receipts() {
+    use ccr_checkin::notifications::{Kind, Message, ResultKind, Settings};
     let root = tempfile::tempdir().unwrap();
     let owner = RuntimeOwner::new().unwrap();
     let network = tokio::runtime::Runtime::new().unwrap();
@@ -447,6 +448,21 @@ fn scheduled_tick_waits_then_catches_up_only_once_and_keeps_foreground_receipts(
     );
     schedule(&services, eight());
     services.set_checkin_at(day() - chrono::Duration::minutes(2));
+    let mut sent = services.subscribe_notifications();
+    let settings = Settings {
+        system: true,
+        failures_only: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        run(
+            &services,
+            Operation::Notifications(Settings::default(), settings),
+            770
+        )
+        .result,
+        Some(Ok(Outcome::Saved))
+    );
     assert_eq!(
         network.block_on(services.checkin_tick(key(103))).unwrap(),
         Some(Duration::from_secs(120))
@@ -476,6 +492,16 @@ fn scheduled_tick_waits_then_catches_up_only_once_and_keeps_foreground_receipts(
         ));
         let restarted = session();
         restarted.set_checkin_at(services.checkin_now());
+        let mut repeated = restarted.subscribe_notifications();
+        let message = sent.try_recv().unwrap();
+        assert_eq!(message.message, Message::Failed);
+        let inbox = snapshot(&restarted).await.inbox.unwrap();
+        let receipt = &inbox.events[0];
+        assert_eq!(receipt.id, message.id);
+        assert_eq!(receipt.kind, Kind::Scheduled);
+        assert_eq!(receipt.at, services.checkin_now().to_utc());
+        assert_eq!(receipt.items[0].result, ResultKind::Completed);
+        assert!(receipt.items[0].balance_failed);
         let history = snapshot(&restarted).await.schedule.unwrap();
         assert_eq!(history.recent.len(), 1);
         assert_eq!(
@@ -487,6 +513,7 @@ fn scheduled_tick_waits_then_catches_up_only_once_and_keeps_foreground_receipts(
             restarted.checkin_tick(key(105)).await.unwrap(),
             delay.unwrap()
         );
+        assert!(repeated.try_recv().is_err() && sent.try_recv().is_err());
         assert!(calls.try_recv().is_err());
     });
     owner.shutdown();
