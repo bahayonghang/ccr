@@ -39,7 +39,7 @@ fn progress_label(report: &JobReport, c: &JobCounts, cx: &App) -> String {
     }
     if is_chinese(cx) {
         format!(
-            "{stopping}签到 {progress} · 成功 {} · 今日已签 {} · 停用 {} · 待确认 {} · 失败 {} · 未执行 {}",
+            "{stopping}签到 {progress} · 成功 {} · 已签到 {} · 停用 {} · 待确认 {} · 失败 {} · 未执行 {}",
             c.success, c.already, c.disabled, c.pending, c.failed, c.not_run
         )
     } else {
@@ -514,11 +514,13 @@ impl CheckinView {
         let icon = if matches!(item.balance, Some(BalanceRefresh::Failed(_))) {
             IconName::TriangleAlert
         } else {
-            item.day().map(status::icon).unwrap_or(match item.status {
-                JobStatus::Failed => IconName::TriangleAlert,
-                JobStatus::Updated => IconName::Check,
-                _ => IconName::Info,
-            })
+            item.checkin_outcome()
+                .map(status::icon)
+                .unwrap_or(match item.status {
+                    JobStatus::Failed => IconName::TriangleAlert,
+                    JobStatus::Updated => IconName::Check,
+                    _ => IconName::Info,
+                })
         };
         let target = &item.target;
         let mut row = div()
@@ -578,7 +580,7 @@ impl CheckinView {
 
 fn receipt_label(item: &JobItem, cx: &App) -> String {
     let code = item.error_code.as_deref().or(item.skip_reason.as_deref());
-    let day = item.day();
+    let day = item.checkin_outcome();
     let status = match item.status {
         JobStatus::Queued => text(cx, "Queued", "排队中"),
         JobStatus::Checking => text(cx, "Checking", "核对中"),
@@ -586,7 +588,7 @@ fn receipt_label(item: &JobItem, cx: &App) -> String {
         JobStatus::NotRun => text(cx, "Not run", "未执行"),
         JobStatus::Checked(CheckinStatus::Success) => text(cx, "Success", "成功"),
         JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => {
-            text(cx, "Already checked in today", "今日已签到")
+            text(cx, "Already checked in", "已签到")
         }
         JobStatus::Checked(CheckinStatus::Skipped) if code == Some("stopped") => {
             text(cx, "Not run", "未执行")
@@ -615,7 +617,10 @@ fn receipt_label(item: &JobItem, cx: &App) -> String {
         item.reward.as_deref(),
         status::advice(code, cx),
         code,
-        item.message.as_deref(),
+        // 跨日保留原回执时，只展示与业务日无关的已签状态。
+        item.message
+            .as_deref()
+            .filter(|_| item.status != JobStatus::Checked(CheckinStatus::AlreadyCheckedIn)),
         item.admission_error
             .or_else(|| {
                 (item.error_code.as_deref() == Some("crypto_error"))

@@ -1567,6 +1567,73 @@ impl CheckinService {
             skipped: stats.skipped,
         })
     }
+
+    fn enrollment_credentials(
+        cookies: &ccr_core::Secret,
+        api_user: &str,
+    ) -> Result<CookieCredentials> {
+        let values = CookieCredentials::from_json(cookies.expose(), api_user.to_owned())
+            .map_err(|_| CheckinServiceError::InvalidCredentials)?;
+        // 保留站点用户标识的可选字符串格式，每个字段只能组成一个请求头值。
+        if !api_user.bytes().all(|b| b.is_ascii_graphic())
+            || values.cookies.is_empty()
+            || values.cookies.iter().any(|(name, value)| {
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err()
+                    || value.is_empty()
+                    || !value.bytes().all(|b| b.is_ascii_graphic() && b != b';')
+            })
+        {
+            return Err(CheckinServiceError::InvalidCredentials);
+        }
+        Ok(values)
+    }
+
+    /// Validate enrollment inputs locally, including when the user skips testing.
+    pub fn validate_enrollment(cookies: &ccr_core::Secret, api_user: &str) -> Result<()> {
+        Self::enrollment_credentials(cookies, api_user).map(|_| ())
+    }
+
+    /// Check an unsaved cookie against the pinned provider only. Never open storage,
+    /// merge a prior session, or expose any other field of the provider response.
+    pub async fn test_enrollment(
+        &self,
+        cookies: &ccr_core::Secret,
+        api_user: &str,
+    ) -> Result<Option<u64>> {
+        let provider = self
+            .pinned_provider
+            .as_deref()
+            .filter(|p| {
+                p.enabled
+                    && crate::protocol::ProviderCapabilities::inspect(p)
+                        .identity
+                        .available()
+            })
+            .ok_or_else(|| CheckinServiceError::Provider("Identity test unavailable".into()))?;
+        let credentials = Self::enrollment_credentials(cookies, api_user)?;
+        let (status, body) = self
+            .send_balance_request(
+                &provider.user_info_url(),
+                provider.base_url.trim_end_matches('/'),
+                &credentials,
+                &cookie_header_string(&credentials.cookies),
+            )
+            .await?;
+        if is_cf_challenge(status, &body) {
+            return Err(CheckinServiceError::Api("Cloudflare challenge".into()));
+        }
+        if is_waf_challenge(&body) {
+            return Err(CheckinServiceError::Api("WAF challenge".into()));
+        }
+        if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+            return Err(CheckinServiceError::ProviderResponse {
+                code: "temporary",
+                message: "Identity test temporarily unavailable.".into(),
+            });
+        }
+        Ok(Self::confirmed_user(status, &body, &credentials))
+    }
+
     /// 测试账号连接
     pub async fn test_connection(&self, account_id: &str) -> Result<bool> {
         let (account, provider) = self.request_target(account_id)?;
@@ -2231,6 +2298,138 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn enrollment_rejects_malformed_headers_before_contacting_the_provider() {
+        let (dir, listener, site, _, db) = user_fixture().await;
+        let service =
+            CheckinService::with_loopback_fixture(dir.path().to_owned(), db, site).unwrap();
+        for (raw, user) in [
+            ("{}", ""),
+            (r#"{"session":""}"#, ""),
+            (r#"{"session":"a; token=b"}"#, ""),
+            (r#"{"session":"a\nb"}"#, ""),
+            (r#"{"bad name":"a"}"#, ""),
+            (r#"{"session":"a"}"#, "bad user"),
+        ] {
+            let cookies = ccr_core::Secret::from(raw);
+            let result = tokio::time::timeout(
+                Duration::from_secs(1),
+                service.test_enrollment(&cookies, user),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                result,
+                Err(CheckinServiceError::InvalidCredentials)
+            ));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn enrollment_rate_limit_and_service_outage_are_not_invalid_credentials() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (dir, listener, site, _, db) = user_fixture().await;
+        let service =
+            CheckinService::with_loopback_fixture(dir.path().to_owned(), db, site).unwrap();
+        let cookie = ccr_core::Secret::from(r#"{"session":"synthetic"}"#);
+        for status in ["429 Too Many Requests", "503 Service Unavailable"] {
+            let response = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = [0; 4096];
+                let size = stream.read(&mut bytes).await.unwrap();
+                assert!(bytes[..size].starts_with(b"GET /api/user/self "));
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            };
+            let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(response, service.test_enrollment(&cookie, "7"))
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.unwrap_err().error_code(), "temporary");
+        }
+    }
+
+    #[tokio::test]
+    async fn enrollment_confirms_only_the_requested_cookie_identity_without_a_saved_account() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = CheckinProvider::new(
+            "Fixture".into(),
+            format!("http://{}", listener.local_addr().unwrap()),
+        );
+        let service = CheckinService::with_loopback_fixture(
+            dir.path().to_owned(),
+            database::DbAccess::Pool(database::create_memory_pool().unwrap()),
+            site,
+        )
+        .unwrap();
+        let cookie = ccr_core::Secret::from(r#"{"session":"synthetic"}"#);
+        for (body, expected) in [
+            (
+                r#"{"success":true,"data":{"id":7,"token":"private"}}"#,
+                Some(7),
+            ),
+            (r#"{"success":false,"data":{"id":7}}"#, None),
+            (r#"{"success":true,"data":{"id":8}}"#, None),
+            (r#"{"success":true,"data":{"quota":10}}"#, None),
+            (r#"{"success":true,"ret":0,"data":{"id":7}}"#, None),
+            (r#"{"success":true,"code":"401","data":{"id":7}}"#, None),
+            (
+                r#"{"success":true,"error":"unauthorized","data":{"id":7}}"#,
+                None,
+            ),
+            (r#"{"success":true,"id":8,"data":{"id":7}}"#, None),
+            (r#"{"success":true,"data":{"id":7,"success":false}}"#, None),
+            (
+                r#"{"success":true,"data":{"id":7,"status":"DENIED"}}"#,
+                None,
+            ),
+            (r#"{"success":true,"data":{"id":7,"code":503}}"#, None),
+            (r#"{"success":true,"data":{"id":7,"ret":"0"}}"#, None),
+            (
+                r#"{"success":true,"data":{"id":7,"error":"Unauthorized"}}"#,
+                None,
+            ),
+            (
+                r#"{"success":true,"id":7,"ret":"1","data":{"id":"7","code":"200"}}"#,
+                Some(7),
+            ),
+        ] {
+            let respond = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = [0u8; 4096];
+                let size = stream.read(&mut bytes).await.unwrap();
+                let request = String::from_utf8_lossy(&bytes[..size]).to_ascii_lowercase();
+                assert!(request.starts_with("get /api/user/self "));
+                assert!(request.contains("cookie: session=synthetic\r\n"));
+                assert!(request.contains("new-api-user: 7\r\n"));
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            };
+            let ((), reply) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(respond, service.test_enrollment(&cookie, "7"))
+            })
+            .await
+            .unwrap();
+            assert_eq!(reply.unwrap(), expected);
+        }
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }
 
     #[tokio::test]

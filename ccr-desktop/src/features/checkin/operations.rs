@@ -3,10 +3,8 @@ use crate::runtime::checkin::{
     EnrollmentTarget, ExtendedCommand, ExtendedReport, Operation, OperationError, Outcome,
 };
 use ccr_checkin::{AccountProfile, protocol::ProviderTemplate};
-use ccr_core::Secret;
 use ccr_db::models::checkin::{
-    CheckinStatus, CreateAccountRequest, CreateProviderRequest, UpdateAccountRequest,
-    UpdateProviderRequest,
+    CheckinStatus, CreateProviderRequest, UpdateAccountRequest, UpdateProviderRequest,
 };
 use gpui_kit::component::{
     ActiveTheme,
@@ -18,7 +16,7 @@ use std::sync::Arc;
 pub(super) enum EditorKind {
     Provider(Option<EnrollmentTarget>),
     Account(String),
-    AddAccount(EnrollmentTarget),
+    AddAccount(EnrollmentTarget, enrollment::Step),
 }
 pub(super) struct Editor {
     pub(super) kind: EditorKind,
@@ -36,7 +34,7 @@ pub(super) struct Editor {
 pub(super) fn status(cx: &App, value: CheckinStatus) -> &'static str {
     match value {
         CheckinStatus::Success => text(cx, "Check-in succeeded.", "签到成功。"),
-        CheckinStatus::AlreadyCheckedIn => text(cx, "Already checked in today.", "今日已签到。"),
+        CheckinStatus::AlreadyCheckedIn => text(cx, "Already checked in.", "已签到。"),
         CheckinStatus::Failed => text(
             cx,
             "Check-in failed. Check the account credentials and provider access.",
@@ -256,14 +254,9 @@ impl CheckinView {
                 if weak
                     .update(cx, |this, cx| {
                         let refresh = !state.busy && state.result.is_some();
-                        if let Some(id) = &state.created_account
-                            && matches!(
-                                this.editor.as_ref().map(|e| &e.kind),
-                                Some(EditorKind::AddAccount(_))
-                            )
-                            && matches!(state.result, Some(Ok(Outcome::Saved)))
-                        {
-                            this.show_created_account(id);
+                        this.record_first_checkin(&state);
+                        if this.enrolling() {
+                            this.finish_enrollment(&state);
                         } else if this.directory.pending.is_none()
                             && matches!(state.result, Some(Ok(Outcome::Saved | Outcome::Deleted)))
                         {
@@ -375,7 +368,11 @@ impl CheckinView {
             initial_account,
             show_profile: false,
         });
-        if let Some(field) = self
+        if self.enrolling() {
+            self.focus_control("enroll-step");
+            self.enrollment_receipt = None;
+            Arc::make_mut(&mut self.operation).result = None;
+        } else if let Some(field) = self
             .editor
             .as_ref()
             .and_then(|editor| editor.fields.first())
@@ -450,16 +447,7 @@ impl CheckinView {
                     })
                 }
             }
-            EditorKind::AddAccount(target) => Operation::AddAccount(
-                CreateAccountRequest {
-                    provider_id: target.id.clone(),
-                    name: value(0),
-                    cookies_json: cookies.unwrap_or_else(|| Secret::new("")),
-                    api_user: value(2),
-                    extra_config: profile().initial_config(),
-                },
-                target.clone(),
-            ),
+            EditorKind::AddAccount(..) => return,
             EditorKind::Account(_) => {
                 let request = UpdateAccountRequest {
                     name: optional(0).filter(|name| Some(name) != editor.initial_name.as_ref()),
@@ -640,6 +628,7 @@ impl CheckinView {
     }
     pub(super) fn render_selected_actions(
         &self,
+        today: ccr_checkin::record_manager::AccountDay,
         cx: &mut Context<Self>,
     ) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
@@ -652,14 +641,21 @@ impl CheckinView {
                     .flex()
                     .flex_wrap()
                     .gap(px(theme::CONTROL_GAP))
-                    .child(self.job_button(
-                        "checkin-execute",
-                        text(cx, "Check in now", "立即签到"),
-                        crate::runtime::checkin::JobAction::Checkin,
-                        crate::runtime::checkin::JobScope::Single(id.clone()),
-                        false,
-                        cx,
-                    ))
+                    .children((!self.first_checkin_available()).then(|| {
+                        self.job_button(
+                            "checkin-execute",
+                            if today == ccr_checkin::record_manager::AccountDay::PendingConfirmation
+                            {
+                                text(cx, "Verify status", "核实状态")
+                            } else {
+                                text(cx, "Check in now", "立即签到")
+                            },
+                            crate::runtime::checkin::JobAction::Checkin,
+                            crate::runtime::checkin::JobScope::Single(id.clone()),
+                            false,
+                            cx,
+                        )
+                    }))
                     .child(self.job_button(
                         "checkin-balance",
                         text(cx, "Refresh balance", "刷新余额"),
@@ -796,14 +792,14 @@ impl CheckinView {
         let mut children = Vec::new();
         if let Some(editor) = &self.editor {
             let target = match &editor.kind {
-                EditorKind::AddAccount(target) => Some(target),
+                EditorKind::AddAccount(target, _) => Some(target),
                 _ => editor.reviewed_site.as_ref(),
             };
             let enrollment = target.and_then(|target| {
                 self.data()
                     .and_then(|data| data.providers.iter().find(|p| &p.target == target))
             });
-            let adding_account = matches!(editor.kind, EditorKind::AddAccount(_));
+            let adding_account = self.enrolling();
             let locked = self.operation.busy
                 || editor.credentials.loading
                 || (self.tab == CheckinTab::Records && editor.credentials_locked())
@@ -847,7 +843,7 @@ impl CheckinView {
                 .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
                 .rounded(px(theme::INPUT_RADIUS))
                 .p(px(12.));
-            if !provider {
+            if !provider && !adding_account {
                 form = form.child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
             }
             if !provider && self.snapshot.is_some() {
@@ -882,7 +878,10 @@ impl CheckinView {
             if let Some(error) = editor.credentials.failed {
                 form = form.child(super::credentials::read_error_notice(error, cx));
             }
-            let order: &[usize] = if provider
+            let order: &[usize] = if matches!(editor.kind, EditorKind::AddAccount(_, ref step) if !step.entering())
+            {
+                &[]
+            } else if provider
                 && (!editor.advanced_provider
                     || editor.provider_template() == ProviderTemplate::Unknown)
             {
@@ -957,7 +956,7 @@ impl CheckinView {
                     form = form.child(self.provider_settings(editor, locked, cx));
                 }
             }
-            if !provider && !editor.credentials.advanced {
+            if order.contains(&3) && !provider && !editor.credentials.advanced {
                 form = form.child(semantics::button(
                     Button::new("checkin-advanced-cookies")
                         .self_start()
@@ -975,40 +974,15 @@ impl CheckinView {
                     cx,
                 ));
             }
-            if let EditorKind::AddAccount(target) = &editor.kind
-                && let Some(snapshot) = self.data()
-            {
-                for (index, p) in snapshot.providers.iter().enumerate() {
-                    let choice = p.target.clone();
-                    form = form.child(semantics::button(
-                        Button::new(("checkin-provider-choice", index))
-                            .self_start()
-                            .label(p.address_label(cx))
-                            .selected(target == &choice)
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(editor) = &mut this.editor
-                                    && let EditorKind::AddAccount(current) = &mut editor.kind
-                                    && current != &choice
-                                {
-                                    use gpui_kit::Focusable;
-                                    *current = choice.clone();
-                                    // 换站仅保留账户名。重建输入框，避免撤销操作恢复原站凭据。
-                                    for field in &mut editor.fields[1..] {
-                                        *field =
-                                            cx.new(|cx| InputState::new(window, cx).masked(true));
-                                    }
-                                    let index = editor.credentials.cookie_field_index();
-                                    window
-                                        .focus(&editor.fields[index].read(cx).focus_handle(cx), cx);
-                                    cx.notify();
-                                }
-                            })),
-                        locked || !p.target.available(),
-                        false,
-                        cx,
-                    ));
-                }
+            if let EditorKind::AddAccount(target, step) = &editor.kind {
+                children.push(
+                    form.child(self.origin_control(
+                        "enroll-step",
+                        self.enrollment_controls(target, step, locked, cx),
+                    ))
+                    .into_any_element(),
+                );
+                return children;
             }
             if matches!(
                 editor.kind,

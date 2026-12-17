@@ -1,6 +1,9 @@
 use super::*;
 
-fn configured(root: &std::path::Path, provider: &CheckinProvider) -> rusqlite::Connection {
+pub(super) fn configured(
+    root: &std::path::Path,
+    provider: &CheckinProvider,
+) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(root.join("checkin.db")).unwrap();
     let migrations = tempfile::tempdir().unwrap();
     database::migrations::run_all_migrations(&conn, migrations.path()).unwrap();
@@ -62,9 +65,20 @@ fn keyboard_catalog_add_reloads_and_continues_with_selected_provider(cx: &mut Te
         assert!(w.try_find("catalog-builtin-agentrouter").is_none());
         w.press("enter", cx);
         w.render_frame(cx);
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
         w.input("First account", cx);
         w.press("tab", cx);
         w.input("fixture-only-cookie", cx);
+        assert!(w.try_find("checkin-save").is_none());
+        w.click("enroll-skip", cx);
+        w.render_frame(cx);
+        assert!(labels(w).contains("Not verified"));
+        assert!(!labels(w).contains("fixture-only-cookie"));
+        assert!(w.find("checkin-save").visible());
+        assert!(checkin_repo::get_all_accounts(&db).unwrap().is_empty());
+        assert!(!root.path().join("checkin-crypto").exists());
+        w.click("checkin-save", cx);
         w.click("checkin-save", cx);
     })
     .unwrap();
@@ -79,7 +93,13 @@ fn keyboard_catalog_add_reloads_and_continues_with_selected_provider(cx: &mut Te
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].provider_id, target.id);
     assert!(accounts[0].last_checkin_at.is_none());
+    assert!(
+        !accounts[0]
+            .cookies_json_encrypted
+            .contains("fixture-only-cookie")
+    );
     cx.update_window(h, |_, w, cx| {
+        assert!(labels(w).contains("Not verified"));
         assert!(!labels(w).contains("fixture-only-cookie"));
         w.click("checkin-back", cx);
         w.render_frame(cx);
@@ -177,12 +197,20 @@ fn switching_provider_discards_session_cookie_json_and_api_user(cx: &mut TestApp
     cx.update_window(h, |_, w, cx| {
         w.click("checkin-new-account", cx);
         w.render_frame(cx);
+        w.click(("checkin-provider-choice", 0usize), cx);
+        w.render_frame(cx);
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
         w.input("Account", cx);
         w.press("tab", cx);
         w.input("first-cookie", cx);
         w.press("tab", cx);
         w.input("api-user-first", cx);
         w.click("checkin-advanced-cookies", cx);
+        w.render_frame(cx);
+        w.click("enroll-back", cx);
+        w.render_frame(cx);
+        w.click("enroll-back", cx);
         w.render_frame(cx);
         w.click(("checkin-provider-choice", 1usize), cx);
         w.render_frame(cx);
@@ -192,7 +220,9 @@ fn switching_provider_discards_session_cookie_json_and_api_user(cx: &mut TestApp
                 .unwrap()
                 .contains("second.invalid")
         );
-        w.click("checkin-save", cx);
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
+        w.click("enroll-skip", cx);
     })
     .unwrap();
     wait(cx, h, |w| {
@@ -204,6 +234,8 @@ fn switching_provider_discards_session_cookie_json_and_api_user(cx: &mut TestApp
     cx.update_window(h, |_, w, cx| {
         w.click("checkin-input-1", cx);
         w.input(r#"{"session":"second-cookie"}"#, cx);
+        w.click("enroll-skip", cx);
+        w.render_frame(cx);
         w.click("checkin-save", cx);
     })
     .unwrap();
@@ -236,6 +268,13 @@ fn enrollment_waits_for_a_verified_snapshot_before_reporting_changes(cx: &mut Te
     wait(cx, h, |w| w.try_find("catalog-summary").is_some());
     cx.update_window(h, |_, w, cx| {
         w.click("catalog-action-builtin-anyrouter", cx);
+        w.render_frame(cx);
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
+        w.input("Test account", cx);
+        w.press("tab", cx);
+        w.input("synthetic-session-359", cx);
+        w.click("enroll-skip", cx);
         w.render_frame(cx);
         assert_ne!(w.find("checkin-save").disabled(), Some(true));
         std::fs::rename(&path, &held).unwrap();
@@ -300,9 +339,13 @@ fn stale_enrollment_cannot_bind_a_cookie_to_a_replaced_address(cx: &mut TestAppC
                 .unwrap()
                 .contains("https://anyrouter.top")
         );
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
         w.input("Test account", cx);
         w.press("tab", cx);
         w.input("synthetic-session-359", cx);
+        w.click("enroll-skip", cx);
+        w.render_frame(cx);
         db.execute(
             "UPDATE checkin_providers SET base_url='https://changed.invalid/hidden-359'",
             [],

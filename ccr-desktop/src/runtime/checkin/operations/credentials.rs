@@ -31,6 +31,59 @@ pub(super) fn revision(account: &CheckinAccount, provider: &CheckinProvider) -> 
 }
 
 impl Services {
+    /// Read the selected site's identity before account creation. The only exposed
+    /// response is a masked user ID, scoped to this editor subscription.
+    pub fn test_checkin_enrollment(
+        &self,
+        key: RequestKey,
+        target: EnrollmentTarget,
+        cookies: Secret,
+        api_user: Secret,
+    ) -> Result<TaskSubscription<String, OperationError>, AdmissionError> {
+        let local = EnvironmentPolicy::Independent
+            .admit(&key.environment)
+            .is_ok();
+        let source = self.source.clone();
+        let owner = self.checkin_operations.clone();
+        self.executor.read(key, move |cancel, _| {
+            if !local {
+                return Err(OperationError::Unsupported);
+            }
+            if !target.available() || !target.enabled || !target.capabilities.identity.available() {
+                return Err(OperationError::ProviderUnavailable);
+            }
+            let storage = transfer::existing_export_storage(&source)?;
+            let current_site = || {
+                let path = database_path(&source)?.ok_or(OperationError::TargetsChanged)?;
+                let conn = open_reader(&path)?;
+                checkin_repo::get_provider_by_id(&conn, &target.id)
+                    .map_err(|_| OperationError::Storage)?
+                    .filter(|provider| EnrollmentTarget::capture(provider) == target)
+                    .ok_or(OperationError::TargetsChanged)
+            };
+            let service = pinned_transport(&storage, &source, &owner, current_site()?)?;
+            let reply = tokio::runtime::Handle::try_current()
+                .map_err(|_| OperationError::Interrupted)?
+                .block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(OperationError::Interrupted),
+                        result = service.test_enrollment(&cookies, api_user.expose()) => {
+                            result.map_err(service_error)?.ok_or(OperationError::Credentials)
+                        }
+                    }
+                });
+            // 网络等待期间站点可能已经被修改或删除，旧结果不能作为新站点的身份证明。
+            current_site()?;
+            let id = reply?;
+            Ok(if id < 100 {
+                "••".into()
+            } else {
+                format!("••{:02}", id % 100)
+            })
+        })
+    }
+
     pub fn checkin_account_credentials(
         &self,
         key: RequestKey,

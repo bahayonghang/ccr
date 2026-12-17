@@ -161,11 +161,24 @@ pub struct JobItem {
     pub admission_error: Option<OperationError>,
 }
 
+impl JobItem {
+    /// Classify the original check-in attempt independently of the current day.
+    pub fn checkin_outcome(&self) -> Option<ccr_checkin::record_manager::AccountDay> {
+        let JobStatus::Checked(status) = self.status else {
+            return None;
+        };
+        Some(ccr_checkin::record_manager::AccountDay::classify(
+            status,
+            self.error_code.as_deref().or(self.skip_reason.as_deref()),
+        ))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct JobReport {
     pub action: JobAction,
     pub items: Vec<Arc<JobItem>>,
-    stop: CancellationToken,
+    pub(super) stop: CancellationToken,
 }
 
 #[derive(Default)]
@@ -177,18 +190,6 @@ pub struct JobCounts {
     pub pending: usize,
     pub failed: usize,
     pub not_run: usize,
-}
-
-impl JobItem {
-    pub fn day(&self) -> Option<AccountDay> {
-        let JobStatus::Checked(status) = self.status else {
-            return None;
-        };
-        Some(AccountDay::classify(
-            status,
-            self.error_code.as_deref().or(self.skip_reason.as_deref()),
-        ))
-    }
 }
 
 impl JobReport {
@@ -214,12 +215,12 @@ impl JobReport {
                 }
                 JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => counts.already += 1,
                 JobStatus::Checked(CheckinStatus::Skipped)
-                    if item.day() == Some(AccountDay::Disabled) =>
+                    if item.checkin_outcome() == Some(AccountDay::Disabled) =>
                 {
                     counts.disabled += 1
                 }
                 JobStatus::Checked(CheckinStatus::Failed)
-                    if item.day() == Some(AccountDay::PendingConfirmation) =>
+                    if item.checkin_outcome() == Some(AccountDay::PendingConfirmation) =>
                 {
                     counts.pending += 1
                 }
@@ -328,7 +329,7 @@ pub(super) async fn run_job(
             runner
                 .execute(&mut item, || progress(JobStatus::Submitted))
                 .await;
-            if item.day() == Some(AccountDay::Completed) {
+            if !item.target.verify_only && item.checkin_outcome() == Some(AccountDay::Completed) {
                 item.balance = Some(BalanceRefresh::Refreshing);
                 items.borrow_mut()[index] = Arc::new(item.clone());
                 changed.notify_one();
