@@ -67,7 +67,7 @@ impl TrayReport {
 
 trait Tray {
     fn install(&mut self, chinese: bool) -> bool;
-    fn repair_icon(&mut self);
+    fn repair_icon(&mut self) -> bool;
     fn hide(&mut self) -> bool;
     fn restore(&mut self) -> bool;
     fn remove(&mut self);
@@ -176,6 +176,14 @@ impl Lifecycle {
     pub(super) fn hide_on_close(&self) -> bool {
         self.tray_status == Status::On
     }
+
+    fn repair_icon(&mut self) {
+        self.tray_status = if self.tray.as_mut().is_some_and(|tray| tray.repair_icon()) {
+            Status::On
+        } else {
+            Status::Failed
+        };
+    }
 }
 
 impl Shell {
@@ -215,12 +223,15 @@ impl Shell {
     }
 
     fn tray_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preferences_closing || !self.lifecycle.hide_on_close() {
+        // 图标重建失败后，隐藏窗口仍需响应恢复提示和丢失监视器。
+        if self.preferences_closing || (!self.lifecycle.hidden && !self.lifecycle.hide_on_close()) {
             return;
         }
         if let Some(retry) = &mut self.lifecycle.recovery_prompt {
             if event == Event::Lost {
                 *retry = Event::Lost;
+                self.lifecycle.repair_icon();
+                self.publish_tray_status(cx);
             }
             return;
         }
@@ -235,7 +246,7 @@ impl Shell {
         if event != Event::Lost || self.lifecycle.hidden {
             if !tray.restore() {
                 if event == Event::Lost {
-                    tray.repair_icon();
+                    self.lifecycle.repair_icon();
                 }
                 self.lifecycle.recovery = Recovery::Failed;
                 self.prompt_recovery(event, window, cx);
@@ -248,17 +259,15 @@ impl Shell {
             self.lifecycle.hidden = false;
             window.activate_window();
         }
+        if event == Event::Lost {
+            tray.remove();
+            self.lifecycle.tray_status = Status::Failed;
+        }
+        self.publish_tray_status(cx);
         match event {
-            Event::Lost => {
-                tray.remove();
-                self.lifecycle.tray_status = Status::Failed;
-                self.publish_tray_status(cx);
-            }
+            Event::Lost => {}
             Event::Quit => self.close_guard.request(window, cx),
-            Event::Restore => {
-                self.publish_tray_status(cx);
-                self.focus_main(window, cx);
-            }
+            Event::Restore => self.focus_main(window, cx),
         }
     }
 

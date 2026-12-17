@@ -228,11 +228,9 @@ impl Tray for NativeTray {
             self.add_icon()
         }
     }
-    fn repair_icon(&mut self) {
+    fn repair_icon(&mut self) -> bool {
         // 重建图标时保留原有窗口子类、回调和隐藏监视器。
-        if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &identity(self.hwnd)) }.as_bool() {
-            self.add_icon();
-        }
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &identity(self.hwnd)) }.as_bool() || self.add_icon()
     }
     fn hide(&mut self) -> bool {
         if !self.installed || self.events.is_closed() {

@@ -145,8 +145,9 @@ impl Tray for Rc<FakeTray> {
         self.icon.set(self.ready.get());
         self.ready.get()
     }
-    fn repair_icon(&mut self) {
+    fn repair_icon(&mut self) -> bool {
         self.icon.set(self.ready.get());
+        self.icon.get()
     }
     fn hide(&mut self) -> bool {
         self.hidden.set(self.ready.get());
@@ -400,9 +401,13 @@ fn diagnostics_distinguish_installation_actual_recovery_and_opt_out(cx: &mut Tes
         );
         shell.update(cx, |shell, cx| {
             shell.window_close(w, cx);
-            shell.tray_event(Event::Restore, w, cx);
+            shell.tray_event(Event::Quit, w, cx);
         });
         w.render_frame(cx);
+        assert!(w.try_find("dialog").is_some());
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("dialog").is_none());
         assert_eq!(
             w.find("env-hide-status").label(),
             Some("Window hidden and restored.")
@@ -417,9 +422,31 @@ fn diagnostics_distinguish_installation_actual_recovery_and_opt_out(cx: &mut Tes
             w.find("env-hide-status").label(),
             Some("Window hidden and restored.")
         );
-        w.remove_window();
+        shell.update(cx, |shell, cx| {
+            shell.apply_tray(true, cx);
+            shell.window_close(w, cx);
+            tray.icon.set(false);
+            tray.ready.set(false);
+            tray.blocked.set(true);
+            shell.tray_event(Event::Lost, w, cx);
+        });
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("env-tray-status").label(),
+            Some("Tray icon unavailable.")
+        );
+        assert_eq!(
+            w.find("env-hide-status").label(),
+            Some("Hide or restore failed.")
+        );
     })
     .unwrap();
+    tray.blocked.set(false);
+    cx.simulate_prompt_answer("Retry restore");
+    cx.run_until_parked();
+    assert!(!tray.hidden.get());
+    cx.update_window(handle, |_, w, _| w.remove_window())
+        .unwrap();
     owner.shutdown();
 }
 
