@@ -3,6 +3,102 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[gpui_kit::test]
+fn balance_tick_while_away_keeps_both_reports_accessible(cx: &mut TestAppContext) {
+    use enrollment_tests::{expect_request, reply};
+    use history_tests::click_control;
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let path = root.path().join("checkin.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let crypto = ccr_core::core::LockManager::with_scoped_directory(
+        &root.path().join("checkin-locks"),
+        || Ok(ccr_checkin::CryptoManager::new(&root.path().join("checkin-crypto")).unwrap()),
+    )
+    .unwrap();
+    db.execute("DELETE FROM checkin_accounts WHERE id='unmeasured'", [])
+        .unwrap();
+    db.execute(
+        "UPDATE checkin_providers SET base_url=?1",
+        [format!("http://{}", listener.local_addr().unwrap())],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE checkin_accounts SET cookies_json_encrypted=?1,api_user='7'",
+        [crypto.encrypt(r#"{"session":"fixture-session"}"#).unwrap()],
+    )
+    .unwrap();
+    let h = open_services(cx, services.clone(), 1280., 800.);
+    let navigate = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap()
+    };
+    navigate(cx, "nav-checkin");
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    click_control(cx, h, "checkin-all");
+    click_control(cx, h, "checkin-entry-confirm");
+    navigate(cx, "nav-usage");
+    for (method, body) in [
+        ("GET ", r#"{"success":true,"data":{"id":7}}"#),
+        ("POST ", r#"{"success":true,"data":{"reward":"1 USD"}}"#),
+        ("GET ", r#"{"success":true,"data":{"id":7,"balance":3}}"#),
+    ] {
+        reply(expect_request(&listener, method), body);
+    }
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    executor.block_on(services.wait_checkin_idle()).unwrap();
+    let account = checkin_repo::get_account_by_id(&db, "measured")
+        .unwrap()
+        .unwrap();
+    let provider = checkin_repo::get_provider_by_id(&db, &account.provider_id).unwrap();
+    let identity =
+        ccr_checkin::account_manager::AccountIdentity::capture(&account, provider.as_ref());
+    let storage = database::DbAccess::Pool(database::create_pool(&path, None).unwrap());
+    ccr_checkin::balance_policy::Plan::default()
+        .change(Some(6), vec![(account.id, identity)])
+        .unwrap()
+        .save(&storage, chrono::Utc::now() - chrono::Duration::hours(7))
+        .unwrap();
+    executor
+        .block_on(services.balance_tick(RequestKey {
+            environment: EnvironmentId::Local("fixture".into()),
+            platform: Platform::Claude,
+            generation: 42,
+            request_id: 42,
+        }))
+        .unwrap();
+    navigate(cx, "nav-checkin");
+    wait(cx, h, |w| w.try_find("checkin-result-measured").is_some());
+    for (tab, expected) in [
+        ("job-report-manual", "1 USD"),
+        ("job-report-background", "refreshed within 30 seconds"),
+        ("job-report-manual", "1 USD"),
+    ] {
+        click_control(cx, h, tab);
+        cx.update_window(h, |_, w, _| {
+            assert!(
+                w.find("checkin-result-measured")
+                    .label()
+                    .unwrap()
+                    .contains(expected)
+            );
+        })
+        .unwrap();
+    }
+    assert!(matches!(listener.accept(),Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn filtered_header_selection_and_row_use_confirmed_ids_and_return_to_credential_result(
     cx: &mut TestAppContext,
 ) {

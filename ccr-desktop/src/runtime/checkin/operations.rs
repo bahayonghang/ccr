@@ -169,6 +169,14 @@ impl OperationState {
         *slot = Some(Arc::new(report));
     }
 
+    pub(crate) fn background_job_running(&self) -> bool {
+        self.background
+            && self
+                .background_job
+                .as_ref()
+                .is_some_and(|report| report.counts().completed < report.items.len())
+    }
+
     /// Observations only apply to the exact provider revision used for the request.
     pub fn provider_status(&self, target: &EnrollmentTarget) -> ProviderCapabilities {
         self.observations
@@ -567,9 +575,6 @@ impl Services {
             state.background = background;
             // 定时任务只占用执行权，不清除尚未被前台消费的开户、签到或导入回执。
             if !background {
-                if matches!(operation, Operation::Job(_)) {
-                    state.background_job = None;
-                }
                 state.result = None;
                 state.created_account = None;
                 state.created_identity = None;

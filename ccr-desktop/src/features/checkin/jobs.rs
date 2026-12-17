@@ -14,8 +14,17 @@ const PREVIEW_SIZE: usize = 6;
 #[derive(Default)]
 pub(super) struct JobPanel {
     collapsed: bool,
+    background: bool,
     page: usize,
     preview: usize,
+}
+
+impl JobPanel {
+    pub(super) fn select_report(&mut self, background: bool) {
+        self.background = background;
+        self.page = 0;
+        self.collapsed = false;
+    }
 }
 
 fn progress_label(report: &JobReport, c: &JobCounts, cx: &App) -> String {
@@ -432,12 +441,45 @@ impl CheckinView {
         Some(controls.into_any_element())
     }
 
+    fn report_tabs(&self, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
+        self.operation.last_job.as_ref()?;
+        self.operation.background_job.as_ref()?;
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(theme::CONTROL_GAP));
+        for (id, label, background) in [
+            ("job-report-manual", text(cx, "Manual", "手动任务"), false),
+            (
+                "job-report-background",
+                text(cx, "Scheduled", "定时任务"),
+                true,
+            ),
+        ] {
+            tabs = tabs.child(semantics::tab(
+                Button::new(id).ghost().label(label).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.job_panel.select_report(background);
+                        cx.notify();
+                    },
+                )),
+                self.job_panel.background == background,
+                false,
+                cx,
+            ));
+        }
+        Some(tabs)
+    }
+
     pub(super) fn job_report(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let report = self
-            .operation
-            .background_job
-            .as_ref()
-            .or(self.operation.last_job.as_ref())?;
+        let manual = self.operation.last_job.as_ref();
+        let background = self.operation.background_job.as_ref();
+        let report = if self.job_panel.background {
+            background.or(manual)
+        } else {
+            manual.or(background)
+        }?;
         let counts = report.counts();
         let progress = progress_label(report, &counts, cx);
         let running = self.operation.busy && counts.completed < report.items.len();
@@ -507,6 +549,7 @@ impl CheckinView {
             .flex()
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
+            .children(self.report_tabs(cx))
             .child(header);
         if self.job_panel.collapsed {
             return Some(list.into_any_element());

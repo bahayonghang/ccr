@@ -391,10 +391,8 @@ fn checkin_balance_timer_uses_saved_consent_pauses_and_coordinates_with_manual_j
                 .unwrap();
         }
     });
-    assert_eq!(
-        watch.borrow().background_job.as_ref().unwrap().items.len(),
-        1
-    );
+    let background = watch.borrow().background_job.clone().unwrap();
+    assert_eq!(background.items.len(), 1);
     assert_eq!(latest(&services).balances.groups["USD"].remaining, 0.);
     assert_eq!(tick(), Ok(Some(Duration::from_secs(7200))));
     *services.checkin_operations.balance_at.lock().unwrap() = None;
@@ -402,6 +400,10 @@ fn checkin_balance_timer_uses_saved_consent_pauses_and_coordinates_with_manual_j
         run(&services, single(), 8).last_job.as_ref().unwrap().items[0].status,
         JobStatus::Recent
     );
+    assert!(Arc::ptr_eq(
+        watch.borrow().background_job.as_ref().unwrap(),
+        &background
+    ));
     assert_eq!(
         run(&services, change(None), 9).result,
         Some(Ok(Outcome::Saved))
