@@ -32,8 +32,16 @@ pub(super) fn credentials_for(
     let cookies = CryptoManager::load_existing(checkin_dir)
         .and_then(|crypto| crypto.decrypt(&account.cookies_json_encrypted))
         .map_err(|_| CheckinServiceError::Crypto("Check the original device key".into()))?;
-    CookieCredentials::from_json(cookies.expose(), account.api_user.clone())
-        .map_err(|_| CheckinServiceError::InvalidCredentials)
+    let credentials = CookieCredentials::from_json(cookies.expose(), account.api_user.clone())
+        .map_err(|_| CheckinServiceError::InvalidCredentials)?;
+    // 独立奖励服务会先取码，必须在此之前排除本地账号请求头错误。
+    if reqwest::header::HeaderValue::from_str(&credentials.api_user).is_err()
+        || reqwest::header::HeaderValue::from_str(&cookie_header_string(&credentials.cookies))
+            .is_err()
+    {
+        return Err(CheckinServiceError::InvalidCredentials);
+    }
+    Ok(credentials)
 }
 
 /// new-api 标准签到响应（保留用于参考，实际使用 serde_json::Value 解析）
@@ -2388,6 +2396,15 @@ mod tests {
     #[tokio::test]
     async fn malformed_local_headers_are_not_network_failures() {
         let (dir, _listener, site, account, db) = user_fixture().await;
+        let mut malformed = account.clone();
+        malformed.cookies_json_encrypted = CryptoManager::load_existing(dir.path())
+            .unwrap()
+            .encrypt(r#"{"session":"bad\nvalue"}"#)
+            .unwrap();
+        assert!(matches!(
+            credentials_for(dir.path(), &malformed),
+            Err(CheckinServiceError::InvalidCredentials)
+        ));
         let credentials = credentials_for(dir.path(), &account).unwrap();
         let service =
             CheckinService::with_loopback_fixture(dir.path().to_path_buf(), db, site.clone())
