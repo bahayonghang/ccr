@@ -77,6 +77,12 @@ after checking the complete reviewed rows and previous document under the
 admitted immediate transaction. Never put provider messages or credentials in
 the preference document.
 
+Apply `redact_provider_feedback` to legacy account IDs in plan labels and
+confirmations. Even IDs containing only letters, digits, hyphens and underscores
+can be tokens. When redaction changes an ID, give each control a separate key
+derived from the original ID or its position in the frozen batch. Keep the
+original identity for target checks.
+
 Use `Preview::slot` with the captured local clock and only verified UTC site
 resets. The deterministic draw uses local wall minutes in [start, end), the
 business day, the stable identity and the effective policy. A due slot remains

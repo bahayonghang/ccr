@@ -199,7 +199,7 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 - 关闭补签后，错过的签到或重试会跳过，计划显示下一业务日的时间。重新启用账户或恢复站点支持后，预览按当天已有的尝试重新计算，保留已用的重试次数。因停用或不支持签到而跳过的记录不占次数。
 - 按 Tab 可聚焦摘要和各账户状态。重新读取会按业务日和本机时区核对状态。同一账户当天的计划未变时，重读与重启沿用相同时间。当前没有站点声明自定义重置点。
 
-[共享测试](../crates/ccr-checkin/tests/schedule.rs)用固定时间、合成身份和隔离 SQLite 覆盖策略优先级、重启、时区及站点重置。[无头窗口](src/features/checkin/schedule_tests.rs)覆盖只读预览、取消、键盘返回、修改单账户与批量策略、并发限制纠错、编辑期间其他客户端完成签到或更换账户。未实测原生窗口、系统集成、真实站点或定时执行。
+[共享测试](../crates/ccr-checkin/tests/schedule.rs)用固定时间、合成身份和隔离 SQLite 覆盖策略优先级、重启、时区及站点重置。[无头窗口](src/features/checkin/schedule_tests.rs)覆盖只读预览、取消、键盘返回、修改单账户与批量策略、并发限制纠错、编辑期间其他客户端完成签到或更换账户。旧账户 ID 中可识别的 Cookie、密钥和个人令牌会遮蔽，测试也会核对控件标识与[批量回执](src/features/checkin/batch_controls.rs)。未实测原生窗口、系统集成、真实站点或定时执行。
 
 ### 签到配置、统计与导入恢复（#376）
 
