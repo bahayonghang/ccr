@@ -2,7 +2,9 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn balance_fixture(root: &std::path::Path) -> (std::net::TcpListener, rusqlite::Connection) {
+pub(super) fn balance_fixture(
+    root: &std::path::Path,
+) -> (std::net::TcpListener, rusqlite::Connection) {
     seed(root);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();

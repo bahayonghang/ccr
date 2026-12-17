@@ -132,11 +132,18 @@ fn reason(status: Outcome, cx: &App) -> &'static str {
         Outcome::Already => text(cx, "Already checked in", "当日已签"),
         Outcome::Pending => text(cx, "Pending · no record", "待签到 · 无记录"),
         Outcome::Credentials => text(cx, "Credentials expired", "凭据失效"),
+        Outcome::Permission(code) => {
+            status::advice(Some(code), cx).unwrap_or(text(cx, "Permission denied", "权限不足"))
+        }
         Outcome::DeviceKey => text(cx, "Restore the original device key", "请恢复原设备密钥"),
         Outcome::Verification => text(cx, "Site verification required", "需要站点验证"),
         Outcome::Temporary => status::label(ccr_checkin::record_manager::AccountDay::Temporary, cx),
         Outcome::Failed => text(cx, "Check-in failed", "签到失败"),
-        Outcome::Unconfirmed => text(cx, "Verify before retrying", "结果待确认 · 重试前请核实"),
+        Outcome::Unconfirmed => text(
+            cx,
+            "Verify before retrying · Check the site if status is unclear",
+            "结果待确认 · 无法核实时请到站点确认",
+        ),
         Outcome::Skipped => text(cx, "Skipped", "已跳过"),
         Outcome::Disabled => text(cx, "Account disabled", "账户已停用"),
         Outcome::SiteDisabled => text(cx, "Provider disabled", "提供商已停用"),
@@ -208,7 +215,7 @@ impl CheckinView {
             let Some((i, account)) = accounts.get(id) else {
                 continue;
             };
-            let repair = *status == Outcome::Credentials;
+            let repair = matches!(status, Outcome::Credentials | Outcome::Permission(_));
             let key = if repair {
                 format!("overview-fix-{}", account_control_id(id))
             } else {
@@ -250,6 +257,12 @@ impl CheckinView {
                     .child(self.origin_control(
                         &key,
                         semantics::ghost_button(button, self.operation.busy, false, cx),
+                    ))
+                    .children(self.recovery_action(
+                        account,
+                        "overview",
+                        &account_control_id(&account.id),
+                        cx,
                     )),
             );
         }

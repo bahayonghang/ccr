@@ -112,7 +112,9 @@ impl CheckinView {
                 let scope_name = match scope {
                     JobScope::AllEnabled => text(cx, "All enabled accounts", "全部已启用账户"),
                     JobScope::Selected(_) => text(cx, "Selection only", "仅所选账户"),
-                    JobScope::Single(_) => text(cx, "This account only", "仅此账户"),
+                    JobScope::Single(_) | JobScope::Recover { .. } => {
+                        text(cx, "This account only", "仅此账户")
+                    }
                 };
                 let notice = format!(
                     "{label} · {scope_name} · {} {}",
@@ -624,10 +626,13 @@ impl CheckinView {
             .child(Icon::new(icon).size(px(16.)))
             .child(line);
         if !self.operation.busy
-            && self
-                .rows()
-                .iter()
-                .any(|r| r.id == target.id && r.version.identity == target.identity)
+            && let Some(account) = self.rows().iter().find(|r| {
+                r.id == target.id
+                    && (r.version.identity == target.identity
+                        || (item.recovery.is_some()
+                            && item.recovery == r.recovery
+                            && self.operation.repaired(r, Some(&target.identity)).is_some()))
+            })
         {
             let edit = crate::runtime::checkin::credential_error_code(item.error_code.as_deref())
                 || matches!(
@@ -640,7 +645,7 @@ impl CheckinView {
                 ("result-account", text(cx, "Account details", "账户详情"))
             };
             let id = target.id.clone();
-            let identity = target.identity.clone();
+            let identity = account.version.identity.clone();
             let source = control_id(prefix);
             let control = source.clone();
             let action = Button::new(control.clone())
@@ -662,6 +667,14 @@ impl CheckinView {
             row = row.child(
                 self.origin_control(&source, semantics::ghost_button(action, false, false, cx)),
             );
+            if item.recovery.is_some() && item.recovery == account.recovery {
+                row = row.children(self.recovery_action(
+                    account,
+                    "result",
+                    &account_control_id(&account.id),
+                    cx,
+                ));
+            }
         }
         row.into_any_element()
     }

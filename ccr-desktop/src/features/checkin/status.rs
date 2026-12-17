@@ -88,7 +88,7 @@ pub(super) fn advice(code: Option<&str>, cx: &App) -> Option<&'static str> {
             "Check-in in progress. Wait for the result.",
             "签到进行中，请等候结果。",
         ),
-        "day_changed" | "not_pending" => {
+        "day_changed" | "not_pending" | "attempt_changed" => {
             text(cx, "Read today's status again.", "请重新读取今日状态。")
         }
         "api_error" => text(

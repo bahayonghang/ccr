@@ -66,6 +66,7 @@ pub enum StoredBalance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckinAccountRow {
     pub id: String,
+    pub recovery: Option<ccr_checkin::record_manager::Recovery>,
     pub today: ccr_checkin::record_manager::AccountDay,
     pub version: ccr_checkin::account_manager::AccountVersion,
     pub profile: ccr_checkin::AccountProfile,
@@ -249,6 +250,7 @@ fn project_data(
                 }
             };
             CheckinAccountRow {
+                recovery: None,
                 today: ccr_checkin::record_manager::AccountDay::Unknown,
                 version: ccr_checkin::account_manager::AccountVersion::capture(
                     &account,
@@ -332,6 +334,7 @@ fn read_connection(
         } else {
             data.overview.account_day(&account.id)
         };
+        account.recovery = data.overview.recovery(&account.id).cloned();
     }
     Ok(CheckinSnapshot::Accounts(data))
 }

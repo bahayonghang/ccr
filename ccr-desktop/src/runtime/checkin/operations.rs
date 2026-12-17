@@ -162,6 +162,7 @@ pub struct ManagementSnapshot {
 }
 #[derive(Clone, Default)]
 pub struct OperationState {
+    repaired: Option<CredentialRepair>,
     pub inbox_error: bool,
     observations: std::collections::HashMap<String, (EnrollmentTarget, ProviderCapabilities)>,
     pub busy: bool,
@@ -179,7 +180,25 @@ pub struct OperationState {
     pub snapshot: Option<ManagementSnapshot>,
     pub extended: Option<Arc<ExtendedReport>>,
 }
+#[derive(Clone)]
+struct CredentialRepair {
+    attempt: ccr_checkin::record_manager::Recovery,
+    before: AccountIdentity,
+}
+
 impl OperationState {
+    pub fn repaired(
+        &self,
+        row: &CheckinAccountRow,
+        before: Option<&AccountIdentity>,
+    ) -> Option<&ccr_checkin::record_manager::Recovery> {
+        let repair = self.repaired.as_ref()?;
+        (row.recovery.as_ref()?.same_attempt(&repair.attempt)
+            && before.is_none_or(|source| source == &repair.before)
+            && repair.attempt.permits(&row.version.identity))
+        .then_some(&repair.attempt)
+    }
+
     fn store_job(&mut self, report: JobReport) {
         let slot = if self.background {
             // 两类计时器各保留最新一批。进度更新只替换同源回执。
@@ -890,7 +909,7 @@ fn update_account(
     storage: &Storage,
     request: UpdateAccountRequest,
     review: AccountReview,
-) -> Result<Outcome, OperationError> {
+) -> Result<Option<CredentialRepair>, OperationError> {
     let AccountReview {
         token,
         initial,
@@ -923,7 +942,13 @@ fn update_account(
     {
         return Err(OperationError::TargetsChanged);
     }
-    storage.scoped(|| {
+    // 只承认此编辑器实际替换的凭据，不能用重新读取到的任意版本替代保存回执。
+    let replacement = initial.today == ccr_checkin::record_manager::AccountDay::Credentials
+        && request.api_user.is_none()
+        && request.enabled.is_none()
+        && (request.cookies_json.is_some() || token.is_some());
+    let mut site = None;
+    let saved = storage.scoped(|| {
         let manager = storage.accounts();
         let patch = profile.map(|next| ccr_checkin::ProfileEdit {
             previous: initial.version.clone(),
@@ -933,6 +958,9 @@ fn update_account(
         let changed_enabled = request.enabled.is_some();
         manager
             .update_with_token(&initial.id, request, patch, token, |account, provider| {
+                if replacement && initial.version.identity.matches(account, provider) {
+                    site = Some(provider.clone());
+                }
                 account.created_at == initial.created
                     && (!initial.version.uses_token
                         || initial.version.identity.matches(account, provider))
@@ -949,7 +977,14 @@ fn update_account(
                 _ => OperationError::Storage,
             })
     })?;
-    Ok(Outcome::Saved)
+    Ok(initial.recovery.zip(site).and_then(|(attempt, provider)| {
+        let before = initial.version.identity;
+        let after = AccountIdentity::capture(&saved, Some(&provider));
+        Some(CredentialRepair {
+            attempt: attempt.after_repair(&before, after)?,
+            before,
+        })
+    }))
 }
 
 fn account_write_error(error: AccountError) -> OperationError {
@@ -1127,7 +1162,14 @@ async fn execute(
                     .await
                     .map_err(service_error)?;
             }
-            update_account(storage, request, *review)?
+            if let Some(repair) = update_account(storage, request, *review)? {
+                owner
+                    .state
+                    .lock()
+                    .map_err(|_| OperationError::Storage)?
+                    .repaired = Some(repair);
+            }
+            Outcome::Saved
         }
         operation @ (Operation::Checkin(_) | Operation::Balance(_)) => {
             let (id, checkin) = match operation {

@@ -1,6 +1,8 @@
 //! The browser receives an origin only. The user requests a separate identity check.
 use super::*;
-use crate::runtime::checkin::{CredentialTarget, EnrollmentTarget, OperationError};
+use crate::runtime::checkin::{
+    AccountJob, CredentialTarget, EnrollmentTarget, JobAction, JobScope, Operation, OperationError,
+};
 use gpui_kit::component::ActiveTheme;
 use operations::{feedback, warning};
 use std::time::{Duration, Instant};
@@ -9,6 +11,8 @@ pub(super) const REVIEW_LIMIT: Duration = Duration::from_secs(600);
 pub(super) type ReviewWindow = (Instant, Task<()>);
 
 pub(super) struct Review {
+    source: String,
+    attempt: Option<ccr_checkin::record_manager::Recovery>,
     site: EnrollmentTarget,
     account: Option<CredentialTarget>,
     offset: Point<Pixels>,
@@ -58,6 +62,15 @@ impl CheckinView {
         account: &CheckinAccountRow,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        self.manual_control(account, "human-review", cx)
+    }
+
+    pub(super) fn manual_control(
+        &self,
+        account: &CheckinAccountRow,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         let site = self
             .data()
             .and_then(|data| data.providers.iter().find(|p| p.id == account.provider_id))
@@ -67,14 +80,15 @@ impl CheckinView {
             .map(|p| p.target.clone());
         let disabled = self.operation.busy || site.is_none();
         let target = CredentialTarget::from(account);
+        let source = key.to_owned();
         self.origin_control(
-            "human-review",
+            key,
             semantics::ghost_button(
-                Button::new("human-review")
+                Button::new(key.to_owned())
                     .label(text(cx, "Manual verification", "人工验证"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(site) = site.clone() {
-                            this.begin_human(site, Some(target.clone()), cx)
+                            this.begin_human(site, Some(target.clone()), &source, cx)
                         }
                     })),
                 disabled,
@@ -82,15 +96,33 @@ impl CheckinView {
                 cx,
             ),
         )
+        .into_any_element()
     }
 
     pub(super) fn begin_human(
         &mut self,
         site: EnrollmentTarget,
         account: Option<CredentialTarget>,
+        source: &str,
         cx: &mut Context<Self>,
     ) {
+        let attempt = account
+            .as_ref()
+            .and_then(|target| {
+                self.rows().iter().find(|row| {
+                    row.id == target.id
+                        && row.version.identity == target.identity
+                        && row.today == ccr_checkin::record_manager::AccountDay::Verification
+                })
+            })
+            .and_then(|row| {
+                row.recovery
+                    .clone()
+                    .filter(|a| a.permits(&row.version.identity))
+            });
         self.human = Some(Review {
+            source: source.to_owned(),
+            attempt,
             site,
             account,
             offset: self.scroll.offset(),
@@ -106,13 +138,56 @@ impl CheckinView {
     fn end_human(&mut self, cx: &mut Context<Self>) {
         if let Some(review) = self.human.take() {
             self.scroll.set_offset(review.offset);
-            self.focus_control(if review.account.is_some() {
-                "human-review"
-            } else {
-                "enroll-step"
-            });
+            self.focus_control(&review.source);
             cx.notify();
         }
+    }
+
+    fn retry_after_review(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = &self.human else {
+            return;
+        };
+        let (Some(target), Some(attempt), Some((start, _))) =
+            (&review.account, &review.attempt, &review.opened)
+        else {
+            return;
+        };
+        if review.pending.is_some()
+            || review.result != Some(Ok(()))
+            || self.busy
+            || self.operation.busy
+        {
+            return;
+        }
+        let scope = JobScope::Recover {
+            id: target.id.clone(),
+            identity: target.identity.clone(),
+            attempt: attempt.clone(),
+            verified_until: Some(*start + REVIEW_LIMIT),
+        };
+        let source = review.source.clone();
+        let Some(job) = self
+            .data()
+            .and_then(|data| AccountJob::prepare(data, JobAction::Checkin, scope).ok())
+        else {
+            if let Some(review) = &mut self.human {
+                review.result = Some(Err(OperationError::TargetsChanged));
+                cx.notify();
+            }
+            return;
+        };
+        self.end_human(cx);
+        self.confirm_entry(
+            Operation::Job(job),
+            text(
+                cx,
+                "Retry check-in · This account only",
+                "再试签到 · 仅此账户",
+            )
+            .to_owned(),
+            &source,
+            cx,
+        );
     }
 
     fn human_action(&mut self, recheck: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -287,7 +362,17 @@ impl CheckinView {
         };
         let mut actions = div().flex().flex_wrap().gap(px(theme::CONTROL_GAP));
         let opened = review.opened.is_some();
-        if opened && !stale {
+        if opened && review.attempt.is_some() && review.result == Some(Ok(())) {
+            actions = actions.child(semantics::button(
+                Button::new("human-retry")
+                    .primary()
+                    .label(text(cx, "Retry check-in", "再试签到"))
+                    .on_click(cx.listener(|this, _, _, cx| this.retry_after_review(cx))),
+                locked,
+                false,
+                cx,
+            ));
+        } else if opened && !stale {
             actions = actions.child(semantics::button(
                 Button::new("human-recheck")
                     .primary()

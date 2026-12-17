@@ -574,7 +574,7 @@ impl CheckinView {
                             Button::new("human-enroll")
                                 .label(text(cx, "Manual verification", "人工验证"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.begin_human(site.clone(), None, cx)
+                                    this.begin_human(site.clone(), None, "enroll-step", cx)
                                 })),
                             locked,
                             false,

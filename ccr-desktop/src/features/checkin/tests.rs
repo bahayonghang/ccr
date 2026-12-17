@@ -128,6 +128,8 @@ mod enrollment_tests;
 mod job_controls;
 #[path = "overview_tests.rs"]
 mod overview_tests;
+#[path = "recovery_tests.rs"]
+mod recovery_tests;
 #[path = "schedule_tests.rs"]
 mod schedule_tests;
 

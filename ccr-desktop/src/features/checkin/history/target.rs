@@ -19,6 +19,11 @@ impl CheckinView {
             request_id: self.generation,
         };
         let filter = self.history.filter.clone();
+        let identity = self
+            .rows()
+            .iter()
+            .find(|row| row.id == target.account)
+            .map(|row| row.version.identity.clone());
         self.history.navigation = None;
         self.history.navigation_failed = false;
         cx.notify();
@@ -36,6 +41,8 @@ impl CheckinView {
                             || this.history.filter != filter
                             || this.history.invalid_dates
                             || this.editor.is_some()
+                            || this.human.is_some()
+                            || this.confirmation.is_some()
                         {
                             return;
                         }
@@ -45,6 +52,7 @@ impl CheckinView {
                         };
                         let current = matches!(snapshot, CheckinSnapshot::Accounts(data)
                             if data.accounts.iter().find(|a| a.id == target.account)
+                                .filter(|a| !repair || Some(&a.version.identity) == identity.as_ref())
                                 .and_then(CheckinAccountRow::record_target).as_ref() == Some(&target));
                         // 保留原来的分页、滚动位置和按钮。账户已被删除或 ID 复用时只使该行失效。
                         if !current {
@@ -53,13 +61,13 @@ impl CheckinView {
                             {
                                 row.target = None;
                             }
-                            this.focus_control(&format!("checkin-record-unavailable-{record}"));
+                            this.focus_control(&format!("checkin-record-unavailable-{}", account_control_id(&record)));
                             return;
                         }
                         this.remember_active_accounts();
                         this.accept(snapshot.clone());
                         let kind = if repair { "repair" } else { "detail" };
-                        let origin = format!("checkin-record-{kind}-{record}");
+                        let origin = format!("checkin-record-{kind}-{}", account_control_id(&record));
                         if repair {
                             this.open_account_credentials(&target.account, &origin, window, cx);
                         } else {

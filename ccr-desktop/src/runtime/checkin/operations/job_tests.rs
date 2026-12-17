@@ -715,6 +715,7 @@ impl Services {
             action: JobAction::Checkin,
             stop: Default::default(),
             items: vec![Arc::new(JobItem {
+                recovery: None,
                 submitted_here: true,
                 balance: None,
                 reward: None,
@@ -1307,6 +1308,7 @@ fn selected_balance_limit_counts_only_eligible_existing_accounts() {
     for i in 0..1001 {
         let id = i.to_string();
         data.accounts.push(CheckinAccountRow {
+            recovery: None,
             today: ccr_checkin::record_manager::AccountDay::Unknown,
             version: AccountVersion::capture(
                 &CheckinAccount::new("p".into(), id.clone(), String::new(), String::new()),

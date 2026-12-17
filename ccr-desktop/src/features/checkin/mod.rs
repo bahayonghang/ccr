@@ -13,6 +13,7 @@ mod navigation;
 mod operations;
 mod overview;
 mod providers;
+mod recovery;
 mod sampling;
 mod schedule;
 mod status;

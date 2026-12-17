@@ -1,6 +1,6 @@
 //! Confirm stable identities against the saved account projection before dispatch.
 use super::*;
-use ccr_checkin::record_manager::AccountDay;
+use ccr_checkin::record_manager::{AccountDay, Recovery};
 use ccr_checkin::services::checkin_service::BalanceIdentity;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -17,6 +17,12 @@ pub enum JobScope {
     AllEnabled,
     Selected(BTreeSet<String>),
     Single(String),
+    Recover {
+        id: String,
+        identity: AccountIdentity,
+        attempt: Recovery,
+        verified_until: Option<std::time::Instant>,
+    },
 }
 
 pub const MAX_JOB_TARGETS: usize = 1000;
@@ -34,6 +40,30 @@ impl JobScope {
                 Self::AllEnabled => row.enabled,
                 Self::Selected(ids) => ids.contains(&row.id),
                 Self::Single(id) => id == &row.id,
+                Self::Recover {
+                    id,
+                    identity,
+                    attempt,
+                    verified_until,
+                } => {
+                    if id != &row.id {
+                        continue;
+                    }
+                    if action != JobAction::Checkin
+                        || identity != &row.version.identity
+                        || row.today != attempt.day()
+                        || !attempt.permits(identity)
+                        || !row
+                            .recovery
+                            .as_ref()
+                            .is_some_and(|r| r.same_attempt(attempt))
+                        || (row.today == AccountDay::Verification
+                            && verified_until.is_none_or(|end| end <= std::time::Instant::now()))
+                    {
+                        return Err(OperationError::TargetsChanged);
+                    }
+                    true
+                }
             };
             if included {
                 selected += 1;
@@ -43,7 +73,7 @@ impl JobScope {
             }
         }
         if matches!(self, Self::Selected(ids) if ids.len() != selected)
-            || matches!(self, Self::Single(_) if selected == 0)
+            || matches!(self, Self::Single(_) | Self::Recover { .. } if selected != 1)
         {
             return Err(OperationError::TargetsChanged);
         }
@@ -70,6 +100,7 @@ pub struct JobTarget {
     enabled: bool,
     provider_enabled: Option<bool>,
     verify_only: bool,
+    recovery: Option<(Recovery, Option<std::time::Instant>)>,
 }
 
 #[derive(Clone)]
@@ -106,6 +137,19 @@ impl AccountJob {
                 provider_revision: provider.map(|p| p.target.clone()),
                 enabled: row.enabled,
                 provider_enabled: provider.map(|p| p.enabled),
+                recovery: match &scope {
+                    JobScope::Recover {
+                        attempt,
+                        verified_until,
+                        ..
+                    } => Some((attempt.clone(), *verified_until)),
+                    _ if action == JobAction::Checkin
+                        && row.today == AccountDay::PendingConfirmation =>
+                    {
+                        row.recovery.clone().map(|r| (r, None))
+                    }
+                    _ => None,
+                },
                 verify_only: action == JobAction::Checkin
                     && row.today == ccr_checkin::record_manager::AccountDay::PendingConfirmation,
             });
@@ -160,6 +204,7 @@ pub enum BalanceRefresh {
 
 #[derive(Clone, Debug)]
 pub struct JobItem {
+    pub recovery: Option<Recovery>,
     pub(super) submitted_here: bool,
     pub balance: Option<BalanceRefresh>,
     pub reward: Option<String>,
@@ -298,6 +343,7 @@ pub(super) async fn run_job(
             .into_iter()
             .map(|target| {
                 Arc::new(JobItem {
+                    recovery: None,
                     submitted_here: false,
                     balance: None,
                     reward: None,
@@ -532,23 +578,36 @@ impl JobRunner<'_> {
                     None => service,
                 };
                 let result = match action {
-                    JobAction::Checkin => if item.target.verify_only {
-                        service.verify_pending(&item.target.id).await
-                    } else {
-                        service
-                            .checkin_controlled(
-                                &item.target.id,
-                                || !stop.is_cancelled(),
-                                || {
-                                    // 只有本次获得持久提交占位，才可能产生新的待确认提醒。
-                                    item.submitted_here = true;
-                                    submitted();
-                                },
-                                identity,
-                            )
-                            .await
+                    JobAction::Checkin => {
+                        let permitted = || {
+                            !stop.is_cancelled()
+                                && item
+                                    .target
+                                    .recovery
+                                    .as_ref()
+                                    .and_then(|(_, until)| *until)
+                                    .is_none_or(|end| std::time::Instant::now() < end)
+                        };
+                        let mark_submitted = || {
+                            // 只有本次获得持久提交占位，才可能产生新的待确认提醒。
+                            item.submitted_here = true;
+                            submitted();
+                        };
+                        let id = &item.target.id;
+                        if let Some((attempt, _)) = &item.target.recovery {
+                            service
+                                .recover_checkin(id, attempt, permitted, mark_submitted, identity)
+                                .await
+                        } else if item.target.verify_only {
+                            service.verify_pending(id).await
+                        } else {
+                            service
+                                .checkin_controlled(id, permitted, mark_submitted, identity)
+                                .await
+                        }
                     }
                     .map(|r| {
+                        item.recovery = identity.recovery.take();
                         item.status = JobStatus::Checked(r.status);
                         item.reward = r.reward.as_deref().and_then(safe_message);
                         item.error_code = r.error_code;

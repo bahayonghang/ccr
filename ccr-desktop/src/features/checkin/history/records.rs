@@ -378,6 +378,7 @@ impl CheckinView {
     }
 
     fn record_row(&self, row: &HistoryRecord, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let control_id = account_control_id(&row.id);
         let (icon, status) = Self::attempt_label(row.status, cx);
         let account = row
             .account
@@ -415,14 +416,14 @@ impl CheckinView {
                     .child(
                         div()
                             .min_w_0()
-                            .child(note(format!("checkin-record-row-{}", row.id), title)),
+                            .child(note(format!("checkin-record-row-{control_id}"), title)),
                     ),
             );
         if row.status != AttemptStatus::Unconfirmed
             && let Some(message) = status::advice(row.error_code.as_deref(), cx)
         {
             result = result.child(note(
-                format!("checkin-advice-{}", row.id),
+                format!("checkin-advice-{control_id}"),
                 message.to_owned(),
             ));
         }
@@ -442,7 +443,7 @@ impl CheckinView {
                     .text_right()
                     .font_features(theme::tabular_figures())
                     .child(note(
-                        format!("checkin-record-amounts-{}", row.id),
+                        format!("checkin-record-amounts-{control_id}"),
                         fields.join(" · "),
                     )),
             );
@@ -474,7 +475,7 @@ impl CheckinView {
             let label = reason.join(" · ");
             result = result.child(
                 div()
-                    .id(format!("checkin-record-fields-{}", row.id))
+                    .id(format!("checkin-record-fields-{control_id}"))
                     .test_support()
                     .track_focus(focus)
                     .tab_stop(true)
@@ -496,7 +497,7 @@ impl CheckinView {
                 let target = target.clone();
                 let id = row.id.clone();
                 let kind = if repair { "repair" } else { "detail" };
-                let key = format!("checkin-record-{kind}-{}", row.id);
+                let key = format!("checkin-record-{kind}-{control_id}");
                 actions = actions.child(
                     self.origin_control(
                         &key,
@@ -517,13 +518,27 @@ impl CheckinView {
                     ),
                 );
             }
+            if let Some(account) = self.rows().iter().find(|account| {
+                account.record_target().as_ref() == Some(target)
+                    && account
+                        .recovery
+                        .as_ref()
+                        .is_some_and(|r| r.matches_record(&row.id))
+            }) {
+                actions = actions.children(self.recovery_action(
+                    account,
+                    "checkin-record",
+                    &control_id,
+                    cx,
+                ));
+            }
             result = result.child(actions);
         } else {
-            let key = format!("checkin-record-unavailable-{}", row.id);
+            let key = format!("checkin-record-unavailable-{control_id}");
             let label = text(
                 cx,
-                "The original account or provider was deleted or replaced.",
-                "原账户或提供商已删除或被替换，无法打开。",
+                "The account or provider changed or is unavailable. Reload to review it.",
+                "账户或提供商已变化或不可用，请重新读取后核对。",
             );
             result = result.child(
                 self.origin_control(
