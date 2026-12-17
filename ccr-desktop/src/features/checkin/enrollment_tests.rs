@@ -40,7 +40,7 @@ fn first_checkin_requires_separate_confirmation_and_records_success(cx: &mut Tes
         r#"{"success":true,"data":{"reward":"+3"}}"#,
         CheckinStatus::Success,
         "enroll-checked",
-        "Account saved. Checked in today.",
+        "Account saved. First check-in succeeded.",
     );
 }
 
@@ -53,6 +53,56 @@ fn failed_first_checkin_retains_one_saved_account(cx: &mut TestAppContext) {
         "enroll-checkin-failed",
         "Account saved. First check-in failed.",
     );
+}
+
+#[gpui_kit::test]
+fn unknown_first_checkin_is_pending_and_does_not_offer_a_retry(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let db = catalog_tests::configured(
+        root.path(),
+        &CheckinProvider::new("Fixture".into(), "https://example.invalid".into()),
+    );
+    let services = services(&owner, root.path());
+    let h = open_services(cx, services.clone(), 1280., 800.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-tab-providers", cx);
+        w.render_frame(cx);
+        w.click("checkin-provider-add-0", cx);
+        w.render_frame(cx);
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
+        w.input("Local account", cx);
+        w.press("tab", cx);
+        w.input("fixture-session", cx);
+        w.click("enroll-skip", cx);
+        w.render_frame(cx);
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("enroll-first-checkin").is_some());
+    let account = checkin_repo::get_all_accounts(&db).unwrap().remove(0);
+    services.publish_pending_checkin_for_test(&account.id);
+    wait(cx, h, |w| {
+        w.try_find("enroll-checkin-failed").is_some()
+            || w.try_find("enroll-checkin-pending").is_some()
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(labels(w).contains("First check-in pending confirmation."));
+        assert!(!labels(w).contains("Failed · Local account"));
+        assert!(w.try_find("enroll-checkin-failed").is_none());
+        assert!(w.try_find("enroll-first-checkin").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
 }
 
 fn first_checkin(

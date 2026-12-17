@@ -298,9 +298,10 @@ impl CheckinView {
             .child(title);
         for item in &report.items {
             let status = match item.status {
+                _ if item.pending_confirmation() => text(cx, "Pending confirmation", "待确认"),
                 JobStatus::Checked(CheckinStatus::Success) => text(cx, "Success", "成功"),
                 JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => {
-                    text(cx, "Already checked in today", "今日已签到")
+                    text(cx, "Already checked in", "已签到")
                 }
                 JobStatus::Checked(CheckinStatus::Skipped) => text(cx, "Skipped", "跳过"),
                 JobStatus::Failed | JobStatus::Checked(CheckinStatus::Failed) => {

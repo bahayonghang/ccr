@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime::checkin::{
     AccountIdentity, EnrollmentTarget, Operation, OperationError, Outcome,
 };
-use crate::runtime::checkin::{JobAction, JobScope, JobStatus};
+use crate::runtime::checkin::{JobAction, JobItem, JobScope, JobStatus};
 use ccr_db::models::checkin::CheckinStatus;
 use ccr_db::models::checkin::CreateAccountRequest;
 use gpui_kit::Focusable;
@@ -34,7 +34,7 @@ impl Step {
 pub(super) struct Receipt {
     identity: AccountIdentity,
     verified: bool,
-    first: Option<JobStatus>,
+    first: Option<JobItem>,
 }
 
 impl Editor {
@@ -231,7 +231,7 @@ impl CheckinView {
                 .iter()
                 .find(|item| item.target.identity == receipt.identity)
         {
-            receipt.first = Some(item.status);
+            receipt.first = Some(item.clone());
         }
     }
 
@@ -262,19 +262,34 @@ impl CheckinView {
         if receipt.identity != account.version.identity {
             return None;
         }
-        if let Some(result) = receipt.first {
-            return Some(match result {
-                JobStatus::Checked(CheckinStatus::Success | CheckinStatus::AlreadyCheckedIn) => {
-                    feedback(
-                        "enroll-checked",
-                        text(
-                            cx,
-                            "Account saved. Checked in today.",
-                            "账户已保存，今日已签到。",
-                        ),
-                        true,
-                    )
-                }
+        if let Some(result) = &receipt.first {
+            return Some(match result.status {
+                _ if result.pending_confirmation() => warning(
+                    "enroll-checkin-pending",
+                    text(
+                        cx,
+                        "Account saved. First check-in pending confirmation. Verify the result to avoid a duplicate request.",
+                        "账户已保存，首次签到结果待确认。请先核实结果，避免重复提交。",
+                    ),
+                ),
+                JobStatus::Checked(CheckinStatus::Success) => feedback(
+                    "enroll-checked",
+                    text(
+                        cx,
+                        "Account saved. First check-in succeeded.",
+                        "账户已保存，首次签到成功。",
+                    ),
+                    true,
+                ),
+                JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => feedback(
+                    "enroll-checked",
+                    text(
+                        cx,
+                        "Account saved. Already checked in at the time of the first request.",
+                        "账户已保存，首次请求时已签到。",
+                    ),
+                    true,
+                ),
                 JobStatus::Checked(CheckinStatus::Skipped) => warning(
                     "enroll-skipped",
                     text(

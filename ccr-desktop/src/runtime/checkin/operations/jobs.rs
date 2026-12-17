@@ -140,6 +140,19 @@ pub struct JobItem {
     pub admission_error: Option<OperationError>,
 }
 
+impl JobItem {
+    /// A provider may have accepted the request even when its response was lost.
+    pub fn pending_confirmation(&self) -> bool {
+        matches!(
+            self.status,
+            JobStatus::Failed | JobStatus::Checked(CheckinStatus::Failed)
+        ) && matches!(
+            self.error_code.as_deref(),
+            Some("result_unknown" | "unknown" | "unconfirmed")
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct JobReport {
     pub action: JobAction,
