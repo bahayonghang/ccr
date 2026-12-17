@@ -115,6 +115,107 @@ fn unavailable_history_keeps_measured_balance_without_asserting_zero_checks(
 }
 
 #[gpui_kit::test]
+fn overview_rejects_reused_account_and_provider_until_reselected(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for (scope, replace) in [
+        (
+            "overview-account-measured",
+            "UPDATE checkin_accounts SET created_at='2025-01-01 00:00:00' WHERE id='measured'",
+        ),
+        (
+            "overview-account-measured",
+            "UPDATE checkin_providers SET created_at='2025-01-01 00:00:00'",
+        ),
+        (
+            "overview-site-provider-1",
+            "UPDATE checkin_providers SET created_at='2025-01-01 00:00:00'",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        seed(root.path());
+        let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+        let owner = RuntimeOwner::new().unwrap();
+        let h = open_overview(cx, &owner, root.path());
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("nav-checkin", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| w.try_find(scope).is_some());
+        cx.update_window(h, |_, w, cx| {
+            w.click(scope, cx);
+            w.render_frame(cx);
+            assert!(w.try_find("overview-open-measured").is_some());
+            db.execute(replace, []).unwrap();
+            w.click("checkin-read", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| w.try_find(scope).is_some());
+        cx.update_window(h, |_, w, cx| {
+            assert!(w.try_find("overview-scope-changed").is_some());
+            assert!(w.try_find("overview-open-measured").is_none());
+            assert!(w.try_find("checkin-balance-summary").is_none());
+            w.click(scope, cx);
+            w.render_frame(cx);
+            assert!(w.try_find("overview-scope-changed").is_none());
+            assert!(w.try_find("overview-open-measured").is_some());
+            assert!(w.try_find("checkin-balance-summary").is_some());
+            w.remove_window();
+        })
+        .unwrap();
+        owner.shutdown();
+    }
+}
+
+#[gpui_kit::test]
+fn unrecognized_balance_unit_is_described_as_unknown_in_chinese(cx: &mut TestAppContext) {
+    use crate::{locales::Language, runtime::preferences::DesktopPreferences};
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "UPDATE checkin_balances SET currency='ZZZ', recorded_at=?1",
+        [clock().to_rfc3339()],
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let mut svc = services(&owner, root.path());
+    svc.checkin_at = Some(clock());
+    let h = open_preferences(
+        cx,
+        svc,
+        1280.,
+        800.,
+        DesktopPreferences {
+            language: Language::Chinese,
+            ..Default::default()
+        },
+    );
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    cx.update_window(h, |_, w, cx| {
+        assert!(
+            w.find("checkin-balance-summary")
+                .label()
+                .unwrap()
+                .contains("单位未知")
+        );
+        w.click("checkin-tab-accounts", cx);
+        w.render_frame(cx);
+        assert!(!labels(w).contains("单位未保存"));
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn zero_targets_and_stale_balances_are_not_success_or_measured_zero(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();

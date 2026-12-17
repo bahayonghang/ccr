@@ -22,6 +22,16 @@ pub(super) fn summary(
     dashboard: Option<&overview::Dashboard>,
     cx: &App,
 ) -> gpui_kit::AnyElement {
+    if dashboard.is_some_and(|d| d.scope_changed) {
+        return super::operations::warning(
+            "overview-scope-changed",
+            text(
+                cx,
+                "The selected provider or account changed. Select it again or clear filters.",
+                "所选站点或账户已变更，请重新选择或清除筛选。",
+            ),
+        );
+    }
     let (balances, count) = match dashboard {
         Some(d) => (&d.report.balances, d.report.targets + d.report.excluded),
         None => (&data.balances, data.accounts.len()),
@@ -166,10 +176,7 @@ pub(super) fn summary(
             balances.stale,
             text(cx, "Stale (>24h)", "已过期（超过 24 小时）"),
         ),
-        (
-            balances.unknown_unit,
-            text(cx, "Unknown unit", "单位未保存"),
-        ),
+        (balances.unknown_unit, text(cx, "Unknown unit", "单位未知")),
     ] {
         if n > 0 {
             omitted.push(format!("{label} · {n}/{count}"));

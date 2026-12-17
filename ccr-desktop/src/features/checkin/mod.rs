@@ -43,10 +43,21 @@ use gpui_kit::{
 };
 use gpui_kit::{AppContext, Entity, Pixels, Point, ScrollHandle, Subscription};
 
+#[derive(PartialEq, Eq)]
 struct PriorAccount {
     created: chrono::DateTime<chrono::Utc>,
     provider_id: String,
     provider_created: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl From<&CheckinAccountRow> for PriorAccount {
+    fn from(row: &CheckinAccountRow) -> Self {
+        Self {
+            created: row.created,
+            provider_id: row.provider_id.clone(),
+            provider_created: row.provider_created,
+        }
+    }
 }
 
 pub struct CheckinView {
@@ -183,16 +194,7 @@ impl CheckinView {
                             .as_ref()
                             .is_some_and(|ui| ui.accounts.contains(&row.id))
                 })
-                .map(|row| {
-                    (
-                        row.id.clone(),
-                        PriorAccount {
-                            created: row.created,
-                            provider_id: row.provider_id.clone(),
-                            provider_created: row.provider_created,
-                        },
-                    )
-                })
+                .map(|row| (row.id.clone(), PriorAccount::from(row)))
                 .collect();
         }
     }

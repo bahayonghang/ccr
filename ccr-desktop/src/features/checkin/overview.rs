@@ -8,9 +8,36 @@ use gpui_kit::prelude::FluentBuilder;
 
 mod charts;
 
+#[derive(Default, PartialEq, Eq)]
+struct Scope {
+    provider_created: Option<chrono::DateTime<chrono::Utc>>,
+    account: Option<PriorAccount>,
+}
+
+impl Scope {
+    fn capture(data: &CheckinData, filter: &Filter) -> Self {
+        Self {
+            provider_created: filter.provider.as_ref().and_then(|id| {
+                data.providers
+                    .iter()
+                    .find(|p| &p.id == id)
+                    .map(|p| p.target.created)
+            }),
+            account: filter.account.as_ref().and_then(|id| {
+                data.accounts
+                    .iter()
+                    .find(|a| &a.id == id)
+                    .map(PriorAccount::from)
+            }),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Dashboard {
     filter: Filter,
+    scope: Scope,
+    pub scope_changed: bool,
     pub report: Report,
     period: i64,
     day: Option<NaiveDate>,
@@ -20,25 +47,17 @@ pub(super) struct Dashboard {
 
 impl Dashboard {
     pub fn refresh(&mut self, data: &CheckinData) {
-        if self
-            .filter
-            .provider
-            .as_ref()
-            .is_some_and(|id| !data.providers.iter().any(|p| p.id == *id))
-        {
-            self.filter.provider = None;
+        if self.scope_changed {
+            return;
         }
-        if self.filter.account.as_ref().is_some_and(|id| {
-            !data.accounts.iter().any(|a| {
-                a.id == *id
-                    && self
-                        .filter
-                        .provider
-                        .as_ref()
-                        .is_none_or(|p| *p == a.provider_id)
-            })
-        }) {
-            self.filter.account = None;
+        // 站点或账户被替换后，在用户重新选择前不展示另一身份的数据和修复入口。
+        if self.scope != Scope::capture(data, &self.filter) {
+            *self = Self {
+                scope_changed: true,
+                expanded: true,
+                ..Default::default()
+            };
+            return;
         }
         if self
             .filter
@@ -130,6 +149,9 @@ impl CheckinView {
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
             .child(self.overview_filters(cx));
+        if self.dashboard.scope_changed {
+            return panel.into_any_element();
+        }
         let wide = window.viewport_size().width >= px(1150.);
         let charts = div()
             .flex()
@@ -335,7 +357,7 @@ impl CheckinView {
             return tools;
         };
         let filter = &d.filter;
-        for unit in &data.overview.units {
+        for unit in data.overview.units.iter().filter(|_| !d.scope_changed) {
             let mut next = filter.clone();
             let selected = filter.unit.as_ref() == Some(unit);
             next.unit = (!selected).then(|| unit.clone());
@@ -353,7 +375,7 @@ impl CheckinView {
                 .on_click(
                     cx.listener(|this, _, _, cx| this.filter_overview(Filter::default(), cx)),
                 ),
-            *filter == Filter::default(),
+            !d.scope_changed && *filter == Filter::default(),
             false,
             cx,
         ));
@@ -436,6 +458,8 @@ impl CheckinView {
     fn filter_overview(&mut self, filter: Filter, cx: &mut Context<Self>) {
         if let Some(data) = self.data() {
             let report = data.overview.report(&filter);
+            self.dashboard.scope = Scope::capture(data, &filter);
+            self.dashboard.scope_changed = false;
             self.dashboard.filter = filter;
             self.dashboard.report = report;
             self.dashboard.more = false;
