@@ -2,7 +2,7 @@ use super::{Shell, close};
 use crate::{
     locales::{Language, text},
     material::{self, TransparencyPreference},
-    runtime::preferences::{DesktopPreferences, PreferencesError},
+    runtime::preferences::{CloseChange, DesktopPreferences, PreferencesError},
     theme::{self, Preference},
 };
 use ccr_app::runtime::{Completion, TaskEvent, TaskSubscription};
@@ -26,15 +26,59 @@ impl Shell {
 
     pub(super) fn save_preferences(
         &mut self,
-        value: DesktopPreferences,
+        mut value: DesktopPreferences,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.preferences_loaded || self.preferences_closing {
             return;
         }
+        value.close_to_tray = self.lifecycle.tray_requested;
+        value.confirm_quit = self.close_guard.confirm.get();
         self.apply_preferences(value.clone(), window, cx);
         self.persist_preferences(value, window, cx);
+    }
+
+    pub(super) fn choose_tray(&mut self, enabled: bool, window: &Window, cx: &mut Context<Self>) {
+        if !self.preferences_loaded || self.preferences_closing {
+            return;
+        }
+        self.apply_tray(enabled, cx);
+        self.submit_preferences(
+            self.preference_snapshot(cx),
+            Some(CloseChange::Tray),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn choose_confirm_quit(
+        &mut self,
+        confirm: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.preferences_loaded || self.preferences_closing {
+            return;
+        }
+        self.close_guard.confirm.set(confirm);
+        self.submit_preferences(
+            self.preference_snapshot(cx),
+            Some(CloseChange::ConfirmQuit),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn retry_preferences(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.preferences_loaded && !self.preferences_closing && self.preferences_failed {
+            self.submit_preferences(
+                self.preference_snapshot(cx),
+                Some(CloseChange::Retry),
+                window,
+                cx,
+            );
+        }
     }
 
     pub(super) fn persist_preferences(
@@ -43,13 +87,29 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.submit_preferences(value, None, window, cx);
+    }
+
+    fn submit_preferences(
+        &mut self,
+        value: DesktopPreferences,
+        change: Option<CloseChange>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.preferences_generation = self.preferences_generation.saturating_add(1);
-        match self
-            .preferences_requests
-            .save(value, self.preferences_generation)
-        {
+        let generation = self.preferences_generation;
+        let request = match change {
+            Some(choice) => self
+                .preferences_requests
+                .save_close_change(value, generation, choice),
+            None => self.preferences_requests.save(value, generation),
+        };
+        match request {
             Ok(subscription) => self.watch_preferences(subscription, false, window, cx),
             Err(_) => {
+                self.preferences_task = None;
+                self.preferences_busy = false;
                 self.preferences_failed = true;
                 self.reveal_preferences_after_save = false;
                 self.notify_chrome(cx);
@@ -105,7 +165,13 @@ impl Shell {
         self.settings_nav.active = value.settings_tab;
         self.typography = value.typography;
         self.close_guard.confirm.set(value.confirm_quit);
+        let language_changed = *cx.global::<Language>() != value.language;
         cx.set_global(value.language);
+        if value.close_to_tray != self.lifecycle.tray_requested
+            || (language_changed && self.lifecycle.hide_on_close())
+        {
+            self.apply_tray(value.close_to_tray, cx);
+        }
         theme::set_accent_preference(value.accent_preset, value.accent_follow_os, cx);
         theme::apply(value.theme, window, cx);
         // 只在解析结果变化时切换窗口背景；重装 token 链后再恢复字体与字号。
@@ -139,6 +205,8 @@ impl Shell {
                             match result.as_ref() {
                                 Completion::Success(value) => {
                                     this.preferences_loaded = true;
+                                    this.preferences_failed =
+                                        this.preferences_requests.close_choice_failed();
                                     if loading {
                                         this.accept_loaded_preferences(
                                             Ok(value.clone()),
@@ -182,6 +250,7 @@ impl Shell {
             accent_follow_os: self.accent_follow_os,
             language: *cx.global::<Language>(),
             confirm_quit: self.close_guard.confirm.get(),
+            close_to_tray: self.lifecycle.tray_requested,
             window: self.window_placement,
             typography: self.typography.clone(),
         }

@@ -2,13 +2,13 @@
 use std::{
     io::Read,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use ccr_app::runtime::{
     AdmissionError, Completion, EnvironmentId, Platform, RequestKey, TaskSubscription,
 };
-use ccr_core::core::AtomicWriter;
+use ccr_core::core::{AtomicWriter, FileLock};
 
 use super::{ConfigSource, Services};
 use crate::{
@@ -109,6 +109,7 @@ pub struct DesktopPreferences {
     pub accent_follow_os: bool,
     pub language: Language,
     pub confirm_quit: bool,
+    pub close_to_tray: bool,
     pub window: Option<WindowPlacement>,
     pub typography: TypographyPreferences,
 }
@@ -138,6 +139,7 @@ impl Default for DesktopPreferences {
             accent_follow_os: false,
             language: Language::English,
             confirm_quit: true,
+            close_to_tray: false,
             window: None,
             typography: TypographyPreferences::default(),
         }
@@ -178,11 +180,42 @@ fn valid_ssh_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+#[derive(Clone, Default)]
+struct CloseChoice(Option<Arc<OnceLock<bool>>>);
+
+impl CloseChoice {
+    fn pending(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|attempt| attempt.get().is_none())
+    }
+
+    fn failed(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|attempt| attempt.get() == Some(&false))
+    }
+
+    fn finish(&self, saved: bool) {
+        if let Some(attempt) = &self.0 {
+            let _ = attempt.set(saved);
+        }
+    }
+}
+
+pub(crate) enum CloseChange {
+    Tray,
+    ConfirmQuit,
+    Retry,
+}
+
 #[derive(Clone)]
 pub struct PreferencesRequests {
     services: Services,
     path: Option<PathBuf>,
-    written_generation: Arc<Mutex<u64>>,
+    tray: CloseChoice,
+    confirm: CloseChoice,
+    written: Arc<Mutex<u64>>,
 }
 
 impl PreferencesRequests {
@@ -198,7 +231,9 @@ impl PreferencesRequests {
         Self {
             services: services.clone(),
             path: root.map(|root| root.join("desktop-gpui/preferences.json")),
-            written_generation: Default::default(),
+            tray: CloseChoice::default(),
+            confirm: CloseChoice::default(),
+            written: Default::default(),
         }
     }
 
@@ -215,17 +250,47 @@ impl PreferencesRequests {
             .read(key(0), move |_, _| read(path.as_deref()))
     }
 
+    pub(crate) fn close_choice_failed(&self) -> bool {
+        self.tray.failed() || self.confirm.failed()
+    }
+
+    pub(crate) fn save_close_change(
+        &mut self,
+        preferences: DesktopPreferences,
+        generation: u64,
+        change: CloseChange,
+    ) -> Result<TaskSubscription<DesktopPreferences, PreferencesError>, AdmissionError> {
+        // 每次显式选择只允许写一次，重试也只针对上次失败的字段。
+        let attempt = CloseChoice(Some(Arc::new(OnceLock::new())));
+        match change {
+            CloseChange::Tray => self.tray = attempt.clone(),
+            CloseChange::ConfirmQuit => self.confirm = attempt.clone(),
+            CloseChange::Retry => {
+                if self.tray.failed() {
+                    self.tray = attempt.clone();
+                }
+                if self.confirm.failed() {
+                    self.confirm = attempt.clone();
+                }
+            }
+        }
+        self.save(preferences, generation)
+            .inspect_err(|_| attempt.finish(false))
+    }
+
     pub fn save(
         &self,
         preferences: DesktopPreferences,
         generation: u64,
     ) -> Result<TaskSubscription<DesktopPreferences, PreferencesError>, AdmissionError> {
         let path = self.path.clone();
-        let written_generation = self.written_generation.clone();
+        let written = self.written.clone();
+        let tray = self.tray.clone();
+        let confirm = self.confirm.clone();
         self.services
             .executor
             .job(key(generation), move |cancel, _| {
-                let Ok(mut latest) = written_generation.lock() else {
+                let Ok(mut latest) = written.lock() else {
                     return Completion::Failed(PreferencesError::Storage);
                 };
                 if generation < *latest {
@@ -233,10 +298,21 @@ impl PreferencesRequests {
                 }
                 *latest = generation;
                 if cancel.is_cancelled() {
+                    tray.finish(false);
+                    confirm.finish(false);
                     return Completion::Cancelled;
                 }
-                match write(path.as_deref(), &preferences) {
-                    Ok(()) => Completion::Success(preferences),
+                // 后发的窗口快照可能先执行。共用同一次选择的结果，失败也不自动重放。
+                let saved = save_snapshot(
+                    path.as_deref(),
+                    preferences,
+                    tray.pending(),
+                    confirm.pending(),
+                );
+                tray.finish(saved.is_ok());
+                confirm.finish(saved.is_ok());
+                match saved {
+                    Ok(value) => Completion::Success(value),
                     Err(error) => Completion::Failed(error),
                 }
             })
@@ -347,6 +423,10 @@ fn read(path: Option<&std::path::Path>) -> Result<DesktopPreferences, Preference
             .get("confirm_quit")
             .and_then(|v| v.as_bool())
             .ok_or(PreferencesError::Invalid)?,
+        close_to_tray: match value.get("close_to_tray") {
+            None => false,
+            Some(value) => value.as_bool().ok_or(PreferencesError::Invalid)?,
+        },
         window: match value.get("window") {
             None | Some(serde_json::Value::Null) => None,
             Some(window) => {
@@ -376,7 +456,7 @@ fn read(path: Option<&std::path::Path>) -> Result<DesktopPreferences, Preference
     })
 }
 
-fn reject_redirected_path(path: &std::path::Path) -> Result<(), PreferencesError> {
+pub(super) fn reject_redirected_path(path: &std::path::Path) -> Result<(), PreferencesError> {
     if !path.is_absolute() {
         return Err(PreferencesError::Storage);
     }
@@ -401,13 +481,33 @@ fn reject_redirected_path(path: &std::path::Path) -> Result<(), PreferencesError
     Ok(())
 }
 
+#[cfg(test)]
 fn write(
     path: Option<&std::path::Path>,
     preferences: &DesktopPreferences,
 ) -> Result<(), PreferencesError> {
+    save_snapshot(path, preferences.clone(), true, true).map(|_| ())
+}
+
+fn save_snapshot(
+    path: Option<&std::path::Path>,
+    mut preferences: DesktopPreferences,
+    tray_changed: bool,
+    confirm_changed: bool,
+) -> Result<DesktopPreferences, PreferencesError> {
     let path = path.ok_or(PreferencesError::Storage)?;
-    // Do not silently overwrite an unreadable or newer-format preference file.
-    read(Some(path))?;
+    // 锁固定的同目录文件，避免原子替换后不同实例持有不同文件的锁。
+    let lock_path = path.with_extension("json.lock");
+    reject_redirected_path(&lock_path)?;
+    let _lock = FileLock::new(lock_path, std::time::Duration::from_secs(2))
+        .map_err(|_| PreferencesError::Storage)?;
+    let current = read(Some(path))?;
+    if !tray_changed {
+        preferences.close_to_tray = current.close_to_tray;
+    }
+    if !confirm_changed {
+        preferences.confirm_quit = current.confirm_quit;
+    }
     if preferences
         .window
         .is_some_and(|placement| !placement.valid())
@@ -449,6 +549,7 @@ fn write(
         "accent_follow_os": preferences.accent_follow_os,
         "language": match preferences.language { Language::English => "en", Language::Chinese => "zh" },
         "confirm_quit": preferences.confirm_quit,
+        "close_to_tray": preferences.close_to_tray,
         "ui_font": preferences.typography.ui_font,
         "mono_font": preferences.typography.mono_font,
         "ui_font_size": preferences.typography.ui_size,
@@ -461,7 +562,8 @@ fn write(
     });
     AtomicWriter::new(path)
         .write_string(&value.to_string())
-        .map_err(|_| PreferencesError::Storage)
+        .map_err(|_| PreferencesError::Storage)?;
+    Ok(preferences)
 }
 
 /// 透明效果偏好在偏好文件里的唯一取值映射（读写共用）。
@@ -484,10 +586,75 @@ fn transparency_from_key(key: &str) -> Option<TransparencyPreference> {
     .find(|preference| transparency_key(*preference) == key)
 }
 
+#[cfg(all(test, windows))]
+pub(super) fn fixture_junction(link: &std::path::Path, target: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    let result = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:CCR_FIXTURE_LINK -Value $env:CCR_FIXTURE_TARGET | Out-Null"])
+        .env("CCR_FIXTURE_LINK", link)
+        .env("CCR_FIXTURE_TARGET", target)
+        .creation_flags(0x08000000)
+        .output();
+    assert!(
+        result.is_ok_and(|output| output.status.success()),
+        "fixture junction creation failed"
+    );
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contended_preferences_lock_preserves_the_existing_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("preferences.json");
+        let saved = DesktopPreferences {
+            close_to_tray: true,
+            ..Default::default()
+        };
+        write(Some(&path), &saved).unwrap();
+        let existing = std::fs::read(&path).unwrap();
+        let lock = FileLock::new(
+            root.path().join("preferences.json.lock"),
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(
+            write(Some(&path), &DesktopPreferences::default()),
+            Err(PreferencesError::Storage)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), existing);
+        drop(lock);
+        write(Some(&path), &DesktopPreferences::default()).unwrap();
+        assert!(!read(Some(&path)).unwrap().close_to_tray);
+    }
+
+    #[test]
+    fn missing_tray_setting_is_legacy_but_invalid_values_block_overwrite() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("preferences.json");
+        let mut value =
+            serde_json::json!({"version":1,"theme":"light","language":"en","confirm_quit":true});
+        std::fs::write(&path, value.to_string()).unwrap();
+        assert!(!read(Some(&path)).unwrap().close_to_tray);
+        for damaged in [
+            serde_json::json!("true"),
+            serde_json::json!(1),
+            serde_json::Value::Null,
+        ] {
+            value["close_to_tray"] = damaged;
+            let bytes = value.to_string();
+            std::fs::write(&path, &bytes).unwrap();
+            assert!(matches!(read(Some(&path)), Err(PreferencesError::Invalid)));
+            assert_eq!(
+                write(Some(&path), &DesktopPreferences::default()),
+                Err(PreferencesError::Invalid)
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+        }
+    }
 
     #[test]
     fn invalid_environment_never_defaults_to_local_or_replaces_the_file() {
@@ -525,6 +692,7 @@ mod tests {
             accent_follow_os: true,
             language: Language::Chinese,
             confirm_quit: false,
+            close_to_tray: true,
             window: Some(WindowPlacement {
                 x: 50.,
                 y: 75.,
@@ -782,17 +950,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &redirected).unwrap();
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            let result = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:CCR_FIXTURE_LINK -Value $env:CCR_FIXTURE_TARGET | Out-Null"])
-                .env("CCR_FIXTURE_LINK", &redirected)
-                .env("CCR_FIXTURE_TARGET", &outside)
-                .creation_flags(0x08000000)
-                .output()
-                .unwrap();
-            assert!(result.status.success(), "fixture junction creation failed");
-        }
+        fixture_junction(&redirected, &outside);
         let path = redirected.join("preferences.json");
         assert!(matches!(read(Some(&path)), Err(PreferencesError::Storage)));
         assert_eq!(
