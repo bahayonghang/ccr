@@ -1,7 +1,8 @@
 //! Account-scoped diagnostics, CDK drafts and entry confirmations.
 use super::*;
 use crate::runtime::checkin::{
-    ExtendedCommand, ExtendedReport, InspectionCommand, InspectionReport, Operation,
+    CredentialTarget, ExtendedCommand, ExtendedReport, InspectionCommand, InspectionReport,
+    Operation,
 };
 use gpui_kit::component::input::Input;
 
@@ -168,14 +169,13 @@ impl CheckinView {
         waf: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let id = account.to_owned();
         let target = self.data().and_then(|data| {
             let row = data.accounts.iter().find(|r| r.id == account)?;
             data.providers
                 .iter()
                 .find(|p| p.id == row.provider_id)
                 .filter(|p| p.enabled && p.target.capabilities.identity.available())
-                .map(|p| p.target.clone())
+                .map(|p| (CredentialTarget::from(row), p.target.clone()))
         });
         let disabled = self.operation.busy || target.is_none();
         let label = if waf {
@@ -186,12 +186,12 @@ impl CheckinView {
         let button = Button::new(source)
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
-            let Some(target) = &target else {
+            let Some((review, target)) = &target else {
                 return;
             };
             let (command, message) = if waf {
                 (
-                    InspectionCommand::Waf(id.clone(), target.clone()),
+                    InspectionCommand::Waf(review.clone(), target.clone()),
                     text(
                         cx,
                         "Contact this provider with saved credentials to validate cached access?",
@@ -200,7 +200,7 @@ impl CheckinView {
                 )
             } else {
                 (
-                    InspectionCommand::Connection(id.clone(), target.clone()),
+                    InspectionCommand::Connection(review.clone(), target.clone()),
                     text(
                         cx,
                         "Contact this provider with the saved account credentials to test access?",
@@ -209,7 +209,7 @@ impl CheckinView {
                 )
             };
             this.confirm_account(
-                &id,
+                &review.id,
                 Operation::Extended(ExtendedCommand::Inspect(command)),
                 message,
                 source,
@@ -283,8 +283,8 @@ impl CheckinView {
             let save_target = target.clone();
             let code = draft.code.clone();
             let patch = draft.patch.clone();
-            let charge_account = account.id.clone();
-            let save_account = account.id.clone();
+            let charge_account = CredentialTarget::from(account);
+            let save_account = charge_account.clone();
             let recharge = Button::new("checkin-cdk-recharge")
                 .label(text(cx, "Recharge", "充值"))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -308,7 +308,7 @@ impl CheckinView {
                         code: value.to_string().into(),
                     };
                     this.confirm_account(
-                        &charge_account,
+                        &charge_account.id,
                         Operation::Extended(command),
                         &message,
                         "recharge",
@@ -329,7 +329,7 @@ impl CheckinView {
                         "将提供的 CDK 凭据保存到本机？",
                     );
                     this.confirm_account(
-                        &save_account,
+                        &save_account.id,
                         Operation::Extended(command),
                         message,
                         "save-cdk",
@@ -376,22 +376,22 @@ impl CheckinView {
                 ));
         }
         if let Some(ExtendedReport::Inspection(report)) = self.operation.extended.as_deref()
-            && matches!(report.as_ref(), InspectionReport::Connection { account: id, .. } if id == &account.id)
+            && matches!(report.as_ref(), InspectionReport::Connection { account: saved, .. } if saved.id == account.id)
         {
             panel = panel.child(self.render_inspection_report(report, cx));
         }
         let message = match self.operation.extended.as_deref() {
             Some(ExtendedReport::CdkSaved {
-                account: id,
+                account: saved,
                 target,
-            }) if id == &account.id && self.report_matches(id, target) => {
+            }) if saved.id == account.id && self.report_matches(saved, target) => {
                 Some(text(cx, "CDK credentials saved.", "CDK 凭据已保存。"))
             }
             Some(ExtendedReport::Recharged {
-                account: id,
+                account: saved,
                 success,
                 target,
-            }) if id == &account.id && self.report_matches(id, target) => {
+            }) if saved.id == account.id && self.report_matches(saved, target) => {
                 panel = panel.child(Self::redemption_feedback(*success, cx));
                 None
             }

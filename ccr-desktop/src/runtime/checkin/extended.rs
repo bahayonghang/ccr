@@ -50,6 +50,21 @@ impl ChangeTarget {
     }
 }
 
+#[derive(Clone)]
+pub struct CredentialTarget {
+    pub id: String,
+    pub identity: AccountIdentity,
+}
+
+impl From<&CheckinAccountRow> for CredentialTarget {
+    fn from(row: &CheckinAccountRow) -> Self {
+        Self {
+            id: row.id.clone(),
+            identity: row.version.identity.clone(),
+        }
+    }
+}
+
 pub enum ExtendedCommand {
     Inspect(InspectionCommand),
     Checkin(Vec<String>),
@@ -68,12 +83,12 @@ pub enum ExtendedCommand {
     },
     CdkCredentials {
         target: EnrollmentTarget,
-        account: String,
+        account: CredentialTarget,
         patch: Secret,
     },
     Recharge {
         target: EnrollmentTarget,
-        account: String,
+        account: CredentialTarget,
         code: Secret,
     },
 }
@@ -104,11 +119,11 @@ pub enum ExtendedReport {
     },
     CdkSaved {
         target: EnrollmentTarget,
-        account: String,
+        account: CredentialTarget,
     },
     Recharged {
         target: EnrollmentTarget,
-        account: String,
+        account: CredentialTarget,
         success: bool,
     },
 }
@@ -241,12 +256,15 @@ pub(super) async fn execute_extended(
             patch,
         } => {
             storage.scoped(|| {
-                ccr_checkin::services::cdk_recharge::update_credentials_reviewed(
+                ccr_checkin::services::cdk_recharge::update_account_credentials(
                     &storage.crypto,
                     storage.db.clone(),
-                    &account,
+                    &account.id,
                     &patch,
-                    |site| EnrollmentTarget::capture(site) == target,
+                    |row, site| {
+                        account.identity.matches(row, site)
+                            && EnrollmentTarget::capture(site) == target
+                    },
                 )
                 .map_err(|error| match error {
                     AccountError::Compatibility(error) => error.into(),
@@ -269,20 +287,23 @@ pub(super) async fn execute_extended(
                 return Err(OperationError::FixtureNetwork);
             }
             accounts
-                .get(&account)
-                .map_err(|_| OperationError::Invalid)?;
+                .get(&account.id)
+                .map_err(|_| OperationError::TargetsChanged)?;
             storage.require_existing_crypto()?;
             let client = ccr_checkin::services::checkin_service::provider_client_builder()
                 .build()
                 .map_err(|_| OperationError::Network)?;
             let expected = target.clone();
-            let result = ccr_checkin::services::cdk_recharge::execute_checked(
+            let identity = account.identity.clone();
+            let result = ccr_checkin::services::cdk_recharge::execute_for_account(
                 &storage.crypto,
                 storage.db.clone(),
                 client,
-                &account,
+                &account.id,
                 &code,
-                move |site| EnrollmentTarget::capture(site) == expected,
+                move |row, site| {
+                    identity.matches(row, site) && EnrollmentTarget::capture(site) == expected
+                },
             )
             .await;
             let confirmed = result
@@ -292,6 +313,7 @@ pub(super) async fn execute_extended(
             }
             let success = confirmed
                 .map_err(|err| match err {
+                    ccr_checkin::CheckinServiceError::Account(_) => OperationError::TargetsChanged,
                     ccr_checkin::CheckinServiceError::Provider(_) => {
                         OperationError::CdkConfiguration
                     }

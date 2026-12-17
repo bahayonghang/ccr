@@ -355,13 +355,13 @@ impl AccountManager {
     pub(crate) fn patch_extra_config(
         &self,
         id: &str,
-        reviewed: impl FnOnce(&CheckinProvider) -> bool,
+        reviewed: impl FnOnce(&CheckinAccount, &CheckinProvider) -> bool,
         patch: impl FnOnce(&str, &CryptoManager) -> Result<String>,
     ) -> Result<()> {
         self.edit(id, |tx, account| {
             let site = checkin_repo::get_provider_by_id(tx, &account.provider_id)?
                 .ok_or(AccountError::ProviderChanged)?;
-            if !reviewed(&site) {
+            if !reviewed(account, &site) {
                 return Err(AccountError::ProviderChanged);
             }
             let key = verified_key(&self.checkin_dir, std::slice::from_ref(account))?;

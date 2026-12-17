@@ -9,6 +9,13 @@ mod compat_tests;
 #[path = "job_tests.rs"]
 mod job_tests;
 
+pub(super) fn credential_target(services: &Services, id: &str) -> CredentialTarget {
+    let CheckinSnapshot::Accounts(data) = read_source(&services.source).unwrap() else {
+        panic!("expected the test account");
+    };
+    CredentialTarget::from(data.accounts.iter().find(|a| a.id == id).unwrap())
+}
+
 fn record_target(services: &Services, id: &str) -> RecordTarget {
     let CheckinSnapshot::Accounts(data) = read_source(&services.source).unwrap() else {
         panic!("expected the test account");
@@ -111,6 +118,57 @@ fn run(services: &Services, operation: Operation, n: u64) -> Arc<OperationState>
     }
 }
 #[test]
+fn detail_actions_refuse_a_same_site_replacement_before_credentials_or_http() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let destination = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    destination.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", destination.local_addr().unwrap());
+    let created = run(&services, Operation::AddProvider(provider(&url)), 1);
+    let site = &created.snapshot.as_ref().unwrap().providers[0];
+    let target = EnrollmentTarget::capture(site);
+    let id = run(&services, enroll(&services, account(site.id.clone())), 2)
+        .created_account
+        .clone()
+        .unwrap();
+    let commands = [
+        ExtendedCommand::CdkCredentials {
+            target: target.clone(),
+            account: credential_target(&services, &id),
+            patch: Secret::new(r#"{"x666_access_token":"test-only"}"#),
+        },
+        ExtendedCommand::Inspect(InspectionCommand::Connection(
+            credential_target(&services, &id),
+            target,
+        )),
+    ];
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let read = || {
+        checkin_repo::get_account_by_id(&db, &id)
+            .unwrap()
+            .unwrap()
+            .extra_config
+    };
+    let before = read();
+    db.execute(
+        "UPDATE checkin_accounts SET created_at='2025-01-01 00:00:00'",
+        [],
+    )
+    .unwrap();
+    for command in commands {
+        assert_eq!(
+            run(&services, Operation::Extended(command), 3).result,
+            Some(Err(OperationError::TargetsChanged))
+        );
+    }
+    assert_eq!(read(), before);
+    assert!(matches!(destination.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    runtime.shutdown();
+}
+
+#[test]
 fn stale_provider_selection_refuses_diagnostics_or_cookie_replay_to_another_address() {
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();
@@ -150,6 +208,7 @@ fn stale_provider_selection_refuses_diagnostics_or_cookie_replay_to_another_addr
     );
     assert!(storage.providers().get(&target.id).unwrap().enabled);
     let before = storage.accounts().get(&id).unwrap().extra_config;
+    let reviewed_account = credential_target(&services, &id);
     let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     conn.execute("UPDATE checkin_providers SET base_url=?1", [changed])
         .unwrap();
@@ -160,7 +219,7 @@ fn stale_provider_selection_refuses_diagnostics_or_cookie_replay_to_another_addr
     for command in [
         ExtendedCommand::CdkCredentials {
             target: target.clone(),
-            account: id.clone(),
+            account: reviewed_account.clone(),
             patch: Secret::new(r#"{"x666_access_token":"stale"}"#),
         },
         ExtendedCommand::WafDelete(target.clone()),
@@ -168,8 +227,11 @@ fn stale_provider_selection_refuses_diagnostics_or_cookie_replay_to_another_addr
             provider: target.clone(),
             cookies: Secret::new(r#"{"session":"test-only"}"#),
         },
-        ExtendedCommand::Inspect(InspectionCommand::Connection(id.clone(), target.clone())),
-        ExtendedCommand::Inspect(InspectionCommand::Waf(id.clone(), target.clone())),
+        ExtendedCommand::Inspect(InspectionCommand::Connection(
+            reviewed_account.clone(),
+            target.clone(),
+        )),
+        ExtendedCommand::Inspect(InspectionCommand::Waf(reviewed_account, target.clone())),
     ] {
         assert_eq!(
             run(&services, Operation::Extended(command), 3).result,
@@ -581,7 +643,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
     let connection = run(
         &services,
         Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Connection(
-            id.clone(),
+            credential_target(&services, &id),
             reviewed.clone(),
         ))),
         5,
@@ -631,7 +693,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
     let validation = run(
         &services,
         Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Waf(
-            id.clone(),
+            credential_target(&services, &id),
             reviewed.clone(),
         ))),
         7,
@@ -689,7 +751,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
     let failed = run(
         &services,
         Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Waf(
-            id.clone(),
+            credential_target(&services, &id),
             reviewed.clone(),
         ))),
         8,
@@ -707,7 +769,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
     let local = run(
         &services,
         Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Connection(
-            id.clone(),
+            credential_target(&services, &id),
             reviewed.clone(),
         ))),
         9,
@@ -779,7 +841,7 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
         &services,
         Operation::Extended(ExtendedCommand::CdkCredentials {
             target: EnrollmentTarget::capture(&storage.providers().get(&provider_id).unwrap()),
-            account: id.clone(),
+            account: credential_target(&services, &id),
             patch: Secret::new(r#"{"fuli_cookies":{"session":"new-fixture-secret"}}"#),
         }),
         3,
@@ -821,7 +883,7 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
             &services,
             Operation::Extended(ExtendedCommand::Recharge {
                 target: EnrollmentTarget::capture(&storage.providers().get(&provider_id).unwrap()),
-                account: id.clone(),
+                account: credential_target(&services, &id),
                 code: Secret::new("fixture-code")
             }),
             7

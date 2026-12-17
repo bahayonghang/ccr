@@ -2,19 +2,19 @@
 use super::*;
 
 pub enum InspectionCommand {
-    Connection(String, EnrollmentTarget),
-    Waf(String, EnrollmentTarget),
+    Connection(CredentialTarget, EnrollmentTarget),
+    Waf(CredentialTarget, EnrollmentTarget),
 }
 #[derive(Clone)]
 pub enum InspectionReport {
     Connection {
         target: EnrollmentTarget,
-        account: String,
+        account: CredentialTarget,
         success: bool,
     },
     Waf {
         target: EnrollmentTarget,
-        account: String,
+        account: CredentialTarget,
         success: bool,
         status: Option<u16>,
         challenge: String,
@@ -31,13 +31,16 @@ pub(super) async fn inspect(
             (id, expected)
         }
     };
-    let (service, target) = super::super::service_for_account(storage, source, owner, account)?;
-    if !target.available() || &target != expected {
+    let (row, provider) = super::super::network_target(storage, source, &account.id)?;
+    let target = EnrollmentTarget::capture(&provider);
+    if !target.available() || &target != expected || !account.identity.matches(&row, &provider) {
         return Err(OperationError::TargetsChanged);
     }
+    let service = super::super::service_for_provider(storage, source, owner, provider)?
+        .with_account_identity(account.identity.clone());
     match command {
         InspectionCommand::Connection(account, _) => {
-            let result = service.test_connection(&account).await;
+            let result = service.test_connection(&account.id).await;
             owner.observe_result(&target, ProviderAction::Identity, result.as_ref().copied());
             let success = result.map_err(service_error)?;
             Ok(InspectionReport::Connection {
@@ -47,7 +50,7 @@ pub(super) async fn inspect(
             })
         }
         InspectionCommand::Waf(account, _) => {
-            let result = service.validate_cached_waf_access(&account).await;
+            let result = service.validate_cached_waf_access(&account.id).await;
             if result.as_ref().is_ok_and(|r| r.status_code.is_none()) {
                 owner.invalidate_verification(&target.id);
             } else {

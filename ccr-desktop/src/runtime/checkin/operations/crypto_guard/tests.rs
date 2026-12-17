@@ -194,11 +194,11 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
             Operation::Checkin(account.id.clone()),
             Operation::Balance(account.id.clone()),
             Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Connection(
-                account.id.clone(),
+                super::super::tests::credential_target(&services, &account.id),
                 EnrollmentTarget::capture(&provider),
             ))),
             Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Waf(
-                account.id.clone(),
+                super::super::tests::credential_target(&services, &account.id),
                 EnrollmentTarget::capture(&provider),
             ))),
         ];
@@ -229,7 +229,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                 &owner,
                 Operation::Extended(ExtendedCommand::Recharge {
                     target: EnrollmentTarget::capture(&provider),
-                    account: account.id.clone(),
+                    account: super::super::tests::credential_target(&services, &account.id),
                     code: Secret::from("controlled-code")
                 })
             ))
@@ -264,7 +264,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                 &owner,
                 Operation::Extended(ExtendedCommand::CdkCredentials {
                     target: EnrollmentTarget::capture(&provider),
-                    account: account.id.clone(),
+                    account: super::super::tests::credential_target(&services, &account.id),
                     patch: Secret::from(r#"{"x666_access_token":"controlled-extra"}"#)
                 })
             ))
