@@ -33,6 +33,10 @@ fn keyboard_catalog_add_reloads_and_continues_with_selected_provider(cx: &mut Te
         w.render_frame(cx);
         assert_eq!(w.find(action).focused(), Some(true));
         w.press("enter", cx);
+        w.render_frame(cx);
+        w.click("catalog-filter-cdk", cx);
+        w.render_frame(cx);
+        assert!(w.try_find(action).is_some());
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("checkin-editor").is_some());
@@ -128,11 +132,11 @@ fn legacy_catalog_identity_is_read_only_and_wrong_endpoint_cannot_continue(
 }
 
 #[gpui_kit::test]
-fn blocked_first_write_keeps_the_catalog_and_does_not_open_an_account(cx: &mut TestAppContext) {
+fn blocked_first_write_allows_retry_without_replacing_an_occupied_path(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap();
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("checkin-migration-home"), b"occupied").unwrap();
+    let path = root.path().join("checkin.db");
     let h = open(cx, &owner, root.path());
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
@@ -140,21 +144,39 @@ fn blocked_first_write_keeps_the_catalog_and_does_not_open_an_account(cx: &mut T
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    std::fs::create_dir(&path).unwrap();
     cx.update_window(h, |_, w, cx| {
         w.click("catalog-action-builtin-anyrouter", cx)
     })
     .unwrap();
     wait(cx, h, |w| {
-        w.try_find("catalog-summary").is_some()
-            && labels(w).contains("The operation did not finish")
+        w.try_find("checkin-status")
+            .is_some_and(|n| n.label().is_some_and(|l| l.contains("could not be read")))
     });
-    cx.update_window(h, |_, w, _| {
+    assert!(path.is_dir());
+    assert!(!root.path().join("checkin-crypto").exists());
+    std::fs::remove_dir(&path).unwrap();
+    cx.update_window(h, |_, w, cx| {
         assert!(w.try_find("checkin-editor").is_none());
+        assert!(w.try_find("checkin-absent").is_none());
+        w.click("checkin-read", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
         assert!(w.try_find("checkin-absent").is_some());
+        assert!(labels(w).contains("The operation did not finish"));
+        w.click("catalog-action-builtin-anyrouter", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-editor").is_some());
+    cx.update_window(h, |_, w, _| {
         w.remove_window();
     })
     .unwrap();
-    assert!(!root.path().join("checkin.db").exists());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(checkin_repo::get_all_providers(&db).unwrap().len(), 1);
+    assert!(checkin_repo::get_all_accounts(&db).unwrap().is_empty());
     assert!(!root.path().join("checkin-crypto").exists());
     owner.shutdown();
 }

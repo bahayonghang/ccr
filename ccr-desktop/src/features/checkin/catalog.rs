@@ -176,6 +176,7 @@ impl CheckinView {
             )
         };
         let query = self.directory.search.read(cx).value().trim().to_lowercase();
+        let pending = self.directory.pending.is_some();
         let mut toolbar = div().flex().flex_wrap().items_center().gap(px(8.));
         for (capability, id, en, zh) in FILTERS {
             toolbar = toolbar.child(badge::filter_chip(
@@ -186,13 +187,14 @@ impl CheckinView {
                         cx.notify();
                     })),
                 self.directory.filter == capability,
-                false,
+                pending,
                 cx,
             ));
         }
         toolbar = toolbar.child(badge::search_field(
             Input::new(&self.directory.search)
                 .id("catalog-search")
+                .disabled(pending)
                 .aria_label(placeholder(cx)),
             cx,
         ));
@@ -222,7 +224,7 @@ impl CheckinView {
                             window.focus(&this.directory.search.read(cx).focus_handle(cx), cx);
                             cx.notify();
                         })),
-                    false,
+                    pending,
                     false,
                     cx,
                 ));

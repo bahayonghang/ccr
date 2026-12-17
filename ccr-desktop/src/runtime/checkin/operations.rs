@@ -391,9 +391,11 @@ impl Services {
 fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(), OperationError> {
     match operation {
         Operation::Job(job) => job.revalidate(source),
-        Operation::AddBuiltin(id) => get_builtin_provider_by_id(id)
-            .map(|_| ())
-            .ok_or(OperationError::Invalid),
+        Operation::AddBuiltin(id) => {
+            get_builtin_provider_by_id(id).ok_or(OperationError::Invalid)?;
+            database_path(source).map_err(|_| OperationError::Storage)?;
+            Ok(())
+        }
         Operation::AddProvider(request) => valid_provider(&request.name, &request.base_url),
         Operation::AddAccount(request) => {
             if request.name.trim().is_empty() {
