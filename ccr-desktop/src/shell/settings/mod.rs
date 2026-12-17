@@ -240,6 +240,14 @@ impl Shell {
         self.settings_nav.scroll_pending.set(false);
     }
 
+    pub(super) fn refresh_workbench_login(&mut self, cx: &mut Context<Self>) {
+        if self.destination == Destination::Settings
+            && self.settings_nav.active == Section::Workbench
+        {
+            self.update_startup(None, cx);
+        }
+    }
+
     pub(super) fn locate(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_nav.close_all_dropdowns(window, cx);
         self.close_font_picker(super::font_picker::FontSlot::Ui, false, window, cx);
@@ -249,6 +257,7 @@ impl Shell {
         self.settings_nav.status_announcement = None;
         self.settings_nav.scroll_pending.set(false);
         if self.settings_nav.active == section {
+            self.refresh_workbench_login(cx);
             window.focus(&self.settings_nav.focus, cx);
             return;
         }
@@ -277,6 +286,7 @@ impl Shell {
         let mut value = self.preference_snapshot(cx);
         value.settings_tab = section;
         self.settings_nav.active = section;
+        self.refresh_workbench_login(cx);
         self.settings_nav
             .scroll
             .set_offset(gpui_kit::point(px(0.), px(0.)));
@@ -406,6 +416,7 @@ impl Shell {
             self.settings_nav.active = jump.tab;
             self.save_preferences(value, window, cx);
         }
+        self.refresh_workbench_login(cx);
         if let Some(expander) = jump.parent_expander {
             self.settings_nav.expand(expander);
         }
@@ -1073,7 +1084,7 @@ impl Shell {
                         .ghost()
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.preferences_loaded {
-                                this.save_preferences(this.preference_snapshot(cx), window, cx);
+                                this.retry_preferences(window, cx);
                             } else {
                                 this.load_preferences(window, cx);
                             }

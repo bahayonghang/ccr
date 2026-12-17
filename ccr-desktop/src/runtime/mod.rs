@@ -7,6 +7,8 @@ pub mod environments;
 pub mod insights;
 pub mod install;
 pub mod jobs;
+#[cfg(all(windows, feature = "native-lifecycle-fixture"))]
+pub(crate) mod lifecycle_fixture;
 pub mod mcp;
 pub mod monitoring;
 pub mod platforms;
@@ -308,6 +310,8 @@ pub struct Services {
     environment: Arc<std::sync::Mutex<EnvironmentId>>,
     pub executor: RuntimeHandle,
     source: ConfigSource,
+    #[cfg(all(windows, feature = "native-lifecycle-fixture"))]
+    native_lifecycle_fixture: bool,
     pub(super) platform_scope: Option<ccr_app::runtime::Platform>,
     ui_state_cache: ui_state::ManagerCache,
     insights_paths: Option<insights::InsightsPaths>,
@@ -332,6 +336,14 @@ pub struct Services {
 }
 
 impl Services {
+    #[cfg(windows)]
+    pub(crate) fn native_lifecycle_enabled(&self) -> bool {
+        #[cfg(feature = "native-lifecycle-fixture")]
+        if self.native_lifecycle_fixture {
+            return true;
+        }
+        !self.is_fixture()
+    }
     pub(crate) fn allow_fixture_settings(&self, requested: bool) -> bool {
         requested
             && matches!(&self.source, ConfigSource::Fixture { registry, profiles, .. } if registry.is_absolute() && profiles.is_absolute())
@@ -366,6 +378,8 @@ impl Services {
             environment: Arc::new(std::sync::Mutex::new(EnvironmentId::Local("local".into()))),
             executor,
             source,
+            #[cfg(all(windows, feature = "native-lifecycle-fixture"))]
+            native_lifecycle_fixture: false,
             platform_scope: None,
             ui_state_cache: Default::default(),
             insights_paths: None,
