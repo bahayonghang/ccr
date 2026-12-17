@@ -240,23 +240,27 @@ fn save_correct_cancel_and_batch_overrides_use_the_reviewed_accounts(cx: &mut Te
     wait(cx, h, |w| w.try_find("schedule-edit-global").is_some());
     click(cx, "schedule-edit-global");
     click(cx, "schedule-enabled");
-    let set_per_site = |cx: &mut TestAppContext, value: &'static str| {
+    let set_field = |cx: &mut TestAppContext, id: &'static str, value: &'static str| {
         cx.update_window(h, |_, w, cx| {
-            w.click("schedule-site", cx);
+            w.click(id, cx);
             w.press("ctrl-a", cx);
             w.input(value, cx);
             w.render_frame(cx);
         })
         .unwrap();
     };
-    set_per_site(cx, "4");
+    set_field(cx, "schedule-start", "07:06");
+    set_field(cx, "schedule-end", "12:15");
+    set_field(cx, "schedule-retry", "4,12");
+    set_field(cx, "schedule-parallel", "5");
+    set_field(cx, "schedule-site", "6");
     click(cx, "schedule-save");
     assert!(
         cx.update_window(h, |_, w, _| labels(w).contains("per site"))
             .unwrap()
     );
     assert!(checkin_repo::schedule::load(&db).unwrap().is_none());
-    set_per_site(cx, "2");
+    set_field(cx, "schedule-site", "2");
     click(cx, "schedule-save");
     wait(cx, h, |w| {
         w.try_find("schedule-edit-global").is_some() && labels(w).contains("2 participating")
@@ -274,6 +278,11 @@ fn save_correct_cancel_and_batch_overrides_use_the_reviewed_accounts(cx: &mut Te
     wait(cx, h, |w| w.try_find("schedule-detail").is_some());
     click(cx, "schedule-detail");
     click(cx, "schedule-custom");
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("schedule-site").is_none());
+        assert!(w.try_find("schedule-parallel").is_none());
+    })
+    .unwrap();
     click(cx, "schedule-catch");
     click(cx, "schedule-save");
     wait(cx, h, |w| {
@@ -285,6 +294,9 @@ fn save_correct_cancel_and_batch_overrides_use_the_reviewed_accounts(cx: &mut Te
         let all = labels(w);
         for expected in [
             "1 participating",
+            "07:06–12:15",
+            "Temporary error retries 4, 12 min",
+            "Total concurrency 5",
             "Per site 2",
             "Account off",
             "Override",

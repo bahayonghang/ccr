@@ -12,6 +12,14 @@ enum Mode {
     Custom,
 }
 
+struct Fields {
+    start: Entity<InputState>,
+    end: Entity<InputState>,
+    retry_minutes: Entity<InputState>,
+    parallel: Entity<InputState>,
+    per_site: Entity<InputState>,
+}
+
 pub(in crate::features::checkin) struct Draft {
     base: Arc<Preview>,
     targets: Option<BTreeSet<String>>,
@@ -19,7 +27,7 @@ pub(in crate::features::checkin) struct Draft {
     enabled: bool,
     catch_up: bool,
     refresh: bool,
-    fields: [Entity<InputState>; 5],
+    fields: Fields,
     _changes: Vec<Subscription>,
     review: Option<Edit>,
     preview: Option<Preview>,
@@ -83,7 +91,7 @@ impl Draft {
     }
 
     fn policy(&self, cx: &App) -> Result<Policy, Invalid> {
-        let retries = self.fields[2].read(cx).value();
+        let retries = self.fields.retry_minutes.read(cx).value();
         let retry_minutes = if retries.trim().is_empty() {
             vec![]
         } else {
@@ -93,8 +101,8 @@ impl Draft {
                 .collect::<Result<_, _>>()?
         };
         let policy = Policy {
-            start: minute(self.fields[0].read(cx).value().trim())?,
-            end: minute(self.fields[1].read(cx).value().trim())?,
+            start: minute(self.fields.start.read(cx).value().trim())?,
+            end: minute(self.fields.end.read(cx).value().trim())?,
             catch_up: self.catch_up,
             refresh_balance: self.refresh,
             retry_minutes,
@@ -120,8 +128,8 @@ impl Draft {
             };
             return Ok(Edit::Accounts(ids.clone(), rule));
         }
-        let limit = |i: usize| {
-            self.fields[i]
+        let limit = |field: &Entity<InputState>| {
+            field
                 .read(cx)
                 .value()
                 .trim()
@@ -130,8 +138,8 @@ impl Draft {
         };
         let plan = Schedule {
             enabled: self.enabled,
-            parallel: limit(3)?,
-            per_site: limit(4)?,
+            parallel: limit(&self.fields.parallel)?,
+            per_site: limit(&self.fields.per_site)?,
             policy: policy()?,
         };
         plan.validate().map_err(|e| invalid(cx, e))?;
@@ -167,19 +175,7 @@ impl CheckinView {
             });
         }
         let mut changes = Vec::new();
-        let fields = [
-            time(policy.start),
-            time(policy.end),
-            policy
-                .retry_minutes
-                .iter()
-                .map(u16::to_string)
-                .collect::<Vec<_>>()
-                .join(", "),
-            global.parallel.to_string(),
-            global.per_site.to_string(),
-        ]
-        .map(|value| {
+        let mut field = |value: String| {
             let input = cx.new(|cx| InputState::new(window, cx));
             input.update(cx, |s, cx| s.set_value(value, window, cx));
             changes.push(cx.subscribe(&input, |this, _, event, cx| {
@@ -191,7 +187,21 @@ impl CheckinView {
                 }
             }));
             input
-        });
+        };
+        let fields = Fields {
+            start: field(time(policy.start)),
+            end: field(time(policy.end)),
+            retry_minutes: field(
+                policy
+                    .retry_minutes
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            parallel: field(global.parallel.to_string()),
+            per_site: field(global.per_site.to_string()),
+        };
         self.remember_editor_source(source);
         self.focus_control(if targets.is_some() {
             "schedule-inherit"
@@ -451,14 +461,19 @@ impl CheckinView {
         panel = panel.child(toggles);
         if policy {
             let mut fields = div().flex().flex_wrap().gap(px(theme::CONTROL_GAP));
-            for (index, (id, label)) in [
+            let inputs = &draft.fields;
+            for (id, label, input, shown) in [
                 (
                     "schedule-start",
                     text(cx, "Daily start (HH:MM)", "每日开始（HH:MM）"),
+                    &inputs.start,
+                    true,
                 ),
                 (
                     "schedule-end",
                     text(cx, "End, exclusive (HH:MM)", "结束，不含（HH:MM）"),
+                    &inputs.end,
+                    true,
                 ),
                 (
                     "schedule-retry",
@@ -467,14 +482,25 @@ impl CheckinView {
                         "Retry minutes (blank for none)",
                         "重试间隔（分钟，留空不重试）",
                     ),
+                    &inputs.retry_minutes,
+                    true,
                 ),
-                ("schedule-parallel", text(cx, "Total concurrency", "总并发")),
-                ("schedule-site", text(cx, "Per site", "同站并发")),
-            ]
-            .into_iter()
-            .enumerate()
-            .take(if global { 5 } else { 3 })
-            {
+                (
+                    "schedule-parallel",
+                    text(cx, "Total concurrency", "总并发"),
+                    &inputs.parallel,
+                    global,
+                ),
+                (
+                    "schedule-site",
+                    text(cx, "Per site", "同站并发"),
+                    &inputs.per_site,
+                    global,
+                ),
+            ] {
+                if !shown {
+                    continue;
+                }
                 fields = fields.child(
                     div()
                         .flex()
@@ -483,7 +509,7 @@ impl CheckinView {
                         .gap(px(4.))
                         .child(label)
                         .child(
-                            Input::new(&draft.fields[index])
+                            Input::new(input)
                                 .id(id)
                                 .aria_label(label)
                                 .disabled(disabled),
