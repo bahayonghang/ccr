@@ -299,7 +299,10 @@ fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut Test
     let mut wallet = request(&listener, "GET /api/user/checkin ", &header);
     let body = r#"{"success":false,"code":"ACCESS_TOKEN_SCOPE_DENIED","message":"private-reply"}"#;
     write!(wallet,"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
-    wait(cx, h, |w| labels(w).contains("wallet:read"));
+    // 任务结果先于后台刷新返回，等待账户详情重新挂载后才能编辑。
+    wait(cx, h, |w| {
+        labels(w).contains("wallet:read") && w.try_find(("checkin-edit-account", 0usize)).is_some()
+    });
     cx.update_window(h, |_, w, _| {
         let visible = labels(w);
         assert!(!visible.contains("Credentials expired"));
@@ -329,6 +332,9 @@ fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut Test
         saved.cookies_json_encrypted
     );
     let replacement = format!("nap_{}", "b".repeat(43));
+    wait(cx, h, |w| {
+        w.try_find(("checkin-edit-account", 0usize)).is_some()
+    });
     cx.update_window(h, |_, w, cx| w.click(("checkin-edit-account", 0usize), cx))
         .unwrap();
     wait(cx, h, |w| {

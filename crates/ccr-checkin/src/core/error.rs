@@ -150,6 +150,38 @@ mod tests {
 
     #[test]
     fn new_api_grant_errors_keep_the_operation_even_when_messages_mention_tokens() {
+        for (error, code) in [
+            (
+                CheckinServiceError::Account("Review this account before using its token".into()),
+                "account_error",
+            ),
+            (
+                CheckinServiceError::Account("Token binding changed".into()),
+                "account_error",
+            ),
+            (
+                CheckinServiceError::Provider("Unsupported New API site".into()),
+                "provider_error",
+            ),
+            (
+                CheckinServiceError::Provider("Check redemption method and CDK credentials".into()),
+                "provider_error",
+            ),
+            (
+                CheckinServiceError::Crypto("Check the original device key".into()),
+                "crypto_error",
+            ),
+            (
+                CheckinServiceError::Network("New API connection failed".into()),
+                "network_error",
+            ),
+            (
+                CheckinServiceError::Api("Inconsistent check-in status".into()),
+                "api_error",
+            ),
+        ] {
+            assert_eq!(error.error_code(), code);
+        }
         for (code, message) in [
             ("token_invalid", "Check the personal token and site user."),
             ("profile_denied", "Identity denied. Check profile:read."),
