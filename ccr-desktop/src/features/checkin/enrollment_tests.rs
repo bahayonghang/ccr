@@ -138,16 +138,17 @@ fn first_precheck_needs_no_post_and_keeps_the_result_historical(cx: &mut TestApp
     );
 }
 
-#[gpui_kit::test]
-fn unknown_first_checkin_is_pending_and_does_not_offer_a_retry(cx: &mut TestAppContext) {
+fn save_unverified_account(
+    cx: &mut TestAppContext,
+    owner: &RuntimeOwner,
+    root: &std::path::Path,
+) -> (Services, rusqlite::Connection, gpui_kit::AnyWindowHandle) {
     cx.executor().allow_parking();
-    let owner = RuntimeOwner::new().unwrap();
-    let root = tempfile::tempdir().unwrap();
     let db = catalog_tests::configured(
-        root.path(),
+        root,
         &CheckinProvider::new("Fixture".into(), "https://example.invalid".into()),
     );
-    let services = services(&owner, root.path());
+    let services = services(owner, root);
     let h = open_services(cx, services.clone(), 1280., 800.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
@@ -171,6 +172,46 @@ fn unknown_first_checkin_is_pending_and_does_not_offer_a_retry(cx: &mut TestAppC
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("enroll-first-checkin").is_some());
+    (services, db, h)
+}
+
+#[gpui_kit::test]
+fn blocked_first_checkin_is_not_run_and_leaves_no_attempt(cx: &mut TestAppContext) {
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (_services, db, h) = save_unverified_account(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.click("enroll-first-checkin", cx);
+        w.render_frame(cx);
+        w.click("checkin-entry-confirm", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("enroll-checkin-failed").is_some()
+            || w.try_find("enroll-checkin-not-run").is_some()
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("enroll-checkin-failed").is_none());
+        assert!(labels(w).contains("Account saved. First check-in did not run."));
+        assert!(labels(w).contains("Not run · Local account"));
+        w.remove_window();
+    })
+    .unwrap();
+    let accounts = checkin_repo::get_all_accounts(&db).unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert!(
+        checkin_repo::get_records_by_account(&db, &accounts[0].id, 1)
+            .unwrap()
+            .is_empty()
+    );
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn unknown_first_checkin_is_pending_and_does_not_offer_a_retry(cx: &mut TestAppContext) {
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (services, db, h) = save_unverified_account(cx, &owner, root.path());
     let account = checkin_repo::get_all_accounts(&db).unwrap().remove(0);
     let pending = ccr_db::models::checkin::CheckinRecord::failed(
         account.id.clone(),

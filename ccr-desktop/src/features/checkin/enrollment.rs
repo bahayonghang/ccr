@@ -265,6 +265,18 @@ impl CheckinView {
         }
         if let Some(result) = &receipt.first {
             return Some(match result.status {
+                _ if result.status == JobStatus::NotRun
+                    || result.skip_reason.as_deref() == Some("stopped") =>
+                {
+                    warning(
+                        "enroll-checkin-not-run",
+                        text(
+                            cx,
+                            "Account saved. First check-in did not run.",
+                            "账户已保存，首次签到未执行。",
+                        ),
+                    )
+                }
                 _ if result.checkin_outcome() == Some(AccountDay::PendingConfirmation) => {
                     // 首次回执只描述原请求，核实入口跟随该账户当日的持久状态。
                     let history = text(
