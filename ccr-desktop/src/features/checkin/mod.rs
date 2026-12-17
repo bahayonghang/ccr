@@ -1,6 +1,7 @@
 //! Saved check-in accounts. Balances appear only when a local row stores them.
 mod account_actions;
 mod balances;
+mod catalog;
 mod credentials;
 mod extended;
 mod history;
@@ -43,6 +44,8 @@ use gpui_kit::{AppContext, Entity, Pixels, Point, ScrollHandle, Subscription};
 pub struct CheckinView {
     services: Services,
     snapshot: Option<CheckinSnapshot>,
+    // 只在读成功后切换分段，重读期间不从已清空的快照推断账户状态。
+    show_overview: bool,
     selected: Option<String>,
     checked_ids: std::collections::BTreeSet<String>,
     tab: CheckinTab,
@@ -66,7 +69,7 @@ pub struct CheckinView {
     editor: Option<Editor>,
     confirmation: Option<Confirmation>,
     cdk: Option<CdkDraft>,
-    catalog: bool,
+    directory: catalog::Directory,
     provider_detail: Option<String>,
     extended: Option<extended::ExtendedUi>,
 }
@@ -97,11 +100,12 @@ impl CheckinView {
             editor: None,
             confirmation: None,
             cdk: None,
-            catalog: false,
+            directory: catalog::Directory::new(window, cx),
             provider_detail: None,
             extended: None,
             services,
             snapshot: None,
+            show_overview: false,
             selected: None,
             checked_ids: Default::default(),
             tab: CheckinTab::Accounts,
@@ -125,7 +129,7 @@ impl CheckinView {
         self.observation = None;
         self.editor = None;
         self.extended = None;
-        self.catalog = false;
+        self.directory.pending = None;
         self.provider_detail = None;
         self.tab = CheckinTab::Accounts;
         self.checked_ids.clear();
@@ -202,7 +206,8 @@ impl CheckinView {
     fn accept(&mut self, snapshot: CheckinSnapshot) {
         self.checked_ids.retain(|id| matches!(&snapshot, CheckinSnapshot::Accounts(data) if data.accounts.iter().any(|row| &row.id == id)));
         self.snapshot = Some(snapshot);
-        if self.tab == CheckinTab::Accounts && self.rows().is_empty() {
+        self.show_overview = self.rows().is_empty();
+        if self.tab == CheckinTab::Accounts && self.show_overview {
             self.extended = None;
         }
         if self.provider_filter.as_ref().is_some_and(|id| {
@@ -212,7 +217,7 @@ impl CheckinView {
         }) {
             self.provider_filter = None;
         }
-        if let Some(operations::EditorKind::Account(Some(id))) =
+        if let Some(operations::EditorKind::Account(id)) =
             self.editor.as_ref().map(|editor| &editor.kind)
             && !self.rows().iter().any(|row| row.id == *id)
         {
@@ -346,16 +351,22 @@ impl Render for CheckinView {
         if chinese != self.placeholder_chinese {
             self.placeholder_chinese = chinese;
             self.history.update_language(window, cx);
+            self.directory.update_language(window, cx);
             let placeholder = search_placeholder(cx);
             self.search.update(cx, |state, cx| {
                 state.set_placeholder(placeholder, window, cx)
             });
+        }
+        if self.show_overview && !self.query.is_empty() {
+            self.search
+                .update(cx, |input, cx| input.set_value("", window, cx));
         }
         let query = self.search.read(cx).value().trim().to_lowercase();
         if query != self.query {
             self.query = query;
             self.reconcile_selection();
         }
+        self.finish_catalog_add(window, cx);
         self.fill_account_credentials(window, cx);
         self.read_visible_history(cx);
         self.render_workbench(window, cx)

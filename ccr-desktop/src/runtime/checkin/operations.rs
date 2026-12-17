@@ -13,9 +13,7 @@ pub use jobs::{
 #[path = "extended.rs"]
 mod extended;
 use ccr_app::runtime::Completion;
-use ccr_checkin::managers::checkin::builtin_providers::{
-    get_builtin_provider_by_id, resolve_builtin_for_provider,
-};
+use ccr_checkin::builtin_providers::get_builtin_provider_by_id;
 use ccr_checkin::{AccountManager, CheckinService, ProviderManager};
 use ccr_db::{
     database::{self, DbAccess},
@@ -33,7 +31,7 @@ pub enum Operation {
     AddProvider(CreateProviderRequest),
     UpdateProvider(String, UpdateProviderRequest),
     DeleteProvider(String),
-    AddAccount(CreateAccountRequest),
+    AddAccount(CreateAccountRequest, EnrollmentTarget),
     UpdateAccount(String, UpdateAccountRequest),
     EditCredentials(String, UpdateAccountRequest, String),
     DeleteAccount(String),
@@ -412,11 +410,13 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
             Err(OperationError::TargetsChanged)
         }
         Operation::Job(job) => job.revalidate(source),
-        Operation::AddBuiltin(id) => get_builtin_provider_by_id(id)
-            .map(|_| ())
-            .ok_or(OperationError::Invalid),
+        Operation::AddBuiltin(id) => {
+            get_builtin_provider_by_id(id).ok_or(OperationError::Invalid)?;
+            database_path(source).map_err(|_| OperationError::Storage)?;
+            Ok(())
+        }
         Operation::AddProvider(request) => valid_provider(&request.name, &request.base_url),
-        Operation::AddAccount(request) => {
+        Operation::AddAccount(request, target) => {
             if request.name.trim().is_empty() {
                 return Err(OperationError::Invalid);
             }
@@ -425,29 +425,68 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
             let conn = open_reader(&path)?;
-            checkin_repo::get_provider_by_id(&conn, &request.provider_id)
+            let provider = checkin_repo::get_provider_by_id(&conn, &request.provider_id)
                 .map_err(|_| OperationError::Storage)?
-                .map(|_| ())
-                .ok_or(OperationError::Invalid)
+                .ok_or(OperationError::Invalid)?;
+            if !target.available() || EnrollmentTarget::capture(&provider) != *target {
+                return Err(OperationError::TargetsChanged);
+            }
+            Ok(())
         }
         _ => Ok(()),
     }
 }
 
 fn valid_provider(name: &str, url: &str) -> Result<(), OperationError> {
-    let url = reqwest::Url::parse(url).map_err(|_| OperationError::Invalid)?;
-    if name.trim().is_empty()
-        || !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
+    if name.trim().is_empty() || provider_url(url).is_none() {
         return Err(OperationError::Invalid);
     }
     Ok(())
 }
+
+fn provider_url(url: &str) -> Option<reqwest::Url> {
+    reqwest::Url::parse(url).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+pub(super) fn enrollment_origin(provider: &CheckinProvider) -> Option<String> {
+    let origin = provider_url(&provider.base_url)?.origin();
+    let validation = ccr_checkin::WafCookieManager::policy_for_provider(provider)
+        .and_then(|policy| policy.validation_path);
+    let topup = ccr_checkin::builtin_providers::resolve_builtin_for_provider(provider)
+        .and_then(|site| site.cdk_config)
+        .and_then(|config| config.topup_path);
+    // 请求层直接拼接字符串。URL::join 会掩盖旧库路径缺斜杠造成的主机变化。
+    let base = provider.base_url.trim_end_matches('/');
+    for path in [
+        Some(provider.checkin_path.as_str()),
+        Some(provider.balance_path.as_str()),
+        Some(provider.user_info_path.as_str()),
+        validation.as_deref(),
+        topup.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|path| !path.is_empty())
+    {
+        let url = reqwest::Url::parse(&format!("{base}{path}")).ok()?;
+        if !path.starts_with('/')
+            || url.origin() != origin
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return None;
+        }
+    }
+    Some(origin.ascii_serialization())
+}
+
 fn valid_cookies(secret: &ccr_core::Secret) -> Result<(), OperationError> {
     CookieCredentials::from_json(secret.expose(), String::new())
         .map_err(|_| OperationError::Invalid)?;
@@ -552,6 +591,15 @@ fn update_account(
     Ok(Outcome::Saved)
 }
 
+fn provider_add_error(error: ccr_checkin::provider_manager::ProviderError) -> OperationError {
+    match error {
+        ccr_checkin::provider_manager::ProviderError::AlreadyExists(_) => {
+            OperationError::DuplicateProvider
+        }
+        _ => OperationError::Storage,
+    }
+}
+
 async fn execute(
     storage: &Storage,
     source: &ConfigSource,
@@ -581,30 +629,13 @@ async fn execute(
             Outcome::Extended
         }
         Operation::AddBuiltin(id) => {
-            let provider = get_builtin_provider_by_id(&id)
-                .ok_or(OperationError::Invalid)?
-                .to_checkin_provider();
-            if providers
-                .load_all()
-                .map_err(|_| OperationError::Storage)?
-                .iter()
-                .filter_map(resolve_builtin_for_provider)
-                .any(|configured| configured.id == id)
-            {
-                return Err(OperationError::DuplicateProvider);
-            }
-            let (added, _) = providers
-                .import_batch(vec![provider], false)
-                .map_err(|_| OperationError::Storage)?;
-            if added == 0 {
-                return Err(OperationError::DuplicateProvider);
-            }
+            providers.add_builtin(&id).map_err(provider_add_error)?;
             Outcome::Saved
         }
         Operation::AddProvider(request) => {
             providers
-                .create(request)
-                .map_err(|_| OperationError::Invalid)?;
+                .add_distinct(&request.into_provider())
+                .map_err(provider_add_error)?;
             Outcome::Saved
         }
         Operation::UpdateProvider(id, request) => {
@@ -626,20 +657,17 @@ async fn execute(
             })?;
             Outcome::Deleted
         }
-        Operation::AddAccount(request) => {
-            providers
-                .get(&request.provider_id)
-                .map_err(|_| OperationError::Invalid)?;
+        Operation::AddAccount(request, target) => {
             let account = storage.scoped(|| {
-                accounts.create(request).map_err(|error| match error {
-                    ccr_checkin::account_manager::AccountError::CryptoError(_) => {
-                        OperationError::CryptoKeyUnavailable
-                    }
-                    ccr_checkin::account_manager::AccountError::ProviderNotFound(_) => {
-                        OperationError::Invalid
-                    }
-                    _ => OperationError::Storage,
-                })
+                use ccr_checkin::account_manager::AccountError;
+                accounts
+                    .create_checked(request, |p| EnrollmentTarget::capture(p) == target)
+                    .map_err(|error| match error {
+                        AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
+                        AccountError::ProviderNotFound(_) => OperationError::Invalid,
+                        AccountError::ProviderChanged => OperationError::TargetsChanged,
+                        _ => OperationError::Storage,
+                    })
             })?;
             owner
                 .state

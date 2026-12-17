@@ -5,7 +5,8 @@
 use crate::core::crypto::CryptoManager;
 use crate::core::error::DbError;
 use crate::models::checkin::{
-    AccountInfo, AccountsResponse, CheckinAccount, CreateAccountRequest, UpdateAccountRequest,
+    AccountInfo, AccountsResponse, CheckinAccount, CheckinProvider, CreateAccountRequest,
+    UpdateAccountRequest,
 };
 use ccr_core::Secret;
 use ccr_db::database::{self, repositories::checkin_repo};
@@ -23,6 +24,8 @@ pub enum AccountError {
     InvalidConfig,
     #[error("Provider not found: {0}")]
     ProviderNotFound(String),
+    #[error("The selected provider has changed")]
+    ProviderChanged,
     #[error("Database error: {0}")]
     Database(#[from] DbError),
     #[error("Encryption error: {0}")]
@@ -204,9 +207,21 @@ impl AccountManager {
 
     /// 创建账号
     pub fn create(&self, request: CreateAccountRequest) -> Result<CheckinAccount> {
+        self.create_checked(request, |_| true)
+    }
+
+    /// Validate the reviewed provider under the same write lock as the insert.
+    /// The predicate must not perform I/O or acquire another database connection.
+    pub fn create_checked(
+        &self,
+        request: CreateAccountRequest,
+        matches: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<CheckinAccount> {
         self.with_writer(|tx| {
-            if checkin_repo::get_provider_by_id(tx, &request.provider_id)?.is_none() {
-                return Err(AccountError::ProviderNotFound(request.provider_id));
+            let provider = checkin_repo::get_provider_by_id(tx, &request.provider_id)?
+                .ok_or_else(|| AccountError::ProviderNotFound(request.provider_id.clone()))?;
+            if !matches(&provider) {
+                return Err(AccountError::ProviderChanged);
             }
             let existing = checkin_repo::get_all_accounts(tx)?;
             let crypto = if existing.is_empty() {

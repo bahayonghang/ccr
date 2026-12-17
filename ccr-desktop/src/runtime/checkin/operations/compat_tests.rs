@@ -73,6 +73,14 @@ fn old_accounts_and_history_are_readable_without_a_key_or_migration() {
     assert!(std::fs::read(path).unwrap() == before);
 }
 
+fn add_account(path: &Path) -> Operation {
+    let conn = open_reader(path).unwrap();
+    let provider = checkin_repo::get_provider_by_id(&conn, "p")
+        .unwrap()
+        .unwrap();
+    Operation::AddAccount(account("p".into()), EnrollmentTarget::capture(&provider))
+}
+
 fn rename(name: &str) -> Operation {
     Operation::UpdateAccount(
         "a".into(),
@@ -134,7 +142,7 @@ fn wrong_device_key_blocks_upgrade_and_later_credential_replacement() {
         Some(Err(OperationError::CryptoKeyUnavailable))
     );
     assert_eq!(
-        run(&services, Operation::AddAccount(account("p".into())), 4).result,
+        run(&services, add_account(&path), 4).result,
         Some(Err(OperationError::CryptoKeyUnavailable))
     );
     assert_eq!(
@@ -222,6 +230,7 @@ fn future_database_cannot_be_mistaken_for_an_empty_or_writable_catalog() {
     let root = tempfile::tempdir().unwrap();
     legacy(root.path());
     let path = root.path().join("checkin.db");
+    let pending = add_account(&path);
     Connection::open(&path)
         .unwrap()
         .execute(
@@ -256,7 +265,7 @@ fn future_database_cannot_be_mistaken_for_an_empty_or_writable_catalog() {
         Some(Err(OperationError::Incompatible))
     );
     assert_eq!(
-        run(&services, Operation::AddAccount(account("p".into())), 2).result,
+        run(&services, pending, 2).result,
         Some(Err(OperationError::Incompatible))
     );
     runtime.shutdown();

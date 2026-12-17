@@ -177,9 +177,11 @@ async fn filtered_header_selection_and_row_use_confirmed_ids_and_return_to_crede
         w.click("checkin-entry-confirm",cx);
     }).unwrap();
     wait(cx, handle, |w| {
+        assert_eq!(w.find("checkin-tab-accounts").label(), Some("Accounts"));
         w.try_find("checkin-result-measured")
             .and_then(|n| n.label().map(|v| v.contains("crypto_error")))
             == Some(true)
+            && w.try_find("result-edit-measured").is_some()
     });
     cx.update_window(handle, |_, w, cx| {
         assert!(
@@ -229,6 +231,16 @@ async fn selected_balance_action_explains_an_all_disabled_selection(cx: &mut Tes
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
         w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| {
+        w.try_find("checkin-pick-measured").is_some()
+    });
+    cx.update_window(handle, |_, w, cx| {
+        w.click("checkin-read", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-status").is_some());
+        assert_eq!(w.find("checkin-tab-accounts").label(), Some("Accounts"));
     })
     .unwrap();
     wait(cx, handle, |w| {

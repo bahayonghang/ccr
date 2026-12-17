@@ -65,7 +65,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
         });
         a.name = user.into();
         a.api_user = user.into();
-        let added = run(&services, Operation::AddAccount(a), index as u64 + 2);
+        let added = run(&services, enroll(&services, a), index as u64 + 2);
         ids.insert(user, added.created_account.clone().unwrap());
     }
     let stale = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
@@ -387,7 +387,7 @@ fn queued_balance_items_recheck_changes_from_another_client_before_sending() {
         let mut request = account(provider_id.clone());
         request.name = name.into();
         assert_eq!(
-            run(&services, Operation::AddAccount(request), 2).result,
+            run(&services, enroll(&services, request), 2).result,
             Some(Ok(Outcome::Saved))
         );
     }

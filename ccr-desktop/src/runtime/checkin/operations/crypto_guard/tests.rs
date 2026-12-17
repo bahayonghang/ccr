@@ -161,7 +161,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
             "missing-export.json"
         });
         let operations = vec![
-            Operation::AddAccount(account_request()),
+            Operation::AddAccount(account_request(), EnrollmentTarget::capture(&provider)),
             Operation::EditCredentials(
                 account.id.clone(),
                 UpdateAccountRequest {

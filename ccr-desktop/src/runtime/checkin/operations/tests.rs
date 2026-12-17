@@ -47,6 +47,18 @@ fn account(provider_id: String) -> CreateAccountRequest {
         extra_config: "{}".into(),
     }
 }
+fn enroll(services: &Services, request: CreateAccountRequest) -> Operation {
+    let state = services.checkin_operation_state();
+    let provider = state
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .providers
+        .iter()
+        .find(|p| p.id == request.provider_id)
+        .unwrap();
+    Operation::AddAccount(request, EnrollmentTarget::capture(provider))
+}
 fn key(n: u64) -> RequestKey {
     RequestKey {
         environment: EnvironmentId::Local("fixture".into()),
@@ -74,7 +86,10 @@ fn invalid_first_save_and_vanished_provider_leave_empty_fixture_untouched() {
     let services = Services::new(runtime.handle(), source(root.path()));
     for (n, op) in [
         Operation::AddProvider(provider("bad url")),
-        Operation::AddAccount(account("vanished".into())),
+        Operation::AddAccount(
+            account("vanished".into()),
+            EnrollmentTarget::capture(&provider("https://fixture.invalid").into_provider()),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -103,7 +118,7 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     );
     assert_eq!(result.result, Some(Ok(Outcome::Saved)));
     let id = result.snapshot.as_ref().unwrap().providers[0].id.clone();
-    let result = run(&services, Operation::AddAccount(account(id.clone())), 2);
+    let result = run(&services, enroll(&services, account(id.clone())), 2);
     let account_id = result.snapshot.as_ref().unwrap().accounts[0].id.clone();
     let storage = services
         .checkin_operations
@@ -204,6 +219,98 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     );
 }
 #[test]
+fn ignored_catalog_insert_is_not_reported_as_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let added = run(
+        &services,
+        Operation::AddProvider(provider("https://fixture.invalid")),
+        1,
+    );
+    assert_eq!(added.result, Some(Ok(Outcome::Saved)));
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER ignore_provider BEFORE INSERT ON checkin_providers
+         BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    let repeated = run(
+        &services,
+        Operation::AddBuiltin("builtin-anyrouter".into()),
+        2,
+    );
+    assert_eq!(repeated.result, Some(Err(OperationError::Storage)));
+    assert_eq!(checkin_repo::get_all_providers(&conn).unwrap().len(), 1);
+    runtime.shutdown();
+}
+
+#[test]
+fn custom_add_deduplicates_saved_urls_without_merging_distinct_deployments() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let first = run(
+        &services,
+        Operation::AddBuiltin("builtin-anyrouter".into()),
+        1,
+    );
+    assert_eq!(first.result, Some(Ok(Outcome::Saved)));
+    for (n, url, expected) in [
+        (
+            2,
+            "https://ANYROUTER.top:443///",
+            Err(OperationError::DuplicateProvider),
+        ),
+        (3, "https://anyrouter.top/tenant", Ok(Outcome::Saved)),
+        (
+            4,
+            "https://anyrouter.top/tenant/",
+            Err(OperationError::DuplicateProvider),
+        ),
+        (5, "https://anyrouter.top/other", Ok(Outcome::Saved)),
+        (
+            6,
+            "https://anyrouter.top/tenant/.",
+            Err(OperationError::DuplicateProvider),
+        ),
+    ] {
+        let mut request = provider(url);
+        request.name = format!("Tenant {n}");
+        assert_eq!(
+            run(&services, Operation::AddProvider(request), n).result,
+            Some(expected)
+        );
+    }
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    assert_eq!(checkin_repo::get_all_providers(&conn).unwrap().len(), 3);
+    runtime.shutdown();
+}
+
+#[test]
+fn normalized_legacy_site_uses_its_catalog_protocol_without_backfilling() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let mut renamed = provider("https://X666.ME:443/");
+    renamed.name = "Renamed".into();
+    let result = run(&services, Operation::AddProvider(renamed), 1);
+    let saved = &result.snapshot.as_ref().unwrap().providers[0];
+    let target = EnrollmentTarget::capture(saved);
+    assert!(target.available() && target.catalog.claims("builtin-x666"));
+    let site = ccr_checkin::builtin_providers::resolve_builtin_for_provider(saved).unwrap();
+    assert_eq!(site.id, "builtin-x666");
+    assert!(!site.supports_checkin);
+    assert_eq!(site.cdk_config.unwrap().cdk_type, "x666");
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let stored = checkin_repo::get_all_providers(&conn).unwrap();
+    assert_eq!(stored[0].builtin_id, None);
+    assert_eq!(stored[0].base_url, "https://X666.ME:443/");
+    assert!(!root.path().join("checkin-crypto").exists());
+    runtime.shutdown();
+}
+
+#[test]
 fn explicit_builtin_add_recognizes_saved_identity_and_legacy_aliases() {
     for (name, url, saved_id) in [
         (
@@ -213,6 +320,12 @@ fn explicit_builtin_add_recognizes_saved_identity_and_legacy_aliases() {
         ),
         ("AnyRouter", "https://alias.invalid", None),
         ("Renamed", "https://anyrouter.top/", None),
+        ("AgentRouter", "https://anyrouter.top/", None),
+        (
+            "Other",
+            "https://ANYROUTER.top:443/",
+            Some("builtin-hotaru"),
+        ),
         ("AnyRouter", "https://alias.invalid", Some("builtin-hotaru")),
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -271,7 +384,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
     .providers[0]
         .id
         .clone();
-    let id = run(&services, Operation::AddAccount(account(id)), 2)
+    let id = run(&services, enroll(&services, account(id)), 2)
         .snapshot
         .as_ref()
         .unwrap()
@@ -399,7 +512,7 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
         .clone();
     let mut request = account(provider_id.clone());
     request.extra_config = r#"{"future":{"keep":true},"fuli_cookies":{"old":"retained"}}"#.into();
-    let id = run(&services, Operation::AddAccount(request), 2)
+    let id = run(&services, enroll(&services, request), 2)
         .snapshot
         .as_ref()
         .unwrap()
@@ -481,6 +594,40 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
 }
 
 #[test]
+fn enrollment_rejects_any_saved_endpoint_outside_the_selected_origin() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let added = run(
+        &services,
+        Operation::AddBuiltin("builtin-anyrouter".into()),
+        1,
+    );
+    let provider = &added.snapshot.as_ref().unwrap().providers[0];
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    for index in 0..3 {
+        let mut altered = provider.clone();
+        *[
+            &mut altered.checkin_path,
+            &mut altered.balance_path,
+            &mut altered.user_info_path,
+        ][index] = ".elsewhere.invalid/api".into();
+        assert!(checkin_repo::update_provider(&conn, &altered).unwrap());
+        let op = Operation::AddAccount(
+            account(altered.id.clone()),
+            EnrollmentTarget::capture(&altered),
+        );
+        assert_eq!(
+            run(&services, op, index as u64 + 2).result,
+            Some(Err(OperationError::TargetsChanged))
+        );
+        assert!(checkin_repo::get_all_accounts(&conn).unwrap().is_empty());
+        assert!(!root.path().join("checkin-crypto").exists());
+    }
+    runtime.shutdown();
+}
+
+#[test]
 fn fixture_refuses_legacy_catalog_identity_before_opening_a_socket() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -505,10 +652,36 @@ fn fixture_refuses_legacy_catalog_identity_before_opening_a_socket() {
         if admitted {
             services = services.with_checkin_loopback_fixture();
         }
+        let conflicts = candidate.name == "AnyRouter"
+            || candidate.builtin_id.is_some()
+            || candidate.balance_path.as_deref() == Some("balance");
         let added = run(&services, Operation::AddProvider(candidate), 1);
         let provider_id = added.snapshot.as_ref().unwrap().providers[0].id.clone();
-        let added = run(&services, Operation::AddAccount(account(provider_id)), 2);
-        let id = added.created_account.clone().unwrap();
+        let enrollment = run(
+            &services,
+            enroll(&services, account(provider_id.clone())),
+            2,
+        );
+        let id = if conflicts {
+            assert_eq!(enrollment.result, Some(Err(OperationError::TargetsChanged)));
+            assert!(!root.path().join("checkin-crypto").exists());
+            // 旧库中可能已经存在无法通过新开户检查的账户，仍要验证网络边界。
+            let storage = services
+                .checkin_operations
+                .storage(&services.source)
+                .unwrap();
+            storage
+                .scoped(|| {
+                    storage
+                        .accounts()
+                        .create(account(provider_id))
+                        .map(|row| row.id)
+                        .map_err(|_| OperationError::Storage)
+                })
+                .unwrap()
+        } else {
+            enrollment.created_account.clone().unwrap()
+        };
         assert_eq!(
             run(&services, Operation::Balance(id), 3).result,
             Some(Err(OperationError::FixtureNetwork))
@@ -541,7 +714,7 @@ fn fixture_does_not_follow_a_redirect_to_another_listener() {
     });
     let added = run(&services, Operation::AddProvider(provider(&base)), 1);
     let provider_id = added.snapshot.as_ref().unwrap().providers[0].id.clone();
-    let added = run(&services, Operation::AddAccount(account(provider_id)), 2);
+    let added = run(&services, enroll(&services, account(provider_id)), 2);
     let id = added.created_account.clone().unwrap();
     assert_eq!(
         run(&services, Operation::Balance(id), 3).result,
@@ -553,7 +726,7 @@ fn fixture_does_not_follow_a_redirect_to_another_listener() {
 }
 
 #[test]
-fn concurrent_provider_removal_and_account_creation_never_orphan_accounts() {
+fn concurrent_provider_changes_do_not_orphan_accounts_or_duplicate_sites() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static WRITER_WAITING: AtomicBool = AtomicBool::new(false);
     fn wait_for_writer(attempt: i32) -> bool {
@@ -561,7 +734,12 @@ fn concurrent_provider_removal_and_account_creation_never_orphan_accounts() {
         std::thread::sleep(Duration::from_millis(1));
         attempt < 5000
     }
-    for delete_first in [false, true] {
+    for expected in [
+        OperationError::Invalid,
+        OperationError::ProviderInUse,
+        OperationError::DuplicateProvider,
+        OperationError::TargetsChanged,
+    ] {
         let root = tempfile::tempdir().unwrap();
         let db_path = root.path().join("checkin.db");
         let pool = database::create_pool(
@@ -591,9 +769,27 @@ fn concurrent_provider_removal_and_account_creation_never_orphan_accounts() {
         let tx = external
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
-        let operation = if delete_first {
-            checkin_repo::delete_provider(&tx, &provider.id).unwrap();
-            Operation::AddAccount(account(provider.id.clone()))
+        let operation = if expected == OperationError::DuplicateProvider {
+            let other = CheckinProvider::new("AnyRouter".into(), "https://agentrouter.org/".into());
+            checkin_repo::insert_provider(&tx, &other).unwrap();
+            Operation::AddBuiltin("builtin-agentrouter".into())
+        } else if matches!(
+            expected,
+            OperationError::Invalid | OperationError::TargetsChanged
+        ) {
+            if expected == OperationError::Invalid {
+                checkin_repo::delete_provider(&tx, &provider.id).unwrap();
+            } else {
+                tx.execute(
+                    "UPDATE checkin_providers SET base_url='https://other.invalid' WHERE id=?1",
+                    [&provider.id],
+                )
+                .unwrap();
+            }
+            Operation::AddAccount(
+                account(provider.id.clone()),
+                EnrollmentTarget::capture(&provider),
+            )
         } else {
             let row = CheckinAccount::new(
                 provider.id.clone(),
@@ -618,12 +814,18 @@ fn concurrent_provider_removal_and_account_creation_never_orphan_accounts() {
         }
         assert_eq!(
             services.checkin_operation_state().result,
-            Some(Err(if delete_first {
-                OperationError::Invalid
-            } else {
-                OperationError::ProviderInUse
-            }))
+            Some(Err(expected))
         );
+        if expected == OperationError::DuplicateProvider {
+            assert_eq!(checkin_repo::get_all_providers(&external).unwrap().len(), 2);
+        }
+        if expected == OperationError::TargetsChanged {
+            assert!(
+                checkin_repo::get_all_accounts(&external)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
         let count:i64=external.query_row("SELECT count(*) FROM checkin_accounts a LEFT JOIN checkin_providers p ON p.id=a.provider_id WHERE p.id IS NULL",[],|r| r.get(0)).unwrap();
         assert_eq!(count, 0);
         owner.shutdown();

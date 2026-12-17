@@ -3,6 +3,7 @@ use super::operations::EditorKind;
 use super::*;
 use crate::shell::{badge, page_header};
 use gpui_kit::component::{ActiveTheme, IconName, input::Input};
+use gpui_kit::prelude::FluentBuilder;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CheckinTab {
@@ -23,7 +24,8 @@ impl CheckinView {
         self.provider_detail = None;
         self.navigation.clear();
         self.editor = None;
-        self.catalog = false;
+        self.directory.pending = None;
+        self.scroll.set_offset(Default::default());
         self.confirmation = None;
         self.cdk = None;
         self.extended = None;
@@ -37,12 +39,17 @@ impl CheckinView {
 
     fn tabs(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let mut tabs = page_header::capsule(cx);
+        let (accounts_en, accounts_zh) = if self.show_overview {
+            ("Check-in overview", "签到总览")
+        } else {
+            ("Accounts", "账户管理")
+        };
         for (tab, id, en, zh) in [
             (
                 CheckinTab::Accounts,
                 "checkin-tab-accounts",
-                "Accounts",
-                "账户",
+                accounts_en,
+                accounts_zh,
             ),
             (
                 CheckinTab::Providers,
@@ -75,9 +82,16 @@ impl CheckinView {
         tabs
     }
 
+    fn selected_provider(&self) -> Option<&crate::runtime::checkin::CheckinProviderRow> {
+        let rows = &self.data()?.providers;
+        rows.iter().find(|p| {
+            p.target.available() && self.provider_filter.as_ref().is_none_or(|id| p.id == *id)
+        })
+    }
+
     fn add_button(&self, provider: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (id, en, zh) = if provider {
-            ("checkin-new-provider", "Add provider", "添加提供商")
+            ("checkin-new-provider", "Custom provider", "自定义提供商")
         } else {
             ("checkin-new-account", "Add account", "添加账户")
         };
@@ -86,20 +100,19 @@ impl CheckinView {
             semantics::button(
                 Button::new(id)
                     .label(text(cx, en, zh))
-                    .primary()
+                    .when(self.show_overview, |b| b.primary())
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        let kind = if provider {
+                            EditorKind::Provider(None)
+                        } else if let Some(p) = this.selected_provider() {
+                            EditorKind::AddAccount(p.target.clone())
+                        } else {
+                            return;
+                        };
                         this.remember_editor_source(id);
-                        this.edit(
-                            if provider {
-                                EditorKind::Provider(None)
-                            } else {
-                                EditorKind::Account(None)
-                            },
-                            window,
-                            cx,
-                        )
+                        this.edit(kind, window, cx)
                     })),
-                self.operation.busy,
+                self.operation.busy || (!provider && self.selected_provider().is_none()),
                 false,
                 cx,
             ),
@@ -147,21 +160,60 @@ impl CheckinView {
                 ),
             )
         };
-        let empty = badge::empty_panel(
-            id,
-            IconName::Calendar,
-            title,
-            body,
-            Some(self.add_button(!has_provider, cx).into_any_element()),
+        let steps = text(
             cx,
-        )
-        .aria_label(SharedString::from(format!("{title} {body}")))
-        .test_support();
+            "Choose a provider → Add an account → First check-in",
+            "选择提供商 → 添加账户 → 首次签到",
+        );
+        let empty = div()
+            .id(id)
+            .test_support()
+            .role(gpui_kit::Role::Group)
+            .aria_label(SharedString::from(format!("{steps}. {title} {body}")))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .flex_basis(theme::text_size(360.))
+                    .flex_grow(1.)
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(steps),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::text_size(theme::META_SIZE))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{title} {body}")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(semantics::ghost_button(
+                        Button::new("checkin-import-config")
+                            .icon(IconName::Folder)
+                            .label(text(cx, "Import configuration", "导入配置"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.switch_tab(CheckinTab::Transfer, window, cx)
+                            })),
+                        self.operation.busy,
+                        false,
+                        cx,
+                    ))
+                    .child(self.add_button(!has_provider, cx)),
+            );
         if let Some(data) = self.data().filter(|d| !d.providers.is_empty()) {
-            let current = self
-                .provider_filter
-                .as_ref()
-                .or_else(|| data.providers.first().map(|p| &p.id));
+            let current = self.selected_provider().map(|p| &p.id);
             let mut options = div()
                 .flex()
                 .flex_wrap()
@@ -172,13 +224,13 @@ impl CheckinView {
                 let id = p.id.clone();
                 options = options.child(badge::filter_chip(
                     Button::new(format!("checkin-onboarding-provider-{index}"))
-                        .label(p.name.clone())
+                        .label(p.address_label(cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.provider_filter = Some(id.clone());
                             cx.notify();
                         })),
                     current == Some(&p.id),
-                    false,
+                    !p.target.available() || self.operation.busy,
                     cx,
                 ));
             }
@@ -323,8 +375,10 @@ impl CheckinView {
             body = body.child(self.render_operation_result(cx));
             match self.tab {
                 CheckinTab::Accounts => {
-                    if self.rows().is_empty() {
-                        body = body.child(self.first_use(cx));
+                    if self.show_overview {
+                        body = body
+                            .child(self.first_use(cx))
+                            .child(self.builtin_catalog(cx));
                     } else {
                         body = body.child(self.accounts_panel(cx));
                     }
@@ -337,13 +391,7 @@ impl CheckinView {
                     } else {
                         body = body.child(self.first_use(cx));
                     }
-                    body = body
-                        .child(badge::section_heading(
-                            text(cx, "Built-in providers", "内置提供商"),
-                            None,
-                            cx,
-                        ))
-                        .child(self.builtin_catalog(cx));
+                    body = body.child(self.builtin_catalog(cx));
                 }
                 CheckinTab::Records => {
                     body = body.child(self.records_panel(cx));

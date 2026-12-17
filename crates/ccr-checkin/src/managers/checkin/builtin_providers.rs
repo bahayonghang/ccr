@@ -319,7 +319,7 @@ pub fn get_builtin_provider_by_id(id: &str) -> Option<BuiltinProvider> {
 /// Resolve the builtin provider behind a stored `CheckinProvider`.
 ///
 /// A persisted identity is authoritative, even when its catalog entry is unknown.
-/// Only legacy rows resolve by name and then by base URL (ignoring trailing slashes).
+/// Only legacy rows resolve by name and then by normalized base URL.
 pub fn resolve_builtin_for_provider(provider: &CheckinProvider) -> Option<BuiltinProvider> {
     if let Some(id) = &provider.builtin_id {
         return get_builtin_provider_by_id(id);
@@ -330,10 +330,80 @@ pub fn resolve_builtin_for_provider(provider: &CheckinProvider) -> Option<Builti
         .iter()
         .find(|bp| bp.name == provider.name || bp.id == derived_id);
     by_name.cloned().or_else(|| {
+        let url = normalized_base_url(&provider.base_url)?;
         builtins
             .into_iter()
-            .find(|bp| bp.base_url.trim_end_matches('/') == provider.base_url.trim_end_matches('/'))
+            .find(|bp| normalized_base_url(&bp.base_url).as_ref() == Some(&url))
     })
+}
+
+/// Catalog identities claimed by a saved row, independent of protocol resolution.
+/// A legacy name or stored ID can disagree with the actual endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogBinding {
+    ids: Vec<String>,
+    conflict: bool,
+}
+
+pub(super) fn normalized_base_url(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    // 先解析点路径，再去除末尾斜杠，保留同主机下不同部署的路径。
+    Some(url.as_str().trim_end_matches('/').to_owned())
+}
+
+impl CatalogBinding {
+    /// Inspect the saved identity and address without modifying the provider.
+    pub fn inspect(provider: &CheckinProvider) -> Self {
+        let mut ids = Vec::new();
+        let mut conflict = false;
+        let derived_id = format!("builtin-{}", provider.name.to_lowercase());
+        let url = normalized_base_url(&provider.base_url);
+        for entry in &get_providers_catalog().providers {
+            let Some(config) = &entry.checkin else {
+                continue;
+            };
+            let same_address = url.is_some() && normalized_base_url(&config.base_url) == url;
+            if same_address
+                || provider.id == entry.id
+                || provider.builtin_id.as_ref() == Some(&entry.id)
+                || provider.name == entry.name
+                || derived_id == entry.id
+            {
+                conflict |= !same_address
+                    || provider
+                        .builtin_id
+                        .as_ref()
+                        .is_some_and(|id| *id != entry.id);
+                ids.push(entry.id.clone());
+            }
+        }
+        Self {
+            conflict: conflict || ids.len() > 1,
+            ids,
+        }
+    }
+
+    /// Any claim prevents adding a second copy of that catalog site.
+    pub fn claims(&self, id: &str) -> bool {
+        self.ids.iter().any(|saved| saved == id)
+    }
+
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        self.ids.iter().any(|id| other.claims(id))
+    }
+
+    /// Conflicting identities or addresses require review before enrollment.
+    pub fn requires_review(&self) -> bool {
+        self.conflict
+    }
 }
 
 /// 检查是否是内置提供商 ID
