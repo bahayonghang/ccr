@@ -107,6 +107,8 @@ fn open_preferences(
     })
 }
 
+#[path = "account_table_tests.rs"]
+mod account_table_tests;
 #[path = "catalog_tests.rs"]
 mod catalog_tests;
 #[path = "job_controls.rs"]

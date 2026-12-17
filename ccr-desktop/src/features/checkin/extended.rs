@@ -12,7 +12,7 @@ use gpui_kit::{AppContext, Entity};
 use std::collections::BTreeSet;
 
 pub(super) struct ExtendedUi {
-    accounts: BTreeSet<String>,
+    pub(super) accounts: BTreeSet<String>,
     provider: Option<crate::runtime::checkin::EnrollmentTarget>,
     path: Entity<InputState>,
     _path_changed: Subscription,
@@ -103,11 +103,6 @@ impl CheckinView {
                     .cookies
                     .update(cx, |state, cx| state.set_value("", window, cx));
             }
-        }
-        if let Some(CheckinSnapshot::Accounts(snapshot)) = &self.snapshot {
-            editor
-                .accounts
-                .retain(|id| snapshot.accounts.iter().any(|account| &account.id == id));
         }
         let blocked = self.operation.busy || editor.pending.is_some();
         let mut root = div()
@@ -293,30 +288,46 @@ impl CheckinView {
         children
     }
 
-    fn confirm_selected_deletion(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = &self.extended else { return };
-        let ids: Vec<_> = editor.accounts.iter().cloned().collect();
-        let names = self
-            .rows()
+    pub(super) fn confirm_change(
+        &mut self,
+        action: crate::runtime::checkin::AccountChange,
+        ids: BTreeSet<String>,
+        source: &str,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::runtime::checkin::{AccountChange, ChangeTarget, MAX_JOB_TARGETS};
+        let by_id: std::collections::BTreeMap<_, _> =
+            self.rows().iter().map(|row| (&row.id, row)).collect();
+        let targets: Vec<_> = ids
             .iter()
-            .filter(|row| editor.accounts.contains(&row.id))
-            .map(|row| row.name.as_str())
+            .filter_map(|id| by_id.get(id).copied().map(ChangeTarget::from))
+            .collect();
+        if targets.is_empty() || targets.len() != ids.len() || targets.len() > MAX_JOB_TARGETS {
+            self.message = Some(
+                "Review the accounts and select up to 1,000. / 请重新核对并选择最多 1000 个账户",
+            );
+            cx.notify();
+            return;
+        }
+        let title = match action {
+            AccountChange::Delete => text(
+                cx,
+                "Back up the local database, then delete these accounts, credentials, notes, groups, tags, check-in records and balance history?",
+                "备份本机数据库后，删除以下账户、凭据、备注、分组、标签、签到记录和余额历史？",
+            ),
+            AccountChange::Enabled(true) => text(cx, "Enable these accounts?", "启用以下账户？"),
+            AccountChange::Enabled(false) => text(cx, "Disable these accounts?", "停用以下账户？"),
+        };
+        let names = targets
+            .iter()
+            .map(ChangeTarget::label)
             .collect::<Vec<_>>()
-            .join(" · ");
-        let consequence = text(
-            cx,
-            "Delete these accounts, their check-in records and balance history?",
-            "删除这些账户及其签到记录和余额历史？",
-        );
-        let notice = format!(
-            "{} {} · {names} · {consequence}",
-            text(cx, "Selected accounts", "所选账户"),
-            ids.len()
-        );
+            .join("\n");
+        let notice = format!("{title} · {}\n{names}", targets.len());
         self.confirm_entry(
-            Operation::Extended(ExtendedCommand::Delete(ids)),
+            Operation::Extended(ExtendedCommand::Change(action, targets)),
             notice,
-            "batch-delete",
+            source,
             cx,
         );
     }
@@ -384,11 +395,16 @@ impl CheckinView {
                         semantics::button(
                             Button::new("checkin-batch-delete")
                                 .label(text(cx, "Delete selected", "删除所选账户"))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.confirm_selected_deletion(cx)
-                                    }),
-                                ),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(editor) = &this.extended {
+                                        this.confirm_change(
+                                            crate::runtime::checkin::AccountChange::Delete,
+                                            editor.accounts.clone(),
+                                            "batch-delete",
+                                            cx,
+                                        );
+                                    }
+                                })),
                             blocked || chosen.is_empty(),
                             false,
                             cx,
@@ -951,7 +967,7 @@ impl CheckinView {
                         );
                     }
                 }
-                ExtendedReport::Deleted { .. } => {}
+                ExtendedReport::Changed { .. } => {}
                 ExtendedReport::WafSaved(target) => {
                     if self
                         .extended

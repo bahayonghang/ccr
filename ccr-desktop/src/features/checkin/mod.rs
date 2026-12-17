@@ -1,5 +1,6 @@
 //! Saved check-in accounts. Balances appear only when a local row stores them.
 mod account_actions;
+mod account_table;
 mod balances;
 mod catalog;
 mod credentials;
@@ -48,12 +49,15 @@ pub struct CheckinView {
     show_overview: bool,
     selected: Option<String>,
     checked_ids: std::collections::BTreeSet<String>,
+    // 重读时快照会被释放；仅保留有交互的账户身份，防止其他客户端复用旧 ID。
+    prior_accounts: std::collections::HashMap<String, (String, chrono::DateTime<chrono::Utc>)>,
     tab: CheckinTab,
     job_tab: CheckinTab,
     search: Entity<InputState>,
     placeholder_chinese: bool,
     query: String,
     provider_filter: Option<String>,
+    table: account_table::AccountTable,
     scroll: ScrollHandle,
     history: history::HistoryUi,
     navigation: navigation::Navigation,
@@ -91,6 +95,7 @@ impl CheckinView {
             placeholder_chinese: is_chinese(cx),
             query: String::new(),
             provider_filter: None,
+            table: account_table::AccountTable::default(),
             scroll: ScrollHandle::new(),
             history: history::HistoryUi::new(window, cx),
             navigation: navigation::Navigation::new(cx),
@@ -108,6 +113,7 @@ impl CheckinView {
             show_overview: false,
             selected: None,
             checked_ids: Default::default(),
+            prior_accounts: Default::default(),
             tab: CheckinTab::Accounts,
             job_tab: CheckinTab::Accounts,
             generation: 0,
@@ -133,6 +139,7 @@ impl CheckinView {
         self.provider_detail = None;
         self.tab = CheckinTab::Accounts;
         self.checked_ids.clear();
+        self.prior_accounts.clear();
         self.selected = None;
         self.history.invalidate();
         self.navigation.clear();
@@ -161,6 +168,26 @@ impl CheckinView {
         self.busy = true;
         self.message = None;
         self.history.invalidate();
+        if self.snapshot.is_some() {
+            let editing = match self.editor.as_ref().map(|editor| &editor.kind) {
+                Some(operations::EditorKind::Account(id)) => Some(id),
+                _ => None,
+            };
+            self.prior_accounts = self
+                .rows()
+                .iter()
+                .filter(|row| {
+                    self.checked_ids.contains(&row.id)
+                        || self.selected.as_ref() == Some(&row.id)
+                        || editing == Some(&row.id)
+                        || self
+                            .extended
+                            .as_ref()
+                            .is_some_and(|ui| ui.accounts.contains(&row.id))
+                })
+                .map(|row| (row.id.clone(), (row.provider_id.clone(), row.created)))
+                .collect();
+        }
         self.snapshot = None;
         match self.services.checkin_request(key.clone()) {
             Ok(mut subscription) => {
@@ -204,7 +231,37 @@ impl CheckinView {
     }
 
     fn accept(&mut self, snapshot: CheckinSnapshot) {
-        self.checked_ids.retain(|id| matches!(&snapshot, CheckinSnapshot::Accounts(data) if data.accounts.iter().any(|row| &row.id == id)));
+        let prior = std::mem::take(&mut self.prior_accounts);
+        let rows = match &snapshot {
+            CheckinSnapshot::Accounts(data) => data.accounts.as_slice(),
+            CheckinSnapshot::NoDatabase => &[],
+        };
+        let current: std::collections::HashSet<_> = rows
+            .iter()
+            .filter(|row| {
+                prior.get(&row.id).is_none_or(|(site, created)| {
+                    site == &row.provider_id && *created == row.created
+                })
+            })
+            .map(|row| &row.id)
+            .collect();
+        self.checked_ids.retain(|id| current.contains(id));
+        if let Some(ui) = &mut self.extended {
+            ui.accounts.retain(|id| current.contains(id));
+        }
+        if let Some(operations::EditorKind::Account(id)) =
+            self.editor.as_ref().map(|editor| &editor.kind)
+            && !current.contains(id)
+        {
+            self.close_editor();
+        }
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|id| !current.contains(id))
+        {
+            self.close_detail();
+        }
         self.snapshot = Some(snapshot);
         self.show_overview = self.rows().is_empty();
         if self.tab == CheckinTab::Accounts && self.show_overview {
@@ -217,19 +274,14 @@ impl CheckinView {
         }) {
             self.provider_filter = None;
         }
-        if let Some(operations::EditorKind::Account(id)) =
-            self.editor.as_ref().map(|editor| &editor.kind)
-            && !self.rows().iter().any(|row| row.id == *id)
-        {
-            self.close_editor();
-        }
-        self.reconcile_selection();
     }
 
     fn matches_account(&self, a: &CheckinAccountRow) -> bool {
-        self.provider_filter
-            .as_ref()
-            .is_none_or(|id| id == &a.provider_id)
+        self.table.matches(a)
+            && self
+                .provider_filter
+                .as_ref()
+                .is_none_or(|id| id == &a.provider_id)
             && (self.query.is_empty()
                 || a.name.to_lowercase().contains(&self.query)
                 || a.provider_name
@@ -300,6 +352,19 @@ fn numbers_line(cx: &App, numbers: &StoredNumbers) -> String {
 
 fn detail_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
     let mut lines = vec![account.name.clone()];
+    lines.push(format!(
+        "ID · {}",
+        ccr_core::core::log_redact::redact_log_text(&account.id)
+    ));
+    for (label, value) in [
+        (text(cx, "Note", "备注"), account.profile.note.clone()),
+        (text(cx, "Group", "分组"), account.profile.group.clone()),
+        (text(cx, "Tags", "标签"), account.profile.tags.join(", ")),
+    ] {
+        if !value.is_empty() {
+            lines.push(format!("{label} · {value}"));
+        }
+    }
     lines.push(match account.provider_name.as_deref() {
         Some(name) => {
             if is_chinese(cx) {
@@ -364,6 +429,7 @@ impl Render for CheckinView {
         let query = self.search.read(cx).value().trim().to_lowercase();
         if query != self.query {
             self.query = query;
+            self.table.rewind();
             self.reconcile_selection();
         }
         self.finish_catalog_add(window, cx);

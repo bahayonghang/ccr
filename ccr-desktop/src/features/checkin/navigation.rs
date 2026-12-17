@@ -37,6 +37,16 @@ impl Navigation {
 }
 
 impl CheckinView {
+    // uniform_list 在布局阶段才挂载行；在第一次恢复焦点前按 ID 确认目标仍在表中。
+    pub(super) fn expect_row_focus(&self, id: &str) {
+        if self.navigation.pending
+            && ["row-", "more-", "checkin-run-", "checkin-refresh-"]
+                .iter()
+                .any(|prefix| self.navigation.target.strip_prefix(prefix) == Some(id))
+        {
+            self.navigation.mounted.set(true);
+        }
+    }
     pub(super) fn origin_control<E: IntoElement + 'static>(
         &self,
         key: &str,

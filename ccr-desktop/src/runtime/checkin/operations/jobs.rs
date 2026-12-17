@@ -61,6 +61,7 @@ pub struct JobTarget {
     pub name: String,
     pub provider: String,
     provider_id: String,
+    pub identity: AccountIdentity,
     pub provider_revision: Option<EnrollmentTarget>,
     enabled: bool,
     provider_enabled: Option<bool>,
@@ -88,6 +89,7 @@ impl AccountJob {
                 id: row.id.clone(),
                 name: row.name.clone(),
                 provider_id: row.provider_id.clone(),
+                identity: row.version.identity.clone(),
                 provider: row
                     .provider_name
                     .clone()
@@ -225,6 +227,7 @@ fn service_for_item(
 ) -> Result<Option<CheckinService>, OperationError> {
     let (account, provider) = network_target(storage, source, &target.id)?;
     if account.enabled != target.enabled
+        || !target.identity.matches(&account, &provider)
         || account.provider_id != target.provider_id
         || redact_log_text(&account.name) != target.name
         || redact_log_text(&provider.name) != target.provider
@@ -240,5 +243,6 @@ fn service_for_item(
     {
         return Ok(None);
     }
-    service_for_provider(storage, source, owner, provider).map(Some)
+    service_for_provider(storage, source, owner, provider)
+        .map(|s| Some(s.with_account_identity(target.identity.clone())))
 }

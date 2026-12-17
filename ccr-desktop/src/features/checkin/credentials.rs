@@ -137,12 +137,10 @@ impl CheckinView {
             key,
             id.clone(),
             editor.reviewed_site.clone(),
-            self.snapshot.as_ref().and_then(|snapshot| match snapshot {
-                CheckinSnapshot::Accounts(data) => {
-                    data.accounts.iter().find(|a| a.id == id).map(|a| a.created)
-                }
-                _ => None,
-            }),
+            editor
+                .initial_account
+                .as_ref()
+                .map(|row| row.version.identity.clone()),
         ) {
             Ok(mut subscription) => {
                 editor.credentials.task = Some(cx.spawn(async move |weak, cx| {
