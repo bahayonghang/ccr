@@ -8,6 +8,88 @@ use ccr_db::database::{self, DbAccess, repositories::checkin_repo as repo};
 use chrono::Utc;
 
 #[test]
+fn daily_notifications_preserve_verified_quota_origins_and_reject_unsafe_units() {
+    use ccr_checkin::{CheckinRecord, notifications::Summary};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture.db");
+    let db = DbAccess::Pool(database::create_app_pool_at(&path, dir.path()).unwrap());
+    let prefs = Settings {
+        system: true,
+        daily: true,
+        ..Default::default()
+    };
+    Settings::default().save(&db, prefs).unwrap();
+    let day = "2099-05-01T14:00:00Z"
+        .parse::<chrono::DateTime<Utc>>()
+        .unwrap();
+    let first = "quota · https://example.invalid";
+    let second = "quota · https://other.invalid";
+    db.with_connection(|conn| {
+        let a = CheckinProvider::new("A".into(), "https://example.invalid".into());
+        let b = CheckinProvider::new("B".into(), "https://other.invalid/".into());
+        repo::insert_provider(conn, &a)?;
+        repo::insert_provider(conn, &b)?;
+        for (site, amount, unit) in [
+            (&a, 4, first),
+            (&b, 7, second),
+            (&a, 9, second),
+            (&b, 3, "USD"),
+        ] {
+            let account = CheckinAccount::new(
+                site.id.clone(),
+                format!("test-{amount}"),
+                "!new-api-pat-v1:fixture".into(),
+                String::new(),
+            );
+            repo::insert_account(conn, &account)?;
+            let mut record =
+                CheckinRecord::success(account.id, None, Some(format!("{amount} {unit}")));
+            record.checked_in_at = day;
+            repo::insert_record(conn, &record)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let requested = Summary::close(&db, day + chrono::Days::new(1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(requested.message, Message::Daily);
+    assert!(!format!("{requested:?}").contains(".invalid"));
+    let reopen = DbAccess::Pool(database::create_pool(&path, None).unwrap());
+    let inbox = reopen.with_connection(Inbox::read).unwrap();
+    assert_eq!(inbox.settings, prefs);
+    assert_eq!(inbox.events.len(), 1);
+    let event = &inbox.events[0];
+    assert!(!inbox.damaged);
+    assert_eq!(event.id, requested.id);
+    assert_eq!(
+        event.summary.as_ref().unwrap().rewards,
+        [(first.into(), 4.), (second.into(), 7.), ("USD".into(), 3.)].into()
+    );
+    let mut forged = event.clone();
+    let summary = forged.summary.as_mut().unwrap();
+    summary.date = summary.date.pred_opt().unwrap();
+    forged.id = format!("day/{}", summary.date);
+    summary.rewards.insert(
+        "quota · https://example.invalid/?token=private-marker".into(),
+        8.,
+    );
+    reopen
+        .with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO checkin_inbox(id,body) VALUES (?1,?2)",
+                (&forged.id, serde_json::to_string(&forged).unwrap()),
+            )
+        })
+        .unwrap();
+    let safe = reopen.with_connection(Inbox::read).unwrap();
+    assert!(safe.damaged);
+    assert_eq!(safe.events, inbox.events);
+    assert_eq!(safe.settings, prefs);
+    assert!(!format!("{safe:?}").contains("private-marker"));
+}
+
+#[test]
 fn notifications_quarantine_bad_rows_and_leave_system_opt_out_available() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fixture.db");

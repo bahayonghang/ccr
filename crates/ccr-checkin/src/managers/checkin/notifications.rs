@@ -263,7 +263,7 @@ impl Inbox {
                             && day
                                 .rewards
                                 .keys()
-                                .all(|unit| crate::overview::known_unit(unit).is_some())
+                                .all(|unit| crate::overview::projected_unit(unit).is_some())
                     }
                     (None, Kind::Daily) | (Some(_), _) => false,
                     _ => uuid::Uuid::parse_str(&id).is_ok(),
