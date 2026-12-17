@@ -288,6 +288,10 @@ impl CheckinView {
             request_id: self.generation,
         };
         let is_job = matches!(operation, Operation::Job(_));
+        self.detail_operation = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.record_target_for(id));
         if let Err(value) = self.services.start_checkin(key, operation) {
             let mut state = (*self.operation).clone();
             state.result = Some(Err(value));

@@ -365,8 +365,18 @@ impl CheckinView {
             body = body
                 .child(self.render_operation_result(cx))
                 .children(self.render_management_editor(cx));
-        } else if self.selected.is_some() && self.data().is_some() {
-            body = body.child(self.render_operation_result(cx));
+        } else if let Some(id) = &self.selected
+            && self.data().is_some()
+        {
+            if self.operation.busy
+                || (!self.detail_replaced()
+                    && self
+                        .detail_operation
+                        .as_ref()
+                        .is_some_and(|target| self.record_target_for(id).as_ref() == Some(target)))
+            {
+                body = body.child(self.render_operation_result(cx));
+            }
             let wide = window.viewport_size().width >= px(1150.)
                 && matches!(self.tab, CheckinTab::Accounts | CheckinTab::Records)
                 && self.extended.is_none();

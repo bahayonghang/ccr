@@ -1,6 +1,42 @@
 use super::*;
 
 #[gpui_kit::test]
+fn detail_switch_clears_the_previous_accounts_action_error(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 800.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    click_control(cx, h, "checkin-account-1");
+    click_control(cx, h, "checkin-detail-connection");
+    click_control(cx, h, "checkin-entry-confirm");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-operation-status").is_some()
+            && w.try_find("checkin-calendar-summary").is_some()
+    });
+    click_control(cx, h, "checkin-account-0");
+    wait_ui(cx, h, |w| w.try_find("checkin-calendar-summary").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(
+            w.find("checkin-detail")
+                .label()
+                .unwrap()
+                .contains("Unmeasured")
+        );
+        assert!(w.try_find("checkin-operation-status").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn detail_keeps_the_full_name_and_deletes_only_the_current_account(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
