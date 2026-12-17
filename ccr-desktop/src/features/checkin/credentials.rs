@@ -17,6 +17,10 @@ pub(super) struct CredentialRead {
 }
 
 impl operations::Editor {
+    pub(super) fn credentials_locked(&self) -> bool {
+        matches!(self.kind, operations::EditorKind::Account(Some(_)))
+            && self.credentials.revision.is_none()
+    }
     pub(super) fn api_user_patch(&self, value: Option<String>) -> Option<String> {
         value.filter(|user| {
             self.credentials.initial_api_user.as_ref()
@@ -31,6 +35,14 @@ impl operations::Editor {
         let value = self.fields[if self.credentials.advanced { 1 } else { 3 }]
             .read(cx)
             .value();
+        if self.credentials_locked()
+            && (!value.is_empty() || !self.fields[2].read(cx).value().is_empty())
+        {
+            return Err(self
+                .credentials
+                .failed
+                .unwrap_or(OperationError::TargetsChanged));
+        }
         if value.is_empty() {
             return Ok(None);
         }
@@ -41,12 +53,6 @@ impl operations::Editor {
                 return Ok(None);
             }
             return Ok(Some(value.to_string().into()));
-        }
-        // A session-only replacement needs the other saved cookies.
-        if matches!(self.kind, operations::EditorKind::Account(Some(_)))
-            && let Some(error) = self.credentials.failed
-        {
-            return Err(error);
         }
         let original = self.fields[1].read(cx).value();
         let mut cookies: serde_json::Value = serde_json::from_str(if original.is_empty() {
@@ -76,7 +82,11 @@ impl CheckinView {
         let Some(editor) = &mut self.editor else {
             return;
         };
-        if self.operation.busy || editor.credentials.loading || editor.credentials.advanced {
+        if self.operation.busy
+            || editor.credentials_locked()
+            || editor.credentials.loading
+            || editor.credentials.advanced
+        {
             return;
         }
         match editor.cookie_patch(cx) {
@@ -106,9 +116,11 @@ impl CheckinView {
         let id = id.clone();
         self.generation += 1;
         let request = self.generation;
-        editor.credentials.request = request;
-        editor.credentials.loading = true;
-        editor.credentials.failed = None;
+        editor.credentials = CredentialRead {
+            request,
+            loading: true,
+            ..Default::default()
+        };
         let key = RequestKey {
             environment: EnvironmentId::Local("application".into()),
             platform: Platform::Claude,
@@ -345,7 +357,7 @@ mod tests {
                 .unwrap();
             std::fs::write(&key, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
         } else if matches!(fixture, FixtureKey::Missing) {
-            std::fs::remove_file(&key).unwrap();
+            std::fs::rename(&key, root.path().join("offline-key")).unwrap();
         }
         let (handle, view) = cx.update(|cx| {
             gpui_kit::init(cx);
@@ -455,6 +467,76 @@ mod tests {
                 Some(Err(OperationError::TargetsChanged))
             );
             assert!(accounts.get(&id).unwrap().cookies_json_encrypted == ciphertext);
+            view.update(cx, |this, cx| this.suspend(cx));
+            window.remove_window();
+        })
+        .unwrap();
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
+    async fn changing_the_provider_address_invalidates_an_open_editor(cx: &mut TestAppContext) {
+        let (root, owner, accounts, id, handle, view) =
+            seeded_editor(cx, FixtureKey::Original).await;
+        let original = accounts.get(&id).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            let session = view.read(cx).editor.as_ref().unwrap().fields[3].clone();
+            session.update(cx, |state, cx| state.set_value("ours", window, cx));
+        })
+        .unwrap();
+        rusqlite::Connection::open(root.path().join("checkin.db"))
+            .unwrap()
+            .execute(
+                "UPDATE checkin_providers SET base_url='https://changed.invalid'",
+                [],
+            )
+            .unwrap();
+        super::super::tests::history_tests::click_control(cx, handle, "checkin-save");
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            !view.read(cx).operation.busy
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(
+                view.read(cx).operation.result,
+                Some(Err(OperationError::TargetsChanged))
+            );
+            assert!(
+                accounts.get(&id).unwrap().cookies_json_encrypted
+                    == original.cookies_json_encrypted
+            );
+            view.update(cx, |this, cx| this.suspend(cx));
+            window.remove_window();
+        })
+        .unwrap();
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
+    async fn failed_read_disables_credential_edits_until_reopened(cx: &mut TestAppContext) {
+        let (root, owner, accounts, id, handle, view) =
+            seeded_editor(cx, FixtureKey::Missing).await;
+        std::fs::rename(
+            root.path().join("offline-key"),
+            root.path().join("checkin-crypto/crypto.key"),
+        )
+        .unwrap();
+        let before = accounts.get(&id).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |this, cx| this.advanced_cookies(window, cx));
+            assert!(!view.read(cx).editor.as_ref().unwrap().credentials.advanced);
+            let api_user = view.read(cx).editor.as_ref().unwrap().fields[2].clone();
+            api_user.update(cx, |state, cx| state.set_value("unreviewed", window, cx));
+        })
+        .unwrap();
+        super::super::tests::history_tests::click_control(cx, handle, "checkin-save");
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            !view.read(cx).operation.busy
+        })
+        .await;
+        assert!(accounts.get(&id).unwrap().api_user == "7");
+        assert!(accounts.get(&id).unwrap().cookies_json_encrypted == before.cookies_json_encrypted);
+        cx.update_window(handle, |_, window, cx| {
             view.update(cx, |this, cx| this.suspend(cx));
             window.remove_window();
         })

@@ -262,14 +262,18 @@ impl CheckinView {
                 .message
                 .map(|m| service_error(cx, m))
                 .unwrap_or_else(|| text(cx, "Reading saved accounts…", "正在读取签到账户…"));
-            body = body.child(
-                div()
-                    .id("checkin-status")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(status)
-                    .child(status),
-            );
+            body = if self.message.is_some() {
+                body.child(super::operations::warning("checkin-status", status))
+            } else {
+                body.child(
+                    div()
+                        .id("checkin-status")
+                        .test_support()
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(status)
+                        .child(status),
+                )
+            };
         }
         if let Some(data) = self.data().filter(|d| !d.accounts.is_empty()) {
             body = body.child(balances::summary(data, cx));

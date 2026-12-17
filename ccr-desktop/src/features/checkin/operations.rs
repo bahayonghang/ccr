@@ -52,7 +52,13 @@ pub(super) fn warning(id: &'static str, message: &'static str) -> gpui_kit::AnyE
         .aria_label(message)
         .flex()
         .gap(px(theme::CONTROL_GAP))
-        .child(Icon::new(IconName::TriangleAlert).size(px(theme::NAV_ICON_SIZE)))
+        .child(
+            div()
+                .id(format!("{id}-icon"))
+                .test_support()
+                .flex_shrink_0()
+                .child(Icon::new(IconName::TriangleAlert).size(px(theme::NAV_ICON_SIZE))),
+        )
         .child(div().min_w_0().child(message))
         .into_any_element()
 }
@@ -156,13 +162,13 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
         ),
         OperationError::Credentials => text(
             cx,
-            "Cookies expired. Edit this account to replace them.",
-            "Cookies 已过期，请编辑账户并替换。",
+            "Cookies are invalid or expired. Edit this account to replace them.",
+            "Cookies 无效或已过期，请编辑账户并替换。",
         ),
         OperationError::CryptoKeyUnavailable => text(
             cx,
-            "Restore the original device key to use saved credentials. If the database needs an upgrade, restore the key before any edit.",
-            "请恢复原设备密钥后再使用已保存的凭据。若数据库需要升级，修改名称或启停状态前也须恢复密钥。",
+            "Restore the original device key and reopen the editor. If the database needs an upgrade, restore the key before any edit.",
+            "请恢复原设备密钥后重新打开编辑器。若数据库需要升级，修改名称或启停状态前也须恢复密钥。",
         ),
     }
 }
@@ -364,9 +370,10 @@ impl CheckinView {
                     enabled,
                     extra_config: None,
                 };
-                if (request.cookies_json.is_some() || request.api_user.is_some())
-                    && let Some(revision) = &editor.credentials.revision
-                {
+                if request.cookies_json.is_some() || request.api_user.is_some() {
+                    let Some(revision) = &editor.credentials.revision else {
+                        return;
+                    };
                     Operation::EditCredentials(id.clone(), request, revision.clone())
                 } else {
                     Operation::UpdateAccount(id.clone(), request)
@@ -690,7 +697,7 @@ impl CheckinView {
                         .child(
                             div().min_w_0().flex_1().child(
                                 Input::new(field)
-                                    .disabled(locked)
+                                    .disabled(locked || (index != 0 && editor.credentials_locked()))
                                     .aria_label(label)
                                     .accessibility_id(format!("checkin-field-{index}")),
                             ),
@@ -710,7 +717,7 @@ impl CheckinView {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.advanced_cookies(window, cx)),
                         ),
-                    locked,
+                    locked || editor.credentials_locked(),
                     false,
                     cx,
                 ));
