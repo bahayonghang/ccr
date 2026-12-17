@@ -475,6 +475,42 @@ async fn new_api_credentials_scope_and_business_failures_are_distinct() {
 }
 
 #[tokio::test]
+async fn legacy_reward_tokens_never_supply_digits_to_the_dashboard() {
+    let site = Site::new().await;
+    let client = site.client();
+    let suffix = format!("123{}", "x".repeat(40));
+    let escaped = format!(r#"nap\u005f{suffix}"#);
+    let at = Local::now() - ChronoDuration::days(1);
+    for reward in [
+        format!("nap_{suffix}"),
+        format!(r#"{{"reward":"{escaped}","reward":"ok"}}"#),
+        escaped,
+    ] {
+        let mut record = CheckinRecord::success(site.id.clone(), None, Some(reward.clone()));
+        record.checked_in_at = at.to_utc();
+        checkin_repo::insert_record(&site.connection(), &record).unwrap();
+        let view = client
+            .get_account_dashboard(&site.id, at.year(), at.month(), 3)
+            .unwrap();
+        let day = &view.calendar.days[at.day0() as usize];
+        assert!(day.is_checked_in);
+        assert_eq!(day.reward_amount, None);
+        assert_eq!(day.income_increment, None);
+        assert_eq!(view.calendar.month_stats.total_quota_increment, 0.);
+        let point = view
+            .trend
+            .data_points
+            .iter()
+            .find(|point| point.date == day.date)
+            .unwrap();
+        assert!(point.is_checked_in);
+        assert_eq!((point.reward_amount, point.income_increment), (0., 0.));
+        assert_eq!(redact_provider_feedback(&reward), "****");
+        assert_eq!(crate::access::display_label(&reward), "****");
+    }
+}
+
+#[tokio::test]
 async fn new_api_dashboard_keeps_quota_units_out_of_unitless_rewards() {
     use chrono::TimeZone;
     let site = Site::new().await;

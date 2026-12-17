@@ -1953,7 +1953,8 @@ fn build_daily_checkins(records: &[CheckinRecordInfo]) -> BTreeMap<NaiveDate, Da
 /// 例如 `"+10 积分" → 10.0`、`"+$2.50" → 2.50`、`"+2美元" → 2.0`、`"+1天" → 1.0`。
 fn parse_reward_amount(reward: &str) -> Option<f64> {
     let trimmed = reward.trim();
-    if trimmed.is_empty() {
+    // 旧库可能把令牌存进奖励。先排除整条，不能把其中数字提取到日历和趋势。
+    if trimmed.is_empty() || crate::access::contains_token(trimmed) {
         return None;
     }
 

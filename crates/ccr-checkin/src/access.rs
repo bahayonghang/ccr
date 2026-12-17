@@ -43,6 +43,11 @@ pub fn contains_token(text: &str) -> bool {
     if !text.contains(r#"\u"#) {
         return false;
     }
+    // 旧库的单独字段可能保留转义序列，但没有 JSON 字符串的外层引号。
+    if !text.contains('"') {
+        return serde_json::from_str::<String>(&format!("\"{text}\""))
+            .is_ok_and(|decoded| raw_token(&decoded));
+    }
     // 原串可能被回填或导出。按出现顺序解码所有键和值，不能先转成会覆盖同名字段的 Map。
     let mut rest = text;
     while let Some(start) = rest.find('"') {
