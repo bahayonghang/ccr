@@ -181,11 +181,16 @@ fn initialize_local_pool(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let pool = local_main_pool(&mut slot, path)?;
+    if GLOBAL_POOL.get().is_some() {
+        return Ok(pool);
+    }
     let conn = pool.get().map_err(|e| DbError::PoolGet(e.to_string()))?;
     migrations::run_app_migrations(&conn, home, can_decrypt)
         .map_err(|e| DbError::Migration(e.to_string()))?;
     drop(conn);
-    let _ = GLOBAL_POOL.set(pool.clone());
+    GLOBAL_POOL
+        .set(pool.clone())
+        .map_err(|_| DbError::Pool("global database pool already initialized".into()))?;
     *slot = None;
     info!("[ccr-db] database initialized");
     Ok(pool)
@@ -423,6 +428,14 @@ mod tests {
         assert_eq!(checked_out(), 2);
         drop(borrowed);
         assert_eq!(checked_out(), 1);
+        // 已发布的池再次请求时，无需写锁即可复用，不会重跑迁移。
+        let writer =
+            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+        let reused = initialize_local_pool(&path, &home, |_| panic!("no second migration"))?;
+        let other = reused.get()?;
+        assert_eq!(checked_out(), 2);
+        drop(other);
+        writer.rollback()?;
         assert_eq!(
             std::fs::read_dir(&home)?
                 .flatten()
