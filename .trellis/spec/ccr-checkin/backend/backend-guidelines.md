@@ -306,6 +306,10 @@ For check-in changes, run:
 
 ### Account writes and concurrent provider deletion
 
+For GPUI cookie enrollment (#361), validate a nonempty cookie map and optional API user before both testing and saving. Only an explicit test may call the pinned provider's identity endpoint. Compare the enrollment target before dispatch and again after the response. Use a read-only connection and the provider transport without opening a device key, merging cached sessions or running cleanup. Reject business denials, login pages, missing or mismatched user IDs, and quota-only responses. Retain only a masked ID in the editor. Back, cancellation and provider changes discard the result. A skipped test stays unverified.
+
+The writer captures the newly committed account identity against the locked provider. Offer a separate, confirmed single-account job only for that identity and an available check-in protocol. A failed check-in must leave the encrypted account intact and display the save and job outcomes separately.
+
 Manual enrollment in either desktop client and each imported account insert or overwrite verify the target provider in the same SQLite write transaction as the account write. Skipped conflicts do not move the existing account. Import receipts count each committed account individually. An account insert must affect exactly one row, including when a trigger ignores it. A stale account update cannot reassign an account to a provider deleted after an import moved it. Legacy rows already present remain readable.
 
 ### Native legacy SQLite compatibility (#363)
