@@ -99,7 +99,9 @@ fn linked_provider_risk_and_verification_stay_reachable_at_large_type(cx: &mut T
                     .contains("CDK")
             );
             for _ in 0..8 {
-                if w.find("checkin-provider-waf-0").visible() {
+                // 露出几像素时 visible() 已为真，点击中心仍可能在滚动区外。
+                let waf = w.find("checkin-provider-waf-0");
+                if waf.visible() && waf.bounds().bottom() <= page.bottom() {
                     break;
                 }
                 w.scroll(
@@ -109,6 +111,7 @@ fn linked_provider_risk_and_verification_stay_reachable_at_large_type(cx: &mut T
                 );
                 w.render_frame(cx);
             }
+            assert!(w.find("checkin-provider-waf-0").bounds().bottom() <= page.bottom());
             w.click("checkin-provider-waf-0", cx);
             w.render_frame(cx);
             assert!(w.try_find("checkin-waf-save").is_some());
