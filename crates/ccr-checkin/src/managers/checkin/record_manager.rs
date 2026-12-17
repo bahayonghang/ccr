@@ -240,13 +240,10 @@ impl Recovery {
         }
         let rows = checkin_repo::account_attempts(conn, account, start, now)?;
         // 与总览相同：完成、待确认优先，其他取最后一次，精确到同一条尝试。
-        let latest = rows.iter().rev().max_by_key(|r| {
-            match AccountDay::classify(r.status, r.error_code.as_deref()) {
-                AccountDay::Completed => 2,
-                AccountDay::PendingConfirmation => 1,
-                _ => 0,
-            }
-        });
+        let latest = rows
+            .iter()
+            .rev()
+            .max_by_key(|r| checkin_repo::attempt_status(r).day_priority());
         Ok(latest.is_some_and(|r| {
             r.id == self.record
                 && r.checked_in_at == self.at

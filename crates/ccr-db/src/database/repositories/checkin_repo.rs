@@ -342,6 +342,11 @@ fn status_text(status: CheckinStatus) -> &'static str {
     }
 }
 
+/// Classify a loaded receipt with the same rules as history and the day summary.
+pub fn attempt_status(record: &CheckinRecord) -> AttemptStatus {
+    AttemptStatus::from_storage(status_text(record.status), record.error_code.as_deref())
+}
+
 /// Apply a response only to the original unresolved attempt, preserving its timestamp.
 pub fn resolve_attempt(conn: &Connection, record: &CheckinRecord) -> rusqlite::Result<bool> {
     Ok(conn.execute(
