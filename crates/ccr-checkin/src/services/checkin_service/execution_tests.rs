@@ -15,6 +15,10 @@ struct Site {
 
 impl Site {
     async fn new() -> Self {
+        Self::with_ids(None).await
+    }
+
+    async fn with_ids(ids: Option<(&str, &str)>) -> Self {
         let root = TempDir::new().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut provider = CheckinProvider::new(
@@ -30,6 +34,11 @@ impl Site {
             .unwrap();
         let mut account =
             crate::CheckinAccount::new(provider.id.clone(), "A".into(), encrypted, "7".into());
+        if let Some((site_id, account_id)) = ids {
+            provider.id = site_id.into();
+            account.provider_id = site_id.into();
+            account.id = account_id.into();
+        }
         provider.created_at = chrono::DateTime::UNIX_EPOCH;
         account.created_at = chrono::DateTime::UNIX_EPOCH;
         let site = Self {
@@ -380,6 +389,100 @@ async fn new_api_token_is_never_a_cookie_and_replacement_preserves_other_account
         accounts.get(&site.id).unwrap().cookies_json_encrypted,
         original.cookies_json_encrypted
     );
+}
+
+#[tokio::test]
+async fn checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys() {
+    use std::io::{Read, Seek};
+
+    let site = Site::with_ids(Some((
+        "cf_clearance=private-site",
+        "session=private-account",
+    )))
+    .await;
+    let client = site.client();
+    let mut capture = tempfile::tempfile().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(capture.try_clone().unwrap())
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    let (receipt, requests) = site.execute(&client, READY, SIGNED).await;
+    assert_eq!(requests, ["GET", "POST"]);
+    assert_eq!(receipt.status, CheckinStatus::Success);
+    assert_eq!(receipt.account_id, site.id);
+
+    for body in [
+        r#"{"success":true,"session=private-key":42,"data":{"id":7,"balance":3}}"#,
+        r#"{"success":true,"private-key":42,"data":{"id":7,"quota":500000,"used_quota":0}}"#,
+        "private-malformed",
+    ] {
+        let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+            let (method, stream) = site.receive().await;
+            assert_eq!(method, "GET");
+            reply(stream, body).await;
+        });
+        if body.starts_with('{') {
+            assert_eq!(result.unwrap().account_id, site.id);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    drop(guard);
+    let db = site.connection();
+    let account = checkin_repo::get_account_by_id(&db, &site.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(account.provider_id, site.provider.id);
+    assert_eq!(
+        checkin_repo::get_latest_balance(&db, &site.id)
+            .unwrap()
+            .unwrap()
+            .account_id,
+        site.id
+    );
+    capture.rewind().unwrap();
+    let mut logs = String::new();
+    capture.read_to_string(&mut logs).unwrap();
+    for event in [
+        "签到响应已接收",
+        "余额响应已接收",
+        "余额响应不是合法 JSON",
+        "Inserted balance snapshot",
+    ] {
+        assert!(logs.contains(event), "missing event {event}");
+    }
+    for secret in [
+        "private-account",
+        "private-site",
+        "private-key",
+        "private-malformed",
+        "synthetic-credential",
+    ] {
+        assert!(!logs.contains(secret), "sensitive field in trace");
+    }
+}
+
+#[tokio::test]
+async fn missing_balance_error_never_echoes_provider_field_names() {
+    let site = Site::new().await;
+    let client = site.client();
+    for key in ["session=private-key", "WAF", "cookie"] {
+        let body = serde_json::json!({"success":true,"data":{(key):1}}).to_string();
+        let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+            let (method, stream) = site.receive().await;
+            assert_eq!(method, "GET");
+            reply(stream, &body).await;
+        });
+        let error = result.unwrap_err();
+        assert_eq!(error.error_code(), "api_error", "field: {key}");
+        let message = error.to_string();
+        assert!(message.contains("quota/used_quota/balance"));
+        assert!(!message.contains(key));
+        assert!(!message.contains("private-key"));
+    }
 }
 
 #[tokio::test]

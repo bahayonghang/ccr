@@ -174,6 +174,14 @@ mod tests {
     }
 
     #[test]
+    fn missing_balance_fields_map_to_api_error() {
+        let error = CheckinServiceError::Api(
+            "无法解析余额响应，缺少 quota/used_quota/balance 字段。".into(),
+        );
+        assert_eq!(error.error_code(), "api_error");
+    }
+
+    #[test]
     fn api_waf_keywords_map_to_waf_blocked() {
         for msg in [
             "WAF challenge",

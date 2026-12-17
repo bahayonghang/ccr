@@ -128,6 +128,14 @@ impl CheckinView {
         let Some(pending) = &self.confirmation else {
             return div().into_any_element();
         };
+        let mut notice = pending.notice.clone();
+        let mut pages = None;
+        if let Operation::Job(job) = &pending.operation {
+            let (names, navigation) = self.preview_targets(job, cx);
+            notice.push('\n');
+            notice.push_str(&names);
+            pages = navigation;
+        }
         let (id, label) = match pending.operation {
             Operation::Extended(ExtendedCommand::Change(
                 crate::runtime::checkin::AccountChange::Delete,
@@ -150,7 +158,7 @@ impl CheckinView {
             .id("checkin-confirmation")
             .test_support()
             .role(gpui_kit::Role::Group)
-            .aria_label(pending.notice.clone())
+            .aria_label(notice.clone())
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.finish_confirmation(false, cx);
@@ -160,7 +168,8 @@ impl CheckinView {
             .flex()
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
-            .child(pending.notice.clone())
+            .child(notice)
+            .children(pages)
             .child(
                 div()
                     .flex()

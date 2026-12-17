@@ -9,7 +9,8 @@ mod jobs;
 mod transfer;
 pub use credentials::{AccountCredentials, Enrollment};
 pub use jobs::{
-    AccountJob, JobAction, JobItem, JobReport, JobScope, JobStatus, JobTarget, MAX_JOB_TARGETS,
+    AccountJob, BalanceRefresh, JobAction, JobCounts, JobItem, JobReport, JobScope, JobStatus,
+    JobTarget, MAX_JOB_TARGETS,
 };
 #[path = "extended.rs"]
 mod extended;
