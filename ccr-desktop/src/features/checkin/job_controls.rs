@@ -135,6 +135,18 @@ fn interleaved_pause_and_empty_balance_cycle_refresh_the_saved_deadline(cx: &mut
         .block_on(services.balance_tick(key))
         .unwrap();
     assert!(services.checkin_operation_state().background_job.is_none());
+    // 尚未消费后台完成事件时，切页和打开工具会先同步最新操作状态。
+    cx.update_window(h, |_, w, cx| {
+        for tab in [
+            "checkin-tab-accounts",
+            "checkin-tab-transfer",
+            "checkin-tab-overview",
+        ] {
+            w.click(tab, cx);
+            w.render_frame(cx);
+        }
+    })
+    .unwrap();
     wait(cx, h, |w| {
         w.try_find("balance-schedule")
             .is_some_and(|b| b.label().unwrap().contains("Next"))
@@ -237,6 +249,14 @@ fn interleaved_checkin_and_sampling_keep_manual_confirmation_and_all_reports(
     });
     click_control(cx, h, confirm);
     executor.block_on(services.wait_checkin_idle()).unwrap();
+    navigate(cx, "checkin-tab-accounts");
+    navigate(cx, "checkin-tab-overview");
+    wait(cx, h, |w| {
+        w.try_find("checkin-balance-summary")
+            .is_some_and(|b| b.label().unwrap().contains("Today 1/1"))
+            && w.try_find("balance-schedule")
+                .is_some_and(|b| b.label().unwrap().contains("Next"))
+    });
     navigate(cx, "nav-usage");
     navigate(cx, "nav-checkin");
     wait(cx, h, |w| w.try_find("job-report-manual").is_some());

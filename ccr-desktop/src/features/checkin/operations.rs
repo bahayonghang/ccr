@@ -273,15 +273,17 @@ impl CheckinView {
         if let Some(action) = self.operation.running_background_action() {
             self.job_panel.select_report(Some(action));
         }
-        let mut consumed = self.operation.foreground_revision;
+        // 切页和打开工具会同步操作状态。只有观察者真正处理完成事件后才能推进这两个版本。
+        let mut foreground_seen = self.operation.foreground_revision;
+        let mut background_seen = self.operation.background_revision;
         self.observation = Some(cx.spawn(async move |weak, cx| {
             while updates.changed().await.is_ok() {
                 let state = updates.borrow_and_update().clone();
                 if weak
                     .update(cx, |this, cx| {
-                        let foreground = consumed != state.foreground_revision;
-                        let refresh = foreground
-                            || this.operation.background_revision != state.background_revision;
+                        let foreground = foreground_seen != state.foreground_revision;
+                        let refresh = foreground || background_seen != state.background_revision;
+                        background_seen = state.background_revision;
                         // 每轮只自动切换一次，后续进度不能打断用户查阅另一份回执。
                         if let Some(action) = state.running_background_action()
                             && this.operation.running_background_action() != Some(action)
@@ -290,7 +292,7 @@ impl CheckinView {
                         }
                         // watch 可合并多次更新。只消费一次前台回执，后台进度不能重复关闭编辑器。
                         if foreground {
-                            consumed = state.foreground_revision;
+                            foreground_seen = state.foreground_revision;
                             this.record_first_checkin(&state);
                             if this.enrolling() {
                                 this.finish_enrollment(&state);
