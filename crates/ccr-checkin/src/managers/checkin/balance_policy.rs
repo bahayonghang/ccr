@@ -2,7 +2,7 @@
 use super::{account_manager::AccountIdentity, with_writer};
 use crate::{
     BalanceSnapshot, CheckinAccount, CheckinProvider,
-    overview::{FRESH_FOR, known_unit, usable},
+    overview::{FRESH_FOR, quota_unit, usable, verified_unit},
 };
 use ccr_db::database::{
     DbAccess,
@@ -21,6 +21,7 @@ pub fn recent(saved: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Policy {
+    quotas: HashMap<String, String>,
     limits: BTreeMap<String, BTreeMap<String, f64>>,
     low: HashMap<String, DateTime<Utc>>,
 }
@@ -65,6 +66,14 @@ impl Policy {
         let mut result = Self::default();
         let accounts: HashMap<_, _> = accounts.iter().map(|a| (&a.id, a)).collect();
         let sites: HashMap<_, _> = sites.iter().map(|p| (&p.id, p)).collect();
+        // 只从当前账户的可信站点构造额度单位。输入框或历史样本中的同名字符串不能授权别站。
+        for account in accounts.values() {
+            if let Some(site) = sites.get(&account.provider_id)
+                && let Some(unit) = quota_unit(account, site)
+            {
+                result.quotas.insert(account.id.clone(), unit);
+            }
+        }
         for limit in store::limits(conn, None)? {
             let Some(account) = accounts.get(&limit.account) else {
                 continue;
@@ -72,7 +81,8 @@ impl Policy {
             let Some(site) = sites.get(&account.provider_id) else {
                 continue;
             };
-            if !valid(&limit.unit, limit.amount)
+            let quota = result.quotas.get(&limit.account).map(String::as_str);
+            if !valid(&limit.unit, limit.amount, quota)
                 || threshold_owner(account, site).as_ref() != Some(&limit.identity)
             {
                 continue;
@@ -84,7 +94,7 @@ impl Policy {
                 .insert(limit.unit.clone(), limit.amount);
             if let Some(Some(sample)) = balances.get(&limit.account)
                 && limit.sample.as_ref() == Some(&sample.id)
-                && known_unit(&sample.currency) == Some(limit.unit.as_str())
+                && verified_unit(&sample.currency, quota) == Some(limit.unit.as_str())
                 && usable(sample)
                 && sample.remaining_quota < limit.amount
                 && (Duration::zero()..=FRESH_FOR).contains(&(now - sample.recorded_at))
@@ -118,7 +128,11 @@ impl Policy {
             .get(id)
             .and_then(|limits| limits.get(unit))
             .copied();
-        if !valid(unit, amount.or(prior)?) {
+        if !valid(
+            unit,
+            amount.or(prior)?,
+            self.quotas.get(id).map(String::as_str),
+        ) {
             return None;
         }
         Some(ThresholdEdit {
@@ -131,8 +145,8 @@ impl Policy {
     }
 }
 
-fn valid(unit: &str, amount: f64) -> bool {
-    known_unit(unit) == Some(unit) && amount.is_finite() && amount > 0.
+fn valid(unit: &str, amount: f64, quota: Option<&str>) -> bool {
+    verified_unit(unit, quota) == Some(unit) && amount.is_finite() && amount > 0.
 }
 
 impl ThresholdEdit {
@@ -148,6 +162,10 @@ impl ThresholdEdit {
                 })?;
             let site = checkin_repo::get_provider_by_id(tx, &account.provider_id)?
                 .ok_or(Error::Conflict)?;
+            if verified_unit(&self.unit, quota_unit(&account, &site).as_deref()) != Some(&self.unit)
+            {
+                return Err(Error::Conflict);
+            }
             let identity = threshold_owner(&account, &site).ok_or(Error::Conflict)?;
             let prior = store::limits(tx, Some(&self.account))?
                 .into_iter()
@@ -181,20 +199,22 @@ pub(super) fn observe(
     sample: &BalanceSnapshot,
 ) -> Result<Vec<store::Limit>, Error> {
     let mut limits = store::limits(tx, Some(&account.id))?;
-    let Some(unit) = known_unit(&sample.currency) else {
+    if limits.is_empty() {
+        return Ok(limits);
+    }
+    let Some(site) = checkin_repo::get_provider_by_id(tx, &account.provider_id)? else {
+        return Ok(limits);
+    };
+    let quota = quota_unit(account, &site);
+    let Some(unit) = verified_unit(&sample.currency, quota.as_deref()) else {
         return Ok(limits);
     };
     let Some(limit) = limits.iter_mut().find(|l| l.unit == unit) else {
         return Ok(limits);
     };
-    let site = checkin_repo::get_provider_by_id(tx, &account.provider_id)?;
     if !usable(sample)
-        || !valid(unit, limit.amount)
-        || site
-            .as_ref()
-            .and_then(|site| threshold_owner(account, site))
-            .as_ref()
-            != Some(&limit.identity)
+        || !valid(unit, limit.amount, quota.as_deref())
+        || threshold_owner(account, &site).as_ref() != Some(&limit.identity)
     {
         return Ok(limits);
     }

@@ -894,6 +894,76 @@ async fn unpinned_balance_rejects_an_account_replaced_while_the_request_was_in_f
 }
 
 #[tokio::test]
+async fn new_api_threshold_uses_the_bound_site_and_the_unrounded_sample() {
+    use crate::balance_policy::Policy;
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let db = site.connection();
+    let accounts = checkin_repo::get_all_accounts(&db).unwrap();
+    let token = accounts.iter().find(|a| a.id == id).unwrap();
+    let cookie = accounts.iter().find(|a| a.id == site.id).unwrap();
+    let policy = Policy::read(
+        &db,
+        chrono::Utc::now(),
+        &accounts,
+        std::slice::from_ref(&site.provider),
+        &HashMap::new(),
+    )
+    .unwrap();
+    let identity = AccountIdentity::capture(token, Some(&site.provider));
+    let unit = format!("quota · {}", site.provider.base_url);
+    for invalid in [
+        "quota · https://foreign.invalid",
+        "quota · https://name:pass@site.invalid",
+        "quota · https://site.invalid/page",
+    ] {
+        assert!(
+            policy
+                .threshold(&id, &identity, invalid, Some(1.))
+                .is_none()
+        );
+    }
+    let cookie_identity = AccountIdentity::capture(cookie, Some(&site.provider));
+    assert!(
+        policy
+            .threshold(&site.id, &cookie_identity, &unit, Some(1.))
+            .is_none()
+    );
+    policy
+        .threshold(&id, &identity, &unit, Some(100.001))
+        .unwrap()
+        .save(&client.db)
+        .unwrap();
+    let sample = site
+        .exchange(client.query_balance(&id), &[ME])
+        .await
+        .unwrap();
+    assert_eq!((sample.remaining_quota, sample.used_quota), (100., 22.));
+    let now = sample.recorded_at;
+    let samples = HashMap::from([(id.clone(), Some(sample.clone()))]);
+    let read = |provider: &CheckinProvider| {
+        Policy::read(
+            &db,
+            now,
+            &accounts,
+            std::slice::from_ref(provider),
+            &samples,
+        )
+        .unwrap()
+    };
+    let armed = read(&site.provider);
+    assert_eq!(armed.low_since(&id), Some(now));
+    assert_eq!(armed.limits(&id).next(), Some((&unit, &100.001)));
+    let mut moved = site.provider.clone();
+    moved.base_url = "https://foreign.invalid".into();
+    assert!(read(&moved).limits(&id).next().is_none());
+    assert!(read(&moved).low_since(&id).is_none());
+    let remove = armed.threshold(&id, &identity, &unit, None).unwrap();
+    checkin_repo::update_provider(&db, &moved).unwrap();
+    assert!(remove.save(&client.db).is_err());
+}
+
+#[tokio::test]
 async fn balance_limits_compare_unrounded_quota_on_both_sides_of_a_cent() {
     for (quota, threshold, expected, low) in [
         (499_999, 1., 0.999_998, true),

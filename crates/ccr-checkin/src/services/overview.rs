@@ -73,13 +73,13 @@ pub fn known_unit(s: &str) -> Option<&str> {
     }
 }
 
-fn quota_unit(account: &CheckinAccount, site: &CheckinProvider) -> Option<String> {
+pub(crate) fn quota_unit(account: &CheckinAccount, site: &CheckinProvider) -> Option<String> {
     (crate::access::uses_token(account) && crate::access::supported(site))
         .then(|| crate::access::quota_unit(site))
 }
 
 // 旧库和普通站点响应可能写入任意单位，只有绑定站点与账户类型都相符才确认原始额度。
-fn verified_unit<'a>(unit: &'a str, quota: Option<&str>) -> Option<&'a str> {
+pub(crate) fn verified_unit<'a>(unit: &'a str, quota: Option<&str>) -> Option<&'a str> {
     known_unit(unit).or_else(|| (quota == Some(unit.trim())).then_some(unit.trim()))
 }
 
