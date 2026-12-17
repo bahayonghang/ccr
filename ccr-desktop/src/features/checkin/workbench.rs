@@ -421,6 +421,7 @@ impl CheckinView {
             let overview = (self.tab == CheckinTab::Overview).then_some(&self.dashboard);
             body = body.child(balances::summary(data, overview, cx));
         }
+        body = body.children(self.deferred_notice(cx));
         body = body.child(self.tabs(
             window.viewport_size().width < theme::data_row_height(1180., cx),
             cx,

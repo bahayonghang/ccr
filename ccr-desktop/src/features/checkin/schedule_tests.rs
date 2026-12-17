@@ -1,6 +1,297 @@
 use super::*;
 
 #[gpui_kit::test]
+fn checkin_notifications_channel_fallback_and_activation(cx: &mut TestAppContext) {
+    use crate::shell::notifications::{Channel, Delivery, Open};
+    use ccr_checkin::notifications::Settings;
+    use chrono::{Local, TimeZone};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    struct Fake {
+        outcomes: std::collections::VecDeque<Delivery>,
+        opened: Rc<RefCell<Option<Open>>>,
+    }
+    impl Channel for Fake {
+        fn request(&mut self, title: &str, body: &str, open: Open) -> Delivery {
+            assert_eq!(title, "CCR · Check-ins");
+            assert_eq!(body, "Daily summary available. Open CCR for details.");
+            let status = self.outcomes.pop_front().unwrap();
+            if status == Delivery::Requested {
+                self.opened.replace(Some(open));
+            }
+            status
+        }
+    }
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let service = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let db = database::create_pool(&root.path().join("checkin.db"), None).unwrap();
+    let start = Local
+        .with_ymd_and_hms(2099, 1, 5, 23, 59, 30)
+        .earliest()
+        .unwrap();
+    service.set_checkin_at(start);
+    for n in 0..6 {
+        let mut row = ccr_checkin::CheckinRecord::success(
+            "measured".into(),
+            Some("Cookie: session=private".into()),
+            Some("328.13 USD".into()),
+        );
+        row.checked_in_at = (start + chrono::Duration::days(n)).to_utc();
+        checkin_repo::insert_record(&db.get().unwrap(), &row).unwrap();
+    }
+    Settings::default()
+        .save(
+            &database::DbAccess::Pool(db),
+            Settings {
+                system: true,
+                daily: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let opened = Rc::new(RefCell::new(None));
+    let (h, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            cx.new(|cx| Shell::new_with_preferences(service.clone(), Ok(Default::default()), w, cx))
+        })
+        .unwrap()
+    });
+    cx.update_window(h, |_, w, cx| {
+        shell.update(cx, |this, _| {
+            this.set_notice_channel(Box::new(Fake {
+                outcomes: [
+                    Delivery::Denied,
+                    Delivery::Unavailable,
+                    Delivery::Failed,
+                    Delivery::Requested,
+                    Delivery::Requested,
+                    Delivery::Requested,
+                ]
+                .into(),
+                opened: opened.clone(),
+            }))
+        });
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    cx.update_window(h, |_, w, cx| w.click("checkin-tab-schedule", cx))
+        .unwrap();
+    wait(cx, h, |w| w.try_find("notice-daily").is_some());
+    for (n, status) in [
+        "Permission denied",
+        "Unavailable",
+        "Request failed",
+        "Requested · delivery unverified",
+        "Requested · delivery unverified",
+        "Requested · delivery unverified",
+    ]
+    .iter()
+    .enumerate()
+    {
+        service.set_checkin_at(start + chrono::Duration::days(n as i64 + 1));
+        cx.executor().advance_clock(Duration::from_secs(61));
+        let date = format!("2099-01-{:02}", 5 + n);
+        wait(cx, h, |w| {
+            labels(w).contains(status) && labels(w).contains(&date)
+        });
+        if n < 3 {
+            continue;
+        }
+        cx.update_window(h, |_, w, cx| {
+            w.click(
+                if n == 3 {
+                    "nav-settings"
+                } else {
+                    "checkin-tab-transfer"
+                },
+                cx,
+            );
+            w.render_frame(cx);
+            if n == 5 {
+                w.click("checkin-transfer-path", cx);
+                w.input("x", cx);
+            }
+        })
+        .unwrap();
+        opened.borrow_mut().take().unwrap().activate();
+        if n == 5 {
+            wait(cx, h, |w| {
+                w.try_find("checkin-transfer-path").is_some()
+                    && labels(w).contains("Finish editing")
+            });
+            cx.update_window(h, |_, w, cx| {
+                w.click("checkin-transfer-path", cx);
+                w.press("ctrl-a", cx);
+                w.press("backspace", cx);
+            })
+            .unwrap();
+            wait(cx, h, |w| labels(w).contains("Open pending message"));
+            cx.update_window(h, |_, w, cx| w.click("notice-pending", cx))
+                .unwrap();
+        }
+        wait(cx, h, |w| {
+            w.try_find("notice-result-0").is_some() && labels(w).contains(&date)
+        });
+        cx.update_window(h, |_, w, cx| w.click("notice-back", cx))
+            .unwrap();
+        wait(cx, h, |w| w.try_find("notice-daily").is_some());
+    }
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn checkin_notifications_settings_daily_timer_and_stable_account_navigation(
+    cx: &mut TestAppContext,
+) {
+    use ccr_checkin::{
+        account_manager::AccountIdentity,
+        notifications::{Event, Item, Kind, ResultKind, new_receipt},
+    };
+    use chrono::{Local, TimeZone};
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let service = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let before = Local
+        .with_ymd_and_hms(2099, 1, 5, 23, 59, 30)
+        .earliest()
+        .unwrap();
+    service.set_checkin_at(before);
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute("UPDATE checkin_accounts SET name='Duplicate'", [])
+        .unwrap();
+    let mut record =
+        ccr_checkin::CheckinRecord::success("measured".into(), None, Some("4 USD".into()));
+    record.checked_in_at = before.to_utc();
+    checkin_repo::insert_record(&db, &record).unwrap();
+    for (name, amount) in [("first", 3), ("second", 6)] {
+        let origin = format!("https://{name}.invalid");
+        let provider = CheckinProvider::new(name.into(), origin.clone());
+        checkin_repo::insert_provider(&db, &provider).unwrap();
+        let account = CheckinAccount::new(
+            provider.id,
+            name.into(),
+            "!new-api-pat-v1:fixture".into(),
+            String::new(),
+        );
+        checkin_repo::insert_account(&db, &account).unwrap();
+        let mut earned = ccr_checkin::CheckinRecord::success(
+            account.id,
+            None,
+            Some(format!("{amount} quota · {origin}")),
+        );
+        earned.checked_in_at = before.to_utc();
+        checkin_repo::insert_record(&db, &earned).unwrap();
+    }
+    let measured = checkin_repo::get_account_by_id(&db, "measured")
+        .unwrap()
+        .unwrap();
+    let site = checkin_repo::get_provider_by_id(&db, &measured.provider_id)
+        .unwrap()
+        .unwrap();
+    let original = AccountIdentity::capture(&measured, Some(&site));
+    let pool = database::create_pool(&root.path().join("checkin.db"), None).unwrap();
+    Event {
+        id: new_receipt(),
+        at: before.to_utc(),
+        kind: Kind::ManualCheckin,
+        summary: None,
+        items: vec![Item::new(&original, ResultKind::Completed, false)],
+    }
+    .record(&database::DbAccess::Pool(pool))
+    .unwrap();
+    db.execute(
+        "INSERT INTO checkin_inbox(id,body) VALUES ('damaged','private-invalid-receipt')",
+        [],
+    )
+    .unwrap();
+    let h = open_services(cx, service.clone(), 1280., 1400.);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+        })
+        .unwrap();
+    };
+    click(cx, "nav-checkin");
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    click(cx, "checkin-tab-schedule");
+    wait(cx, h, |w| w.try_find("schedule-toggle").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("notice-damaged").is_some());
+        assert!(w.try_find("notice-read-0").is_some());
+        assert!(!labels(w).contains("private-invalid-receipt"));
+    })
+    .unwrap();
+    click(cx, "notice-daily");
+    wait(cx, h, |w| labels(w).contains("Daily summary · On"));
+    click(cx, "notice-system");
+    wait(cx, h, |w| {
+        labels(w).contains("System notifications · On") && labels(w).contains("Unavailable")
+    });
+    click(cx, "notice-failures");
+    wait(cx, h, |w| labels(w).contains("Failures only · On"));
+    click(cx, "notice-exceptions");
+    wait(cx, h, |w| labels(w).contains("Exception alerts · On"));
+    click(cx, "notice-system");
+    wait(cx, h, |w| labels(w).contains("System notifications · Off"));
+    assert!(
+        !ccr_checkin::notifications::Settings::read(&db)
+            .unwrap()
+            .system
+    );
+    service.set_checkin_at(before + chrono::Duration::minutes(1));
+    cx.executor().advance_clock(Duration::from_secs(61));
+    wait(cx, h, |w| {
+        labels(w).contains("2099-01-05") && labels(w).contains("4 USD")
+    });
+    let verify_rewards = |cx: &mut TestAppContext| {
+        cx.update_window(h, |_, w, _| {
+            let label = labels(w);
+            assert!(label.contains("3 quota · https://first.invalid"));
+            assert!(label.contains("6 quota · https://second.invalid"));
+            assert!(label.contains("4 USD"));
+            assert!(!label.contains("private-invalid-receipt"));
+        })
+        .unwrap();
+    };
+    verify_rewards(cx);
+    click(cx, "notice-read-0");
+    // 无凭据绑定的旧签到行只读，任务回执仍可按原身份定位同名账户。
+    wait(cx, h, |w| {
+        labels(w).contains("Account missing or changed") && w.try_find("notice-account-0").is_none()
+    });
+    verify_rewards(cx);
+    click(cx, "notice-back");
+    wait(cx, h, |w| w.try_find("notice-read-1").is_some());
+    click(cx, "notice-read-1");
+    wait(cx, h, |w| w.try_find("notice-account-0").is_some());
+    click(cx, "notice-account-0");
+    wait(cx, h, |w| {
+        w.try_find("checkin-detail").is_some() && labels(w).contains("7.5 USD")
+    });
+    click(cx, "checkin-back");
+    wait(cx, h, |w| w.try_find("notice-account-0").is_some());
+    db.execute(
+        "UPDATE checkin_accounts SET created_at='2099-01-06T00:00:00Z' WHERE id='measured'",
+        [],
+    )
+    .unwrap();
+    click(cx, "notice-account-0");
+    wait(cx, h, |w| labels(w).contains("Account missing or changed"));
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn midnight_while_off_or_paused_only_updates_the_visible_preview(cx: &mut TestAppContext) {
     midnight_preview(cx, ScheduleMode::Off);
     midnight_preview(cx, ScheduleMode::Paused);

@@ -12,6 +12,7 @@ mod font_picker;
 pub(crate) mod lifecycle;
 pub(super) mod nav_indicator;
 mod navigation_guard;
+pub(crate) mod notifications;
 pub(crate) mod page_header;
 mod platform_navigation;
 mod preferences;
@@ -139,6 +140,7 @@ pub struct Shell {
     typography: crate::runtime::preferences::TypographyPreferences,
     close_guard: close::CloseGuard,
     lifecycle: lifecycle::Lifecycle,
+    notifications: notifications::Notifications,
     preferences_requests: crate::runtime::preferences::PreferencesRequests,
     preferences_task: Option<gpui_kit::Task<()>>,
     preferences_busy: bool,
@@ -369,6 +371,7 @@ impl Shell {
             typography: Default::default(),
             close_guard,
             lifecycle: lifecycle::Lifecycle::new(&services, window, cx),
+            notifications: notifications::Notifications::new(&services, window, cx),
             preferences_requests: crate::runtime::preferences::PreferencesRequests::new(&services),
             preferences_task: None,
             preferences_busy: false,

@@ -13,6 +13,7 @@ pub(super) struct Decision {
 }
 impl Shell {
     fn cancel_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.notifications.pending = None;
         if let Some(decision) = self.navigation_decision.take()
             && let Some(focus) = decision.return_focus
         {
@@ -109,6 +110,13 @@ impl Shell {
                                         return;
                                     }
                                     this.go(decision.destination, decision.lens, window, cx);
+                                    if let Some((generation, id)) =
+                                        this.notifications.pending.take()
+                                        && generation == decision.generation
+                                        && decision.destination == Destination::Checkin
+                                    {
+                                        this.show_message(id, window, cx);
+                                    }
                                 }
                             })),
                         false,

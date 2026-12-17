@@ -38,6 +38,15 @@ struct PreviewRead {
     picking: bool,
 }
 
+impl ExtendedUi {
+    pub(super) fn has_transfer_draft(&self, cx: &App) -> bool {
+        self.pending.is_some()
+            || self.preview.request.is_some()
+            || self.preview.session.is_some()
+            || !self.path.read(cx).value().is_empty()
+    }
+}
+
 impl CheckinView {
     pub(super) fn open_provider_verification(
         &mut self,

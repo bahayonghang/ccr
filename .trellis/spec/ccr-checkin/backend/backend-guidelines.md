@@ -150,6 +150,14 @@ confirmation paging on each new job. Limit Run now to 1,000 participants and
 split larger automatic runs into batches. Verify with
 `execution_tests.rs` and the desktop runtime and view `schedule_tests.rs`.
 
+## Check-in notifications (#374)
+
+Use the overview's verified rewards when closing the day. Preserve each New API origin as a separate quota unit. Revalidate stored units with `overview::projected_unit` on inbox read and display. Isolate receipts containing malformed origins without disclosing the raw values.
+
+Only a newly claimed submission may trigger an unconfirmed alert. Later verification runs retain individual receipts. Bind preflight records to the same identity as submitted attempts. Preserve aggregate results but withhold daily account links unless every included attempt verifies against the current identity. A balance observation alone cannot trigger a check-in summary.
+
+Use `notifications` for opt-in policy and durable local receipts. Bind account actions to the reviewed identity digest. Store classifications separately from follow-up balance failures and never copy raw provider text into notifications. Reuse `balance_policy::Policy::low_since` and the last instant of the prior local date in `Overview` for episodes and daily totals. Only known explicit rewards count. The desktop may receive one fixed message category and an opaque routing key after commit. A request does not confirm delivery. A missed request is not replayed on restart.
+
 ## Native attempt history (#367)
 
 - Use `record_manager::history_page` for GPUI record browsing. Apply the same provider redaction before keyword matching and display, including account and provider names in the detail and repair editor. Use `AttemptStatus` for filters, rows and the daily summary of enabled accounts on enabled sites supporting check-in. Unknown persisted states and uncertain failure codes remain unconfirmed. Keep the existing four-state Tauri wire model unchanged.

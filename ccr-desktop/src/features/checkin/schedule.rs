@@ -11,7 +11,9 @@ use gpui_kit::{
 
 mod controls;
 mod editor;
+mod notifications;
 pub(super) use editor::Draft;
+pub(super) use notifications::Notices;
 
 fn time(minutes: u16) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
@@ -176,7 +178,7 @@ impl CheckinView {
     }
 
     pub(super) fn schedule_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        match self.current_preview() {
+        let plan = match self.current_preview() {
             Some(plan) => self.show_plan(&plan, window, cx).into_any_element(),
             None => operations::warning(
                 "schedule-unavailable",
@@ -186,7 +188,16 @@ impl CheckinView {
                     "策略或签到流水读取失败，请重读本机数据。",
                 ),
             ),
-        }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SECTION_GAP))
+            .child(plan)
+            .when(self.schedule_draft.is_none(), |view| {
+                view.child(self.notification_panel(cx))
+            })
+            .into_any_element()
     }
 
     fn show_plan(&self, plan: &Preview, window: &Window, cx: &mut Context<Self>) -> Div {

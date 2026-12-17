@@ -5,6 +5,249 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[path = "schedule_tests.rs"]
 mod schedule_tests;
 
+#[test]
+fn checkin_notifications_daily_requires_the_original_attempt_identity() {
+    use ccr_checkin::notifications::{Kind, Settings};
+    for changed in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = RuntimeOwner::new().unwrap();
+        let network = tokio::runtime::Runtime::new().unwrap();
+        let services =
+            Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+        let mut calls = queued_sites(&services, &network, 1, 1);
+        let initial = data(&services).accounts.remove(0);
+        let prefs = Settings {
+            daily: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            run(
+                &services,
+                Operation::Notifications(Settings::default(), prefs),
+                10
+            )
+            .result,
+            Some(Ok(Outcome::Saved))
+        );
+        let job = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
+        services
+            .start_checkin(key(11), Operation::Job(job))
+            .unwrap();
+        network.block_on(async {
+            for (method, body) in [
+                ("GET ", r#"{"success":true,"data":{"id":1}}"#),
+                ("POST ", r#"{"success":true,"data":{"reward":"1 USD"}}"#),
+                ("GET ", r#"{"success":true,"data":{"id":1,"balance":5}}"#),
+            ] {
+                let (_, headers, stream) = request(&mut calls).await;
+                assert!(headers.starts_with(method));
+                reply(stream, body).await;
+            }
+            terminal(&services).await;
+        });
+        if changed {
+            let edit = UpdateAccountRequest {
+                name: None,
+                cookies_json: Some(Secret::new(r#"{"session":"other-user"}"#)),
+                api_user: Some("42".into()),
+                enabled: None,
+                extra_config: None,
+            };
+            services
+                .checkin_operations
+                .storage(&services.source)
+                .unwrap()
+                .accounts()
+                .update(&initial.id, edit)
+                .unwrap();
+        }
+        let day = data(&services).inbox.unwrap().events[0]
+            .at
+            .with_timezone(&chrono::Local);
+        services.set_checkin_at(day + chrono::Days::new(1));
+        network.block_on(services.daily_tick(key(13))).unwrap();
+        let current = data(&services);
+        let daily = &current.inbox.as_ref().unwrap().events[0];
+        assert_eq!(daily.kind, Kind::Daily);
+        assert_eq!(daily.summary.as_ref().unwrap().completed, 1);
+        assert_eq!(
+            daily.items[0].matches(&current.accounts[0].version.identity),
+            !changed
+        );
+        runtime.shutdown();
+    }
+}
+
+#[test]
+fn checkin_notifications_rechecking_the_same_submission_keeps_receipts_but_never_realerts() {
+    use ccr_checkin::notifications::{Message, ResultKind, Settings};
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let session =
+        || Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let services = session();
+    let mut calls = queued_sites(&services, &network, 1, 1);
+    let prefs = Settings {
+        system: true,
+        exceptions: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        run(
+            &services,
+            Operation::Notifications(Settings::default(), prefs),
+            10
+        )
+        .result,
+        Some(Ok(Outcome::Saved))
+    );
+    for n in 0..3 {
+        let current = session();
+        let mut sent = current.subscribe_notifications();
+        let job = plan(&current, JobAction::Checkin, JobScope::AllEnabled);
+        current
+            .start_checkin(key(20 + n), Operation::Job(job))
+            .unwrap();
+        network.block_on(async {
+            let (_, method, probe) = request(&mut calls).await;
+            assert!(method.starts_with("GET "));
+            reply(probe, r#"{"success":true,"data":{"id":1}}"#).await;
+            if n == 0 {
+                let (_, method, post) = request(&mut calls).await;
+                assert!(method.starts_with("POST "));
+                reply(post, r#"{"unexpected":"unknown result"}"#).await;
+            }
+            assert_eq!(terminal(&current).await.counts().pending, 1);
+        });
+        if n == 0 {
+            assert_eq!(sent.try_recv().unwrap().message, Message::Unconfirmed);
+        }
+        assert!(
+            sent.try_recv().is_err(),
+            "duplicate alert at verification {n}"
+        );
+        assert!(calls.try_recv().is_err());
+    }
+    let inbox = data(&session()).inbox.unwrap();
+    assert_eq!(inbox.events.len(), 3);
+    assert!(
+        inbox
+            .events
+            .iter()
+            .all(|e| e.items[0].result == ResultKind::Unconfirmed)
+    );
+    runtime.shutdown();
+}
+
+#[test]
+fn checkin_notifications_midnight_closes_the_prior_local_day_once_across_restart() {
+    use ccr_checkin::notifications::{Kind, Message, Settings};
+    use chrono::{Local, TimeZone};
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let mut calls = queued_sites(&services, &network, 1, 2);
+    let accounts = data(&services).accounts;
+    let today = Local
+        .with_ymd_and_hms(2099, 1, 5, 0, 0, 0)
+        .earliest()
+        .unwrap();
+    let before = today - chrono::Duration::seconds(1);
+    services.set_checkin_at(before);
+    let mut sent = services.subscribe_notifications();
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    for (index, at, amount, already) in [
+        (0, before, "4 USD", false),
+        (0, before, "8 USD", true),
+        (1, before, "7 CNY", false),
+        (1, today, "11 CNY", false),
+    ] {
+        let mut record =
+            CheckinRecord::success(accounts[index].id.clone(), None, Some(amount.into()));
+        if already {
+            record.status = CheckinStatus::AlreadyCheckedIn;
+        }
+        record.checked_in_at = at.to_utc();
+        checkin_repo::insert_record(&db, &record).unwrap();
+    }
+    let next = Settings {
+        system: true,
+        daily: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        run(
+            &services,
+            Operation::Notifications(Settings::default(), next),
+            41
+        )
+        .result,
+        Some(Ok(Outcome::Saved))
+    );
+    network.block_on(services.daily_tick(key(42))).unwrap();
+    assert!(sent.try_recv().is_err());
+    services.set_checkin_at(today);
+    network.block_on(services.daily_tick(key(43))).unwrap();
+    let message = sent.try_recv().unwrap();
+    assert_eq!(message.message, Message::Daily);
+    let restart =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    restart.set_checkin_at(today);
+    let mut again = restart.subscribe_notifications();
+    network.block_on(restart.daily_tick(key(44))).unwrap();
+    assert!(again.try_recv().is_err());
+    let inbox = data(&restart).inbox.unwrap();
+    assert_eq!(inbox.events.len(), 1);
+    let summary = &inbox.events[0];
+    assert_eq!(summary.kind, Kind::Daily);
+    assert_eq!(summary.id, message.id);
+    let day = summary.summary.as_ref().unwrap();
+    assert_eq!(day.date, before.date_naive());
+    assert_eq!((day.completed, day.targets), (2, 2));
+    assert_eq!(day.rewards["USD"], 4.);
+    assert_eq!(day.rewards["CNY"], 7.);
+    assert!(calls.try_recv().is_err());
+    runtime.shutdown();
+}
+
+#[test]
+fn checkin_notifications_retain_a_single_redacted_manual_receipt_across_restart() {
+    use ccr_checkin::notifications::{Kind, ResultKind};
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let mut calls = queued_sites(&services, &network, 1, 1);
+    let initial = data(&services);
+    let job = plan(&services, JobAction::Balance, JobScope::AllEnabled);
+    services
+        .start_checkin(key(10), Operation::Job(job))
+        .unwrap();
+    network.block_on(async {
+        let (_, _, socket) = request(&mut calls).await;
+        reply(
+            socket,
+            r#"{"success":false,"message":"Cookie: session=leaked-marker"}"#,
+        )
+        .await;
+        assert_eq!(terminal(&services).await.counts().failed, 1);
+    });
+    let reopened = Services::new(runtime.handle(), source(root.path()));
+    let inbox = data(&reopened).inbox.unwrap();
+    assert!(!inbox.settings.system);
+    assert_eq!(inbox.events.len(), 1);
+    let event = &inbox.events[0];
+    assert_eq!(event.kind, Kind::ManualBalance);
+    assert_eq!(event.items[0].result, ResultKind::Failed);
+    assert!(event.items[0].matches(&initial.accounts[0].version.identity));
+    assert!(!format!("{event:?}").contains("leaked-marker"));
+    runtime.shutdown();
+}
+
 fn data(services: &Services) -> CheckinData {
     let CheckinSnapshot::Accounts(data) = read_source(&services.source).unwrap() else {
         panic!("expected accounts");
@@ -232,6 +475,7 @@ fn checkin_batch_stop_prevents_unsubmitted_posts_but_keeps_the_inflight_receipt(
 
 #[test]
 fn checkin_batch_timer_reuses_the_post_checkin_sample_and_keeps_one_alert() {
+    use ccr_checkin::notifications::{Kind, Message, Settings};
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();
     let services =
@@ -240,6 +484,30 @@ fn checkin_batch_timer_reuses_the_post_checkin_sample_and_keeps_one_alert() {
     let mut calls = queued_sites(&services, &network, 1, 1);
     let initial = data(&services);
     let row = &initial.accounts[0];
+    let mut sent = services.subscribe_notifications();
+    let enabled = Settings {
+        system: true,
+        exceptions: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        run(
+            &services,
+            Operation::Notifications(Settings::default(), enabled),
+            101
+        )
+        .result,
+        Some(Ok(Outcome::Saved))
+    );
+    assert_eq!(
+        run(
+            &services,
+            Operation::Notifications(Settings::default(), Settings::default()),
+            102
+        )
+        .result,
+        Some(Err(OperationError::TargetsChanged))
+    );
     let limit = initial
         .balance_policy
         .as_ref()
@@ -292,6 +560,17 @@ fn checkin_batch_timer_reuses_the_post_checkin_sample_and_keeps_one_alert() {
         assert_eq!(report.counts().recent, 1);
         assert_eq!(report.counts().completed, 1);
         assert_eq!(report.counts().not_run, 0);
+        let notification = sent.try_recv().unwrap();
+        assert_eq!(notification.message, Message::Low);
+        assert!(sent.try_recv().is_err());
+        let inbox = data(&services).inbox.unwrap();
+        assert_eq!(inbox.settings, enabled);
+        assert_eq!(inbox.events.len(), 2);
+        assert_eq!(inbox.events[0].kind, Kind::Periodic);
+        assert_eq!(inbox.events[1].kind, Kind::ManualCheckin);
+        assert_eq!(inbox.events[1].id, notification.id);
+        assert!(inbox.events[1].items[0].low_since.is_some());
+        assert!(inbox.events[0].items[0].low_since.is_none());
         assert_eq!(
             data(&services).balance_policy.unwrap().low_since(&row.id),
             Some(since)
@@ -430,10 +709,13 @@ impl Services {
     pub(crate) fn publish_pending_checkin_for_test(&self, id: &str) {
         let mut job = plan(self, JobAction::Checkin, JobScope::Single(id.into()));
         let report = JobReport {
+            receipt: ccr_checkin::notifications::new_receipt(),
+            periodic: false,
             scheduled: false,
             action: JobAction::Checkin,
             stop: Default::default(),
             items: vec![Arc::new(JobItem {
+                submitted_here: true,
                 balance: None,
                 reward: None,
                 target: job.targets.remove(0),

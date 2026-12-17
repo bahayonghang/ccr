@@ -74,6 +74,7 @@ pub struct JobTarget {
 
 #[derive(Clone)]
 pub struct AccountJob {
+    receipt: String,
     pub(super) periodic: Option<ccr_checkin::balance_policy::Plan>,
     pub(super) schedule: Option<scheduler::Dispatch>,
     pub(super) stop: CancellationToken,
@@ -111,6 +112,7 @@ impl AccountJob {
         }
         targets.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(Self {
+            receipt: ccr_checkin::notifications::new_receipt(),
             periodic: None,
             schedule: None,
             stop: CancellationToken::new(),
@@ -158,6 +160,7 @@ pub enum BalanceRefresh {
 
 #[derive(Clone, Debug)]
 pub struct JobItem {
+    pub(super) submitted_here: bool,
     pub balance: Option<BalanceRefresh>,
     pub reward: Option<String>,
     pub target: JobTarget,
@@ -183,6 +186,8 @@ impl JobItem {
 
 #[derive(Clone, Debug)]
 pub struct JobReport {
+    pub(crate) receipt: String,
+    pub(super) periodic: bool,
     pub scheduled: bool,
     pub action: JobAction,
     pub items: Vec<Arc<JobItem>>,
@@ -293,6 +298,7 @@ pub(super) async fn run_job(
             .into_iter()
             .map(|target| {
                 Arc::new(JobItem {
+                    submitted_here: false,
                     balance: None,
                     reward: None,
                     target,
@@ -315,6 +321,8 @@ pub(super) async fn run_job(
             stop.cancel();
         }
         state.store_job(JobReport {
+            receipt: job.receipt.clone(),
+            periodic: job.periodic.is_some(),
             scheduled: job.schedule.is_some(),
             action: job.action,
             items: items.borrow().clone(),
@@ -427,6 +435,8 @@ pub(super) async fn run_job(
         mark_stopped();
     }
     JobReport {
+        receipt: job.receipt.clone(),
+        periodic: job.periodic.is_some(),
         scheduled: job.schedule.is_some(),
         action: job.action,
         items: items.take(),
@@ -529,7 +539,11 @@ impl JobRunner<'_> {
                             .checkin_controlled(
                                 &item.target.id,
                                 || !stop.is_cancelled(),
-                                submitted,
+                                || {
+                                    // 只有本次获得持久提交占位，才可能产生新的待确认提醒。
+                                    item.submitted_here = true;
+                                    submitted();
+                                },
                                 identity,
                             )
                             .await

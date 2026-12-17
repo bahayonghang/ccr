@@ -120,6 +120,8 @@ pub struct CheckinView {
     editor: Option<Editor>,
     schedule_draft: Option<schedule::Draft>,
     _schedule_task: Option<Task<()>>,
+    _daily_task: Option<Task<()>>,
+    notices: schedule::Notices,
     schedule_calendar: Option<Task<()>>,
     schedule_error: Option<crate::runtime::checkin::OperationError>,
     schedule_focus: Vec<FocusHandle>,
@@ -164,6 +166,8 @@ impl CheckinView {
             editor: None,
             schedule_draft: None,
             _schedule_task: Self::start_schedule(&services, cx),
+            _daily_task: Self::start_daily(&services, cx),
+            notices: Default::default(),
             schedule_calendar: None,
             schedule_error: None,
             schedule_focus: Vec::new(),
@@ -288,7 +292,10 @@ impl CheckinView {
                                 }
                                 this.busy = false;
                                 match result.as_ref() {
-                                    Completion::Success(snapshot) => this.accept(snapshot.clone()),
+                                    Completion::Success(snapshot) => {
+                                        this.accept(snapshot.clone());
+                                        this.open_notice_account(cx);
+                                    }
                                     Completion::Failed(error) | Completion::CleanupFailed(error) => {
                                         this.message = Some(error.message());
                                     }

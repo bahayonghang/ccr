@@ -155,6 +155,7 @@ pub struct CheckinProviderRow {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckinData {
+    pub inbox: Option<std::sync::Arc<ccr_checkin::notifications::Inbox>>,
     pub balance_policy: Option<std::sync::Arc<ccr_checkin::balance_policy::Policy>>,
     pub balance_plan: Option<ccr_checkin::balance_policy::Plan>,
     pub schedule: Option<std::sync::Arc<ccr_checkin::schedule::Preview>>,
@@ -274,6 +275,7 @@ fn project_data(
         })
         .collect();
     CheckinData {
+        inbox: None,
         balance_policy: Default::default(),
         balance_plan: Default::default(),
         schedule: None,
@@ -298,6 +300,7 @@ fn read_connection(
     let balances = overview.latest_balance_states();
     // 缺表可使用默认值。无法读取时只禁用对应的设置，保留账户、历史和其他策略。
     let plan = ccr_checkin::balance_policy::Plan::read(&tx).ok();
+    let inbox = ccr_checkin::notifications::Inbox::read(&tx).ok();
     let policy = ccr_checkin::balance_policy::Policy::read(
         &tx,
         now.to_utc(),
@@ -317,6 +320,7 @@ fn read_connection(
     data.balance_policy = policy.map(std::sync::Arc::new);
     data.balance_plan = plan;
     data.schedule = schedule;
+    data.inbox = inbox.map(std::sync::Arc::new);
     let providers: HashMap<_, _> = data.providers.iter().map(|site| (&site.id, site)).collect();
     for account in &mut data.accounts {
         use ccr_checkin::record_manager::AccountDay;
