@@ -1084,7 +1084,7 @@ impl Shell {
                         .ghost()
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.preferences_loaded {
-                                this.save_preferences(this.preference_snapshot(cx), window, cx);
+                                this.retry_preferences(window, cx);
                             } else {
                                 this.load_preferences(window, cx);
                             }

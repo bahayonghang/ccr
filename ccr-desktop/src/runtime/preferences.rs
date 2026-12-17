@@ -2,7 +2,7 @@
 use std::{
     io::Read,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use ccr_app::runtime::{
@@ -180,18 +180,42 @@ fn valid_ssh_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-#[derive(Default)]
-struct SavedPreferences {
-    generation: u64,
-    tray_revision: u64,
+#[derive(Clone, Default)]
+struct CloseChoice(Option<Arc<OnceLock<bool>>>);
+
+impl CloseChoice {
+    fn pending(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|attempt| attempt.get().is_none())
+    }
+
+    fn failed(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|attempt| attempt.get() == Some(&false))
+    }
+
+    fn finish(&self, saved: bool) {
+        if let Some(attempt) = &self.0 {
+            let _ = attempt.set(saved);
+        }
+    }
+}
+
+pub(crate) enum CloseChange {
+    Tray,
+    ConfirmQuit,
+    Retry,
 }
 
 #[derive(Clone)]
 pub struct PreferencesRequests {
     services: Services,
     path: Option<PathBuf>,
-    tray_revision: u64,
-    written: Arc<Mutex<SavedPreferences>>,
+    tray: CloseChoice,
+    confirm: CloseChoice,
+    written: Arc<Mutex<u64>>,
 }
 
 impl PreferencesRequests {
@@ -207,7 +231,8 @@ impl PreferencesRequests {
         Self {
             services: services.clone(),
             path: root.map(|root| root.join("desktop-gpui/preferences.json")),
-            tray_revision: 0,
+            tray: CloseChoice::default(),
+            confirm: CloseChoice::default(),
             written: Default::default(),
         }
     }
@@ -225,8 +250,32 @@ impl PreferencesRequests {
             .read(key(0), move |_, _| read(path.as_deref()))
     }
 
-    pub(crate) fn record_tray_choice(&mut self) {
-        self.tray_revision += 1;
+    pub(crate) fn close_choice_failed(&self) -> bool {
+        self.tray.failed() || self.confirm.failed()
+    }
+
+    pub(crate) fn save_close_change(
+        &mut self,
+        preferences: DesktopPreferences,
+        generation: u64,
+        change: CloseChange,
+    ) -> Result<TaskSubscription<DesktopPreferences, PreferencesError>, AdmissionError> {
+        // 每次显式选择只允许写一次，重试也只针对上次失败的字段。
+        let attempt = CloseChoice(Some(Arc::new(OnceLock::new())));
+        match change {
+            CloseChange::Tray => self.tray = attempt.clone(),
+            CloseChange::ConfirmQuit => self.confirm = attempt.clone(),
+            CloseChange::Retry => {
+                if self.tray.failed() {
+                    self.tray = attempt.clone();
+                }
+                if self.confirm.failed() {
+                    self.confirm = attempt.clone();
+                }
+            }
+        }
+        self.save(preferences, generation)
+            .inspect_err(|_| attempt.finish(false))
     }
 
     pub fn save(
@@ -236,30 +285,34 @@ impl PreferencesRequests {
     ) -> Result<TaskSubscription<DesktopPreferences, PreferencesError>, AdmissionError> {
         let path = self.path.clone();
         let written = self.written.clone();
-        let tray_revision = self.tray_revision;
+        let tray = self.tray.clone();
+        let confirm = self.confirm.clone();
         self.services
             .executor
             .job(key(generation), move |cancel, _| {
                 let Ok(mut latest) = written.lock() else {
                     return Completion::Failed(PreferencesError::Storage);
                 };
-                if generation < latest.generation {
+                if generation < *latest {
                     return Completion::Success(preferences);
                 }
-                latest.generation = generation;
+                *latest = generation;
                 if cancel.is_cancelled() {
+                    tray.finish(false);
+                    confirm.finish(false);
                     return Completion::Cancelled;
                 }
-                // 窗口快照可能先于开关写入执行。只携带尚未落盘的选择，成功后不再重放。
-                match save_snapshot(
+                // 后发的窗口快照可能先执行。共用同一次选择的结果，失败也不自动重放。
+                let saved = save_snapshot(
                     path.as_deref(),
                     preferences,
-                    tray_revision > latest.tray_revision,
-                ) {
-                    Ok(saved) => {
-                        latest.tray_revision = latest.tray_revision.max(tray_revision);
-                        Completion::Success(saved)
-                    }
+                    tray.pending(),
+                    confirm.pending(),
+                );
+                tray.finish(saved.is_ok());
+                confirm.finish(saved.is_ok());
+                match saved {
+                    Ok(value) => Completion::Success(value),
                     Err(error) => Completion::Failed(error),
                 }
             })
@@ -433,13 +486,14 @@ fn write(
     path: Option<&std::path::Path>,
     preferences: &DesktopPreferences,
 ) -> Result<(), PreferencesError> {
-    save_snapshot(path, preferences.clone(), true).map(|_| ())
+    save_snapshot(path, preferences.clone(), true, true).map(|_| ())
 }
 
 fn save_snapshot(
     path: Option<&std::path::Path>,
     mut preferences: DesktopPreferences,
     tray_changed: bool,
+    confirm_changed: bool,
 ) -> Result<DesktopPreferences, PreferencesError> {
     let path = path.ok_or(PreferencesError::Storage)?;
     // 锁固定的同目录文件，避免原子替换后不同实例持有不同文件的锁。
@@ -450,6 +504,9 @@ fn save_snapshot(
     let current = read(Some(path))?;
     if !tray_changed {
         preferences.close_to_tray = current.close_to_tray;
+    }
+    if !confirm_changed {
+        preferences.confirm_quit = current.confirm_quit;
     }
     if preferences
         .window

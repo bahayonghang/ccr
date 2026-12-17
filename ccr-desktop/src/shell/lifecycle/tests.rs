@@ -562,9 +562,11 @@ fn controls_are_independent_and_losing_recovery_keeps_the_window_open(cx: &mut T
     owner.shutdown();
 }
 
-#[gpui_kit::test]
-fn stale_window_saves_and_quit_preserve_another_instances_tray_choice(cx: &mut TestAppContext) {
-    let (handle, shell, root, owner) = open_lifecycle_window(cx);
+fn enter_tray_settings(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+) {
     let tray = Rc::new(FakeTray::default());
     tray.ready.set(true);
     cx.update_window(handle, |_, w, cx| {
@@ -579,6 +581,108 @@ fn stale_window_saves_and_quit_preserve_another_instances_tray_choice(cx: &mut T
     })
     .unwrap();
     await_state(cx, handle, |w| w.try_find("preferences-status").is_none());
+}
+
+#[gpui_kit::test]
+fn failed_tray_save_needs_explicit_retry_after_another_instance_opts_out(cx: &mut TestAppContext) {
+    let (handle, shell, root, owner) = open_lifecycle_window(cx);
+    enter_tray_settings(cx, handle, &shell);
+    let path = root.path().join("desktop-gpui/preferences.json");
+    let read =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+    let lock =
+        ccr_core::core::FileLock::new(path.with_extension("json.lock"), Duration::ZERO).unwrap();
+    cx.update_window(handle, |_, w, cx| w.click("close-to-tray", cx))
+        .unwrap();
+    await_state(cx, handle, |w| w.try_find("preferences-retry").is_some());
+    drop(lock);
+    let mut external = read();
+    external["close_to_tray"] = false.into();
+    external["confirm_quit"] = false.into();
+    std::fs::write(&path, external.to_string()).unwrap();
+    cx.update_window(handle, |_, w, cx| {
+        assert_eq!(w.find("close-to-tray").checked(), Some(true));
+        w.click("settings-nav-appearance", cx);
+        w.render_frame(cx);
+        w.click("settings-nav-workbench", cx);
+    })
+    .unwrap();
+    await_state(cx, handle, |w| {
+        w.try_find("preferences-status").is_none() || w.try_find("preferences-retry").is_some()
+    });
+    assert_eq!(read()["close_to_tray"], false);
+    assert_eq!(read()["confirm_quit"], false);
+    cx.update_window(handle, |_, w, cx| w.click("preferences-retry", cx))
+        .unwrap();
+    await_state(cx, handle, |w| w.try_find("preferences-status").is_none());
+    assert_eq!(read()["close_to_tray"], true);
+    assert_eq!(read()["confirm_quit"], false);
+    cx.update_window(handle, |_, w, _| w.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn rejected_tray_choice_is_not_replayed_by_quit(cx: &mut TestAppContext) {
+    let (handle, shell, root, owner) = open_lifecycle_window(cx);
+    enter_tray_settings(cx, handle, &shell);
+    let runtime = owner.handle();
+    let mut blockers = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for index in 0..ccr_app::runtime::MAX_OPERATIONS {
+        let key = RequestKey {
+            environment: EnvironmentId::Local("tray-queue-fixture".into()),
+            platform: Platform::Claude,
+            generation: 0,
+            request_id: index as u64,
+        };
+        // 等启动时的后台查询释放余下的名额，再确定性地占满队列。
+        loop {
+            let result = runtime.job(key.clone(), |cancel, _| {
+                tokio::runtime::Handle::current().block_on(cancel.cancelled());
+                Completion::<(), ()>::Cancelled
+            });
+            match result {
+                Err(ccr_app::runtime::AdmissionError::Full) if Instant::now() < deadline => {
+                    cx.run_until_parked();
+                    std::thread::yield_now();
+                }
+                other => {
+                    blockers.push(other.unwrap());
+                    break;
+                }
+            }
+        }
+    }
+    cx.update_window(handle, |_, w, cx| {
+        w.click("close-to-tray", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("preferences-retry").is_some());
+        assert_eq!(w.find("close-to-tray").checked(), Some(true));
+    })
+    .unwrap();
+    for blocker in &blockers {
+        blocker.request_cancel();
+    }
+    for mut blocker in blockers {
+        let _ = blocker.next().await;
+    }
+    let path = root.path().join("desktop-gpui/preferences.json");
+    let read =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+    let mut external = read();
+    external["close_to_tray"] = false.into();
+    std::fs::write(&path, external.to_string()).unwrap();
+    quit_tray_window(cx, handle, &shell);
+    assert_eq!(read()["close_to_tray"], false);
+    assert_eq!(read()["confirm_quit"], true);
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn stale_window_saves_and_quit_preserve_another_instances_tray_choice(cx: &mut TestAppContext) {
+    let (handle, shell, root, owner) = open_lifecycle_window(cx);
+    enter_tray_settings(cx, handle, &shell);
     let path = root.path().join("desktop-gpui/preferences.json");
     let read =
         || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
@@ -603,6 +707,17 @@ fn stale_window_saves_and_quit_preserve_another_instances_tray_choice(cx: &mut T
         await_state(cx, handle, |w| w.try_find("preferences-status").is_none());
         assert_eq!(read()["close_to_tray"], !enabled);
     }
+    quit_tray_window(cx, handle, &shell);
+    assert_eq!(read()["close_to_tray"], false);
+    assert_eq!(read()["confirm_quit"], true);
+    owner.shutdown();
+}
+
+fn quit_tray_window(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+) {
     cx.update_window(handle, |_, w, cx| {
         shell.update(cx, |shell, cx| {
             shell.close_guard.confirm.set(false);
@@ -617,8 +732,6 @@ fn stale_window_saves_and_quit_preserve_another_instances_tray_choice(cx: &mut T
         cx.executor().advance_clock(Duration::from_millis(10));
         std::thread::yield_now();
     }
-    assert_eq!(read()["close_to_tray"], false);
-    owner.shutdown();
 }
 
 #[gpui_kit::test]

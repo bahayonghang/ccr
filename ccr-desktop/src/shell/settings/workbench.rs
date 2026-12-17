@@ -7,7 +7,7 @@ use super::controls::{
 use super::search::SearchEntry;
 use crate::{
     locales::text,
-    runtime::preferences::{DesktopPreferences, SettingsTab as Section},
+    runtime::preferences::SettingsTab as Section,
     shell::{Shell, lifecycle::Status, semantics},
     theme,
 };
@@ -128,15 +128,7 @@ impl Shell {
                 state: |this: &Self| &this.settings_nav.workbench.close_dd,
                 state_mut: |this: &mut Self| &mut this.settings_nav.workbench.close_dd,
                 on_select: Box::new(|this, index, window, cx| {
-                    let confirm_quit = index == 0;
-                    this.save_preferences(
-                        DesktopPreferences {
-                            confirm_quit,
-                            ..this.preference_snapshot(cx)
-                        },
-                        window,
-                        cx,
-                    );
+                    this.choose_confirm_quit(index == 0, window, cx);
                 }),
                 on_before_open: Some(Box::new(|this, window, cx| {
                     this.settings_nav.close_all_dropdowns(window, cx);
