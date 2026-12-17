@@ -74,6 +74,8 @@ pub struct JobTarget {
 
 #[derive(Clone)]
 pub struct AccountJob {
+    pub(super) schedule: Option<scheduler::Dispatch>,
+    pub(super) stop: CancellationToken,
     pub action: JobAction,
     scope: JobScope,
     pub targets: Vec<JobTarget>,
@@ -108,6 +110,8 @@ impl AccountJob {
         }
         targets.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(Self {
+            schedule: None,
+            stop: CancellationToken::new(),
             action,
             scope,
             targets,
@@ -177,6 +181,7 @@ impl JobItem {
 
 #[derive(Clone, Debug)]
 pub struct JobReport {
+    pub scheduled: bool,
     pub action: JobAction,
     pub items: Vec<Arc<JobItem>>,
     pub(super) stop: CancellationToken,
@@ -254,7 +259,12 @@ pub(super) async fn run_job(
     job: AccountJob,
 ) -> JobReport {
     let throttle = job.action == JobAction::Balance && !matches!(job.scope, JobScope::Single(_));
-    // 每个来源对应一条队列。释放当前请求和余额查询后，才允许下一个同站账户进入。
+    let (parallel, per_site) = match &job.schedule {
+        Some(plan) => (plan.parallel, plan.per_site),
+        None if job.action == JobAction::Checkin => (3, 1),
+        None => (1, 1),
+    };
+    // 每个来源按同站上限分队列，签到和后续余额查询占用同一名额。
     let mut sites = BTreeMap::<_, VecDeque<_>>::new();
     for (index, target) in job.targets.iter().enumerate() {
         let origin = target
@@ -263,8 +273,17 @@ pub(super) async fn run_job(
             .and_then(|site| site.origin.as_deref());
         sites.entry(origin).or_default().push_back(index);
     }
-    let queues = RefCell::new(sites.into_values().collect::<VecDeque<_>>());
-    let stop = CancellationToken::new();
+    let mut slots = VecDeque::new();
+    for site in sites.into_values() {
+        let count = site.len().min(usize::from(per_site));
+        let mut lanes = vec![VecDeque::new(); count];
+        for (i, index) in site.into_iter().enumerate() {
+            lanes[i % count].push_back(index);
+        }
+        slots.extend(lanes);
+    }
+    let queues = RefCell::new(slots);
+    let stop = job.stop.child_token();
     let items = RefCell::new(
         job.targets
             .into_iter()
@@ -288,11 +307,15 @@ pub(super) async fn run_job(
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.last_job = Some(Arc::new(JobReport {
+        if state.schedule_paused && job.schedule.is_some() {
+            stop.cancel();
+        }
+        state.store_job(JobReport {
+            scheduled: job.schedule.is_some(),
             action: job.action,
             items: items.borrow().clone(),
             stop: stop.clone(),
-        }));
+        });
         owner.updates.send_replace(Arc::new(state.clone()));
     };
     let mark_stopped = || {
@@ -306,6 +329,7 @@ pub(super) async fn run_job(
         }
     };
     let runner = JobRunner {
+        schedule: job.schedule.as_ref(),
         storage,
         source,
         owner,
@@ -331,7 +355,10 @@ pub(super) async fn run_job(
             runner
                 .execute(&mut item, || progress(JobStatus::Submitted), &mut identity)
                 .await;
-            if !item.target.verify_only && item.checkin_outcome() == Some(AccountDay::Completed) {
+            if !item.target.verify_only
+                && item.checkin_outcome() == Some(AccountDay::Completed)
+                && runner.schedule.is_none_or(|s| s.refresh(&item.target.id))
+            {
                 item.balance = Some(BalanceRefresh::Refreshing);
                 items.borrow_mut()[index] = Arc::new(item.clone());
                 changed.notify_one();
@@ -347,11 +374,19 @@ pub(super) async fn run_job(
     };
     publish();
     let work = async {
-        if job.action == JobAction::Checkin {
-            tokio::join!(worker(), worker(), worker());
-        } else {
-            worker().await;
-        }
+        // 每个工作协程都可借用同一批任务。只在网络或队列唤醒后继续，最多 16 路。
+        let mut workers = (0..parallel)
+            .map(|_| Box::pin(worker()))
+            .collect::<Vec<_>>();
+        std::future::poll_fn(|cx| {
+            workers.retain_mut(|worker| worker.as_mut().poll(cx).is_pending());
+            if workers.is_empty() {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await
     };
     tokio::pin!(work);
     // 有变化才启动合并定时器；慢请求等待期间不轮询。终态由操作完成事件立即发布。
@@ -378,6 +413,7 @@ pub(super) async fn run_job(
         mark_stopped();
     }
     JobReport {
+        scheduled: job.schedule.is_some(),
         action: job.action,
         items: items.take(),
         stop: stop.clone(),
@@ -385,6 +421,7 @@ pub(super) async fn run_job(
 }
 
 struct JobRunner<'a> {
+    schedule: Option<&'a scheduler::Dispatch>,
     storage: &'a Storage,
     source: &'a ConfigSource,
     owner: &'a CheckinOperations,
@@ -408,6 +445,13 @@ impl JobRunner<'_> {
             Ok(Some(_)) if self.stop.is_cancelled() => return BalanceRefresh::Stopped,
             Ok(Some(service)) => service,
         };
+        let service = match self.schedule {
+            Some(plan) => match plan.admit(service, &target.id, self.stop) {
+                Ok(s) => s,
+                Err(e) => return BalanceRefresh::Failed(e),
+            },
+            None => service,
+        };
         let result = service.query_balance_after(&target.id, identity).await;
         if let Some(site) = &target.provider_revision {
             self.owner
@@ -426,6 +470,7 @@ impl JobRunner<'_> {
         identity: &mut BalanceIdentity,
     ) {
         let Self {
+            schedule,
             storage,
             source,
             owner,
@@ -447,6 +492,17 @@ impl JobRunner<'_> {
                 item.skip_reason = Some("stopped".into());
             }
             Ok(Some(service)) => {
+                let service = match schedule {
+                    Some(plan) => match plan.admit(service, &item.target.id, self.stop) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            item.admission_error = Some(e);
+                            item.status = JobStatus::NotRun;
+                            return;
+                        }
+                    },
+                    None => service,
+                };
                 let result = match action {
                     JobAction::Checkin => if item.target.verify_only {
                         service.verify_pending(&item.target.id).await

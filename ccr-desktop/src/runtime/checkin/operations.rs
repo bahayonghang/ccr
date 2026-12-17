@@ -4,6 +4,7 @@ use ccr_app::environments::EnvironmentPolicy;
 mod credentials;
 mod crypto_guard;
 mod jobs;
+mod scheduler;
 #[path = "transfer.rs"]
 mod transfer;
 pub use credentials::AccountCredentials;
@@ -141,6 +142,10 @@ pub struct ManagementSnapshot {
 pub struct OperationState {
     observations: std::collections::HashMap<String, (EnrollmentTarget, ProviderCapabilities)>,
     pub busy: bool,
+    background: bool,
+    pub foreground_revision: u64,
+    pub schedule_paused: bool,
+    pub background_job: Option<Arc<JobReport>>,
     pub last_job: Option<Arc<JobReport>>,
     pub environment: Option<EnvironmentId>,
     pub result: Option<Result<Outcome, OperationError>>,
@@ -150,6 +155,14 @@ pub struct OperationState {
     pub extended: Option<Arc<ExtendedReport>>,
 }
 impl OperationState {
+    fn store_job(&mut self, report: JobReport) {
+        let slot = if self.background {
+            &mut self.background_job
+        } else {
+            &mut self.last_job
+        };
+        *slot = Some(Arc::new(report));
+    }
     /// Observations only apply to the exact provider revision used for the request.
     pub fn provider_status(&self, target: &EnrollmentTarget) -> ProviderCapabilities {
         self.observations
@@ -159,6 +172,8 @@ impl OperationState {
     }
 }
 pub struct CheckinOperations {
+    dispatched: Mutex<HashMap<String, ccr_checkin::schedule::Permit>>,
+    schedule_changes: watch::Sender<()>,
     state: Mutex<OperationState>,
     updates: watch::Sender<Arc<OperationState>>,
     storage: Mutex<Option<Storage>>,
@@ -168,6 +183,8 @@ pub struct CheckinOperations {
 impl Default for CheckinOperations {
     fn default() -> Self {
         Self {
+            dispatched: Mutex::default(),
+            schedule_changes: watch::channel(()).0,
             state: Mutex::new(OperationState::default()),
             updates: watch::channel(Arc::new(OperationState::default())).0,
             storage: Mutex::new(None),
@@ -408,9 +425,13 @@ impl CheckinOperations {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.busy = false;
-        state.result = Some(result);
-        if snapshot.is_some() {
-            state.snapshot = snapshot;
+        if !std::mem::take(&mut state.background) {
+            state.foreground_revision += 1;
+            self.schedule_changes.send_replace(());
+            state.result = Some(result);
+            if snapshot.is_some() {
+                state.snapshot = snapshot;
+            }
         }
         self.updates.send_replace(Arc::new(state.clone()));
     }
@@ -470,6 +491,9 @@ impl Services {
                 state.snapshot = None;
             }
             state.busy = true;
+            if matches!(operation, Operation::Job(_)) {
+                state.background_job = None;
+            }
             state.result = None;
             state.created_account = None;
             state.created_identity = None;
@@ -483,9 +507,19 @@ impl Services {
         };
         let source = self.source.clone();
         let monitoring = self.monitoring.clone();
+        #[cfg(test)]
+        let now = self.checkin_at;
         self.executor
-            .job(key, move |_, _| {
+            .job(key, move |cancel, _| {
                 let mut pending = pending;
+                let mut operation = operation;
+                if let Operation::Job(job) = &mut operation {
+                    job.stop = cancel;
+                    #[cfg(test)]
+                    if let Some(d) = job.schedule.as_mut() {
+                        d.clock = now;
+                    }
+                }
                 let (outcome, snapshot) = owner.run_operation(&source, operation);
                 monitoring.terminal(
                     &source,
@@ -749,12 +783,22 @@ async fn execute(
         }
         Operation::Manage => Outcome::Loaded,
         Operation::Job(job) => {
+            let dispatch = job.schedule.clone();
             let report = jobs::run_job(storage, source, owner, job).await;
+            if let Some(dispatch) = dispatch
+                && !report.stopping()
+            {
+                owner
+                    .dispatched
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(dispatch.permits);
+            }
             owner
                 .state
                 .lock()
                 .map_err(|_| OperationError::Storage)?
-                .last_job = Some(Arc::new(report));
+                .store_job(report);
             Outcome::JobFinished
         }
         Operation::Extended(command) => {

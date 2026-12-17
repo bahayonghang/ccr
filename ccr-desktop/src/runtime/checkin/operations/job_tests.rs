@@ -2,6 +2,9 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[path = "schedule_tests.rs"]
+mod schedule_tests;
+
 fn data(services: &Services) -> CheckinData {
     let CheckinSnapshot::Accounts(data) = read_source(&services.source).unwrap() else {
         panic!("expected accounts");
@@ -300,6 +303,7 @@ impl Services {
     pub(crate) fn publish_pending_checkin_for_test(&self, id: &str) {
         let mut job = plan(self, JobAction::Checkin, JobScope::Single(id.into()));
         let report = JobReport {
+            scheduled: false,
             action: JobAction::Checkin,
             stop: Default::default(),
             items: vec![Arc::new(JobItem {
