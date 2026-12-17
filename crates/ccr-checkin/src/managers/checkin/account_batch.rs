@@ -195,7 +195,7 @@ impl AccountManager {
     pub(crate) fn save_attempt(
         &self,
         identity: &AccountIdentity,
-        record: &crate::CheckinRecord,
+        record: &mut crate::CheckinRecord,
         start: chrono::DateTime<chrono::Utc>,
         resolving: bool,
     ) -> Result<()> {
@@ -218,6 +218,10 @@ impl AccountManager {
                 {
                     return Err(AccountError::Changed);
                 }
+                // 只读预查得到的已签到、失败或跳过同样需要绑定原身份。
+                record.id = identity
+                    .attempt_id(&record.id, record.checked_in_at)
+                    .ok_or(AccountError::Changed)?;
                 checkin_repo::insert_record(tx, record)?;
             }
             if matches!(

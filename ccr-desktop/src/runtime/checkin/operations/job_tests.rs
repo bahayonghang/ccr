@@ -6,6 +6,79 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod schedule_tests;
 
 #[test]
+fn checkin_notifications_daily_requires_the_original_attempt_identity() {
+    use ccr_checkin::notifications::{Kind, Settings};
+    for changed in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = RuntimeOwner::new().unwrap();
+        let network = tokio::runtime::Runtime::new().unwrap();
+        let services =
+            Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+        let mut calls = queued_sites(&services, &network, 1, 1);
+        let initial = data(&services).accounts.remove(0);
+        let prefs = Settings {
+            daily: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            run(
+                &services,
+                Operation::Notifications(Settings::default(), prefs),
+                10
+            )
+            .result,
+            Some(Ok(Outcome::Saved))
+        );
+        let job = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
+        services
+            .start_checkin(key(11), Operation::Job(job))
+            .unwrap();
+        network.block_on(async {
+            for (method, body) in [
+                ("GET ", r#"{"success":true,"data":{"id":1}}"#),
+                ("POST ", r#"{"success":true,"data":{"reward":"1 USD"}}"#),
+                ("GET ", r#"{"success":true,"data":{"id":1,"balance":5}}"#),
+            ] {
+                let (_, headers, stream) = request(&mut calls).await;
+                assert!(headers.starts_with(method));
+                reply(stream, body).await;
+            }
+            terminal(&services).await;
+        });
+        if changed {
+            let edit = UpdateAccountRequest {
+                name: None,
+                cookies_json: Some(Secret::new(r#"{"session":"other-user"}"#)),
+                api_user: Some("42".into()),
+                enabled: None,
+                extra_config: None,
+            };
+            services
+                .checkin_operations
+                .storage(&services.source)
+                .unwrap()
+                .accounts()
+                .update(&initial.id, edit)
+                .unwrap();
+        }
+        let day = data(&services).inbox.unwrap().events[0]
+            .at
+            .with_timezone(&chrono::Local);
+        services.set_checkin_at(day + chrono::Days::new(1));
+        network.block_on(services.daily_tick(key(13))).unwrap();
+        let current = data(&services);
+        let daily = &current.inbox.as_ref().unwrap().events[0];
+        assert_eq!(daily.kind, Kind::Daily);
+        assert_eq!(daily.summary.as_ref().unwrap().completed, 1);
+        assert_eq!(
+            daily.items[0].matches(&current.accounts[0].version.identity),
+            !changed
+        );
+        runtime.shutdown();
+    }
+}
+
+#[test]
 fn checkin_notifications_rechecking_the_same_submission_keeps_receipts_but_never_realerts() {
     use ccr_checkin::notifications::{Message, ResultKind, Settings};
     let root = tempfile::tempdir().unwrap();

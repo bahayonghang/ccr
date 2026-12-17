@@ -466,7 +466,12 @@ impl CheckinView {
                 .iter()
                 .find(|row| item.matches(&row.version.identity));
             let who = row.map(|r| identity(r, cx)).unwrap_or_else(|| {
-                text(cx, "Account missing or changed", "账户不存在或已变更").into()
+                text(
+                    cx,
+                    "Account missing or changed, or original identity unverified",
+                    "账户不存在、已变更或无法核实原身份",
+                )
+                .into()
             });
             let mut label = format!("{who} · {}", result_label(cx, item.result));
             if item.balance_failed {

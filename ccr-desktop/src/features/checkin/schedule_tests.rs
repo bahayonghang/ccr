@@ -100,7 +100,7 @@ fn checkin_notifications_channel_fallback_and_activation(cx: &mut TestAppContext
         .unwrap();
     opened.borrow_mut().take().unwrap().activate();
     wait(cx, h, |w| {
-        w.try_find("notice-account-0").is_some() && labels(w).contains("2099-01-08")
+        w.try_find("notice-result-0").is_some() && labels(w).contains("2099-01-08")
     });
     cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
     owner.shutdown();
@@ -110,6 +110,10 @@ fn checkin_notifications_channel_fallback_and_activation(cx: &mut TestAppContext
 fn checkin_notifications_settings_daily_timer_and_stable_account_navigation(
     cx: &mut TestAppContext,
 ) {
+    use ccr_checkin::{
+        account_manager::AccountIdentity,
+        notifications::{Event, Item, Kind, ResultKind, new_receipt},
+    };
     use chrono::{Local, TimeZone};
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
@@ -128,6 +132,23 @@ fn checkin_notifications_settings_daily_timer_and_stable_account_navigation(
         ccr_checkin::CheckinRecord::success("measured".into(), None, Some("4 USD".into()));
     record.checked_in_at = before.to_utc();
     checkin_repo::insert_record(&db, &record).unwrap();
+    let measured = checkin_repo::get_account_by_id(&db, "measured")
+        .unwrap()
+        .unwrap();
+    let site = checkin_repo::get_provider_by_id(&db, &measured.provider_id)
+        .unwrap()
+        .unwrap();
+    let original = AccountIdentity::capture(&measured, Some(&site));
+    let pool = database::create_pool(&root.path().join("checkin.db"), None).unwrap();
+    Event {
+        id: new_receipt(),
+        at: before.to_utc(),
+        kind: Kind::ManualCheckin,
+        summary: None,
+        items: vec![Item::new(&original, ResultKind::Completed, false)],
+    }
+    .record(&database::DbAccess::Pool(pool))
+    .unwrap();
     let h = open_services(cx, service.clone(), 1280., 1400.);
     let click = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(h, |_, w, cx| {
@@ -156,6 +177,13 @@ fn checkin_notifications_settings_daily_timer_and_stable_account_navigation(
         labels(w).contains("2099-01-05") && labels(w).contains("4 USD")
     });
     click(cx, "notice-read-0");
+    // 无凭据绑定的旧签到行只读，任务回执仍可按原身份定位同名账户。
+    wait(cx, h, |w| {
+        labels(w).contains("Account missing or changed") && w.try_find("notice-account-0").is_none()
+    });
+    click(cx, "notice-back");
+    wait(cx, h, |w| w.try_find("notice-read-1").is_some());
+    click(cx, "notice-read-1");
     wait(cx, h, |w| w.try_find("notice-account-0").is_some());
     click(cx, "notice-account-0");
     wait(cx, h, |w| {

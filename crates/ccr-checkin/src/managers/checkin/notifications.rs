@@ -46,7 +46,7 @@ impl Summary {
             sites.retain(|p| p.created_at <= end.to_utc());
             let mut accounts = repo::get_all_accounts(tx)?;
             accounts.retain(|a| a.created_at <= end.to_utc());
-            let overview = crate::overview::Overview::read(tx, end, &accounts, &sites)?;
+            let overview = crate::overview::Overview::read(tx, end.clone(), &accounts, &sites)?;
             let report = overview.report(&Default::default());
             if !report.history_available {
                 return Err(Error::Incompatible);
@@ -54,6 +54,7 @@ impl Summary {
             let Some(day) = report.days.get(&date) else {
                 return Ok(None);
             };
+            let attempts = store::day_attempts(tx, day_start(&end, None)?, end.to_utc())?;
             let summary = Summary {
                 date,
                 completed: report.completed,
@@ -82,11 +83,16 @@ impl Summary {
                         _ => ResultKind::Failed,
                     };
                     let site = sites.iter().find(|p| p.id == account.provider_id);
-                    Some(Item::new(
-                        &AccountIdentity::capture(account, site),
-                        result,
-                        false,
-                    ))
+                    let identity = AccountIdentity::capture(account, site);
+                    let mut item = Item::new(&identity, result, false);
+                    // 汇总包含整天的尝试。旧记录缺少凭据绑定或跨身份时，只保留结果。
+                    if !attempts.get(&account.id).is_some_and(|rows| {
+                        rows.iter()
+                            .all(|row| identity.owns_attempt(&row.id, row.at))
+                    }) {
+                        item.account = None;
+                    }
+                    Some(item)
                 })
                 .collect();
             if items.is_empty() {

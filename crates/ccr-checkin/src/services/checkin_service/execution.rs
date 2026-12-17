@@ -163,7 +163,7 @@ impl CheckinService {
                 balance: record.balance_after,
             }
         };
-        let save = |record: &CheckinRecord, resolving| {
+        let save = |record: &mut CheckinRecord, resolving| {
             accounts
                 .save_attempt(&identity, record, start, resolving)
                 .map_err(|_| {
@@ -175,7 +175,7 @@ impl CheckinService {
             let mut skipped = CheckinRecord::skipped(account.id.clone(), Some(message), code);
             skipped.checked_in_at = now.to_utc();
             if !verify_only {
-                save(&skipped, false)?;
+                save(&mut skipped, false)?;
             }
             return Ok(receipt(skipped));
         }
@@ -257,7 +257,7 @@ impl CheckinService {
                 );
                 failed.checked_in_at = submitted.to_utc();
                 failed.id.clone_from(&pending.id);
-                save(&failed, false)?;
+                save(&mut failed, false)?;
                 return Ok(receipt(failed));
             }
         };
@@ -278,7 +278,7 @@ impl CheckinService {
             record.id.clone_from(&pending.id);
             record.checked_in_at = pending.checked_in_at;
             record.balance_after = probe.as_ref().and_then(probe_remaining_usd);
-            if let Err(error) = save(&record, resolving) {
+            if let Err(error) = save(&mut record, resolving) {
                 if resolving {
                     return Ok(receipt(pending));
                 }
@@ -389,7 +389,7 @@ impl CheckinService {
         record.id.clone_from(&pending.id);
         record.checked_in_at = pending.checked_in_at;
         record.balance_before = probe.as_ref().and_then(probe_remaining_usd);
-        if save(&record, true).is_err() {
+        if save(&mut record, true).is_err() {
             return Ok(receipt(pending));
         }
         if self.schedule.is_some()
