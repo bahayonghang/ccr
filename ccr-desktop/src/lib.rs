@@ -104,6 +104,26 @@ fn finish_shutdown(owner: ccr_app::runtime::RuntimeOwner, services: Option<runti
     });
 }
 
+#[cfg(any(test, windows))]
+fn reserve_instance<T>(
+    mode: &runtime::LaunchMode,
+    autostart: bool,
+    acquire: impl FnOnce() -> Option<(T, bool)>,
+) -> Result<Option<T>, ()> {
+    use runtime::{ConfigSource::Local, LaunchMode};
+    match mode {
+        LaunchMode::App(Local) | LaunchMode::AppWithInsights { source: Local, .. } => {
+            match acquire() {
+                Some((guard, false)) => Ok(Some(guard)),
+                // 会话互斥量不可用时仅允许手动前台启动。
+                None if !autostart => Ok(None),
+                _ => Err(()),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
 pub fn run() {
     if let Some(code) = runtime::jobs::fixture_child_mode(std::env::args_os().skip(1)) {
         std::process::exit(code);
@@ -121,14 +141,9 @@ pub fn run() {
         }
     };
     #[cfg(windows)]
-    let _instance = if matches!(mode, runtime::LaunchMode::App(runtime::ConfigSource::Local)) {
-        match shell::lifecycle::Instance::acquire() {
-            Some((guard, false)) => Some(guard),
-            _ if autostart => return,
-            other => other.map(|(guard, _)| guard),
-        }
-    } else {
-        None
+    let Ok(_instance) = reserve_instance(&mode, autostart, shell::lifecycle::Instance::acquire)
+    else {
+        return;
     };
     let owner = match ccr_app::runtime::RuntimeOwner::new() {
         Ok(owner) => owner,

@@ -38,6 +38,44 @@ impl Login {
 }
 
 #[test]
+fn login_and_local_launch_modes_share_one_slot_in_either_order() {
+    use crate::runtime::LaunchMode;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().as_os_str().to_owned();
+    let plain = LaunchMode::parse([]).unwrap();
+    let insights = LaunchMode::parse([
+        "--insights-usage-root".into(),
+        root.clone(),
+        "--insights-archive-db".into(),
+        root.clone(),
+        "--insights-provider-home".into(),
+        root,
+    ])
+    .unwrap();
+    for manual in [&plain, &insights] {
+        for (first, second, auto) in [(manual, &plain, false), (&plain, manual, true)] {
+            let occupied = Cell::new(false);
+            let acquire = || Some((1, occupied.replace(true)));
+            let _first = crate::reserve_instance(first, auto, acquire)
+                .unwrap()
+                .unwrap();
+            assert!(crate::reserve_instance(second, !auto, acquire).is_err());
+        }
+    }
+    assert!(
+        crate::reserve_instance::<()>(&LaunchMode::Probe, false, || panic!())
+            .unwrap()
+            .is_none()
+    );
+    assert!(crate::reserve_instance::<()>(&plain, true, || None).is_err());
+    assert!(
+        crate::reserve_instance::<()>(&plain, false, || None)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn login_is_verified_repeatable_and_does_not_replace_a_conflict() {
     let backend = Login::new(true);
     assert_eq!(register(&backend, None), Status::Off);

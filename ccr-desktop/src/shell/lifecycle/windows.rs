@@ -3,10 +3,9 @@ use super::{Event, Startup, Status, Tray};
 use ::windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError,
-            HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+            ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
         },
-        System::{LibraryLoader::GetModuleHandleW, Registry::*, Threading::CreateMutexW},
+        System::{LibraryLoader::GetModuleHandleW, Registry::*},
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::{PCWSTR, w},
@@ -323,21 +322,5 @@ impl Startup for RunKey {
     }
 }
 
-pub(crate) struct Instance(HANDLE);
-impl Instance {
-    pub(crate) fn acquire() -> Option<(Self, bool)> {
-        // 本会话中的前台实例也持有句柄；只有登录启动请求在已有实例时退出。
-        unsafe {
-            let handle =
-                CreateMutexW(None, false, w!("Local\\io.github.ccr.gpui.instance")).ok()?;
-            Some((Self(handle), GetLastError() == ERROR_ALREADY_EXISTS))
-        }
-    }
-}
-impl Drop for Instance {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
+mod instance;
+pub(crate) use instance::Instance;
