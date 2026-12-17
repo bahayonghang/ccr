@@ -46,8 +46,9 @@ projection. The retry budget comes from all actual daily attempts, independent
 of the recent history display limit. Project only allowlisted reason codes.
 After a scheduled completion, a failed balance follow-up may set an empty
 `error_code` to `balance_refresh_failed` for the same admitted identity,
-record ID, timestamp and status. Verify the write in the transaction. Keep
-the success or already-checked-in status, reward and original timestamp.
+record ID, timestamp and status. Compare every original receipt field
+including nullable reward, message and balance values before the update
+and again after triggers run. Roll back the marker on any mismatch.
 
 ## Database Patterns
 

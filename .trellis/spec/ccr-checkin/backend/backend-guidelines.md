@@ -110,16 +110,22 @@ Use the same account lock and provisional record as manual jobs. Recheck
 the saved policy digest, identity, business day and attempt evidence after
 admission and inside the submission transaction. Check cancellation again
 before any follow-up GET. Never abandon a submitted POST because of pause
-or shutdown. A 503 or 429 during preflight with an explicit verification
-challenge, credential or permission denial cannot authorize a retry. Count only recorded temporary
-preflight failures for retry intervals, including after restart.
+or shutdown. In preflight, explicit verification challenges and credential
+or permission denials block submission, confirmation and automatic retry
+even on HTTP 2xx or business success. Inspect control fields and leave
+display names out of this decision. Count only recorded temporary preflight
+failures for retry intervals, including after restart.
 
 Desktop timers resolve the next wake from a read-only snapshot, share the
 task panel and retain unconsumed foreground receipts. Keep the per-origin
 slot through the optional balance refresh. A storage failure with no recorded
 attempt suppresses the same permit in this session. Exclude these accounts
 from both the rendered plan and Run now, including previously prepared jobs.
-Refresh the visible plan on a day change even when nothing runs. Reset
+For a competing client holding the account lock, suppress the same attempt
+and schedule up to three read-only checks at 5, 30 and 90 seconds after the
+conflict. Read any new attempt from the ledger for the ordinary retry budget.
+The visible plan follows local day changes even while paused or disabled.
+This calendar refresh alone may only read local data. Reset
 confirmation paging on each new job. Limit Run now to 1,000 participants and
 split larger automatic runs into batches. Verify with
 `execution_tests.rs` and the desktop runtime and view `schedule_tests.rs`.
