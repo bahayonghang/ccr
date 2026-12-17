@@ -4,6 +4,7 @@ use crate::runtime::checkin::{
     Operation, OperationError,
 };
 use ccr_checkin::record_manager::AccountDay;
+use ccr_checkin::services::checkin_service::redact_provider_feedback;
 use ccr_db::models::checkin::CheckinStatus;
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 
@@ -367,7 +368,7 @@ impl CheckinView {
                     .as_ref()
                     .and_then(|site| site.origin.as_deref())
                     .unwrap_or_else(|| text(cx, "Check address", "核对地址"));
-                let id = ccr_core::core::log_redact::redact_log_text(&target.id);
+                let id = redact_provider_feedback(&target.id);
                 format!("{} · {} ({id}) · {site}", target.name, target.provider)
             })
             .collect::<Vec<_>>()
@@ -503,14 +504,27 @@ impl CheckinView {
         let pages = report.items.len().div_ceil(PAGE_SIZE);
         let page = self.job_panel.page.min(pages.saturating_sub(1));
         list = list.children(self.job_pages(page, pages, false, cx));
-        for item in report.items.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
-            list = list.child(self.job_receipt(item, cx));
+        for (index, item) in report
+            .items
+            .iter()
+            .enumerate()
+            .skip(page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+        {
+            list = list.child(self.job_receipt(index, item, cx));
         }
         Some(list.into_any_element())
     }
 
-    fn job_receipt(&self, item: &JobItem, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let line = receipt_label(item, cx);
+    fn job_receipt(
+        &self,
+        index: usize,
+        item: &JobItem,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let target = &item.target;
+        let display_id = redact_provider_feedback(&target.id);
+        let line = receipt_label(item, &display_id, cx);
         let icon = if matches!(item.balance, Some(BalanceRefresh::Failed(_))) {
             IconName::TriangleAlert
         } else {
@@ -522,9 +536,16 @@ impl CheckinView {
                     _ => IconName::Info,
                 })
         };
-        let target = &item.target;
+        // 历史 ID 可能含凭据，节点标识也不能暴露原文。用批次内的固定位置区分同名项。
+        let control_id = |prefix: &str| {
+            if display_id == target.id {
+                format!("{prefix}-{}", target.id)
+            } else {
+                format!("masked-{prefix}-{index}")
+            }
+        };
         let mut row = div()
-            .id(format!("checkin-result-{}", target.id))
+            .id(control_id("checkin-result"))
             .test_support()
             .role(gpui_kit::Role::Group)
             .aria_label(line.clone())
@@ -552,7 +573,7 @@ impl CheckinView {
             };
             let id = target.id.clone();
             let identity = target.identity.clone();
-            let source = format!("{prefix}-{id}");
+            let source = control_id(prefix);
             let control = source.clone();
             let action = Button::new(control.clone())
                 .label(label)
@@ -578,7 +599,7 @@ impl CheckinView {
     }
 }
 
-fn receipt_label(item: &JobItem, cx: &App) -> String {
+fn receipt_label(item: &JobItem, display_id: &str, cx: &App) -> String {
     let code = item.error_code.as_deref().or(item.skip_reason.as_deref());
     let day = item.checkin_outcome();
     let status = match item.status {
@@ -606,12 +627,9 @@ fn receipt_label(item: &JobItem, cx: &App) -> String {
             "跳过 · 30 秒内已刷新",
         ),
     };
-    let id = &item.target.id;
     let mut line = format!(
-        "{status} · {} · {} ({})",
-        item.target.name,
-        item.target.provider,
-        ccr_core::core::log_redact::redact_log_text(id)
+        "{status} · {} · {} ({display_id})",
+        item.target.name, item.target.provider
     );
     for detail in [
         item.reward.as_deref(),

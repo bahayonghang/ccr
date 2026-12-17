@@ -2,6 +2,48 @@ use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[gpui_kit::test]
+fn checkin_batch_preview_and_receipts_hide_legacy_cookie_assignments(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute("PRAGMA foreign_keys = OFF", []).unwrap();
+    let id = "session=legacy-cookie-value";
+    db.execute("UPDATE checkin_accounts SET id=?1,provider_id='cf_clearance=legacy-site-value' WHERE id='unmeasured'", [id]).unwrap();
+    let service = services(&owner, root.path());
+    let handle = open_services(cx, service.clone(), 1280., 800.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, handle);
+    let safe = |label: &str| {
+        assert!(label.contains("Unmeasured account"));
+        assert!(!label.contains("legacy-cookie-value"));
+        assert!(!label.contains("legacy-site-value"));
+    };
+    cx.update_window(handle, |_, w, cx| {
+        w.click("checkin-all", cx);
+        w.render_frame(cx);
+        safe(w.find("checkin-confirmation").label().unwrap());
+        w.click("checkin-entry-confirm", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| {
+        !service.checkin_operation_state().busy && w.try_find("checkin-job-progress").is_some()
+    });
+    cx.update_window(handle, |_, w, _| {
+        assert!(w.try_find(format!("checkin-result-{id}")).is_none());
+        safe(w.find("masked-checkin-result-1").label().unwrap());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn checkin_batch_limits_targets_and_pages_the_original_receipts(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
