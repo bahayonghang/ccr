@@ -492,6 +492,16 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
     let owner = RuntimeOwner::new().unwrap();
     let services = services(&owner, root.path()).with_checkin_loopback_fixture();
     let (listener, db) = balance_fixture(root.path());
+    if matches!(case, Confirm::Schedule | Confirm::UpdatedSchedule) {
+        // 核对保存前的采样竞态。固定在默认签到窗口之前，避免保存后已经到期的补签先发请求。
+        use chrono::{Local, TimeZone};
+        services.set_checkin_at(
+            Local
+                .with_ymd_and_hms(2099, 1, 5, 7, 0, 0)
+                .earliest()
+                .unwrap(),
+        );
+    }
     if matches!(case, Confirm::Cdk) {
         let mut provider = CheckinProvider::new("Rewards".into(), "https://x666.me".into());
         provider.builtin_id = Some("builtin-x666".into());
@@ -603,6 +613,29 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
     })
     .unwrap();
     assert!(matches!(listener.accept(),Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    if matches!(case, Confirm::Schedule) {
+        // 已确认开启后再推进到午间。当日补签只发一次预查，明确要求验证时不能提交。
+        services.set_checkin_at(services.checkin_now() + chrono::Duration::hours(5));
+        cx.executor().advance_clock(Duration::from_secs(61));
+        wait(cx, h, |_| {
+            let state = services.checkin_operation_state();
+            state.busy
+                && state
+                    .background_job
+                    .as_ref()
+                    .is_some_and(|job| job.scheduled)
+        });
+        reply(
+            expect_request(&listener, "GET /api/user/self "),
+            r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
+        );
+        executor.block_on(services.wait_checkin_idle()).unwrap();
+        let state = services.checkin_operation_state();
+        let report = state.background_job.as_ref().unwrap();
+        assert!(report.scheduled);
+        assert_eq!(report.items[0].error_code.as_deref(), Some("cf_blocked"));
+        assert!(matches!(listener.accept(),Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    }
     cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
     owner.shutdown();
 }
