@@ -228,6 +228,14 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 仓库根目录运行 `cargo test --locked -p ccr-checkin execution_tests -- --skip export_bindings` 可复查两个实例共用临时库、重启恢复、跨日和合成站点重置。回环服务断言同一日成功只提交一次，预查期间停用、改身份或移除密钥后提交零次。下方 GPUI 测试中的 `unresolved_attempt_is_consistent_across_accounts_summary_and_records` 对照账户、汇总和流水。证据限于隔离夹具和测试窗口，未访问真实账户或站点。
 
+### 批量签到任务（#369）
+
+从账户行、勾选栏或页头发起签到。页头始终覆盖全部启用账户，搜索不会缩小范围。确认前可以翻页核对账户、站点和目标数量，每批最多 1,000 项。确认后最多同时处理三个站点，同一来源的账户依次执行。若排队时账户或站点已变更，请重新核对后再操作。
+
+任务面板可收起。本次运行中离页再回，仍能查看最近一批的进度和结果。使用 Tab 移动到「收起任务」「展开任务」或「停止后续任务」，按 Enter 操作。停止后，已获提交许可的请求仍等待实际结果。未获许可的签到和未发出的后续余额查询停止。成功、今日已签、停用、待确认、失败与未执行分别计数。余额刷新沿用 30 秒内的已有采样，刷新失败可单独处理。
+
+在 `ccr-desktop` 下运行 `python scripts/desktop.py cargo test --locked --lib checkin_batch -- --skip export_bindings`。隔离夹具核对多站并发、排队停用、停止时的预查与在途提交、待确认流水和余额失败后的奖励。GPUI 测试窗口覆盖键盘操作、重入、1,000 项分页和超限提示。真实站点和 Windows 原生窗口未验。
+
 ### 签到工作台的本地提供商夹具
 
 在仓库根运行 `python ccr-desktop/scripts/checkin_fixture.py`，保持该终端开启。它在本次检出的
@@ -266,7 +274,7 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
   Today 有实测值，Expired 失败；Disabled 没有进入该批。再次手动刷新 Ready 会多一条 GET。
 - 搜索 Ready 后点「一键签到」，确认仍列出四个启用账户和各自的提供商。确认后切到其他页面再返回，
   核对 Ready 成功、Today 今日已签到、Expired 凭据错误、Paused provider 因提供商停用而跳过。
-  终端分别记录 2、1、1、0 次请求。Expired 预查收到 401 后停止。需要观察忙碌状态时，用 `--delay-ms 1000` 启动脚本。
+  若 Ready 和 Today 的余额都在 30 秒内刷新过，本批分别记录 2、1、1、0 次请求。缺少近期采样时，Ready 和 Today 各多一次余额 GET。Expired 预查收到 401 后停止。需要观察忙碌状态时，用 `--delay-ms 1000` 启动脚本。
 - 清除搜索，选择 Disabled 与 Expired，确认「签到所选」只含两者。Disabled 跳过且没有请求。
   从 Expired 的结果项编辑凭据，取消或保存后回到该项。提供商始终对这个合成 ID 返回 401。
 - 进入、重读、筛选与取消确认不会在服务端增加请求。余额按保存的币种、时间和账户重读；
