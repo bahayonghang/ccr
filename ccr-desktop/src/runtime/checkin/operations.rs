@@ -67,6 +67,7 @@ pub enum OperationError {
     CdkConfiguration,
     DuplicateProvider,
     Network,
+    Temporary,
     Challenge,
     Credentials,
     CryptoKeyUnavailable,
@@ -570,6 +571,7 @@ fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
     }
     match error.error_code() {
         "waf_blocked" | "cf_blocked" => OperationError::Challenge,
+        "temporary" => OperationError::Temporary,
         "cookie_expired" => OperationError::Credentials,
         "crypto_error" => OperationError::CryptoKeyUnavailable,
         _ => OperationError::Network,

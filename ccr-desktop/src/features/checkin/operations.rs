@@ -209,6 +209,11 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             "Use only the listed challenge cookies. Do not include session credentials.",
             "请只填写列出的验证 Cookie，不要包含会话凭据。",
         ),
+        OperationError::Temporary => text(
+            cx,
+            "The provider is rate limiting requests or temporarily unavailable. Try again later.",
+            "站点正在限流或暂时不可用，请稍后再试。",
+        ),
         OperationError::Network => text(
             cx,
             "Provider request failed. Check connectivity and credentials.",

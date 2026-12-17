@@ -281,6 +281,24 @@ fn enrollment_auth_failure_timeout_correction_and_concurrent_deletion_keep_the_d
         w.click("enroll-test", cx);
     })
     .unwrap();
+    for status in ["429 Too Many Requests", "503 Service Unavailable"] {
+        let mut socket = expect_request(&listener, "GET /api/user/self ");
+        write!(
+            socket,
+            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        wait(cx, h, |w| w.try_find("enroll-failed").is_some());
+        cx.update_window(h, |_, w, cx| {
+            let message = w.find("enroll-failed");
+            assert!(message.label().unwrap().contains("temporarily unavailable"));
+            assert!(!labels(w).contains("Check the cookies"));
+            assert!(w.try_find("checkin-save").is_none());
+            w.click("enroll-test", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+    }
     let mut denied = expect_request(&listener, "GET /api/user/self ");
     denied.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 15\r\nConnection: close\r\n\r\nfixture-session").unwrap();
     wait(cx, h, |w| labels(w).contains("Could not verify this user"));
