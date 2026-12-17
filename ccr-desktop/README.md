@@ -236,13 +236,21 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 在 `ccr-desktop` 下运行 `python scripts/desktop.py cargo test --locked --lib checkin -- --skip export_bindings` 可复查 #359 的无库浏览、首次写入失败与重试、旧记录地址冲突、并发改址和重复添加、键盘添加与返回、账户归属、三主题及 960×640 大字号布局。使用 GPUI 测试窗口、临时 SQLite 和回环服务，未覆盖真实站点、Windows 原生像素或 IME。
 
+已有账户时，侧栏「签到管理」默认进入「签到总览」。摘要和月历按本机日期统计当前可签到的账户，排除账户或站点停用、缺失站点及不支持签到的账户。无目标显示 0/0。成功及今日已签每个账户每天只计一次，奖励只计成功记录中首笔能核实数值和单位的金额。余额差和重复已签均不计。历史读取失败时，进度和奖励显示不可用，仍可查看余额。
+
+账户页和总览均以读取时刻为准，忽略未来采样。总览的当前余额只纳入最近 24 小时的最新采样，过期读数仍可在账户页按时间核对。单位未知的读数不参与汇总，时间异常的账户不影响其他账户和签到流水。趋势按日展示近 30 天各账户当天末次采样，末次金额损坏时保留缺口。月历还可查看本月从 1 日起的明细，可逐月回看并返回本月。
+
+筛选和查看详情不会触发站点请求。重新读取时，若所选站点或账户已被替换，总览会提示重新选择或清除筛选，之后再展示相关数据和修复入口。
+
+用 `cargo test --locked -p ccr-checkin --test overview -- --skip export_bindings` 复核跨日、多币种、重复签到、孤立样本、异常读数和历史读取失败。在 `ccr-desktop` 下运行 `python scripts/desktop.py cargo test --locked --lib overview_tests -- --skip export_bindings` 可核对 GPUI 无头夹具中的筛选、奖励范围、月历明细、重名账户定位、修复入口和全局确认范围。#366 暂无真实站点、Windows 原生窗口或缩放主题矩阵验收。
+
 在「管理验证 Cookie」选择站点并填写界面列出的验证字段。不要粘贴登录会话。Cloudflare 的 `cf_clearance` 与目录指定的 WAF 字段分开存储。缓存未过期仅表示仍在有效期内。选择关联账户后可校验站点是否接受这些凭据。清除操作同时移除该站点两类缓存。站点启停会影响所有关联账户，确认前请核对数量和地址。若保存时关联数量已变化，请刷新后重新确认。
 
 需要独立奖励服务的兑换会在确认时显示目标网址。仅支持直接领取奖励的站点不显示兑换码输入框。若未确认兑换结果，请先核对账户，以免重复提交。
 
 同一命令可复查 #360 的核心流程。`provider_editor_applies_templates_and_restores_the_selected_row` 验证地址规范化、模板切换和受保护删除。`provider_actions_disclose_impact_and_direct_reward_destination` 验证启停影响和外部服务确认。`provider_detail_reads_cf_cache_for_its_own_provider` 验证所选站点的缓存与人工校验入口。仓库根目录运行 `cargo test -p ccr-checkin -p ccr-db -- --skip export_bindings` 可复查共享协议、数据库和回环传输。回环服务模拟重定向，第二个监听端断言没有请求。该证据不涵盖原生系统材质、真实凭据或实际兑换。
 
-- 清空筛选，先从 Ready 行刷新余额，再立即从页头刷新余额。Ready 的近期刷新应跳过，
+- 进入「账户管理」并清空筛选，先从 Ready 行刷新余额，再立即从页头刷新余额。Ready 的近期刷新应跳过，
   Today 有实测值，Expired 失败；Disabled 没有进入该批。再次手动刷新 Ready 会多一条 GET。
 - 搜索 Ready 后点「一键签到」，确认仍列出四个启用账户和各自的提供商。确认后切到其他页面再返回，
   核对 Ready 成功、Today 今日已签到、Expired 凭据错误、Paused provider 因提供商停用而跳过。

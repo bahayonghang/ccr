@@ -690,7 +690,7 @@ fn probe_remaining_usd(probe: &UserInfoProbe) -> Option<f64> {
 /// 评估账号/提供商是否应跳过签到，返回 `(skip_reason, 展示消息)`。
 ///
 /// skip_reason 枚举值：`account_disabled` / `provider_disabled` / `provider_unsupported`。
-fn evaluate_skip_reason(
+pub(crate) fn evaluate_skip_reason(
     account: &crate::models::checkin::CheckinAccount,
     provider: &CheckinProvider,
 ) -> Option<(String, String)> {

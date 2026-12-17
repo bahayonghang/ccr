@@ -11,6 +11,7 @@ pub use history::*;
 mod operations;
 pub use operations::*;
 
+use ccr_checkin::overview::{Overview, SavedBalances};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -149,29 +150,12 @@ pub struct CheckinProviderRow {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct BalanceGroup {
-    pub accounts: usize,
-    pub remaining: f64,
-    pub total: f64,
-    pub used: f64,
-    pub from: chrono::DateTime<chrono::Utc>,
-    pub to: chrono::DateTime<chrono::Utc>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SavedBalances {
-    pub groups: BTreeMap<String, BalanceGroup>,
-    pub missing: usize,
-    pub unusable: usize,
-    pub unknown_unit: usize,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckinData {
     pub accounts: Vec<CheckinAccountRow>,
     pub providers: Vec<CheckinProviderRow>,
     pub balances: SavedBalances,
+    pub overview: std::sync::Arc<Overview>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,14 +178,7 @@ fn stored_balance(balance: &BalanceSnapshot) -> StoredBalance {
     let Some(used) = finite_number(balance.used_quota) else {
         return StoredBalance::Unusable;
     };
-    let currency = {
-        let currency = redact_log_text(balance.currency.trim());
-        if currency.is_empty() {
-            None
-        } else {
-            Some(currency)
-        }
-    };
+    let currency = ccr_checkin::overview::known_unit(&balance.currency).map(str::to_owned);
     StoredBalance::Numbers(StoredNumbers {
         remaining,
         total,
@@ -214,7 +191,7 @@ fn stored_balance(balance: &BalanceSnapshot) -> StoredBalance {
 fn project_data(
     accounts: Vec<ccr_db::models::checkin::CheckinAccount>,
     providers: Vec<ccr_db::models::checkin::CheckinProvider>,
-    balances: HashMap<String, Option<BalanceSnapshot>>,
+    mut balances: HashMap<String, Option<BalanceSnapshot>>,
     cached: &std::collections::BTreeSet<String>,
 ) -> CheckinData {
     let sites: HashMap<_, _> = providers.iter().map(|p| (&p.id, p)).collect();
@@ -250,40 +227,20 @@ fn project_data(
             let since = account
                 .created_at
                 .max(provider_created.unwrap_or(account.created_at));
-            let saved = balances.get(&account.id);
-            let latest = saved
-                .and_then(Option::as_ref)
-                .filter(|b| b.recorded_at >= since);
-            let balance = if matches!(saved, Some(None)) {
-                StoredBalance::Unusable
-            } else {
-                latest.map(stored_balance).unwrap_or(StoredBalance::Missing)
-            };
-            match (&balance, latest) {
-                (StoredBalance::Missing, _) => summary.missing += 1,
-                (StoredBalance::Unusable, _) => summary.unusable += 1,
-                (StoredBalance::Numbers(numbers), Some(row)) => {
-                    if let Some(unit) = &numbers.currency {
-                        let group = summary.groups.entry(unit.clone()).or_insert(BalanceGroup {
-                            accounts: 0,
-                            remaining: 0.,
-                            total: 0.,
-                            used: 0.,
-                            from: row.recorded_at,
-                            to: row.recorded_at,
-                        });
-                        group.accounts += 1;
-                        group.remaining += row.remaining_quota;
-                        group.total += row.total_quota;
-                        group.used += row.used_quota;
-                        group.from = group.from.min(row.recorded_at);
-                        group.to = group.to.max(row.recorded_at);
-                    } else {
-                        summary.unknown_unit += 1;
-                    }
+            let balance = match balances.remove(&account.id) {
+                Some(None) => {
+                    summary.unusable += 1;
+                    StoredBalance::Unusable
                 }
-                _ => {}
-            }
+                saved => {
+                    let latest = saved.flatten().filter(|b| b.recorded_at >= since);
+                    summary.add(latest.as_ref(), None, None);
+                    latest
+                        .as_ref()
+                        .map(stored_balance)
+                        .unwrap_or(StoredBalance::Missing)
+                }
+            };
             CheckinAccountRow {
                 today: ccr_checkin::record_manager::AccountDay::Unknown,
                 version: ccr_checkin::account_manager::AccountVersion::capture(
@@ -314,20 +271,27 @@ fn project_data(
         accounts,
         providers,
         balances: summary,
+        overview: Default::default(),
     }
 }
 
-fn read_connection(conn: &rusqlite::Connection) -> Result<CheckinSnapshot, CheckinError> {
+fn read_connection(
+    conn: &rusqlite::Connection,
+    now: chrono::DateTime<chrono::Local>,
+) -> Result<CheckinSnapshot, CheckinError> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|_| CheckinError::Storage)?;
     let accounts = checkin_repo::get_all_accounts(&tx).map_err(|_| CheckinError::Storage)?;
     let providers = checkin_repo::get_all_providers(&tx).map_err(|_| CheckinError::Storage)?;
-    let balances = checkin_repo::latest_balance_states(&tx).map_err(|_| CheckinError::Storage)?;
+    let overview =
+        Overview::read(&tx, now, &accounts, &providers).map_err(|_| CheckinError::Storage)?;
+    let balances = overview.latest_balance_states();
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
-    let statuses = ccr_checkin::record_manager::account_day_statuses(&tx, chrono::Local::now());
+    let statuses = ccr_checkin::record_manager::account_day_statuses(&tx, now);
     tx.commit().map_err(|_| CheckinError::Storage)?;
     let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
+    data.overview = std::sync::Arc::new(overview);
     let providers: HashMap<_, _> = data.providers.iter().map(|site| (&site.id, site)).collect();
     for account in &mut data.accounts {
         use ccr_checkin::record_manager::AccountDay;
@@ -389,10 +353,17 @@ fn open_reader(path: &Path) -> Result<rusqlite::Connection, CheckinError> {
 }
 
 fn read_source(source: &ConfigSource) -> Result<CheckinSnapshot, CheckinError> {
+    read_source_at(source, chrono::Local::now())
+}
+
+fn read_source_at(
+    source: &ConfigSource,
+    now: chrono::DateTime<chrono::Local>,
+) -> Result<CheckinSnapshot, CheckinError> {
     let Some(path) = database_path(source)? else {
         return Ok(CheckinSnapshot::NoDatabase);
     };
-    read_connection(&open_reader(&path)?)
+    read_connection(&open_reader(&path)?, now)
 }
 
 impl Services {
@@ -401,12 +372,18 @@ impl Services {
         key: RequestKey,
     ) -> Result<TaskSubscription<CheckinSnapshot, CheckinError>, AdmissionError> {
         let source = self.source.clone();
+        #[cfg(test)]
+        let checkin_at = self.checkin_at;
         let local = EnvironmentPolicy::Independent
             .admit(&key.environment)
             .is_ok();
         self.executor.read(key, move |_, _| {
             if !local {
                 return Err(CheckinError::Unsupported);
+            }
+            #[cfg(test)]
+            if let Some(now) = checkin_at {
+                return read_source_at(&source, now);
             }
             read_source(&source)
         })
@@ -560,6 +537,26 @@ mod tests {
         let mixed = data.accounts.iter().find(|a| a.id == "mixed").unwrap();
         assert!(
             matches!(&mixed.balance, StoredBalance::Numbers(v) if v.remaining == "12" && v.recorded_at == "2025-04-03T12:00:00+00:00")
+        );
+        // 未来读数与当前读数在同一毫秒内。两页必须复用同一时刻的最新样本。
+        conn.execute_batch(
+            "INSERT INTO checkin_balances VALUES
+             ('future','mixed',95,0,95,'USD','2025-04-03T12:00:00.000001Z');",
+        )
+        .unwrap();
+        let now = "2025-04-03T12:00:00Z".parse().unwrap();
+        let CheckinSnapshot::Accounts(data) = read_connection(&conn, now).unwrap() else {
+            panic!("expected the same accounts");
+        };
+        assert_eq!(data.balances.groups["USD"].remaining, 12.);
+        assert_eq!(
+            data.overview.report(&Default::default()).balances,
+            data.balances
+        );
+        assert!(
+            data.accounts
+                .iter()
+                .any(|a| a.id == "mixed" && a.balance == mixed.balance)
         );
     }
 

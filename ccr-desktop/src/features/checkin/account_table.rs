@@ -80,7 +80,7 @@ fn amount(balance: &StoredBalance, cx: &App) -> (String, String) {
             let currency = n
                 .currency
                 .as_deref()
-                .unwrap_or(text(cx, "unknown unit", "单位未保存"));
+                .unwrap_or(text(cx, "unknown unit", "单位未知"));
             let time = chrono::DateTime::parse_from_rfc3339(&n.recorded_at)
                 .map(|t| {
                     t.with_timezone(&chrono::Local)

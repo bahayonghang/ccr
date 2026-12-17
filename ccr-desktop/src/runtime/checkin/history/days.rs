@@ -62,7 +62,7 @@ fn sample(row: &rusqlite::Row<'_>) -> rusqlite::Result<BalanceSample> {
     let at = timestamp(row, 0)?;
     let source = at.date_naive();
     let unit: String = row.get(1)?;
-    let unit = unit.trim();
+    let unit = ccr_checkin::overview::known_unit(&unit).unwrap_or_default();
     let remaining: f64 = row.get(2)?;
     let total: f64 = row.get(3)?;
     let used: f64 = row.get(4)?;
