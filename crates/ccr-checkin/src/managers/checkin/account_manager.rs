@@ -210,7 +210,13 @@ impl AccountManager {
         let cookies_json = crypto
             .decrypt(&account.cookies_json_encrypted)
             .map_err(|e| AccountError::CryptoError(e.to_string()))?;
-        Ok((cookies_json, account.api_user.clone()))
+        if crate::access::contains_token(cookies_json.expose())
+            || crate::access::contains_token(&account.api_user)
+            || crate::access::contains_token(&account.id)
+        {
+            return Err(AccountError::InvalidConfig);
+        }
+        Ok((cookies_json, account.api_user))
     }
 
     /// 创建账号

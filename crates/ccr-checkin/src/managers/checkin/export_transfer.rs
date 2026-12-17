@@ -413,7 +413,7 @@ impl ExportManager {
                 ExportError::ImportFailed("Each account requires a valid cookie JSON object".into())
             })?;
         }
-        Self::check_account_fields(&data.accounts)?;
+        Self::check_account_fields(&data.accounts, None)?;
         Ok((data, crypto))
     }
 
@@ -429,12 +429,12 @@ impl ExportManager {
     pub fn export_file(&self, path: &Path) -> Result<()> {
         let (providers, accounts) = self.current_rows(None)?;
         Self::check_provider_fields(&providers)?;
-        if !accounts.is_empty() {
-            transfer_key(&self.checkin_dir, &accounts)?;
-        }
+        let key = (!accounts.is_empty())
+            .then(|| transfer_key(&self.checkin_dir, &accounts))
+            .transpose()?;
         let data = ExportData::new(
             providers,
-            Self::encode_accounts(&accounts, &ExportOptions::default(), None)?,
+            Self::encode_accounts(&accounts, &ExportOptions::default(), key.as_ref())?,
         );
         let bytes = serde_json::to_vec_pretty(&data)
             .map_err(|e| ExportError::ExportFailed(e.to_string()))?;
@@ -665,20 +665,25 @@ impl ExportManager {
         session.reviewed_bytes().map_err(&uncommitted)?;
         session.recheck_key().map_err(&uncommitted)?;
         let key = match key {
-            Some(key) => key,
-            None if session.key_revision.is_some() => {
+            Some(key) => Some(key),
+            None if validated.accounts.is_empty() => None,
+            None if session.key_revision.is_some() => Some(
                 CryptoManager::load_existing(&self.checkin_dir)
-                    .map_err(|_| uncommitted(ExportError::ExistingKeyUnavailable))?
-            }
-            None => CryptoManager::new(&self.checkin_dir)
-                .map_err(|error| match error {
-                    crate::CryptoError::DirectoryError(_)
-                    | crate::CryptoError::KeyWriteError(_) => ExportError::Target(
-                        CompatibilityError::Storage(DbError::Io("Cannot save device key".into())),
-                    ),
-                    _ => ExportError::ExistingKeyUnavailable,
-                })
-                .map_err(&uncommitted)?,
+                    .map_err(|_| uncommitted(ExportError::ExistingKeyUnavailable))?,
+            ),
+            None => Some(
+                CryptoManager::new(&self.checkin_dir)
+                    .map_err(|error| match error {
+                        crate::CryptoError::DirectoryError(_)
+                        | crate::CryptoError::KeyWriteError(_) => {
+                            ExportError::Target(CompatibilityError::Storage(DbError::Io(
+                                "Cannot save device key".into(),
+                            )))
+                        }
+                        _ => ExportError::ExistingKeyUnavailable,
+                    })
+                    .map_err(&uncommitted)?,
+            ),
         };
         let mut counts = ImportResult::success("导入完成");
         let result = import_rows(
@@ -699,6 +704,8 @@ impl ExportManager {
                 &mut counts.accounts_skipped,
                 |conn, row| {
                     let encrypted = key
+                        .as_ref()
+                        .ok_or(ExportError::ExistingKeyUnavailable)?
                         .encrypt(row.cookies_json.expose())
                         .map_err(|error| ExportError::CryptoError(error.to_string()))?;
                     AccountManager::import_one(conn, Self::import_row(row, encrypted), overwrite)
@@ -706,8 +713,12 @@ impl ExportManager {
                 },
             )
         });
-        if !key.still_current() {
-            return Err(uncommitted(ExportError::ExistingKeyUnavailable));
+        if let Some(key) = key {
+            if !key.still_current() {
+                return Err(uncommitted(ExportError::ExistingKeyUnavailable));
+            }
+        } else {
+            session.recheck_key().map_err(&uncommitted)?;
         }
         if counts.providers_imported + counts.accounts_imported > 0
             && let (Some(snapshot), Some(digest)) = (&backup, &digest)

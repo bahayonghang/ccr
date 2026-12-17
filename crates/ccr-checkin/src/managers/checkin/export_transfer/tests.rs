@@ -135,6 +135,7 @@ fn confirmed_import_checks_target_and_source_before_initializing_and_reports_bac
     };
     let result = apply(&session, &db, &crypto, false, open).unwrap();
     assert_eq!(result.counts.providers_imported, 1);
+    assert!(!crypto.join("crypto.key").exists());
     assert!(!crypto.join("backups").exists());
     assert!(result.backup.is_none());
     let reviewed = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
@@ -817,6 +818,178 @@ fn plain_account(id: &str, provider: &str, user: &str) -> ExportAccount {
         enabled: true,
         created_at: chrono::Utc::now(),
     }
+}
+
+#[test]
+fn new_api_legacy_cookie_token_cannot_be_exported_to_old_clients_or_prefilled() {
+    use database::repositories::checkin_repo;
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let key =
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(CryptoManager::new(&session.root).unwrap())
+        })
+        .unwrap();
+    let conn = pool.get().unwrap();
+    let db = DbAccess::Pool(pool.clone());
+    let accounts = AccountManager::with_db(&session.root, db.clone());
+    let transfer = ExportManager::with_db(&session.root, db);
+    let provider = CheckinProvider::new("Local".into(), "https://local.invalid".into());
+    checkin_repo::insert_provider(&conn, &provider).unwrap();
+    let original = CheckinAccount::new(
+        provider.id,
+        "Original".into(),
+        key.encrypt(r#"{"session":"synthetic-credential"}"#)
+            .unwrap(),
+        "7".into(),
+    );
+    checkin_repo::insert_account(&conn, &original).unwrap();
+    let target = root.path().join("device.json");
+    let mut unsafe_row = original.clone();
+    let token = format!(r#"nap\u005f{}"#, "s".repeat(43));
+    for cookies in [
+        format!(r#"{{"session":"{token}"}}"#),
+        format!(r#"{{"{token}":"fixture"}}"#),
+    ] {
+        unsafe_row.cookies_json_encrypted = key.encrypt(&cookies).unwrap();
+        checkin_repo::update_account(&conn, &unsafe_row).unwrap();
+        assert!(transfer.export_file(&target).is_err());
+        assert!(!target.exists());
+        for include_plaintext_keys in [false, true] {
+            assert!(
+                transfer
+                    .export(&crate::ExportOptions {
+                        include_plaintext_keys,
+                        providers_only: false
+                    })
+                    .is_err()
+            );
+        }
+        assert!(accounts.get_cookies_json(&original.id).is_err());
+        assert_eq!(
+            accounts.get_info(&original.id).unwrap().cookies_masked,
+            "****"
+        );
+        assert!(key.still_current());
+    }
+    let mut misplaced_user = original.clone();
+    misplaced_user.api_user = format!("nap_{}", "s".repeat(43));
+    checkin_repo::update_account(&conn, &misplaced_user).unwrap();
+    assert!(accounts.get_cookies_json(&original.id).is_err());
+    checkin_repo::update_account(&conn, &original).unwrap();
+    transfer.export_file(&target).unwrap();
+    assert!(transfer.preview_file(&target).is_ok());
+    assert!(
+        accounts.get_cookies_json(&original.id).unwrap().0.expose()
+            == r#"{"session":"synthetic-credential"}"#
+    );
+
+    // 恢复完整旧库时保留原始密文，恢复后的回填和配置导出仍须执行同一检查。
+    checkin_repo::update_account(&conn, &unsafe_row).unwrap();
+    let path = session.database_path.as_deref().unwrap();
+    let preview = ExportManager::preview_file_at(&target, path, &session.root).unwrap();
+    let receipt = apply(&preview, path, &session.root, true, || {
+        Ok(DbAccess::Pool(pool.clone()))
+    })
+    .unwrap();
+    assert_eq!(receipt.counts.accounts_imported, 1);
+    assert!(accounts.get_cookies_json(&original.id).is_ok());
+    let backup = ExportManager::latest_backup(path, &session.root).unwrap();
+    ExportManager::restore_file_at(&backup, path, &session.root).unwrap();
+    assert_eq!(
+        accounts.get(&original.id).unwrap().cookies_json_encrypted,
+        unsafe_row.cookies_json_encrypted
+    );
+    assert!(accounts.get_cookies_json(&original.id).is_err());
+    assert!(
+        transfer
+            .export_file(&root.path().join("restored.json"))
+            .is_err()
+    );
+    assert!(key.still_current());
+}
+
+#[test]
+fn new_api_legacy_cookie_ciphertext_is_checked_before_any_provider_write() {
+    use database::repositories::checkin_repo;
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let key =
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(CryptoManager::new(&session.root).unwrap())
+        })
+        .unwrap();
+    let conn = pool.get().unwrap();
+    let db = DbAccess::Pool(pool.clone());
+    let manager = ExportManager::with_db(&session.root, db.clone());
+    let accounts = AccountManager::with_db(&session.root, db);
+    let original_key = std::fs::read(session.root.join("crypto.key")).unwrap();
+    let provider = CheckinProvider::new("New site".into(), "https://fixture.invalid".into());
+    let mut clean = plain_account("clean", &provider.id, "7");
+    clean.cookies_json = Secret::new(key.encrypt(r#"{"session":"original"}"#).unwrap());
+    clean.cookies_json_encrypted = true;
+    let mut unsafe_row = plain_account("unsafe", &provider.id, "8");
+    unsafe_row.cookies_json = Secret::new(
+        key.encrypt(&format!(r#"{{"session":"nap\u005f{}"}}"#, "q".repeat(43)))
+            .unwrap(),
+    );
+    unsafe_row.cookies_json_encrypted = true;
+    let incoming = ExportData::new(vec![provider.clone()], vec![clean.clone(), unsafe_row]);
+    for existing in [false, true] {
+        let rejected = manager.import(incoming.clone(), &ImportOptions::default());
+        assert!(matches!(rejected, Err(ExportError::AssociationRisk)));
+        assert!(
+            checkin_repo::get_provider_by_id(&conn, &provider.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            checkin_repo::get_account_by_id(&conn, "clean")
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            manager.preview_import(&incoming),
+            Err(ExportError::AssociationRisk)
+        ));
+        assert_eq!(
+            std::fs::read(session.root.join("crypto.key")).unwrap(),
+            original_key
+        );
+        if !existing {
+            let old =
+                CheckinProvider::new("Existing site".into(), "https://existing.invalid".into());
+            checkin_repo::insert_provider(&conn, &old).unwrap();
+            let account = CheckinAccount::new(
+                old.id,
+                "Existing".into(),
+                key.encrypt("{}").unwrap(),
+                "1".into(),
+            );
+            checkin_repo::insert_account(&conn, &account).unwrap();
+        }
+    }
+    let safe = ExportData::new(vec![provider], vec![clean]);
+    let result = manager.import(safe, &ImportOptions::default()).unwrap();
+    assert_eq!(result.accounts_imported, 1);
+    assert!(accounts.get_cookies_json("clean").unwrap().0.expose() == r#"{"session":"original"}"#);
+}
+
+#[test]
+fn new_api_provider_import_without_cookie_accounts_does_not_initialize_credentials() {
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let manager = ExportManager::with_db(&session.root, DbAccess::Pool(pool));
+    let provider = CheckinProvider::new("New site".into(), "https://fixture.invalid".into());
+    let data = ExportData::new(vec![provider], vec![]);
+    ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+        assert!(manager.preview_import(&data).is_ok());
+        let result = manager.import(data, &ImportOptions::default()).unwrap();
+        assert_eq!(result.providers_imported, 1);
+        Ok(())
+    })
+    .unwrap();
+    assert!(!session.root.exists());
 }
 
 #[test]
