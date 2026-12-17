@@ -188,7 +188,9 @@ fn saved_identity_checks_the_deadline_even_before_the_timer_runs(cx: &mut TestAp
         let stream = expect_request(&listener, "GET /api/user/self ");
         // 只推进回执所见的单调时间，模拟界面尚未调度超时回调。
         if late {
-            cx.update(|cx| view.update(cx, |view, _| view.set_review_elapsed(human::REVIEW_LIMIT)));
+            assert!(cx.update(|cx| {
+                view.update(cx, |view, _| view.set_review_elapsed(human::REVIEW_LIMIT))
+            }));
         }
         reply(stream, r#"{"success":true,"data":{"id":7}}"#);
         wait(cx, h, |w| w.try_find("human-wait").is_none());

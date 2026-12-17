@@ -19,13 +19,16 @@ pub(super) struct Review {
 
 impl CheckinView {
     #[cfg(test)]
-    pub(super) fn set_review_elapsed(&mut self, elapsed: Duration) {
-        let (start, _) = self
+    pub(super) fn set_review_elapsed(&mut self, elapsed: Duration) -> bool {
+        let Some((start, _)) = self
             .human
             .as_mut()
             .and_then(|review| review.opened.as_mut())
-            .expect("open verification window");
+        else {
+            return false;
+        };
         *start = Instant::now() - elapsed;
+        true
     }
 
     fn review_window(cx: &mut Context<Self>) -> ReviewWindow {
