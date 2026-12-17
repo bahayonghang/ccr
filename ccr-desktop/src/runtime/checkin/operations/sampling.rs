@@ -39,7 +39,7 @@ pub(super) fn check_plan(
     if let Some(plan) = plan {
         let current = storage
             .db
-            .with_connection(|db| Ok(Plan::read(db)?))
+            .with_connection(Plan::read)
             .map_err(|_| OperationError::Storage)?;
         if current != *plan || !plan.allows(&target.identity) {
             return Err(OperationError::TargetsChanged);

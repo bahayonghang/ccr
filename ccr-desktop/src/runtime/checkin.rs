@@ -152,7 +152,7 @@ pub struct CheckinProviderRow {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckinData {
-    pub balance_policy: Option<ccr_checkin::balance_policy::Policy>,
+    pub balance_policy: Option<std::sync::Arc<ccr_checkin::balance_policy::Policy>>,
     pub balance_plan: Option<ccr_checkin::balance_policy::Plan>,
     pub schedule: Option<std::sync::Arc<ccr_checkin::schedule::Preview>>,
     pub accounts: Vec<CheckinAccountRow>,
@@ -311,7 +311,7 @@ fn read_connection(
     tx.commit().map_err(|_| CheckinError::Storage)?;
     let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
     data.overview = std::sync::Arc::new(overview);
-    data.balance_policy = policy;
+    data.balance_policy = policy.map(std::sync::Arc::new);
     data.balance_plan = plan;
     data.schedule = schedule;
     let providers: HashMap<_, _> = data.providers.iter().map(|site| (&site.id, site)).collect();
