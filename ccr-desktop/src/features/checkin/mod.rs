@@ -254,6 +254,7 @@ impl CheckinView {
     }
 
     fn accept(&mut self, snapshot: CheckinSnapshot) {
+        self.invalidate_enrollment(&snapshot);
         let prior = std::mem::take(&mut self.prior_accounts);
         let rows = match &snapshot {
             CheckinSnapshot::Accounts(data) => data.accounts.as_slice(),

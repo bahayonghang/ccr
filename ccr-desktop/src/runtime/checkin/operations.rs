@@ -616,6 +616,18 @@ fn service_for_provider(
     provider: CheckinProvider,
 ) -> Result<CheckinService, OperationError> {
     storage.require_existing_crypto()?;
+    pinned_transport(storage, source, owner, provider)
+}
+
+fn pinned_transport(
+    storage: &Storage,
+    source: &ConfigSource,
+    owner: &CheckinOperations,
+    provider: CheckinProvider,
+) -> Result<CheckinService, OperationError> {
+    if source.is_benchmark() {
+        return Err(OperationError::FixtureNetwork);
+    }
     if source.is_fixture() {
         #[cfg(any(test, feature = "native-checkin-fixture"))]
         if owner.loopback_fixture {

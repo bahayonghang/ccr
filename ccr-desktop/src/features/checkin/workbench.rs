@@ -309,7 +309,7 @@ impl CheckinView {
                 self.busy,
                 cx,
             ))
-            .when(show_jobs, |header| {
+            .when(show_jobs && !self.first_checkin_available(), |header| {
                 header.children(self.header_job_actions(cx))
             });
         let mut body = div()

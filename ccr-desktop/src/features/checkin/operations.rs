@@ -244,6 +244,7 @@ impl CheckinView {
                 if weak
                     .update(cx, |this, cx| {
                         let refresh = !state.busy && state.result.is_some();
+                        this.record_first_checkin(&state);
                         if this.enrolling() {
                             this.finish_enrollment(&state);
                         } else if this.directory.pending.is_none()
@@ -621,14 +622,16 @@ impl CheckinView {
                     .flex()
                     .flex_wrap()
                     .gap(px(theme::CONTROL_GAP))
-                    .child(self.job_button(
-                        "checkin-execute",
-                        text(cx, "Check in now", "立即签到"),
-                        crate::runtime::checkin::JobAction::Checkin,
-                        crate::runtime::checkin::JobScope::Single(id.clone()),
-                        false,
-                        cx,
-                    ))
+                    .children((!self.first_checkin_available()).then(|| {
+                        self.job_button(
+                            "checkin-execute",
+                            text(cx, "Check in now", "立即签到"),
+                            crate::runtime::checkin::JobAction::Checkin,
+                            crate::runtime::checkin::JobScope::Single(id.clone()),
+                            false,
+                            cx,
+                        )
+                    }))
                     .child(self.job_button(
                         "checkin-balance",
                         text(cx, "Refresh balance", "刷新余额"),

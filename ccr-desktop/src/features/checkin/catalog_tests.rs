@@ -1,6 +1,9 @@
 use super::*;
 
-fn configured(root: &std::path::Path, provider: &CheckinProvider) -> rusqlite::Connection {
+pub(super) fn configured(
+    root: &std::path::Path,
+    provider: &CheckinProvider,
+) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(root.join("checkin.db")).unwrap();
     let migrations = tempfile::tempdir().unwrap();
     database::migrations::run_all_migrations(&conn, migrations.path()).unwrap();
