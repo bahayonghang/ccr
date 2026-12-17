@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 mod fixture;
 
 pub type Result<T> = std::result::Result<T, CheckinServiceError>;
@@ -1833,8 +1833,19 @@ impl CheckinService {
             .send_balance_request(&url, domain, &credentials, &cookie_string)
             .await?;
 
-        // WAF/CF cookie 由前端 WebView 补救获取；此处仅用缓存 cookie 测试连通性。
-        Ok(status.is_success() && !is_waf_challenge(&body) && !is_cf_challenge(status, &body))
+        // 登录页、仅余额响应和其他用户的成功响应均不能确认此身份。
+        if !status.is_success() || is_waf_challenge(&body) || is_cf_challenge(status, &body) {
+            return Ok(false);
+        }
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
+            return Ok(false);
+        };
+        let user = &json["data"]["id"];
+        let id = user.as_u64().or_else(|| user.as_str()?.parse::<u64>().ok());
+        Ok(json["success"] == true
+            && id.is_some_and(|id| {
+                id > 0 && (!credentials.has_api_user() || credentials.api_user == id.to_string())
+            }))
     }
 
     /// 使用已缓存的 WAF cookies 访问用户信息接口，验证 cookie 是否真实可用。
@@ -2322,6 +2333,57 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let service = CheckinService::new(temp_dir.path().to_path_buf());
         (temp_dir, service)
+    }
+
+    #[tokio::test]
+    async fn identity_confirmation_requires_a_matching_user_not_just_http_success() {
+        use ccr_db::database::repositories::checkin_repo;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_path_buf();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = CheckinProvider::new(
+            "Fixture".into(),
+            format!("http://{}", listener.local_addr().unwrap()),
+        );
+        let encrypted = CryptoManager::new(&path)
+            .unwrap()
+            .encrypt(r#"{"session":"synthetic"}"#)
+            .unwrap();
+        let account =
+            crate::CheckinAccount::new(site.id.clone(), "A".into(), encrypted, "7".into());
+        let pool = database::create_memory_pool().unwrap();
+        {
+            let conn = pool.get().unwrap();
+            conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+                .unwrap();
+            checkin_repo::insert_provider(&conn, &site).unwrap();
+            checkin_repo::insert_account(&conn, &account).unwrap();
+        }
+        let service =
+            CheckinService::with_loopback_fixture(path, database::DbAccess::Pool(pool), site)
+                .unwrap();
+        for (body, expected) in [
+            ("<html>Login</html>", false),
+            (r#"{"success":false,"data":{"id":7}}"#, false),
+            (r#"{"success":true,"data":{"quota":50}}"#, false),
+            (r#"{"success":true,"data":{"id":9}}"#, false),
+            (r#"{"success":true,"data":{"id":7}}"#, true),
+        ] {
+            let response = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut headers = [0u8; 4096];
+                let size = stream.read(&mut headers).await.unwrap();
+                assert!(headers[..size].starts_with(b"GET /api/user/self"));
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            };
+            let ((), confirmed) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(response, service.test_connection(&account.id))
+            })
+            .await
+            .unwrap();
+            assert_eq!(confirmed.unwrap(), expected);
+        }
     }
 
     #[test]
