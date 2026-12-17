@@ -838,10 +838,7 @@ pub fn insert_balance(conn: &Connection, balance: &BalanceSnapshot) -> Result<()
         ],
     )?;
 
-    debug!(
-        "Inserted balance snapshot: {} ({})",
-        balance.account_id, balance.id
-    );
+    debug!("Inserted balance snapshot");
     Ok(())
 }
 

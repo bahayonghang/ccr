@@ -156,13 +156,6 @@ fn response_challenge_classification(status: reqwest::StatusCode, body: &str) ->
     }
 }
 
-fn json_object_keys(value: &serde_json::Value) -> Vec<String> {
-    value
-        .as_object()
-        .map(|obj| obj.keys().cloned().collect())
-        .unwrap_or_default()
-}
-
 /// 默认 User-Agent
 pub(crate) const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
 
@@ -1113,8 +1106,8 @@ impl CheckinService {
             .await?;
 
         tracing::info!(
-            provider_id = %provider.id,
-            account_id,
+            provider_id = %redact_provider_feedback(&provider.id),
+            account_id = %redact_provider_feedback(account_id),
             account_name = %redact_provider_feedback(account_name),
             status = %status.as_u16(),
             content_kind = response_content_kind(&body),
@@ -1241,7 +1234,9 @@ impl CheckinService {
 
         let domain = provider.base_url.trim_end_matches('/');
 
-        tracing::debug!("Querying balance for account {}: {}", account_id, url);
+        let logged_provider = redact_provider_feedback(&provider.id);
+        let logged_account = redact_provider_feedback(account_id);
+        tracing::debug!(provider_id = %logged_provider, account_id = %logged_account, "正在查询余额");
 
         let mut cookies = credentials.cookies.clone();
         if let Some(waf_cookies) = self.get_cached_waf_cookies(provider)? {
@@ -1257,8 +1252,8 @@ impl CheckinService {
             .await?;
 
         tracing::info!(
-            provider_id = %provider.id,
-            account_id,
+            provider_id = %logged_provider,
+            account_id = %logged_account,
             account_name,
             status = %status.as_u16(),
             content_kind = response_content_kind(&body),
@@ -1307,8 +1302,8 @@ impl CheckinService {
 
         let data: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
             tracing::warn!(
-                provider_id = %provider.id,
-                account_id,
+                provider_id = %logged_provider,
+                account_id = %logged_account,
                 account_name,
                 status = %status.as_u16(),
                 content_kind = response_content_kind(&body),
@@ -1319,15 +1314,6 @@ impl CheckinService {
             );
             CheckinServiceError::Api(format!("无法解析余额响应: {}", e))
         })?;
-
-        tracing::debug!(
-            provider_id = %provider.id,
-            account_id,
-            account_name,
-            status = %status.as_u16(),
-            json_keys = ?json_object_keys(&data),
-            "余额响应解析为 JSON"
-        );
 
         let probe = Self::validated_user_info(status, &data, credentials, &cookies)?;
         if let (Some(expected), Some(actual)) = (&identity.0, &probe.site_user)
@@ -1363,8 +1349,8 @@ impl CheckinService {
             let total_quota = current_balance + total_consumed;
 
             tracing::debug!(
-                provider_id = %provider.id,
-                account_id,
+                provider_id = %logged_provider,
+                account_id = %logged_account,
                 account_name,
                 total_quota,
                 used_quota = total_consumed,
@@ -1387,8 +1373,8 @@ impl CheckinService {
             .or(data["balance"].as_f64())
         {
             tracing::debug!(
-                provider_id = %provider.id,
-                account_id,
+                provider_id = %logged_provider,
+                account_id = %logged_account,
                 account_name,
                 total_quota = balance,
                 used_quota = 0.0,
@@ -1406,15 +1392,9 @@ impl CheckinService {
             ));
         }
 
-        let available_fields: Vec<&str> = data["data"]
-            .as_object()
-            .map(|obj| obj.keys().map(|k| k.as_str()).collect())
-            .unwrap_or_default();
-
-        Err(CheckinServiceError::Api(format!(
-            "无法解析余额响应，缺少 quota/used_quota/balance 字段。可用字段: {:?}",
-            available_fields
-        )))
+        Err(CheckinServiceError::Api(
+            "无法解析余额响应，缺少 quota/used_quota/balance 字段。".into(),
+        ))
     }
 
     /// 批量签到（并发执行，最多 5 个同时）
@@ -1774,8 +1754,8 @@ impl CheckinService {
         };
 
         tracing::info!(
-            provider_id = %provider.id,
-            account_id = %account.id,
+            provider_id = %redact_provider_feedback(&provider.id),
+            account_id = %redact_provider_feedback(&account.id),
             status = %status.as_u16(),
             challenge,
             success,
@@ -2604,9 +2584,6 @@ mod tests {
             ),
             "cf"
         );
-        let mut keys = json_object_keys(&serde_json::json!({ "ret": 1, "message": "ok" }));
-        keys.sort();
-        assert_eq!(keys, vec!["message".to_string(), "ret".to_string()]);
     }
 
     use chrono::{TimeZone, Utc as ChronoUtc};
