@@ -69,7 +69,8 @@ impl CheckinService {
 
     /// Check one account. An unresolved submission is only eligible for read-only verification.
     pub async fn checkin(&self, account_id: &str) -> Result<CheckinExecutionResult> {
-        self.checkin_controlled(account_id, || true, || {}).await
+        self.checkin_controlled(account_id, || true, || {}, &mut BalanceIdentity::default())
+            .await
     }
 
     /// Check final submission permission under the writer lock, then signal a committed
@@ -79,15 +80,22 @@ impl CheckinService {
         account_id: &str,
         may_submit: impl FnOnce() -> bool,
         submitted: impl FnOnce(),
+        identity: &mut BalanceIdentity,
     ) -> Result<CheckinExecutionResult> {
-        self.execute_account(account_id, false, may_submit, submitted)
+        self.execute_account(account_id, false, may_submit, submitted, identity)
             .await
     }
 
     /// Verify a previous attempt without ever submitting a check-in on a stale selection.
     pub async fn verify_pending(&self, account_id: &str) -> Result<CheckinExecutionResult> {
-        self.execute_account(account_id, true, || false, || {})
-            .await
+        self.execute_account(
+            account_id,
+            true,
+            || false,
+            || {},
+            &mut BalanceIdentity::default(),
+        )
+        .await
     }
 
     async fn execute_account(
@@ -96,7 +104,9 @@ impl CheckinService {
         verify_only: bool,
         may_submit: impl FnOnce() -> bool,
         on_submission: impl FnOnce(),
+        balance_identity: &mut BalanceIdentity,
     ) -> Result<CheckinExecutionResult> {
+        balance_identity.0 = None;
         let (account, provider) = self.request_target(account_id)?;
         let accounts = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let identity = AccountIdentity::capture(&account, Some(&provider));
@@ -208,6 +218,7 @@ impl CheckinService {
                 return Ok(receipt(failed));
             }
         };
+        balance_identity.0 = probe.as_ref().and_then(|p| p.site_user.clone());
         let confirms = |p: &UserInfoProbe, pending: &CheckinRecord| {
             p.checked_in_today == Some(true)
                 && (credentials.has_api_user()

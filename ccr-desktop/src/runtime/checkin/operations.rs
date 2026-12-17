@@ -454,9 +454,6 @@ impl Services {
             if state.busy {
                 return Err(OperationError::Busy);
             }
-            if matches!(operation, Operation::Job(_)) {
-                state.last_job = None;
-            }
             if matches!(
                 operation,
                 Operation::Extended(

@@ -228,27 +228,44 @@ fn checkin_batch_stop_prevents_unsubmitted_posts_but_keeps_the_inflight_receipt(
 
 #[test]
 fn checkin_batch_balance_failure_keeps_reward_and_does_not_submit_again() {
+    for response in [
+        r#"{"success":false,"message":"Unauthorized request"}"#,
+        r#"{"success":true,"data":{"id":8,"balance":999}}"#,
+        r#"{"success":true,"message":"Unauthorized","data":{"id":1,"balance":999}}"#,
+        r#"{"success":true,"data":{"id":1,"message":"Unauthorized","balance":999}}"#,
+    ] {
+        assert_rejected_balance(response, false);
+    }
+    assert_rejected_balance(r#"{"success":true,"data":{"id":8,"balance":999}}"#, true);
+}
+
+fn assert_rejected_balance(response: &str, cookie_only: bool) {
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();
     let services =
         Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
     let network = tokio::runtime::Runtime::new().unwrap();
     let mut calls = queued_sites(&services, &network, 1, 1);
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    if cookie_only {
+        db.execute("UPDATE checkin_accounts SET api_user=''", [])
+            .unwrap();
+    }
     let job = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
+    let mut old = BalanceSnapshot::new(job.targets[0].id.clone(), 10., 2., 8., "USD".into());
+    old.recorded_at -= chrono::Duration::minutes(10);
+    checkin_repo::insert_balance(&db, &old).unwrap();
     services
         .start_checkin(key(999), Operation::Job(job))
         .unwrap();
     network.block_on(async {
         for (verb, response) in [
-            ("GET ", r#"{"success":true}"#),
+            ("GET ", r#"{"success":true,"data":{"id":1}}"#),
             (
                 "POST ",
                 r#"{"success":true,"message":"done","data":{"reward":"1 USD"}}"#,
             ),
-            (
-                "GET ",
-                r#"{"success":false,"message":"Unauthorized request"}"#,
-            ),
+            ("GET ", response),
         ] {
             let (_, headers, stream) = request(&mut calls).await;
             assert!(headers.starts_with(verb));
@@ -269,6 +286,12 @@ fn checkin_batch_balance_failure_keeps_reward_and_does_not_submit_again() {
             .unwrap();
         assert_eq!(rows.rows.len(), 1);
         assert_eq!(rows.rows[0].reward.as_deref(), Some("1 USD"));
+        let stored = checkin_repo::get_latest_balance(&db, &old.account_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.id, old.id);
+        assert_eq!(stored.remaining_quota, 8.);
+        assert!(data(&services).accounts[0].last_balance_check_at.is_none());
         assert!(calls.try_recv().is_err());
     });
 }
@@ -294,6 +317,40 @@ impl Services {
         self.checkin_operations
             .finish(Ok(Outcome::JobFinished), None);
     }
+}
+
+#[test]
+fn checkin_batch_future_balance_timestamp_does_not_prevent_a_fresh_query() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let mut calls = queued_sites(&services, &network, 1, 1);
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "UPDATE checkin_accounts SET last_balance_check_at=?1",
+        [(chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339()],
+    )
+    .unwrap();
+    let job = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
+    services
+        .start_checkin(key(999), Operation::Job(job))
+        .unwrap();
+    network.block_on(async {
+        for response in [
+            r#"{"success":true,"data":{"id":1,"is_checked_in":true}}"#,
+            r#"{"success":true,"data":{"id":1,"balance":16}}"#,
+        ] {
+            let (_, headers, stream) = request(&mut calls).await;
+            assert!(headers.starts_with("GET "));
+            reply(stream, response).await;
+        }
+        let report = terminal(&services).await;
+        assert_eq!(report.counts().already, 1);
+        assert_eq!(report.items[0].balance, Some(BalanceRefresh::Updated));
+        assert!(calls.try_recv().is_err());
+    });
 }
 
 #[test]
@@ -365,7 +422,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
         7,
     );
     assert_eq!(
-        run(&services, Operation::Job(stale), 8).result,
+        run(&services, Operation::Job(stale.clone()), 8).result,
         Some(Err(OperationError::TargetsChanged))
     );
     assert!(requests.lock().unwrap().is_empty());
@@ -437,6 +494,11 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
     assert_eq!(retained.counts().disabled, 1);
     assert_eq!(retained.counts().already, 1);
     assert_eq!(retained.counts().failed, 1);
+    let refused = run(&services, Operation::Job(stale), 10);
+    assert_eq!(refused.result, Some(Err(OperationError::TargetsChanged)));
+    assert_eq!(refused.last_job.as_ref().unwrap().items.len(), 4);
+    assert_eq!(refused.last_job.as_ref().unwrap().counts().success, 1);
+    assert_eq!(requests.lock().unwrap().len(), 6);
     assert_eq!(
         calls
             .iter()

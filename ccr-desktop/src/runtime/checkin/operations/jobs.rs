@@ -1,6 +1,7 @@
 //! Confirm stable identities against the saved account projection before dispatch.
 use super::*;
 use ccr_checkin::record_manager::AccountDay;
+use ccr_checkin::services::checkin_service::BalanceIdentity;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use tokio_util::sync::CancellationToken;
@@ -97,7 +98,7 @@ impl AccountJob {
                 provider: row
                     .provider_name
                     .clone()
-                    .unwrap_or_else(|| row.provider_id.clone()),
+                    .unwrap_or_else(|| redact_provider_feedback(&row.provider_id)),
                 provider_revision: provider.map(|p| p.target.clone()),
                 enabled: row.enabled,
                 provider_enabled: provider.map(|p| p.enabled),
@@ -326,14 +327,15 @@ pub(super) async fn run_job(
                 changed.notify_one();
             };
             progress(JobStatus::Checking);
+            let mut identity = BalanceIdentity::default();
             runner
-                .execute(&mut item, || progress(JobStatus::Submitted))
+                .execute(&mut item, || progress(JobStatus::Submitted), &mut identity)
                 .await;
             if !item.target.verify_only && item.checkin_outcome() == Some(AccountDay::Completed) {
                 item.balance = Some(BalanceRefresh::Refreshing);
                 items.borrow_mut()[index] = Arc::new(item.clone());
                 changed.notify_one();
-                item.balance = Some(runner.refresh_after(&item.target).await);
+                item.balance = Some(runner.refresh_after(&item.target, &identity).await);
             }
             items.borrow_mut()[index] = Arc::new(item);
             changed.notify_one();
@@ -392,7 +394,11 @@ struct JobRunner<'a> {
 }
 
 impl JobRunner<'_> {
-    async fn refresh_after(&self, target: &JobTarget) -> BalanceRefresh {
+    async fn refresh_after(
+        &self,
+        target: &JobTarget,
+        identity: &BalanceIdentity,
+    ) -> BalanceRefresh {
         if self.stop.is_cancelled() {
             return BalanceRefresh::Stopped;
         }
@@ -402,7 +408,7 @@ impl JobRunner<'_> {
             Ok(Some(_)) if self.stop.is_cancelled() => return BalanceRefresh::Stopped,
             Ok(Some(service)) => service,
         };
-        let result = service.query_balance(&target.id).await;
+        let result = service.query_balance_after(&target.id, identity).await;
         if let Some(site) = &target.provider_revision {
             self.owner
                 .observe_result(site, ProviderAction::Balance, result.as_ref().map(|_| true));
@@ -413,7 +419,12 @@ impl JobRunner<'_> {
         }
     }
 
-    async fn execute(&self, item: &mut JobItem, submitted: impl FnOnce()) {
+    async fn execute(
+        &self,
+        item: &mut JobItem,
+        submitted: impl FnOnce(),
+        identity: &mut BalanceIdentity,
+    ) {
         let Self {
             storage,
             source,
@@ -441,7 +452,12 @@ impl JobRunner<'_> {
                         service.verify_pending(&item.target.id).await
                     } else {
                         service
-                            .checkin_controlled(&item.target.id, || !stop.is_cancelled(), submitted)
+                            .checkin_controlled(
+                                &item.target.id,
+                                || !stop.is_cancelled(),
+                                submitted,
+                                identity,
+                            )
                             .await
                     }
                     .map(|r| {
@@ -513,7 +529,8 @@ fn service_for_item(
     }
     if throttle
         && account.last_balance_check_at.is_some_and(|at| {
-            chrono::Utc::now().signed_duration_since(at) < chrono::Duration::seconds(30)
+            (chrono::Duration::zero()..chrono::Duration::seconds(30))
+                .contains(&chrono::Utc::now().signed_duration_since(at))
         })
     {
         return Ok(None);

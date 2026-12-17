@@ -88,6 +88,10 @@ pub struct WafCookieValidationResult {
     pub message: String,
 }
 
+/// Opaque site user captured during check-in for its follow-up balance request.
+#[derive(Default)]
+pub struct BalanceIdentity(Option<String>);
+
 /// 签到服务
 pub struct CheckinService {
     clock: execution::CheckinClock,
@@ -1048,12 +1052,21 @@ impl CheckinService {
             return Err(temporary());
         }
         let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
-        let decision = evidence(status, &json, false);
+        Self::validated_user_info(status, &json, credentials, &cookies).map(Some)
+    }
+
+    fn validated_user_info(
+        status: reqwest::StatusCode,
+        json: &serde_json::Value,
+        credentials: &CookieCredentials,
+        cookies: &HashMap<String, String>,
+    ) -> Result<UserInfoProbe> {
+        let decision = evidence(status, json, false);
         if decision != Evidence::Accepted {
-            let message = response_message(&json).unwrap_or("Preflight denied");
-            return Err(decision.failure(status, message, &cookies));
+            let message = response_message(json).unwrap_or("User information denied");
+            return Err(decision.failure(status, message, cookies));
         }
-        let probe = parse_user_info_probe(&json)?;
+        let probe = parse_user_info_probe(json)?;
         if credentials.has_api_user()
             && probe
                 .site_user
@@ -1062,7 +1075,7 @@ impl CheckinService {
         {
             return Err(CheckinServiceError::InvalidCredentials);
         }
-        Ok(Some(probe))
+        Ok(probe)
     }
 
     fn request_cookies(
@@ -1172,8 +1185,18 @@ impl CheckinService {
             Err(unknown())
         }
     }
-    /// 查询账号余额
+    /// Fetch and persist an account balance.
     pub async fn query_balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
+        self.query_balance_after(account_id, &BalanceIdentity::default())
+            .await
+    }
+
+    /// Also reject a conflicting user ID observed during check-in, even with cookie-only auth.
+    pub async fn query_balance_after(
+        &self,
+        account_id: &str,
+        identity: &BalanceIdentity,
+    ) -> Result<BalanceSnapshot> {
         let balance_manager = BalanceManager::with_db(self.db.clone());
         let (account, provider) = self.request_target(account_id)?;
         if !provider.enabled
@@ -1192,6 +1215,7 @@ impl CheckinService {
             .do_query_balance(
                 &provider,
                 &credentials,
+                identity,
                 account_id,
                 &redact_provider_feedback(&account.name),
             )
@@ -1209,6 +1233,7 @@ impl CheckinService {
         &self,
         provider: &CheckinProvider,
         credentials: &CookieCredentials,
+        identity: &BalanceIdentity,
         account_id: &str,
         account_name: &str,
     ) -> Result<BalanceSnapshot> {
@@ -1304,7 +1329,13 @@ impl CheckinService {
             "余额响应解析为 JSON"
         );
 
-        if explicitly_denied(&data) || data["data"].is_null() {
+        let probe = Self::validated_user_info(status, &data, credentials, &cookies)?;
+        if let (Some(expected), Some(actual)) = (&identity.0, &probe.site_user)
+            && expected != actual
+        {
+            return Err(CheckinServiceError::InvalidCredentials);
+        }
+        if data["data"].is_null() {
             let error_msg = data["message"]
                 .as_str()
                 .or_else(|| data["msg"].as_str())
