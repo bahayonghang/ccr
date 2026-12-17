@@ -2,7 +2,7 @@
 // 负责签到业务逻辑，包括执行签到、查询余额等
 
 use crate::core::crypto::CryptoManager;
-use crate::core::error::CheckinServiceError;
+use crate::core::error::{BalanceUnitError, CheckinServiceError};
 use crate::managers::checkin::account_manager::AccountIdentity;
 use crate::managers::checkin::{
     AccountManager, BalanceManager, ProviderManager, RecordManager, WafCookieManager,
@@ -1370,12 +1370,12 @@ impl CheckinService {
             let unit = raw
                 .as_str()
                 .and_then(crate::overview::known_unit)
-                .ok_or_else(|| CheckinServiceError::Api("Unrecognized balance unit".into()))?;
+                .ok_or(BalanceUnitError::Unrecognized)?;
             if currency
                 .replace(unit)
                 .is_some_and(|previous| previous != unit)
             {
-                return Err(CheckinServiceError::Api("Conflicting balance units".into()));
+                return Err(BalanceUnitError::Conflicting.into());
             }
         }
         let currency = currency.unwrap_or("USD");
@@ -1389,9 +1389,7 @@ impl CheckinService {
 
         if let (Some(quota), Some(used_quota)) = (quota_bytes, used_quota_bytes) {
             if currency != "USD" {
-                return Err(CheckinServiceError::Api(
-                    "Unsupported quota conversion".into(),
-                ));
+                return Err(BalanceUnitError::Conversion.into());
             }
             // quota 和 used_quota 是 token 数量，转换为金额 (500000 tokens = $1)
             let quota_rate = 500000.0;

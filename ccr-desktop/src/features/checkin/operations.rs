@@ -219,6 +219,23 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             "No check-in was submitted. Try again later.",
             "暂时无法查询，尚未提交签到，请稍后重试。",
         ),
+        OperationError::BalanceUnit(issue) => match issue {
+            ccr_checkin::BalanceUnitError::Unrecognized => text(
+                cx,
+                "Unknown balance unit. Balance unchanged.",
+                "无法识别余额单位，余额未更新。",
+            ),
+            ccr_checkin::BalanceUnitError::Conflicting => text(
+                cx,
+                "Conflicting balance units. Balance unchanged.",
+                "响应中的余额单位不一致，余额未更新。",
+            ),
+            ccr_checkin::BalanceUnitError::Conversion => text(
+                cx,
+                "Unsupported quota conversion. Balance unchanged.",
+                "不支持该额度单位的换算，余额未更新。",
+            ),
+        },
         OperationError::Network => text(
             cx,
             "Provider request failed. Check connectivity and credentials.",

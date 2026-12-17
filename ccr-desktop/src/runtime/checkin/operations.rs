@@ -76,6 +76,7 @@ pub enum OperationError {
     VerificationCookies,
     CdkConfiguration,
     DuplicateProvider,
+    BalanceUnit(ccr_checkin::BalanceUnitError),
     Network,
     Challenge,
     PendingConfirmation,
@@ -687,6 +688,7 @@ fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
         Account(_) => return OperationError::TargetsChanged,
         Record(_) | Balance(_) | Database(_) => return OperationError::Storage,
         InvalidCredentials => return OperationError::Credentials,
+        BalanceUnit(issue) => return OperationError::BalanceUnit(*issue),
         _ => {}
     }
     match error.error_code() {

@@ -301,12 +301,42 @@ fn checkin_batch_balance_failure_keeps_reward_and_does_not_submit_again() {
         r#"{"success":true,"message":"Unauthorized","data":{"id":1,"balance":999}}"#,
         r#"{"success":true,"data":{"id":1,"message":"Unauthorized","balance":999}}"#,
     ] {
-        assert_rejected_balance(response, false);
+        assert_eq!(
+            rejected_balance(response, false),
+            OperationError::Credentials
+        );
     }
-    assert_rejected_balance(r#"{"success":true,"data":{"id":8,"balance":999}}"#, true);
+    assert_eq!(
+        rejected_balance(r#"{"success":true,"data":{"id":8,"balance":999}}"#, true),
+        OperationError::Credentials
+    );
 }
 
-fn assert_rejected_balance(response: &str, cookie_only: bool) {
+#[test]
+fn checkin_batch_balance_unit_error_does_not_advise_network_or_credential_repair() {
+    use ccr_checkin::BalanceUnitError::*;
+    for (body, issue) in [
+        (
+            r#"{"success":true,"data":{"id":1,"balance":0,"currency":"?"}}"#,
+            Unrecognized,
+        ),
+        (
+            r#"{"success":true,"currency":"CNY","data":{"id":1,"balance":0,"currency":"USD"}}"#,
+            Conflicting,
+        ),
+        (
+            r#"{"success":true,"data":{"id":1,"quota":6000,"used_quota":700,"currency":"CNY"}}"#,
+            Conversion,
+        ),
+    ] {
+        assert_eq!(
+            rejected_balance(body, false),
+            OperationError::BalanceUnit(issue)
+        );
+    }
+}
+
+fn rejected_balance(response: &str, cookie_only: bool) -> OperationError {
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();
     let services =
@@ -351,10 +381,9 @@ fn assert_rejected_balance(response: &str, cookie_only: bool) {
         let item = &report.items[0];
         assert_eq!(item.status, JobStatus::Checked(CheckinStatus::Success));
         assert_eq!(item.reward.as_deref(), Some("1 USD"));
-        assert_eq!(
-            item.balance,
-            Some(BalanceRefresh::Failed(OperationError::Credentials))
-        );
+        let Some(BalanceRefresh::Failed(error)) = item.balance else {
+            panic!("expected a failed balance refresh");
+        };
         assert_eq!(report.counts().success, 1);
         let rows = services
             .checkin_records(&RecordQuery::default())
@@ -373,7 +402,8 @@ fn assert_rejected_balance(response: &str, cookie_only: bool) {
         );
         assert!(data(&services).accounts[0].last_balance_check_at.is_none());
         assert!(calls.try_recv().is_err());
-    });
+        error
+    })
 }
 
 impl Services {

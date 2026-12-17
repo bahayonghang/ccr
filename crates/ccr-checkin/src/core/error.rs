@@ -2,6 +2,17 @@ use thiserror::Error;
 
 pub use ccr_db::core::error::{DbError, MigrationError};
 
+/// A balance response whose unit cannot be interpreted safely.
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum BalanceUnitError {
+    #[error("Unrecognized balance unit")]
+    Unrecognized,
+    #[error("Conflicting balance units")]
+    Conflicting,
+    #[error("Unsupported quota conversion")]
+    Conversion,
+}
+
 /// 签到服务错误
 #[derive(Debug, Error)]
 pub enum CheckinServiceError {
@@ -21,6 +32,9 @@ pub enum CheckinServiceError {
 
     #[error("API error: {0}")]
     Api(String),
+
+    #[error("API error: {0}")]
+    BalanceUnit(#[from] BalanceUnitError),
 
     /// Classify provider text before removing echoed credentials from its display.
     #[error("API error: {message}")]
@@ -74,6 +88,7 @@ impl CheckinServiceError {
             Self::InvalidCredentials => "cookie_expired",
             Self::Network(_) => "network_error",
             Self::ProviderResponse { code, .. } => code,
+            Self::BalanceUnit(_) => "api_error",
             Self::Api(msg) => {
                 if msg.contains("WAF") || msg.contains("waf") {
                     "waf_blocked"
@@ -150,6 +165,10 @@ mod tests {
 
     #[test]
     fn balance_unit_messages_map_to_api_error() {
+        use super::BalanceUnitError::*;
+        for issue in [Unrecognized, Conflicting, Conversion] {
+            assert_eq!(CheckinServiceError::from(issue).error_code(), "api_error");
+        }
         for message in [
             "Unrecognized balance unit",
             "Conflicting balance units",
