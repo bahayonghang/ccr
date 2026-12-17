@@ -10,6 +10,11 @@ pub(super) enum ExecutionAuth {
     Token(Box<Session>),
 }
 
+pub(super) enum Probe {
+    Read(Option<UserInfoProbe>),
+    PolicyChanged,
+}
+
 impl ExecutionAuth {
     pub(super) fn has_api_user(&self) -> bool {
         match self {
@@ -24,15 +29,23 @@ impl ExecutionAuth {
         account: &CheckinAccount,
         site: &CheckinProvider,
         expected_date: NaiveDate,
-    ) -> Result<Option<UserInfoProbe>> {
+        follow_up: bool,
+    ) -> Result<Probe> {
         match self {
-            Self::Cookies(c) => service.fetch_user_info_probe(site, c).await,
+            Self::Cookies(c) => service
+                .fetch_user_info_probe(site, c)
+                .await
+                .map(Probe::Read),
             Self::Token(session) => {
                 let profile = session.profile().await?;
                 Route::Profile.verify_date(&profile, expected_date)?;
                 service.request_target(&account.id)?;
                 // 等待身份响应时，账户、站点或密钥都可能已经变化。
                 let current = service.token_session(account, site)?;
+                // 令牌额外需要一次独立的状态读取，等待身份响应期间定时授权可能已被撤回。
+                if !service.authorized(&account.id, follow_up)? {
+                    return Ok(Probe::PolicyChanged);
+                }
                 let checked = current.checked(expected_date).await?;
                 // 身份响应不能代替状态接口，但相互矛盾的两次读取不能授权签到或解除待确认。
                 if Route::Profile
@@ -41,10 +54,10 @@ impl ExecutionAuth {
                 {
                     return Err(Route::Status.unknown());
                 }
-                Ok(Some(UserInfoProbe {
+                Ok(Probe::Read(Some(UserInfoProbe {
                     checked_in_today: Some(checked),
                     ..Default::default()
-                }))
+                })))
             }
         }
     }

@@ -948,6 +948,74 @@ async fn new_api_token_is_never_a_cookie_and_replacement_preserves_other_account
 }
 
 #[tokio::test]
+async fn scheduled_token_cancellation_during_identity_stops_the_next_status_request() {
+    use crate::schedule::{Edit, Preview, Schedule, Trigger};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    for submitted in [false, true] {
+        let site = Site::new().await;
+        let (client, id) = token_client(&site);
+        let db = site.connection();
+        let now = client.clock.now();
+        let plan = || {
+            Preview::read(
+                &db,
+                now,
+                &checkin_repo::get_all_accounts(&db).unwrap(),
+                std::slice::from_ref(&site.provider),
+                |_| Some(chrono::NaiveTime::MIN),
+            )
+            .unwrap()
+        };
+        plan()
+            .book
+            .save(
+                &client.db,
+                &Edit::Global(Schedule {
+                    enabled: true,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let permit = plan().permit(&id, Trigger::RunNow).unwrap();
+        let active = Arc::new(AtomicBool::new(true));
+        let running = Arc::clone(&active);
+        let scheduled = client.with_schedule(permit, move || running.load(Ordering::SeqCst));
+        let mut expected = if submitted {
+            vec![ME, WALLET, (SUBMIT, "{}"), ME]
+        } else {
+            vec![ME]
+        }
+        .into_iter();
+        let mut operation = Box::pin(scheduled.checkin(&id));
+        let result = loop {
+            tokio::select! {
+                (headers, stream) = site.headers() => {
+                    let (route, body) = expected.next().expect("request after cancellation");
+                    assert!(headers.starts_with(route));
+                    if expected.len() == 0 {
+                        active.store(false, Ordering::SeqCst);
+                    }
+                    reply(stream, body).await;
+                }
+                result = &mut operation => break result.unwrap(),
+            }
+        };
+        assert_eq!(expected.len(), 0);
+        if submitted {
+            assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+            assert!(plan().permit(&id, Trigger::RunNow).is_none());
+        } else {
+            assert_eq!(result.status, CheckinStatus::Skipped);
+            assert!(scheduled.get_all_records(None).unwrap().records.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn scheduled_restart_uses_the_same_attempts_for_budget_and_history() {
     use crate::schedule::{Edit, Preview, Schedule, Trigger};
     let site = Site::new().await;

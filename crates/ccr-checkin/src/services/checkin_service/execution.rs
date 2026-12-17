@@ -238,7 +238,9 @@ impl CheckinService {
         } else {
             now.date_naive()
         };
-        let probe = credentials.probe(self, &account, &provider, date).await;
+        let probe = credentials
+            .probe(self, &account, &provider, date, false)
+            .await;
         let submitted = self.clock.now();
         if start_at(submitted)? != start {
             return Ok(receipt(CheckinRecord::skipped(
@@ -251,7 +253,14 @@ impl CheckinService {
             pending.checked_in_at = submitted.to_utc();
         }
         let probe = match probe {
-            Ok(probe) => probe,
+            Ok(token::Probe::Read(probe)) => probe,
+            Ok(token::Probe::PolicyChanged) => {
+                return Ok(receipt(CheckinRecord::skipped(
+                    account.id.clone(),
+                    None,
+                    "policy_changed".into(),
+                )));
+            }
             Err(_) if resolving => return Ok(receipt(pending)),
             Err(e @ CheckinServiceError::Balance(_)) => return Err(e),
             Err(error) => {
@@ -374,12 +383,10 @@ impl CheckinService {
                     && accounts.admitted_account(account_id, &identity).is_ok()
                     && self.authorized(account_id, true).unwrap_or(false)
                     && self.execution_auth(&account, &provider).is_ok()
-                    && credentials
-                        .probe(self, &account, &provider, date)
+                    && let Ok(token::Probe::Read(Some(p))) = credentials
+                        .probe(self, &account, &provider, date, true)
                         .await
-                        .ok()
-                        .flatten()
-                        .is_some_and(|p| confirms(&p, &pending))
+                    && confirms(&p, &pending)
                     && start_at(self.clock.now()).ok() == Some(start)
                 {
                     already()
