@@ -88,6 +88,10 @@ pub struct WafCookieValidationResult {
     pub message: String,
 }
 
+/// Opaque site user captured during check-in for its follow-up balance request.
+#[derive(Default)]
+pub struct BalanceIdentity(Option<String>);
+
 /// 签到服务
 pub struct CheckinService {
     clock: execution::CheckinClock,
@@ -150,13 +154,6 @@ fn response_challenge_classification(status: reqwest::StatusCode, body: &str) ->
     } else {
         "none"
     }
-}
-
-fn json_object_keys(value: &serde_json::Value) -> Vec<String> {
-    value
-        .as_object()
-        .map(|obj| obj.keys().cloned().collect())
-        .unwrap_or_default()
 }
 
 /// 默认 User-Agent
@@ -1048,12 +1045,21 @@ impl CheckinService {
             return Err(temporary());
         }
         let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
-        let decision = evidence(status, &json, false);
+        Self::validated_user_info(status, &json, credentials, &cookies).map(Some)
+    }
+
+    fn validated_user_info(
+        status: reqwest::StatusCode,
+        json: &serde_json::Value,
+        credentials: &CookieCredentials,
+        cookies: &HashMap<String, String>,
+    ) -> Result<UserInfoProbe> {
+        let decision = evidence(status, json, false);
         if decision != Evidence::Accepted {
-            let message = response_message(&json).unwrap_or("Preflight denied");
-            return Err(decision.failure(status, message, &cookies));
+            let message = response_message(json).unwrap_or("User information denied");
+            return Err(decision.failure(status, message, cookies));
         }
-        let probe = parse_user_info_probe(&json)?;
+        let probe = parse_user_info_probe(json)?;
         if credentials.has_api_user()
             && probe
                 .site_user
@@ -1062,7 +1068,7 @@ impl CheckinService {
         {
             return Err(CheckinServiceError::InvalidCredentials);
         }
-        Ok(Some(probe))
+        Ok(probe)
     }
 
     fn request_cookies(
@@ -1100,8 +1106,8 @@ impl CheckinService {
             .await?;
 
         tracing::info!(
-            provider_id = %provider.id,
-            account_id,
+            provider_id = %redact_provider_feedback(&provider.id),
+            account_id = %redact_provider_feedback(account_id),
             account_name = %redact_provider_feedback(account_name),
             status = %status.as_u16(),
             content_kind = response_content_kind(&body),
@@ -1172,8 +1178,18 @@ impl CheckinService {
             Err(unknown())
         }
     }
-    /// 查询账号余额
+    /// Fetch and persist an account balance.
     pub async fn query_balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
+        self.query_balance_after(account_id, &BalanceIdentity::default())
+            .await
+    }
+
+    /// Also reject a conflicting user ID observed during check-in, even with cookie-only auth.
+    pub async fn query_balance_after(
+        &self,
+        account_id: &str,
+        identity: &BalanceIdentity,
+    ) -> Result<BalanceSnapshot> {
         let balance_manager = BalanceManager::with_db(self.db.clone());
         let (account, provider) = self.request_target(account_id)?;
         if !account.enabled
@@ -1193,6 +1209,7 @@ impl CheckinService {
             .do_query_balance(
                 &provider,
                 &credentials,
+                identity,
                 account_id,
                 &redact_provider_feedback(&account.name),
             )
@@ -1210,6 +1227,7 @@ impl CheckinService {
         &self,
         provider: &CheckinProvider,
         credentials: &CookieCredentials,
+        identity: &BalanceIdentity,
         account_id: &str,
         account_name: &str,
     ) -> Result<BalanceSnapshot> {
@@ -1217,7 +1235,9 @@ impl CheckinService {
 
         let domain = provider.base_url.trim_end_matches('/');
 
-        tracing::debug!("Querying balance for account {}: {}", account_id, url);
+        let logged_provider = redact_provider_feedback(&provider.id);
+        let logged_account = redact_provider_feedback(account_id);
+        tracing::debug!(provider_id = %logged_provider, account_id = %logged_account, "正在查询余额");
 
         let mut cookies = credentials.cookies.clone();
         if let Some(waf_cookies) = self.get_cached_waf_cookies(provider)? {
@@ -1233,8 +1253,8 @@ impl CheckinService {
             .await?;
 
         tracing::info!(
-            provider_id = %provider.id,
-            account_id,
+            provider_id = %logged_provider,
+            account_id = %logged_account,
             account_name,
             status = %status.as_u16(),
             content_kind = response_content_kind(&body),
@@ -1283,8 +1303,8 @@ impl CheckinService {
 
         let data: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
             tracing::warn!(
-                provider_id = %provider.id,
-                account_id,
+                provider_id = %logged_provider,
+                account_id = %logged_account,
                 account_name,
                 status = %status.as_u16(),
                 content_kind = response_content_kind(&body),
@@ -1296,16 +1316,13 @@ impl CheckinService {
             CheckinServiceError::Api(format!("无法解析余额响应: {}", e))
         })?;
 
-        tracing::debug!(
-            provider_id = %provider.id,
-            account_id,
-            account_name,
-            status = %status.as_u16(),
-            json_keys = ?json_object_keys(&data),
-            "余额响应解析为 JSON"
-        );
-
-        if explicitly_denied(&data) || data["data"].is_null() {
+        let probe = Self::validated_user_info(status, &data, credentials, &cookies)?;
+        if let (Some(expected), Some(actual)) = (&identity.0, &probe.site_user)
+            && expected != actual
+        {
+            return Err(CheckinServiceError::InvalidCredentials);
+        }
+        if data["data"].is_null() {
             let error_msg = data["message"]
                 .as_str()
                 .or_else(|| data["msg"].as_str())
@@ -1356,8 +1373,8 @@ impl CheckinService {
             let total_quota = current_balance + total_consumed;
 
             tracing::debug!(
-                provider_id = %provider.id,
-                account_id,
+                provider_id = %logged_provider,
+                account_id = %logged_account,
                 account_name,
                 total_quota,
                 used_quota = total_consumed,
@@ -1380,8 +1397,8 @@ impl CheckinService {
             .or(data["balance"].as_f64())
         {
             tracing::debug!(
-                provider_id = %provider.id,
-                account_id,
+                provider_id = %logged_provider,
+                account_id = %logged_account,
                 account_name,
                 total_quota = balance,
                 used_quota = 0.0,
@@ -1399,15 +1416,9 @@ impl CheckinService {
             ));
         }
 
-        let available_fields: Vec<&str> = data["data"]
-            .as_object()
-            .map(|obj| obj.keys().map(|k| k.as_str()).collect())
-            .unwrap_or_default();
-
-        Err(CheckinServiceError::Api(format!(
-            "无法解析余额响应，缺少 quota/used_quota/balance 字段。可用字段: {:?}",
-            available_fields
-        )))
+        Err(CheckinServiceError::Api(
+            "无法解析余额响应，缺少 quota/used_quota/balance 字段。".into(),
+        ))
     }
 
     /// 批量签到（并发执行，最多 5 个同时）
@@ -1767,8 +1778,8 @@ impl CheckinService {
         };
 
         tracing::info!(
-            provider_id = %provider.id,
-            account_id = %account.id,
+            provider_id = %redact_provider_feedback(&provider.id),
+            account_id = %redact_provider_feedback(&account.id),
             status = %status.as_u16(),
             challenge,
             success,
@@ -2597,9 +2608,6 @@ mod tests {
             ),
             "cf"
         );
-        let mut keys = json_object_keys(&serde_json::json!({ "ret": 1, "message": "ok" }));
-        keys.sort();
-        assert_eq!(keys, vec!["message".to_string(), "ret".to_string()]);
     }
 
     use chrono::{TimeZone, Utc as ChronoUtc};

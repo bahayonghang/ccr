@@ -31,6 +31,9 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 futures = { workspace = true }
 
+[dev-dependencies]
+tracing-subscriber = { version = "0.3.23", features = ["fmt"] }
+
 [lib]
 name = "ccr_checkin"
 path = "src/lib.rs"

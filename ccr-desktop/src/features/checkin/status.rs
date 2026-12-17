@@ -54,6 +54,7 @@ pub(super) fn advice(code: Option<&str>, cx: &App) -> Option<&'static str> {
             "请到站点完成人工验证。",
         ),
         "account_disabled" => text(cx, "Enable the account first.", "请先启用账户。"),
+        "stopped" => text(cx, "Stopped before submission.", "提交前已停止。"),
         "provider_disabled" => text(cx, "Enable the provider first.", "请先启用提供商。"),
         "provider_unsupported" => text(
             cx,

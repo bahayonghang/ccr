@@ -1,6 +1,76 @@
 use super::*;
-use crate::runtime::checkin::{AccountJob, JobAction, JobScope, JobStatus, Operation};
+use crate::runtime::checkin::{
+    AccountJob, BalanceRefresh, JobAction, JobCounts, JobItem, JobReport, JobScope, JobStatus,
+    Operation, OperationError,
+};
+use ccr_checkin::record_manager::AccountDay;
+use ccr_checkin::services::checkin_service::redact_provider_feedback;
 use ccr_db::models::checkin::CheckinStatus;
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
+
+const PAGE_SIZE: usize = 12;
+const PREVIEW_SIZE: usize = 6;
+
+#[derive(Default)]
+pub(super) struct JobPanel {
+    collapsed: bool,
+    page: usize,
+    preview: usize,
+}
+
+fn progress_label(report: &JobReport, c: &JobCounts, cx: &App) -> String {
+    let progress = format!("{}/{}", c.completed, report.items.len());
+    let stopping = if c.completed < report.items.len() && report.stopping() {
+        text(cx, "Stopping · ", "正在停止 · ")
+    } else {
+        ""
+    };
+    if report.action == JobAction::Balance {
+        return if is_chinese(cx) {
+            format!(
+                "{stopping}余额刷新 {progress} · 已更新 {} · 失败 {} · 未执行 {}",
+                c.success, c.failed, c.not_run
+            )
+        } else {
+            format!(
+                "{stopping}Balances {progress} · {} updated · {} failed · {} not run",
+                c.success, c.failed, c.not_run
+            )
+        };
+    }
+    if is_chinese(cx) {
+        format!(
+            "{stopping}签到 {progress} · 成功 {} · 已签到 {} · 停用 {} · 待确认 {} · 失败 {} · 未执行 {}",
+            c.success, c.already, c.disabled, c.pending, c.failed, c.not_run
+        )
+    } else {
+        format!(
+            "{stopping}Check-ins {progress} · {} success · {} already checked in · {} disabled · {} to verify · {} failed · {} not run",
+            c.success, c.already, c.disabled, c.pending, c.failed, c.not_run
+        )
+    }
+}
+
+fn balance_label(balance: BalanceRefresh, cx: &App) -> String {
+    match balance {
+        BalanceRefresh::Refreshing => text(cx, "Refreshing balance", "余额刷新中").into(),
+        BalanceRefresh::Updated => text(cx, "Balance updated", "余额已更新").into(),
+        BalanceRefresh::Recent => text(
+            cx,
+            "Balance refreshed within 30 seconds",
+            "余额在 30 秒内已刷新",
+        )
+        .into(),
+        BalanceRefresh::Stopped => {
+            text(cx, "Balance not refreshed · stopped", "已停止，余额未刷新").into()
+        }
+        BalanceRefresh::Failed(error) => format!(
+            "{} · {}",
+            text(cx, "Balance refresh failed", "余额刷新失败"),
+            operations::error(cx, error)
+        ),
+    }
+}
 
 impl CheckinView {
     pub(super) fn job_button(
@@ -30,26 +100,14 @@ impl CheckinView {
                         return;
                     }
                 };
-                let names = job
-                    .targets
-                    .iter()
-                    .map(|target| {
-                        format!(
-                            "{} · {} ({}) · {}",
-                            target.name,
-                            target.provider,
-                            ccr_core::core::log_redact::redact_log_text(&target.id),
-                            target
-                                .provider_revision
-                                .as_ref()
-                                .and_then(|site| site.origin.as_deref())
-                                .unwrap_or_else(|| text(cx, "Check address", "核对地址"))
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                this.job_panel.preview = 0;
+                let scope_name = match scope {
+                    JobScope::AllEnabled => text(cx, "All enabled accounts", "全部已启用账户"),
+                    JobScope::Selected(_) => text(cx, "Selection only", "仅所选账户"),
+                    JobScope::Single(_) => text(cx, "This account only", "仅此账户"),
+                };
                 let notice = format!(
-                    "{label} · {} {}\n{names}",
+                    "{label} · {scope_name} · {} {}",
                     job.targets.len(),
                     if job.targets.len() == 1 {
                         text(cx, "account", "个账户")
@@ -100,11 +158,19 @@ impl CheckinView {
         if n == 0 {
             actions = actions.child(text(cx, "No enabled accounts", "没有已启用的账户"));
         } else if n > crate::runtime::checkin::MAX_JOB_TARGETS {
-            actions = actions.child(text(
+            let limit = text(
                 cx,
                 "Select up to 1,000 accounts",
                 "每批最多选择 1000 个账户",
-            ));
+            );
+            actions = actions.child(
+                div()
+                    .id("checkin-job-limit")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(limit)
+                    .child(limit),
+            );
         }
         Some(actions.into_any_element())
     }
@@ -285,129 +351,318 @@ impl CheckinView {
             .into_any_element()
     }
 
+    pub(super) fn preview_targets(
+        &self,
+        job: &AccountJob,
+        cx: &mut Context<Self>,
+    ) -> (String, Option<gpui_kit::AnyElement>) {
+        let page = self.job_panel.preview;
+        let names = job
+            .targets
+            .iter()
+            .skip(page * PREVIEW_SIZE)
+            .take(PREVIEW_SIZE)
+            .map(|target| {
+                let site = target
+                    .provider_revision
+                    .as_ref()
+                    .and_then(|site| site.origin.as_deref())
+                    .unwrap_or_else(|| text(cx, "Check address", "核对地址"));
+                let id = redact_provider_feedback(&target.id);
+                format!("{} · {} ({id}) · {site}", target.name, target.provider)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let pages = job.targets.len().div_ceil(PREVIEW_SIZE);
+        (names, self.job_pages(page, pages, true, cx))
+    }
+
+    fn job_pages(
+        &self,
+        page: usize,
+        pages: usize,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        if pages <= 1 {
+            return None;
+        }
+        let mut controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(theme::CONTROL_GAP))
+            .child(format!("{} / {pages}", page + 1));
+        for (id, label, destination) in [
+            ("checkin-job-first", text(cx, "First page", "首页"), 0),
+            (
+                "checkin-job-prev",
+                text(cx, "Previous page", "上一页"),
+                page.saturating_sub(1),
+            ),
+            (
+                "checkin-job-next",
+                text(cx, "Next page", "下一页"),
+                (page + 1).min(pages - 1),
+            ),
+            ("checkin-job-last", text(cx, "Last page", "末页"), pages - 1),
+        ] {
+            controls = controls.child(semantics::ghost_button(
+                Button::new(id)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if preview {
+                            this.job_panel.preview = destination;
+                        } else {
+                            this.job_panel.page = destination;
+                        }
+                        cx.notify();
+                    })),
+                destination == page,
+                false,
+                cx,
+            ));
+        }
+        Some(controls.into_any_element())
+    }
+
     pub(super) fn job_report(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let report = self.operation.last_job.as_deref()?;
-        let title = match report.action {
-            JobAction::Checkin => text(cx, "Last check-in results", "最近签到结果"),
-            JobAction::Balance => text(cx, "Last balance results", "最近余额刷新结果"),
+        let report = self.operation.last_job.as_ref()?;
+        let counts = report.counts();
+        let progress = progress_label(report, &counts, cx);
+        let running = self.operation.busy && counts.completed < report.items.len();
+        let icon = if counts.failed + counts.pending > 0 {
+            IconName::TriangleAlert
+        } else if running || counts.not_run + counts.disabled > 0 {
+            IconName::Info
+        } else {
+            IconName::Check
         };
+        let mut header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(theme::CONTROL_GAP))
+            .child(Icon::new(icon).size(px(16.)))
+            .child(
+                div()
+                    .id("checkin-job-progress")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(progress.clone())
+                    .child(progress.clone()),
+            )
+            .child(
+                self.origin_control(
+                    "job-toggle",
+                    semantics::ghost_button(
+                        Button::new("checkin-job-toggle")
+                            .label(if self.job_panel.collapsed {
+                                text(cx, "Show results", "展开任务")
+                            } else {
+                                text(cx, "Collapse", "收起任务")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.job_panel.collapsed = !this.job_panel.collapsed;
+                                cx.notify();
+                            })),
+                        false,
+                        false,
+                        cx,
+                    ),
+                ),
+            );
+        if running && !report.stopping() {
+            let active = Arc::clone(report);
+            header = header.child(semantics::ghost_button(
+                Button::new("checkin-job-stop")
+                    .label(text(cx, "Stop remaining", "停止后续任务"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        active.stop();
+                        this.focus_control("job-toggle");
+                        cx.notify();
+                    })),
+                false,
+                false,
+                cx,
+            ));
+        }
         let mut list = div()
             .id("checkin-job-results")
             .test_support()
             .role(gpui_kit::Role::Group)
-            .aria_label(title)
+            .aria_label(progress)
+            .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
-            .child(title);
-        for item in &report.items {
-            let code = item.error_code.as_deref().or(item.skip_reason.as_deref());
-            let day = item.checkin_outcome();
-            let status = match item.status {
-                JobStatus::Checked(CheckinStatus::Success) => text(cx, "Success", "成功"),
-                JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => {
-                    text(cx, "Already checked in", "已签到")
-                }
-                JobStatus::Checked(CheckinStatus::Skipped) => text(cx, "Skipped", "跳过"),
-                JobStatus::Failed | JobStatus::Checked(CheckinStatus::Failed) => day
-                    .map(|day| status::label(day, cx))
-                    .unwrap_or(text(cx, "Failed", "失败")),
-                JobStatus::Updated => text(cx, "Updated", "已更新"),
-                JobStatus::Recent => text(
-                    cx,
-                    "Skipped · refreshed within 30 seconds",
-                    "跳过 · 30 秒内已刷新",
-                ),
-            };
-            let id = &item.target.id;
-            let mut line = format!(
-                "{status} · {} · {} ({id})",
-                item.target.name, item.target.provider
-            );
-            for detail in [
-                item.reward.as_deref(),
-                status::advice(code, cx),
-                code,
-                // 已签到的原始回执可能包含“今日”，跨日留存时只展示历史状态。
-                item.message
-                    .as_deref()
-                    .filter(|_| item.status != JobStatus::Checked(CheckinStatus::AlreadyCheckedIn)),
-                item.admission_error
-                    .or_else(|| {
-                        (item.error_code.as_deref() == Some("crypto_error")).then_some(
-                            crate::runtime::checkin::OperationError::CryptoKeyUnavailable,
-                        )
-                    })
-                    .map(|error| operations::error(cx, error)),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                line.push_str(" · ");
-                line.push_str(detail);
-            }
-            if (matches!(
-                item.status,
-                JobStatus::Failed | JobStatus::Checked(CheckinStatus::Failed)
-            ) && item.error_code.is_none())
-                || (item.status == JobStatus::Checked(CheckinStatus::Skipped)
-                    && item.skip_reason.is_none())
-            {
-                line.push_str(text(cx, " · provider detail unknown", " · 提供商明细未知"));
-            }
-            let mut row = div()
-                .id(format!("checkin-result-{id}"))
-                .test_support()
-                .role(gpui_kit::Role::Group)
-                .aria_label(line.clone())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(theme::CONTROL_GAP))
-                .children(
-                    day.map(|day| gpui_kit::component::Icon::new(status::icon(day)).size(px(16.))),
-                )
-                .child(line);
-            if crate::runtime::checkin::credential_error_code(item.error_code.as_deref())
-                && self
-                    .rows()
-                    .iter()
-                    .any(|r| &r.id == id && r.version.identity == item.target.identity)
-            {
-                let source = format!("result-edit-{id}");
-                let button_id = source.clone();
-                let id = id.clone();
-                let identity = item.target.identity.clone();
-                row = row.child(
-                    self.origin_control(
-                        &source,
-                        semantics::ghost_button(
-                            Button::new(button_id.clone())
-                                .label(text(cx, "Edit credentials", "编辑凭据"))
-                                .accessibility_label(format!(
-                                    "{} · {} · {}",
-                                    text(cx, "Edit credentials", "编辑凭据"),
-                                    item.target.name,
-                                    item.target.provider
-                                ))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this
-                                        .rows()
-                                        .iter()
-                                        .any(|r| r.id == id && r.version.identity == identity)
-                                    {
-                                        this.open_account_credentials(&id, &button_id, window, cx)
-                                    }
-                                })),
-                            self.operation.busy,
-                            false,
-                            cx,
-                        ),
-                    ),
-                );
-            }
-            list = list.child(row);
+            .child(header);
+        if self.job_panel.collapsed {
+            return Some(list.into_any_element());
+        }
+        let pages = report.items.len().div_ceil(PAGE_SIZE);
+        let page = self.job_panel.page.min(pages.saturating_sub(1));
+        list = list.children(self.job_pages(page, pages, false, cx));
+        for (index, item) in report
+            .items
+            .iter()
+            .enumerate()
+            .skip(page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+        {
+            list = list.child(self.job_receipt(index, item, cx));
         }
         Some(list.into_any_element())
     }
+
+    fn job_receipt(
+        &self,
+        index: usize,
+        item: &JobItem,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let target = &item.target;
+        let display_id = redact_provider_feedback(&target.id);
+        let line = receipt_label(item, &display_id, cx);
+        let icon = if matches!(item.balance, Some(BalanceRefresh::Failed(_))) {
+            IconName::TriangleAlert
+        } else {
+            item.checkin_outcome()
+                .map(status::icon)
+                .unwrap_or(match item.status {
+                    JobStatus::Failed => IconName::TriangleAlert,
+                    JobStatus::Updated => IconName::Check,
+                    _ => IconName::Info,
+                })
+        };
+        // 历史 ID 可能含凭据，节点标识也不能暴露原文。用批次内的固定位置区分同名项。
+        let control_id = |prefix: &str| {
+            if display_id == target.id {
+                format!("{prefix}-{}", target.id)
+            } else {
+                format!("masked-{prefix}-{index}")
+            }
+        };
+        let mut row = div()
+            .id(control_id("checkin-result"))
+            .test_support()
+            .role(gpui_kit::Role::Group)
+            .aria_label(line.clone())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(theme::CONTROL_GAP))
+            .child(Icon::new(icon).size(px(16.)))
+            .child(line);
+        if !self.operation.busy
+            && self
+                .rows()
+                .iter()
+                .any(|r| r.id == target.id && r.version.identity == target.identity)
+        {
+            let edit = crate::runtime::checkin::credential_error_code(item.error_code.as_deref())
+                || matches!(
+                    item.balance,
+                    Some(BalanceRefresh::Failed(OperationError::Credentials))
+                );
+            let (prefix, label) = if edit {
+                ("result-edit", text(cx, "Edit credentials", "编辑凭据"))
+            } else {
+                ("result-account", text(cx, "Account details", "账户详情"))
+            };
+            let id = target.id.clone();
+            let identity = target.identity.clone();
+            let source = control_id(prefix);
+            let control = source.clone();
+            let action = Button::new(control.clone())
+                .label(label)
+                .accessibility_label(format!("{label} · {} · {}", target.name, target.provider))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this
+                        .rows()
+                        .iter()
+                        .any(|r| r.id == id && r.version.identity == identity)
+                    {
+                        if edit {
+                            this.open_account_credentials(&id, &control, window, cx);
+                        } else {
+                            this.open_account_detail(&id, &control, cx);
+                        }
+                    }
+                }));
+            row = row.child(
+                self.origin_control(&source, semantics::ghost_button(action, false, false, cx)),
+            );
+        }
+        row.into_any_element()
+    }
+}
+
+fn receipt_label(item: &JobItem, display_id: &str, cx: &App) -> String {
+    let code = item.error_code.as_deref().or(item.skip_reason.as_deref());
+    let day = item.checkin_outcome();
+    let status = match item.status {
+        JobStatus::Queued => text(cx, "Queued", "排队中"),
+        JobStatus::Checking => text(cx, "Checking", "核对中"),
+        JobStatus::Submitted => text(cx, "Submitted · awaiting result", "已提交 · 等待结果"),
+        JobStatus::NotRun => text(cx, "Not run", "未执行"),
+        JobStatus::Checked(CheckinStatus::Success) => text(cx, "Success", "成功"),
+        JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => {
+            text(cx, "Already checked in", "已签到")
+        }
+        JobStatus::Checked(CheckinStatus::Skipped) if code == Some("stopped") => {
+            text(cx, "Not run", "未执行")
+        }
+        JobStatus::Checked(CheckinStatus::Skipped) => {
+            status::label(day.unwrap_or(AccountDay::Skipped), cx)
+        }
+        JobStatus::Failed | JobStatus::Checked(CheckinStatus::Failed) => day
+            .map(|day| status::label(day, cx))
+            .unwrap_or(text(cx, "Failed", "失败")),
+        JobStatus::Updated => text(cx, "Updated", "已更新"),
+        JobStatus::Recent => text(
+            cx,
+            "Skipped · refreshed within 30 seconds",
+            "跳过 · 30 秒内已刷新",
+        ),
+    };
+    let mut line = format!(
+        "{status} · {} · {} ({display_id})",
+        item.target.name, item.target.provider
+    );
+    for detail in [
+        item.reward.as_deref(),
+        status::advice(code, cx),
+        code,
+        // 跨日保留原回执时，只展示与业务日无关的已签状态。
+        item.message
+            .as_deref()
+            .filter(|_| item.status != JobStatus::Checked(CheckinStatus::AlreadyCheckedIn)),
+        item.admission_error
+            .or_else(|| {
+                (item.error_code.as_deref() == Some("crypto_error"))
+                    .then_some(OperationError::CryptoKeyUnavailable)
+            })
+            .map(|error| operations::error(cx, error)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        line.push_str(" · ");
+        line.push_str(detail);
+    }
+    if let Some(balance) = item.balance {
+        line.push_str(" · ");
+        line.push_str(&balance_label(balance, cx));
+    }
+    if (matches!(
+        item.status,
+        JobStatus::Failed | JobStatus::Checked(CheckinStatus::Failed)
+    ) && item.error_code.is_none())
+        || (item.status == JobStatus::Checked(CheckinStatus::Skipped) && item.skip_reason.is_none())
+    {
+        line.push_str(text(cx, " · provider detail unknown", " · 提供商明细未知"));
+    }
+    line
 }
