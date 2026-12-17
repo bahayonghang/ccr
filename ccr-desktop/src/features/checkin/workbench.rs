@@ -631,7 +631,7 @@ impl CheckinView {
             detail = detail
                 .child(self.account_diagnostics(account, cx))
                 .children(lines)
-                .children(self.render_selected_actions(cx));
+                .children(self.render_selected_actions(account.today, cx));
             panel = panel.child(detail).child(self.calendar_panel(cx));
         }
         panel.into_any_element()

@@ -87,7 +87,7 @@ fn existing_accounts_can_start_and_cancel_enrollment_from_the_default_overview(
 fn first_checkin_requires_separate_confirmation_and_records_success(cx: &mut TestAppContext) {
     first_checkin(
         cx,
-        Some(r#"{"success":true,"data":{"reward":"+3"}}"#),
+        FirstReply::Submitted(r#"{"success":true,"data":{"reward":"+3"}}"#),
         CheckinStatus::Success,
         "enroll-checked",
         "Account saved. First check-in succeeded.",
@@ -98,7 +98,7 @@ fn first_checkin_requires_separate_confirmation_and_records_success(cx: &mut Tes
 fn failed_first_checkin_retains_one_saved_account(cx: &mut TestAppContext) {
     first_checkin(
         cx,
-        Some(r#"{"success":false,"message":"Unauthorized"}"#),
+        FirstReply::Submitted(r#"{"success":false,"message":"Unauthorized"}"#),
         CheckinStatus::Failed,
         "enroll-checkin-failed",
         "Account saved. First check-in failed.",
@@ -106,10 +106,21 @@ fn failed_first_checkin_retains_one_saved_account(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn pending_first_checkin_verifies_with_get_and_never_posts_twice(cx: &mut TestAppContext) {
+    first_checkin(
+        cx,
+        FirstReply::Pending,
+        CheckinStatus::Failed,
+        "enroll-checkin-pending",
+        "Account saved. First check-in pending confirmation.",
+    );
+}
+
+#[gpui_kit::test]
 fn first_precheck_needs_no_post_and_keeps_the_result_historical(cx: &mut TestAppContext) {
     first_checkin(
         cx,
-        None,
+        FirstReply::AlreadyCheckedIn,
         CheckinStatus::AlreadyCheckedIn,
         "enroll-checked",
         "Account saved. Already checked in at the time of the first request.",
@@ -166,9 +177,15 @@ fn unknown_first_checkin_is_pending_and_does_not_offer_a_retry(cx: &mut TestAppC
     owner.shutdown();
 }
 
+enum FirstReply {
+    Submitted(&'static str),
+    Pending,
+    AlreadyCheckedIn,
+}
+
 fn first_checkin(
     cx: &mut TestAppContext,
-    post_response: Option<&str>,
+    response: FirstReply,
     status: CheckinStatus,
     control: &'static str,
     message: &str,
@@ -184,7 +201,7 @@ fn first_checkin(
     );
     let db = catalog_tests::configured(root.path(), &site);
     let services = services(&owner, root.path()).with_checkin_loopback_fixture();
-    let h = open_services(cx, services, 1280., 800.);
+    let h = open_services(cx, services.clone(), 1280., 1000.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
         w.click("nav-checkin", cx);
@@ -231,6 +248,7 @@ fn first_checkin(
     assert!(listener.accept().is_err());
     cx.update_window(h, |_, w, cx| {
         assert!(labels(w).contains("Account saved. Identity verified."));
+        assert!(w.try_find("checkin-execute").is_none());
         w.click("enroll-first-checkin", cx);
         w.render_frame(cx);
         assert!(listener.accept().is_err());
@@ -244,20 +262,24 @@ fn first_checkin(
     })
     .unwrap();
     let probe = expect_request(&listener, "GET /api/user/self ");
-    if let Some(response) = post_response {
-        reply(
-            probe,
-            r#"{"success":true,"data":{"id":123456,"is_checked_in":false}}"#,
-        );
-        reply(
-            expect_request(&listener, "POST /api/user/checkin "),
-            response,
-        );
-    } else {
-        reply(
+    const READY: &str = r#"{"success":true,"data":{"id":123456,"is_checked_in":false}}"#;
+    match response {
+        FirstReply::AlreadyCheckedIn => reply(
             probe,
             r#"{"success":true,"data":{"id":123456,"is_checked_in":true}}"#,
-        );
+        ),
+        FirstReply::Submitted(body) => {
+            reply(probe, READY);
+            reply(expect_request(&listener, "POST /api/user/checkin "), body);
+        }
+        FirstReply::Pending => {
+            reply(probe, READY);
+            reply(
+                expect_request(&listener, "POST /api/user/checkin "),
+                r#"{"code":200,"status":"pending"}"#,
+            );
+            reply(expect_request(&listener, "GET /api/user/self "), READY);
+        }
     }
     wait(cx, h, |w| w.try_find(control).is_some());
     let accounts = checkin_repo::get_all_accounts(&db).unwrap();
@@ -265,6 +287,42 @@ fn first_checkin(
     let records = checkin_repo::get_records_by_account(&db, &accounts[0].id, 2).unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].status, status);
+    if matches!(response, FirstReply::Pending) {
+        assert_eq!(records[0].error_code.as_deref(), Some("result_unknown"));
+        wait(cx, h, |w| {
+            w.try_find("checkin-execute")
+                .is_some_and(|button| button.disabled() != Some(true))
+        });
+        cx.update_window(h, |_, w, cx| {
+            assert!(labels(w).contains(message));
+            assert!(w.try_find("enroll-first-checkin").is_none());
+            assert!(w.try_find("enroll-checkin-failed").is_none());
+            assert!(labels(w).contains("Needs confirmation · Local account"));
+            assert_eq!(w.find("checkin-execute").label(), Some("Verify status"));
+            w.click("checkin-execute", cx);
+            w.render_frame(cx);
+            assert!(
+                w.find("checkin-confirmation")
+                    .label()
+                    .unwrap()
+                    .contains("Verify status")
+            );
+            assert!(listener.accept().is_err());
+            w.click("checkin-entry-confirm", cx);
+        })
+        .unwrap();
+        reply(expect_request(&listener, "GET /api/user/self "), READY);
+        wait(cx, h, |w| {
+            assert!(
+                listener.accept().is_err(),
+                "Verification must never submit a second POST"
+            );
+            !services.checkin_operation_state().busy && w.try_find(control).is_some()
+        });
+        let records = checkin_repo::get_records_by_account(&db, &accounts[0].id, 2).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].error_code.as_deref(), Some("result_unknown"));
+    }
     assert!(listener.accept().is_err());
     cx.update_window(h, |_, w, _| {
         assert!(labels(w).contains(message));
@@ -422,6 +480,27 @@ fn enrollment_auth_failure_timeout_correction_and_concurrent_deletion_keep_the_d
             assert!(message.label().unwrap().contains("temporarily unavailable"));
             assert!(!labels(w).contains("Check the cookies"));
             assert!(w.try_find("checkin-save").is_none());
+            w.click("enroll-test", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+    }
+    for body in [
+        r#"{"success":true,"message":"Unauthorized","data":{"id":123456}}"#,
+        r#"{"success":true,"data":{"id":123456,"msg":"Permission denied"}}"#,
+    ] {
+        reply(expect_request(&listener, "GET /api/user/self "), body);
+        wait(cx, h, |w| {
+            w.try_find("enroll-failed").is_some() || w.try_find("enroll-verified").is_some()
+        });
+        cx.update_window(h, |_, w, cx| {
+            assert!(
+                w.try_find("enroll-verified").is_none(),
+                "Business denial verified"
+            );
+            assert!(w.try_find("checkin-save").is_none());
+            assert!(checkin_repo::get_all_accounts(&db).unwrap().is_empty());
+            assert!(!root.path().join("checkin-crypto").exists());
             w.click("enroll-test", cx);
             w.render_frame(cx);
         })

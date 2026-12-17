@@ -620,6 +620,7 @@ impl CheckinView {
     }
     pub(super) fn render_selected_actions(
         &self,
+        today: ccr_checkin::record_manager::AccountDay,
         cx: &mut Context<Self>,
     ) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
@@ -635,7 +636,12 @@ impl CheckinView {
                     .children((!self.first_checkin_available()).then(|| {
                         self.job_button(
                             "checkin-execute",
-                            text(cx, "Check in now", "立即签到"),
+                            if today == ccr_checkin::record_manager::AccountDay::PendingConfirmation
+                            {
+                                text(cx, "Verify status", "核实状态")
+                            } else {
+                                text(cx, "Check in now", "立即签到")
+                            },
                             crate::runtime::checkin::JobAction::Checkin,
                             crate::runtime::checkin::JobScope::Single(id.clone()),
                             false,
