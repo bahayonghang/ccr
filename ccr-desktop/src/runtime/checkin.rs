@@ -78,6 +78,8 @@ pub struct EnrollmentTarget {
     pub id: String,
     pub catalog: ccr_checkin::builtin_providers::CatalogBinding,
     pub origin: Option<String>,
+    pub capabilities: ccr_checkin::protocol::ProviderCapabilities,
+    pub enabled: bool,
     fingerprint: [u8; 32],
 }
 
@@ -89,13 +91,19 @@ impl std::fmt::Debug for EnrollmentTarget {
 
 impl EnrollmentTarget {
     pub fn available(&self) -> bool {
-        self.origin.is_some() && !self.catalog.requires_review()
+        self.origin.is_some()
+            && !self.catalog.requires_review()
+            && self.capabilities != Default::default()
     }
 
     pub(crate) fn capture(provider: &ccr_db::models::checkin::CheckinProvider) -> Self {
         use sha2::{Digest, Sha256};
         // 不把 URL 或认证参数带入编辑器。旧客户端可能改址但不更新 updated_at。
         let mut digest = Sha256::new();
+        digest.update(provider.created_at.to_rfc3339());
+        if let Some(timestamp) = provider.updated_at {
+            digest.update(timestamp.to_rfc3339());
+        }
         for value in [
             &provider.name,
             provider.builtin_id.as_deref().unwrap_or_default(),
@@ -112,7 +120,9 @@ impl EnrollmentTarget {
         Self {
             id: provider.id.clone(),
             catalog: ccr_checkin::builtin_providers::CatalogBinding::inspect(provider),
-            origin: operations::enrollment_origin(provider),
+            origin: ccr_checkin::protocol::validated_origin(provider),
+            capabilities: ccr_checkin::protocol::ProviderCapabilities::inspect(provider),
+            enabled: provider.enabled,
             fingerprint: digest.finalize().into(),
         }
     }
