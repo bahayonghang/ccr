@@ -80,8 +80,12 @@ the preference document.
 Use `Preview::slot` with the captured local clock and only verified UTC site
 resets. The deterministic draw uses local wall minutes in [start, end), the
 business day, the stable identity and the effective policy. A due slot remains
-unchanged for catch-up. Completion and pending confirmation take precedence.
-Only an explicit temporary failure qualifies for a bounded same-day retry.
+unchanged for catch-up. With catch-up disabled, skip a missed initial slot or
+retry and draw only for the next business day. Completion and pending confirmation
+take precedence. Only an explicit temporary failure qualifies for a bounded
+same-day retry. Evaluate account and site availability from the current snapshot.
+A preflight skip for a disabled account or disabled/unsupported site preserves
+prior attempt evidence and the remaining retry budget.
 The preview performs no dispatch. See `crates/ccr-checkin/tests/schedule.rs`.
 
 ## Native attempt history (#367)
