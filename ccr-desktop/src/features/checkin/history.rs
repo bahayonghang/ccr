@@ -166,18 +166,24 @@ impl CheckinView {
         cx.notify();
     }
 
+    fn current_detail_query(&self) -> Option<HistoryQuery> {
+        self.selected.as_ref().map(|account| HistoryQuery::Account {
+            account: account.clone(),
+            month: self.history.month,
+            trend_days: self.history.trend_days,
+        })
+    }
+
     pub(super) fn read_visible_history(&mut self, cx: &mut Context<Self>) {
+        let detail = self.current_detail_query();
         let state = &mut self.history;
+        // 双栏共用后台读取通道。详情已有对应结果后，继续处理左侧流水的翻页和筛选。
         let desired = if self.editor.is_some()
             || !matches!(self.snapshot, Some(CheckinSnapshot::Accounts(_)))
         {
             None
-        } else if let Some(account) = &self.selected {
-            Some(HistoryQuery::Account {
-                account: account.clone(),
-                month: state.month,
-                trend_days: state.trend_days,
-            })
+        } else if detail.is_some() && state.detail.as_ref().map(|(q, _)| q) != detail.as_ref() {
+            detail
         } else if self.tab == CheckinTab::Records && !state.invalid_dates {
             Some(HistoryQuery::Records(state.filter.clone()))
         } else {

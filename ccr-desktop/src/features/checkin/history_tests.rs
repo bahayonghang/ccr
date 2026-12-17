@@ -1,6 +1,65 @@
 use super::*;
 
 #[gpui_kit::test]
+fn records_can_page_and_filter_alongside_an_open_detail(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    use chrono::TimeZone;
+    for i in 0..21 {
+        db.execute(
+            "INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+             VALUES(?1,'measured','success',?2)",
+            (
+                format!("r{i:02}"),
+                chrono::Local
+                    .with_ymd_and_hms(2025, 4, i + 1, 12, 0, 0)
+                    .single()
+                    .unwrap()
+                    .to_rfc3339(),
+            ),
+        )
+        .unwrap();
+    }
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    click_control(cx, h, "checkin-tab-records");
+    wait_ui(cx, h, |w| w.try_find("checkin-record-detail-r20").is_some());
+    click_control(cx, h, "checkin-record-detail-r20");
+    wait_ui(cx, h, |w| w.try_find("checkin-calendar-summary").is_some());
+    click_control(cx, h, "checkin-records-next");
+    wait_ui(cx, h, |w| w.try_find("checkin-record-row-r00").is_some());
+    click_control(cx, h, "checkin-record-through");
+    cx.update_window(h, |_, w, cx| {
+        w.input("2025-04-05", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    wait_ui(cx, h, |w| {
+        labels(w).contains("Matching records: 5 · Page 1/1")
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("checkin-calendar-summary").is_some());
+        assert!(w.try_find("checkin-record-row-r04").is_some());
+    })
+    .unwrap();
+    click_control(cx, h, "checkin-back");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-detail").is_none()
+            && labels(w).contains("Matching records: 5 · Page 1/1")
+    });
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn keyboard_reaches_full_safe_reason_and_distinguishes_namesakes(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();

@@ -178,12 +178,12 @@ impl CheckinView {
                 ));
             }
         }
-        let active = self.history.active.as_ref();
+        let detail = self.current_detail_query();
         let history = match self
             .history
             .detail
             .as_ref()
-            .filter(|(q, _)| Some(q) == active)
+            .filter(|(q, _)| Some(q) == detail.as_ref())
             .map(|(_, v)| v)
         {
             Some(Ok(Some(h))) => h,
