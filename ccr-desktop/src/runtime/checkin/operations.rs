@@ -69,11 +69,11 @@ impl From<database::checkin_compat::CompatibilityError> for OperationError {
     fn from(error: database::checkin_compat::CompatibilityError) -> Self {
         use database::checkin_compat::CompatibilityError as Error;
         match error {
-            Error::Storage => Self::Storage,
+            Error::Storage(_) => Self::Storage,
             Error::Conflict => Self::TargetsChanged,
             Error::Incompatible => Self::Incompatible,
-            Error::BackupFailed => Self::BackupFailed,
-            Error::MigrationFailed => Self::MigrationFailed,
+            Error::BackupFailed(_) => Self::BackupFailed,
+            Error::MigrationFailed(_) => Self::MigrationFailed,
             Error::KeyUnavailable => Self::CryptoKeyUnavailable,
         }
     }

@@ -135,23 +135,59 @@ pub fn local_checkin_pool() -> Result<DbPool, DbError> {
     local_main_pool(&mut slot, &path)
 }
 
+/// Open the UI state and observer tables without running check-in upgrades
+/// or publishing an incompletely migrated application pool.
+pub fn local_metadata_pool() -> Result<DbPool, DbError> {
+    local_metadata_pool_at(&get_db_path()?)
+}
+
+fn local_metadata_pool_at(path: &Path) -> Result<DbPool, DbError> {
+    let mut slot = LOCAL_MAIN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let pool = local_main_pool(&mut slot, path)?;
+    let conn = pool.get().map_err(|e| DbError::PoolGet(e.to_string()))?;
+    let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+    migrations::run_initial_migration(&tx)
+        .and_then(|()| migrations::run_migration_v14(&tx))
+        .map_err(|e| DbError::Migration(e.to_string()))?;
+    tx.commit()?;
+    Ok(pool)
+}
+
 /// 创建应用连接池并登记为全局池（同一实例）。
 ///
 /// GLOBAL_POOL 与返回值共享同一池（r2d2 Pool 为 Arc 语义）：manager 层
 /// `with_connection()` 与 AppState 直取连接看到同一连接上限与迁移状态，
 /// 避免同一 DB 文件双池双迁移。
 pub fn initialize_app_pool() -> Result<DbPool, DbError> {
+    initialize_app_pool_verified(|_| false)
+}
+
+/// Initialize the shared Tauri database with an existing-key verifier.
+pub fn initialize_app_pool_verified(
+    can_decrypt: impl FnMut(&str) -> bool,
+) -> Result<DbPool, DbError> {
+    let home = dirs::home_dir().ok_or(DbError::HomeDirNotFound)?;
+    initialize_local_pool(&get_db_path()?, &home, can_decrypt)
+}
+
+fn initialize_local_pool(
+    path: &Path,
+    home: &Path,
+    can_decrypt: impl FnMut(&str) -> bool,
+) -> Result<DbPool, DbError> {
     let mut slot = LOCAL_MAIN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let pool = local_main_pool(&mut slot, &get_db_path()?)?;
-    let home = dirs::home_dir().ok_or(DbError::HomeDirNotFound)?;
+    let pool = local_main_pool(&mut slot, path)?;
     let conn = pool.get().map_err(|e| DbError::PoolGet(e.to_string()))?;
-    migrations::run_all_migrations(&conn, &home).map_err(|e| DbError::Migration(e.to_string()))?;
+    migrations::run_app_migrations(&conn, home, can_decrypt)
+        .map_err(|e| DbError::Migration(e.to_string()))?;
     drop(conn);
     let _ = GLOBAL_POOL.set(pool.clone());
     *slot = None;
-    info!("[ccr-db] database initialized at {:?}", get_db_path()?);
+    info!("[ccr-db] database initialized");
     Ok(pool)
 }
 
@@ -216,7 +252,7 @@ pub fn create_usage_archive_pool_at(
     let pool = create_pool(db_path, Some(config))?;
 
     let conn = pool.get().map_err(|e| DbError::PoolGet(e.to_string()))?;
-    migrations::run_all_migrations(&conn, migration_home)
+    migrations::run_archive_migrations(&conn, migration_home)
         .map_err(|e| DbError::Migration(e.to_string()))?;
     migrations::migrate_usage_archive_from_legacy_dbs(&conn, migration_home, legacy_ui_path)
         .map_err(|e| DbError::Migration(e.to_string()))?;
@@ -343,6 +379,64 @@ pub fn initialize_for_test() -> Result<(), DbError> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn legacy_pool_is_not_published_before_verified_upgrade() -> anyhow::Result<()> {
+        const CHILD: &str = "CCR_TEST_CHECKIN_POOL_ROOT";
+        let Some(root) = std::env::var_os(CHILD) else {
+            let home = TempDir::new()?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "database::tests::legacy_pool_is_not_published_before_verified_upgrade",
+                    "--nocapture",
+                ])
+                .env(CHILD, home.path())
+                .status()?;
+            assert!(status.success());
+            return Ok(());
+        };
+        let home = PathBuf::from(root);
+        let path = home.join("main.db");
+        let conn = rusqlite::Connection::open(&path)?;
+        migrations::run_initial_migration(&conn)?;
+        conn.execute_batch("ALTER TABLE checkin_accounts DROP COLUMN extra_config;
+            INSERT INTO checkin_accounts VALUES ('a','p','legacy','encrypted','1',1,'2026-01-01',NULL,NULL,NULL)")?;
+        assert!(initialize_app_pool_at(&path, &home).is_err());
+        assert!(get_pool().is_none());
+        assert!(!migrations::is_migration_applied(&conn, 2)?);
+        let metadata = local_metadata_pool_at(&path)?;
+        let borrowed = metadata.get()?;
+        assert!(borrowed.prepare("SELECT * FROM ui_favorites").is_ok());
+        assert!(!migrations::is_migration_applied(&conn, 2)?);
+        assert!(initialize_local_pool(&path, &home, |_| false).is_err());
+        assert!(get_pool().is_none());
+        let pool = initialize_local_pool(&path, &home, |value| value == "encrypted")?;
+        let first = pool.get().unwrap();
+        assert!(migrations::is_migration_applied(&first, 18)?);
+        assert!(migrations::is_migration_applied(&first, 2)?);
+        let registered = get_pool().unwrap();
+        let checked_out = || {
+            let state = registered.state();
+            state.connections - state.idle_connections
+        };
+        assert_eq!(checked_out(), 2);
+        drop(borrowed);
+        assert_eq!(checked_out(), 1);
+        assert_eq!(
+            std::fs::read_dir(&home)?
+                .flatten()
+                .filter(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("checkin-pre-"))
+                .count(),
+            1
+        );
+        assert!(initialize_app_pool_at(&home.join("other.db"), &home).is_err());
+        assert!(!home.join("other.db").exists());
+        Ok(())
+    }
 
     #[test]
     fn test_create_pool() {

@@ -228,9 +228,8 @@ fn initialize(paths: &Paths, source: &ConfigSource) -> Result<(), Error> {
             {
                 return Err(Error::Storage);
             }
-            // Reuse the registered main app pool when observer and check-in
-            // share storage; do not create a second main-database pool.
-            database::initialize_app_pool().map_err(|_| Error::Storage)?;
+            // 共用主库连接池，不经由观察器初始化升级签到数据。
+            database::local_metadata_pool().map_err(|_| Error::Storage)?;
         }
         ConfigSource::Fixture { .. } => {
             let pool = database::create_pool(&paths.database, None).map_err(|_| Error::Storage)?;
