@@ -174,8 +174,9 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
         });
         let operations = vec![
             Operation::AddAccount(account_request(), EnrollmentTarget::capture(&provider)),
-            Operation::EditCredentials(
-                account.id.clone(),
+            super::super::tests::reviewed_edit(
+                &source,
+                &account.id,
                 UpdateAccountRequest {
                     name: Some("must-not-update".into()),
                     cookies_json: Some(Secret::from(r#"{"session":"replacement"}"#)),
@@ -183,7 +184,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                     enabled: None,
                     extra_config: None,
                 },
-                credentials::revision(&account, &provider),
+                Some(credentials::revision(&account, &provider)),
             ),
             Operation::Extended(ExtendedCommand::Export(export.clone())),
             Operation::Extended(ExtendedCommand::Import {
@@ -248,7 +249,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                 &storage,
                 &source,
                 &owner,
-                Operation::UpdateAccount(account.id.clone(), metadata)
+                super::super::tests::reviewed_edit(&source, &account.id, metadata, None)
             ))
             .ok(),
             Some(Outcome::Saved)

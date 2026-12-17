@@ -25,7 +25,7 @@ pub(super) struct Editor {
     pub(super) fields: Vec<Entity<InputState>>,
     pub(super) initial_name: Option<String>,
     pub(super) reviewed_site: Option<EnrollmentTarget>,
-    initial_account: Option<CheckinAccountRow>,
+    pub(super) initial_account: Option<CheckinAccountRow>,
     show_profile: bool,
     initial_enabled: bool,
     enabled: bool,
@@ -387,7 +387,17 @@ impl CheckinView {
                 let Some(initial) = &editor.initial_account else {
                     return;
                 };
-                let next = profile();
+                let mut next = profile();
+                // 仅规范化改过的输入，保留旧备注的空格和含逗号的单个标签。
+                if value(4) == initial.profile.note {
+                    next.note.clone_from(&initial.profile.note);
+                }
+                if value(5) == initial.profile.group {
+                    next.group.clone_from(&initial.profile.group);
+                }
+                if value(6) == initial.profile.tags.join(", ") {
+                    next.tags.clone_from(&initial.profile.tags);
+                }
                 let revision = if request.cookies_json.is_some() || request.api_user.is_some() {
                     let Some(revision) = &editor.credentials.revision else {
                         return;

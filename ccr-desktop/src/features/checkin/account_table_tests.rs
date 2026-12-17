@@ -373,19 +373,7 @@ fn selected_changes_pin_duplicate_targets_and_back_up_before_deletion(cx: &mut T
     owner.shutdown();
 }
 
-#[gpui_kit::test]
-async fn organize_with_missing_key_keeps_credentials_and_unknown_fields(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let root = tempfile::tempdir().unwrap();
-    seed(root.path());
-    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
-    db.execute(
-        "UPDATE checkin_accounts SET extra_config = ?1 WHERE id='measured'",
-        [r#"{"fuli_cookies":"hidden-sentinel","other":[2]}"#],
-    )
-    .unwrap();
-    let owner = RuntimeOwner::new().unwrap();
-    let handle = open_size(cx, &owner, root.path(), 1280., 1200.);
+fn open_profile_without_key(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
         w.click("nav-checkin", cx);
@@ -405,6 +393,58 @@ async fn organize_with_missing_key_keeps_credentials_and_unknown_fields(cx: &mut
         assert!(!labels(w).contains("hidden-sentinel"));
         w.click("checkin-edit-profile", cx);
         w.render_frame(cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn changing_only_group_preserves_original_note_and_unsplit_tags(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "UPDATE checkin_accounts SET extra_config = ?1 WHERE id='measured'",
+        [r#"{"ccr_account_profile":{"note":"  original  ","tags":["[3, 4]"]}}"#],
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open_size(cx, &owner, root.path(), 1280., 1200.);
+    open_profile_without_key(cx, handle);
+    cx.update_window(handle, |_, w, cx| {
+        w.click("checkin-input-5", cx);
+        w.input("Workspace", cx);
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| labels(w).contains("Group · Workspace"));
+    let row = checkin_repo::get_account_by_id(&db, "measured")
+        .unwrap()
+        .unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&row.extra_config).unwrap();
+    let profile = &stored["ccr_account_profile"];
+    assert_eq!(profile["note"], "  original  ");
+    assert_eq!(profile["tags"], serde_json::json!(["[3, 4]"]));
+    cx.update_window(handle, |_, w, _| w.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn organize_with_missing_key_keeps_credentials_and_unknown_fields(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "UPDATE checkin_accounts SET extra_config = ?1 WHERE id='measured'",
+        [r#"{"fuli_cookies":"hidden-sentinel","other":[2]}"#],
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open_size(cx, &owner, root.path(), 1280., 1200.);
+    open_profile_without_key(cx, handle);
+    cx.update_window(handle, |_, w, cx| {
         for (id, value) in [
             ("checkin-input-4", "Fixture note"),
             ("checkin-input-5", "Work"),

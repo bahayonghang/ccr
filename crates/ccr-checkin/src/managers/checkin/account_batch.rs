@@ -1,6 +1,7 @@
 //! Check each reviewed target under its own write lock. One verified backup per deletion batch.
 use super::*;
 use crate::managers::checkin::{export_manager::safe_target, with_writer};
+use ccr_core::core::guarded_write::content_version_token;
 use ccr_db::database::checkin_compat::CompatibilityError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,7 +12,59 @@ pub enum AccountChange {
 
 /// An opaque comparison token. Legacy clients may replace credentials without changing updated_at.
 #[derive(Clone, PartialEq, Eq)]
-pub struct AccountVersion(Option<String>);
+pub struct AccountVersion {
+    stored: Option<String>,
+    name: String,
+    profile: Option<String>,
+    pub identity: AccountIdentity,
+}
+
+/// Stable across new history and balance samples, but bound to the admitted user and site.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccountIdentity(Option<String>);
+
+impl std::fmt::Debug for AccountIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountIdentity").finish_non_exhaustive()
+    }
+}
+
+impl AccountIdentity {
+    pub fn capture(account: &CheckinAccount, provider: Option<&CheckinProvider>) -> Self {
+        Self(
+            serde_json::to_vec(&(
+                &account.id,
+                &account.provider_id,
+                account.created_at,
+                account.enabled,
+                &account.cookies_json_encrypted,
+                &account.api_user,
+                provider,
+            ))
+            .ok()
+            .map(|v| content_version_token(&v)),
+        )
+    }
+
+    pub fn matches(&self, account: &CheckinAccount, provider: &CheckinProvider) -> bool {
+        self.0.is_some() && *self == Self::capture(account, Some(provider))
+    }
+
+    pub(crate) fn checked(
+        &self,
+        conn: &rusqlite::Connection,
+        id: &str,
+    ) -> rusqlite::Result<CheckinAccount> {
+        let account = checkin_repo::get_account_by_id(conn, id)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let provider = checkin_repo::get_provider_by_id(conn, &account.provider_id)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if !self.matches(&account, &provider) {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(account)
+    }
+}
 
 impl std::fmt::Debug for AccountVersion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -21,21 +74,62 @@ impl std::fmt::Debug for AccountVersion {
 
 impl AccountVersion {
     pub fn capture(account: &CheckinAccount, provider: Option<&CheckinProvider>) -> Self {
-        Self(
-            serde_json::to_vec(&(account, provider))
+        Self {
+            stored: serde_json::to_vec(&(account, provider))
                 .ok()
-                .map(|bytes| ccr_core::core::guarded_write::content_version_token(&bytes)),
-        )
+                .map(|v| content_version_token(&v)),
+            name: content_version_token(account.name.as_bytes()),
+            profile: crate::AccountProfile::version(&account.extra_config),
+            identity: AccountIdentity::capture(account, provider),
+        }
+    }
+
+    pub fn matches_name(&self, name: &str) -> bool {
+        self.name == content_version_token(name.as_bytes())
+    }
+
+    pub(crate) fn matches_profile(&self, extra: &str) -> bool {
+        self.profile.is_some() && self.profile == crate::AccountProfile::version(extra)
     }
 }
 
 pub struct AccountBatch<'a> {
     manager: &'a AccountManager,
     action: AccountChange,
-    backup: Option<String>,
+    backup: Option<(String, rusqlite::Connection)>,
 }
 
 impl AccountManager {
+    pub(crate) fn admitted_account(
+        &self,
+        id: &str,
+        identity: &AccountIdentity,
+    ) -> Result<CheckinAccount> {
+        Ok(self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            identity.checked(&tx, id)
+        })?)
+    }
+
+    pub(crate) fn save_attempt(
+        &self,
+        identity: &AccountIdentity,
+        record: &crate::CheckinRecord,
+        update_time: bool,
+    ) -> Result<()> {
+        with_writer(&self.db, |tx| {
+            let mut current = identity.checked(tx, &record.account_id)?;
+            checkin_repo::insert_record(tx, record)?;
+            if update_time {
+                current.update_checkin_time();
+                if !checkin_repo::update_account(tx, &current)? {
+                    return Err(AccountError::Changed);
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn reviewed_batch(&self, action: AccountChange) -> AccountBatch<'_> {
         AccountBatch {
             manager: self,
@@ -47,7 +141,7 @@ impl AccountManager {
 
 impl AccountBatch<'_> {
     pub fn backup_file(&self) -> Option<&str> {
-        self.backup.as_deref()
+        self.backup.as_ref().map(|(name, _)| name.as_str())
     }
 
     pub fn apply(&mut self, id: &str, version: &AccountVersion) -> Result<()> {
@@ -55,7 +149,7 @@ impl AccountBatch<'_> {
             let mut account =
                 checkin_repo::get_account_by_id(tx, id)?.ok_or(AccountError::Changed)?;
             let provider = checkin_repo::get_provider_by_id(tx, &account.provider_id)?;
-            if version.0.is_none()
+            if version.stored.is_none()
                 || &AccountVersion::capture(&account, provider.as_ref()) != version
             {
                 return Err(AccountError::Changed);
@@ -72,7 +166,12 @@ impl AccountBatch<'_> {
                     Ok(())
                 }
                 AccountChange::Delete => {
-                    if self.backup.is_none() {
+                    if let Some((_, backup)) = &self.backup {
+                        // 逐项提交之间可能有其他客户端添加跳过记录或写入余额。
+                        if !checkin_repo::matches_delete_backup(tx, backup, id)? {
+                            return Err(AccountError::Changed);
+                        }
+                    } else {
                         self.backup = Some(
                             backup_locked(tx, &self.manager.checkin_dir)
                                 .map_err(CompatibilityError::BackupFailed)?,
@@ -88,7 +187,7 @@ impl AccountBatch<'_> {
 fn backup_locked(
     tx: &rusqlite::Transaction<'_>,
     root: &Path,
-) -> std::result::Result<String, DbError> {
+) -> std::result::Result<(String, rusqlite::Connection), DbError> {
     let path = tx
         .path()
         .filter(|s| !s.is_empty())
@@ -100,6 +199,9 @@ fn backup_locked(
     // 在写锁内另开只读连接，包含已提交 WAL；验证通过后才能删除第一项。
     let reader =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    database::backup::create_verified_backup(&reader, &backups.join(&name))?;
-    Ok(name)
+    let file = backups.join(&name);
+    database::backup::create_verified_backup(&reader, &file)?;
+    let snapshot =
+        rusqlite::Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    Ok((name, snapshot))
 }

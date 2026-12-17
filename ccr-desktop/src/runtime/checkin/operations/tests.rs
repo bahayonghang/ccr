@@ -47,6 +47,26 @@ fn account(provider_id: String) -> CreateAccountRequest {
         extra_config: "{}".into(),
     }
 }
+pub(super) fn reviewed_edit(
+    source: &ConfigSource,
+    id: &str,
+    request: UpdateAccountRequest,
+    revision: Option<String>,
+) -> Operation {
+    let CheckinSnapshot::Accounts(data) = read_source(source).unwrap() else {
+        panic!()
+    };
+    let initial = data.accounts.into_iter().find(|row| row.id == id).unwrap();
+    Operation::EditAccount(
+        request,
+        Box::new(AccountReview {
+            initial,
+            revision,
+            profile: None,
+        }),
+    )
+}
+
 fn enroll(services: &Services, request: CreateAccountRequest) -> Operation {
     let state = services.checkin_operation_state();
     let provider = state
@@ -149,7 +169,7 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     assert_eq!(
         run(
             &services,
-            Operation::UpdateAccount(account_id.clone(), request),
+            reviewed_edit(&services.source, &account_id, request, None),
             3
         )
         .result,

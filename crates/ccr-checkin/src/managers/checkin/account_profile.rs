@@ -15,7 +15,7 @@ pub struct AccountProfile {
 }
 
 pub struct ProfileEdit {
-    pub previous: AccountProfile,
+    pub previous: super::account_manager::AccountVersion,
     pub next: AccountProfile,
 }
 
@@ -35,13 +35,23 @@ impl AccountProfile {
         }
     }
 
+    fn stored(extra: &str) -> Option<Self> {
+        let mut obj = serde_json::from_str::<Value>(extra).ok()?;
+        match obj.as_object_mut()?.remove(KEY) {
+            Some(value) => serde_json::from_value(value).ok(),
+            None => Some(Self::default()),
+        }
+    }
+
+    pub(crate) fn version(extra: &str) -> Option<String> {
+        serde_json::to_vec(&Self::stored(extra)?)
+            .ok()
+            .map(|v| ccr_core::core::guarded_write::content_version_token(&v))
+    }
+
     /// Project only the display fields. Never return the surrounding extension object.
     pub fn read(extra: &str) -> Self {
-        let mut profile: Self = serde_json::from_str::<Value>(extra)
-            .ok()
-            .and_then(|mut obj| obj.get_mut(KEY).map(Value::take))
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default();
+        let mut profile = Self::stored(extra).unwrap_or_default();
         for field in [&mut profile.note, &mut profile.group]
             .into_iter()
             .chain(&mut profile.tags)
@@ -66,15 +76,20 @@ impl ProfileEdit {
             serde_json::from_str(extra).map_err(|_| AccountError::InvalidConfig)?;
         let object = value.as_object_mut().ok_or(AccountError::InvalidConfig)?;
         let profile = object.entry(KEY).or_insert_with(|| serde_json::json!({}));
-        let current: AccountProfile =
-            serde_json::from_value(profile.clone()).map_err(|_| AccountError::InvalidConfig)?;
-        if current != self.previous {
+        if !self.previous.matches_profile(extra) {
             return Err(AccountError::Changed);
         }
-        // 保留未知字段，绝不从界面回传整份凭据配置。
-        profile["note"] = Value::String(self.next.note);
-        profile["group"] = Value::String(self.next.group);
-        profile["tags"] = Value::from(self.next.tags);
+        // 用原值版本核验并发修改。展示值可能已脱敏，不能写回未编辑的字段。
+        let shown = AccountProfile::read(extra);
+        if self.next.note != shown.note {
+            profile["note"] = Value::String(self.next.note);
+        }
+        if self.next.group != shown.group {
+            profile["group"] = Value::String(self.next.group);
+        }
+        if self.next.tags != shown.tags {
+            profile["tags"] = Value::from(self.next.tags);
+        }
         Ok(value.to_string())
     }
 }

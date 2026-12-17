@@ -61,7 +61,7 @@ pub struct JobTarget {
     pub name: String,
     pub provider: String,
     provider_id: String,
-    created: chrono::DateTime<chrono::Utc>,
+    pub identity: AccountIdentity,
     site: Option<EnrollmentTarget>,
     provider_revision: Option<String>,
     enabled: bool,
@@ -90,7 +90,7 @@ impl AccountJob {
                 id: row.id.clone(),
                 name: row.name.clone(),
                 provider_id: row.provider_id.clone(),
-                created: row.created,
+                identity: row.version.identity.clone(),
                 site: provider.map(|p| p.target.clone()),
                 provider: row
                     .provider_name
@@ -218,7 +218,7 @@ fn service_for_item(
 ) -> Result<Option<CheckinService>, OperationError> {
     let (account, provider) = network_target(storage, source, &target.id)?;
     if account.enabled != target.enabled
-        || account.created_at != target.created
+        || !target.identity.matches(&account, &provider)
         || target.site.as_ref() != Some(&EnrollmentTarget::capture(&provider))
         || account.provider_id != target.provider_id
         || redact_log_text(&account.name) != target.name
@@ -235,5 +235,6 @@ fn service_for_item(
     {
         return Ok(None);
     }
-    service_for_provider(storage, source, owner, provider).map(Some)
+    service_for_provider(storage, source, owner, provider)
+        .map(|s| Some(s.with_account_identity(target.identity.clone())))
 }

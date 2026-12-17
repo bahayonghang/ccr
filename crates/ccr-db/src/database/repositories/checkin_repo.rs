@@ -964,6 +964,43 @@ fn saved_time(value: &str, column: usize) -> rusqlite::Result<DateTime<Utc>> {
         })
 }
 
+/// Compare every stored column removed by account deletion against the verified backup.
+/// The caller holds the live write lock. Stream rows in key order to bound memory.
+pub fn matches_delete_backup(
+    live: &Connection,
+    backup: &Connection,
+    id: &str,
+) -> rusqlite::Result<bool> {
+    for sql in [
+        "SELECT * FROM checkin_accounts WHERE id=?1",
+        "SELECT * FROM checkin_records WHERE account_id=?1 ORDER BY id",
+        "SELECT * FROM checkin_balances WHERE account_id=?1 ORDER BY id",
+    ] {
+        let mut current = live.prepare(sql)?;
+        let mut saved = backup.prepare(sql)?;
+        if !current.column_names().eq(saved.column_names()) {
+            return Ok(false);
+        }
+        let columns = current.column_count();
+        let mut current = current.query([id])?;
+        let mut saved = saved.query([id])?;
+        loop {
+            match (current.next()?, saved.next()?) {
+                (Some(a), Some(b)) => {
+                    for index in 0..columns {
+                        if a.get_ref(index)? != b.get_ref(index)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                (None, None) => break,
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn row_to_provider(row: &rusqlite::Row) -> Result<CheckinProvider, rusqlite::Error> {
     let id: String = row.get(0)?;
     let name: String = row.get(1)?;

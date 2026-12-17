@@ -351,11 +351,15 @@ impl CheckinView {
                 .gap(px(theme::CONTROL_GAP))
                 .child(line);
             if crate::runtime::checkin::credential_error_code(item.error_code.as_deref())
-                && self.rows().iter().any(|r| &r.id == id)
+                && self
+                    .rows()
+                    .iter()
+                    .any(|r| &r.id == id && r.version.identity == item.target.identity)
             {
                 let source = format!("result-edit-{id}");
                 let button_id = source.clone();
                 let id = id.clone();
+                let identity = item.target.identity.clone();
                 row = row.child(
                     self.origin_control(
                         &source,
@@ -369,7 +373,13 @@ impl CheckinView {
                                     item.target.provider
                                 ))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_account_credentials(&id, &button_id, window, cx)
+                                    if this
+                                        .rows()
+                                        .iter()
+                                        .any(|r| r.id == id && r.version.identity == identity)
+                                    {
+                                        this.open_account_credentials(&id, &button_id, window, cx)
+                                    }
                                 })),
                             self.operation.busy,
                             false,

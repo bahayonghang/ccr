@@ -14,7 +14,7 @@ use chrono::Utc;
 use std::path::{Path, PathBuf};
 #[path = "account_batch.rs"]
 mod batch;
-pub use batch::{AccountBatch, AccountChange, AccountVersion};
+pub use batch::{AccountBatch, AccountChange, AccountIdentity, AccountVersion};
 
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
