@@ -55,6 +55,11 @@ pub(super) fn advice(code: Option<&str>, cx: &App) -> Option<&'static str> {
         ),
         "account_disabled" => text(cx, "Enable the account first.", "请先启用账户。"),
         "stopped" => text(cx, "Stopped before submission.", "提交前已停止。"),
+        "policy_changed" => text(
+            cx,
+            "The schedule or today's status changed.",
+            "策略或今日状态已变化。",
+        ),
         "provider_disabled" => text(cx, "Enable the provider first.", "请先启用提供商。"),
         "provider_unsupported" => text(
             cx,

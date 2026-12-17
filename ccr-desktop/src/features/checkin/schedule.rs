@@ -3,11 +3,13 @@ use super::*;
 use crate::shell::badge;
 use ccr_checkin::schedule::{Exclusion, Policy, Preview, Rule};
 use chrono::{DateTime, Local, Utc};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Div,
     component::{ActiveTheme, Icon, IconName},
 };
 
+mod controls;
 mod editor;
 pub(super) use editor::Draft;
 
@@ -270,7 +272,14 @@ impl CheckinView {
                 "尚无账户，可在总览添加。",
             ));
         }
-        let state = if global.enabled {
+        let paused = global.enabled && self.operation.schedule_paused && !editing;
+        let state = if paused {
+            text(
+                cx,
+                "Paused until resumed or restarted",
+                "已暂停，恢复或重启后继续",
+            )
+        } else if global.enabled {
             text(cx, "Global on", "全局开启")
         } else {
             text(cx, "Global off", "全局关闭")
@@ -280,12 +289,22 @@ impl CheckinView {
             .min()
             .map(|at| timing(cx, plan.now, *at))
             .unwrap_or_else(|| text(cx, "No eligible accounts", "无参与账户").into());
+        let last = plan
+            .recent
+            .first()
+            .map(|attempt| self.attempt(attempt, cx))
+            .unwrap_or_else(|| text(cx, "No automatic runs", "暂无自动执行结果").into());
+        let next = if paused {
+            text(cx, "Paused", "已暂停").to_string()
+        } else {
+            next
+        };
         let summary = format!(
-            "{state} · {} {} · {} {next} · {} · {} {}",
+            "{state} · {} {} · {} {next} · {} {last} · {} {}",
             slots.len(),
             text(cx, "participating", "个账户参与"),
             text(cx, "Next", "下次计划"),
-            text(cx, "No automatic runs", "暂无自动执行结果"),
+            text(cx, "Last", "上次结果"),
             text(cx, "As of", "读取于"),
             plan.now.format("%H:%M %:z")
         );
@@ -310,6 +329,28 @@ impl CheckinView {
                 IconName::Info,
                 summary,
             ))
+            .when(!editing, |view| view.child(self.run_controls(plan, cx)))
             .child(columns.gap(px(theme::SECTION_GAP)))
+            .when(!editing && !plan.recent.is_empty(), |view| {
+                let mut history = surface(cx).child(badge::section_heading(
+                    text(
+                        cx,
+                        "Recent automatic attempts · up to 20",
+                        "自动执行历史 · 最近 20 条",
+                    ),
+                    None,
+                    cx,
+                ));
+                for (index, attempt) in plan.recent.iter().enumerate() {
+                    history = history.child(readable(
+                        cx,
+                        None,
+                        format!("schedule-attempt-{index}"),
+                        status::icon(attempt.result),
+                        self.attempt(attempt, cx),
+                    ));
+                }
+                view.child(history)
+            })
     }
 }

@@ -248,19 +248,35 @@ impl CheckinView {
         }
         let mut updates = self.services.observe_checkin();
         self.operation = updates.borrow_and_update().clone();
+        let mut consumed = self.operation.foreground_revision;
         self.observation = Some(cx.spawn(async move |weak, cx| {
             while updates.changed().await.is_ok() {
                 let state = updates.borrow_and_update().clone();
                 if weak
                     .update(cx, |this, cx| {
-                        let refresh = !state.busy && state.result.is_some();
-                        this.record_first_checkin(&state);
-                        if this.enrolling() {
-                            this.finish_enrollment(&state);
-                        } else if this.directory.pending.is_none()
-                            && matches!(state.result, Some(Ok(Outcome::Saved | Outcome::Deleted)))
-                        {
-                            this.close_editor();
+                        let foreground = consumed != state.foreground_revision;
+                        let refresh = foreground
+                            || (!state.busy
+                                && (this.operation.busy
+                                    || state.background_job.as_ref().is_some_and(|report| {
+                                        this.operation
+                                            .background_job
+                                            .as_ref()
+                                            .is_none_or(|old| !Arc::ptr_eq(report, old))
+                                    })));
+                        if foreground {
+                            consumed = state.foreground_revision;
+                            this.record_first_checkin(&state);
+                            if this.enrolling() {
+                                this.finish_enrollment(&state);
+                            } else if this.directory.pending.is_none()
+                                && matches!(
+                                    state.result,
+                                    Some(Ok(Outcome::Saved | Outcome::Deleted))
+                                )
+                            {
+                                this.close_editor();
+                            }
                         }
                         this.operation = state;
                         if refresh {

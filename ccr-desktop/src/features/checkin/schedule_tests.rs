@@ -1,6 +1,100 @@
 use super::*;
 
 #[gpui_kit::test]
+fn scheduled_controls_enable_pause_run_now_and_catch_up_before_navigation(cx: &mut TestAppContext) {
+    use chrono::{Local, TimeZone};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let http = tokio::runtime::Runtime::new().unwrap();
+    let listener = http
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    conn.execute(
+        "UPDATE checkin_providers SET base_url=?1",
+        [format!("http://{}", listener.local_addr().unwrap())],
+    )
+    .unwrap();
+    let crypto = ccr_core::core::LockManager::with_scoped_directory(
+        &root.path().join("checkin-locks"),
+        || Ok(ccr_checkin::CryptoManager::new(&root.path().join("checkin-crypto")).unwrap()),
+    )
+    .unwrap();
+    let secret = crypto
+        .encrypt(r#"{"session":"private-test-sentinel"}"#)
+        .unwrap();
+    conn.execute("UPDATE checkin_accounts SET cookies_json_encrypted=?1,api_user='17',enabled=(id='measured')",[secret]).unwrap();
+    let server=http.spawn(async move{
+        for _ in 0..2 {
+            for (i,method) in ["GET ","POST ","GET "].into_iter().enumerate() {
+                let (mut stream,_)=listener.accept().await.unwrap();
+                let mut buf=[0;4096];
+                let count=stream.read(&mut buf).await.unwrap();
+                assert!(buf[..count].starts_with(method.as_bytes()));
+                let body=if i==2 {r#"{"success":false,"message":"denied"}"#}
+                    else{r#"{"success":true,"data":{"id":17}}"#};
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        }
+    });
+    let at = |date, hour| {
+        let mut s = services(&owner, root.path()).with_checkin_loopback_fixture();
+        s.checkin_at = Local.with_ymd_and_hms(2099, 1, date, hour, 0, 0).earliest();
+        s
+    };
+    let first = at(5, 7);
+    let h = open_services(cx, first.clone(), 1280., 1100.);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+    };
+    click(cx, "nav-checkin");
+    wait(cx, h, |w| {
+        w.try_find("checkin-tab-schedule").is_some() && w.try_find("checkin-all").is_some()
+    });
+    click(cx, "checkin-tab-schedule");
+    wait(cx, h, |w| w.try_find("schedule-toggle").is_some());
+    click(cx, "schedule-toggle");
+    wait(cx, h, |w| w.try_find("schedule-pause").is_some());
+    click(cx, "schedule-pause");
+    wait(cx, h, |w| labels(w).contains("Paused"));
+    click(cx, "schedule-pause");
+    wait(cx, h, |w| w.try_find("schedule-run-now").is_some());
+    click(cx, "schedule-run-now");
+    click(cx, "checkin-entry-confirm");
+    wait(cx, h, |w| w.try_find("schedule-attempt-0").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(!labels(w).contains("sentinel"));
+        assert!(labels(w).contains("1/1"));
+        w.remove_window();
+    })
+    .unwrap();
+    let next = at(6, 12);
+    let h = open_services(cx, next.clone(), 1280., 1100.);
+    wait(cx, h, |_| {
+        next.checkin_operation_state()
+            .background_job
+            .as_ref()
+            .is_some_and(|r| r.counts().success == 1)
+    });
+    http.block_on(async {
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap()
+    });
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn preview_and_cancel_do_not_write_create_a_key_or_start_any_jobs(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();

@@ -433,7 +433,14 @@ impl CheckinView {
     }
 
     pub(super) fn job_report(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let report = self.operation.last_job.as_ref()?;
+        let report = self
+            .operation
+            .background_job
+            .as_ref()
+            .or(self.operation.last_job.as_ref())?;
+        if self.tab == CheckinTab::Schedule && !report.scheduled {
+            return None;
+        }
         let counts = report.counts();
         let progress = progress_label(report, &counts, cx);
         let running = self.operation.busy && counts.completed < report.items.len();
@@ -485,6 +492,9 @@ impl CheckinView {
                     .label(text(cx, "Stop remaining", "停止后续任务"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         active.stop();
+                        if active.scheduled {
+                            this.services.pause_checkins(true);
+                        }
                         this.focus_control("job-toggle");
                         cx.notify();
                     })),

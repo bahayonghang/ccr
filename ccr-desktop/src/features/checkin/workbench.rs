@@ -416,19 +416,23 @@ impl CheckinView {
         if self.tab == CheckinTab::Schedule || self.schedule_draft.is_some() {
             body = body.child(super::operations::feedback(
                 "schedule-scope",
-                text(
-                    cx,
-                    "Preview only. Scheduling is not running. Saving changes local settings only.",
-                    "仅预览，调度尚未运行。保存只修改本机设置。",
-                ),
+                if self.schedule_draft.is_some(){
+                    text(cx,"Preview only until saved. Enabling allows requests to participating sites, including catch-up today.","预览不执行。保存并开启后，可访问参与站点并补签当天遗漏。")
+                } else if self.services.checkin_timer_available() {
+                    text(cx,"When enabled, check-ins continue while minimized or on other pages. Quitting stops new requests.","开启后，最小化或离页仍可签到。完全退出即停止派发。")
+                } else {
+                    text(cx,"Local settings only. Automatic requests are unavailable here.","仅本机设置。当前环境不允许自动请求。")
+                },
                 true,
             ));
         }
         if self.confirmation.is_none()
             && self.schedule_draft.is_none()
             && self.editor.is_none()
-            && (matches!(self.tab, CheckinTab::Overview | CheckinTab::Accounts)
-                || self.tab == self.job_tab)
+            && (matches!(
+                self.tab,
+                CheckinTab::Overview | CheckinTab::Accounts | CheckinTab::Schedule
+            ) || self.tab == self.job_tab)
         {
             body = body.children(self.job_report(cx));
         }
