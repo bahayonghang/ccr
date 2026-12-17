@@ -515,8 +515,23 @@ async fn management_provider_reads_recognize_an_incompatible_renamed_column() {
     assert_eq!(errors, vec![Err(OperationError::Incompatible); 3]);
 }
 
+fn assert_preview_error(services: &Services, path: PathBuf, expected: OperationError) {
+    let mut preview = services.checkin_import_preview(key(10), path).unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        loop {
+            if let ccr_app::runtime::TaskEvent::Terminal(result) = preview.next().await.unwrap() {
+                let Completion::Failed(error) = result.as_ref() else {
+                    panic!("expected preview failure")
+                };
+                assert_eq!(*error, expected);
+                break;
+            }
+        }
+    });
+}
+
 #[test]
-fn key_failure_after_import_backup_preserves_receipt_and_recovery_action() {
+fn malformed_key_blocks_import_preview_before_backup() {
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();
     let services = Services::new(runtime.handle(), source(root.path()));
@@ -524,11 +539,50 @@ fn key_failure_after_import_backup_preserves_receipt_and_recovery_action() {
     let paths = transfer::TransferPaths::capture(&services.source).unwrap();
     let db = paths.database;
     let crypto = paths.crypto;
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
     std::fs::create_dir(&crypto).unwrap();
     std::fs::write(crypto.join("crypto.key"), b"invalid-fixture").unwrap();
     std::fs::write(
         &path,
         serde_json::to_vec(&ExportData::new(vec![], vec![])).unwrap(),
+    )
+    .unwrap();
+    let before = std::fs::read(&db).unwrap();
+    assert_preview_error(&services, path, OperationError::CryptoKeyUnavailable);
+    assert!(!crypto.join("backups").exists());
+    assert_eq!(
+        std::fs::read(crypto.join("crypto.key")).unwrap(),
+        b"invalid-fixture"
+    );
+    assert_eq!(before, std::fs::read(&db).unwrap());
+    runtime.shutdown();
+}
+
+#[test]
+fn write_failure_after_import_backup_preserves_receipt_and_recovery_action() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let path = root.path().join("source.json");
+    let paths = transfer::TransferPaths::capture(&services.source).unwrap();
+    let db = paths.database;
+    let crypto = paths.crypto;
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_insert BEFORE INSERT ON checkin_providers
+         BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+    )
+    .unwrap();
+    drop(conn);
+    let site = CheckinProvider::new("Import".into(), "https://example.invalid".into());
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&ExportData::new(vec![site], vec![])).unwrap(),
     )
     .unwrap();
     let session = ccr_checkin::ExportManager::preview_file_at(&path, &db, &crypto).unwrap();
@@ -540,14 +594,16 @@ fn key_failure_after_import_backup_preserves_receipt_and_recovery_action() {
         }),
         1,
     );
-    assert_eq!(
-        state.result,
-        Some(Err(OperationError::CryptoKeyUnavailable))
-    );
+    assert_eq!(state.result, Some(Err(OperationError::Storage)));
     let Some(ExtendedReport::Imported(receipt)) = state.extended.as_deref() else {
         panic!("missing backup receipt");
     };
-    assert!(crypto.join("backups").join(&receipt.backup_file).is_file());
+    assert!(
+        crypto
+            .join("backups")
+            .join(&receipt.backup.as_ref().unwrap().file)
+            .is_file()
+    );
     assert!(!receipt.counts.success);
     assert_eq!(receipt.counts.providers_imported, 0);
     assert_eq!(receipt.counts.accounts_imported, 0);
@@ -578,18 +634,7 @@ fn future_database_cannot_be_mistaken_for_an_empty_or_writable_catalog() {
         serde_json::to_vec(&ExportData::new(vec![], vec![])).unwrap(),
     )
     .unwrap();
-    let mut preview = services.checkin_import_preview(key(10), config).unwrap();
-    tokio::runtime::Runtime::new().unwrap().block_on(async {
-        loop {
-            if let Some(ccr_app::runtime::TaskEvent::Terminal(result)) = preview.next().await {
-                let Completion::Failed(error) = result.as_ref() else {
-                    panic!("expected failure")
-                };
-                assert_eq!(*error, OperationError::Incompatible);
-                break;
-            }
-        }
-    });
+    assert_preview_error(&services, config, OperationError::Incompatible);
     assert_eq!(
         run(&services, pending_rename, 1).result,
         Some(Err(OperationError::Incompatible))

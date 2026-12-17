@@ -58,7 +58,7 @@ pub fn insert_provider(
     if inserted != 1 {
         return Err(rusqlite::Error::StatementChangedRows(inserted));
     }
-    debug!("Inserted provider: {} ({})", provider.name, provider.id);
+    debug!("Inserted check-in provider");
     Ok(())
 }
 
@@ -190,7 +190,7 @@ pub fn insert_account(conn: &Connection, account: &CheckinAccount) -> Result<(),
     if inserted != 1 {
         return Err(rusqlite::Error::StatementChangedRows(inserted));
     }
-    debug!("Inserted account: {} ({})", account.name, account.id);
+    debug!("Inserted check-in account");
     Ok(())
 }
 
@@ -674,15 +674,18 @@ pub fn attempt_states(
     since: DateTime<Utc>,
     through: DateTime<Utc>,
 ) -> rusqlite::Result<Vec<AttemptState>> {
+    // 保留按日期的索引筛选，涵盖 UTC 和有偏移的旧时间，再用完整时间戳精确判断。
+    let lower = (since.date_naive() - chrono::Days::new(2)).to_string();
+    let upper = (through.date_naive() + chrono::Days::new(3)).to_string();
     let mut statement = conn.prepare(
         "SELECT r.account_id,r.status,r.error_code,r.checked_in_at,a.created_at,p.created_at
          FROM checkin_records r LEFT JOIN checkin_accounts a ON a.id=r.account_id
          LEFT JOIN checkin_providers p ON p.id=a.provider_id
-         WHERE julianday(r.checked_in_at) BETWEEN julianday(?1) AND julianday(?2)
+         WHERE r.checked_in_at >= ?1 AND r.checked_in_at < ?2
          ORDER BY julianday(r.checked_in_at) DESC,r.id DESC",
     )?;
     let mut rows = statement
-        .query_map([since.to_rfc3339(), through.to_rfc3339()], |r| {
+        .query_map([lower, upper], |r| {
             let at = saved_time(&r.get::<_, String>(3)?, 3)?;
             Ok((
                 at,
@@ -704,13 +707,16 @@ pub fn attempt_states(
         .collect())
 }
 
-/// Aggregate today's status for a set of accounts in a single query.
+/// Aggregate today's local status for a set of accounts in a single query.
 /// Returns (checked_in_count, failed_count).
 #[allow(dead_code)]
 pub fn get_today_status_counts(
     conn: &Connection,
     account_ids: &[String],
 ) -> Result<(usize, usize), rusqlite::Error> {
+    if account_ids.is_empty() {
+        return Ok((0, 0));
+    }
     let (start, now) = local_window()?;
     let requested: std::collections::HashSet<_> = account_ids.iter().collect();
     let mut states = std::collections::HashMap::new();
@@ -930,6 +936,11 @@ pub fn delete_old_balances(conn: &Connection, days: i64) -> Result<usize, rusqli
 // ═══════════════════════════════════════════════════════════
 // WAF Cookies Operations
 // ═══════════════════════════════════════════════════════════
+
+/// Cloudflare and WAF credentials share a table with separate key spaces.
+pub fn cf_cache_key(provider_id: &str) -> String {
+    format!("cf-{provider_id}")
+}
 
 /// Upsert WAF cookies for a provider
 #[allow(dead_code)]

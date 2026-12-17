@@ -2,6 +2,8 @@
 use super::*;
 #[path = "inspection.rs"]
 mod inspection;
+#[path = "transfer.rs"]
+mod transfer;
 use crate::runtime::checkin::{ExtendedCommand, ExtendedReport, Operation, OperationError};
 use ccr_checkin::managers::checkin::export_manager::ImportSession;
 use gpui_kit::component::{
@@ -17,6 +19,8 @@ pub(super) struct ExtendedUi {
     path: Entity<InputState>,
     _path_changed: Subscription,
     preview: PreviewRead,
+    pub(super) hide_previous: bool,
+    refocus_path: bool,
     cookies: Entity<InputState>,
     pending: Option<ExtendedCommand>,
     enter_confirmation: bool,
@@ -31,6 +35,7 @@ struct PreviewRead {
     task: Option<Task<()>>,
     session: Option<Arc<ImportSession>>,
     error: Option<OperationError>,
+    picking: bool,
 }
 
 impl CheckinView {
@@ -53,11 +58,14 @@ impl CheckinView {
             cx.subscribe(&path, |this, input, event, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Some(editor) = &mut this.extended
-                    && editor.preview.source.as_deref().is_some_and(|reviewed| {
+                    && !this.operation.busy
+                    && editor.pending.is_none()
+                    && editor.preview.source.as_deref().is_none_or(|reviewed| {
                         reviewed.as_os_str() != input.read(cx).value().as_str()
                     })
                 {
                     editor.preview = PreviewRead::default();
+                    editor.hide_previous = true;
                     cx.notify();
                 }
             });
@@ -67,6 +75,8 @@ impl CheckinView {
             path,
             _path_changed: path_changed,
             preview: Default::default(),
+            hide_previous: false,
+            refocus_path: false,
             cookies: cx.new(|cx| InputState::new(window, cx).masked(true)),
             pending: None,
             enter_confirmation: false,
@@ -83,8 +93,12 @@ impl CheckinView {
             return;
         }
         if let Some(editor) = &mut self.extended {
+            editor.hide_previous = true;
             editor.pending = Some(command);
             editor.enter_confirmation = true;
+            if self.tab == CheckinTab::Transfer {
+                self.scroll.set_offset(Default::default());
+            }
         }
         cx.notify();
     }
@@ -96,6 +110,11 @@ impl CheckinView {
         let Some(editor) = &mut self.extended else {
             return div().into_any_element();
         };
+        if editor.refocus_path && !self.operation.busy {
+            use gpui_kit::Focusable;
+            editor.refocus_path = false;
+            window.focus(&editor.path.read(cx).focus_handle(cx), cx);
+        }
         if editor.clear_after && !self.operation.busy {
             editor.clear_after = false;
             if self.operation.result.is_some_and(|result| result.is_ok()) {
@@ -116,17 +135,22 @@ impl CheckinView {
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape"
                     && let Some(editor) = &mut this.extended
-                    && editor.pending.is_some()
+                    && (editor.pending.is_some()
+                        || editor.preview.session.is_some()
+                        || editor.preview.request.is_some())
                 {
-                    if matches!(editor.pending, Some(ExtendedCommand::Import { .. })) {
-                        editor.preview = Default::default();
-                    }
-                    editor.pending = None;
-                    editor.enter_confirmation = false;
+                    this.cancel_tools();
                     cx.stop_propagation();
                     cx.notify();
                 }
             }));
+        if self.tab == CheckinTab::Transfer {
+            root = root
+                .w_full()
+                .min_w_0()
+                .p(px(12.))
+                .bg(theme::layers(cx).sheet_solid.color());
+        }
         if self.tab != CheckinTab::Transfer {
             root = root.child(semantics::ghost_button(
                 Button::new("checkin-tools-close")
@@ -198,20 +222,30 @@ impl CheckinView {
             ),
             Some(ExtendedCommand::ExportStats(_)) => text(
                 cx,
-                "Export today's saved statistics to the new file?",
-                "将今日已保存的统计导出到新文件？",
+                "Export today's counts only? No names, credentials, balances or history. Choose a new file.",
+                "仅导出今日计数？不含名称、凭据、余额和流水。目标必须为新文件。",
             ),
             Some(ExtendedCommand::Export(_)) => text(
                 cx,
-                "Export configuration to the new file? Cookies remain encrypted for this device. This is not a full database backup.",
-                "导出配置到新文件？Cookies 保持当前设备加密；此文件不是完整数据库备份。",
+                "Export sites, account names, user IDs and encrypted cookies? Keep this file private. Another device cannot decrypt it without the original key. No history, balances, cache or credentials from extensions.",
+                "导出站点、账户名、用户 ID 和加密 Cookies？请妥善保管文件。其他设备没有原密钥无法解密。不含流水、余额、缓存或扩展凭据。",
+            ),
+            Some(ExtendedCommand::Restore(_)) => text(
+                cx,
+                "Undo the last import in the shared desktop database? A verified backup is taken first. Only providers and accounts revert, including removing newly imported rows. History, balances and other features stay unchanged. Original key required.",
+                "撤销共享桌面库的上次导入？先校验当前库备份，再还原站点和账户并移除本次新增项。保留流水、余额和其他功能的数据。恢复凭据需要原密钥。",
+            ),
+            Some(ExtendedCommand::Import { session, .. }) if session.target_missing() => text(
+                cx,
+                "Create the local database and import? No prior database to back up.",
+                "新建本机数据库并导入？首次建库，没有旧库可备份。",
             ),
             Some(ExtendedCommand::Import {
                 overwrite: true, ..
             }) => text(
                 cx,
-                "Overwrite matching local providers and accounts? A verified database backup is saved first.",
-                "覆盖冲突的本机提供商和账户？提交前将保存经验证的数据库备份。",
+                "Overwrite matching local sites and accounts? This can replace credentials and change account links. A full database backup is verified first.",
+                "覆盖冲突的站点和账户？这可能替换凭据并改变账户归属。提交前会创建并校验整库备份。",
             ),
             Some(ExtendedCommand::Import { .. }) => text(
                 cx,
@@ -229,22 +263,30 @@ impl CheckinView {
                 "更新此站点的验证 Cookie？",
             ),
         };
+        if let Some(ExtendedCommand::Restore(point)) = &editor.pending {
+            children.push(transfer_status(
+                "checkin-restore-source",
+                format!(
+                    "{} · {}\nbackups/{}",
+                    text(cx, "Verified full database backup", "完整数据库备份已核验"),
+                    point.created_at.format("%Y-%m-%d %H:%M:%S UTC"),
+                    point.file
+                ),
+            ));
+        }
         children.push(
             (div()
                 .flex()
                 .flex_col()
+                .min_w_0()
+                .max_w_full()
                 .gap(px(theme::CONTROL_GAP))
-                .child(message)
+                .child(super::operations::warning("checkin-transfer-risk", message))
                 .child(semantics::button(
                     Button::new("checkin-tools-cancel")
                         .label(text(cx, "Cancel", "取消"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(editor) = &mut this.extended {
-                                if matches!(editor.pending, Some(ExtendedCommand::Import { .. })) {
-                                    editor.preview = Default::default();
-                                }
-                                editor.pending = None;
-                            }
+                            this.cancel_tools();
                             cx.notify();
                         })),
                     false,
@@ -254,7 +296,18 @@ impl CheckinView {
                 .child(semantics::button(
                     Button::new("checkin-tools-confirm")
                         .label(
-                            if matches!(editor.pending, Some(ExtendedCommand::Import { .. })) {
+                            if matches!(editor.pending, Some(ExtendedCommand::Restore(_))) {
+                                text(cx, "Restore configuration", "恢复配置")
+                            } else if matches!(
+                                editor.pending,
+                                Some(ExtendedCommand::Import {
+                                    overwrite: true,
+                                    ..
+                                })
+                            ) {
+                                text(cx, "Confirm overwrite", "确认覆盖")
+                            } else if matches!(editor.pending, Some(ExtendedCommand::Import { .. }))
+                            {
                                 text(cx, "Commit import", "提交导入")
                             } else {
                                 text(cx, "Confirm", "确认")
@@ -268,8 +321,15 @@ impl CheckinView {
                                 .and_then(|editor| editor.pending.take())
                             {
                                 if let Some(editor) = &mut this.extended {
-                                    if matches!(command, ExtendedCommand::Import { .. }) {
-                                        editor.preview = Default::default();
+                                    editor.hide_previous = false;
+                                    if this.tab == CheckinTab::Transfer {
+                                        editor.preview = PreviewRead {
+                                            source: Some(
+                                                editor.path.read(cx).value().as_str().into(),
+                                            ),
+                                            ..Default::default()
+                                        };
+                                        editor.refocus_path = true;
                                     }
                                     editor.clear_after =
                                         matches!(&command, ExtendedCommand::WafSave { .. });
@@ -709,75 +769,20 @@ impl CheckinView {
         children
     }
 
-    fn preview_import(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.extended else {
-            return;
-        };
-        self.generation += 1;
-        let request = self.generation;
-        let key = RequestKey {
-            environment: EnvironmentId::Local("application".into()),
-            platform: Platform::Claude,
-            generation: request,
-            request_id: request,
-        };
-        let path = std::path::PathBuf::from(editor.path.read(cx).value().as_str());
-        editor.preview = PreviewRead {
-            request: Some(request),
-            source: Some(path.clone()),
-            ..Default::default()
-        };
-        match self.services.checkin_import_preview(key, path) {
-            Ok(mut subscription) => {
-                editor.preview.task = Some(cx.spawn(async move |weak, cx| {
-                    while let Some(event) = subscription.next().await {
-                        if let TaskEvent::Terminal(result) = event {
-                            let _ = weak.update(cx, |this, cx| {
-                                let Some(editor) = &mut this.extended else {
-                                    return;
-                                };
-                                if editor.preview.request != Some(request) {
-                                    return;
-                                }
-                                editor.preview.request = None;
-                                match result.as_ref() {
-                                    Completion::Success(session) => {
-                                        editor.preview.session = Some(session.clone())
-                                    }
-                                    Completion::Failed(error)
-                                    | Completion::CleanupFailed(error) => {
-                                        editor.preview.error = Some(*error)
-                                    }
-                                    _ => editor.preview.error = Some(OperationError::Interrupted),
-                                }
-                                cx.notify();
-                            });
-                            break;
-                        }
-                    }
-                }));
-            }
-            Err(_) => {
-                editor.preview.request = None;
-                editor.preview.error = Some(OperationError::Interrupted);
-            }
-        }
-        cx.notify();
-    }
-
     fn render_transfer_controls(&self, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
         let Some(editor) = &self.extended else {
             return children;
         };
-        let blocked = self.operation.busy || editor.pending.is_some();
+        let blocked =
+            self.operation.busy || editor.pending.is_some() || editor.preview.request.is_some();
         let path = editor.path.clone();
 
         children.push(
             (text(
                 cx,
-                "Enter an absolute path to an import file or a new export file.",
-                "输入导入源文件或新导出文件的绝对路径。",
+                "Choose a configuration or new export file, or enter an absolute path.",
+                "选择配置文件、新的导出文件或手动输入绝对路径。",
             ))
             .into_any_element(),
         );
@@ -785,22 +790,42 @@ impl CheckinView {
             (Input::new(&path)
                 .id("checkin-transfer-path")
                 .aria_label(text(cx, "Absolute file path", "文件绝对路径"))
+                .w_full()
                 .disabled(blocked))
             .into_any_element(),
         );
-        let mut actions =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(theme::CONTROL_GAP))
-                .child(semantics::button(
-                    Button::new("checkin-import-preview")
-                        .label(text(cx, "Preview import", "预览导入"))
-                        .on_click(cx.listener(|this, _, _, cx| this.preview_import(cx))),
-                    blocked,
-                    false,
-                    cx,
-                ));
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(theme::CONTROL_GAP))
+            .child(semantics::button(
+                Button::new("checkin-choose-file")
+                    .label(text(cx, "Choose file…", "选择文件…"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.pick_transfer(false, window, cx)),
+                    ),
+                blocked,
+                false,
+                cx,
+            ))
+            .child(semantics::button(
+                Button::new("checkin-choose-destination")
+                    .label(text(cx, "Save as…", "另存为…"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.pick_transfer(true, window, cx)),
+                    ),
+                blocked || self.data().is_none(),
+                false,
+                cx,
+            ))
+            .child(semantics::button(
+                Button::new("checkin-import-preview")
+                    .label(text(cx, "Preview import", "预览导入"))
+                    .on_click(cx.listener(|this, _, _, cx| this.preview_import(cx))),
+                blocked,
+                false,
+                cx,
+            ));
         for (id, label, stats) in [
             (
                 "checkin-export",
@@ -832,10 +857,28 @@ impl CheckinView {
                 cx,
             ));
         }
+        actions = actions.child(
+            self.origin_control(
+                "restore-backup",
+                semantics::button(
+                    Button::new("checkin-restore-review")
+                        .label(text(cx, "Review last import backup", "核对上次导入备份"))
+                        .on_click(cx.listener(|this, _, _, cx| this.review_backup(cx))),
+                    blocked,
+                    false,
+                    cx,
+                ),
+            ),
+        );
         children.push(actions.into_any_element());
 
         if editor.preview.request.is_some() {
-            children.push(text(cx, "Reading configuration…", "正在读取配置…").into_any_element());
+            let message = if editor.preview.picking {
+                text(cx, "Waiting for the file picker…", "正在等待文件选择…")
+            } else {
+                text(cx, "Verifying local files…", "正在核验本机文件…")
+            };
+            children.push(transfer_status("checkin-transfer-busy", message.to_owned()));
         }
         if let Some(error) = editor.preview.error {
             children.push(super::operations::warning(
@@ -859,7 +902,7 @@ impl CheckinView {
                 )
             };
             let summary = format!(
-                "{}\n{} {} · {} {} · {} {} · {} {}",
+                "{}\n{} {} · {} {} · {} {} · {} {}\n{} {}",
                 target,
                 text(cx, "New providers", "新增提供商"),
                 p.new_providers,
@@ -868,7 +911,9 @@ impl CheckinView {
                 text(cx, "New accounts", "新增账户"),
                 p.new_accounts,
                 text(cx, "Account conflicts", "账户冲突"),
-                p.conflicting_accounts
+                p.conflicting_accounts,
+                text(cx, "Skipped by default", "默认跳过"),
+                p.conflicting_providers + p.conflicting_accounts
             );
             children.push(transfer_status("checkin-import-summary", summary));
             if p.new_accounts + p.conflicting_accounts > 0 {
@@ -913,6 +958,7 @@ impl CheckinView {
                         cx,
                     )
                 }));
+                let button = if overwrite { button } else { button.primary() };
                 children.push(semantics::button(button, blocked, false, cx).into_any_element());
             }
         }
@@ -922,9 +968,7 @@ impl CheckinView {
                     Button::new("checkin-import-cancel")
                         .label(text(cx, "Cancel preview", "取消预览"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(editor) = &mut this.extended {
-                                editor.preview = Default::default();
-                            }
+                            this.cancel_tools();
                             cx.notify();
                         })),
                     false,
@@ -940,10 +984,15 @@ impl CheckinView {
     fn render_extended_results(&self, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
         if self.tab == CheckinTab::Transfer
-            && !matches!(
-                self.operation.extended.as_deref(),
-                Some(ExtendedReport::Imported(_) | ExtendedReport::Exported { .. })
-            )
+            && (self.extended.as_ref().is_some_and(|e| e.hide_previous)
+                || !matches!(
+                    self.operation.extended.as_deref(),
+                    Some(
+                        ExtendedReport::Imported(_)
+                            | ExtendedReport::Exported { .. }
+                            | ExtendedReport::Restored { .. }
+                    )
+                ))
         {
             return children;
         }
@@ -996,6 +1045,28 @@ impl CheckinView {
                         children.push(transfer_status("checkin-export-receipt", message.into()));
                     }
                 }
+                ExtendedReport::Restored { source, rollback } => {
+                    if self.tab == CheckinTab::Transfer {
+                        children.push(transfer_status(
+                            "checkin-restore-receipt",
+                            format!(
+                                "{}\nbackups/{source}\n{} · {}\nbackups/{}",
+                                text(
+                                    cx,
+                                    "Providers and accounts restored from",
+                                    "提供商和账户已恢复，来源为"
+                                ),
+                                text(
+                                    cx,
+                                    "Verified full backup before recovery",
+                                    "恢复前完整库备份已校验"
+                                ),
+                                rollback.created_at.format("%Y-%m-%d %H:%M:%S UTC"),
+                                rollback.file
+                            ),
+                        ));
+                    }
+                }
                 ExtendedReport::Imported(receipt) => {
                     if self.tab == CheckinTab::Transfer {
                         let count = &receipt.counts;
@@ -1008,8 +1079,27 @@ impl CheckinView {
                                 "上次导入未完成",
                             )
                         };
+                        let backup = match receipt.backup.as_ref() {
+                            Some(info) => format!(
+                                "{} · {}\nbackups/{}\n{}",
+                                text(cx, "Verified full database backup", "已验证完整数据库备份"),
+                                info.created_at.format("%Y-%m-%d %H:%M:%S UTC"),
+                                info.file,
+                                text(
+                                    cx,
+                                    "Recovery requires the original device key.",
+                                    "恢复凭据需要本机原密钥。"
+                                )
+                            ),
+                            None => text(
+                                cx,
+                                "No prior database to back up.",
+                                "首次建库，没有旧库可备份。",
+                            )
+                            .to_owned(),
+                        };
                         let summary = format!(
-                            "{title}\n{} {} · {} {} · {} {} · {} {}\n{}  backups/{}\n{}",
+                            "{title}\n{} {} · {} {} · {} {} · {} {}\n{backup}",
                             text(cx, "Providers imported", "已导入提供商"),
                             count.providers_imported,
                             text(cx, "Providers skipped", "跳过提供商"),
@@ -1018,17 +1108,6 @@ impl CheckinView {
                             count.accounts_imported,
                             text(cx, "Accounts skipped", "跳过账户"),
                             count.accounts_skipped,
-                            text(
-                                cx,
-                                "Verified backup in local check-in storage",
-                                "本机签到存储中的已验证备份"
-                            ),
-                            receipt.backup_file,
-                            text(
-                                cx,
-                                "Recovery requires the original device key.",
-                                "恢复凭据需要本机原密钥。"
-                            )
                         );
                         children.push(transfer_status("checkin-import-receipt", summary));
                     }
@@ -1058,14 +1137,23 @@ impl CheckinView {
 }
 
 fn transfer_status(id: &'static str, message: String) -> gpui_kit::AnyElement {
+    use gpui_kit::component::{Icon, IconName};
     div()
         .id(id)
         .test_support()
         .role(gpui_kit::Role::Status)
         .aria_label(SharedString::from(message.clone()))
         .flex()
-        .flex_col()
+        .min_w_0()
+        .max_w_full()
         .gap(px(theme::CONTROL_GAP))
-        .children(message.lines().map(|line| div().child(line.to_owned())))
+        .child(Icon::new(IconName::Info).size(px(theme::NAV_ICON_SIZE)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .children(message.lines().map(|line| div().child(line.to_owned()))),
+        )
         .into_any_element()
 }

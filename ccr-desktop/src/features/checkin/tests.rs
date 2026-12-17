@@ -724,6 +724,94 @@ async fn unreadable_database_retries_into_empty_store_then_configured_provider(
 }
 
 #[gpui_kit::test]
+fn transfer_picker_cancel_and_recovery_use_only_confirmed_files(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("transfer.json");
+    let provider = CheckinProvider::new("Fixture".into(), "https://example.invalid".into());
+    let data = ccr_db::models::checkin::ExportData::new(vec![provider], vec![]);
+    std::fs::write(&source, serde_json::to_vec(&data).unwrap()).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open(cx, &owner, root.path());
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+    };
+    click(cx, "nav-checkin");
+    wait(cx, handle, |w| w.try_find("checkin-absent").is_some());
+    click(cx, "checkin-tab-transfer");
+    click(cx, "checkin-choose-file");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        None
+    });
+    cx.run_until_parked();
+    let database = root.path().join("checkin.db");
+    assert!(!database.exists());
+    assert!(!root.path().join("checkin-crypto").exists());
+    click(cx, "checkin-choose-file");
+    cx.simulate_path_prompt_response(|_| Some(vec![source.clone()]));
+    cx.run_until_parked();
+    assert!(!database.exists());
+    assert!(!root.path().join("checkin-crypto").exists());
+    let conn = rusqlite::Connection::open(&database).unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    click(cx, "checkin-import-preview");
+    wait(cx, handle, |w| w.try_find("checkin-import-skip").is_some());
+    click(cx, "checkin-import-skip");
+    click(cx, "checkin-tools-confirm");
+    wait(cx, handle, |w| labels(w).contains("backups/pre-import-"));
+    assert_eq!(checkin_repo::get_all_providers(&conn).unwrap().len(), 1);
+    let exported = root.path().join("fixture-export.json");
+    click(cx, "checkin-choose-destination");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(exported.clone()));
+    cx.run_until_parked();
+    assert!(!exported.exists());
+    click(cx, "checkin-export");
+    click(cx, "checkin-tools-confirm");
+    wait(cx, handle, |w| {
+        w.try_find("checkin-export-receipt").is_some()
+    });
+    assert!(exported.is_file());
+    click(cx, "checkin-import-preview");
+    wait(cx, handle, |w| labels(w).contains("Skipped by default 1"));
+    click(cx, "checkin-import-overwrite");
+    cx.update_window(handle, |_, w, cx| {
+        assert!(labels(w).contains("Confirm overwrite"));
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-tools-confirm").is_none());
+        assert!(w.try_find("checkin-all").is_none());
+    })
+    .unwrap();
+    click(cx, "checkin-restore-review");
+    wait(cx, handle, |w| {
+        w.try_find("checkin-tools-confirm").is_some()
+    });
+    click(cx, "checkin-tools-cancel");
+    assert_eq!(checkin_repo::get_all_providers(&conn).unwrap().len(), 1);
+    click(cx, "checkin-restore-review");
+    wait(cx, handle, |w| {
+        w.try_find("checkin-tools-confirm").is_some()
+    });
+    click(cx, "checkin-tools-confirm");
+    wait(cx, handle, |w| {
+        w.try_find("checkin-restore-receipt").is_some()
+    });
+    assert!(checkin_repo::get_all_providers(&conn).unwrap().is_empty());
+    cx.update_window(handle, |_, w, _| w.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn transfer_preview_cancel_and_commit_use_the_reviewed_source(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
@@ -819,7 +907,8 @@ fn transfer_preview_cancel_and_commit_use_the_reviewed_source(cx: &mut TestAppCo
     cx.update_window(handle, |_, w, cx| {
         let summary = labels(w);
         assert!(summary.contains("Accounts imported 1"));
-        assert!(summary.contains("pre-import-"));
+        assert!(summary.contains("No prior database"));
+        assert!(!summary.contains("pre-import-"));
         assert!(!summary.contains("transfer-secret-sentinel"));
         let invalid = root.path().join("invalid-source.json");
         std::fs::write(&invalid, b"{}").unwrap();
@@ -839,10 +928,7 @@ fn transfer_preview_cancel_and_commit_use_the_reviewed_source(cx: &mut TestAppCo
                 .unwrap()
                 .contains("Import rejected")
         );
-        let receipt = w.find("checkin-import-receipt");
-        let label = receipt.label().unwrap();
-        assert!(label.starts_with("Last successful import"));
-        assert!(label.contains("Accounts imported 1") && label.contains("backups/pre-import-"));
+        assert!(w.try_find("checkin-import-receipt").is_none());
         assert!(w.try_find("checkin-import-skip").is_none());
         w.click("checkin-tab-accounts", cx);
     })

@@ -75,7 +75,12 @@ pub enum OperationError {
     ImportCredentials,
     ImportConflict,
     ImportInvalid,
+    ImportAssociation,
+    NoBackup,
+    RestoreConflict,
+    PickerUnavailable,
     ExportDestinationExists,
+    ExportFailed,
     TargetsChanged,
 }
 
@@ -337,6 +342,13 @@ impl CheckinOperations {
         source: &ConfigSource,
         operation: Operation,
     ) -> (Result<Outcome, OperationError>, Option<ManagementSnapshot>) {
+        if let Operation::Extended(ExtendedCommand::Restore(point)) = operation {
+            let outcome = transfer::restore(source, &point).and_then(|report| {
+                self.retain_extended(report)?;
+                Ok(Outcome::Extended)
+            });
+            return (outcome, None);
+        }
         if let Operation::Extended(ExtendedCommand::Import { session, overwrite }) = operation {
             let outcome = self
                 .commit_transfer(source, &session, overwrite)
@@ -443,6 +455,7 @@ impl Services {
                 operation,
                 Operation::Extended(
                     ExtendedCommand::Import { .. }
+                        | ExtendedCommand::Restore(_)
                         | ExtendedCommand::Export(_)
                         | ExtendedCommand::ExportStats(_)
                 )

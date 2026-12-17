@@ -508,27 +508,40 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
         .unwrap();
     let addr = listener.local_addr().unwrap();
-    let server=http.spawn(async move {
-        for expected in ["GET /api/user/self", "POST /api/user/checkin", "GET /api/user/self", "GET /api/user/self", "GET /api/user/self"] {
-            let (mut stream,_)=listener.accept().await.unwrap();let mut data=Vec::new();let mut buf=[0u8;4096];
-            while !data.windows(4).any(|s|s==b"\r\n\r\n") {let n=stream.read(&mut buf).await.unwrap();assert!(n>0);data.extend_from_slice(&buf[..n]);}
-            let request=String::from_utf8(data).unwrap();assert!(request.starts_with(expected));assert!(request.lines().any(|line|line.to_ascii_lowercase().starts_with("cookie:")&&line.contains("session=fixture-secret")));
-            let body=if expected.starts_with("POST") {r#"{"success":true,"message":"ok","data":{"reward":"1 USD"}}"#}else{r#"{"success":true,"data":{"id":7,"quota":500000,"used_quota":100000}}"#};
-            let response=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+    let server = http.spawn(async move {
+        for expected in [
+            "GET /tenant/api/user/self",
+            "POST /tenant/api/user/checkin",
+            "GET /tenant/api/balance",
+            "GET /tenant/api/user/self",
+            "GET /tenant/api/user/self",
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_headers(&mut stream).await;
+            assert!(request.starts_with(&format!("{expected} HTTP/")));
+            assert!(request.lines().any(|line| line.to_ascii_lowercase().starts_with("cookie:")
+                && line.contains("session=fixture-secret")));
+            let body = if expected.starts_with("POST") {
+                r#"{"success":true,"message":"ok","data":{"reward":"1 USD"}}"#
+            } else {
+                r#"{"success":true,"data":{"id":7,"quota":500000,"used_quota":100000}}"#
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
             stream.write_all(response.as_bytes()).await.unwrap();
         }
     });
     let services =
         Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
-    let id = run(
-        &services,
-        Operation::AddProvider(provider(&format!("http://{addr}"))),
-        1,
-    )
-    .snapshot
-    .as_ref()
-    .unwrap()
-    .providers[0]
+    let mut deployment = provider(&format!("http://{addr}/tenant///"));
+    deployment.balance_path = Some("/api/balance".into());
+    let id = run(&services, Operation::AddProvider(deployment), 1)
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .providers[0]
         .id
         .clone();
     let id = run(&services, enroll(&services, account(id)), 2)

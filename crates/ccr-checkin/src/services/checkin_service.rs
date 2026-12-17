@@ -917,7 +917,7 @@ impl CheckinService {
     /// CF cookies 缓存 key：使用 `cf-` 前缀区分 WAF cookies
     /// SQLite cache identity used for Cloudflare cookies on this local provider.
     pub fn cf_cache_key(provider_id: &str) -> String {
-        format!("cf-{}", provider_id)
+        ccr_db::database::repositories::checkin_repo::cf_cache_key(provider_id)
     }
 
     fn get_cached_cf_cookies(&self, provider_id: &str) -> Result<Option<HashMap<String, String>>> {
@@ -997,8 +997,8 @@ impl CheckinService {
         {
             return Ok(None);
         }
+        let url = provider.user_info_url();
         let domain = provider.base_url.trim_end_matches('/');
-        let url = format!("{}{}", domain, provider.user_info_path);
         let cookies = self.request_cookies(provider, credentials)?;
         let temporary = || CheckinServiceError::ProviderResponse {
             code: "temporary",
@@ -1069,11 +1069,7 @@ impl CheckinService {
         account_name: &str,
         before_post: impl FnOnce() -> Result<()>,
     ) -> Result<CheckinSuccessOutcome> {
-        let url = format!(
-            "{}{}",
-            provider.base_url.trim_end_matches('/'),
-            provider.checkin_path
-        );
+        let url = provider.checkin_url();
 
         let domain = provider.base_url.trim_end_matches('/');
 
@@ -1188,11 +1184,7 @@ impl CheckinService {
         account_id: &str,
         account_name: &str,
     ) -> Result<BalanceSnapshot> {
-        let url = format!(
-            "{}{}",
-            provider.base_url.trim_end_matches('/'),
-            provider.balance_path
-        );
+        let url = provider.balance_url();
 
         let domain = provider.base_url.trim_end_matches('/');
 
@@ -1567,11 +1559,7 @@ impl CheckinService {
 
         let credentials = credentials_for(&self.checkin_dir, &account)?;
 
-        let url = format!(
-            "{}{}",
-            provider.base_url.trim_end_matches('/'),
-            provider.user_info_path
-        );
+        let url = provider.user_info_url();
 
         let domain = provider.base_url.trim_end_matches('/');
 
@@ -1649,11 +1637,7 @@ impl CheckinService {
         let validation_path = WafCookieManager::policy_for_provider(&provider)
             .and_then(|policy| policy.validation_path)
             .unwrap_or_else(|| provider.user_info_path.clone());
-        let url = format!(
-            "{}{}",
-            provider.base_url.trim_end_matches('/'),
-            validation_path
-        );
+        let url = provider.endpoint_url(&validation_path);
         let domain = provider.base_url.trim_end_matches('/');
 
         let mut cookies = credentials.cookies.clone();
@@ -2048,9 +2032,14 @@ fn build_trend(
     })
 }
 
-/// 今日签到统计
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+/// Today's eligible account counts.
 #[derive(Debug, Clone, Serialize)]
 pub struct TodayCheckinStats {
+    #[serde(skip_serializing_if = "is_zero")]
     pub pending_confirmation: usize,
     /// 总账号数
     pub total_accounts: usize,

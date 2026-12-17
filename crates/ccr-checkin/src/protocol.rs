@@ -6,7 +6,11 @@ use crate::builtin_providers::{CatalogBinding, resolve_builtin_for_provider};
 /// Retain a deployment's base path while excluding userinfo, queries and fragments.
 /// Plain HTTP is restricted to local development.
 pub fn normalized_address(raw: &str) -> Option<String> {
-    let raw = raw.trim();
+    request_address(raw.trim())
+}
+
+fn request_address(raw: &str) -> Option<String> {
+    // 请求层在原值后拼接端点。不能先 trim，否则尾部空格会变成部署路径中的 %20。
     let (_, authority) = raw.split_once("://")?;
     if authority.starts_with('/')
         || authority.split('/').next()?.contains('@')
@@ -28,13 +32,24 @@ pub fn normalized_address(raw: &str) -> Option<String> {
     crate::builtin_providers::normalized_base_url(raw)
 }
 
+/// Compare the request settings used when reusing local credentials.
+/// Validate untrusted declarations separately with `validated_origin`.
+pub(crate) fn same_request_config(left: &CheckinProvider, right: &CheckinProvider) -> bool {
+    request_address(&left.base_url) == request_address(&right.base_url)
+        && left.checkin_path == right.checkin_path
+        && left.balance_path == right.balance_path
+        && left.user_info_path == right.user_info_path
+        && left.auth_header == right.auth_header
+        && left.auth_prefix == right.auth_prefix
+}
+
 /// Validate the exact concatenated targets used by the request layer.
 pub fn validated_origin(provider: &CheckinProvider) -> Option<String> {
     reqwest::header::HeaderName::from_bytes(provider.auth_header.as_bytes()).ok()?;
     if !provider.auth_prefix.is_empty() {
         reqwest::header::HeaderName::from_bytes(provider.auth_prefix.as_bytes()).ok()?;
     }
-    let base = normalized_address(&provider.base_url)?;
+    let base = request_address(&provider.base_url)?;
     let origin = reqwest::Url::parse(&base).ok()?.origin();
     let site = resolve_builtin_for_provider(provider);
     let validation = crate::WafCookieManager::policy_for_provider(provider)
@@ -57,14 +72,13 @@ pub fn validated_origin(provider: &CheckinProvider) -> Option<String> {
             || path.contains(['\\', '?', '#', '%'])
             || path.chars().any(|c| c.is_whitespace() || c.is_control())
             || path.split('/').any(|s| matches!(s, "." | ".."))
-            || reqwest::Url::parse(&format!(
-                "{}{path}",
-                provider.base_url.trim_end_matches('/')
-            ))
-            .ok()?
-            .origin()
-                != origin
         {
+            return None;
+        }
+        // 单独规范化基址可能丢掉点路径前的空路径段。按请求层的方法先拼接，再比较完整目标。
+        let actual = reqwest::Url::parse(&provider.endpoint_url(path)).ok()?;
+        let expected = reqwest::Url::parse(&format!("{base}{path}")).ok()?;
+        if actual.origin() != origin || actual != expected {
             return None;
         }
     }
@@ -209,6 +223,57 @@ impl ProviderCapabilities {
 mod tests {
     use super::*;
     use crate::builtin_providers::get_builtin_provider_by_id;
+
+    #[test]
+    fn every_request_must_reach_the_full_normalized_endpoint() {
+        for suffix in ["//.", "//%2e"] {
+            for action in [
+                ProviderAction::Identity,
+                ProviderAction::Checkin,
+                ProviderAction::Balance,
+                ProviderAction::Verification,
+                ProviderAction::Cdk,
+            ] {
+                let mut site = match action {
+                    ProviderAction::Verification => get_builtin_provider_by_id("builtin-anyrouter")
+                        .unwrap()
+                        .to_checkin_provider(),
+                    ProviderAction::Cdk => get_builtin_provider_by_id("builtin-b4u")
+                        .unwrap()
+                        .to_checkin_provider(),
+                    _ => {
+                        CheckinProvider::new("Custom".into(), "https://site.invalid/tenant".into())
+                    }
+                };
+                site.checkin_path.clear();
+                site.balance_path.clear();
+                site.user_info_path.clear();
+                match action {
+                    ProviderAction::Identity => site.user_info_path = "/api/identity".into(),
+                    ProviderAction::Checkin => site.checkin_path = "/api/checkin".into(),
+                    ProviderAction::Balance => site.balance_path = "/api/balance".into(),
+                    _ => {}
+                }
+                let base = request_address(&site.base_url).unwrap();
+                site.base_url = format!("{base}///");
+                assert!(validated_origin(&site).is_some());
+                site.base_url = format!("{base}{suffix}");
+                assert_eq!(request_address(&site.base_url), Some(base));
+                assert!(validated_origin(&site).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn trim_form_input_before_saving_but_never_trim_a_stored_request_path() {
+        let mut site = CheckinProvider::new("Custom".into(), "https://site.invalid/tenant ".into());
+        let raw = site.clone();
+        site.base_url = normalized_address(&raw.base_url).unwrap();
+        assert_eq!(site.base_url, "https://site.invalid/tenant");
+        assert!(validated_origin(&site).is_some());
+        assert!(validated_origin(&raw).is_none());
+        assert!(!same_request_config(&site, &raw));
+    }
 
     #[test]
     fn invalid_endpoint_or_unknown_template_never_enables_site_requests() {
