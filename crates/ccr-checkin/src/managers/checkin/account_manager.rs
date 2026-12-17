@@ -57,6 +57,22 @@ impl AccountManager {
         CryptoManager::new(&self.checkin_dir).map_err(|e| AccountError::CryptoError(e.to_string()))
     }
 
+    /// Check the captured key against existing credentials before adding or
+    /// replacing ciphertext. Empty stores do not require a key yet.
+    pub fn verify_device_key(&self) -> Result<()> {
+        let accounts = self.load_all()?;
+        if accounts.is_empty() {
+            return Ok(());
+        }
+        let key = CryptoManager::load_existing(&self.checkin_dir)
+            .map_err(|_| AccountError::CryptoError("Device key unavailable".into()))?;
+        for account in accounts {
+            key.decrypt(&account.cookies_json_encrypted)
+                .map_err(|_| AccountError::CryptoError("Device key mismatch".into()))?;
+        }
+        Ok(())
+    }
+
     /// 获取所有账号 (列表路径不解密 Cookies，掩码为占位符)
     pub fn list(&self) -> Result<AccountsResponse> {
         let accounts = self.db.with_connection(checkin_repo::get_all_accounts)?;

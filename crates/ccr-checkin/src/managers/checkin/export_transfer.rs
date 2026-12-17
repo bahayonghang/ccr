@@ -73,6 +73,9 @@ fn read_rows(
 ) -> rusqlite::Result<(Vec<CheckinProvider>, Vec<CheckinAccount>)> {
     use ccr_db::database::repositories::checkin_repo;
     let tx = conn.unchecked_transaction()?;
+    if tx.is_readonly("main")? {
+        database::checkin_compat::prepare_reader(&tx).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    }
     let providers = checkin_repo::get_all_providers(&tx)?;
     let accounts = checkin_repo::get_all_accounts(&tx)?;
     tx.commit()?;
@@ -125,25 +128,9 @@ fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result
 }
 
 fn publish_initial_schema(database: &Path) -> Result<()> {
-    let parent = database.parent().ok_or(ExportError::Conflict)?;
-    std::fs::create_dir_all(parent).map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-    // Publish a readable first schema atomically. A failed later pool initialization
-    // can be reviewed and retried without deleting another client's database.
-    let staged = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|e| ExportError::ImportFailed(e.to_string()))?
-        .into_temp_path();
-    {
-        let conn = rusqlite::Connection::open(&staged)
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-        database::migrations::run_initial_migration(&conn)
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-    }
-    staged.persist_noclobber(database).map_err(|e| {
-        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
-            ExportError::Conflict
-        } else {
-            ExportError::ImportFailed(e.to_string())
-        }
+    database::checkin_compat::publish_initial_schema(database).map_err(|error| match error {
+        database::checkin_compat::CompatibilityError::Conflict => ExportError::Conflict,
+        _ => ExportError::ImportFailed("Cannot publish initial schema".into()),
     })?;
     Ok(())
 }
