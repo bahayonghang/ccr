@@ -1063,10 +1063,10 @@ impl CheckinService {
             ));
         }
         let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+        if let Some(refusal) = evidence::preflight_denial(status, &json, &body, &cookies) {
+            return Err(refusal);
+        }
         if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
-            if let Some(refusal) = evidence::preflight_denial(&json, &body) {
-                return Err(refusal);
-            }
             return Err(temporary());
         }
         Self::validated_user_info(status, &json, credentials, &cookies).map(Some)

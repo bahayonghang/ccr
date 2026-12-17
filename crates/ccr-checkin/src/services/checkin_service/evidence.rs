@@ -91,20 +91,62 @@ fn rejection(text: &str) -> Option<Evidence> {
     }
 }
 
-// 预查还没提交，网关状态不能盖过明确的凭据或权限拒绝。提交后的同类响应仍待确认。
-pub(super) fn preflight_denial(json: &Value, body: &str) -> Option<super::CheckinServiceError> {
-    // 只读响应控制字段，不把账户名、余额单位等用户数据当作错误。原文不进流水。
-    let fields = [json, &json["data"], &json["data"]["stats"], &json["error"]];
+// 同名昵称、验证通过等信息不是挑战。只有要求验证或验证失败时才拦截。
+fn requires_verification(text: &str) -> bool {
+    let words = text.replace('_', " ");
+    let challenge = ["turnstile", "verification", "captcha"]
+        .iter()
+        .any(|name| words.contains(name));
+    let required = words.contains("required")
+        && !words.contains("not required")
+        && !words.contains("no verification required");
+    challenge
+        && (required
+            || [
+                "failed",
+                "missing",
+                "invalid",
+                "challenge",
+                "error",
+                "please complete",
+            ]
+            .iter()
+            .any(|key| words.contains(key)))
+        || (text.contains("需要验证") && !text.contains("不需要验证"))
+        || [
+            "需要人机验证",
+            "请先验证",
+            "请完成人机验证",
+            "请先完成人机验证",
+            "需完成人机验证",
+            "验证失败",
+            "验证未通过",
+        ]
+        .iter()
+        .any(|key| text.contains(key))
+}
+
+// 预查还没提交，HTTP 状态与成功信号都不能盖过明确拒绝。提交后的同类响应仍待确认。
+pub(super) fn preflight_denial(
+    status: reqwest::StatusCode,
+    json: &Value,
+    body: &str,
+    cookies: &super::HashMap<String, String>,
+) -> Option<super::CheckinServiceError> {
+    // 只读响应控制字段，不把账户名、余额单位等用户数据当作错误。
+    let fields = [json, &json["data"], &json["data"]["stats"]]
+        .into_iter()
+        .flat_map(|object| std::iter::once(object).chain(object.get("error")));
     let mut denied = false;
     let mut credentials = false;
-    for object in fields {
+    for object in fields.clone() {
         match number(&object["code"]) {
             Some(401 | 403) => credentials = true,
             Some(400 | 404 | 405 | 409 | 422) => denied = true,
             _ => {}
         }
     }
-    let messages = fields.into_iter().flat_map(|object| {
+    let messages = fields.flat_map(|object| {
         MESSAGE_KEYS
             .into_iter()
             .chain(["code", "status"])
@@ -117,11 +159,7 @@ pub(super) fn preflight_denial(json: &Value, body: &str) -> Option<super::Checki
         .chain(messages)
     {
         let text = message.trim().to_ascii_lowercase();
-        if text.contains("turnstile")
-            || text.contains("verification required")
-            || text.contains("人机验证")
-            || text.contains("需要验证")
-        {
+        if requires_verification(&text) {
             return Some(super::CheckinServiceError::Api(
                 "Cloudflare verification required".into(),
             ));
@@ -139,16 +177,23 @@ pub(super) fn preflight_denial(json: &Value, body: &str) -> Option<super::Checki
             "access_token_scope_denied" | "insufficient permissions"
         ) || text.contains("权限不足")
             || text.contains("没有权限")
+            || text.starts_with("permission denied:")
+            || text.starts_with("access denied:")
             || rejection == Some(Evidence::Denied);
     }
-    (denied || credentials).then(|| super::CheckinServiceError::ProviderResponse {
-        code: if credentials {
-            "cookie_expired"
-        } else {
-            "api_error"
-        },
-        message: "User information denied".into(),
-    })
+    if !denied && !credentials {
+        return None;
+    }
+    // 沿用统一脱敏路径，保留 HTTP 状态和明确的拒绝提示。不把整段响应写入流水。
+    let decision = if credentials || matches!(status.as_u16(), 401 | 403) {
+        Evidence::Credentials
+    } else {
+        Evidence::Denied
+    };
+    let message = response_messages(json)
+        .find(|m| matches!(rejection(m), Some(Evidence::Denied | Evidence::Credentials)))
+        .unwrap_or("User information denied");
+    Some(decision.failure(status, message, cookies))
 }
 
 // HTTP 与外层业务字段共同判定。code=200 只能表示正常返回，不能抵消明确的拒绝。

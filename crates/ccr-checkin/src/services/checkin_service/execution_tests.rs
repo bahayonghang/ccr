@@ -1039,6 +1039,34 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
             "cookie_expired",
         ),
         ("403 Forbidden\nJust a moment", "cf_blocked"),
+        (
+            r#"{"code":200,"message":"Turnstile verification required","data":{"id":7}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"code":200,"message":"权限不足","data":{"id":7,"check_in_today":true}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"data":{"id":7,"stats":{"msg":"ACCESS_TOKEN_SCOPE_DENIED"}}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"status":"success","data":{"id":7,"msg":"请先完成人机验证"}}"#,
+            "cf_blocked",
+        ),
+        (
+            "503 Unavailable\n{\"data\":{\"error\":{\"code\":\"ACCESS_TOKEN_SCOPE_DENIED\"}}}",
+            "api_error",
+        ),
+        (
+            "201 Created\n{\"success\":true,\"data\":{\"id\":7,\"message\":\"permission denied\"}}",
+            "api_error",
+        ),
+        (
+            "400 Bad Request\n{\"code\":200,\"message\":\"Turnstile verification required\"}",
+            "cf_blocked",
+        ),
         (r#"{"success":false,"message":"denied"}"#, "api_error"),
         (r#"{"error":"unauthorized"}"#, "cookie_expired"),
         (
@@ -1079,7 +1107,11 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
                 .contains("synthetic-credential")
         );
     }
-    let (retried, requests) = site.execute(&client, READY, SIGNED).await;
+    let ordinary = serde_json::json!({"success":true,"message":"Turnstile verification passed",
+        "data":{"id":7,"msg":"No verification required","message":"已完成人机验证",
+        "nickname":"权限不足","display_name":"Turnstile verification required"}})
+    .to_string();
+    let (retried, requests) = site.execute(&client, &ordinary, SIGNED).await;
     assert_eq!(requests, ["GET", "POST"]);
     assert_eq!(retried.status, CheckinStatus::Success);
 }
