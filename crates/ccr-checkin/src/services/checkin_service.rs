@@ -372,11 +372,8 @@ fn is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool {
 // 身份请求只采信明确挑战信号，昵称或设置中的同名字段不是验证要求。
 fn identity_challenge(status: reqwest::StatusCode, body: &str) -> Result<()> {
     let cf = match serde_json::from_str::<serde_json::Value>(body) {
-        // 成功标志与挑战冲突时交给 confirmed_user 拒绝确认，不能据此跳转或保存。
-        Ok(json) => {
-            (!status.is_success() || json["success"] != true)
-                && evidence::refusal(&json) == Some(evidence::Refusal::Verification)
-        }
+        // 即使带成功标志，明确的验证要求也只能提示人工处理，不能确认身份。
+        Ok(json) => evidence::refusal(&json) == Some(evidence::Refusal::Verification),
         Err(_) if is_waf_challenge(body) => {
             return Err(CheckinServiceError::Api("WAF challenge".into()));
         }

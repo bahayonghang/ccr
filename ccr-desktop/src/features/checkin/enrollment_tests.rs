@@ -94,6 +94,10 @@ fn human_review_never_submits_and_discards_a_late_response(cx: &mut TestAppConte
     for (response, notice) in [
         ("<!DOCTYPE html> Just a moment", "human-challenge"),
         (
+            r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
+            "human-challenge",
+        ),
+        (
             r#"{"success":false,"message":"Turnstile verification failed, please refresh and try again!"}"#,
             "human-challenge",
         ),
@@ -243,12 +247,21 @@ fn new_api_enrollment_drops_a_recheck_started_at_nine_minutes_fifty_nine_seconds
             &format!("authorization: Bearer {token}"),
         )
     };
-    click(cx, "enroll-test");
-    reply(
-        profile(),
+    for body in [
         r#"{"success":false,"message":"Turnstile verification required"}"#,
-    );
-    wait(cx, h, |w| w.try_find("human-enroll").is_some());
+        r#"{"success":true,"message":"Turnstile token is empty","data":{"id":123456}}"#,
+    ] {
+        click(cx, "enroll-test");
+        reply(profile(), body);
+        wait(cx, h, |w| {
+            w.try_find("enroll-failed").is_some() || w.try_find("enroll-verified").is_some()
+        });
+        cx.update_window(h, |_, w, _| {
+            assert!(w.try_find("human-enroll").is_some());
+            assert!(w.try_find("checkin-save").is_none());
+        })
+        .unwrap();
+    }
     click(cx, "human-enroll");
     click(cx, "human-open");
     wait(cx, h, |w| w.try_find("human-recheck").is_some());
@@ -1008,6 +1021,20 @@ fn enrollment_auth_failure_timeout_correction_and_concurrent_deletion_keep_the_d
         w.press("tab", cx);
         w.input("fixture-session", cx);
         w.click("enroll-test", cx);
+    })
+    .unwrap();
+    reply(
+        expect_request(&listener, "GET /api/user/self "),
+        r#"{"success":true,"message":"Turnstile token is empty","data":{"id":123456}}"#,
+    );
+    wait(cx, h, |w| {
+        w.try_find("enroll-failed").is_some() || w.try_find("enroll-verified").is_some()
+    });
+    cx.update_window(h, |_, w, cx| {
+        assert!(w.try_find("human-enroll").is_some());
+        assert!(w.try_find("checkin-save").is_none());
+        w.click("enroll-test", cx);
+        w.render_frame(cx);
     })
     .unwrap();
     for status in ["429 Too Many Requests", "503 Service Unavailable"] {

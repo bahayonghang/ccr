@@ -272,6 +272,51 @@ async fn new_api_preflight_refusals_are_not_retryable_or_waived_by_other_fields(
 }
 
 #[tokio::test]
+async fn new_api_challenge_blocks_reads_and_cannot_confirm_a_conflicting_post() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let draft = token_request(&site);
+    let profile = r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7,"quota":100,"used_quota":22}}"#;
+    let status = r#"{"success":true,"data":{"enabled":true,"stats":{"msg":"Turnstile token is empty","checked_in_today":false}}}"#;
+    let replies = [(ME.0, profile)];
+    for error in [
+        site.exchange(client.test_token_enrollment(&draft.token, "7"), &replies)
+            .await
+            .unwrap_err(),
+        site.exchange(client.test_connection(&id), &replies)
+            .await
+            .unwrap_err(),
+        site.exchange(client.query_balance(&id), &replies)
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.error_code(), "cf_blocked");
+    }
+    assert!(client.get_latest_balance(&id).unwrap().is_none());
+    for responses in [vec![(ME.0, profile)], vec![ME, (WALLET.0, status)]] {
+        let result = site
+            .exchange(client.checkin(&id), &responses)
+            .await
+            .unwrap();
+        assert_eq!(result.error_code.as_deref(), Some("cf_blocked"));
+        assert!(!result.retryable());
+    }
+    let receipt = r#"{"success":true,"message":"Turnstile token is empty","data":{"checkin_date":"2099-12-17","quota_awarded":50}}"#;
+    for responses in [
+        vec![ME, WALLET, (SUBMIT, receipt), ME, WALLET],
+        vec![ME, WALLET],
+    ] {
+        let pending = site
+            .exchange(client.checkin(&id), &responses)
+            .await
+            .unwrap();
+        assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
+        assert!(pending.reward.is_none());
+        assert!(!pending.retryable());
+    }
+}
+
+#[tokio::test]
 async fn new_api_contradictions_cannot_verify_a_profile_or_save_a_balance() {
     let site = Site::new().await;
     let (client, id) = token_client(&site);
@@ -1684,44 +1729,47 @@ async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
     for (body, expected) in [
         (
             r#"{"success":true,"message":"Turnstile check failed","data":{"id":7}}"#,
-            None,
+            Err("cf_blocked"),
         ),
         (
             r#"{"success":true,"message":"Turnstile令牌为空","data":{"id":7}}"#,
-            None,
+            Err("cf_blocked"),
         ),
         (
             r#"{"success":true,"message":"Turnstile challenge passed. Permission denied.","data":{"id":7}}"#,
-            None,
+            Ok(None),
         ),
         (
             r#"{"success":true,"message":"No Turnstile challenge required.","data":{"id":7}}"#,
-            Some(7),
+            Ok(Some(7)),
         ),
         (
             r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
-            None,
+            Err("cf_blocked"),
         ),
         (
             r#"{"success":true,"message":"Turnstile 令牌为空","data":{"id":7}}"#,
-            None,
+            Err("cf_blocked"),
         ),
         (
             r#"{"success":true,"message":"Turnstile challenge passed","data":{"id":7,"msg":"不需要人机验证"}}"#,
-            Some(7),
+            Ok(Some(7)),
         ),
         (
             r#"{"success":true,"message":"Turnstile verification required","data":{"id":7}}"#,
-            None,
+            Err("cf_blocked"),
         ),
-        (r#"{"success":true,"data":{"id":7,"msg":"权限不足"}}"#, None),
+        (
+            r#"{"success":true,"data":{"id":7,"msg":"权限不足"}}"#,
+            Ok(None),
+        ),
         (
             r#"{"success":true,"data":{"id":7,"stats":{"msg":"ACCESS_TOKEN_SCOPE_DENIED"}}}"#,
-            None,
+            Ok(None),
         ),
         (
             r#"{"success":true,"message":"Verification passed","data":{"id":7,"display_name":"权限不足","nickname":"Turnstile verification required"}}"#,
-            Some(7),
+            Ok(Some(7)),
         ),
     ] {
         let respond = || async {
@@ -1730,9 +1778,12 @@ async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
             reply(stream, body).await;
         };
         let (identity, ()) = tokio::join!(client.test_enrollment(&cookie, "7"), respond());
-        assert_eq!(identity.unwrap(), expected);
+        assert_eq!(identity.map_err(|e| e.error_code()), expected);
         let (confirmed, ()) = tokio::join!(client.test_connection(&site.id), respond());
-        assert_eq!(confirmed.unwrap(), expected.is_some());
+        assert_eq!(
+            confirmed.map_err(|e| e.error_code()),
+            expected.map(|id| id.is_some())
+        );
     }
 }
 

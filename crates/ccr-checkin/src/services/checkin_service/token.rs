@@ -282,6 +282,11 @@ impl Session {
             identity_challenge(status, body)?;
             return Err(route.unknown());
         };
+        // 只读请求保留人工验证入口。提交后的冲突回执仍须保留待确认。
+        let challenge = refusal(&json) == Some(Refusal::Verification);
+        if challenge && !matches!(route, Route::Submit) {
+            return Err(denied("cf_blocked", "Complete verification on the site."));
+        }
         // 每一条路由独立核对身份，不允许用另一位用户的回执解锁本账户。
         for object in response_levels(&json) {
             for id in [object.get("id"), object.get("user_id")]
@@ -317,7 +322,6 @@ impl Session {
             }
         }
         let signals = evidence(status, &json, false);
-        let challenge = refusal(&json) == Some(Refusal::Verification);
         if json["success"] == false
             && matches!(
                 signals,
