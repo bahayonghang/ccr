@@ -34,6 +34,8 @@ GPUI command state and observer initialization use `local_metadata_pool()` to pr
 
 The native check-in writer and full application migrations share `database::checkin_compat`. Compare the schema and markers in a single snapshot. For missing check-in columns (or a full-client v10 balance rewrite), recheck under `BEGIN IMMEDIATE`, verify the original credentials, and verify a private SQLite snapshot before the schema change. Commit only once all expected columns and version markers survive. Native check-in writes never run v10 or unrelated application migrations.
 
+`database::checkin_recovery` manages one optional `checkin_import_recovery` row in the shared database. Only a confirmed import into existing storage with committed changes publishes it, inside the same transaction. It records a generated filename, UTC timestamp, full snapshot checksum and post-import configuration fingerprint. A reader treats an absent table as no recovery point. Restore under `BEGIN IMMEDIATE`, check the marker and exact current rows, and back up before changing data. Restore only changed providers/accounts. Reject unknown columns, new dependencies and side effects from triggers or cascades. Verify the result and consume the marker in the same commit.
+
 Explicit embedding/fixture initialization uses `initialize_app_pool_at(path,
 migration_home)`, which refuses an already-bound global pool and returns that
 same newly registered instance. `create_app_pool_at` creates an independent
