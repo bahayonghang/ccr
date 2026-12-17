@@ -152,6 +152,13 @@ impl Recovery {
         self.record == id
     }
 
+    /// Whether saving credentials makes the original repair link unavailable.
+    pub fn replaces_repair_link(&self) -> bool {
+        self.repaired
+            .as_ref()
+            .is_some_and(|pair| !self.original(&pair.1))
+    }
+
     pub fn day(&self) -> AccountDay {
         self.day
     }

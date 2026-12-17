@@ -196,9 +196,10 @@ impl CredentialRepair {
 }
 
 impl OperationState {
-    pub fn repaired_from(&self, row: &CheckinAccountRow) -> bool {
+    pub fn replaces_repair_link(&self, row: &CheckinAccountRow) -> bool {
         self.repaired.get(&row.id).is_some_and(|repair| {
-            repair.before == row.version.identity
+            repair.attempt.replaces_repair_link()
+                && repair.before == row.version.identity
                 && row
                     .recovery
                     .as_ref()

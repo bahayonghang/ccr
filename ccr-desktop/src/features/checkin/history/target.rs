@@ -75,6 +75,12 @@ impl CheckinView {
                         let origin = format!("checkin-record-{kind}-{}", account_control_id(&record));
                         if repair {
                             this.open_account_credentials(&target.account, &origin, window, cx);
+                            // 旧流水可定位同一身份的编辑器，不能为另一笔失败签发再试许可。
+                            if let Some(initial) = this.editor.as_mut().and_then(|editor| editor.initial_account.as_mut())
+                                && initial.recovery.as_ref().is_some_and(|r| !r.matches_record(&record))
+                            {
+                                initial.recovery = None;
+                            }
                         } else {
                             this.open_account_detail(&target.account, &origin, cx);
                         }

@@ -327,7 +327,7 @@ impl CheckinView {
                                     .editor
                                     .as_ref()
                                     .and_then(|editor| editor.initial_account.as_ref())
-                                    .is_some_and(|row| state.repaired_from(row))
+                                    .is_some_and(|row| state.replaces_repair_link(row))
                                 {
                                     this.focus_repaired_attempt();
                                 }
