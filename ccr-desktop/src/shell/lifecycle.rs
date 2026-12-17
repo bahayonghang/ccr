@@ -1,4 +1,5 @@
-//! Native desktop integrations are scoped to the original, non-fixture window.
+//! Native integrations use the original window in local mode and in the
+//! explicitly marked Windows lifecycle fixture. Other fixtures stay isolated.
 use super::Shell;
 use ccr_app::runtime::{Completion, EnvironmentId, Platform, RequestKey, RuntimeHandle, TaskEvent};
 use gpui_kit::{Context, Task, Window};

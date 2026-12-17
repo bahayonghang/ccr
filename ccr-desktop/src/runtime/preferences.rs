@@ -586,6 +586,21 @@ fn transparency_from_key(key: &str) -> Option<TransparencyPreference> {
     .find(|preference| transparency_key(*preference) == key)
 }
 
+#[cfg(all(test, windows))]
+pub(super) fn fixture_junction(link: &std::path::Path, target: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    let result = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:CCR_FIXTURE_LINK -Value $env:CCR_FIXTURE_TARGET | Out-Null"])
+        .env("CCR_FIXTURE_LINK", link)
+        .env("CCR_FIXTURE_TARGET", target)
+        .creation_flags(0x08000000)
+        .output();
+    assert!(
+        result.is_ok_and(|output| output.status.success()),
+        "fixture junction creation failed"
+    );
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -935,17 +950,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &redirected).unwrap();
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            let result = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:CCR_FIXTURE_LINK -Value $env:CCR_FIXTURE_TARGET | Out-Null"])
-                .env("CCR_FIXTURE_LINK", &redirected)
-                .env("CCR_FIXTURE_TARGET", &outside)
-                .creation_flags(0x08000000)
-                .output()
-                .unwrap();
-            assert!(result.status.success(), "fixture junction creation failed");
-        }
+        fixture_junction(&redirected, &outside);
         let path = redirected.join("preferences.json");
         assert!(matches!(read(Some(&path)), Err(PreferencesError::Storage)));
         assert_eq!(
