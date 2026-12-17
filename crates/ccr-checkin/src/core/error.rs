@@ -149,6 +149,20 @@ mod tests {
     }
 
     #[test]
+    fn balance_unit_messages_map_to_api_error() {
+        for message in [
+            "Unrecognized balance unit",
+            "Conflicting balance units",
+            "Unsupported quota conversion",
+        ] {
+            assert_eq!(
+                CheckinServiceError::Api(message.into()).error_code(),
+                "api_error"
+            );
+        }
+    }
+
+    #[test]
     fn missing_balance_fields_map_to_api_error() {
         let error = CheckinServiceError::Api(
             "无法解析余额响应，缺少 quota/used_quota/balance 字段。".into(),

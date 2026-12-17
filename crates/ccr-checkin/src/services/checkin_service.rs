@@ -1203,6 +1203,19 @@ impl CheckinService {
             ));
         }
 
+        // Tauri 直接传入账户 ID。请求发出前也要固定本次读取的身份，响应落库时再核对。
+        let admitted = match self.pinned_account.as_ref() {
+            Some(identity) => identity.clone(),
+            None => {
+                let identity = AccountIdentity::capture(&account, Some(&provider));
+                AccountManager::with_db(&self.checkin_dir, self.db.clone())
+                    .admitted_account(account_id, &identity)
+                    .map_err(|_| {
+                        CheckinServiceError::Account("Confirmed account changed".into())
+                    })?;
+                identity
+            }
+        };
         let credentials = credentials_for(&self.checkin_dir, &account)?;
 
         let snapshot = self
@@ -1216,7 +1229,7 @@ impl CheckinService {
             .await?;
 
         balance_manager
-            .save_refresh(&snapshot, self.pinned_account.as_ref())
+            .save_refresh(&snapshot, &admitted)
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))?;
 
         Ok(snapshot)

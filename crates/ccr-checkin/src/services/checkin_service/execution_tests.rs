@@ -198,6 +198,78 @@ async fn checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys()
 }
 
 #[tokio::test]
+async fn unpinned_balance_rejects_an_account_replaced_while_the_request_was_in_flight() {
+    let site = Site::new().await;
+    let client = site.client();
+    let db = site.connection();
+    let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+        let (method, stream) = site.receive().await;
+        assert_eq!(method, "GET");
+        db.execute(
+            "UPDATE checkin_accounts SET api_user='8' WHERE id=?1",
+            [&site.id],
+        )
+        .unwrap();
+        let replacement = checkin_repo::get_account_by_id(&db, &site.id)
+            .unwrap()
+            .unwrap();
+        let identity = AccountIdentity::capture(&replacement, Some(&site.provider));
+        crate::balance_policy::Policy::default()
+            .threshold(&site.id, &identity, "USD", Some(10.))
+            .unwrap()
+            .save(&client.db)
+            .unwrap();
+        reply(stream, r#"{"success":true,"data":{"id":7,"balance":0}}"#).await;
+    });
+    assert!(
+        result.is_err(),
+        "old request must not save a new user's balance"
+    );
+    assert!(
+        checkin_repo::get_latest_balance(&db, &site.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        checkin_repo::get_account_by_id(&db, &site.id)
+            .unwrap()
+            .unwrap()
+            .last_balance_check_at
+            .is_none()
+    );
+    let limits = checkin_repo::balance_policy::limits(&db, Some(&site.id)).unwrap();
+    assert_eq!(limits.len(), 1);
+    assert!(limits[0].since.is_none());
+}
+
+#[tokio::test]
+async fn invalid_balance_units_preserve_the_api_error_code_and_last_sample() {
+    let site = Site::new().await;
+    let client = site.client();
+    let db = site.connection();
+    let saved = BalanceSnapshot::new(site.id.clone(), 12., 2., 10., "USD".into());
+    checkin_repo::insert_balance(&db, &saved).unwrap();
+    for body in [
+        r#"{"success":true,"data":{"id":7,"balance":0,"currency":"WAF"}}"#,
+        r#"{"success":true,"currency":"USD","data":{"id":7,"balance":0,"currency":"CNY"}}"#,
+        r#"{"success":true,"data":{"id":7,"quota":0,"used_quota":1,"currency":"CNY"}}"#,
+    ] {
+        let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+            let (_, stream) = site.receive().await;
+            reply(stream, body).await;
+        });
+        assert_eq!(result.unwrap_err().error_code(), "api_error");
+        assert_eq!(
+            checkin_repo::get_latest_balance(&db, &site.id)
+                .unwrap()
+                .unwrap()
+                .id,
+            saved.id
+        );
+    }
+}
+
+#[tokio::test]
 async fn missing_balance_error_never_echoes_provider_field_names() {
     let site = Site::new().await;
     let client = site.client();

@@ -103,14 +103,10 @@ impl BalanceManager {
     pub(crate) fn save_refresh(
         &self,
         snapshot: &BalanceSnapshot,
-        identity: Option<&super::account_manager::AccountIdentity>,
+        identity: &super::account_manager::AccountIdentity,
     ) -> std::result::Result<(), database::checkin_compat::CompatibilityError> {
         super::with_writer(&self.db, |tx| {
-            let mut account = match identity {
-                Some(expected) => expected.checked(tx, &snapshot.account_id)?,
-                None => checkin_repo::get_account_by_id(tx, &snapshot.account_id)?
-                    .ok_or(rusqlite::Error::QueryReturnedNoRows)?,
-            };
+            let mut account = identity.checked(tx, &snapshot.account_id)?;
             checkin_repo::insert_balance(tx, snapshot)?;
             super::balance_policy::observe(tx, &account, snapshot)?;
             account.last_balance_check_at = Some(snapshot.recorded_at);
@@ -118,6 +114,7 @@ impl BalanceManager {
                 return Err(rusqlite::Error::QueryReturnedNoRows.into());
             }
             checkin_repo::delete_old_balances(tx, RETENTION_DAYS)?;
+            identity.checked(tx, &snapshot.account_id)?;
             Ok(())
         })
     }
