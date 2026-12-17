@@ -43,7 +43,11 @@ timestamp. Preserve the ID across provisional submission and resolution.
 Read recent automatic attempts from the same ledger, filtering out future
 rows and reused identities. Keep provider messages and credentials out of this
 projection. The retry budget comes from all actual daily attempts, independent
-of the recent history display limit.
+of the recent history display limit. Project only allowlisted reason codes.
+After a scheduled completion, a failed balance follow-up may set an empty
+`error_code` to `balance_refresh_failed` for the same admitted identity,
+record ID, timestamp and status. Verify the write in the transaction. Keep
+the success or already-checked-in status, reward and original timestamp.
 
 ## Database Patterns
 
