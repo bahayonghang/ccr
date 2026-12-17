@@ -446,10 +446,26 @@ mod tests {
         let key = dir.path().join("crypto.key");
         let service = crate::CheckinService::with_db(dir.path().to_owned(), manager.db.clone());
         let transfer = crate::ExportManager::with_db(dir.path(), manager.db.clone());
-        assert!(manager.get_cookies_json(&account.id).is_err());
-        assert!(service.checkin(&account.id).await.is_err());
-        assert!(service.query_balance(&account.id).await.is_err());
-        assert!(service.test_connection(&account.id).await.is_err());
+        // 旧端会直接显示服务错误，不应透露本机密钥路径。
+        for error in [
+            manager
+                .get_cookies_json(&account.id)
+                .unwrap_err()
+                .to_string(),
+            service.checkin(&account.id).await.unwrap_err().to_string(),
+            service
+                .query_balance(&account.id)
+                .await
+                .unwrap_err()
+                .to_string(),
+            service
+                .test_connection(&account.id)
+                .await
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(!error.contains(dir.path().to_string_lossy().as_ref()));
+        }
         assert!(
             !service
                 .validate_cached_waf_access(&account.id)

@@ -97,8 +97,9 @@ impl CryptoManager {
 
     /// 从文件加载密钥
     fn load_key(path: &PathBuf) -> Result<Key<Aes256Gcm>, CryptoError> {
-        let key_base64 = fs::read_to_string(path)
-            .map_err(|e| CryptoError::KeyReadError(format!("{}: {}", path.display(), e)))?;
+        let key_base64 = fs::read_to_string(path).map_err(|_| {
+            CryptoError::KeyReadError("Check access to the original device key".into())
+        })?;
 
         let key_bytes = BASE64
             .decode(key_base64.trim())
