@@ -33,7 +33,7 @@ pub fn insert_provider(
     let created_at = provider.created_at.to_rfc3339();
     let updated_at = provider.updated_at.map(|dt| dt.to_rfc3339());
 
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT INTO checkin_providers (id, name, base_url, checkin_path, balance_path,
          user_info_path, auth_header, auth_prefix, enabled, created_at, updated_at, builtin_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
@@ -53,6 +53,9 @@ pub fn insert_provider(
         ],
     )?;
 
+    if inserted != 1 {
+        return Err(rusqlite::Error::StatementChangedRows(inserted));
+    }
     debug!("Inserted provider: {} ({})", provider.name, provider.id);
     Ok(())
 }

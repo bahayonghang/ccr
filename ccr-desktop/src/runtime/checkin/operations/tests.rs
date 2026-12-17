@@ -217,6 +217,33 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     );
 }
 #[test]
+fn ignored_catalog_insert_is_not_reported_as_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let added = run(
+        &services,
+        Operation::AddProvider(provider("https://fixture.invalid")),
+        1,
+    );
+    assert_eq!(added.result, Some(Ok(Outcome::Saved)));
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER ignore_provider BEFORE INSERT ON checkin_providers
+         BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    let repeated = run(
+        &services,
+        Operation::AddBuiltin("builtin-anyrouter".into()),
+        2,
+    );
+    assert_eq!(repeated.result, Some(Err(OperationError::Storage)));
+    assert_eq!(checkin_repo::get_all_providers(&conn).unwrap().len(), 1);
+    runtime.shutdown();
+}
+
+#[test]
 fn explicit_builtin_add_recognizes_saved_identity_and_legacy_aliases() {
     for (name, url, saved_id) in [
         (
