@@ -760,7 +760,29 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
         failed.provider_status(&reviewed).verification,
         Capability::Failed
     );
+    let mut second = account(provider_id);
+    second.name = "Interrupted".into();
+    second.api_user = "8".into();
+    let second = run(&services, enroll(&services, second), 9)
+        .created_account
+        .clone()
+        .unwrap();
     let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let attempt = ccr_checkin::CheckinRecord::failed(
+        second.clone(),
+        "Interrupted".into(),
+        Some("result_unknown".into()),
+    );
+    checkin_repo::insert_record(&conn, &attempt).unwrap();
+    let pending = run(&services, Operation::Checkin(second), 10);
+    assert_eq!(
+        pending.provider_status(&reviewed).checkin,
+        Capability::Verified
+    );
+    assert_eq!(
+        pending.result,
+        Some(Err(OperationError::PendingConfirmation))
+    );
     conn.execute(
         "UPDATE checkin_accounts SET cookies_json_encrypted='not-encrypted'",
         [],
@@ -772,13 +794,13 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
             credential_target(&services, &id),
             reviewed.clone(),
         ))),
-        9,
+        11,
     );
     assert_eq!(
         local.provider_status(&reviewed).identity,
         Capability::Verified
     );
-    let local = run(&services, Operation::Balance(id.clone()), 10);
+    let local = run(&services, Operation::Balance(id.clone()), 12);
     assert_eq!(
         local.provider_status(&reviewed).balance,
         Capability::Verified

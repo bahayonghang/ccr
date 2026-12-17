@@ -20,6 +20,59 @@ fn open_overview(
 }
 
 #[gpui_kit::test]
+fn overview_distinguishes_temporary_preflight_and_regular_failures(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    for (id, code) in [("measured", "temporary"), ("unmeasured", "api_error")] {
+        let mut record = CheckinRecord::failed(id.into(), "private-test".into(), Some(code.into()));
+        record.checked_in_at = clock().to_utc();
+        record.id = id.into();
+        checkin_repo::insert_record(&conn, &record).unwrap();
+    }
+    drop(conn);
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_overview(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("overview-open-measured").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(
+            w.find("overview-open-measured")
+                .label()
+                .unwrap()
+                .contains("Temporary failure")
+        );
+        assert!(
+            w.find("overview-open-unmeasured")
+                .label()
+                .unwrap()
+                .contains("Check-in failed")
+        );
+        assert!(
+            w.find("overview-attempt-1")
+                .label()
+                .unwrap()
+                .contains("Temporary failure")
+        );
+        assert!(
+            w.find("overview-attempt-0")
+                .label()
+                .unwrap()
+                .contains("Check-in failed")
+        );
+        assert!(!labels(w).contains("private-test"));
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn overview_counts_proven_completion_once_without_balance_inference(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
@@ -169,12 +222,15 @@ fn overview_rejects_reused_account_and_provider_until_reselected(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn unrecognized_balance_unit_is_described_as_unknown_in_chinese(cx: &mut TestAppContext) {
+fn chinese_overview_marks_unknown_units_and_dates_an_earlier_checkin(cx: &mut TestAppContext) {
     use crate::{locales::Language, runtime::preferences::DesktopPreferences};
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
     seed(root.path());
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let mut previous = CheckinRecord::already_checked_in("measured".into(), None);
+    previous.checked_in_at = clock().to_utc() - chrono::Duration::days(1);
+    checkin_repo::insert_record(&db, &previous).unwrap();
     db.execute(
         "UPDATE checkin_balances SET currency='ZZZ', recorded_at=?1",
         [clock().to_rfc3339()],
@@ -205,6 +261,12 @@ fn unrecognized_balance_unit_is_described_as_unknown_in_chinese(cx: &mut TestApp
                 .label()
                 .unwrap()
                 .contains("单位未知")
+        );
+        let recent = w.find("overview-attempt-0");
+        let text = recent.label().unwrap();
+        assert!(
+            text.contains("02-28") && text.contains("当日已签") && !text.contains("今日已签"),
+            "{text}"
         );
         w.click("checkin-tab-accounts", cx);
         w.render_frame(cx);
@@ -342,8 +404,10 @@ fn overview_filters_daily_details_and_returns_by_id_without_changing_batch_scope
         assert!(notice.label().unwrap().contains("2 accounts"));
         w.click("checkin-cancel-delete", cx);
         w.render_frame(cx);
-        w.click("overview-open-unmeasured", cx);
-        w.render_frame(cx);
+    })
+    .unwrap();
+    super::history_tests::click_control(cx, h, "overview-open-unmeasured");
+    cx.update_window(h, |_, w, cx| {
         assert!(
             w.find("checkin-detail")
                 .label()

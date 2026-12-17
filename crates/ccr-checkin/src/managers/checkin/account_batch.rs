@@ -30,6 +30,33 @@ impl std::fmt::Debug for AccountIdentity {
 }
 
 impl AccountIdentity {
+    // 仅 Cookie 登录时，把预查所得用户绑定到本次随机数；不保存站点用户明文。
+    fn bind_user(&self, nonce: &str, user: &str) -> Option<String> {
+        let bytes = serde_json::to_vec(&("site-user-v1", nonce, self.0.as_ref()?, user)).ok()?;
+        Some(format!("{nonce}~{}", content_version_token(&bytes)))
+    }
+
+    pub(crate) fn owns_user(&self, attempt_id: &str, user: Option<&str>) -> bool {
+        let Some((nonce, _)) = attempt_id.split_once('.') else {
+            return false;
+        };
+        let Some((base, _)) = nonce.split_once('~') else {
+            return false;
+        };
+        user.and_then(|user| self.bind_user(base, user)).as_deref() == Some(nonce)
+    }
+
+    // 使用随机记录 ID 和原始时间为本次执行生成独立摘要，避免暴露可跨记录关联的身份指纹。
+    fn attempt_id(&self, nonce: &str, at: chrono::DateTime<Utc>) -> Option<String> {
+        let bytes = serde_json::to_vec(&("checkin-v1", nonce, at, self.0.as_ref()?)).ok()?;
+        Some(format!("{nonce}.{}", content_version_token(&bytes)))
+    }
+
+    pub(crate) fn owns_attempt(&self, id: &str, at: chrono::DateTime<Utc>) -> bool {
+        id.split_once('.')
+            .is_some_and(|(nonce, _)| self.attempt_id(nonce, at).as_deref() == Some(id))
+    }
+
     pub fn capture(account: &CheckinAccount, provider: Option<&CheckinProvider>) -> Self {
         Self(
             serde_json::to_vec(&(
@@ -111,17 +138,73 @@ impl AccountManager {
         })?)
     }
 
+    pub(crate) fn begin_submission(
+        &self,
+        identity: &AccountIdentity,
+        site_user: Option<&str>,
+        pending: &mut crate::CheckinRecord,
+        start: chrono::DateTime<Utc>,
+        current_in_day: impl FnOnce() -> Option<chrono::DateTime<Utc>>,
+    ) -> Result<()> {
+        with_writer(&self.db, |tx| {
+            let account = identity.checked(tx, &pending.account_id)?;
+            verified_key(&self.checkin_dir, std::slice::from_ref(&account))?;
+            let now = current_in_day().ok_or(AccountError::Changed)?;
+            if crate::record_manager::submission_gate(tx, &account.id, start, now)?
+                != crate::record_manager::SubmissionGate::Ready
+            {
+                return Err(AccountError::Changed);
+            }
+            pending.checked_in_at = now;
+            if let Some(user) = site_user {
+                pending.id = identity
+                    .bind_user(&pending.id, user)
+                    .ok_or(AccountError::Changed)?;
+            }
+            pending.id = identity
+                .attempt_id(&pending.id, now)
+                .ok_or(AccountError::Changed)?;
+            checkin_repo::insert_record(tx, pending)?;
+            checkin_repo::verify_submission(tx, pending)?;
+            identity.checked(tx, &pending.account_id)?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn save_attempt(
         &self,
         identity: &AccountIdentity,
         record: &crate::CheckinRecord,
-        update_time: bool,
+        start: chrono::DateTime<chrono::Utc>,
+        resolving: bool,
     ) -> Result<()> {
         with_writer(&self.db, |tx| {
             let mut current = identity.checked(tx, &record.account_id)?;
-            checkin_repo::insert_record(tx, record)?;
-            if update_time {
-                current.update_checkin_time();
+            if resolving {
+                if !identity.owns_attempt(&record.id, record.checked_in_at)
+                    || !checkin_repo::resolve_attempt(tx, record)?
+                {
+                    return Err(AccountError::Changed);
+                }
+            } else {
+                if record.status != crate::CheckinStatus::Skipped
+                    && crate::record_manager::submission_gate(
+                        tx,
+                        &record.account_id,
+                        start,
+                        record.checked_in_at,
+                    )? != crate::record_manager::SubmissionGate::Ready
+                {
+                    return Err(AccountError::Changed);
+                }
+                checkin_repo::insert_record(tx, record)?;
+            }
+            if matches!(
+                record.status,
+                crate::CheckinStatus::Success | crate::CheckinStatus::AlreadyCheckedIn
+            ) {
+                current.last_checkin_at = Some(record.checked_in_at);
+                current.updated_at = Some(chrono::Utc::now());
                 if !checkin_repo::update_account(tx, &current)? {
                     return Err(AccountError::Changed);
                 }

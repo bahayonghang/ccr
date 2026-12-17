@@ -268,12 +268,14 @@ fn exported_stats_follow_the_local_day_and_only_count_each_enabled_account_once(
     let conn = pool.get().unwrap();
     conn.execute_batch(database::schema::CREATE_TABLES_SQL)
         .unwrap();
-    let site = CheckinProvider::new("Stats".into(), "https://stats.invalid".into());
+    let mut site = CheckinProvider::new("Stats".into(), "https://stats.invalid".into());
+    site.created_at = chrono::DateTime::UNIX_EPOCH;
     checkin_repo::insert_provider(&conn, &site).unwrap();
     let account = |name: &str, enabled| {
         let mut row =
             CheckinAccount::new(site.id.clone(), name.into(), "unused".into(), name.into());
         row.enabled = enabled;
+        row.created_at = site.created_at;
         checkin_repo::insert_account(&conn, &row).unwrap();
         row.id
     };
@@ -308,7 +310,7 @@ fn exported_stats_follow_the_local_day_and_only_count_each_enabled_account_once(
     success(account("tomorrow", true), end);
     for id in [confirmed, account("failed", true)] {
         let mut record = crate::CheckinRecord::failed(id, "failed".into(), None);
-        record.checked_in_at = end - Duration::nanoseconds(1);
+        record.checked_in_at = Utc::now();
         checkin_repo::insert_record(&conn, &record).unwrap();
     }
     let crypto = root.path().join("crypto");
@@ -320,6 +322,23 @@ fn exported_stats_follow_the_local_day_and_only_count_each_enabled_account_once(
         stats,
         serde_json::json!({
             "total_accounts": 4, "checked_in": 1, "failed": 1, "not_checked_in": 2
+        })
+    );
+    // 旧导出格式在没有待确认记录时保持不变。提交中断另计，不能被误认为失败。
+    let pending = crate::CheckinRecord::failed(
+        account("interrupted", true),
+        "Interrupted".into(),
+        Some("result_unknown".into()),
+    );
+    checkin_repo::insert_record(&conn, &pending).unwrap();
+    let export = root.path().join("pending.json");
+    manager.export_stats_file(&export).unwrap();
+    let stats: serde_json::Value = serde_json::from_slice(&std::fs::read(export).unwrap()).unwrap();
+    assert_eq!(
+        stats,
+        serde_json::json!({
+            "total_accounts": 5, "checked_in": 1, "failed": 1, "not_checked_in": 2,
+            "pending_confirmation": 1
         })
     );
     assert!(!crypto.exists());

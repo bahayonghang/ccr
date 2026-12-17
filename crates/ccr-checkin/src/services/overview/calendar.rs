@@ -36,7 +36,7 @@ fn attempts<T: TimeZone>(
             .with_timezone(&through.timezone())
             .date_naive();
         let day = days.entry(date).or_insert_with(DayAttempts::default);
-        let status = crate::record_manager::attempt_status(&row.status, row.error.as_deref());
+        let status = AttemptStatus::from_storage(&row.status, row.error.as_deref());
         if day.reward.is_none() && status == AttemptStatus::Success {
             day.reward = row.reward.as_deref().and_then(explicit_reward);
         }

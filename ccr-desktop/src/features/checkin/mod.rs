@@ -11,6 +11,7 @@ mod navigation;
 mod operations;
 mod overview;
 mod providers;
+mod status;
 mod workbench;
 use crate::runtime::checkin::OperationState;
 use account_actions::{CdkDraft, Confirmation};
