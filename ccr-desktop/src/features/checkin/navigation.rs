@@ -42,10 +42,13 @@ impl Navigation {
 impl CheckinView {
     // uniform_list 在布局阶段才挂载行；在第一次恢复焦点前按 ID 确认目标仍在表中。
     pub(super) fn expect_row_focus(&self, id: &str) {
-        if self.navigation.pending
-            && ["row-", "more-", "checkin-run-", "checkin-refresh-"]
-                .iter()
-                .any(|prefix| self.navigation.target.strip_prefix(prefix) == Some(id))
+        if !self.navigation.pending {
+            return;
+        }
+        let key = account_control_id(id);
+        if ["row-", "more-", "checkin-run-", "checkin-refresh-"]
+            .iter()
+            .any(|prefix| self.navigation.target.strip_prefix(prefix) == Some(key.as_ref()))
         {
             self.navigation.mounted.set(true);
         }
@@ -165,7 +168,7 @@ impl CheckinView {
             // 首次开户后总览目录已收起，返回时应聚焦实际创建的账户。
             self.provider_filter = None;
             Some(Origin {
-                control: format!("row-{id}"),
+                control: format!("row-{}", account_control_id(id)),
                 offset: Default::default(),
             })
         } else {

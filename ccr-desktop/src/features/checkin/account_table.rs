@@ -341,12 +341,14 @@ impl CheckinView {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use ccr_checkin::services::checkin_service::redact_provider_feedback;
         let provider = row
             .provider_name
             .clone()
-            .unwrap_or_else(|| ccr_core::core::log_redact::redact_log_text(&row.provider_id));
+            .unwrap_or_else(|| redact_provider_feedback(&row.provider_id));
         let id = row.id.clone();
-        let identity = ccr_core::core::log_redact::redact_log_text(&id);
+        let identity = redact_provider_feedback(&id);
+        let key = account_control_id(&row.id);
         let state = status_label(row.today, cx);
         let auto = self.schedule_label(row, cx);
         let last = row
@@ -360,7 +362,7 @@ impl CheckinView {
             text(cx, "Auto check-in", "自动签到")
         );
         let checked = self.checked_ids.contains(&id);
-        let checkbox = Checkbox::new(format!("checkin-pick-{id}"))
+        let checkbox = Checkbox::new(format!("checkin-pick-{key}"))
             .checked(checked)
             .accessibility_label(format!(
                 "{} · {} · {provider} · {identity}",
@@ -440,10 +442,10 @@ impl CheckinView {
             .child(contents)
             .accessibility_label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_account_detail(&id, &format!("row-{id}"), cx)
+                this.open_account_detail(&id, &format!("row-{}", account_control_id(&id)), cx)
             }));
         let data = self.origin_control(
-            &format!("row-{}", row.id),
+            &format!("row-{key}"),
             semantics::ghost_button(details, false, false, cx),
         );
         let controls = self.row_job_actions(row, cx);
@@ -453,7 +455,7 @@ impl CheckinView {
             .child(div().flex_1().min_w_0().child(data));
         let height = theme::data_row_height(if compact { 112. } else { 60. }, cx);
         div()
-            .id(format!("checkin-row-{}", row.id))
+            .id(format!("checkin-row-{key}"))
             .test_support()
             .on_key_down(
                 cx.listener(move |this, event: &gpui_kit::KeyDownEvent, _, cx| {
@@ -468,7 +470,10 @@ impl CheckinView {
                     let next = next.min(indices.len().saturating_sub(1));
                     if let Some(index) = indices.get(next) {
                         this.table.scroll.scroll_to_item(next, ScrollStrategy::Top);
-                        this.focus_control(&format!("row-{}", this.rows()[*index].id));
+                        this.focus_control(&format!(
+                            "row-{}",
+                            account_control_id(&this.rows()[*index].id)
+                        ));
                         cx.stop_propagation();
                         cx.notify();
                     }

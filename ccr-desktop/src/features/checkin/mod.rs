@@ -46,6 +46,19 @@ use gpui_kit::{
 };
 use gpui_kit::{AppContext, Entity, Pixels, Point, ScrollHandle, Subscription};
 
+// 旧库可能把凭据写入账户 ID。只有普通标识符能原样作为控件键，保留摘要前缀避免重名。
+fn account_control_id(id: &str) -> std::borrow::Cow<'_, str> {
+    if !id.starts_with("legacy-")
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return id.into();
+    }
+    let digest = ccr_core::core::guarded_write::content_version_token(id.as_bytes());
+    format!("legacy-{digest}").into()
+}
+
 #[derive(PartialEq, Eq)]
 struct PriorAccount {
     created: chrono::DateTime<chrono::Utc>,

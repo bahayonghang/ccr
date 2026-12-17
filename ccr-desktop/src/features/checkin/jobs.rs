@@ -38,7 +38,9 @@ impl CheckinView {
                             "{} · {} ({}) · {}",
                             target.name,
                             target.provider,
-                            ccr_core::core::log_redact::redact_log_text(&target.id),
+                            ccr_checkin::services::checkin_service::redact_provider_feedback(
+                                &target.id
+                            ),
                             target
                                 .provider_revision
                                 .as_ref()
@@ -244,18 +246,23 @@ impl CheckinView {
     ) -> gpui_kit::AnyElement {
         let scope = JobScope::Single(row.id.clone());
         let id = row.id.clone();
+        let key = account_control_id(&row.id);
         div()
             .flex()
             .items_center()
             .gap(px(4.))
             .child(
                 self.origin_control(
-                    &format!("more-{}", row.id),
+                    &format!("more-{key}"),
                     semantics::ghost_button(
-                        Button::new(format!("checkin-more-{}", row.id))
+                        Button::new(format!("checkin-more-{key}"))
                             .label(text(cx, "More", "更多"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_account_detail(&id, &format!("more-{id}"), cx)
+                                this.open_account_detail(
+                                    &id,
+                                    &format!("more-{}", account_control_id(&id)),
+                                    cx,
+                                )
                             })),
                         false,
                         false,
@@ -264,7 +271,7 @@ impl CheckinView {
                 ),
             )
             .child(self.job_button(
-                &format!("checkin-run-{}", row.id),
+                &format!("checkin-run-{key}"),
                 if row.today == ccr_checkin::record_manager::AccountDay::PendingConfirmation {
                     text(cx, "Verify status", "核实状态")
                 } else {
@@ -276,7 +283,7 @@ impl CheckinView {
                 cx,
             ))
             .child(self.job_button(
-                &format!("checkin-refresh-{}", row.id),
+                &format!("checkin-refresh-{key}"),
                 text(cx, "Balance", "刷新余额"),
                 JobAction::Balance,
                 scope,
@@ -321,9 +328,12 @@ impl CheckinView {
                 ),
             };
             let id = &item.target.id;
+            let key = account_control_id(id);
             let mut line = format!(
-                "{status} · {} · {} ({id})",
-                item.target.name, item.target.provider
+                "{status} · {} · {} ({})",
+                item.target.name,
+                item.target.provider,
+                ccr_checkin::services::checkin_service::redact_provider_feedback(id)
             );
             for detail in [
                 item.reward.as_deref(),
@@ -357,7 +367,7 @@ impl CheckinView {
                 line.push_str(text(cx, " · provider detail unknown", " · 提供商明细未知"));
             }
             let mut row = div()
-                .id(format!("checkin-result-{id}"))
+                .id(format!("checkin-result-{key}"))
                 .test_support()
                 .role(gpui_kit::Role::Group)
                 .aria_label(line.clone())
@@ -375,7 +385,7 @@ impl CheckinView {
                     .iter()
                     .any(|r| &r.id == id && r.version.identity == item.target.identity)
             {
-                let source = format!("result-edit-{id}");
+                let source = format!("result-edit-{key}");
                 let button_id = source.clone();
                 let id = id.clone();
                 let identity = item.target.identity.clone();

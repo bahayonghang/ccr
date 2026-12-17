@@ -116,7 +116,7 @@ fn identity(row: &CheckinAccountRow, cx: &App) -> String {
         .provider_name
         .as_deref()
         .unwrap_or_else(|| text(cx, "Missing provider", "缺少提供商"));
-    let id = ccr_core::core::log_redact::redact_log_text(&row.id);
+    let id = ccr_checkin::services::checkin_service::redact_provider_feedback(&row.id);
     format!("{} · {site} · {id}", row.name)
 }
 
@@ -256,7 +256,7 @@ impl CheckinView {
             ));
             if !editing {
                 right = right.child(self.schedule_action(
-                    format!("schedule-edit-account-{}", row.id),
+                    format!("schedule-edit-account-{}", account_control_id(&row.id)),
                     [row.id.clone()].into(),
                     Some(row),
                     cx,

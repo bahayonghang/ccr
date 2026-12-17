@@ -67,6 +67,96 @@ fn preview_and_cancel_do_not_write_create_a_key_or_start_any_jobs(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn legacy_account_secrets_are_absent_from_plan_table_and_batch_controls(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let id = "session=legacy-sentinel; cf_clearance=challenge-sentinel";
+    db.execute(
+        "UPDATE checkin_accounts SET id=?1 WHERE id='unmeasured'",
+        [id],
+    )
+    .unwrap();
+    let key = account_control_id(id);
+    assert!(!key.contains("sentinel"));
+    assert_ne!(key, account_control_id(&key));
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 1200.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    let check = |w: &gpui_kit::Window| {
+        for node in gpui_kit::base::test_support::snapshots(w) {
+            for visible in [node.label(), node.value()].into_iter().flatten() {
+                assert!(!visible.contains("sentinel"));
+            }
+        }
+        for prefix in [
+            "overview-account",
+            "overview-open",
+            "schedule-edit-account",
+            "checkin-pick",
+            "checkin-row",
+            "checkin-more",
+            "checkin-run",
+            "checkin-refresh",
+            "checkin-focus-row",
+        ] {
+            assert!(w.try_find(format!("{prefix}-{id}")).is_none(), "{prefix}");
+        }
+    };
+    cx.update_window(h, |_, w, cx| {
+        check(w);
+        w.click("checkin-tab-accounts", cx);
+        w.render_frame(cx);
+        check(w);
+        w.click(format!("checkin-run-{key}"), cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-confirmation").is_some());
+        check(w);
+        w.click("checkin-cancel-delete", cx);
+        w.render_frame(cx);
+        w.click(format!("checkin-pick-{key}"), cx);
+        w.render_frame(cx);
+        w.click("checkin-pick-measured", cx);
+        w.render_frame(cx);
+        w.click("schedule-batch", cx);
+        w.render_frame(cx);
+        check(w);
+        assert!(
+            w.find("schedule-targets")
+                .label()
+                .unwrap()
+                .contains("Unmeasured account")
+        );
+        w.click("schedule-cancel", cx);
+        w.render_frame(cx);
+        w.click("checkin-tab-schedule", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("schedule-edit-global").is_some());
+    cx.update_window(h, |_, w, cx| {
+        check(w);
+        w.click(format!("schedule-edit-account-{key}"), cx);
+        w.render_frame(cx);
+        check(w);
+        assert!(
+            w.find("schedule-targets")
+                .label()
+                .unwrap()
+                .contains("Unmeasured account")
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn preview_reloads_completion_and_rejects_a_replaced_target(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
