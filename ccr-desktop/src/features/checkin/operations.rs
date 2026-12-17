@@ -71,6 +71,11 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             "The accounts or providers changed. Review the targets again.",
             "账户或提供商已变化，请重新核对操作对象。",
         ),
+        OperationError::ExportFailed => text(
+            cx,
+            "Could not export. Choose a new file in a writable folder and check disk space.",
+            "导出失败。请在有写入权限的目录选择新文件，并检查剩余空间。",
+        ),
         OperationError::ExportDestinationExists => text(
             cx,
             "That file already exists. Choose a new export path.",
@@ -86,10 +91,30 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             "Import rejected: encrypted cookies require the matching existing key, or a source with readable cookies. Existing credentials were retained.",
             "导入被拒绝：加密 Cookies 需要匹配的既有密钥，或使用可解密的来源；已有凭据已保留。",
         ),
+        OperationError::ImportAssociation => text(
+            cx,
+            "Import blocked. Check site addresses, account links and cached credentials before retrying.",
+            "关联风险阻止了导入。请核对站点地址、账户归属和缓存凭据后重试。",
+        ),
+        OperationError::NoBackup => text(
+            cx,
+            "No import to undo. A first-time import has no previous database.",
+            "没有可撤销的导入。首次建库没有旧库备份。",
+        ),
+        OperationError::RestoreConflict => text(
+            cx,
+            "Recovery stopped. Check the backup, changed configuration or new account history and site cache. No rows restored.",
+            "恢复已停止。请检查备份、配置变更、新增流水或站点缓存。未恢复任何记录。",
+        ),
+        OperationError::PickerUnavailable => text(
+            cx,
+            "File picker unavailable. Enter an absolute file path below.",
+            "文件选择器不可用，请手动输入绝对路径。",
+        ),
         OperationError::ImportConflict => text(
             cx,
-            "Import source or local configuration changed. Preview again before importing.",
-            "导入来源或本地配置已变化，请重新预览后导入。",
+            "Source, key or local configuration changed. Preview again before importing.",
+            "来源、密钥或本地配置已变化，请重新预览后导入。",
         ),
         OperationError::ImportInvalid => text(
             cx,
@@ -231,6 +256,7 @@ impl CheckinView {
         if let Err(value) = self.services.start_checkin(key, operation) {
             let mut state = (*self.operation).clone();
             state.result = Some(Err(value));
+            state.extended = None;
             self.operation = Arc::new(state);
         } else {
             if is_job {
@@ -382,11 +408,18 @@ impl CheckinView {
     pub(super) fn render_operation_result(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locked = self.operation.busy;
         let mut section = div().flex_shrink_0();
+        if !locked
+            && self.tab == CheckinTab::Transfer
+            && self.extended.as_ref().is_some_and(|e| e.hide_previous)
+        {
+            return section;
+        }
         if self.tab == CheckinTab::Transfer
             && matches!(
                 self.operation.extended.as_deref(),
                 Some(
                     crate::runtime::checkin::ExtendedReport::Imported(_)
+                        | crate::runtime::checkin::ExtendedReport::Restored { .. }
                         | crate::runtime::checkin::ExtendedReport::Exported { .. }
                 )
             )

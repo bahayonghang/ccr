@@ -303,7 +303,9 @@ impl CheckinView {
                 self.busy,
                 cx,
             ))
-            .children(self.header_job_actions(cx));
+            .when(self.tab != CheckinTab::Transfer, |header| {
+                header.children(self.header_job_actions(cx))
+            });
         let mut body = div()
             .flex()
             .flex_col()
@@ -327,7 +329,9 @@ impl CheckinView {
                 )
             };
         }
-        if let Some(data) = self.data().filter(|d| !d.accounts.is_empty()) {
+        if self.tab != CheckinTab::Transfer
+            && let Some(data) = self.data().filter(|d| !d.accounts.is_empty())
+        {
             body = body.child(balances::summary(data, cx));
         }
         body = body.child(self.tabs(cx));

@@ -2,6 +2,7 @@
 use super::*;
 use ccr_checkin::ExportManager;
 use ccr_checkin::managers::checkin::export_manager::{ExportError, ImportSession};
+use database::checkin_recovery::RecoveryPoint;
 
 pub(super) struct TransferPaths {
     pub(super) database: PathBuf,
@@ -67,6 +68,28 @@ pub(super) fn existing_export_storage(source: &ConfigSource) -> Result<Storage, 
 }
 
 impl Services {
+    pub fn checkin_backup_preview(
+        &self,
+        key: RequestKey,
+    ) -> Result<TaskSubscription<Arc<RecoveryPoint>, OperationError>, AdmissionError> {
+        let source = self.source.clone();
+        let local = EnvironmentPolicy::Independent
+            .admit(&key.environment)
+            .is_ok();
+        self.executor.read(key, move |cancel, _| {
+            if !local {
+                return Err(OperationError::Unsupported);
+            }
+            if cancel.is_cancelled() {
+                return Err(OperationError::Interrupted);
+            }
+            let target = TransferPaths::capture(&source)?;
+            ExportManager::latest_backup(&target.database, &target.crypto)
+                .map(Arc::new)
+                .map_err(extended::import_error)
+        })
+    }
+
     pub fn checkin_import_preview(
         &self,
         key: RequestKey,
@@ -90,6 +113,19 @@ impl Services {
                 .map_err(extended::import_error)
         })
     }
+}
+
+pub(super) fn restore(
+    source: &ConfigSource,
+    point: &RecoveryPoint,
+) -> Result<ExtendedReport, OperationError> {
+    let target = TransferPaths::capture(source)?;
+    let rollback = ExportManager::restore_file_at(point, &target.database, &target.crypto)
+        .map_err(extended::import_error)?;
+    Ok(ExtendedReport::Restored {
+        source: point.file.clone(),
+        rollback,
+    })
 }
 
 impl CheckinOperations {

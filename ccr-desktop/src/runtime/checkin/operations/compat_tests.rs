@@ -393,6 +393,10 @@ fn key_failure_after_import_backup_preserves_receipt_and_recovery_action() {
     let paths = transfer::TransferPaths::capture(&services.source).unwrap();
     let db = paths.database;
     let crypto = paths.crypto;
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
     std::fs::create_dir(&crypto).unwrap();
     std::fs::write(crypto.join("crypto.key"), b"invalid-fixture").unwrap();
     std::fs::write(
@@ -416,7 +420,12 @@ fn key_failure_after_import_backup_preserves_receipt_and_recovery_action() {
     let Some(ExtendedReport::Imported(receipt)) = state.extended.as_deref() else {
         panic!("missing backup receipt");
     };
-    assert!(crypto.join("backups").join(&receipt.backup_file).is_file());
+    assert!(
+        crypto
+            .join("backups")
+            .join(&receipt.backup.as_ref().unwrap().file)
+            .is_file()
+    );
     assert!(!receipt.counts.success);
     assert_eq!(receipt.counts.providers_imported, 0);
     assert_eq!(receipt.counts.accounts_imported, 0);
