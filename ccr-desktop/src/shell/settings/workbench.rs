@@ -23,12 +23,16 @@ const QUIT_BUTTON_WIDTH: f32 = 120.;
 /// Dropdown states owned by the Workbench tab.
 pub(super) struct WorkbenchState {
     pub close_dd: DropdownState,
+    login_focus: gpui_kit::FocusHandle,
+    tray_focus: gpui_kit::FocusHandle,
 }
 
 impl WorkbenchState {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
             close_dd: DropdownState::new(cx),
+            login_focus: cx.focus_handle(),
+            tray_focus: cx.focus_handle(),
         }
     }
 
@@ -64,7 +68,7 @@ pub fn search_entries(cx: &App) -> Vec<SearchEntry> {
                 "Keep CCR running when closing the window",
                 "关闭窗口时保持 CCR 运行",
             ),
-            keywords: "tray hide restore close 托盘 隐藏 恢复 常驻",
+            keywords: "close_to_tray close to tray hide restore 关闭到托盘 隐藏 恢复 常驻",
         },
         SearchEntry {
             id: "workbench-autostart",
@@ -73,7 +77,7 @@ pub fn search_entries(cx: &App) -> Vec<SearchEntry> {
             parent_expander: None,
             title: text(cx, "Start at sign-in", "登录时自动启动"),
             summary: text(cx, "Register CCR for this user", "为当前用户注册开机自启"),
-            keywords: "autostart startup login 开机 自启 登录",
+            keywords: "start at sign-in autostart startup login 登录时自动启动 开机自启",
         },
         SearchEntry {
             id: "workbench-preferences-file",
@@ -257,144 +261,206 @@ impl Shell {
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
             .child(close_card)
-            .child(self.integration_card(true, available_width, cx))
-            .child(self.integration_card(false, available_width, cx))
+            .child(self.tray_card(available_width, cx))
+            .child(self.login_card(available_width, cx))
             .child(preferences_card)
             .child(quit_card)
     }
 
-    fn integration_card(&self, tray: bool, width: f32, cx: &mut Context<Self>) -> Div {
-        let (id, control, title, status) = if tray {
-            (
-                "settings-card-tray",
-                "close-to-tray",
-                text(cx, "Close to tray", "关闭到托盘"),
-                self.lifecycle.tray_status,
-            )
-        } else {
-            (
-                "settings-card-autostart",
-                "start-at-login",
-                text(cx, "Start at sign-in", "登录时自动启动"),
-                self.lifecycle.login_status,
-            )
-        };
-        let busy = !tray && self.lifecycle.login_busy;
-        let description = integration_description(tray, status, busy, cx);
-        let checked = status == Status::On;
-        let disabled = busy
-            || self.preferences_closing
-            || !self.preferences_loaded
-            || status == Status::Unavailable;
-        let shell = cx.entity();
-        let props = SettingCardProps {
-            id,
-            icon: if tray {
-                IconName::Layers
-            } else {
-                IconName::Settings2
-            },
-            title: title.into(),
-            description: Some(description.into()),
-            wrap_control: should_wrap_card_control(width, 112.),
-            highlighted: self.settings_nav.is_highlighted(id),
-        };
-        let card = if !tray && matches!(status, Status::Failed | Status::Conflict) {
-            setting_card(
-                props,
-                semantics::button(
-                    Button::new("login-recheck")
-                        .label(text(cx, "Recheck", "重新核对"))
-                        .outline()
-                        .shadow_none()
-                        .on_click(cx.listener(|this, _, _, cx| this.update_startup(None, cx))),
-                    disabled,
-                    busy,
-                    cx,
-                ),
+    fn tray_card(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let status = self.lifecycle.tray_status;
+        let title = text(cx, "Close to tray", "关闭到托盘");
+        let pending = self.lifecycle.tray_requested && status != Status::On;
+        let description = match status {
+            Status::Unavailable if pending => text(
                 cx,
-            )
-        } else {
-            setting_card(
-                props,
-                flat_switch(
-                    control,
-                    format!("{title} · {description}"),
-                    checked,
-                    disabled,
-                    move |window, cx| {
-                        shell.update(cx, |this, cx| {
-                            if tray {
-                                this.apply_tray(!checked, cx);
-                                this.persist_preferences(this.preference_snapshot(cx), window, cx);
-                            } else {
-                                this.update_startup(Some(!checked), cx);
-                            }
-                        });
-                    },
-                    cx,
-                ),
-                cx,
-            )
-        };
-        div()
-            .w_full()
-            .min_w_0()
-            .children(self.settings_nav.scroll_reveal_marker(id))
-            .child(card)
-    }
-}
-
-fn integration_description(tray: bool, status: Status, busy: bool, cx: &App) -> &'static str {
-    if busy {
-        text(
-            cx,
-            "Checking Windows registration…",
-            "正在核对 Windows 注册状态…",
-        )
-    } else {
-        match (tray, status) {
-            (_, Status::Unavailable) => text(
-                cx,
-                "Unavailable on this platform or in demo mode.",
-                "此平台或演示模式下不可用。",
+                "Unavailable here. The close policy applies. Your tray preference is retained for the next supported launch.",
+                "此处托盘不可用，窗口仍按原策略关闭。已保留偏好，下次在支持的平台启动时重试。",
             ),
-            (true, Status::On) => text(
+            Status::Unavailable => unavailable(cx),
+            Status::On => text(
                 cx,
                 "Tray ready. Closing keeps tasks running. Use the tray to restore or quit. Turn off to restore the close policy.",
                 "托盘已就绪。关闭窗口后任务继续，可从托盘恢复或退出。关闭此项恢复原关闭行为。",
             ),
-            (true, Status::Off) => text(
+            Status::Off => text(
                 cx,
                 "Off. Enable to keep CCR running after closing the window.",
                 "已关闭。开启后关闭窗口仍保持 CCR 运行。",
             ),
-            (true, _) => text(
+            _ => text(
                 cx,
-                "Tray unavailable. The window stays accessible. Turn on to retry.",
-                "托盘失败，窗口保留在前台。重新开启可重试。",
+                "Tray unavailable. The close policy applies. Turn on to retry now or CCR will retry at next launch.",
+                "托盘不可用，窗口仍按原策略关闭。开启可立即重试，或等下次启动自动重试。",
             ),
-            (false, Status::On) => text(
+        };
+        let checked = status == Status::On;
+        let disabled =
+            self.preferences_closing || !self.preferences_loaded || status == Status::Unavailable;
+        let shell = cx.entity();
+        let switch = flat_switch(
+            "close-to-tray",
+            format!("{title} · {description}"),
+            checked,
+            disabled,
+            move |window, cx| {
+                shell.update(cx, |this, cx| {
+                    this.apply_tray(!checked, cx);
+                    this.persist_preferences(this.preference_snapshot(cx), window, cx);
+                });
+            },
+            cx,
+        )
+        .track_focus(&self.settings_nav.workbench.tray_focus);
+        let mut control = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(theme::CONTROL_GAP))
+            .child(switch);
+        if pending {
+            let undo = Button::new("cancel-tray-retry")
+                .label(text(cx, "Stop retrying", "取消重试"))
+                .accessibility_label(text(
+                    cx,
+                    "Stop retrying close to tray",
+                    "取消关闭到托盘的重试",
+                ))
+                .outline()
+                .shadow_none()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.apply_tray(false, cx);
+                    this.persist_preferences(this.preference_snapshot(cx), window, cx);
+                    let focus = if status == Status::Unavailable {
+                        &this.settings_nav.focus
+                    } else {
+                        &this.settings_nav.workbench.tray_focus
+                    };
+                    window.focus(focus, cx);
+                }));
+            control = control.child(semantics::button(
+                undo,
+                self.preferences_closing || !self.preferences_loaded,
+                false,
                 cx,
-                "Registered for this user. Windows may block launch. Turn off to unregister.",
-                "已为当前用户注册，实际启动仍受 Windows 策略限制。关闭此项可注销。",
-            ),
-            (false, Status::Off) => text(
-                cx,
-                "Not registered. Starts CCR in the foreground after you sign in.",
-                "未注册。开启后登录系统时在前台启动 CCR。",
-            ),
-            (false, Status::Conflict) => text(
-                cx,
-                "Another registration exists. It was left untouched. Review Windows startup settings.",
-                "检测到其他注册项，未改动。请核查 Windows 启动设置。",
-            ),
-            (false, Status::Failed) => text(
-                cx,
-                "Registration not verified. Check permissions and retry.",
-                "未能核实注册状态。请检查权限并重试。",
-            ),
+            ));
         }
+        self.integration_card(
+            SettingCardProps {
+                id: "settings-card-tray",
+                icon: IconName::Layers,
+                title: title.into(),
+                description: Some(description.into()),
+                wrap_control: should_wrap_card_control(width, if pending { 224. } else { 56. }),
+                highlighted: self.settings_nav.is_highlighted("settings-card-tray"),
+            },
+            control,
+            cx,
+        )
+    }
+
+    fn login_card(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let status = self.lifecycle.login_status;
+        let busy = self.lifecycle.login_busy;
+        let disabled = busy || self.preferences_closing || status == Status::Unavailable;
+        let title = text(cx, "Start at sign-in", "登录时自动启动");
+        let description = login_description(status, busy, cx);
+        let props = SettingCardProps {
+            id: "settings-card-autostart",
+            icon: IconName::Settings2,
+            title: title.into(),
+            description: Some(description.into()),
+            wrap_control: should_wrap_card_control(width, 112.),
+            highlighted: self.settings_nav.is_highlighted("settings-card-autostart"),
+        };
+        let focus = &self.settings_nav.workbench.login_focus;
+        if matches!(status, Status::Failed | Status::Conflict) {
+            let label = text(cx, "Recheck", "重新核对");
+            let button = semantics::button(
+                Button::new("login-recheck")
+                    .label(label)
+                    .accessibility_label(format!("{label} · {title} · {description}"))
+                    .track_focus(focus)
+                    .outline()
+                    .shadow_none()
+                    .on_click(cx.listener(|this, _, _, cx| this.update_startup(None, cx))),
+                disabled,
+                busy,
+                cx,
+            );
+            self.integration_card(props, button, cx)
+        } else {
+            let checked = status == Status::On;
+            let shell = cx.entity();
+            let switch = flat_switch(
+                "start-at-login",
+                format!("{title} · {description}"),
+                checked,
+                disabled,
+                move |_, cx| {
+                    shell.update(cx, |this, cx| {
+                        this.update_startup(Some(!checked), cx);
+                    })
+                },
+                cx,
+            )
+            .track_focus(focus);
+            self.integration_card(props, switch, cx)
+        }
+    }
+
+    fn integration_card(
+        &self,
+        props: SettingCardProps,
+        control: impl gpui_kit::IntoElement,
+        cx: &App,
+    ) -> Div {
+        div()
+            .w_full()
+            .min_w_0()
+            .children(self.settings_nav.scroll_reveal_marker(props.id))
+            .child(setting_card(props, control, cx))
+    }
+}
+
+fn unavailable(cx: &App) -> &'static str {
+    text(
+        cx,
+        "Unavailable on this platform or in demo mode.",
+        "此平台或演示模式下不可用。",
+    )
+}
+
+fn login_description(status: Status, busy: bool, cx: &App) -> &'static str {
+    if busy {
+        return text(
+            cx,
+            "Checking Windows registration…",
+            "正在核对 Windows 注册状态…",
+        );
+    }
+    match status {
+        Status::Unavailable => unavailable(cx),
+        Status::On => text(
+            cx,
+            "Registered for this user. Windows may block launch. Turn off to unregister.",
+            "已为当前用户注册，实际启动仍受 Windows 策略限制。关闭此项可注销。",
+        ),
+        Status::Off => text(
+            cx,
+            "Not registered. Starts CCR in the foreground after you sign in.",
+            "未注册。开启后登录系统时在前台启动 CCR。",
+        ),
+        Status::Conflict => text(
+            cx,
+            "Another registration exists. It was left untouched. Review Windows startup settings.",
+            "检测到其他注册项，未改动。请核查 Windows 启动设置。",
+        ),
+        Status::Failed => text(
+            cx,
+            "Registration not verified. Check permissions and retry.",
+            "未能核实注册状态。请检查权限并重试。",
+        ),
     }
 }
 
@@ -485,6 +551,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn integration_search_supports_both_titles_and_saved_key(cx: &mut TestAppContext) {
+        use crate::{locales::Language, shell::settings::search};
+        cx.update(|cx| {
+            crate::init_ui(cx);
+            for language in [Language::Chinese, Language::English] {
+                cx.set_global(language);
+                let entries = search::all_entries(cx);
+                for (query, target) in [
+                    ("close_to_tray", "settings-card-tray"),
+                    ("Close to tray", "settings-card-tray"),
+                    ("关闭到托盘", "settings-card-tray"),
+                    ("Start at sign-in", "settings-card-autostart"),
+                    ("登录时自动启动", "settings-card-autostart"),
+                ] {
+                    let results = search::filter_entries(&entries, query, cx);
+                    assert_eq!(
+                        results.first().map(|entry| entry.target_id),
+                        Some(target),
+                        "{query}"
+                    );
+                }
+            }
+        });
+    }
+
+    #[gpui_kit::test]
     fn fixture_never_enables_system_integrations(cx: &mut TestAppContext) {
         use crate::{locales::Language, theme::Preference};
         let (handle, shell, root, owner) = open_workbench_settings(cx, 960., 640.);
@@ -542,6 +634,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved["close_to_tray"], true);
+        cx.update_window(handle, |_, w, cx| {
+            w.click("cancel-tray-retry", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("cancel-tray-retry").is_none());
+            assert_eq!(w.find("close-to-tray").disabled(), Some(true));
+        })
+        .unwrap();
+        wait_idle(cx, handle);
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.path().join("desktop-gpui/preferences.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["close_to_tray"], false);
         cx.update_window(handle, |_, w, _| w.remove_window())
             .unwrap();
         owner.shutdown();

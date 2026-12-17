@@ -255,6 +255,102 @@ fn returning_to_workbench_verifies_external_login_changes_without_a_tray(cx: &mu
 }
 
 #[gpui_kit::test]
+fn login_recheck_keeps_keyboard_focus_across_failures_and_three_themes(cx: &mut TestAppContext) {
+    use crate::{locales::Language, theme::Preference};
+    for (theme, language, failed, conflict, enabled) in [
+        (
+            Preference::Light,
+            Language::English,
+            "not verified",
+            "Another registration",
+            "Registered",
+        ),
+        (
+            Preference::Dark,
+            Language::Chinese,
+            "未能核实",
+            "其他注册项",
+            "已为当前用户注册",
+        ),
+        (
+            Preference::Black,
+            Language::English,
+            "not verified",
+            "Another registration",
+            "Registered",
+        ),
+    ] {
+        let (handle, shell, _root, owner) = open_lifecycle_window(cx);
+        let login = Arc::new(Login::new(true));
+        cx.update_window(handle, |_, w, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.lifecycle.startup = Some(login.clone());
+                let mut prefs = shell.preference_snapshot(cx);
+                prefs.theme = theme;
+                prefs.language = language;
+                prefs.typography.ui_size = 20;
+                shell.save_preferences(prefs, w, cx);
+            });
+            w.render_frame(cx);
+            w.click("nav-settings", cx);
+            w.render_frame(cx);
+            w.click("settings-nav-workbench", cx);
+        })
+        .unwrap();
+        await_state(cx, handle, |w| {
+            w.find("start-at-login").disabled() != Some(true)
+        });
+        cx.update_window(handle, |_, w, cx| {
+            for _ in 0..40 {
+                if w.find("start-at-login").focused() == Some(true) {
+                    break;
+                }
+                w.press("tab", cx);
+                w.render_frame(cx);
+            }
+            assert_eq!(w.find("start-at-login").focused(), Some(true));
+            *login.status.lock().unwrap() = Status::Failed;
+            w.press("space", cx);
+        })
+        .unwrap();
+        for (label, next) in [(failed, Status::Conflict), (conflict, Status::On)] {
+            await_state(cx, handle, |w| {
+                w.try_find("login-recheck")
+                    .is_some_and(|b| b.disabled() != Some(true))
+            });
+            cx.update_window(handle, |_, w, cx| {
+                let button = w.find("login-recheck");
+                assert_eq!(button.focused(), Some(true));
+                assert!(button.label().unwrap().contains(label));
+                assert!(button.bounds().right() <= w.find("settings-body").bounds().right());
+                *login.status.lock().unwrap() = next;
+                w.press("enter", cx);
+            })
+            .unwrap();
+        }
+        await_state(cx, handle, |w| {
+            w.try_find("start-at-login")
+                .is_some_and(|b| b.checked() == Some(true))
+        });
+        cx.update_window(handle, |_, w, cx| {
+            let switch = w.find("start-at-login");
+            assert_eq!(switch.focused(), Some(true));
+            assert!(switch.label().unwrap().contains(enabled));
+            assert!(switch.bounds().right() <= w.find("settings-body").bounds().right());
+            w.press("space", cx);
+        })
+        .unwrap();
+        await_state(cx, handle, |w| {
+            w.find("start-at-login").checked() == Some(false)
+        });
+        assert_eq!(*login.writes.lock().unwrap(), [false]);
+        cx.update_window(handle, |_, w, _| w.remove_window())
+            .unwrap();
+        owner.shutdown();
+    }
+}
+
+#[gpui_kit::test]
 fn diagnostics_distinguish_installation_actual_recovery_and_opt_out(cx: &mut TestAppContext) {
     let (handle, shell, _root, owner) = open_lifecycle_window(cx);
     let tray = Rc::new(FakeTray::default());
