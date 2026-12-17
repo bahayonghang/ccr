@@ -355,6 +355,7 @@ impl CheckinView {
                         stats.checked_in,
                         stats.failed,
                         stats.pending_confirmation,
+                        stats.skipped,
                     )
                 };
                 body = body.child(

@@ -61,7 +61,7 @@ fn unresolved_attempt_is_consistent_across_accounts_summary_and_records(cx: &mut
             w.find("checkin-today-summary")
                 .label()
                 .unwrap()
-                .contains("1 unconfirmed")
+                .contains("1 to verify")
         );
         assert!(
             w.find("checkin-record-row-unresolved")

@@ -83,6 +83,7 @@ pub(super) fn summary(
     done: usize,
     failed: usize,
     uncertain: usize,
+    skipped: usize,
 ) -> String {
     if eligible == 0 {
         return text(
@@ -92,14 +93,14 @@ pub(super) fn summary(
         )
         .into();
     }
-    let pending = eligible - done - failed - uncertain;
+    let pending = eligible - done - failed - uncertain - skipped;
     if is_chinese(cx) {
         format!(
-            "今日 · 可签到 {eligible} · 已签到 {done} · 待签到 {pending} · 待确认 {uncertain} · 失败 {failed}"
+            "今日 · 可签到 {eligible} · 已签到 {done} · 待签到 {pending} · 待确认 {uncertain} · 失败 {failed} · 跳过 {skipped}"
         )
     } else {
         format!(
-            "Today · {eligible} eligible · {done} checked in · {pending} pending · {uncertain} to verify · {failed} failed"
+            "Today · {eligible} eligible · {done} checked in · {pending} pending · {uncertain} to verify · {failed} failed · {skipped} skipped"
         )
     }
 }
