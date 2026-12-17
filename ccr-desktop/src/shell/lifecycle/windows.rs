@@ -275,5 +275,5 @@ impl Drop for NativeTray {
 
 mod instance;
 mod startup;
-pub(crate) use instance::Instance;
+pub(crate) use instance::acquire_instance;
 pub(super) use startup::RunKey;

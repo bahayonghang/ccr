@@ -105,22 +105,45 @@ fn finish_shutdown(owner: ccr_app::runtime::RuntimeOwner, services: Option<runti
 }
 
 #[cfg(any(test, windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LaunchOrigin {
+    Manual,
+    Login,
+}
+
+#[cfg(any(test, windows))]
+enum SessionSlot<T> {
+    First(T),
+    Occupied(LaunchOrigin, T),
+    Unavailable,
+}
+
+#[cfg(any(test, windows))]
+enum LaunchDecision<T> {
+    Hold(T),
+    Independent,
+    Skip,
+}
+
+#[cfg(any(test, windows))]
 fn reserve_instance<T>(
     mode: &runtime::LaunchMode,
-    autostart: bool,
-    acquire: impl FnOnce() -> Option<(T, bool)>,
-) -> Result<Option<T>, ()> {
+    origin: LaunchOrigin,
+    acquire: impl FnOnce(LaunchOrigin) -> SessionSlot<T>,
+) -> LaunchDecision<T> {
+    use LaunchDecision::{Hold, Independent, Skip};
+    use LaunchOrigin::Manual;
+    use SessionSlot::{First, Occupied, Unavailable};
     use runtime::{ConfigSource::Local, LaunchMode};
     match mode {
         LaunchMode::App(Local) | LaunchMode::AppWithInsights { source: Local, .. } => {
-            match acquire() {
-                Some((guard, false)) => Ok(Some(guard)),
-                // 会话互斥量不可用时仅允许手动前台启动。
-                None if !autostart => Ok(None),
-                _ => Err(()),
+            match (origin, acquire(origin)) {
+                (_, First(guard)) | (Manual, Occupied(Manual, guard)) => Hold(guard),
+                (Manual, Unavailable) => Independent,
+                _ => Skip,
             }
         }
-        _ => Ok(None),
+        _ => Independent,
     }
 }
 
@@ -141,10 +164,19 @@ pub fn run() {
         }
     };
     #[cfg(windows)]
-    let Ok(_instance) = reserve_instance(&mode, autostart, shell::lifecycle::Instance::acquire)
-    else {
+    let instance = reserve_instance(
+        &mode,
+        if autostart {
+            LaunchOrigin::Login
+        } else {
+            LaunchOrigin::Manual
+        },
+        shell::lifecycle::acquire_instance,
+    );
+    #[cfg(windows)]
+    if matches!(instance, LaunchDecision::Skip) {
         return;
-    };
+    }
     let owner = match ccr_app::runtime::RuntimeOwner::new() {
         Ok(owner) => owner,
         Err(_) => {

@@ -51,6 +51,12 @@ impl Login {
 #[test]
 fn login_and_local_launch_modes_share_one_slot_in_either_order() {
     use crate::runtime::LaunchMode;
+    use crate::{
+        LaunchDecision::{Hold, Independent, Skip},
+        LaunchOrigin::{Login, Manual},
+        SessionSlot::*,
+        reserve_instance,
+    };
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().as_os_str().to_owned();
     let plain = LaunchMode::parse([]).unwrap();
@@ -64,26 +70,36 @@ fn login_and_local_launch_modes_share_one_slot_in_either_order() {
     ])
     .unwrap();
     for manual in [&plain, &insights] {
-        for (first, second, auto) in [(manual, &plain, false), (&plain, manual, true)] {
-            let occupied = Cell::new(false);
-            let acquire = || Some((1, occupied.replace(true)));
-            let _first = crate::reserve_instance(first, auto, acquire)
-                .unwrap()
-                .unwrap();
-            assert!(crate::reserve_instance(second, !auto, acquire).is_err());
+        for (first, origin) in [(manual, Manual), (&plain, Login)] {
+            let slot = Cell::new(None);
+            let acquire = |source| match slot.get() {
+                None => {
+                    slot.set(Some(source));
+                    First(())
+                }
+                Some(existing) => Occupied(existing, ()),
+            };
+            assert!(matches!(reserve_instance(first, origin, acquire), Hold(())));
+            assert!(matches!(reserve_instance(&plain, Login, acquire), Skip));
+            let next = reserve_instance(manual, Manual, acquire);
+            match origin {
+                Manual => assert!(matches!(next, Hold(())), "allow a second manual launch"),
+                Login => assert!(matches!(next, Skip)),
+            }
         }
     }
-    assert!(
-        crate::reserve_instance::<()>(&LaunchMode::Probe, false, || panic!())
-            .unwrap()
-            .is_none()
-    );
-    assert!(crate::reserve_instance::<()>(&plain, true, || None).is_err());
-    assert!(
-        crate::reserve_instance::<()>(&plain, false, || None)
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(
+        reserve_instance::<()>(&LaunchMode::Probe, Manual, |_| panic!()),
+        Independent
+    ));
+    assert!(matches!(
+        reserve_instance::<()>(&plain, Login, |_| Unavailable),
+        Skip
+    ));
+    assert!(matches!(
+        reserve_instance::<()>(&plain, Manual, |_| Unavailable),
+        Independent
+    ));
 }
 
 #[test]
