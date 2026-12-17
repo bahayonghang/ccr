@@ -314,6 +314,8 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 站点明确返回 [权限不足](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/middleware/auth.go#L289-L312) 时，按提示核对相应操作的权限。令牌过期时再替换凭据。提交回执的用户或日期不符、成功与拒绝信息冲突时，保留待确认并只读核实。总览和月历按 `quota · 站点来源` 显示原始余额和明确奖励。同一来源可汇总，不同站点分别统计，改址后不把旧值计入新站点。
 
+旧版 Tauri 可在签到记录中查看带站点单位的奖励。旧端的日历和趋势没有奖励单位，因此省略这类奖励。余额增加不会被当作签到奖励。
+
 遇到站点安全挑战时，在账户详情或开户失败提示中点「人工验证」。核对域名后主动打开系统浏览器，完成后点「返回复查身份」。从打开浏览器起，验证和复查共用 10 分钟，超时返回的结果会被丢弃。打开浏览器不代表已通过。复查仅检查当前凭据，无法证明可提交签到。浏览器会话不会复制回应用。验证仍未通过时可再次打开站点、更新凭据或直接在站点处理。原有 WAF 管理和连接诊断继续可用。
 
 [协议测试](../crates/ccr-checkin/src/services/checkin_service/execution_tests.rs) 在回环地址区分三项权限，核对请求头、错配身份、跨域重定向、重复提交拦截、密钥和混合账户备份恢复。[额度测试](../crates/ccr-checkin/tests/overview.rs) 检查同源汇总、换址和跨站隔离。[无头窗口](src/features/checkin/enrollment_tests.rs) 用浏览器替身验证取消、唤起失败、十分钟超时、仍需验证、凭据过期、复查、迟到响应和返回焦点。未使用真实账户、真实站点、系统浏览器或原生窗口。
