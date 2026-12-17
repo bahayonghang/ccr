@@ -89,15 +89,36 @@ GPUI 栈为 `gpui-kit 0.12.0`（精确解析 `gpui-pre` / `gpui-pre-windows 0.3.
 
 [DESIGN.md](DESIGN.md) 是已批准的原生设计源（`design-atlas` `style:native-glass` 跨平台系统背景路线，不 fork 上游 GPUI 引擎）；唯一 token 与强调色守卫映射位于 `src/theme.rs` 与 `src/theme/accent.rs`。窗口材质由 `src/material.rs`（及 `src/material/dwm.rs`、`system.rs`、`root.rs`）按严格优先级（高对比度 > OLED 纯黑 > DirectComposition > 减弱透明度/应用关闭 > OS 能力上限 > 用户选择）解析：Windows 11（`build >= 22621`）提供 Mica / Mica Alt / Acrylic / 实色（条件展开 ClearType 不透明交换链开关，离开 Acrylic 前先清除残留亚克力属性并恢复默认圆角）；Windows 10（`17763 <= build < 22621`）提供实色 / Acrylic；macOS 提供 Vibrancy / 实色；Linux 固定阶梯实色。主侧栏与双栏设置页导航栏统一为 `6px` 圆角中性选区 + `3px` 左侧强调色竖条（仅 `400 / 600` 字重）。全局设置采用 `232px` 导航栏 + 实时跨分页搜索跳转高亮（`<= 760px` 自动折叠为 `56px` 图标条）与 `max-w: 980px` 卡片化四页（外观、工作台偏好、执行环境、诊断），支持 System / Light / Dark / OLED 纯黑、6 组精选强调色与 WCAG AA 守护的系统强调色跟随，以及诊断页只读显示/材质状态读数。全部下拉、开关、卡片与 tooltip 保持无阴影不透明 `flyout` / `tip` 基线，`tests/style_guard.rs` 强制无阴影弹层、单点窗口背景归属、设置/侧栏无 `FontWeight::MEDIUM` 与主题模块外无硬编码十六进制色值。偏好文件保持 `version: 1` 与坏文件拒绝覆盖保护，保存在独立 `ccr/desktop-gpui/preferences.json`。Windows 11 Build 26300（120 DPI）原生验收（轨 A 非激活布局与 4 分页 UIA、沙箱 `PrintWindow` 材质/DWM/圆角恢复/搜索跳转/诊断、ETW 60s 空闲 `1` 帧及独立视觉复核 14/14 PASS）见 [设置重构与跨平台材质原生验收](../.trellis/research/gpui-settings-350/native.md)；用户交互 `Default` 桌面真前台 `BitBlt`、macOS 实机 Vibrancy 与无障碍回退、真实 Windows 10 发行版、Linux 实机、系统高对比度/透明开关实时切换与 150% DPI 仍记为未实测项。
 
-默认关闭仍需确认；设置可明确选择直接退出。设置按钮、应用菜单与 Ctrl/Cmd+Q 复用同一确认和清理路径。
-直接调用平台应用退出的入口受锁定 GPUI 缺少公开 veto hook 限制，不能保证经过窗口确认。
-托盘和 Windows 隐藏/恢复仍不受当前窗口栈支持；这些限制不计为验收通过。
+### 窗口关闭与登录启动（#375）
+
+关闭窗口默认询问，仍可选择直接退出。「设置 → 工作台偏好」另有两个相互独立、默认关闭的 Windows 开关。其他平台和演示模式不连接系统后端，保留前台使用和原退出策略。
+
+- **关闭到托盘**只在图标与恢复入口就绪时隐藏原窗口，任务继续运行。可从图标或托盘菜单恢复。若图标丢失，只唤回由托盘隐藏的窗口，已最小化的窗口保持原状。无法恢复时，应用保留监视器，尝试重建丢失的图标，并通过系统提示框提供「重试恢复」和「退出 CCR」。默认重试，草稿保留在原窗口。连续恢复失败不会自动退出。
+- **托盘暂时不可用时**，关闭窗口仍按原策略处理。已选择的偏好会保留到下次启动，可在工作台偏好中「取消重试」。诊断页分别显示图标状态和实际隐藏、恢复记录。
+- **多开窗口**各自保留本次运行的托盘状态和退出确认策略。切换设置分区、保存窗口位置或退出时，会保留其他实例最新保存的两项选择。队列已满或保存失败时，更改只对当前会话生效。重新选择或点击「重试保存」才能再次提交失败的选项。
+- **退出 CCR** 可从托盘、设置、应用菜单或 Ctrl/Cmd+Q 触发。若选择直接退出，托盘退出无需先恢复窗口。若选择退出前询问，原窗口无法显示时由系统提示框确认，明确退出会放弃未保存的更改。退出时保存窗口状态，停止派发新任务，等待在途任务报告实际结果。直接调用平台应用退出仍受 GPUI 缺少公开 veto hook 限制，不能保证经过窗口确认。
+- **登录时自动启动**只注册当前用户的 Windows `Run` 值 `io.github.ccr.gpui`，不安装服务。即使托盘不可用也可核对和注销。进入工作台偏好或重新激活该页时会重读状态。注册和注销都在同一笔注册表事务内复核归属后修改，再回读核对。其他注册项不会被替换，冲突或失败时可重新核对。已注册仍可能被 Windows 禁止启动。移动可执行文件前请先注销。
+- **登录启动去重**覆盖本机普通启动、指定本机 Insights 路径和登录启动。同一 Windows 会话中，手动和登录启动相遇时仅保留先到的实例，重复登录启动也会退出。纯手动启动仍可多开。无法核对会话标记时，只允许手动前台启动。
+
+`src/shell/lifecycle/tests.rs` 和 `src/shell/settings/workbench.rs` 使用能力替身、隔离偏好、受控任务和 GPUI 测试窗口，覆盖图标丢失、连续恢复失败后的草稿保留与退出选择、偏好保留和撤销、注册项被替换、两种启动顺序、手动多开、退出观察者与在途终态，以及三主题下启动失败、冲突和重新核对时的键盘焦点。测试窗口支持模拟失活，不支持真实最小化。Windows 图标、系统提示框、菜单操作、隐藏与聚焦、最小化、注册表事务、登录启动和实例去重须另行授权实测，记录并恢复原设置。实际签到联验另行进行。
 
 按用户 2026-10-18 指令，本轮只验证核心导航、读取筛选、错误重试、取消/退出、中英文、主题和输入。窗口尺寸/缩放/DPI 矩阵明确 user-deferred，未计通过。原生中文 IME、系统字体 fallback、屏幕阅读器与其他 OS 仍分别以实际证据为准。
 性能比较必须先采集同机 Tauri release 基线，再测 GPUI release；空探针不代表完整迁移性能。
 提供上文的本机便携打包入口；签名、安装器和发布仍未提供。
 
 ## 安全 fixture 原生验证
+
+### Windows 托盘和登录启动专用验收
+
+仅在获准操作真实系统后使用。普通 `ccr-gpui` 的演示模式保持系统集成关闭，包括启用全部 Cargo 特性时。独立验收程序沿用正常的登录参数解析、会话去重、托盘和当前用户登录项。**托盘与 Windows 登录项是真实的**，配置、工作台偏好和业务数据使用隔离夹具。
+
+1. 在 `ccr-desktop` 运行 `python scripts/desktop.py cargo build --locked --features native-lifecycle-fixture --bin ccr-gpui-lifecycle`。默认构建不包含此程序。
+2. 运行 `python scripts/desktop.py cargo test --locked --features native-lifecycle-fixture --lib runtime::lifecycle_fixture::tests::prepare_native_lifecycle_fixture -- --ignored --exact --nocapture --skip export_bindings`。此显式准备测试会在系统临时目录下新建 `ccr-lifecycle-<随机后缀>`，输出 `CCR_LIFECYCLE_FIXTURE=<目录名>`，用夹具内的锁生成空白合成 `profiles.db`、`profiles.toml`、`config.toml` 和专用标记 `.ccr-lifecycle-fixture`。
+3. 将 `target/debug/ccr-gpui-lifecycle.exe` 复制到刚生成的目录，保留文件名。启动前检查整棵夹具目录，遇到重解析点、多硬链接文件、缺少必要文件、标记不符或目录数据库不可读均拒绝启动。运行中保持夹具独占，不替换文件或引入链接。
+4. 先记录当前用户 CCR 登录项原状。验收程序仅接受无参数启动或单独的 `--autostart`。设置 `CCR_FIXTURE_SETTINGS=1` 可直达设置。登录项指向临时目录中的验收程序，缺少标记时不会改为读取本机配置。
+5. 结束前关闭夹具创建的登录项并核对原状，确认没有运行中的夹具实例，再清理临时目录。遇到既有登录项冲突时保留原项。
+
+### 普通隔离夹具
 
 仅对已经由 `ccr-config` API 创建的独立测试 catalog 使用以下参数；不把真实配置复制为测试数据，
 不修改 `HOME`。路径须成对传入，profiles 参数传领域 API 的 legacy 路径，领域 owner 会读取其旁的
@@ -265,7 +286,7 @@ S2 的持续流量仅有 `not_emitted` 描述，尚无运行时 emitter；没有
 
 按钮保留 Kit 自身语义节点/动作，应用在同一节点补 disabled/busy 标记；禁用文字仍使用可读的语义色。只对实际可编辑输入使用原编辑器，未复制或改写 IME。Kit observation snapshot 在 synthetic callback 前采样，public debug tree 不导出 disabled/busy，均不能代替原生 UIA/screen-reader 状态验证。
 
-资源页提供 Claude 文件与 settings 集合管理、Codex 本地与来源 agents，以及填充指令草稿的模板。MCP 支持单项预设和兼容源复制，秘密保留在后端会话中。窗口偏好在同一窗口恢复、观察并于关闭前保存；系统直接退出与托盘限制不因此解除。
+资源页提供 Claude 文件与 settings 集合管理、Codex 本地与来源 agents，以及填充指令草稿的模板。MCP 支持单项预设和兼容源复制，秘密保留在后端会话中。窗口偏好在同一窗口恢复、观察并于关闭前保存；系统直接退出的限制见上文。
 
 OpenCode 与 Antigravity 资源使用原有全局/项目目录；插件/扩展只提供既有只读清单。Usage 页可直接进入预算与定价，无须先建立用量数据库。签到导入预检当前密钥与原版本，配置导出不等于包含历史和额外账户设置的全库备份。
 

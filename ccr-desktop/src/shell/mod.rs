@@ -9,6 +9,7 @@ mod environment;
 pub(crate) mod flat_tooltip;
 mod flyout;
 mod font_picker;
+pub(crate) mod lifecycle;
 pub(super) mod nav_indicator;
 mod navigation_guard;
 pub(crate) mod page_header;
@@ -137,6 +138,7 @@ pub struct Shell {
     accent_follow_os: bool,
     typography: crate::runtime::preferences::TypographyPreferences,
     close_guard: close::CloseGuard,
+    lifecycle: lifecycle::Lifecycle,
     preferences_requests: crate::runtime::preferences::PreferencesRequests,
     preferences_task: Option<gpui_kit::Task<()>>,
     preferences_busy: bool,
@@ -222,6 +224,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let shell = cx.weak_entity();
+        let on_close = shell.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            let shell = on_close.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = shell.update(cx, |this, cx| this.window_close(window, cx));
+            });
+            false
+        });
         let close_guard = close::install(window, cx, move |window, cx| {
             let shell = shell.clone();
             // A close action can originate inside a Shell listener. Defer the
@@ -243,6 +253,8 @@ impl Shell {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close_environment_menu(false, window, cx);
+            } else {
+                this.refresh_workbench_login(cx);
             }
             if window.is_window_active() && window.focused(cx).is_none() {
                 this.focus_main(window, cx);
@@ -356,6 +368,7 @@ impl Shell {
             accent_follow_os: false,
             typography: Default::default(),
             close_guard,
+            lifecycle: lifecycle::Lifecycle::new(&services, window, cx),
             preferences_requests: crate::runtime::preferences::PreferencesRequests::new(&services),
             preferences_task: None,
             preferences_busy: false,
@@ -402,6 +415,8 @@ impl Shell {
             Some(preferences) => shell.accept_loaded_preferences(preferences, window, cx),
             None => shell.load_preferences(window, cx),
         }
+        shell.publish_tray_status(cx);
+        shell.update_startup(None, cx);
         shell.remote.update(cx, |view, cx| view.refresh(cx));
 
         shell
@@ -679,6 +694,7 @@ impl Shell {
                 self.sync.update(cx, |view, cx| view.open(environment, cx));
             }
             Destination::Settings => {
+                self.refresh_workbench_login(cx);
                 self.environments.update(cx, |view, cx| view.refresh(cx));
             }
         }

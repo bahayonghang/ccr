@@ -86,17 +86,125 @@ pub fn init_ui(cx: &mut gpui_kit::App) {
     material::init(cx);
 }
 
+fn install_shutdown(cx: &mut gpui_kit::App, runtime: ccr_app::runtime::RuntimeHandle) {
+    cx.set_quit_mode(QuitMode::LastWindowClosed);
+    cx.on_app_quit(move |_| {
+        let runtime = runtime.clone();
+        async move { runtime.shutdown().await }
+    })
+    .detach();
+}
+
+fn finish_shutdown(owner: ccr_app::runtime::RuntimeOwner, services: Option<runtime::Services>) {
+    // GPUI 的退出观察者只有 200ms。事件循环结束后仍需等已派发的任务返回实际终态。
+    owner.shutdown_after(async move {
+        if let Some(services) = services {
+            services.disconnect_ssh().await;
+        }
+    });
+}
+
+#[cfg(any(test, windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LaunchOrigin {
+    Manual,
+    Login,
+}
+
+#[cfg(any(test, windows))]
+enum SessionSlot<T> {
+    First(T),
+    Occupied(LaunchOrigin, T),
+    Unavailable,
+}
+
+#[cfg(any(test, windows))]
+enum LaunchDecision<T> {
+    Hold(T),
+    Independent,
+    Skip,
+}
+
+#[cfg(any(test, windows))]
+fn reserve_instance<T>(
+    mode: &runtime::LaunchMode,
+    origin: LaunchOrigin,
+    acquire: impl FnOnce(LaunchOrigin) -> SessionSlot<T>,
+) -> LaunchDecision<T> {
+    use LaunchDecision::{Hold, Independent, Skip};
+    use LaunchOrigin::Manual;
+    use SessionSlot::{First, Occupied, Unavailable};
+    use runtime::{ConfigSource::Local, LaunchMode};
+    match mode {
+        LaunchMode::App(Local) | LaunchMode::AppWithInsights { source: Local, .. } => {
+            match (origin, acquire(origin)) {
+                (_, First(guard)) | (Manual, Occupied(Manual, guard)) => Hold(guard),
+                (Manual, Unavailable) => Independent,
+                _ => Skip,
+            }
+        }
+        _ => Independent,
+    }
+}
+
 pub fn run() {
     if let Some(code) = runtime::jobs::fixture_child_mode(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
-    let mode = match runtime::LaunchMode::parse(std::env::args_os().skip(1)) {
+    run_desktop(
+        std::env::args_os().skip(1).collect(),
+        runtime::Services::new,
+    );
+}
+
+/// Launch the marked Windows lifecycle fixture without a local configuration fallback.
+#[cfg(all(windows, feature = "native-lifecycle-fixture"))]
+pub fn run_lifecycle_fixture() {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let Some(fixture) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| runtime::lifecycle_fixture::LifecycleFixture::prepare(&exe, &args))
+    else {
+        eprintln!("Invalid or missing CCR lifecycle fixture.");
+        std::process::exit(2);
+    };
+    // 两个入口共用登录参数解析和会话去重。此入口只能构造隔离的夹具服务。
+    run_desktop(args, move |executor, _| fixture.services(executor));
+}
+
+fn run_desktop(
+    mut arguments: Vec<std::ffi::OsString>,
+    app_services: impl FnOnce(
+        ccr_app::runtime::RuntimeHandle,
+        runtime::ConfigSource,
+    ) -> runtime::Services
+    + 'static,
+) {
+    let autostart = cfg!(windows) && arguments.len() == 1 && arguments[0] == "--autostart";
+    if autostart {
+        arguments.clear();
+    }
+    let mode = match runtime::LaunchMode::parse(arguments) {
         Ok(mode) => mode,
         Err(message) => {
             eprintln!("{message}");
             std::process::exit(2);
         }
     };
+    #[cfg(windows)]
+    let instance = reserve_instance(
+        &mode,
+        if autostart {
+            LaunchOrigin::Login
+        } else {
+            LaunchOrigin::Manual
+        },
+        shell::lifecycle::acquire_instance,
+    );
+    #[cfg(windows)]
+    if matches!(instance, LaunchDecision::Skip) {
+        return;
+    }
     let owner = match ccr_app::runtime::RuntimeOwner::new() {
         Ok(owner) => owner,
         Err(_) => {
@@ -114,15 +222,7 @@ pub fn run() {
         .run(move |cx| {
             init_ui(cx);
             cx.set_app_identity("io.github.ccr.gpui", "CCR Desktop (GPUI)");
-            cx.set_quit_mode(QuitMode::LastWindowClosed);
-            let shutdown = executor.clone();
-            cx.on_app_quit(move |_| {
-                let shutdown = shutdown.clone();
-                async move {
-                    shutdown.shutdown().await;
-                }
-            })
-            .detach();
+            install_shutdown(cx, executor.clone());
             let services = match mode {
                 runtime::LaunchMode::Benchmark(root) => {
                     cx.spawn(async move |cx| {
@@ -165,7 +265,7 @@ pub fn run() {
                     runtime::Services::new(executor, source).with_sync_loopback_fixture()
                 }
                 runtime::LaunchMode::App(source) => {
-                    let mut services = runtime::Services::new(executor, source);
+                    let mut services = app_services(executor, source);
                     if !services.is_fixture()
                         && let Some(paths) = runtime::insights::local_insights_paths()
                     {
@@ -193,15 +293,9 @@ pub fn run() {
             })
             .detach();
         });
-    // GPUI quit observers have a 200ms platform budget. The owner remains alive
-    // outside the event loop and joins all started work before process return.
     frame_diagnostics::flush();
     let services = ssh_cleanup.lock().unwrap_or_else(|p| p.into_inner()).take();
-    owner.shutdown_after(async move {
-        if let Some(services) = services {
-            services.disconnect_ssh().await;
-        }
-    });
+    finish_shutdown(owner, services);
     if failed.load(std::sync::atomic::Ordering::Relaxed) {
         std::process::exit(1);
     }
