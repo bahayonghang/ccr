@@ -1,6 +1,57 @@
 use super::*;
 
 #[gpui_kit::test]
+fn midnight_with_no_due_job_refreshes_the_visible_schedule(cx: &mut TestAppContext) {
+    use chrono::{Local, TimeZone};
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let service = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let last = Local
+        .with_ymd_and_hms(2099, 1, 5, 23, 59, 0)
+        .earliest()
+        .unwrap();
+    service.set_checkin_at(last);
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    for id in ["measured", "unmeasured"] {
+        let mut record = ccr_checkin::CheckinRecord::success(id.into(), None, None);
+        record.checked_in_at = last.to_utc();
+        checkin_repo::insert_record(&db, &record).unwrap();
+    }
+    let h = open_services(cx, service.clone(), 1280., 1100.);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+        })
+        .unwrap();
+    };
+    click(cx, "nav-checkin");
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    click(cx, "checkin-tab-schedule");
+    wait(cx, h, |w| w.try_find("schedule-toggle").is_some());
+    click(cx, "schedule-toggle");
+    wait(cx, h, |w| {
+        w.try_find("schedule-run-now").is_some() && labels(w).contains("0 participating")
+    });
+    service.set_checkin_at(last + chrono::Duration::minutes(1));
+    cx.executor().advance_clock(Duration::from_secs(61));
+    wait(cx, h, |w| labels(w).contains("2 participating"));
+    click(cx, "schedule-run-now");
+    wait(cx, h, |w| w.try_find("checkin-confirmation").is_some());
+    cx.update_window(h, |_, w, _| {
+        let confirmation = w.find("checkin-confirmation");
+        let label = confirmation.label().unwrap();
+        assert!(label.contains("Desk account") && label.contains("Unmeasured account"));
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(service.checkin_operation_state().background_job.is_none());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn scheduled_controls_enable_pause_run_now_and_catch_up_before_navigation(cx: &mut TestAppContext) {
     use chrono::{Local, TimeZone};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -27,6 +78,17 @@ fn scheduled_controls_enable_pause_run_now_and_catch_up_before_navigation(cx: &m
         .encrypt(r#"{"session":"private-test-sentinel"}"#)
         .unwrap();
     conn.execute("UPDATE checkin_accounts SET cookies_json_encrypted=?1,api_user='17',enabled=(id='measured')",[secret]).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    for index in 0..6 {
+        let mut row = CheckinAccount::new(
+            "missing-site".into(),
+            format!("Unsupported {index}"),
+            "sealed".into(),
+            String::new(),
+        );
+        row.id = format!("fixture-{index}");
+        checkin_repo::insert_account(&conn, &row).unwrap();
+    }
     let server=http.spawn(async move{
         for _ in 0..2 {
             for (i,method) in ["GET ","POST ","GET "].into_iter().enumerate() {
@@ -41,8 +103,13 @@ fn scheduled_controls_enable_pause_run_now_and_catch_up_before_navigation(cx: &m
         }
     });
     let at = |date, hour| {
-        let mut s = services(&owner, root.path()).with_checkin_loopback_fixture();
-        s.checkin_at = Local.with_ymd_and_hms(2099, 1, date, hour, 0, 0).earliest();
+        let s = services(&owner, root.path()).with_checkin_loopback_fixture();
+        s.set_checkin_at(
+            Local
+                .with_ymd_and_hms(2099, 1, date, hour, 0, 0)
+                .earliest()
+                .unwrap(),
+        );
         s
     };
     let first = at(5, 7);
@@ -59,20 +126,40 @@ fn scheduled_controls_enable_pause_run_now_and_catch_up_before_navigation(cx: &m
     wait(cx, h, |w| {
         w.try_find("checkin-tab-schedule").is_some() && w.try_find("checkin-all").is_some()
     });
+    click(cx, "checkin-all");
+    click(cx, "checkin-job-last");
+    click(cx, "checkin-cancel-delete");
     click(cx, "checkin-tab-schedule");
     wait(cx, h, |w| w.try_find("schedule-toggle").is_some());
     click(cx, "schedule-toggle");
     wait(cx, h, |w| w.try_find("schedule-pause").is_some());
     click(cx, "schedule-pause");
-    wait(cx, h, |w| labels(w).contains("Paused"));
+    wait(cx, h, |w| {
+        labels(w).contains("Paused") && labels(w).contains("0 participating")
+    });
     click(cx, "schedule-pause");
     wait(cx, h, |w| w.try_find("schedule-run-now").is_some());
     click(cx, "schedule-run-now");
+    cx.update_window(h, |_, w, _| {
+        assert!(
+            w.find("checkin-confirmation")
+                .label()
+                .unwrap()
+                .contains("Desk account")
+        );
+    })
+    .unwrap();
     click(cx, "checkin-entry-confirm");
     wait(cx, h, |w| w.try_find("schedule-attempt-0").is_some());
     cx.update_window(h, |_, w, _| {
         assert!(!labels(w).contains("sentinel"));
         assert!(labels(w).contains("1/1"));
+        assert!(
+            w.find("schedule-attempt-0")
+                .label()
+                .unwrap()
+                .contains("Balance refresh failed")
+        );
         w.remove_window();
     })
     .unwrap();

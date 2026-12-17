@@ -1,6 +1,7 @@
 use super::*;
-use crate::runtime::checkin::{AccountJob, Operation, OperationError};
+use crate::runtime::checkin::{AccountJob, MAX_JOB_TARGETS, Operation, OperationError};
 use ccr_checkin::schedule::{Edit, ScheduledAttempt, Trigger};
+use chrono::Timelike;
 use std::time::Duration;
 
 impl CheckinView {
@@ -24,6 +25,7 @@ impl CheckinView {
                     generation: n,
                     request_id: n,
                 };
+                let started = services.checkin_now();
                 let result = services.checkin_tick(key).await;
                 if matches!(result, Err(OperationError::Busy)) {
                     let mut idle = services.observe_checkin();
@@ -40,6 +42,21 @@ impl CheckinView {
                                 cx.notify();
                             }
                         }
+                        // 空唤醒没有任务回执。跨日、恢复或跨过截止分钟同样要更新正在查看的预览。
+                        let now = services.checkin_now();
+                        if this.tab == CheckinTab::Schedule
+                            && this.observation.is_some()
+                            && !this.busy
+                            && !this.operation.busy
+                            && this.current_preview().is_some_and(|p| {
+                                p.now.date_naive() != now.date_naive()
+                                    || p.now.hour() != now.hour()
+                                    || p.now.minute() != now.minute()
+                                    || p.now.offset() != now.offset()
+                            })
+                        {
+                            this.refresh(cx);
+                        }
                     })
                     .is_err()
                 {
@@ -55,19 +72,19 @@ impl CheckinView {
                     }
                     Err(_) => Duration::from_secs(300),
                 };
-                let until = Utc::now() + wait;
-                let offset = *Local::now().offset();
+                let until = started.to_utc() + wait;
+                let offset = *started.offset();
                 // 长等待只核对系统时钟，不读库或重绘。系统休眠后单调计时器可能未推进。
-                loop {
-                    let Ok(left) = (until - Utc::now()).to_std() else {
+                while let Ok(left) = (until - services.checkin_now().to_utc()).to_std() {
+                    if left.is_zero() {
                         break;
-                    };
+                    }
                     let timer = cx
                         .background_executor()
                         .timer(left.min(Duration::from_secs(60)));
                     tokio::select! {
                         _=timer=>{
-                            if *Local::now().offset()!=offset {break;}
+                            if *services.checkin_now().offset()!=offset {break;}
                         }
                         _=changed.changed()=>break,
                     }
@@ -88,10 +105,17 @@ impl CheckinView {
             .find(|a| a.id == run.account)
             .map(|a| identity(a, cx))
             .unwrap_or_else(|| text(cx, "Unavailable account", "账户不可用").into());
-        format!(
+        let mut line = format!(
             "{} · {who} · {result}",
             run.at.with_timezone(&Local).format("%Y-%m-%d %H:%M %:z")
-        )
+        );
+        if let Some(code) = run.reason {
+            if let Some(advice) = status::advice(Some(code), cx) {
+                line.push_str(&format!(" · {advice}"));
+            }
+            line.push_str(&format!(" ({code})"));
+        }
+        line
     }
 
     pub(super) fn run_controls(&self, plan: &Preview, cx: &mut Context<Self>) -> Div {
@@ -166,7 +190,15 @@ impl CheckinView {
         let ready = self
             .rows()
             .iter()
-            .any(|row| plan.permit(&row.id, Trigger::RunNow).is_some());
+            .filter(|row| plan.permit(&row.id, Trigger::RunNow).is_some())
+            .take(MAX_JOB_TARGETS + 1)
+            .count();
+        if ready > MAX_JOB_TARGETS {
+            controls = controls.child(operations::warning(
+                "schedule-run-limit",
+                operations::error(cx, OperationError::TooManyTargets),
+            ));
+        }
         controls.child(
             self.origin_control(
                 "schedule-run-now",
@@ -193,13 +225,14 @@ impl CheckinView {
                                         cx,
                                     );
                                 }
-                                _ => {
-                                    this.schedule_error = Some(OperationError::TargetsChanged);
+                                other => {
+                                    this.schedule_error =
+                                        Some(other.err().unwrap_or(OperationError::TargetsChanged));
                                     cx.notify();
                                 }
                             }
                         })),
-                    self.operation.busy || self.busy || !ready,
+                    self.operation.busy || self.busy || !(1..=MAX_JOB_TARGETS).contains(&ready),
                     false,
                     cx,
                 ),

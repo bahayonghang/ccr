@@ -368,13 +368,31 @@ fn read_source_at(
 }
 
 impl Services {
+    pub(crate) fn checkin_now(&self) -> chrono::DateTime<chrono::Local> {
+        #[cfg(test)]
+        if let Some(at) = *self
+            .checkin_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return at;
+        }
+        chrono::Local::now()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_checkin_at(&self, at: chrono::DateTime<chrono::Local>) {
+        *self
+            .checkin_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(at);
+    }
+
     pub fn checkin_request(
         &self,
         key: RequestKey,
     ) -> Result<TaskSubscription<CheckinSnapshot, CheckinError>, AdmissionError> {
-        let source = self.source.clone();
-        #[cfg(test)]
-        let checkin_at = self.checkin_at;
+        let services = self.clone();
         let local = EnvironmentPolicy::Independent
             .admit(&key.environment)
             .is_ok();
@@ -382,11 +400,7 @@ impl Services {
             if !local {
                 return Err(CheckinError::Unsupported);
             }
-            #[cfg(test)]
-            if let Some(now) = checkin_at {
-                return read_source_at(&source, now);
-            }
-            read_source(&source)
+            services.checkin_snapshot()
         })
     }
 }

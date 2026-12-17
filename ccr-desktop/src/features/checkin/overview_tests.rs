@@ -14,8 +14,8 @@ fn open_overview(
     owner: &RuntimeOwner,
     root: &std::path::Path,
 ) -> gpui_kit::AnyWindowHandle {
-    let mut services = services(owner, root);
-    services.checkin_at = Some(clock());
+    let services = services(owner, root);
+    services.set_checkin_at(clock());
     open_services(cx, services, 1280., 800.)
 }
 
@@ -237,8 +237,8 @@ fn chinese_overview_marks_unknown_units_and_dates_an_earlier_checkin(cx: &mut Te
     )
     .unwrap();
     let owner = RuntimeOwner::new().unwrap();
-    let mut svc = services(&owner, root.path());
-    svc.checkin_at = Some(clock());
+    let svc = services(&owner, root.path());
+    svc.set_checkin_at(clock());
     let h = open_preferences(
         cx,
         svc,

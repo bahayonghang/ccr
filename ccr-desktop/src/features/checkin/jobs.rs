@@ -15,7 +15,7 @@ const PREVIEW_SIZE: usize = 6;
 pub(super) struct JobPanel {
     collapsed: bool,
     page: usize,
-    preview: usize,
+    pub(super) preview: usize,
 }
 
 fn progress_label(report: &JobReport, c: &JobCounts, cx: &App) -> String {
@@ -100,7 +100,6 @@ impl CheckinView {
                         return;
                     }
                 };
-                this.job_panel.preview = 0;
                 let scope_name = match scope {
                     JobScope::AllEnabled => text(cx, "All enabled accounts", "全部已启用账户"),
                     JobScope::Selected(_) => text(cx, "Selection only", "仅所选账户"),
@@ -362,7 +361,8 @@ impl CheckinView {
         job: &AccountJob,
         cx: &mut Context<Self>,
     ) -> (String, Option<gpui_kit::AnyElement>) {
-        let page = self.job_panel.preview;
+        let pages = job.targets.len().div_ceil(PREVIEW_SIZE);
+        let page = self.job_panel.preview.min(pages.saturating_sub(1));
         let names = job
             .targets
             .iter()
@@ -379,7 +379,6 @@ impl CheckinView {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let pages = job.targets.len().div_ceil(PREVIEW_SIZE);
         (names, self.job_pages(page, pages, true, cx))
     }
 

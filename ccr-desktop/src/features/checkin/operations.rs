@@ -84,6 +84,11 @@ pub(super) fn feedback(
 
 pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
     match value {
+        OperationError::TooManyTargets => text(
+            cx,
+            "Run now supports up to 1,000 accounts. Reduce the participating accounts.",
+            "立即执行最多支持 1000 个账户，请减少参与账户。",
+        ),
         OperationError::TargetsChanged => text(
             cx,
             "The accounts or providers changed. Review the targets again.",

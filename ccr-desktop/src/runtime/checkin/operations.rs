@@ -58,6 +58,7 @@ pub struct AccountReview {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationError {
+    TooManyTargets,
     Storage,
     Incompatible,
     BackupFailed,
@@ -508,7 +509,7 @@ impl Services {
         let source = self.source.clone();
         let monitoring = self.monitoring.clone();
         #[cfg(test)]
-        let now = self.checkin_at;
+        let now = Some(self.checkin_now());
         self.executor
             .job(key, move |cancel, _| {
                 let mut pending = pending;
@@ -784,10 +785,29 @@ async fn execute(
         Operation::Manage => Outcome::Loaded,
         Operation::Job(job) => {
             let dispatch = job.schedule.clone();
+            if let Some(plan) = &dispatch {
+                let seen = owner
+                    .dispatched
+                    .lock()
+                    .map_err(|_| OperationError::Storage)?;
+                if plan
+                    .permits
+                    .iter()
+                    .any(|(id, current)| seen.get(id).is_some_and(|old| old.same_attempt(current)))
+                {
+                    return Err(OperationError::TargetsChanged);
+                }
+            }
             let report = jobs::run_job(storage, source, owner, job).await;
-            if let Some(dispatch) = dispatch
-                && !report.stopping()
-            {
+            if let Some(mut dispatch) = dispatch {
+                for item in &report.items {
+                    if matches!(
+                        item.skip_reason.as_deref(),
+                        Some("stopped" | "policy_changed" | "day_changed")
+                    ) {
+                        dispatch.permits.remove(&item.target.id);
+                    }
+                }
                 owner
                     .dispatched
                     .lock()

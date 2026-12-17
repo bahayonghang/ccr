@@ -2,6 +2,19 @@ use super::*;
 use ccr_checkin::schedule::{Edit, Policy, Schedule};
 use chrono::{Local, TimeZone};
 
+async fn snapshot(services: &Services) -> CheckinData {
+    let mut task = services.checkin_request(key(910)).unwrap();
+    while let Some(event) = task.next().await {
+        if let ccr_app::runtime::TaskEvent::Terminal(result) = event {
+            let Completion::Success(CheckinSnapshot::Accounts(data)) = result.as_ref() else {
+                panic!("expected saved accounts")
+            };
+            return data.clone();
+        }
+    }
+    panic!("missing snapshot")
+}
+
 fn day() -> chrono::DateTime<Local> {
     Local
         .with_ymd_and_hms(2099, 1, 5, 8, 0, 0)
@@ -32,12 +45,49 @@ fn eight() -> Schedule {
 }
 
 #[test]
+fn run_now_rejects_oversize_while_automatic_batches_stay_bounded() {
+    use ccr_checkin::schedule::Trigger;
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let services =
+        Services::new(owner.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let mut calls = queued_sites(&services, &network, 1, 1);
+    let mut db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let mut row = checkin_repo::get_all_accounts(&db).unwrap().remove(0);
+    let tx = db.transaction().unwrap();
+    for i in 0..MAX_JOB_TARGETS {
+        row.id = format!("bulk-{i:04}");
+        row.name = row.id.clone();
+        checkin_repo::insert_account(&tx, &row).unwrap();
+    }
+    tx.commit().unwrap();
+    schedule(&services, eight());
+    services.set_checkin_at(day());
+    let plan = network.block_on(snapshot(&services));
+    assert!(matches!(
+        AccountJob::scheduled(&plan, Trigger::RunNow),
+        Err(OperationError::TooManyTargets)
+    ));
+    assert_eq!(
+        AccountJob::scheduled(&plan, Trigger::Due)
+            .unwrap()
+            .unwrap()
+            .targets
+            .len(),
+        MAX_JOB_TARGETS
+    );
+    assert!(calls.try_recv().is_err());
+    owner.shutdown();
+}
+
+#[test]
 fn a_rejected_attempt_write_does_not_replay_or_delay_another_due_account() {
     use ccr_checkin::schedule::Rule;
     let root = tempfile::tempdir().unwrap();
     let owner = RuntimeOwner::new().unwrap();
     let network = tokio::runtime::Runtime::new().unwrap();
-    let mut services =
+    let services =
         Services::new(owner.handle(), source(root.path())).with_checkin_loopback_fixture();
     let mut calls = queued_sites(&services, &network, 1, 2);
     let mut base = eight();
@@ -61,7 +111,7 @@ fn a_rejected_attempt_write_does_not_replay_or_delay_another_due_account() {
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     db.execute_batch("CREATE TRIGGER reject_attempt BEFORE INSERT ON checkin_records BEGIN SELECT RAISE(IGNORE); END").unwrap();
     network.block_on(async {
-        services.checkin_at = Some(day());
+        services.set_checkin_at(day());
         let (next, ()) = tokio::join!(services.checkin_tick(key(706)), async {
             let (_, headers, probe) = request(&mut calls).await;
             assert!(headers.starts_with("GET"));
@@ -69,12 +119,29 @@ fn a_rejected_attempt_write_does_not_replay_or_delay_another_due_account() {
         });
         assert_eq!(next.unwrap(), Some(Duration::from_secs(60)));
         db.execute_batch("DROP TRIGGER reject_attempt").unwrap();
+        let saved = snapshot(&services).await;
+        assert!(
+            saved
+                .schedule
+                .as_ref()
+                .unwrap()
+                .slot(&rows.accounts[0].id)
+                .is_err()
+        );
+        assert_eq!(
+            AccountJob::scheduled(&saved, ccr_checkin::schedule::Trigger::RunNow)
+                .unwrap()
+                .unwrap()
+                .targets
+                .len(),
+            1
+        );
         assert_eq!(
             services.checkin_tick(key(707)).await.unwrap(),
             next.unwrap()
         );
         assert!(calls.try_recv().is_err());
-        services.checkin_at = Some(day() + chrono::Duration::minutes(1));
+        services.set_checkin_at(day() + chrono::Duration::minutes(1));
         let (next, ()) = tokio::join!(services.checkin_tick(key(708)), async {
             for method in ["GET", "POST"] {
                 let (_, headers, stream) = request(&mut calls).await;
@@ -88,6 +155,16 @@ fn a_rejected_attempt_write_does_not_replay_or_delay_another_due_account() {
         assert_eq!(report.items.len(), 1);
         assert_eq!(report.items[0].target.id, later);
         assert_eq!(report.items[0].balance, None);
+        let plan = snapshot(&services).await.schedule.unwrap();
+        assert_eq!(plan.unrecorded_count(), 1);
+        assert_eq!(
+            plan.slot(&rows.accounts[0].id),
+            Err(ccr_checkin::schedule::Exclusion::Unrecorded)
+        );
+        assert!(
+            plan.permit(&rows.accounts[0].id, ccr_checkin::schedule::Trigger::RunNow)
+                .is_none()
+        );
         assert!(calls.try_recv().is_err());
     });
     owner.shutdown();
@@ -98,11 +175,11 @@ fn scheduled_shutdown_preserves_ambiguity_without_verification_or_further_dispat
     let root = tempfile::tempdir().unwrap();
     let owner = RuntimeOwner::new().unwrap();
     let network = tokio::runtime::Runtime::new().unwrap();
-    let mut services =
+    let services =
         Services::new(owner.handle(), source(root.path())).with_checkin_loopback_fixture();
     let mut calls = queued_sites(&services, &network, 1, 2);
     schedule(&services, eight());
-    services.checkin_at = Some(day());
+    services.set_checkin_at(day());
     network.block_on(async {
         let handle = owner.handle();
         let (_, ()) = tokio::join!(services.checkin_tick(key(202)), async {
@@ -136,7 +213,7 @@ fn scheduled_tick_honors_both_limits_and_pauses_unsent_items_only() {
     let root = tempfile::tempdir().unwrap();
     let owner = RuntimeOwner::new().unwrap();
     let network = tokio::runtime::Runtime::new().unwrap();
-    let mut services =
+    let services =
         Services::new(owner.handle(), source(root.path())).with_checkin_loopback_fixture();
     let mut calls = queued_sites(&services, &network, 2, 3);
     let mut settings = eight();
@@ -144,7 +221,7 @@ fn scheduled_tick_honors_both_limits_and_pauses_unsent_items_only() {
     settings.per_site = 2;
     settings.policy.refresh_balance = false;
     schedule(&services, settings);
-    services.checkin_at = Some(day());
+    services.set_checkin_at(day());
     network.block_on(async {
         let (delay, ()) = tokio::join!(services.checkin_tick(key(108)), async {
             let mut counts = [0, 0];
@@ -184,21 +261,21 @@ fn scheduled_tick_waits_then_catches_up_only_once_and_keeps_foreground_receipts(
     let network = tokio::runtime::Runtime::new().unwrap();
     let session =
         || Services::new(owner.handle(), source(root.path())).with_checkin_loopback_fixture();
-    let mut services = session();
+    let services = session();
     let mut calls = queued_sites(&services, &network, 1, 1);
-    services.checkin_at = Some(day());
+    services.set_checkin_at(day());
     assert_eq!(
         network.block_on(services.checkin_tick(key(102))).unwrap(),
         None
     );
     schedule(&services, eight());
-    services.checkin_at = Some(day() - chrono::Duration::minutes(2));
+    services.set_checkin_at(day() - chrono::Duration::minutes(2));
     assert_eq!(
         network.block_on(services.checkin_tick(key(103))).unwrap(),
         Some(Duration::from_secs(120))
     );
     assert!(calls.try_recv().is_err());
-    services.checkin_at = Some(day() + chrono::Duration::hours(3));
+    services.set_checkin_at(day() + chrono::Duration::hours(3));
     network.block_on(async {
         let (delay, ()) = tokio::join!(services.checkin_tick(key(104)), async {
             for (method, body) in [
@@ -220,8 +297,15 @@ fn scheduled_tick_waits_then_catches_up_only_once_and_keeps_foreground_receipts(
             report.items[0].balance,
             Some(BalanceRefresh::Failed(_))
         ));
-        let mut restarted = session();
-        restarted.checkin_at = services.checkin_at;
+        let restarted = session();
+        restarted.set_checkin_at(services.checkin_now());
+        let history = snapshot(&restarted).await.schedule.unwrap();
+        assert_eq!(history.recent.len(), 1);
+        assert_eq!(
+            history.recent[0].result,
+            ccr_checkin::record_manager::AccountDay::Completed
+        );
+        assert_eq!(history.recent[0].reason, Some("balance_refresh_failed"));
         assert_eq!(
             restarted.checkin_tick(key(105)).await.unwrap(),
             delay.unwrap()

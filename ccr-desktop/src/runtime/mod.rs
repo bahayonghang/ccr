@@ -328,7 +328,7 @@ pub struct Services {
     pub(super) codex_agent_operations: Arc<resources::codex_agents::AgentOperations>,
     pub(super) checkin_operations: Arc<checkin::CheckinOperations>,
     #[cfg(test)]
-    pub(crate) checkin_at: Option<chrono::DateTime<chrono::Local>>,
+    checkin_at: Arc<std::sync::Mutex<Option<chrono::DateTime<chrono::Local>>>>,
     pub(super) sync_operations: Arc<sync::SyncOperations>,
     pub(super) usage_import: Arc<insights::import::ImportOwner>,
     pub(super) import_fixture: Option<insights::import::Scenario>,
@@ -400,7 +400,7 @@ impl Services {
             observer: Default::default(),
             checkin_operations: Default::default(),
             #[cfg(test)]
-            checkin_at: None,
+            checkin_at: Default::default(),
             platform_file_operations: Default::default(),
             codex_agent_operations: Default::default(),
             ssh: Default::default(),

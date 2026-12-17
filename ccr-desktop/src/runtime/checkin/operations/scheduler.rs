@@ -39,33 +39,26 @@ impl Dispatch {
 
 impl AccountJob {
     pub fn scheduled(data: &CheckinData, trigger: Trigger) -> Result<Option<Self>, OperationError> {
-        Self::scheduled_batch(data, trigger, &HashMap::new())
-    }
-
-    fn scheduled_batch(
-        data: &CheckinData,
-        trigger: Trigger,
-        dispatched: &HashMap<String, Permit>,
-    ) -> Result<Option<Self>, OperationError> {
         let plan = data.schedule.as_ref().ok_or(OperationError::Storage)?;
-        // 记录写入失败不能变成无限次预查。业务日、策略、账户身份或临时失败证据变化才重新授权。
         let max = if trigger == Trigger::Due {
             MAX_JOB_TARGETS
         } else {
-            usize::MAX
+            MAX_JOB_TARGETS + 1
         };
         let permits: BTreeMap<_, _> = data
             .accounts
             .iter()
             .filter_map(|a| {
                 plan.permit(&a.id, trigger)
-                    .filter(|p| dispatched.get(&a.id) != Some(p))
                     .map(|permit| (a.id.clone(), permit))
             })
             .take(max)
             .collect();
         if permits.is_empty() {
             return Ok(None);
+        }
+        if permits.len() > MAX_JOB_TARGETS {
+            return Err(OperationError::TooManyTargets);
         }
         let scope = JobScope::Selected(permits.keys().cloned().collect());
         let mut job = Self::prepare(data, JobAction::Checkin, scope)?;
@@ -86,6 +79,24 @@ enum Wake {
 }
 
 impl Services {
+    pub(in crate::runtime::checkin) fn checkin_snapshot(
+        &self,
+    ) -> Result<CheckinSnapshot, CheckinError> {
+        // 防止读旧快照误清刚结束任务的未落库记录。锁不跨网络请求。
+        let mut dispatched = self
+            .checkin_operations
+            .dispatched
+            .lock()
+            .map_err(|_| CheckinError::Storage)?;
+        let mut snapshot = read_source_at(&self.source, self.checkin_now())?;
+        if let CheckinSnapshot::Accounts(data) = &mut snapshot
+            && let Some(plan) = data.schedule.as_mut()
+        {
+            Arc::make_mut(plan).exclude_unrecorded(&mut dispatched);
+        }
+        Ok(snapshot)
+    }
+
     pub fn checkin_timer_available(&self) -> bool {
         #[cfg(any(test, feature = "native-checkin-fixture"))]
         if self.source.is_fixture() {
@@ -120,25 +131,17 @@ impl Services {
         if self.checkin_operation_state().schedule_paused {
             return Ok(Wake::Sleep(None));
         }
-        let now = Local::now();
-        #[cfg(test)]
-        let now = self.checkin_at.unwrap_or(now);
-        let CheckinSnapshot::Accounts(data) = read_source_at(&self.source, now)? else {
+        let CheckinSnapshot::Accounts(data) = self.checkin_snapshot()? else {
             return Ok(Wake::Sleep(None));
         };
         let plan = data.schedule.as_ref().ok_or(OperationError::Storage)?;
         if !plan.book.global().enabled {
             return Ok(Wake::Sleep(None));
         }
-        let mut dispatched = self
-            .checkin_operations
-            .dispatched
-            .lock()
-            .map_err(|_| OperationError::Storage)?;
-        dispatched.retain(|id, old| plan.permit(id, Trigger::Due).as_ref() == Some(old));
-        if let Some(job) = AccountJob::scheduled_batch(&data, Trigger::Due, &dispatched)? {
+        if let Some(job) = AccountJob::scheduled(&data, Trigger::Due)? {
             return Ok(Wake::Dispatch(job));
         }
+        let now = plan.now;
         // 即使全员已完成，也要在本地业务日切换后重新抽签。
         let tomorrow = now
             .date_naive()
@@ -152,7 +155,6 @@ impl Services {
         let next = data
             .accounts
             .iter()
-            .filter(|a| !dispatched.contains_key(&a.id))
             .filter_map(|a| plan.slot(&a.id).ok())
             .fold(tomorrow.to_utc(), std::cmp::min);
         Ok(Wake::Sleep((next - now.to_utc()).to_std().ok()))
@@ -185,7 +187,7 @@ impl Services {
         job.stop = cancel;
         #[cfg(test)]
         if let Some(d) = job.schedule.as_mut() {
-            d.clock = self.checkin_at;
+            d.clock = Some(self.checkin_now());
         }
         let (result, _) = owner.run_operation(&self.source, Operation::Job(job));
         owner.finish(result, None);
