@@ -110,3 +110,140 @@ fn schedule_reopens_with_stable_overrides_and_rejects_stale_batch_edits() {
     assert!(!home.path().join("crypto.key").exists());
     assert!(!format!("{current:?}").contains("secret-sentinel"));
 }
+
+use ccr_checkin::schedule::{Exclusion, Preview};
+use chrono::{FixedOffset, NaiveTime, Timelike};
+
+fn preview<T: TimeZone>(
+    db: &DbAccess,
+    now: chrono::DateTime<T>,
+    reset: Option<NaiveTime>,
+) -> Preview<T> {
+    db.with_connection(|conn| {
+        Preview::read(
+            conn,
+            now,
+            &repo::get_all_accounts(conn)?,
+            &repo::get_all_providers(conn)?,
+            |_| reset,
+        )
+    })
+    .unwrap()
+}
+
+#[test]
+fn schedule_uses_the_same_daily_slot_across_previews_restart_and_catch_up() {
+    let (home, db) = fixture();
+    let morning = Utc.with_ymd_and_hms(2026, 4, 9, 7, 0, 0).unwrap();
+    let off = preview(&db, morning, None);
+    assert_eq!(off.slot("one"), Err(Exclusion::GlobalOff));
+    let enable = Edit::Global(Schedule {
+        enabled: true,
+        ..Default::default()
+    });
+    let draft = off.edited(&enable).unwrap();
+    let slot = draft.slot("one").unwrap();
+    assert!((8..10).contains(&slot.hour()));
+    assert_eq!(slot.date_naive(), morning.date_naive());
+    off.book.save(&db, &enable).unwrap();
+    drop(db);
+    let db = DbAccess::Pool(database::create_pool(&home.path().join("local.db"), None).unwrap());
+    let saved = preview(&db, morning + chrono::Duration::hours(6), None);
+    assert_eq!(saved.slot("one"), Ok(slot));
+    let tomorrow = preview(&db, morning + chrono::Duration::days(1), None);
+    assert_eq!(
+        tomorrow.slot("one").unwrap().date_naive(),
+        morning.date_naive().succ_opt().unwrap()
+    );
+    let zone = FixedOffset::east_opt(5 * 3600).unwrap();
+    let moved = preview(&db, morning.with_timezone(&zone), None);
+    assert!((8..10).contains(&moved.slot("one").unwrap().with_timezone(&zone).hour()));
+    let only = Policy {
+        start: 480,
+        end: 481,
+        catch_up: false,
+        ..Default::default()
+    };
+    let override_one = Edit::Accounts(["one".to_string()].into(), Rule::Custom(only));
+    let changed = saved.edited(&override_one).unwrap();
+    assert_eq!(
+        changed.slot("one").unwrap(),
+        Utc.with_ymd_and_hms(2026, 4, 10, 8, 0, 0).unwrap()
+    );
+    let reset = preview(
+        &db,
+        morning + chrono::Duration::hours(6),
+        Some(NaiveTime::from_hms_opt(11, 0, 0).unwrap()),
+    );
+    assert_eq!(
+        reset.slot("one").unwrap().date_naive(),
+        morning.date_naive().succ_opt().unwrap()
+    );
+    assert_eq!(
+        saved
+            .edited(&Edit::Accounts(["one".to_string()].into(), Rule::Off))
+            .unwrap()
+            .slot("one"),
+        Err(Exclusion::AccountOff)
+    );
+    assert!(saved.slot("two").is_ok());
+}
+
+use ccr_checkin::{CheckinRecord, record_manager::AccountDay};
+
+#[test]
+fn schedule_excludes_blocked_or_complete_accounts_and_only_retries_explicit_temporary_errors() {
+    let (_home, db) = fixture();
+    let now = Utc.with_ymd_and_hms(2026, 4, 9, 12, 0, 0).unwrap();
+    read(&db)
+        .save(
+            &db,
+            &Edit::Global(Schedule {
+                enabled: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let failed =
+        |id: &str, code: &str| CheckinRecord::failed(id.into(), String::new(), Some(code.into()));
+    let record = |mut r: CheckinRecord, ago: i64| {
+        r.checked_in_at = now - chrono::Duration::minutes(ago);
+        db.with_connection(|conn| repo::insert_record(conn, &r))
+            .unwrap();
+    };
+    record(CheckinRecord::already_checked_in("one".into(), None), 2);
+    record(failed("one", "temporary"), 1);
+    record(failed("two", "result_unknown"), 2);
+    record(failed("two", "temporary"), 1);
+    record(failed("three", "temporary"), 1);
+    let p = preview(&db, now, None);
+    let excluded = |status| Err(Exclusion::Status(status));
+    assert_eq!(p.slot("one"), excluded(AccountDay::Completed));
+    assert_eq!(p.slot("two"), excluded(AccountDay::PendingConfirmation));
+    assert_eq!(p.slot("three"), Ok(now + chrono::Duration::minutes(4)));
+    record(failed("three", "temporary"), 0);
+    assert_eq!(
+        preview(&db, now, None).slot("three"),
+        Ok(now + chrono::Duration::minutes(15))
+    );
+    record(failed("three", "temporary"), 0);
+    assert!(preview(&db, now, None).slot("three").is_err());
+    let reset = preview(&db, now, Some(now.time()));
+    assert!(reset.slot("one").is_ok());
+    let tomorrow = now + chrono::Duration::days(1);
+    for (id, code) in [
+        ("one", "cookie_expired"),
+        ("two", "cf_blocked"),
+        ("three", "api_error"),
+    ] {
+        record(failed(id, code), -1440);
+    }
+    let p = preview(&db, tomorrow, None);
+    assert_eq!(p.slot("one"), excluded(AccountDay::Credentials));
+    assert_eq!(p.slot("two"), excluded(AccountDay::Verification));
+    assert_eq!(p.slot("three"), excluded(AccountDay::Failed));
+    db.with_connection(|conn| conn.execute_batch("UPDATE checkin_accounts SET enabled=0 WHERE id='one'; UPDATE checkin_providers SET checkin_path=''")).unwrap();
+    let p = preview(&db, tomorrow, None);
+    assert_eq!(p.slot("one"), excluded(AccountDay::Disabled));
+    assert_eq!(p.slot("two"), excluded(AccountDay::Unsupported));
+}
