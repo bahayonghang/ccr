@@ -78,6 +78,7 @@ pub(super) fn reviewed_edit(
     Operation::EditAccount(
         request,
         Box::new(AccountReview {
+            token: None,
             initial,
             revision,
             profile: None,

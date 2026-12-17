@@ -82,6 +82,7 @@ pub struct CheckinAccountRow {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct EnrollmentTarget {
+    pub token_supported: bool,
     pub created: chrono::DateTime<chrono::Utc>,
     pub id: String,
     pub catalog: ccr_checkin::builtin_providers::CatalogBinding,
@@ -126,6 +127,7 @@ impl EnrollmentTarget {
             digest.update(value.as_bytes());
         }
         Self {
+            token_supported: ccr_checkin::access::supported(provider),
             created: provider.created_at,
             id: provider.id.clone(),
             catalog: ccr_checkin::builtin_providers::CatalogBinding::inspect(provider),

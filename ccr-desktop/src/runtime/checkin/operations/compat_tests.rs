@@ -104,6 +104,7 @@ fn metadata_roundtrip_keeps_original_text_and_rejects_colliding_display_values()
                 extra_config: None,
             },
             Box::new(AccountReview {
+                token: None,
                 initial,
                 revision: None,
                 profile: (!rename).then_some(profile),

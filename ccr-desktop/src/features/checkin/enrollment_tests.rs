@@ -4,6 +4,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
 fn expect_request(listener: &TcpListener, expected: &str) -> TcpStream {
+    request(listener, expected, "cookie: session=fixture-session")
+}
+fn request(listener: &TcpListener, expected: &str, header: &str) -> TcpStream {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let stream = loop {
         match listener.accept() {
@@ -24,9 +27,138 @@ fn expect_request(listener: &TcpListener, expected: &str) -> TcpStream {
     assert!(
         lines
             .take_while(|line| !line.is_empty())
-            .any(|line| line.eq_ignore_ascii_case("cookie: session=fixture-session"))
+            .any(|line| line.eq_ignore_ascii_case(header))
     );
     stream
+}
+
+#[gpui_kit::test]
+fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let site = CheckinProvider::new(
+        "Fixture".into(),
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let db = catalog_tests::configured(root.path(), &site);
+    let services = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let h = open_services(cx, services.clone(), 1280., 1000.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+    let token = format!("nap_{}", "z".repeat(43));
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-tab-providers", cx);
+        w.render_frame(cx);
+        w.click("checkin-provider-add-0", cx);
+        w.render_frame(cx);
+        w.click("enroll-token", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-advanced-cookies").is_none());
+        w.input("Fixture account", cx);
+        w.press("tab", cx);
+        w.input(&token, cx);
+        w.press("tab", cx);
+        w.input("123456", cx);
+        assert!(listener.accept().is_err());
+        w.click("enroll-test", cx);
+    })
+    .unwrap();
+    reply(
+        request(
+            &listener,
+            "GET /api/user/self ",
+            &format!("authorization: Bearer {token}"),
+        ),
+        r#"{"success":true,"data":{"id":123456}}"#,
+    );
+    wait(cx, h, |w| w.try_find("enroll-verified").is_some());
+    assert!(!root.path().join("checkin-crypto").exists());
+    cx.update_window(h, |_, w, cx| {
+        let visible = labels(w);
+        assert!(visible.contains("••56"));
+        assert!(!visible.contains(&token));
+        assert!(visible.contains("wallet:write"));
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-detail").is_some());
+    let account = || checkin_repo::get_all_accounts(&db).unwrap().pop().unwrap();
+    let saved = account();
+    assert!(ccr_checkin::access::uses_token(&saved));
+    assert!(listener.accept().is_err());
+    cx.update_window(h, |_, w, cx| w.click(("checkin-edit-account", 0usize), cx))
+        .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-save").is_some() && w.try_find("checkin-credential-loading").is_none()
+    });
+    cx.update_window(h, |_, w, cx| {
+        assert!(!labels(w).contains(&token));
+        assert!(w.try_find("checkin-advanced-cookies").is_none());
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-detail").is_some());
+    assert_eq!(
+        account().cookies_json_encrypted,
+        saved.cookies_json_encrypted
+    );
+    let replacement = format!("nap_{}", "b".repeat(43));
+    cx.update_window(h, |_, w, cx| w.click(("checkin-edit-account", 0usize), cx))
+        .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-save").is_some() && w.try_find("checkin-credential-loading").is_none()
+    });
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.press("tab", cx);
+        w.input(&replacement, cx);
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    let replace = || {
+        request(
+            &listener,
+            "GET /api/user/self ",
+            &format!("authorization: Bearer {replacement}"),
+        )
+    };
+    reply(replace(), r#"{"success":true,"data":{"id":999}}"#);
+    wait(cx, h, |w| labels(w).contains("nap_ personal token"));
+    assert_eq!(
+        account().cookies_json_encrypted,
+        saved.cookies_json_encrypted
+    );
+    cx.update_window(h, |_, w, cx| w.click("checkin-save", cx))
+        .unwrap();
+    reply(replace(), r#"{"success":true,"data":{"id":123456}}"#);
+    wait(cx, h, |w| w.try_find("checkin-detail").is_some());
+    assert_ne!(
+        account().cookies_json_encrypted,
+        saved.cookies_json_encrypted
+    );
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-forget-token", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-confirmation").is_some());
+        w.click("checkin-entry-confirm", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-detail").is_some() && !account().enabled
+    });
+    assert_ne!(
+        account().cookies_json_encrypted,
+        saved.cookies_json_encrypted
+    );
+    assert!(listener.accept().is_err());
+    owner.shutdown();
 }
 
 fn reply(mut socket: TcpStream, body: &str) {

@@ -4,6 +4,12 @@ use ccr_app::environments::EnvironmentPolicy;
 use ccr_app::runtime::{AdmissionError, TaskSubscription};
 use ccr_core::Secret;
 
+#[derive(Clone)]
+pub enum Enrollment {
+    Cookie(CreateAccountRequest),
+    Token(ccr_checkin::access::TokenEnrollment),
+}
+
 /// Deliberately no Debug/Serialize: only the selected editor consumes this.
 #[derive(Clone)]
 pub struct AccountCredentials {
@@ -37,8 +43,7 @@ impl Services {
         &self,
         key: RequestKey,
         target: EnrollmentTarget,
-        cookies: Secret,
-        api_user: Secret,
+        draft: Enrollment,
     ) -> Result<TaskSubscription<String, OperationError>, AdmissionError> {
         let local = EnvironmentPolicy::Independent
             .admit(&key.environment)
@@ -68,9 +73,15 @@ impl Services {
                     tokio::select! {
                         biased;
                         _ = cancel.cancelled() => Err(OperationError::Interrupted),
-                        result = service.test_enrollment(&cookies, api_user.expose()) => {
-                            result.map_err(service_error)?.ok_or(OperationError::Credentials)
-                        }
+                        result = async {
+                            match draft {
+                                Enrollment::Token(request) if target.token_supported && request.provider_id == target.id =>
+                                    service.test_token_enrollment(&request.token,&request.user).await.map_err(service_error),
+                                Enrollment::Cookie(request) if request.provider_id == target.id =>
+                                    service.test_enrollment(&request.cookies_json,&request.api_user).await.map_err(service_error)?.ok_or(OperationError::Credentials),
+                                _ => Err(OperationError::TargetsChanged),
+                            }
+                        } => result
                     }
                 });
             // 网络等待期间站点可能已经被修改或删除，旧结果不能作为新站点的身份证明。
@@ -148,9 +159,16 @@ impl Services {
             };
             let crypto = ccr_checkin::core::crypto::CryptoManager::load_existing(&crypto_dir)
                 .map_err(|_| OperationError::CryptoKeyUnavailable)?;
-            let cookies = crypto
-                .decrypt(&account.cookies_json_encrypted)
-                .map_err(|_| OperationError::CryptoKeyUnavailable)?;
+            let cookies = if ccr_checkin::access::uses_token(&account) {
+                if !ccr_checkin::device_key_verifier(&crypto_dir)(&account.cookies_json_encrypted) {
+                    return Err(OperationError::CryptoKeyUnavailable);
+                }
+                Secret::from("")
+            } else {
+                crypto
+                    .decrypt(&account.cookies_json_encrypted)
+                    .map_err(|_| OperationError::CryptoKeyUnavailable)?
+            };
             let revision = revision(&account, &provider);
             let api_user = account.api_user;
             if cancel.is_cancelled() {

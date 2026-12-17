@@ -294,18 +294,31 @@ impl AccountManager {
             if !expected.matches(account, &site) || !crate::access::uses_token(account) {
                 return Err(AccountError::Changed);
             }
-            let key = verified_key(&self.checkin_dir, std::slice::from_ref(account))?;
-            let sealed = crate::access::seal(&key, account, &site, replacement.as_ref())?;
-            batch::backup_locked(tx, &self.checkin_dir, "token")
-                .map_err(database::checkin_compat::CompatibilityError::BackupFailed)?;
-            if !key.still_current() {
-                return Err(AccountError::CryptoError("Device key changed".into()));
-            }
-            account.cookies_json_encrypted = sealed;
-            account.enabled &= replacement.is_some();
-            account.updated_at = Some(Utc::now());
-            Ok(())
+            self.replace_locked(tx, account, &site, replacement.as_ref())
         })
+    }
+
+    fn replace_locked(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        account: &mut CheckinAccount,
+        site: &CheckinProvider,
+        replacement: Option<&Secret>,
+    ) -> Result<()> {
+        if !crate::access::uses_token(account) {
+            return Err(AccountError::Changed);
+        }
+        let key = verified_key(&self.checkin_dir, std::slice::from_ref(account))?;
+        let sealed = crate::access::seal(&key, account, site, replacement)?;
+        batch::backup_locked(tx, &self.checkin_dir, "token")
+            .map_err(database::checkin_compat::CompatibilityError::BackupFailed)?;
+        if !key.still_current() {
+            return Err(AccountError::CryptoError("Device key changed".into()));
+        }
+        account.cookies_json_encrypted = sealed;
+        account.enabled &= replacement.is_some();
+        account.updated_at = Some(Utc::now());
+        Ok(())
     }
 
     /// 更新账号
@@ -331,6 +344,18 @@ impl AccountManager {
         profile: Option<super::ProfileEdit>,
         is_current: impl FnOnce(&CheckinAccount, &crate::CheckinProvider) -> bool,
     ) -> Result<CheckinAccount> {
+        self.update_with_token(id, request, profile, None, is_current)
+    }
+
+    /// Commit a verified replacement and metadata in the same transaction.
+    pub fn update_with_token(
+        &self,
+        id: &str,
+        request: UpdateAccountRequest,
+        profile: Option<super::ProfileEdit>,
+        token: Option<Secret>,
+        is_current: impl FnOnce(&CheckinAccount, &crate::CheckinProvider) -> bool,
+    ) -> Result<CheckinAccount> {
         if profile.is_some() && request.extra_config.is_some() {
             return Err(AccountError::InvalidConfig);
         }
@@ -343,6 +368,9 @@ impl AccountManager {
             }
             if let Some(patch) = profile {
                 account.extra_config = patch.apply(&account.extra_config)?;
+            }
+            if let Some(token) = &token {
+                self.replace_locked(tx, account, &provider, Some(token))?;
             }
             if api_only {
                 verified_key(&self.checkin_dir, std::slice::from_ref(account))?;

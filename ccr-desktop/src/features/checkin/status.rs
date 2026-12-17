@@ -43,6 +43,22 @@ pub(super) fn advice(code: Option<&str>, cx: &App) -> Option<&'static str> {
             "No check-in was submitted. Try again later.",
             "尚未提交签到，请稍后重试。",
         ),
+        "profile_denied" => text(cx, "Check profile:read.", "请核对 profile:read 权限。"),
+        "wallet_read_denied" => text(
+            cx,
+            "Check wallet:read and the site's check-in setting.",
+            "请核对 wallet:read 和站点签到开关。",
+        ),
+        "wallet_write_denied" => text(
+            cx,
+            "Check wallet:write and site verification.",
+            "请核对 wallet:write 和站点验证要求。",
+        ),
+        "token_invalid" => text(
+            cx,
+            "Replace the expired or invalid personal token.",
+            "请替换失效或无效的用户令牌。",
+        ),
         "cookie_expired" => text(
             cx,
             "Check the credentials for this account.",

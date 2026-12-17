@@ -35,7 +35,17 @@ pub struct HistoryRecord {
 }
 
 pub fn credential_error_code(code: Option<&str>) -> bool {
-    matches!(code, Some("cookie_expired" | "crypto_error"))
+    matches!(
+        code,
+        Some(
+            "cookie_expired"
+                | "crypto_error"
+                | "token_invalid"
+                | "profile_denied"
+                | "wallet_read_denied"
+                | "wallet_write_denied"
+        )
+    )
 }
 
 impl HistoryRecord {
