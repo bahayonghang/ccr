@@ -4,6 +4,7 @@
 //! 本模块负责 ccr-db 侧的 DbError 边界、路径解析、迁移执行与全局池生命周期。
 
 pub mod backup;
+pub mod checkin_compat;
 pub mod migrations;
 pub mod repositories;
 pub mod schema;
@@ -99,14 +100,57 @@ pub fn get_usage_archive_db_path() -> Result<PathBuf, DbError> {
     Ok(analytics_dir.join("usage.db"))
 }
 
+// 签到可能先于其他功能打开主库。保留同一个连接池，但全量迁移完成前不发布到 GLOBAL_POOL。
+static LOCAL_MAIN: std::sync::Mutex<Option<DbPool>> = std::sync::Mutex::new(None);
+
+fn local_main_pool(slot: &mut Option<DbPool>, path: &Path) -> Result<DbPool, DbError> {
+    if let Some(pool) = GLOBAL_POOL.get().or(slot.as_ref()) {
+        let conn = pool.get().map_err(|e| DbError::PoolGet(e.to_string()))?;
+        let actual = conn
+            .path()
+            .ok_or_else(|| DbError::Pool("missing pool path".into()))?;
+        if Path::new(actual).canonicalize()? != path.canonicalize()? {
+            return Err(DbError::Pool("main database changed".into()));
+        }
+        return Ok(pool.clone());
+    }
+    let pool = create_pool(
+        path,
+        Some(PoolConfig {
+            max_size: 8,
+            ..Default::default()
+        }),
+    )?;
+    *slot = Some(pool.clone());
+    Ok(pool)
+}
+
+/// Reuse the local application pool after check-in-specific admission. Do not
+/// expose a partially migrated database to unrelated global repository callers.
+pub fn local_checkin_pool() -> Result<DbPool, DbError> {
+    let path = existing_ui_database_file().ok_or(DbError::NotInitialized)?;
+    let mut slot = LOCAL_MAIN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    local_main_pool(&mut slot, &path)
+}
+
 /// 创建应用连接池并登记为全局池（同一实例）。
 ///
 /// GLOBAL_POOL 与返回值共享同一池（r2d2 Pool 为 Arc 语义）：manager 层
 /// `with_connection()` 与 AppState 直取连接看到同一连接上限与迁移状态，
 /// 避免同一 DB 文件双池双迁移。
 pub fn initialize_app_pool() -> Result<DbPool, DbError> {
-    let pool = create_app_pool()?;
+    let mut slot = LOCAL_MAIN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let pool = local_main_pool(&mut slot, &get_db_path()?)?;
+    let home = dirs::home_dir().ok_or(DbError::HomeDirNotFound)?;
+    let conn = pool.get().map_err(|e| DbError::PoolGet(e.to_string()))?;
+    migrations::run_all_migrations(&conn, &home).map_err(|e| DbError::Migration(e.to_string()))?;
+    drop(conn);
     let _ = GLOBAL_POOL.set(pool.clone());
+    *slot = None;
     info!("[ccr-db] database initialized at {:?}", get_db_path()?);
     Ok(pool)
 }
@@ -137,11 +181,10 @@ pub fn create_app_pool_at(db_path: &Path, migration_home: &Path) -> Result<DbPoo
 /// Installs one explicitly rooted main pool as the process-global pool. Unlike
 /// the legacy initializer, a repeated installation fails before opening a DB.
 pub fn initialize_app_pool_at(db_path: &Path, migration_home: &Path) -> Result<DbPool, DbError> {
-    static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = INSTALL
+    let slot = LOCAL_MAIN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if GLOBAL_POOL.get().is_some() {
+    if slot.is_some() || GLOBAL_POOL.get().is_some() {
         return Err(DbError::Pool(
             "global database pool already initialized".into(),
         ));
