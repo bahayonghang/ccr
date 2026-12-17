@@ -335,6 +335,38 @@ impl CheckinView {
         if self.tab != CheckinTab::Providers
             && let Some(data) = self.data().filter(|d| !d.accounts.is_empty())
         {
+            if self.tab == CheckinTab::Accounts {
+                let progress = if data
+                    .accounts
+                    .iter()
+                    .any(|a| a.today == ccr_checkin::record_manager::AccountDay::Unknown)
+                {
+                    text(
+                        cx,
+                        "Today's status is unavailable. Read saved data again.",
+                        "今日状态不可用，请重新读取。",
+                    )
+                    .to_owned()
+                } else {
+                    let stats =
+                        ccr_checkin::TodayStats::from_days(data.accounts.iter().map(|a| a.today));
+                    status::summary(
+                        cx,
+                        stats.total,
+                        stats.checked_in,
+                        stats.failed,
+                        stats.pending_confirmation,
+                    )
+                };
+                body = body.child(
+                    div()
+                        .id("checkin-account-progress")
+                        .test_support()
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(progress.clone())
+                        .child(progress),
+                );
+            }
             body = body.child(balances::summary(data, cx));
         }
         body = body.child(self.tabs(cx));

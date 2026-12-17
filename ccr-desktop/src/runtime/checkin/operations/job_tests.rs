@@ -147,7 +147,16 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
         JobStatus::Checked(CheckinStatus::Failed)
     );
     assert_eq!(items["bad"].target.id, ids["bad"]);
-    assert_eq!(requests.lock().unwrap().len(), 5);
+    let calls = requests.lock().unwrap().clone();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(_, user)| user == "bad")
+            .map(|(verb, _)| verb.as_str())
+            .collect::<Vec<_>>(),
+        ["get"]
+    );
     let all = run(
         &services,
         Operation::Job(plan(&services, JobAction::Balance, JobScope::AllEnabled)),
@@ -162,7 +171,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
             .count(),
         2
     );
-    assert_eq!(requests.lock().unwrap().len(), 8);
+    assert_eq!(requests.lock().unwrap().len(), 7);
     let before = data(&services);
     assert_eq!(before.balances.groups["USD"].accounts, 2);
     let prior = before
@@ -184,7 +193,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
     let fresh = fresh.last_job.as_ref().unwrap();
     assert_eq!(fresh.items.len(), 1);
     assert_eq!(fresh.items[0].status, JobStatus::Recent);
-    assert_eq!(requests.lock().unwrap().len(), 8);
+    assert_eq!(requests.lock().unwrap().len(), 7);
     force_failure.store(true, Ordering::SeqCst);
     let single = || {
         Operation::Job(plan(
@@ -211,7 +220,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
         after.accounts.iter().find(|r| r.id == ids["good"]).unwrap(),
         prior
     );
-    assert_eq!(requests.lock().unwrap().len(), 9);
+    assert_eq!(requests.lock().unwrap().len(), 8);
     force_failure.store(false, Ordering::SeqCst);
     let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     conn.execute_batch("CREATE TRIGGER reject_refresh BEFORE UPDATE OF last_balance_check_at ON checkin_accounts BEGIN SELECT RAISE(ABORT, 'fixture persistence failure'); END;").unwrap();
@@ -225,7 +234,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
         after.accounts.iter().find(|r| r.id == ids["good"]).unwrap(),
         prior
     );
-    assert_eq!(requests.lock().unwrap().len(), 10);
+    assert_eq!(requests.lock().unwrap().len(), 9);
     server.abort();
     owner.shutdown();
 }

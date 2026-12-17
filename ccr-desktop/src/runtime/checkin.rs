@@ -322,15 +322,14 @@ fn read_connection(conn: &rusqlite::Connection) -> Result<CheckinSnapshot, Check
     let statuses = ccr_checkin::record_manager::account_day_statuses(&tx, chrono::Local::now());
     tx.commit().map_err(|_| CheckinError::Storage)?;
     let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
-    let providers: HashMap<_, _> = data
-        .providers
-        .iter()
-        .map(|site| (&site.id, site.enabled))
-        .collect();
+    let providers: HashMap<_, _> = data.providers.iter().map(|site| (&site.id, site)).collect();
     for account in &mut data.accounts {
         use ccr_checkin::record_manager::AccountDay;
-        account.today = if !account.enabled || providers.get(&account.provider_id) == Some(&false) {
+        let site = providers.get(&account.provider_id);
+        account.today = if !account.enabled || site.is_some_and(|site| !site.enabled) {
             AccountDay::Disabled
+        } else if site.is_none_or(|site| !site.target.capabilities.checkin.available()) {
+            AccountDay::Unsupported
         } else if let Ok(statuses) = &statuses {
             statuses
                 .get(&account.id)

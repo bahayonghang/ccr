@@ -40,6 +40,10 @@ fn account_history_preserves_evidence_across_units_and_gaps() {
     let mut r = CheckinRecord::success("unmeasured".into(), None, None);
     r.checked_in_at = at("2024-04-01T18:00:00Z");
     checkin_repo::insert_record(&conn, &r).unwrap();
+    let mut repeat = CheckinRecord::already_checked_in("unmeasured".into(), None);
+    repeat.checked_in_at = r.checked_in_at + chrono::Duration::seconds(1);
+    repeat.reward = Some("42 USD".into());
+    checkin_repo::insert_record(&conn, &repeat).unwrap();
     // These newer records and snapshots used to hide history beyond manager caps.
     for index in 0..1100 {
         let mut later = BalanceSnapshot::new("unmeasured".into(), 99., 0., 99., "CNY".into());
@@ -58,6 +62,7 @@ fn account_history_preserves_evidence_across_units_and_gaps() {
         .unwrap();
     assert_eq!(history.days.len(), 30);
     assert!(history.days[0].checked);
+    assert!(history.days[0].reward.is_none());
     assert!(matches!(history.days[0].balance, DayBalance::Missing));
     assert!(
         matches!(&history.days[1].balance, DayBalance::Measured(n) if n.unit=="USD" && n.remaining==0.)

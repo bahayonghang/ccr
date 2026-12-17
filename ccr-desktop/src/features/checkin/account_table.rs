@@ -2,7 +2,7 @@
 use super::*;
 use crate::shell::badge;
 use ccr_checkin::record_manager::AccountDay;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, checkbox::Checkbox};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, checkbox::Checkbox};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, ScrollStrategy, UniformListScrollHandle, uniform_list};
 use std::cmp::Ordering;
@@ -49,18 +49,7 @@ impl AccountTable {
     }
 }
 
-fn status_label(status: AccountDay, cx: &App) -> &'static str {
-    match status {
-        AccountDay::Unknown => text(cx, "Unknown", "未知"),
-        AccountDay::NoRecord => text(cx, "No record", "无记录"),
-        AccountDay::Completed => text(cx, "Completed", "已完成"),
-        AccountDay::Failed => text(cx, "Failed", "失败"),
-        AccountDay::Credentials => text(cx, "Credentials expired", "凭据失效"),
-        AccountDay::Skipped => text(cx, "Skipped", "已跳过"),
-        AccountDay::Disabled => text(cx, "Disabled", "已停用"),
-    }
-}
-
+use super::status::label as status_label;
 fn compare_balance(a: &StoredBalance, b: &StoredBalance) -> Ordering {
     match (a, b) {
         (StoredBalance::Numbers(x), StoredBalance::Numbers(y)) => {
@@ -158,6 +147,10 @@ impl CheckinView {
         let mut states = line().child(text(cx, "Today", "今日状态"));
         for (key, state) in [
             ("credentials", AccountDay::Credentials),
+            ("verification", AccountDay::Verification),
+            ("pending", AccountDay::PendingConfirmation),
+            ("temporary", AccountDay::Temporary),
+            ("unsupported", AccountDay::Unsupported),
             ("failed", AccountDay::Failed),
             ("completed", AccountDay::Completed),
             ("empty", AccountDay::NoRecord),
@@ -390,14 +383,7 @@ impl CheckinView {
             .items_center()
             .gap(px(4.))
             .text_size(theme::text_size(theme::META_SIZE))
-            .child(
-                Icon::new(match row.today {
-                    AccountDay::Credentials | AccountDay::Failed => IconName::TriangleAlert,
-                    AccountDay::Completed => IconName::Check,
-                    _ => IconName::Info,
-                })
-                .size(px(16.)),
-            )
+            .child(Icon::new(status::icon(row.today)).size(px(16.)))
             .child(state);
         let muted = || {
             div()

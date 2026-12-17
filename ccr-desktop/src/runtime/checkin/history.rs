@@ -81,6 +81,7 @@ pub struct RecordPage {
     pub enabled: usize,
     pub checked: usize,
     pub failed: usize,
+    pub pending_confirmation: usize,
 }
 
 impl Services {
@@ -132,11 +133,7 @@ impl Services {
                     Ok(HistoryRecord::from_record(row, pair.0, pair.1))
                 })
                 .collect::<rusqlite::Result<_>>()?;
-            let enabled: Vec<String> = conn
-                .prepare("SELECT id FROM checkin_accounts WHERE enabled = 1")?
-                .query_map([], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            let (checked, failed) = checkin_repo::get_today_status_counts(conn, &enabled)?;
+            let today = ccr_checkin::TodayStats::read(conn, chrono::Local::now())?;
             let has_records = total > 0
                 || conn.query_row("SELECT EXISTS(SELECT 1 FROM checkin_records)", [], |r| {
                     r.get(0)
@@ -146,9 +143,10 @@ impl Services {
                 total,
                 has_records,
                 page,
-                enabled: enabled.len(),
-                checked,
-                failed,
+                enabled: today.total,
+                checked: today.checked_in,
+                failed: today.failed,
+                pending_confirmation: today.pending_confirmation,
             })
         })
     }

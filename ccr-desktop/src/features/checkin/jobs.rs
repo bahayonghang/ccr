@@ -264,7 +264,11 @@ impl CheckinView {
             )
             .child(self.job_button(
                 &format!("checkin-run-{}", row.id),
-                text(cx, "Check in", "签到"),
+                if row.today == ccr_checkin::record_manager::AccountDay::PendingConfirmation {
+                    text(cx, "Verify status", "核实状态")
+                } else {
+                    text(cx, "Check in", "签到")
+                },
                 JobAction::Checkin,
                 scope.clone(),
                 false,
@@ -297,15 +301,22 @@ impl CheckinView {
             .gap(px(theme::CONTROL_GAP))
             .child(title);
         for item in &report.items {
+            let code = item.error_code.as_deref().or(item.skip_reason.as_deref());
+            let day = match item.status {
+                JobStatus::Checked(status) => Some(
+                    ccr_checkin::record_manager::AccountDay::classify(status, code),
+                ),
+                _ => None,
+            };
             let status = match item.status {
                 JobStatus::Checked(CheckinStatus::Success) => text(cx, "Success", "成功"),
                 JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => {
                     text(cx, "Already checked in today", "今日已签到")
                 }
                 JobStatus::Checked(CheckinStatus::Skipped) => text(cx, "Skipped", "跳过"),
-                JobStatus::Failed | JobStatus::Checked(CheckinStatus::Failed) => {
-                    text(cx, "Failed", "失败")
-                }
+                JobStatus::Failed | JobStatus::Checked(CheckinStatus::Failed) => day
+                    .map(|day| status::label(day, cx))
+                    .unwrap_or(text(cx, "Failed", "失败")),
                 JobStatus::Updated => text(cx, "Updated", "已更新"),
                 JobStatus::Recent => text(
                     cx,
@@ -319,8 +330,9 @@ impl CheckinView {
                 item.target.name, item.target.provider
             );
             for detail in [
-                item.error_code.as_deref(),
-                item.skip_reason.as_deref(),
+                item.reward.as_deref(),
+                status::advice(code, cx),
+                code,
                 item.message.as_deref(),
                 item.admission_error
                     .or_else(|| {
@@ -354,6 +366,9 @@ impl CheckinView {
                 .flex_wrap()
                 .items_center()
                 .gap(px(theme::CONTROL_GAP))
+                .children(
+                    day.map(|day| gpui_kit::component::Icon::new(status::icon(day)).size(px(16.))),
+                )
                 .child(line);
             if crate::runtime::checkin::credential_error_code(item.error_code.as_deref())
                 && self

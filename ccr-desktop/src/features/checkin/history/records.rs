@@ -39,6 +39,12 @@ impl CheckinView {
                 "已签到",
             ),
             ("failed", Some("failed"), "Failed", "失败"),
+            (
+                "pending",
+                Some("pending_confirmation"),
+                "Needs confirmation",
+                "待确认",
+            ),
             ("skipped", Some("skipped"), "Skipped", "跳过"),
         ] {
             status = status.child(badge::filter_chip(
@@ -166,18 +172,13 @@ impl CheckinView {
                     .into_any_element();
             }
         };
-        let pending = page.enabled - page.checked - page.failed;
-        let today = if is_chinese(cx) {
-            format!(
-                "今日 · 启用账户 {} · 已签到 {} · 待签到 {pending} · 失败 {}",
-                page.enabled, page.checked, page.failed
-            )
-        } else {
-            format!(
-                "Today · {} enabled · {} checked in · {pending} pending · {} failed",
-                page.enabled, page.checked, page.failed
-            )
-        };
+        let today = status::summary(
+            cx,
+            page.enabled,
+            page.checked,
+            page.failed,
+            page.pending_confirmation,
+        );
         panel = panel.child(note("checkin-today-summary", today));
         if page.rows.is_empty() {
             let (id, label) = if filter.filtered() && page.has_records {
@@ -238,13 +239,21 @@ impl CheckinView {
     }
 
     fn record_row(&self, row: &HistoryRecord, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let day = ccr_checkin::record_manager::AccountDay::classify(
+            row.status,
+            row.error_code.as_deref(),
+        );
         let title = format!(
             "{} · {} · {} · {}",
             row.account.as_deref().unwrap_or(&row.account_id),
             row.provider
                 .as_deref()
                 .unwrap_or(text(cx, "Unknown provider", "未知提供商")),
-            operations::status(cx, row.status),
+            if day == ccr_checkin::record_manager::AccountDay::Completed {
+                operations::status(cx, row.status)
+            } else {
+                status::label(day, cx)
+            },
             row.at
         );
         let mut result = div()
@@ -254,8 +263,17 @@ impl CheckinView {
             .border_b_1()
             .border_color(cx.theme().border)
             .py(px(6.))
-            .child(note(format!("checkin-record-row-{}", row.id), title));
+            .child(
+                div()
+                    .flex()
+                    .gap(px(4.))
+                    .child(gpui_kit::component::Icon::new(status::icon(day)).size(px(16.)))
+                    .child(note(format!("checkin-record-row-{}", row.id), title)),
+            );
         let mut fields = Vec::new();
+        if let Some(advice) = status::advice(row.error_code.as_deref(), cx) {
+            fields.push(advice.to_owned());
+        }
         for (label, value) in [
             (text(cx, "Reward", "奖励"), row.reward.as_ref()),
             (text(cx, "Before", "签到前余额"), row.before.as_ref()),

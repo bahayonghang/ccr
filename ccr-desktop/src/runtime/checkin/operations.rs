@@ -68,6 +68,8 @@ pub enum OperationError {
     DuplicateProvider,
     Network,
     Challenge,
+    PendingConfirmation,
+    Temporary,
     Credentials,
     CryptoKeyUnavailable,
     ImportCredentials,
@@ -548,6 +550,7 @@ fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
     use ccr_checkin::CheckinServiceError::*;
     match &error {
         Provider(_) => return OperationError::ProviderUnavailable,
+        Account(_) => return OperationError::TargetsChanged,
         Record(_) | Balance(_) | Database(_) => return OperationError::Storage,
         InvalidCredentials => return OperationError::Credentials,
         _ => {}
@@ -757,6 +760,11 @@ async fn execute(
             let (service, target) = service_for_account(storage, source, owner, &id)?;
             if checkin {
                 let result = service.checkin(&id).await.map_err(service_error)?;
+                match result.error_code.as_deref() {
+                    Some("result_unknown") => return Err(OperationError::PendingConfirmation),
+                    Some("temporary") => return Err(OperationError::Temporary),
+                    _ => {}
+                }
                 owner.observe_checkin(&target, result.status);
                 if result.status == CheckinStatus::Failed {
                     match result.error_code.as_deref() {

@@ -157,7 +157,7 @@ impl Services {
             // Complete successful record days are also needed for the current streak.
             let mut checked = BTreeMap::new();
             let mut stmt = conn.prepare(
-                "SELECT checked_in_at,reward FROM checkin_records WHERE account_id = ?1
+                "SELECT checked_in_at,CASE WHEN status='success' AND reward NOT LIKE '%余额差推断%' THEN reward END FROM checkin_records WHERE account_id = ?1
                 AND status IN ('success','already_checked_in') ORDER BY checked_in_at,id",
             )?;
             let mut records = stmt.query([account])?;

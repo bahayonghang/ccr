@@ -65,6 +65,7 @@ pub struct JobTarget {
     pub provider_revision: Option<EnrollmentTarget>,
     enabled: bool,
     provider_enabled: Option<bool>,
+    verify_only: bool,
 }
 
 #[derive(Clone)]
@@ -97,6 +98,8 @@ impl AccountJob {
                 provider_revision: provider.map(|p| p.target.clone()),
                 enabled: row.enabled,
                 provider_enabled: provider.map(|p| p.enabled),
+                verify_only: action == JobAction::Checkin
+                    && row.today == ccr_checkin::record_manager::AccountDay::PendingConfirmation,
             });
         }
         targets.sort_by(|a, b| a.id.cmp(&b.id));
@@ -132,6 +135,7 @@ pub enum JobStatus {
 
 #[derive(Clone, Debug)]
 pub struct JobItem {
+    pub reward: Option<String>,
     pub target: JobTarget,
     pub status: JobStatus,
     pub error_code: Option<String>,
@@ -168,6 +172,7 @@ pub(super) async fn run_job(
     // Sequential dispatch also serializes accounts sharing a provider origin.
     for target in job.targets {
         let mut item = JobItem {
+            reward: None,
             target,
             status: JobStatus::Failed,
             error_code: None,
@@ -180,8 +185,14 @@ pub(super) async fn run_job(
             Ok(None) => item.status = JobStatus::Recent,
             Ok(Some(service)) => {
                 let result = match job.action {
-                    JobAction::Checkin => service.checkin(&item.target.id).await.map(|r| {
+                    JobAction::Checkin => if item.target.verify_only {
+                        service.verify_pending(&item.target.id).await
+                    } else {
+                        service.checkin(&item.target.id).await
+                    }
+                    .map(|r| {
                         item.status = JobStatus::Checked(r.status);
+                        item.reward = r.reward.as_deref().and_then(safe_message);
                         item.error_code = r.error_code;
                         item.skip_reason = r.skip_reason;
                         item.message = r.message.as_deref().and_then(safe_message);
@@ -193,7 +204,14 @@ pub(super) async fn run_job(
                 };
                 if let Some(provider) = &item.target.provider_revision {
                     match item.status {
-                        JobStatus::Checked(status) => owner.observe_checkin(provider, status),
+                        JobStatus::Checked(status)
+                            if !matches!(
+                                item.error_code.as_deref(),
+                                Some("result_unknown" | "temporary")
+                            ) =>
+                        {
+                            owner.observe_checkin(provider, status)
+                        }
                         _ if job.action == JobAction::Balance => owner.observe_result(
                             provider,
                             ProviderAction::Balance,
@@ -204,7 +222,15 @@ pub(super) async fn run_job(
                 }
                 if let Err(error) = result {
                     item.error_code = Some(error.error_code().to_owned());
-                    item.message = safe_message(&error.to_string());
+                    if matches!(
+                        error,
+                        ccr_checkin::CheckinServiceError::ProviderResponse { .. }
+                            | ccr_checkin::CheckinServiceError::Api(_)
+                    ) {
+                        item.message = safe_message(&error.to_string());
+                    } else {
+                        item.admission_error = Some(service_error(error));
+                    }
                 }
             }
         }
