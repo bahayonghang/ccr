@@ -5,6 +5,7 @@ use rusqlite::{Connection, Result};
 use std::collections::HashMap;
 
 pub struct Attempt {
+    pub id: String,
     pub account: String,
     pub checked_at: DateTime<Utc>,
     pub status: String,
@@ -24,7 +25,7 @@ pub fn attempts_for(
     account: Option<&str>,
 ) -> Result<Vec<Attempt>> {
     let mut stmt = conn.prepare(
-        "SELECT r.account_id, r.checked_in_at, r.status, r.error_code, r.reward
+        "SELECT r.account_id, r.checked_in_at, r.status, r.error_code, r.reward, r.id
          FROM checkin_records r JOIN checkin_accounts a ON a.id = r.account_id
          WHERE (?2 IS NULL OR r.account_id = ?2)
            AND (julianday(r.checked_in_at) >= julianday(?1) OR julianday(r.checked_in_at) IS NULL)
@@ -33,6 +34,7 @@ pub fn attempts_for(
     let mut rows = stmt
         .query_map((since.to_rfc3339(), account), |r| {
             Ok(Attempt {
+                id: r.get(5)?,
                 account: r.get(0)?,
                 checked_at: super::saved_time(&r.get::<_, String>(1)?, 1)?,
                 status: r.get(2)?,

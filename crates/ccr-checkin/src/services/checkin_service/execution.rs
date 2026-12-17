@@ -168,15 +168,15 @@ impl CheckinService {
                 .map_err(|_| CheckinServiceError::Record("Invalid day".into()))
         };
         let start = start_at(now)?;
-        let receipt = |record: CheckinRecord| {
+        let mut receipt = |record: CheckinRecord| {
             let skipped = record.status == CheckinStatus::Skipped;
+            balance_identity.recovery = Recovery::capture(
+                &account.id,
+                &record.id,
+                record.checked_in_at,
+                AccountDay::classify(record.status, record.error_code.as_deref()),
+            );
             CheckinExecutionResult {
-                recovery: Recovery::capture(
-                    &account.id,
-                    &record.id,
-                    record.checked_in_at,
-                    AccountDay::classify(record.status, record.error_code.as_deref()),
-                ),
                 account_id: account.id.clone(),
                 account_name: redact_provider_feedback(&account.name),
                 provider_name: redact_provider_feedback(&provider.name),
@@ -218,23 +218,20 @@ impl CheckinService {
                 "in_progress".into(),
             )));
         };
-        let stale = || {
-            receipt(CheckinRecord::skipped(
-                account.id.clone(),
-                None,
-                "attempt_changed".into(),
-            ))
-        };
+        let stale = || CheckinRecord::skipped(account.id.clone(), None, "attempt_changed".into());
         let current = |at: chrono::DateTime<Local>| -> Result<bool> {
             let Some(expected) = recovery else {
                 return Ok(true);
             };
+            if !expected.permits(&identity) {
+                return Ok(false);
+            }
             Ok(self
                 .db
                 .with_connection(|conn| expected.current(conn, account_id, start, at.to_utc()))?)
         };
         if !current(self.clock.now())? {
-            return Ok(stale());
+            return Ok(receipt(stale()));
         }
         if !self.authorized(account_id, false)? {
             return Ok(receipt(CheckinRecord::skipped(
@@ -290,7 +287,7 @@ impl CheckinService {
             .await;
         let submitted = self.clock.now();
         if !current(submitted)? {
-            return Ok(stale());
+            return Ok(receipt(stale()));
         }
         if start_at(submitted)? != start {
             return Ok(receipt(CheckinRecord::skipped(

@@ -150,21 +150,56 @@ impl Site {
 const READY: &str = r#"{"success":true,"data":{"id":7,"check_in_today":false}}"#;
 
 #[tokio::test]
+async fn recovery_never_inherits_the_previous_site_user_or_business_day() {
+    let site = Site::new().await;
+    let now = chrono::DateTime::parse_from_rfc3339("2026-09-02T14:00:00Z")
+        .unwrap()
+        .to_utc();
+    let client = site.client().with_fixture_day(move || now, None);
+    let (failed, requests) = site.execute(&client, "503 Unavailable\n{}", SIGNED).await;
+    assert_eq!(requests, ["GET"]);
+    assert!(failed.retryable());
+    let db = site.connection();
+    let accounts = checkin_repo::get_all_accounts(&db).unwrap();
+    let sites = checkin_repo::get_all_providers(&db).unwrap();
+    let summary =
+        crate::overview::Overview::read(&db, now.with_timezone(&Local), &accounts, &sites).unwrap();
+    let recovery = summary.recovery(&site.id).unwrap();
+    let tomorrow = site
+        .client()
+        .with_fixture_day(move || now + chrono::Duration::days(1), None);
+    for (client, user) in [(&tomorrow, "7"), (&client, "8")] {
+        db.execute("UPDATE checkin_accounts SET api_user=?1", [user])
+            .unwrap();
+        let mut balance = BalanceIdentity::default();
+        tokio::select! {
+            _ = site.receive() => panic!("stale attempt contacted provider"),
+            result = client.recover_checkin(&site.id, recovery, || true, || {}, &mut balance) =>
+                assert_eq!(result.unwrap().skip_reason.as_deref(), Some("attempt_changed")),
+        }
+    }
+}
+
+#[tokio::test]
 async fn recovery_cannot_resubmit_after_a_newer_refusal_during_preflight() {
     let site = Site::new().await;
     let client = site.client();
     let (failed, requests) = site.execute(&client, "503 Unavailable\n{}", SIGNED).await;
     assert_eq!(requests, ["GET"]);
-    let recovery = failed.recovery.unwrap();
+    assert!(failed.retryable());
+    let db = site.connection();
+    let accounts = checkin_repo::get_all_accounts(&db).unwrap();
+    let sites = checkin_repo::get_all_providers(&db).unwrap();
+    let summary = crate::overview::Overview::read(&db, Local::now(), &accounts, &sites).unwrap();
+    let recovery = summary.recovery(&site.id).unwrap();
     let mut balance = BalanceIdentity::default();
     let mut retry =
-        Box::pin(client.recover_checkin(&site.id, &recovery, || true, || {}, &mut balance));
+        Box::pin(client.recover_checkin(&site.id, recovery, || true, || {}, &mut balance));
     let (method, stream) = tokio::select! {
         request = site.receive() => request,
         _ = &mut retry => panic!("expected a status read"),
     };
     assert_eq!(method, "GET");
-    let db = site.connection();
     let denial = CheckinRecord::failed(
         site.id.clone(),
         "Denied".into(),

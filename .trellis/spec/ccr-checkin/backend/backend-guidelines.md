@@ -79,6 +79,12 @@ can open the editor only while the same identity is still current.
 
 The optional `test-support` loopback service pins one custom provider after checking the base and all composed endpoint origins. It rejects explicit and legacy built-in identities, uses a proxy-free client with redirects disabled, and has no automatic challenge handling. Native startup owns feature, switch and marked catalog admission.
 
+## Recovery from an individual check-in failure (#370)
+
+Select a single current attempt by account ID, record ID, exact time and outcome within its business day. A completed or unresolved attempt takes precedence over other failures. Recheck the selection under the account lock, after the read-only probe and inside the transaction before submission. A changed selection must not insert a new skipped attempt. Keep the recovery reference out of serialized execution results.
+
+Match the identity digest on receipts that carry one. A saved credential replacement may connect the original and new identities only for the reviewed credential failure. A historical ID without a digest still requires the selected snapshot and current attempt checks. Temporary failures allow a confirmed retry. Site challenges require a fresh verified review. Unresolved submissions allow only read-only reconciliation of the same row. Permission refusals never authorize a retry. See `checkin_service/execution_tests.rs` and the GPUI `recovery_tests.rs` fixtures.
+
 ## Local scheduling policy and preview (#372)
 
 `schedule::Book::read` and `schedule::Preview::read` share the caller's account snapshot.

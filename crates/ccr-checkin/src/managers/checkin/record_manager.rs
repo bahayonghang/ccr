@@ -2,6 +2,7 @@
 // 负责签到记录的存储和历史记录管理
 // 使用 SQLite 统一存储（替代 JSON 文件）
 
+use crate::account_manager::AccountIdentity;
 use crate::core::error::DbError;
 use crate::models::checkin::{
     CheckinRecord, CheckinRecordInfo, CheckinRecordsResponse, CheckinStatus,
@@ -111,6 +112,7 @@ pub struct Recovery {
     record: String,
     at: chrono::DateTime<Utc>,
     day: AccountDay,
+    repaired: Option<AccountIdentity>,
 }
 
 impl std::fmt::Debug for Recovery {
@@ -140,6 +142,7 @@ impl Recovery {
             record: record.to_owned(),
             at,
             day,
+            repaired: None,
         })
     }
 
@@ -149,6 +152,39 @@ impl Recovery {
 
     pub fn day(&self) -> AccountDay {
         self.day
+    }
+
+    fn original(&self, identity: &AccountIdentity) -> bool {
+        // 旧流水没有身份摘要，仍须匹配原先选中的账户版本、流水与业务日。
+        !self.record.contains('.') || identity.owns_attempt(&self.record, self.at)
+    }
+
+    /// Bind a credential failure to the exact replacement saved by its editor.
+    pub fn after_repair(&self, before: &AccountIdentity, after: AccountIdentity) -> Option<Self> {
+        if self.day != AccountDay::Credentials || before == &after || !self.original(before) {
+            return None;
+        }
+        Some(Self {
+            repaired: Some(after),
+            ..self.clone()
+        })
+    }
+
+    /// Check the target snapshot, including a reviewed credential replacement if needed.
+    pub fn permits(&self, identity: &AccountIdentity) -> bool {
+        if self.day == AccountDay::Credentials {
+            self.repaired.as_ref() == Some(identity)
+        } else {
+            self.original(identity)
+        }
+    }
+
+    /// Compare the selected receipt with the latest one, independent of editing.
+    pub fn same_attempt(&self, other: &Self) -> bool {
+        self.account == other.account
+            && self.record == other.record
+            && self.at == other.at
+            && self.day == other.day
     }
 
     pub(crate) fn current(

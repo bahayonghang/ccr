@@ -11,7 +11,7 @@ pub(crate) const FRESH_FOR: Duration = Duration::hours(24);
 
 use crate::{
     BalanceSnapshot, CheckinAccount, CheckinProvider,
-    record_manager::{AccountDay, TodayStats, day_start},
+    record_manager::{AccountDay, Recovery, TodayStats, day_start},
     services::checkin_service::evaluate_skip_reason,
 };
 
@@ -21,6 +21,7 @@ pub enum Outcome {
     Already,
     Pending,
     Credentials,
+    Permission(&'static str),
     DeviceKey,
     Verification,
     Temporary,
@@ -42,6 +43,15 @@ impl Outcome {
             AccountDay::Skipped => Self::Skipped,
             AccountDay::Credentials => Self::Credentials,
             AccountDay::Failed if code == Some("crypto_error") => Self::DeviceKey,
+            AccountDay::Failed if code == Some("profile_denied") => {
+                Self::Permission("profile_denied")
+            }
+            AccountDay::Failed if code == Some("wallet_read_denied") => {
+                Self::Permission("wallet_read_denied")
+            }
+            AccountDay::Failed if code == Some("wallet_write_denied") => {
+                Self::Permission("wallet_write_denied")
+            }
             AccountDay::Verification => Self::Verification,
             AccountDay::Temporary => Self::Temporary,
             AccountDay::Failed => Self::Failed,
@@ -245,10 +255,17 @@ fn calendar_start(today: NaiveDate) -> NaiveDate {
     today - Duration::days(i64::from(today.day0()).max(29))
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct CurrentAttempt {
+    day: AccountDay,
+    outcome: Outcome,
+    recovery: Option<Recovery>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overview {
     today: NaiveDate,
-    current: Option<HashMap<String, (AccountDay, Outcome)>>,
+    current: Option<HashMap<String, CurrentAttempt>>,
     accounts: BTreeMap<String, (String, Option<Outcome>)>,
     attempts: Option<Vec<Attempt>>,
     samples: HashMap<String, BTreeMap<NaiveDate, Option<BalanceSnapshot>>>,
@@ -332,7 +349,15 @@ impl Overview {
                         let priority = priorities.entry(r.account.clone()).or_insert(0);
                         if status.day_priority() >= *priority {
                             *priority = status.day_priority();
-                            current.insert(r.account.clone(), (day, outcome));
+                            let recovery = Recovery::capture(&r.account, &r.id, r.checked_at, day);
+                            current.insert(
+                                r.account.clone(),
+                                CurrentAttempt {
+                                    day,
+                                    outcome,
+                                    recovery,
+                                },
+                            );
                         }
                     }
                     let reward = r
@@ -405,8 +430,16 @@ impl Overview {
     /// Return the same business-day status used by the filtered overview.
     pub fn account_day(&self, id: &str) -> AccountDay {
         self.current.as_ref().map_or(AccountDay::Unknown, |rows| {
-            rows.get(id).map_or(AccountDay::NoRecord, |state| state.0)
+            rows.get(id).map_or(AccountDay::NoRecord, |state| state.day)
         })
+    }
+
+    /// Return the prevailing actionable attempt for an eligible account only.
+    pub fn recovery(&self, id: &str) -> Option<&Recovery> {
+        if self.accounts.get(id)?.1.is_some() {
+            return None;
+        }
+        self.current.as_ref()?.get(id)?.recovery.as_ref()
     }
 
     /// Use the same identity, clock and ordering for the account list as for the overview.
@@ -498,7 +531,7 @@ impl Overview {
                     .current
                     .as_ref()
                     .and_then(|rows| rows.get(*id))
-                    .map_or(Outcome::Pending, |state| state.1);
+                    .map_or(Outcome::Pending, |state| state.outcome);
                 report.attention.push(((*id).clone(), status));
             }
         }
