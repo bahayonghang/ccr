@@ -70,11 +70,43 @@ pub struct CheckinAccountRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrollmentTarget {
+    pub id: String,
+    fingerprint: [u8; 32],
+}
+
+impl EnrollmentTarget {
+    pub(crate) fn capture(provider: &ccr_db::models::checkin::CheckinProvider) -> Self {
+        use sha2::{Digest, Sha256};
+        // 不把 URL 或认证参数带入编辑器。旧客户端可能改址但不更新 updated_at。
+        let mut digest = Sha256::new();
+        for value in [
+            &provider.name,
+            provider.builtin_id.as_deref().unwrap_or_default(),
+            &provider.base_url,
+            &provider.checkin_path,
+            &provider.balance_path,
+            &provider.user_info_path,
+            &provider.auth_header,
+            &provider.auth_prefix,
+        ] {
+            digest.update(value.len().to_le_bytes());
+            digest.update(value.as_bytes());
+        }
+        Self {
+            id: provider.id.clone(),
+            fingerprint: digest.finalize().into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckinProviderRow {
     pub id: String,
     pub name: String,
     pub builtin_id: Option<String>,
     pub catalog_address_matches: bool,
+    pub target: EnrollmentTarget,
     pub waf_cookie_names: Vec<String>,
     pub waf_cached: bool,
     pub cf_cached: bool,
@@ -155,6 +187,7 @@ fn project_data(
         .map(|provider| {
             let builtin = ccr_checkin::builtin_providers::resolve_builtin_for_provider(&provider);
             CheckinProviderRow {
+                target: EnrollmentTarget::capture(&provider),
                 waf_cookie_names: ccr_checkin::WafCookieManager::policy_for_provider(&provider)
                     .map(|p| p.required_cookie_names)
                     .unwrap_or_default(),

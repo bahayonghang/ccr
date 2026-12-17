@@ -213,7 +213,7 @@ impl CheckinView {
         }) {
             self.provider_filter = None;
         }
-        if let Some(operations::EditorKind::Account(Some(id))) =
+        if let Some(operations::EditorKind::Account(id)) =
             self.editor.as_ref().map(|editor| &editor.kind)
             && !self.rows().iter().any(|row| row.id == *id)
         {

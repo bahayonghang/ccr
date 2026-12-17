@@ -119,11 +119,7 @@ impl CheckinView {
     ) {
         if self.rows().iter().any(|row| row.id == id) {
             self.remember_editor_source(source);
-            self.edit(
-                operations::EditorKind::Account(Some(id.to_owned())),
-                window,
-                cx,
-            );
+            self.edit(operations::EditorKind::Account(id.to_owned()), window, cx);
         } else {
             self.focus_control(source);
             cx.notify();

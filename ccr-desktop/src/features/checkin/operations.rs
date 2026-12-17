@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::checkin::{
-    ExtendedCommand, ExtendedReport, Operation, OperationError, Outcome,
+    EnrollmentTarget, ExtendedCommand, ExtendedReport, Operation, OperationError, Outcome,
 };
 use ccr_core::Secret;
 use ccr_db::models::checkin::{
@@ -16,12 +16,12 @@ use std::sync::Arc;
 
 pub(super) enum EditorKind {
     Provider(Option<String>),
-    Account(Option<String>),
+    Account(String),
+    AddAccount(EnrollmentTarget),
 }
 pub(super) struct Editor {
     pub(super) kind: EditorKind,
     pub(super) fields: Vec<Entity<InputState>>,
-    pub(super) provider: Option<String>,
     pub(super) initial_name: Option<String>,
     enabled: bool,
     pub(super) credentials: super::credentials::CredentialRead,
@@ -152,7 +152,7 @@ impl CheckinView {
                         if let Some(id) = &state.created_account
                             && matches!(
                                 this.editor.as_ref().map(|e| &e.kind),
-                                Some(EditorKind::Account(None))
+                                Some(EditorKind::AddAccount(_))
                             )
                             && matches!(state.result, Some(Ok(Outcome::Saved)))
                         {
@@ -209,15 +209,10 @@ impl CheckinView {
         }
         let count = match kind {
             EditorKind::Provider(_) => 7,
-            EditorKind::Account(_) => 4,
+            EditorKind::Account(_) | EditorKind::AddAccount(_) => 4,
         };
         let mut account_name = None;
         let mut enabled = true;
-        let mut provider = self.provider_filter.clone().or_else(|| {
-            self.data()
-                .and_then(|s| s.providers.first())
-                .map(|p| p.id.clone())
-        });
         match &kind {
             EditorKind::Provider(Some(id)) => {
                 if let Some(p) = self
@@ -227,18 +222,16 @@ impl CheckinView {
                     enabled = p.enabled;
                 }
             }
-            EditorKind::Account(Some(id)) => {
+            EditorKind::Account(id) => {
                 if let Some(a) = self.rows().iter().find(|a| &a.id == id) {
                     account_name = Some(a.name.clone());
                     enabled = a.enabled;
-                    provider = Some(a.provider_id.clone());
                 }
             }
             _ => {}
         }
         self.editor = Some(Editor {
             kind,
-            provider,
             enabled,
             credentials: super::credentials::CredentialRead::default(),
             initial_name: account_name.clone(),
@@ -268,7 +261,7 @@ impl CheckinView {
         if editor.credentials.loading {
             return;
         }
-        let cookies = if matches!(editor.kind, EditorKind::Account(_)) {
+        let cookies = if !matches!(editor.kind, EditorKind::Provider(_)) {
             match editor.cookie_patch(cx) {
                 Ok(value) => value,
                 Err(error) => {
@@ -311,19 +304,17 @@ impl CheckinView {
                     enabled: Some(editor.enabled),
                 },
             ),
-            EditorKind::Account(None) => {
-                let Some(provider) = &editor.provider else {
-                    return;
-                };
-                Operation::AddAccount(CreateAccountRequest {
-                    provider_id: provider.clone(),
+            EditorKind::AddAccount(target) => Operation::AddAccount(
+                CreateAccountRequest {
+                    provider_id: target.id.clone(),
                     name: value(0),
                     cookies_json: cookies.unwrap_or_else(|| Secret::new("")),
                     api_user: value(2),
                     extra_config: "{}".into(),
-                })
-            }
-            EditorKind::Account(Some(id)) => Operation::UpdateAccount(
+                },
+                target.clone(),
+            ),
+            EditorKind::Account(id) => Operation::UpdateAccount(
                 id.clone(),
                 UpdateAccountRequest {
                     name: optional(0).filter(|name| Some(name) != editor.initial_name.as_ref()),
@@ -657,20 +648,20 @@ impl CheckinView {
                     cx,
                 ));
             }
-            if matches!(editor.kind, EditorKind::Account(None))
+            if let EditorKind::AddAccount(target) = &editor.kind
                 && let Some(snapshot) = self.data()
             {
                 for (index, p) in snapshot.providers.iter().enumerate() {
-                    let id = p.id.clone();
+                    let choice = p.target.clone();
                     form = form.child(semantics::button(
                         Button::new(("checkin-provider-choice", index))
                             .self_start()
                             .label(ccr_core::core::log_redact::redact_log_text(&p.name))
-                            .selected(editor.provider.as_deref() == Some(&p.id))
+                            .selected(target == &choice)
                             .ghost()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(editor) = &mut this.editor {
-                                    editor.provider = Some(id.clone());
+                                    editor.kind = EditorKind::AddAccount(choice.clone());
                                 }
                                 cx.notify();
                             })),
@@ -682,7 +673,7 @@ impl CheckinView {
             }
             if matches!(
                 editor.kind,
-                EditorKind::Account(Some(_)) | EditorKind::Provider(Some(_))
+                EditorKind::Account(_) | EditorKind::Provider(Some(_))
             ) {
                 form = form.child(semantics::button(
                     Button::new("checkin-editor-enabled")

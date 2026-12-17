@@ -89,6 +89,12 @@ impl CheckinView {
         tabs
     }
 
+    fn selected_provider(&self) -> Option<&crate::runtime::checkin::CheckinProviderRow> {
+        let rows = &self.data()?.providers;
+        rows.iter()
+            .find(|p| self.provider_filter.as_ref().is_none_or(|id| p.id == *id))
+    }
+
     fn add_button(&self, provider: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (id, en, zh) = if provider {
             ("checkin-new-provider", "Custom provider", "自定义提供商")
@@ -102,18 +108,17 @@ impl CheckinView {
                     .label(text(cx, en, zh))
                     .when(self.first_use_known(), |b| b.primary())
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        let kind = if provider {
+                            EditorKind::Provider(None)
+                        } else if let Some(p) = this.selected_provider() {
+                            EditorKind::AddAccount(p.target.clone())
+                        } else {
+                            return;
+                        };
                         this.remember_editor_source(id);
-                        this.edit(
-                            if provider {
-                                EditorKind::Provider(None)
-                            } else {
-                                EditorKind::Account(None)
-                            },
-                            window,
-                            cx,
-                        )
+                        this.edit(kind, window, cx)
                     })),
-                self.operation.busy,
+                self.operation.busy || (!provider && self.selected_provider().is_none()),
                 false,
                 cx,
             ),
@@ -214,10 +219,7 @@ impl CheckinView {
                     .child(self.add_button(!has_provider, cx)),
             );
         if let Some(data) = self.data().filter(|d| !d.providers.is_empty()) {
-            let current = self
-                .provider_filter
-                .as_ref()
-                .or_else(|| data.providers.first().map(|p| &p.id));
+            let current = self.selected_provider().map(|p| &p.id);
             let mut options = div()
                 .flex()
                 .flex_wrap()

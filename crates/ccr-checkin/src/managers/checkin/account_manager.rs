@@ -5,8 +5,8 @@
 use crate::core::crypto::CryptoManager;
 use crate::core::error::DbError;
 use crate::models::checkin::{
-    AccountInfo, AccountsResponse, CheckinAccount, CreateAccountRequest, ImportConflictStrategy,
-    UpdateAccountRequest,
+    AccountInfo, AccountsResponse, CheckinAccount, CheckinProvider, CreateAccountRequest,
+    ImportConflictStrategy, UpdateAccountRequest,
 };
 use ccr_core::Secret;
 use ccr_db::database::{self, repositories::checkin_repo};
@@ -20,6 +20,8 @@ pub enum AccountError {
     NotFound(String),
     #[error("Provider not found: {0}")]
     ProviderNotFound(String),
+    #[error("The selected provider has changed")]
+    ProviderChanged,
     #[error("Database error: {0}")]
     Database(#[from] DbError),
     #[error("Encryption error: {0}")]
@@ -162,6 +164,16 @@ impl AccountManager {
 
     /// 创建账号
     pub fn create(&self, request: CreateAccountRequest) -> Result<CheckinAccount> {
+        self.create_checked(request, |_| true)
+    }
+
+    /// Validate the reviewed provider under the same write lock as the insert.
+    /// The predicate must not perform I/O or acquire another database connection.
+    pub fn create_checked(
+        &self,
+        request: CreateAccountRequest,
+        matches: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<CheckinAccount> {
         let crypto = self.get_crypto()?;
 
         // 加密 Cookies JSON（加密是明文的合法消费点）
@@ -179,7 +191,7 @@ impl AccountManager {
         // 设置扩展配置 (CDK 凭证等)
         account.extra_config = request.extra_config;
 
-        self.write_account(&account, None)?;
+        self.write_account(&account, None, matches)?;
 
         tracing::info!("Created account: {} ({})", account.name, account.id);
         Ok(account)
@@ -298,7 +310,7 @@ impl AccountManager {
             ImportConflictStrategy::Skip
         };
         for account in accounts_to_import {
-            if self.write_account(&account, Some(&strategy))? {
+            if self.write_account(&account, Some(&strategy), |_| true)? {
                 *imported += 1;
             } else {
                 *skipped += 1;
@@ -313,6 +325,7 @@ impl AccountManager {
         &self,
         account: &CheckinAccount,
         strategy: Option<&ImportConflictStrategy>,
+        matches: impl FnOnce(&CheckinProvider) -> bool,
     ) -> Result<bool> {
         self.db.with_connection(|conn| {
             let tx = rusqlite::Transaction::new_unchecked(
@@ -324,10 +337,14 @@ impl AccountManager {
             if exists && matches!(strategy, Some(ImportConflictStrategy::Skip)) {
                 return Ok(Ok(false));
             }
-            if checkin_repo::get_provider_by_id(&tx, &account.provider_id)?.is_none() {
+            let Some(provider) = checkin_repo::get_provider_by_id(&tx, &account.provider_id)?
+            else {
                 return Ok(Err(AccountError::ProviderNotFound(
                     account.provider_id.clone(),
                 )));
+            };
+            if !matches(&provider) {
+                return Ok(Err(AccountError::ProviderChanged));
             }
             if exists {
                 if !checkin_repo::update_account(&tx, account)? {

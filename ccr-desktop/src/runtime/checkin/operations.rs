@@ -31,7 +31,7 @@ pub enum Operation {
     AddProvider(CreateProviderRequest),
     UpdateProvider(String, UpdateProviderRequest),
     DeleteProvider(String),
-    AddAccount(CreateAccountRequest),
+    AddAccount(CreateAccountRequest, EnrollmentTarget),
     UpdateAccount(String, UpdateAccountRequest),
     DeleteAccount(String),
     Checkin(String),
@@ -395,7 +395,7 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
             Ok(())
         }
         Operation::AddProvider(request) => valid_provider(&request.name, &request.base_url),
-        Operation::AddAccount(request) => {
+        Operation::AddAccount(request, target) => {
             if request.name.trim().is_empty() {
                 return Err(OperationError::Invalid);
             }
@@ -404,10 +404,13 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
             let conn = open_reader(&path).map_err(|_| OperationError::Storage)?;
-            checkin_repo::get_provider_by_id(&conn, &request.provider_id)
+            let provider = checkin_repo::get_provider_by_id(&conn, &request.provider_id)
                 .map_err(|_| OperationError::Storage)?
-                .map(|_| ())
-                .ok_or(OperationError::Invalid)
+                .ok_or(OperationError::Invalid)?;
+            if EnrollmentTarget::capture(&provider) != *target {
+                return Err(OperationError::TargetsChanged);
+            }
+            Ok(())
         }
         _ => Ok(()),
     }
@@ -557,18 +560,17 @@ async fn execute(
             })?;
             Outcome::Deleted
         }
-        Operation::AddAccount(request) => {
-            providers
-                .get(&request.provider_id)
-                .map_err(|_| OperationError::Invalid)?;
+        Operation::AddAccount(request, target) => {
             let account = storage.scoped(|| {
                 storage.guard_crypto_initialization()?;
-                accounts.create(request).map_err(|error| match error {
-                    ccr_checkin::account_manager::AccountError::ProviderNotFound(_) => {
-                        OperationError::Invalid
-                    }
-                    _ => OperationError::Storage,
-                })
+                use ccr_checkin::account_manager::AccountError;
+                accounts
+                    .create_checked(request, |p| EnrollmentTarget::capture(p) == target)
+                    .map_err(|error| match error {
+                        AccountError::ProviderNotFound(_) => OperationError::Invalid,
+                        AccountError::ProviderChanged => OperationError::TargetsChanged,
+                        _ => OperationError::Storage,
+                    })
             })?;
             owner
                 .state

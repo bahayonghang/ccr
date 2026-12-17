@@ -134,9 +134,11 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) {
         self.scroll.set_offset(Default::default());
-        self.edit(EditorKind::Account(None), window, cx);
-        if let Some(editor) = &mut self.editor {
-            editor.provider = Some(provider);
+        if let Some(row) = self
+            .data()
+            .and_then(|s| s.providers.iter().find(|p| p.id == provider))
+        {
+            self.edit(EditorKind::AddAccount(row.target.clone()), window, cx);
         }
     }
 
