@@ -201,18 +201,20 @@ async fn checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys()
 async fn missing_balance_error_never_echoes_provider_field_names() {
     let site = Site::new().await;
     let client = site.client();
-    let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
-        let (method, stream) = site.receive().await;
-        assert_eq!(method, "GET");
-        reply(
-            stream,
-            r#"{"success":true,"data":{"session=private-key":1}}"#,
-        )
-        .await;
-    });
-    let error = result.unwrap_err().to_string();
-    assert!(error.contains("quota/used_quota/balance"));
-    assert!(!error.contains("private-key"));
+    for key in ["session=private-key", "WAF", "cookie"] {
+        let body = serde_json::json!({"success":true,"data":{(key):1}}).to_string();
+        let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+            let (method, stream) = site.receive().await;
+            assert_eq!(method, "GET");
+            reply(stream, &body).await;
+        });
+        let error = result.unwrap_err();
+        assert_eq!(error.error_code(), "api_error", "field: {key}");
+        let message = error.to_string();
+        assert!(message.contains("quota/used_quota/balance"));
+        assert!(!message.contains(key));
+        assert!(!message.contains("private-key"));
+    }
 }
 
 #[tokio::test]
