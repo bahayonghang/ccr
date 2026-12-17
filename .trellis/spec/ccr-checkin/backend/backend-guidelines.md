@@ -83,7 +83,9 @@ The optional `test-support` loopback service pins one custom provider after chec
 
 Select a single current attempt by account ID, record ID, exact time and outcome within its business day. A completed or unresolved attempt takes precedence over other failures. Recheck the selection under the account lock, after the read-only probe and inside the transaction before submission. A changed selection must not insert a new skipped attempt. Keep the recovery reference out of serialized execution results.
 
-Match the identity digest on receipts that carry one. A saved credential replacement may connect the original and new identities only for the reviewed credential failure. A historical ID without a digest still requires the selected snapshot and current attempt checks. Temporary failures allow a confirmed retry. Site challenges require a fresh verified review. Unresolved submissions allow only read-only reconciliation of the same row. Permission refusals never authorize a retry. See `checkin_service/execution_tests.rs` and the GPUI `recovery_tests.rs` fixtures.
+Check a receipt's identity digest before offering its credential editor, then revalidate the selected snapshot before decrypting credentials. A historical ID without a digest still requires the selected snapshot and current attempt checks. Keep saved replacements independent per account and attempt. A newer result, changed identity or new day invalidates the affected link.
+
+Temporary failures allow a confirmed retry. Site challenges require a fresh verified review. For cookie-only requests, match the original user digest when available and bind the user seen at review to the next probe. Reject a mismatch or missing user before recording a completion or submitting again. Unresolved submissions allow only read-only reconciliation of the same row. Permission refusals never authorize a retry. See `checkin_service/execution_tests.rs` and the GPUI `recovery_tests.rs` fixtures.
 
 ## Local scheduling policy and preview (#372)
 
