@@ -11,10 +11,23 @@ const BALANCE: &str = r#"{"success":true,"data":{"id":7,"quota":250000,"used_quo
 fn recovery_unknown_only_reads_status_and_never_duplicates_a_reward_or_alert(
     cx: &mut TestAppContext,
 ) {
+    unknown_user(cx, false);
+}
+
+#[gpui_kit::test]
+fn recovery_unknown_cookie_user_mismatch_or_omission_is_still_pending(cx: &mut TestAppContext) {
+    unknown_user(cx, true);
+}
+
+fn unknown_user(cx: &mut TestAppContext, cookie_only: bool) {
     use ccr_checkin::notifications::{Inbox, ResultKind};
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
     let (listener, db) = job_controls::balance_fixture(root.path());
+    if cookie_only {
+        db.execute("UPDATE checkin_accounts SET api_user=''", [])
+            .unwrap();
+    }
     let owner = RuntimeOwner::new().unwrap();
     let svc = services(&owner, root.path()).with_checkin_loopback_fixture();
     let mut notices = svc.subscribe_notifications();
@@ -39,13 +52,39 @@ fn recovery_unknown_only_reads_status_and_never_duplicates_a_reward_or_alert(
         .unwrap()
         .remove(0);
     assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
-    click(cx, "result-verify-measured");
-    click(cx, "checkin-entry-confirm");
-    reply(
-        expect_request(&listener, "GET /api/user/self "),
-        r#"{"success":true,"data":{"id":8,"check_in_today":true}}"#,
-    );
-    wait(cx, h, |w| w.try_find("result-verify-measured").is_some());
+    let mut answers = vec![r#"{"success":true,"data":{"id":8,"check_in_today":true}}"#];
+    if cookie_only {
+        answers.push(r#"{"success":true,"data":{"check_in_today":true}}"#);
+    }
+    for answer in answers {
+        click(cx, "result-verify-measured");
+        click(cx, "checkin-entry-confirm");
+        reply(expect_request(&listener, "GET /api/user/self "), answer);
+        wait(cx, h, |w| {
+            w.try_find("checkin-result-measured").is_some_and(|r| {
+                let label = r.label().unwrap();
+                label.contains("Needs confirmation") || label.contains("Skipped")
+            }) && w.try_find("overview-verify-measured").is_some()
+        });
+        let inbox = Inbox::read(&db).unwrap();
+        assert_eq!(inbox.events[0].items[0].result, ResultKind::Unconfirmed);
+        assert_eq!(
+            checkin_repo::get_today_records(&db, "measured")
+                .unwrap()
+                .len(),
+            1
+        );
+        cx.update_window(h, |_, w, _| {
+            assert!(w.try_find("result-verify-measured").is_some());
+            assert!(
+                w.find("checkin-result-measured")
+                    .label()
+                    .unwrap()
+                    .contains("Needs confirmation")
+            );
+        })
+        .unwrap();
+    }
     cx.update_window(h, |_, w, _| {
         assert!(w.try_find("overview-retry-measured").is_none());
         assert!(
@@ -74,7 +113,7 @@ fn recovery_unknown_only_reads_status_and_never_duplicates_a_reward_or_alert(
     assert_eq!(records[0].status, CheckinStatus::AlreadyCheckedIn);
     assert_eq!(records[0].reward, None);
     let inbox = Inbox::read(&db).unwrap();
-    assert_eq!(inbox.events.len(), 3);
+    assert_eq!(inbox.events.len(), if cookie_only { 4 } else { 3 });
     assert_eq!(inbox.events[0].items[0].result, ResultKind::Already);
     assert_eq!(inbox.events[1].items[0].result, ResultKind::Unconfirmed);
     assert!(!format!("{inbox:?}").contains("private-reply"));

@@ -322,7 +322,9 @@ impl CheckinService {
                 return Ok(receipt(failed));
             }
         };
-        if let Some(attempt) = recovery
+        // 待确认沿用原请求的核实规则。换号或缺失用户标识都不能把待确认改成跳过。
+        if !resolving
+            && let Some(attempt) = recovery
             && matches!(credentials, token::ExecutionAuth::Cookies(_))
             && !attempt.permits_cookie_probe(
                 &identity,
