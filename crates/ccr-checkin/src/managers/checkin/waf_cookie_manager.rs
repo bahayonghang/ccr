@@ -75,6 +75,8 @@ impl WafCookieManager {
             .with_connection(|conn| checkin_repo::get_valid_waf_cookies(conn, provider_id))?;
 
         match cookies_json {
+            // 先检查原串，避免同名键覆盖误填的凭据。
+            Some(json) if crate::access::contains_token(&json) => Ok(None),
             Some(json) => {
                 let cookies: HashMap<String, String> = serde_json::from_str(&json)
                     .map_err(|e| WafCookieError::ParseError(e.to_string()))?;
@@ -384,6 +386,26 @@ mod tests {
             cache.get_valid(&cf).unwrap().unwrap()["cf_clearance"],
             "test"
         );
+    }
+
+    #[test]
+    fn legacy_cache_ignores_an_escaped_token_before_a_duplicate_clearance() {
+        let pool = database::create_memory_pool().unwrap();
+        let cache = WafCookieManager::with_db(database::DbAccess::Pool(pool.clone()));
+        let json = format!(
+            r#"{{"cf_clearance":"\u006eap_{}","cf_clearance":"ordinary"}}"#,
+            "x".repeat(43)
+        );
+        for key in ["site", "cf-site"] {
+            {
+                let conn = pool.get().unwrap();
+                conn.execute_batch(CREATE_TABLES_SQL).unwrap();
+                let now = Utc::now();
+                checkin_repo::upsert_waf_cookies(&conn, key, &json, now, now + Duration::hours(1))
+                    .unwrap();
+            }
+            assert!(cache.get_valid(key).unwrap().is_none());
+        }
     }
 
     #[test]

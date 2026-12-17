@@ -204,6 +204,9 @@ pub(super) async fn execute_extended(
             if !provider.available() || EnrollmentTarget::capture(&entry) != provider {
                 return Err(OperationError::TargetsChanged);
             }
+            if ccr_checkin::access::contains_token(cookies.expose()) {
+                return Err(OperationError::Invalid);
+            }
             let values: std::collections::HashMap<String, String> =
                 serde_json::from_str(cookies.expose()).map_err(|_| OperationError::Invalid)?;
             if values.is_empty() {

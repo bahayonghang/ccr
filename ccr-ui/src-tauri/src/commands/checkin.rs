@@ -1026,25 +1026,7 @@ pub async fn add_waf_cookie(
     cookie: String,
 ) -> Result<Value, String> {
     check_display_id(&provider_id)?;
-    // Parse cookie string into a HashMap
-    let mut cookies: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-
-    // Try JSON first
-    if let Ok(parsed) = serde_json::from_str::<std::collections::HashMap<String, String>>(&cookie) {
-        cookies = parsed;
-    } else {
-        // Parse as key=value; pairs
-        for pair in cookie.split(';') {
-            let pair = pair.trim();
-            if let Some((k, v)) = pair.split_once('=') {
-                cookies.insert(k.trim().to_string(), v.trim().to_string());
-            }
-        }
-    }
-
-    if cookies.is_empty() {
-        return Err("No valid cookies provided".to_string());
-    }
+    let cookies = parse_waf_cookies(&cookie)?;
 
     run_blocking(move || {
         let waf_manager = WafCookieManager::new();
@@ -1059,6 +1041,18 @@ pub async fn add_waf_cookie(
         }))
     })
     .await
+}
+
+fn parse_waf_cookies(cookie: &str) -> Result<HashMap<String, String>, String> {
+    if contains_token(cookie) {
+        return Err("No valid cookies provided".into());
+    }
+    let cookies: HashMap<String, String> = serde_json::from_str(cookie)
+        .unwrap_or_else(|_| WafCookieManager::parse_cookie_pairs(cookie));
+    if cookies.is_empty() {
+        return Err("No valid cookies provided".into());
+    }
+    Ok(cookies)
 }
 
 #[ccr_tauri_command_macros::command]
@@ -1260,6 +1254,20 @@ fn dashboard_for_display(mut dashboard: CheckinAccountDashboardResponse) -> Resu
 mod tests {
     use super::*;
     use ccr_checkin::core::error::CheckinServiceError;
+
+    #[test]
+    fn waf_input_cannot_hide_a_token_behind_a_duplicate_key() {
+        let suffix = "x".repeat(43);
+        for raw in [
+            format!(r#"{{"cf_clearance":"nap\u005f{suffix}","cf_clearance":"ordinary"}}"#),
+            format!("cf_clearance=nap_{suffix}; cf_clearance=ordinary"),
+        ] {
+            assert!(!parse_waf_cookies(&raw).unwrap_err().contains(&suffix));
+        }
+        for raw in [r#"{"cf_clearance":"ordinary"}"#, "cf_clearance=ordinary"] {
+            assert_eq!(parse_waf_cookies(raw).unwrap()["cf_clearance"], "ordinary");
+        }
+    }
 
     #[test]
     fn balance_stats_only_total_dollars_and_distinguish_zero_from_no_dollars() {

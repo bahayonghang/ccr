@@ -887,6 +887,12 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
             provider: EnrollmentTarget::capture(&site),
             cookies: Secret::new(format!(r#"{{"cf_clearance":"{misplaced}"}}"#)),
         },
+        ExtendedCommand::WafSave {
+            provider: EnrollmentTarget::capture(&site),
+            cookies: Secret::new(format!(
+                r#"{{"cf_clearance":"{misplaced}","cf_clearance":"safe"}}"#
+            )),
+        },
         ExtendedCommand::CdkCredentials {
             target: EnrollmentTarget::capture(&site),
             account: credential_target(&services, &id),
