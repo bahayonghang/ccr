@@ -4,6 +4,8 @@ use ccr_app::runtime::{Platform, RuntimeOwner};
 use ccr_checkin::BalanceManager;
 use ccr_core::Secret;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[path = "balance_tests.rs"]
+mod balance_tests;
 #[path = "compat_tests.rs"]
 mod compat_tests;
 #[path = "job_tests.rs"]

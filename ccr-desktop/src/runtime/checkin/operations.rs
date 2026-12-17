@@ -33,6 +33,7 @@ use tokio::sync::watch;
 pub enum Operation {
     Manage,
     Job(AccountJob),
+    BalancePolicy(ccr_checkin::balance_policy::ThresholdEdit),
     Extended(ExtendedCommand),
     AddBuiltin(String),
     AddProvider(CreateProviderRequest),
@@ -740,6 +741,10 @@ async fn execute(
     let accounts = storage.accounts();
     let outcome = match operation {
         Operation::Manage => Outcome::Loaded,
+        Operation::BalancePolicy(edit) => {
+            edit.save(&storage.db)?;
+            Outcome::Saved
+        }
         Operation::Job(job) => {
             let report = jobs::run_job(storage, source, owner, job).await;
             owner

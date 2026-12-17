@@ -1,6 +1,7 @@
 // Checkin Repository - SQLite data access layer for checkin module
 // Replaces JSON file storage for providers, accounts, records, and balances
 
+pub mod balance_policy;
 pub mod overview;
 
 use super::checkin_history::AttemptStatus;

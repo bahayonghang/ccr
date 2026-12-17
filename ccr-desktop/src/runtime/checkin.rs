@@ -152,6 +152,7 @@ pub struct CheckinProviderRow {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckinData {
+    pub balance_policy: ccr_checkin::balance_policy::Policy,
     pub accounts: Vec<CheckinAccountRow>,
     pub providers: Vec<CheckinProviderRow>,
     pub balances: SavedBalances,
@@ -268,6 +269,7 @@ fn project_data(
         })
         .collect();
     CheckinData {
+        balance_policy: Default::default(),
         accounts,
         providers,
         balances: summary,
@@ -287,10 +289,19 @@ fn read_connection(
     let overview =
         Overview::read(&tx, now, &accounts, &providers).map_err(|_| CheckinError::Storage)?;
     let balances = overview.latest_balance_states();
+    let policy = ccr_checkin::balance_policy::Policy::read(
+        &tx,
+        now.to_utc(),
+        &accounts,
+        &providers,
+        &balances,
+    )
+    .map_err(|_| CheckinError::Storage)?;
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
     tx.commit().map_err(|_| CheckinError::Storage)?;
     let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
     data.overview = std::sync::Arc::new(overview);
+    data.balance_policy = policy;
     let providers: HashMap<_, _> = data.providers.iter().map(|site| (&site.id, site)).collect();
     for account in &mut data.accounts {
         use ccr_checkin::record_manager::AccountDay;

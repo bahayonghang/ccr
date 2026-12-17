@@ -112,6 +112,7 @@ impl BalanceManager {
                     .ok_or(rusqlite::Error::QueryReturnedNoRows)?,
             };
             checkin_repo::insert_balance(tx, snapshot)?;
+            super::balance_policy::observe(tx, &account, snapshot)?;
             account.last_balance_check_at = Some(snapshot.recorded_at);
             if !checkin_repo::update_account(tx, &account)? {
                 return Err(rusqlite::Error::QueryReturnedNoRows.into());

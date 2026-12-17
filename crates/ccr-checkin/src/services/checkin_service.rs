@@ -1176,7 +1176,8 @@ impl CheckinService {
     pub async fn query_balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
         let balance_manager = BalanceManager::with_db(self.db.clone());
         let (account, provider) = self.request_target(account_id)?;
-        if !provider.enabled
+        if !account.enabled
+            || !provider.enabled
             || !crate::protocol::ProviderCapabilities::inspect(&provider)
                 .balance
                 .available()
@@ -1316,6 +1317,24 @@ impl CheckinService {
             ));
         }
 
+        // 兼容协议默认以美元计。显式单位必须可识别且内外一致，不能把未知币种当美元。
+        let mut currency = None;
+        for raw in [data["data"].get("currency"), data.get("currency")]
+            .into_iter()
+            .flatten()
+        {
+            let unit = raw
+                .as_str()
+                .and_then(crate::overview::known_unit)
+                .ok_or_else(|| CheckinServiceError::Api("Unrecognized balance unit".into()))?;
+            if currency
+                .replace(unit)
+                .is_some_and(|previous| previous != unit)
+            {
+                return Err(CheckinServiceError::Api("Conflicting balance units".into()));
+            }
+        }
+        let currency = currency.unwrap_or("USD");
         let quota_bytes = data["data"]["quota"]
             .as_f64()
             .or_else(|| data["quota"].as_f64());
@@ -1325,6 +1344,11 @@ impl CheckinService {
             .or_else(|| data["used_quota"].as_f64());
 
         if let (Some(quota), Some(used_quota)) = (quota_bytes, used_quota_bytes) {
+            if currency != "USD" {
+                return Err(CheckinServiceError::Api(
+                    "Unsupported quota conversion".into(),
+                ));
+            }
             // quota 和 used_quota 是 token 数量，转换为金额 (500000 tokens = $1)
             let quota_rate = 500000.0;
             let current_balance = (quota / quota_rate * 100.0).round() / 100.0;
@@ -1362,7 +1386,7 @@ impl CheckinService {
                 total_quota = balance,
                 used_quota = 0.0,
                 remaining_quota = balance,
-                currency = "USD",
+                currency,
                 "余额响应已解析为 balance 形式"
             );
 
@@ -1371,7 +1395,7 @@ impl CheckinService {
                 balance,
                 0.0,
                 balance,
-                "USD".to_string(),
+                currency.to_owned(),
             ));
         }
 
