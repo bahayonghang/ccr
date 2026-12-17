@@ -74,7 +74,7 @@ trait Tray {
 
 trait Startup: Send + Sync {
     fn read(&self) -> Status;
-    fn write(&self, enable: bool) -> bool;
+    fn compare_exchange(&self, previous: Status, enable: bool) -> Result<(), Status>;
 }
 
 fn register(startup: &dyn Startup, desired: Option<bool>) -> Status {
@@ -87,10 +87,13 @@ fn register(startup: &dyn Startup, desired: Option<bool>) -> Status {
         return current;
     }
     // 不覆盖其他版本或其他程序的值；只有写后复核一致才报告成功。
-    if startup.write(enable) && startup.read() == expected {
-        expected
-    } else {
-        Status::Failed
+    if let Err(actual) = startup.compare_exchange(current, enable) {
+        return actual;
+    }
+    match startup.read() {
+        status if status == expected => expected,
+        Status::Conflict => Status::Conflict,
+        _ => Status::Failed,
     }
 }
 
@@ -131,11 +134,11 @@ impl Lifecycle {
         };
         #[cfg(windows)]
         if !services.is_fixture() {
+            state.startup = Some(Arc::new(windows::RunKey));
             let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
             if let Some(native) = windows::NativeTray::new(window, send) {
                 state.tray = Some(Box::new(native));
                 state.tray_status = Status::Off;
-                state.startup = Some(Arc::new(windows::RunKey));
                 state._events = Some(cx.spawn_in(window, async move |weak, cx| {
                     while let Some(event) = events.recv().await {
                         if weak

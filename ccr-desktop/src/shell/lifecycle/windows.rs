@@ -1,17 +1,15 @@
 //! Windows tray and per-user login registration. No shell commands or services.
-use super::{Event, Startup, Status, Tray};
+use super::{Event, Tray};
 use ::windows::{
     Win32::{
-        Foundation::{
-            ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
-        },
-        System::{LibraryLoader::GetModuleHandleW, Registry::*},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::{PCWSTR, w},
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{cell::RefCell, collections::HashMap, os::windows::ffi::OsStrExt};
+use std::{cell::RefCell, collections::HashMap};
 use tokio::sync::mpsc::UnboundedSender;
 
 const TRAY_ID: usize = 0x4343;
@@ -256,71 +254,7 @@ impl Drop for NativeTray {
     }
 }
 
-const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const VALUE: PCWSTR = w!("io.github.ccr.gpui");
-pub(super) struct RunKey;
-
-fn command() -> Option<Vec<u16>> {
-    let path = std::env::current_exe().ok()?;
-    let command = "\""
-        .encode_utf16()
-        .chain(path.as_os_str().encode_wide())
-        .chain("\" --autostart\0".encode_utf16())
-        .collect::<Vec<_>>();
-    (command.len() <= 260).then_some(command)
-}
-
-impl Startup for RunKey {
-    fn read(&self) -> Status {
-        let Some(expected) = command() else {
-            return Status::Failed;
-        };
-        let mut data = [0_u16; 261];
-        let mut bytes = size_of_val(&data) as u32;
-        // 仅读取当前用户的单个专属值，严格核对类型、参数、长度和路径，不输出真实路径。
-        let result = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                RUN,
-                VALUE,
-                RRF_RT_REG_SZ | RRF_NOEXPAND,
-                None,
-                Some(data.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            )
-        };
-        match result {
-            ERROR_FILE_NOT_FOUND => Status::Off,
-            ERROR_SUCCESS
-                if bytes as usize == expected.len() * 2 && data[..expected.len()] == expected =>
-            {
-                Status::On
-            }
-            ERROR_SUCCESS => Status::Conflict,
-            _ => Status::Failed,
-        }
-    }
-    fn write(&self, enable: bool) -> bool {
-        let Some(value) = command() else {
-            return false;
-        };
-        // 不获取管理员权限，也不修改用户在启动应用列表中的批准策略。
-        unsafe {
-            if enable {
-                RegSetKeyValueW(
-                    HKEY_CURRENT_USER,
-                    RUN,
-                    VALUE,
-                    REG_SZ.0,
-                    Some(value.as_ptr().cast()),
-                    (value.len() * 2) as u32,
-                ) == ERROR_SUCCESS
-            } else {
-                RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, VALUE) == ERROR_SUCCESS
-            }
-        }
-    }
-}
-
 mod instance;
+mod startup;
 pub(crate) use instance::Instance;
+pub(super) use startup::RunKey;

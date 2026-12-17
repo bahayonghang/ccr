@@ -14,17 +14,27 @@ struct Login {
     status: Mutex<Status>,
     writes: Mutex<Vec<bool>>,
     apply: bool,
+    takeover: bool,
 }
 impl Startup for Login {
     fn read(&self) -> Status {
-        *self.status.lock().unwrap()
+        let mut status = self.status.lock().unwrap();
+        let seen = *status;
+        if self.takeover {
+            *status = Status::Conflict;
+        }
+        seen
     }
-    fn write(&self, enable: bool) -> bool {
+    fn compare_exchange(&self, previous: Status, enable: bool) -> Result<(), Status> {
+        let mut status = self.status.lock().unwrap();
+        if *status != previous {
+            return Err(*status);
+        }
         self.writes.lock().unwrap().push(enable);
         if self.apply {
-            *self.status.lock().unwrap() = if enable { Status::On } else { Status::Off };
+            *status = if enable { Status::On } else { Status::Off };
         }
-        true
+        Ok(())
     }
 }
 impl Login {
@@ -33,6 +43,7 @@ impl Login {
             status: Mutex::new(Status::Off),
             writes: Mutex::new(vec![]),
             apply,
+            takeover: false,
         }
     }
 }
@@ -73,6 +84,19 @@ fn login_and_local_launch_modes_share_one_slot_in_either_order() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn intervening_registration_survives_both_enable_and_disable() {
+    for (current, desired) in [(Status::Off, true), (Status::On, false)] {
+        let backend = Login {
+            takeover: true,
+            status: Mutex::new(current),
+            ..Login::new(true)
+        };
+        assert_eq!(register(&backend, Some(desired)), Status::Conflict);
+        assert!(backend.writes.lock().unwrap().is_empty());
+    }
 }
 
 #[test]
