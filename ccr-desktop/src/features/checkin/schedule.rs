@@ -3,11 +3,13 @@ use super::*;
 use crate::shell::badge;
 use ccr_checkin::schedule::{Exclusion, Policy, Preview, Rule};
 use chrono::{DateTime, Local, Utc};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Div,
     component::{ActiveTheme, Icon, IconName},
 };
 
+mod controls;
 mod editor;
 pub(super) use editor::Draft;
 
@@ -122,6 +124,16 @@ fn identity(row: &CheckinAccountRow, cx: &App) -> String {
 
 fn exclusion(cx: &App, why: Exclusion) -> (IconName, &'static str) {
     let reason = match why {
+        Exclusion::AnotherClient => text(
+            cx,
+            "Another client held the account. Reload to check its result.",
+            "其他客户端曾占用此账户，可重新读取结果。",
+        ),
+        Exclusion::Unrecorded => text(
+            cx,
+            "No result saved. Automatic retry paused.",
+            "结果未保存，已暂停自动重试。",
+        ),
         Exclusion::Status(day) => return (status::icon(day), status::label(day, cx)),
         Exclusion::GlobalOff => text(cx, "Global off", "全局关闭"),
         Exclusion::AccountOff => text(cx, "Account off", "账户关闭"),
@@ -223,9 +235,11 @@ impl CheckinView {
             None,
             cx,
         ));
+        let paused = global.enabled && self.operation.schedule_paused && !editing;
         let mut slots = Vec::new();
         for (index, row) in self.rows().iter().enumerate() {
             let (icon, reason) = match plan.slot(&row.id) {
+                Ok(_) if paused => (IconName::Info, text(cx, "Paused", "已暂停").into()),
                 Ok(at) => {
                     slots.push(at);
                     (IconName::Info, timing(cx, plan.now, at))
@@ -270,7 +284,13 @@ impl CheckinView {
                 "尚无账户，可在总览添加。",
             ));
         }
-        let state = if global.enabled {
+        let state = if paused {
+            text(
+                cx,
+                "Paused until resumed or restarted",
+                "已暂停，恢复或重启后继续",
+            )
+        } else if global.enabled {
             text(cx, "Global on", "全局开启")
         } else {
             text(cx, "Global off", "全局关闭")
@@ -280,15 +300,32 @@ impl CheckinView {
             .min()
             .map(|at| timing(cx, plan.now, *at))
             .unwrap_or_else(|| text(cx, "No eligible accounts", "无参与账户").into());
-        let summary = format!(
-            "{state} · {} {} · {} {next} · {} · {} {}",
+        let last = plan
+            .recent
+            .first()
+            .map(|attempt| self.attempt(attempt, cx))
+            .unwrap_or_else(|| text(cx, "No automatic runs", "暂无自动执行结果").into());
+        let next = if paused {
+            text(cx, "Paused", "已暂停").to_string()
+        } else {
+            next
+        };
+        let mut summary = format!(
+            "{state} · {} {} · {} {next} · {} {last} · {} {}",
             slots.len(),
             text(cx, "participating", "个账户参与"),
             text(cx, "Next", "下次计划"),
-            text(cx, "No automatic runs", "暂无自动执行结果"),
+            text(cx, "Last saved", "上次保存的结果"),
             text(cx, "As of", "读取于"),
             plan.now.format("%H:%M %:z")
         );
+        if plan.unrecorded_count() > 0 {
+            summary.push_str(&format!(
+                " · {} {}",
+                plan.unrecorded_count(),
+                text(cx, "without a saved result", "个账户结果未保存")
+            ));
+        }
         let wide = window.viewport_size().width >= px(1150.);
         let columns = if wide {
             div()
@@ -310,6 +347,28 @@ impl CheckinView {
                 IconName::Info,
                 summary,
             ))
+            .when(!editing, |view| view.child(self.run_controls(plan, cx)))
             .child(columns.gap(px(theme::SECTION_GAP)))
+            .when(!editing && !plan.recent.is_empty(), |view| {
+                let mut history = surface(cx).child(badge::section_heading(
+                    text(
+                        cx,
+                        "Recent automatic attempts · up to 20",
+                        "自动执行历史 · 最近 20 条",
+                    ),
+                    None,
+                    cx,
+                ));
+                for (index, attempt) in plan.recent.iter().enumerate() {
+                    history = history.child(readable(
+                        cx,
+                        None,
+                        format!("schedule-attempt-{index}"),
+                        status::icon(attempt.result),
+                        self.attempt(attempt, cx),
+                    ));
+                }
+                view.child(history)
+            })
     }
 }

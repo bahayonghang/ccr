@@ -1,5 +1,5 @@
 //! Fixed New API routes for scoped personal access tokens (v1.0.0-rc.52).
-use super::evidence::response_levels;
+use super::evidence::{Refusal, refusal, response_levels};
 use super::*;
 use crate::{CheckinAccount, access};
 use ccr_core::Secret;
@@ -252,8 +252,18 @@ impl Session {
             if matches!(route, Route::Submit) {
                 return Err(route.unknown());
             }
-            identity_challenge(status, body)?;
-            return Err(denied("temporary", "Site temporarily unavailable."));
+            let json = serde_json::from_str(body).unwrap_or_else(|_| Value::String(body.into()));
+            return Err(match refusal(&json) {
+                Some(Refusal::Verification) => {
+                    denied("cf_blocked", "Complete verification on the site.")
+                }
+                Some(Refusal::Credentials) => invalid(),
+                Some(Refusal::Denied) => denied("api_error", "The site declined this operation."),
+                None => {
+                    identity_challenge(status, body)?;
+                    denied("temporary", "Site temporarily unavailable.")
+                }
+            });
         }
         let Ok(mut json) = serde_json::from_str::<Value>(body) else {
             identity_challenge(status, body)?;
@@ -294,8 +304,13 @@ impl Session {
             }
         }
         let signals = evidence(status, &json, false);
-        let challenge = turnstile_challenge(&json);
-        if json["success"] == false && matches!(signals, Evidence::Credentials | Evidence::Denied) {
+        let challenge = refusal(&json) == Some(Refusal::Verification);
+        if json["success"] == false
+            && matches!(
+                signals,
+                Evidence::Credentials | Evidence::Denied | Evidence::Verification
+            )
+        {
             if response_levels(&json).into_iter().any(|object| {
                 object.get("quota_awarded").is_some() || object.get("checkin_date").is_some()
             }) || (challenge && (scope || credentials))

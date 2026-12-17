@@ -6,6 +6,7 @@ mod crypto_guard;
 mod human;
 mod jobs;
 mod sampling;
+mod scheduler;
 #[path = "transfer.rs"]
 mod transfer;
 pub use credentials::{AccountCredentials, Enrollment};
@@ -65,6 +66,7 @@ pub struct AccountReview {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationError {
+    TooManyTargets,
     Storage,
     Incompatible,
     BackupFailed,
@@ -158,8 +160,11 @@ pub struct OperationState {
     pub busy: bool,
     background: bool,
     pub foreground_revision: u64,
+    pub background_revision: u64,
+    pub schedule_paused: bool,
     pub last_job: Option<Arc<JobReport>>,
     pub background_job: Option<Arc<JobReport>>,
+    other_background_job: Option<Arc<JobReport>>,
     pub environment: Option<EnvironmentId>,
     pub result: Option<Result<Outcome, OperationError>>,
     pub created_account: Option<String>,
@@ -170,6 +175,14 @@ pub struct OperationState {
 impl OperationState {
     fn store_job(&mut self, report: JobReport) {
         let slot = if self.background {
+            // 两类计时器各保留最新一批。进度更新只替换同源回执。
+            if self
+                .background_job
+                .as_ref()
+                .is_some_and(|old| old.action != report.action)
+            {
+                self.other_background_job = self.background_job.take();
+            }
             &mut self.background_job
         } else {
             &mut self.last_job
@@ -181,12 +194,22 @@ impl OperationState {
         self.busy && !self.background
     }
 
-    pub(crate) fn background_job_running(&self) -> bool {
-        self.background
-            && self
+    pub(crate) fn report(&self, background: Option<JobAction>) -> Option<&Arc<JobReport>> {
+        match background {
+            None => self.last_job.as_ref(),
+            Some(action) => self
                 .background_job
-                .as_ref()
-                .is_some_and(|report| report.counts().completed < report.items.len())
+                .iter()
+                .chain(&self.other_background_job)
+                .find(|r| r.action == action),
+        }
+    }
+
+    pub(crate) fn running_background_action(&self) -> Option<JobAction> {
+        self.background_job
+            .as_ref()
+            .filter(|r| self.background && r.counts().completed < r.items.len())
+            .map(|r| r.action)
     }
 
     /// Observations only apply to the exact provider revision used for the request.
@@ -198,6 +221,8 @@ impl OperationState {
     }
 }
 pub struct CheckinOperations {
+    dispatched: Mutex<ccr_checkin::schedule::DispatchHistory>,
+    schedule_changes: watch::Sender<()>,
     plan_changes: watch::Sender<()>,
     state: Mutex<OperationState>,
     updates: watch::Sender<Arc<OperationState>>,
@@ -212,6 +237,8 @@ pub struct CheckinOperations {
 impl Default for CheckinOperations {
     fn default() -> Self {
         Self {
+            dispatched: Mutex::default(),
+            schedule_changes: watch::channel(()).0,
             plan_changes: watch::channel(()).0,
             state: Mutex::new(OperationState::default()),
             updates: watch::channel(Arc::new(OperationState::default())).0,
@@ -486,8 +513,12 @@ impl CheckinOperations {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.busy = false;
-        if !state.background {
+        if state.background {
+            // 空的余额采样周期也会推进下次时间，但没有逐项回执。
+            state.background_revision += 1;
+        } else {
             state.foreground_revision += 1;
+            self.schedule_changes.send_replace(());
             state.result = Some(result);
             if snapshot.is_some() {
                 state.snapshot = snapshot;
@@ -589,6 +620,8 @@ impl Services {
         let environment = key.environment.clone();
         let source = self.source.clone();
         let monitoring = self.monitoring.clone();
+        #[cfg(test)]
+        let now = Some(self.checkin_now());
         let task = self
             .executor
             .job(key, move |cancel, _| {
@@ -598,6 +631,10 @@ impl Services {
                 let owner = &pending.owner;
                 if let Operation::Job(job) = &mut operation {
                     job.stop = cancel;
+                    #[cfg(test)]
+                    if let Some(d) = job.schedule.as_mut() {
+                        d.clock = now;
+                    }
                 }
                 let (outcome, snapshot) = owner.run_operation(&source, operation);
                 monitoring.terminal(
@@ -967,7 +1004,24 @@ async fn execute(
             if let Some(due) = &job.periodic {
                 job.periodic = Some(due.claim(&storage.db, owner.balance_now())?);
             }
+            let dispatch = job.schedule.clone();
+            if let Some(plan) = &dispatch {
+                let seen = owner
+                    .dispatched
+                    .lock()
+                    .map_err(|_| OperationError::Storage)?;
+                if plan.permits.values().any(|current| seen.contains(current)) {
+                    return Err(OperationError::TargetsChanged);
+                }
+            }
             let report = jobs::run_job(storage, source, owner, job).await;
+            if let Some(dispatch) = dispatch {
+                let mut history = owner
+                    .dispatched
+                    .lock()
+                    .map_err(|_| OperationError::Storage)?;
+                dispatch.record(&report, &mut history);
+            }
             owner
                 .state
                 .lock()

@@ -135,6 +135,21 @@ pub struct AccountBatch<'a> {
 }
 
 impl AccountManager {
+    /// Record a failed scheduled follow-up only for the admitted account and its own receipt.
+    pub fn record_refresh_failure(
+        &self,
+        identity: &AccountIdentity,
+        attempt: &crate::services::checkin_service::BalanceIdentity,
+    ) -> Result<()> {
+        let record = attempt.completion.as_ref().ok_or(AccountError::Changed)?;
+        with_writer(&self.db, |tx| {
+            identity.checked(tx, &record.account_id)?;
+            checkin_repo::schedule::mark_refresh_failed(tx, record)?;
+            identity.checked(tx, &record.account_id)?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn admitted_account(
         &self,
         id: &str,
@@ -152,12 +167,12 @@ impl AccountManager {
         site_user: Option<&str>,
         pending: &mut crate::CheckinRecord,
         start: chrono::DateTime<Utc>,
-        current_in_day: impl FnOnce() -> Option<chrono::DateTime<Utc>>,
+        current_in_day: impl FnOnce(&rusqlite::Connection) -> Option<chrono::DateTime<Utc>>,
     ) -> Result<()> {
         with_writer(&self.db, |tx| {
             let account = identity.checked(tx, &pending.account_id)?;
             verified_key(&self.checkin_dir, std::slice::from_ref(&account))?;
-            let now = current_in_day().ok_or(AccountError::Changed)?;
+            let now = current_in_day(tx).ok_or(AccountError::Changed)?;
             if crate::record_manager::submission_gate(tx, &account.id, start, now)?
                 != crate::record_manager::SubmissionGate::Ready
             {

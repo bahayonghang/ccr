@@ -85,6 +85,11 @@ pub(super) fn feedback(
 
 pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
     match value {
+        OperationError::TooManyTargets => text(
+            cx,
+            "Run now supports up to 1,000 accounts. Reduce the participating accounts.",
+            "立即执行最多支持 1000 个账户，请减少参与账户。",
+        ),
         OperationError::TargetsChanged => text(
             cx,
             "The accounts or providers changed. Review the targets again.",
@@ -286,25 +291,29 @@ impl CheckinView {
         }
         let mut updates = self.services.observe_checkin();
         self.operation = updates.borrow_and_update().clone();
-        if self.operation.background_job_running() {
-            self.job_panel.select_report(true);
+        if let Some(action) = self.operation.running_background_action() {
+            self.job_panel.select_report(Some(action));
         }
-        let mut consumed = self.operation.foreground_revision;
+        // 切页和打开工具会同步操作状态。只有观察者真正处理完成事件后才能推进这两个版本。
+        let mut foreground_seen = self.operation.foreground_revision;
+        let mut background_seen = self.operation.background_revision;
         self.observation = Some(cx.spawn(async move |weak, cx| {
             while updates.changed().await.is_ok() {
                 let state = updates.borrow_and_update().clone();
                 if weak
                     .update(cx, |this, cx| {
-                        let refresh = !state.busy;
+                        let foreground = foreground_seen != state.foreground_revision;
+                        let refresh = foreground || background_seen != state.background_revision;
+                        background_seen = state.background_revision;
                         // 每轮只自动切换一次，后续进度不能打断用户查阅另一份回执。
-                        if state.background_job_running()
-                            && !this.operation.background_job_running()
+                        if let Some(action) = state.running_background_action()
+                            && this.operation.running_background_action() != Some(action)
                         {
-                            this.job_panel.select_report(true);
+                            this.job_panel.select_report(Some(action));
                         }
                         // watch 可合并多次更新。只消费一次前台回执，后台进度不能重复关闭编辑器。
-                        if consumed != state.foreground_revision {
-                            consumed = state.foreground_revision;
+                        if foreground {
+                            foreground_seen = state.foreground_revision;
                             this.record_first_checkin(&state);
                             if this.enrolling() {
                                 this.finish_enrollment(&state);

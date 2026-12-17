@@ -45,6 +45,19 @@ transaction. Reject malformed rows, triggers and ignored writes. Verify the
 document before commit. The policy belongs only to this local database and
 is separate from exported credentials, account extensions and attempt history.
 
+For scheduled check-ins (#373), prefix the random attempt nonce with
+`checkin_repo::schedule::ATTEMPT_PREFIX` before binding it to the site user and
+timestamp. Preserve the ID across provisional submission and resolution.
+Read recent automatic attempts from the same ledger, filtering out future
+rows and reused identities. Keep provider messages and credentials out of this
+projection. The retry budget comes from all actual daily attempts, independent
+of the recent history display limit. Project only allowlisted reason codes.
+After a scheduled completion, a failed balance follow-up may set an empty
+`error_code` to `balance_refresh_failed` for the same admitted identity,
+record ID, timestamp and status. Compare every original receipt field
+including nullable reward, message and balance values before the update
+and again after triggers run. Roll back the marker on any mismatch.
+
 ## Database Patterns
 
 Use `rusqlite` and `r2d2_sqlite` through `DbPool`. Pool construction and PRAGMAs (`WAL`, `busy_timeout`, `foreign_keys`, ...) are owned by `ccr_core::core::sqlite` — the single SQLite seam for the whole workspace; `ccr_db::database` re-exports `DbPool`/`DbConnection`/`PoolConfig` from it and adds the `DbError` boundary. Do not add another pool factory or a forwarding `pool` submodule.

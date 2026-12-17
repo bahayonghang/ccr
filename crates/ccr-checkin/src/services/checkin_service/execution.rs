@@ -51,7 +51,36 @@ fn acquire(directory: &std::path::Path, id: &str) -> Result<Option<File>> {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct ScheduleGate {
+    permit: crate::schedule::Permit,
+    active: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
 impl CheckinService {
+    /// Require the reviewed schedule to remain valid through preflight and submission.
+    pub fn with_schedule(
+        mut self,
+        permit: crate::schedule::Permit,
+        active: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.schedule = Some(ScheduleGate {
+            permit,
+            active: std::sync::Arc::new(active),
+        });
+        self
+    }
+
+    pub(super) fn authorized(&self, id: &str, follow_up: bool) -> Result<bool> {
+        let Some(gate) = &self.schedule else {
+            return Ok(true);
+        };
+        Ok(self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            Ok(gate.permit.current(&tx, id, self.clock.now(), follow_up)? && (gate.active)())
+        })?)
+    }
+
     /// Inject a deterministic clock and an optional verified UTC reset for a pinned fixture.
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_fixture_day(
@@ -106,7 +135,7 @@ impl CheckinService {
         on_submission: impl FnOnce(),
         balance_identity: &mut BalanceIdentity,
     ) -> Result<CheckinExecutionResult> {
-        balance_identity.0 = None;
+        *balance_identity = BalanceIdentity::default();
         let (account, provider) = self.request_target(account_id)?;
         let accounts = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let identity = AccountIdentity::capture(&account, Some(&provider));
@@ -160,6 +189,13 @@ impl CheckinService {
                 "in_progress".into(),
             )));
         };
+        if !self.authorized(account_id, false)? {
+            return Ok(receipt(CheckinRecord::skipped(
+                account.id.clone(),
+                None,
+                "policy_changed".into(),
+            )));
+        }
         let gate = self.db.with_connection(|conn| {
             submission_gate(conn, account_id, start, now.with_timezone(&Utc))
         })?;
@@ -180,6 +216,12 @@ impl CheckinService {
             "签到结果待确认，请到站点核实".into(),
             Some("result_unknown".into()),
         );
+        if self.schedule.is_some() {
+            pending.id.insert_str(
+                0,
+                ccr_db::database::repositories::checkin_repo::schedule::ATTEMPT_PREFIX,
+            );
+        }
         let resolving = if let SubmissionGate::Pending { id, at } = gate {
             if !identity.owns_attempt(&id, at) {
                 return Ok(receipt(pending));
@@ -219,11 +261,12 @@ impl CheckinService {
                     Some(error.error_code().into()),
                 );
                 failed.checked_in_at = submitted.to_utc();
+                failed.id.clone_from(&pending.id);
                 save(&failed, false)?;
                 return Ok(receipt(failed));
             }
         };
-        balance_identity.0 = probe.as_ref().and_then(|p| p.site_user.clone());
+        balance_identity.user = probe.as_ref().and_then(|p| p.site_user.clone());
         let confirms = |p: &UserInfoProbe, pending: &CheckinRecord| {
             p.checked_in_today == Some(true)
                 && (credentials.has_api_user()
@@ -246,6 +289,9 @@ impl CheckinService {
                 }
                 return Err(error);
             }
+            if self.schedule.is_some() {
+                balance_identity.completion = Some(record.clone());
+            }
             return Ok(receipt(record));
         }
         if resolving {
@@ -257,15 +303,25 @@ impl CheckinService {
             .and_then(|p| p.site_user.as_deref())
             .filter(|_| !credentials.has_api_user());
         // HTTP 请求构建成功才获取写锁，事务内重验身份并持久化占位。网络等待期间不占用数据库。
-        let mut stopped = false;
+        let mut stopped = None;
         let before_post = || {
             accounts
-                .begin_submission(&identity, site_user, &mut pending, start, || {
-                    if !may_submit() {
-                        stopped = true;
+                .begin_submission(&identity, site_user, &mut pending, start, |tx| {
+                    let at = self.clock.now();
+                    if self.schedule.as_ref().is_some_and(|gate| {
+                        !gate
+                            .permit
+                            .current(tx, account_id, at, false)
+                            .unwrap_or(false)
+                    }) {
+                        stopped = Some("policy_changed");
                         return None;
                     }
-                    let at = self.clock.now();
+                    if self.schedule.as_ref().is_some_and(|gate| !(gate.active)()) || !may_submit()
+                    {
+                        stopped = Some("stopped");
+                        return None;
+                    }
                     (start_at(at).ok() == Some(start)).then_some(at.to_utc())
                 })
                 .map_err(|err| match err {
@@ -293,11 +349,11 @@ impl CheckinService {
             }
             token::ExecutionAuth::Token(session) => session.submit(date, before_post).await,
         };
-        if stopped {
+        if let Some(reason) = stopped {
             return Ok(receipt(CheckinRecord::skipped(
                 account.id.clone(),
                 None,
-                "stopped".into(),
+                reason.into(),
             )));
         }
         let mut record = match outcome {
@@ -316,6 +372,7 @@ impl CheckinService {
                 if probe.as_ref().is_some_and(|p| p.checked_in_today.is_some())
                     && start_at(self.clock.now()).ok() == Some(start)
                     && accounts.admitted_account(account_id, &identity).is_ok()
+                    && self.authorized(account_id, true).unwrap_or(false)
                     && self.execution_auth(&account, &provider).is_ok()
                     && credentials
                         .probe(self, &account, &provider, date)
@@ -341,6 +398,14 @@ impl CheckinService {
         record.balance_before = probe.as_ref().and_then(probe_remaining_usd);
         if save(&record, true).is_err() {
             return Ok(receipt(pending));
+        }
+        if self.schedule.is_some()
+            && matches!(
+                record.status,
+                CheckinStatus::Success | CheckinStatus::AlreadyCheckedIn
+            )
+        {
+            balance_identity.completion = Some(record.clone());
         }
         Ok(receipt(record))
     }

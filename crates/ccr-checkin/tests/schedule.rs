@@ -112,6 +112,31 @@ fn schedule_reopens_with_stable_overrides_and_rejects_stale_batch_edits() {
 }
 
 use ccr_checkin::schedule::{Exclusion, Preview};
+
+#[test]
+fn a_preview_only_document_is_not_consent_to_automatic_requests() {
+    use ccr_checkin::schedule::Trigger;
+    let (_home, db) = fixture();
+    let global = Schedule {
+        enabled: true,
+        ..Default::default()
+    };
+    let raw = serde_json::json!({"global":global,"overrides":{}}).to_string();
+    db.transaction(|tx| repo::schedule::save(tx, &raw)).unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 4, 9, 13, 0, 0).unwrap();
+    let before = preview(&db, at, None);
+    assert!(!before.book.global().enabled);
+    let enable = Edit::Global(global);
+    assert!(
+        before
+            .edited(&enable)
+            .unwrap()
+            .permit("one", Trigger::Due)
+            .is_none()
+    );
+    before.book.save(&db, &enable).unwrap();
+    assert!(preview(&db, at, None).permit("one", Trigger::Due).is_some());
+}
 use chrono::{FixedOffset, NaiveTime, Timelike};
 
 fn preview<T: TimeZone>(
@@ -129,6 +154,48 @@ fn preview<T: TimeZone>(
         )
     })
     .unwrap()
+}
+
+#[test]
+fn a_conflicting_client_only_schedules_three_readbacks_in_the_original_day() {
+    use ccr_checkin::schedule::{DispatchHistory, Trigger};
+    let (_home, db) = fixture();
+    read(&db)
+        .save(
+            &db,
+            &Edit::Global(Schedule {
+                enabled: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 4, 9, 13, 0, 0).unwrap();
+    let mut history = DispatchHistory::default();
+    history.remember(
+        preview(&db, at, None).permit("one", Trigger::Due).unwrap(),
+        Some(at),
+    );
+    for (elapsed, next) in [
+        (0, Some(5)),
+        (1, Some(5)),
+        (5, Some(30)),
+        (30, Some(90)),
+        (90, None),
+        (3600, None),
+    ] {
+        let mut plan = preview(&db, at + chrono::Duration::seconds(elapsed), None);
+        plan.apply_history(&mut history);
+        assert_eq!(
+            plan.recheck_at,
+            next.map(|s| at + chrono::Duration::seconds(s))
+        );
+        assert_eq!(plan.slot("one"), Err(Exclusion::AnotherClient));
+        assert!(plan.permit("one", Trigger::RunNow).is_none());
+        assert!(plan.permit("one", Trigger::Due).is_none());
+    }
+    let mut next = preview(&db, at + chrono::Duration::days(1), None);
+    next.apply_history(&mut history);
+    assert!(next.permit("one", Trigger::Due).is_some());
 }
 
 #[test]

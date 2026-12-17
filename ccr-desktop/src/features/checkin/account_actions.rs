@@ -69,6 +69,7 @@ impl CheckinView {
         source: &str,
         cx: &mut Context<Self>,
     ) {
+        self.job_panel.preview = 0;
         self.confirmation = Some(Confirmation {
             operation,
             notice,

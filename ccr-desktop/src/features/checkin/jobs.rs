@@ -14,13 +14,13 @@ const PREVIEW_SIZE: usize = 6;
 #[derive(Default)]
 pub(super) struct JobPanel {
     collapsed: bool,
-    background: bool,
+    background: Option<JobAction>,
     page: usize,
-    preview: usize,
+    pub(super) preview: usize,
 }
 
 impl JobPanel {
-    pub(super) fn select_report(&mut self, background: bool) {
+    pub(super) fn select_report(&mut self, background: Option<JobAction>) {
         self.background = background;
         self.page = 0;
         self.collapsed = false;
@@ -109,7 +109,6 @@ impl CheckinView {
                         return;
                     }
                 };
-                this.job_panel.preview = 0;
                 let scope_name = match scope {
                     JobScope::AllEnabled => text(cx, "All enabled accounts", "全部已启用账户"),
                     JobScope::Selected(_) => text(cx, "Selection only", "仅所选账户"),
@@ -371,7 +370,8 @@ impl CheckinView {
         job: &AccountJob,
         cx: &mut Context<Self>,
     ) -> (String, Option<gpui_kit::AnyElement>) {
-        let page = self.job_panel.preview;
+        let pages = job.targets.len().div_ceil(PREVIEW_SIZE);
+        let page = self.job_panel.preview.min(pages.saturating_sub(1));
         let names = job
             .targets
             .iter()
@@ -388,7 +388,6 @@ impl CheckinView {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let pages = job.targets.len().div_ceil(PREVIEW_SIZE);
         (names, self.job_pages(page, pages, true, cx))
     }
 
@@ -441,22 +440,36 @@ impl CheckinView {
         Some(controls.into_any_element())
     }
 
-    fn report_tabs(&self, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
-        self.operation.last_job.as_ref()?;
-        self.operation.background_job.as_ref()?;
+    fn report_tabs(
+        &self,
+        selected: Option<JobAction>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::Div> {
+        let options = [
+            ("job-report-manual", text(cx, "Manual", "手动任务"), None),
+            (
+                "job-report-checkin",
+                text(cx, "Scheduled check-in", "定时签到"),
+                Some(JobAction::Checkin),
+            ),
+            (
+                "job-report-background",
+                text(cx, "Balance sampling", "余额采样"),
+                Some(JobAction::Balance),
+            ),
+        ];
+        let available = options
+            .into_iter()
+            .filter(|(_, _, source)| self.operation.report(*source).is_some());
+        if available.clone().count() < 2 {
+            return None;
+        }
         let mut tabs = div()
             .flex()
             .items_center()
             .flex_wrap()
             .gap(px(theme::CONTROL_GAP));
-        for (id, label, background) in [
-            ("job-report-manual", text(cx, "Manual", "手动任务"), false),
-            (
-                "job-report-background",
-                text(cx, "Scheduled", "定时任务"),
-                true,
-            ),
-        ] {
+        for (id, label, background) in available {
             tabs = tabs.child(semantics::tab(
                 Button::new(id).ghost().label(label).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -464,7 +477,7 @@ impl CheckinView {
                         cx.notify();
                     },
                 )),
-                self.job_panel.background == background,
+                selected == background,
                 false,
                 cx,
             ));
@@ -473,13 +486,12 @@ impl CheckinView {
     }
 
     pub(super) fn job_report(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let manual = self.operation.last_job.as_ref();
-        let background = self.operation.background_job.as_ref();
-        let report = if self.job_panel.background {
-            background.or(manual)
+        let selected = if self.operation.report(self.job_panel.background).is_some() {
+            self.job_panel.background
         } else {
-            manual.or(background)
-        }?;
+            self.operation.background_job.as_ref().map(|r| r.action)
+        };
+        let report = self.operation.report(selected)?;
         let counts = report.counts();
         let progress = progress_label(report, &counts, cx);
         let running = self.operation.busy && counts.completed < report.items.len();
@@ -531,6 +543,9 @@ impl CheckinView {
                     .label(text(cx, "Stop remaining", "停止后续任务"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         active.stop();
+                        if active.scheduled {
+                            this.services.pause_checkins(true);
+                        }
                         this.focus_control("job-toggle");
                         cx.notify();
                     })),
@@ -549,7 +564,7 @@ impl CheckinView {
             .flex()
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
-            .children(self.report_tabs(cx))
+            .children(self.report_tabs(selected, cx))
             .child(header);
         if self.job_panel.collapsed {
             return Some(list.into_any_element());

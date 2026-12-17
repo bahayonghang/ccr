@@ -93,10 +93,14 @@ pub struct WafCookieValidationResult {
 
 /// Opaque site user captured during check-in for its follow-up balance request.
 #[derive(Default)]
-pub struct BalanceIdentity(Option<String>);
+pub struct BalanceIdentity {
+    user: Option<String>,
+    pub(crate) completion: Option<CheckinRecord>,
+}
 
 /// 签到服务
 pub struct CheckinService {
+    schedule: Option<execution::ScheduleGate>,
     clock: execution::CheckinClock,
     db: ccr_db::database::DbAccess,
     /// 签到数据目录
@@ -365,29 +369,22 @@ fn is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool {
     !status.is_success() && has_cf_markers
 }
 
-fn turnstile_challenge(value: &serde_json::Value) -> bool {
-    response_messages(value).any(|message| {
-        let normalized = message.trim().to_ascii_lowercase();
-        [
-            "turnstile verification required",
-            "turnstile verification failed",
-            "turnstile token is empty",
-            "turnstile 验证失败",
-            "turnstile 令牌为空",
-        ]
-        .iter()
-        .any(|message| normalized.starts_with(message))
-    })
-}
-
 // 身份请求只采信明确挑战信号，昵称或设置中的同名字段不是验证要求。
 fn identity_challenge(status: reqwest::StatusCode, body: &str) -> Result<()> {
     let cf = match serde_json::from_str::<serde_json::Value>(body) {
-        Ok(json) => turnstile_challenge(&json),
+        // 成功标志与挑战冲突时交给 confirmed_user 拒绝确认，不能据此跳转或保存。
+        Ok(json) => {
+            (!status.is_success() || json["success"] != true)
+                && evidence::refusal(&json) == Some(evidence::Refusal::Verification)
+        }
         Err(_) if is_waf_challenge(body) => {
             return Err(CheckinServiceError::Api("WAF challenge".into()));
         }
-        Err(_) => is_cf_challenge(status, body),
+        Err(_) => {
+            is_cf_challenge(status, body)
+                || evidence::refusal(&serde_json::Value::String(body.into()))
+                    == Some(evidence::Refusal::Verification)
+        }
     };
     if cf {
         return Err(CheckinServiceError::Api("Cloudflare challenge".into()));
@@ -473,8 +470,10 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
             CheckinOutcome::Unconfirmed
         };
     }
-    if matches!(signals, Evidence::Denied | Evidence::Credentials)
-        && probe.checked_in_today != Some(true)
+    if matches!(
+        signals,
+        Evidence::Denied | Evidence::Credentials | Evidence::Verification
+    ) && probe.checked_in_today != Some(true)
     {
         return CheckinOutcome::Failed {
             message: message.unwrap_or_else(|| "签到失败".to_string()),
@@ -866,6 +865,7 @@ impl CheckinService {
 
         Self {
             db: ccr_db::database::DbAccess::Global,
+            schedule: None,
             clock: Default::default(),
             pinned_provider: None,
             pinned_account: None,
@@ -880,6 +880,7 @@ impl CheckinService {
         let proxy_url = get_proxy_settings().map(|(_, url)| url);
         Self {
             db: ccr_db::database::DbAccess::Global,
+            schedule: None,
             clock: Default::default(),
             pinned_provider: None,
             pinned_account: None,
@@ -916,6 +917,7 @@ impl CheckinService {
     ) -> Self {
         Self {
             pinned_provider: None,
+            schedule: None,
             clock: Default::default(),
             pinned_account: None,
             checkin_dir,
@@ -1096,10 +1098,11 @@ impl CheckinService {
                 "Cloudflare verification required".into(),
             ));
         }
+        let json = serde_json::from_str::<serde_json::Value>(&body)
+            .unwrap_or(serde_json::Value::String(body));
         if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
-            return Err(temporary());
+            return Err(evidence::read_denial(status, &json, &cookies).unwrap_or_else(temporary));
         }
-        let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
         Self::validated_user_info(status, &json, credentials, &cookies).map(Some)
     }
 
@@ -1111,6 +1114,9 @@ impl CheckinService {
     ) -> Result<UserInfoProbe> {
         let decision = evidence(status, json, false);
         if decision != Evidence::Accepted {
+            if let Some(refusal) = evidence::read_denial(status, json, cookies) {
+                return Err(refusal);
+            }
             let message = response_message(json).unwrap_or("User information denied");
             return Err(decision.failure(status, message, cookies));
         }
@@ -1247,7 +1253,8 @@ impl CheckinService {
     ) -> Result<BalanceSnapshot> {
         let balance_manager = BalanceManager::with_db(self.db.clone());
         let (account, provider) = self.request_target(account_id)?;
-        if !account.enabled
+        if !self.authorized(account_id, true)?
+            || !account.enabled
             || !provider.enabled
             || !crate::protocol::ProviderCapabilities::inspect(&provider)
                 .balance
@@ -1389,7 +1396,7 @@ impl CheckinService {
         })?;
 
         let probe = Self::validated_user_info(status, &data, credentials, &cookies)?;
-        if let (Some(expected), Some(actual)) = (&identity.0, &probe.site_user)
+        if let (Some(expected), Some(actual)) = (&identity.user, &probe.site_user)
             && expected != actual
         {
             return Err(CheckinServiceError::InvalidCredentials);
@@ -1509,6 +1516,7 @@ impl CheckinService {
                     let _permit = sem.acquire().await.expect("semaphore closed");
                     let svc = CheckinService {
                         db,
+                        schedule: self.schedule.clone(),
                         clock: self.clock.clone(),
                         pinned_provider: self.pinned_provider.clone(),
                         pinned_account: self.pinned_account.clone(),

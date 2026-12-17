@@ -829,6 +829,207 @@ async fn new_api_token_is_never_a_cookie_and_replacement_preserves_other_account
     );
 }
 
+#[tokio::test]
+async fn scheduled_restart_uses_the_same_attempts_for_budget_and_history() {
+    use crate::schedule::{Edit, Preview, Schedule, Trigger};
+    let site = Site::new().await;
+    let start = Local::now()
+        .date_naive()
+        .and_hms_opt(13, 0, 0)
+        .unwrap()
+        .and_local_timezone(Local)
+        .earliest()
+        .unwrap();
+    let plan = |minutes| {
+        let db = site.connection();
+        Preview::read(
+            &db,
+            start + chrono::Duration::minutes(minutes),
+            &checkin_repo::get_all_accounts(&db).unwrap(),
+            std::slice::from_ref(&site.provider),
+            |_| None,
+        )
+        .unwrap()
+    };
+    plan(0)
+        .book
+        .save(
+            &site.client().db,
+            &Edit::Global(Schedule {
+                enabled: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    for (at, next) in [(0, 5), (5, 20), (20, 65)] {
+        let preview = plan(at);
+        let permit = preview.permit(&site.id, Trigger::Due).unwrap();
+        let client = site
+            .client()
+            .with_fixture_day(move || preview.now.to_utc(), None)
+            .with_schedule(permit, || true);
+        let (failed, calls) = site.execute(&client, "503 Unavailable\n{}", SIGNED).await;
+        assert!(failed.retryable());
+        assert_eq!(calls, ["GET"]);
+        assert!(plan(next - 1).permit(&site.id, Trigger::RunNow).is_none());
+        assert!(plan(next - 1).permit(&site.id, Trigger::Due).is_none());
+    }
+    assert!(plan(90).permit(&site.id, Trigger::Due).is_none());
+    assert_eq!(plan(90).recent.len(), 3);
+    assert_eq!(plan(90).recent[0].reason, Some("temporary"));
+    assert_eq!(
+        plan(90).recent[0].at,
+        start.to_utc() + chrono::Duration::minutes(20)
+    );
+    assert!(plan(1440).permit(&site.id, Trigger::Due).is_some());
+    let tomorrow = plan(1440);
+    let now = tomorrow.now.to_utc();
+    let client = site
+        .client()
+        .with_fixture_day(move || now, None)
+        .with_schedule(tomorrow.permit(&site.id, Trigger::Due).unwrap(), || true);
+    let (_, calls) = site
+        .execute(
+            &client,
+            "429 Too Many Requests\n{\"message\":\"Turnstile verification required\"}",
+            SIGNED,
+        )
+        .await;
+    assert_eq!(calls, ["GET"]);
+    assert_eq!(plan(1500).recent[0].reason, Some("cf_blocked"));
+    assert!(plan(1500).permit(&site.id, Trigger::Due).is_none());
+    site.connection()
+        .execute(
+            "UPDATE checkin_records SET error_code='session=synthetic-credential'",
+            [],
+        )
+        .unwrap();
+    assert!(plan(1500).recent.iter().all(|r| r.reason.is_none()));
+}
+
+#[tokio::test]
+async fn scheduled_without_catchup_expires_in_the_queue_and_during_preflight() {
+    use crate::schedule::{Edit, Policy, Preview, Schedule, Trigger};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let site = Site::new().await;
+    let at = Local::now()
+        .date_naive()
+        .and_hms_opt(8, 0, 0)
+        .unwrap()
+        .and_local_timezone(Local)
+        .earliest()
+        .unwrap();
+    let db = site.connection();
+    let plan = || {
+        Preview::read(
+            &db,
+            at,
+            &checkin_repo::get_all_accounts(&db).unwrap(),
+            std::slice::from_ref(&site.provider),
+            |_| None,
+        )
+        .unwrap()
+    };
+    plan()
+        .book
+        .save(
+            &site.client().db,
+            &Edit::Global(Schedule {
+                enabled: true,
+                policy: Policy {
+                    start: 480,
+                    end: 481,
+                    catch_up: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let expired = std::sync::Arc::new(AtomicBool::new(true));
+    let clock = expired.clone();
+    let client = site
+        .client()
+        .with_fixture_day(
+            move || {
+                at.to_utc()
+                    + chrono::Duration::seconds(if clock.load(Ordering::SeqCst) { 60 } else { 59 })
+            },
+            None,
+        )
+        .with_schedule(plan().permit(&site.id, Trigger::Due).unwrap(), || true);
+    let (result, requests) = site.execute(&client, READY, SIGNED).await;
+    assert!(requests.is_empty(), "{requests:?}");
+    assert_eq!(result.status, CheckinStatus::Skipped);
+    expired.store(false, Ordering::SeqCst);
+    let mut request = Box::pin(client.checkin(&site.id));
+    let result = loop {
+        tokio::select! {
+            (method, stream) = site.receive() => {
+                assert_eq!(method,"GET");
+                expired.store(true, Ordering::SeqCst);
+                reply(stream,READY).await;
+            }
+            result = &mut request => break result.unwrap(),
+        }
+    };
+    assert_eq!(result.status, CheckinStatus::Skipped);
+    assert!(client.get_all_records(None).unwrap().records.is_empty());
+}
+
+#[tokio::test]
+async fn scheduled_preflight_rechecks_policy_under_the_submission_lock() {
+    use crate::schedule::{Edit, Preview, Schedule, Trigger};
+    let site = Site::new().await;
+    let at = Local::now()
+        .date_naive()
+        .and_hms_opt(13, 0, 0)
+        .unwrap()
+        .and_local_timezone(Local)
+        .earliest()
+        .unwrap();
+    let client = site.client().with_fixture_day(move || at.to_utc(), None);
+    let db = site.connection();
+    let plan = || {
+        Preview::read(
+            &db,
+            at,
+            &checkin_repo::get_all_accounts(&db).unwrap(),
+            std::slice::from_ref(&site.provider),
+            |_| None,
+        )
+        .unwrap()
+    };
+    assert!(plan().permit(&site.id, Trigger::Due).is_none());
+    plan()
+        .book
+        .save(
+            &client.db,
+            &Edit::Global(Schedule {
+                enabled: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let permit = plan().permit(&site.id, Trigger::Due).unwrap();
+    let scheduled = client.with_schedule(permit, || true);
+    let (result, ()) = tokio::join!(scheduled.checkin(&site.id), async {
+        let (method, stream) = site.receive().await;
+        assert_eq!(method, "GET");
+        plan()
+            .book
+            .save(&scheduled.db, &Edit::Global(Schedule::default()))
+            .unwrap();
+        reply(stream, READY).await;
+    });
+    assert_eq!(result.unwrap().status, CheckinStatus::Skipped);
+    assert!(scheduled.get_all_records(None).unwrap().records.is_empty());
+    assert_eq!(
+        scheduled.checkin(&site.id).await.unwrap().status,
+        CheckinStatus::Skipped
+    );
+}
+
 #[test]
 fn checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys() {
     use std::io::{Read, Seek};
@@ -1176,6 +1377,207 @@ async fn balance_limit_rejects_trigger_changes_after_save_and_delete() {
     let saved = checkin_repo::balance_policy::limits(&db, Some(&site.id)).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].amount, 1.);
+}
+
+#[tokio::test]
+async fn completed_or_waived_turnstile_checks_are_not_rejections() {
+    for message in [
+        "Turnstile challenge passed",
+        "Turnstile check passed",
+        "No Turnstile check required",
+        "Turnstile challenge passed, no further action required",
+        "Turnstile challenge passed. No further action required.",
+        "No Turnstile challenge required",
+        "No Turnstile verification required.",
+        "Verification passed. No error.",
+        "Turnstile verification passed with no errors",
+        "No verification error.",
+        "Turnstile challenge passed, error-free.",
+        "Turnstile 验证通过。无需完成人机验证。",
+        "不需要人机验证",
+        "无需完成人机验证",
+        "Turnstile challenge not required",
+    ] {
+        let site = Site::new().await;
+        let client = site.client();
+        let body = serde_json::json!({
+            "success":true, "message":message,
+            "data":{"id":7,"nickname":"Turnstile token is empty","reward":"1 USD"}
+        })
+        .to_string();
+        let (result, requests) = site.execute(&client, &body, &body).await;
+        assert_eq!(requests, ["GET", "POST"], "{message}");
+        assert_eq!(result.reward.as_deref(), Some("1 USD"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn an_explicit_turnstile_rejection_after_submission_offers_verification() {
+    let site = Site::new().await;
+    let (result, requests) = site
+        .execute(
+            &site.client(),
+            READY,
+            r#"{"success":false,"message":"Turnstile token is empty"}"#,
+        )
+        .await;
+    assert_eq!(requests, ["GET", "POST"]);
+    assert_eq!(result.error_code.as_deref(), Some("cf_blocked"));
+    assert!(!result.retryable());
+}
+
+#[tokio::test]
+async fn explicit_refusal_overrides_a_successful_balance_sample() {
+    let site = Site::new().await;
+    let client = site.client();
+    let db = site.connection();
+    let saved = BalanceSnapshot::new(site.id.clone(), 12., 2., 10., "USD".into());
+    checkin_repo::insert_balance(&db, &saved).unwrap();
+    for (body, code) in [
+        (
+            r#"{"success":true,"message":"Turnstile令牌为空","data":{"id":7,"balance":0}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed. Permission denied.","data":{"id":7,"balance":0}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7,"balance":0}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"data":{"id":7,"balance":0,"stats":{"msg":"Turnstile 令牌为空"}}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"code":200,"message":"Turnstile verification required","data":{"id":7,"balance":0}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"data":{"id":7,"balance":0,"stats":{"msg":"权限不足"}}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"status":"success","data":{"id":7,"balance":0,"error":{"code":"ACCESS_TOKEN_SCOPE_DENIED"}}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"ret":1,"data":{"id":7,"balance":0,"stats":{"code":"ACCESS_TOKEN_EXPIRED"}}}"#,
+            "cookie_expired",
+        ),
+    ] {
+        let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+            let (method, stream) = site.receive().await;
+            assert_eq!(method, "GET");
+            reply(stream, body).await;
+        });
+        assert_eq!(result.unwrap_err().error_code(), code);
+        assert_eq!(
+            checkin_repo::get_latest_balance(&db, &site.id)
+                .unwrap()
+                .unwrap()
+                .id,
+            saved.id
+        );
+        assert!(
+            checkin_repo::get_account_by_id(&db, &site.id)
+                .unwrap()
+                .unwrap()
+                .last_balance_check_at
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
+    let site = Site::new().await;
+    let client = site.client();
+    let cookie = ccr_core::Secret::from(r#"{"session":"synthetic"}"#);
+    for (body, expected) in [
+        (
+            r#"{"success":true,"message":"Turnstile check failed","data":{"id":7}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile令牌为空","data":{"id":7}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed. Permission denied.","data":{"id":7}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"No Turnstile challenge required.","data":{"id":7}}"#,
+            Some(7),
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile 令牌为空","data":{"id":7}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed","data":{"id":7,"msg":"不需要人机验证"}}"#,
+            Some(7),
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile verification required","data":{"id":7}}"#,
+            None,
+        ),
+        (r#"{"success":true,"data":{"id":7,"msg":"权限不足"}}"#, None),
+        (
+            r#"{"success":true,"data":{"id":7,"stats":{"msg":"ACCESS_TOKEN_SCOPE_DENIED"}}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"Verification passed","data":{"id":7,"display_name":"权限不足","nickname":"Turnstile verification required"}}"#,
+            Some(7),
+        ),
+    ] {
+        let respond = || async {
+            let (method, stream) = site.receive().await;
+            assert_eq!(method, "GET");
+            reply(stream, body).await;
+        };
+        let (identity, ()) = tokio::join!(client.test_enrollment(&cookie, "7"), respond());
+        assert_eq!(identity.unwrap(), expected);
+        let (confirmed, ()) = tokio::join!(client.test_connection(&site.id), respond());
+        assert_eq!(confirmed.unwrap(), expected.is_some());
+    }
+}
+
+#[tokio::test]
+async fn explicit_refusal_conflicting_with_submission_stays_pending() {
+    for body in [
+        r#"{"success":true,"message":"Turnstile令牌为空","data":{"id":7}}"#,
+        r#"{"success":true,"message":"Turnstile check failed","data":{"id":7}}"#,
+        r#"{"success":true,"message":"Turnstile challenge passed. Permission denied."}"#,
+        r#"{"success":true,"message":"Turnstile 验证通过。权限不足。"}"#,
+        r#"{"success":true,"message":"No Turnstile challenge required. Turnstile token is empty."}"#,
+        r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
+        r#"{"success":true,"message":"Turnstile 令牌为空","data":{"id":7}}"#,
+        r#"{"success":true,"message":"Turnstile challenge passed","data":{"msg":"Turnstile verification failed"}}"#,
+        r#"{"success":true,"message":"Turnstile challenge passed; permission denied"}"#,
+        r#"{"code":200,"message":"Turnstile verification required"}"#,
+        r#"{"code":"200","message":"权限不足"}"#,
+        r#"{"code":"200","message":"permission denied"}"#,
+        r#"{"code":0,"data":"access denied: verification required"}"#,
+        r#"{"success":true,"data":{"msg":"请先完成人机验证","reward":1}}"#,
+        r#"{"status":"success","data":{"stats":{"error":{"code":"ACCESS_TOKEN_SCOPE_DENIED"}}}}"#,
+        r#"{"ret":1,"data":{"stats":{"msg":"ACCESS_TOKEN_EXPIRED"}}}"#,
+        r#"{"success":false,"message":"今日已签到","data":{"stats":{"msg":"权限不足"}}}"#,
+    ] {
+        assert_unknown_after_restart(body).await;
+    }
+    let site = Site::new().await;
+    let body = r#"{"code":200,"message":"Turnstile verification passed","data":{"id":7,"nickname":"权限不足","display_name":"Turnstile verification required","reward":"1 USD"}}"#;
+    let (result, requests) = site.execute(&site.client(), READY, body).await;
+    assert_eq!(requests, ["GET", "POST"]);
+    assert_eq!(result.reward.as_deref(), Some("1 USD"));
 }
 
 #[tokio::test]
@@ -1819,6 +2221,122 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
             "cookie_expired",
         ),
         ("403 Forbidden\nJust a moment", "cf_blocked"),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile令牌为空\"}",
+            "cf_blocked",
+        ),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile check failed\"}",
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile令牌为空","data":{"id":7}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile check failed","data":{"id":7}}"#,
+            "cf_blocked",
+        ),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile challenge passed. Permission denied.\"}",
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed. Permission denied.","data":{"id":7}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile 验证通过。权限不足。"}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"No Turnstile challenge required. Turnstile verification failed."}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"不需要人机验证。Turnstile 令牌为空！"}"#,
+            "cf_blocked",
+        ),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile token is empty\"}",
+            "cf_blocked",
+        ),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile 令牌为空\"}",
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile 令牌为空","data":{"id":7}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed; Turnstile token is empty"}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"不需要人机验证，但仍需要验证"}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"No verification required, Turnstile verification required"}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed; permission denied"}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed but access denied"}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile, please complete before submitting"}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Please complete the Turnstile verification."}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile verification has failed."}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Verification passed. TURNSTILE_VERIFICATION_REQUIRED."}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"code":200,"message":"Turnstile verification required","data":{"id":7}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"code":200,"message":"权限不足","data":{"id":7,"check_in_today":true}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"data":{"id":7,"stats":{"msg":"ACCESS_TOKEN_SCOPE_DENIED"}}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"status":"success","data":{"id":7,"msg":"请先完成人机验证"}}"#,
+            "cf_blocked",
+        ),
+        (
+            "503 Unavailable\n{\"data\":{\"error\":{\"code\":\"ACCESS_TOKEN_SCOPE_DENIED\"}}}",
+            "api_error",
+        ),
+        (
+            "201 Created\n{\"success\":true,\"data\":{\"id\":7,\"message\":\"permission denied\"}}",
+            "api_error",
+        ),
+        (
+            "400 Bad Request\n{\"code\":200,\"message\":\"Turnstile verification required\"}",
+            "cf_blocked",
+        ),
         (r#"{"success":false,"message":"denied"}"#, "api_error"),
         (r#"{"error":"unauthorized"}"#, "cookie_expired"),
         (
@@ -1826,19 +2344,44 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
             "cookie_expired",
         ),
         ("503 Unavailable\n{}", "temporary"),
+        ("503 Unavailable\n{\"code\":403}", "cookie_expired"),
+        (
+            "503 Unavailable\n{\"success\":false,\"message\":\"Turnstile verification required\"}",
+            "cf_blocked",
+        ),
+        (
+            "429 Too Many Requests\n{\"code\":\"ACCESS_TOKEN_SCOPE_DENIED\"}",
+            "api_error",
+        ),
+        (
+            "503 Unavailable\n{\"code\":405,\"message\":\"权限不足\"}",
+            "api_error",
+        ),
+        (
+            "429 Too Many Requests\n{\"data\":{\"stats\":{\"code\":\"ACCESS_TOKEN_EXPIRED\"}}}",
+            "cookie_expired",
+        ),
+        (
+            "429 Too Many Requests\n{\"data\":{\"message\":\"permission denied\"}}",
+            "api_error",
+        ),
         ("429 Too Many Requests\n{}", "temporary"),
     ] {
         let (failed, requests) = site.execute(&client, probe, SIGNED).await;
-        assert_eq!(requests, ["GET"]);
-        assert_eq!(failed.error_code.as_deref(), Some(expected));
-        assert_eq!(failed.retryable(), expected == "temporary");
+        assert_eq!(requests, ["GET"], "{probe}");
+        assert_eq!(failed.error_code.as_deref(), Some(expected), "{probe}");
+        assert_eq!(failed.retryable(), expected == "temporary", "{probe}");
         assert!(!format!("{failed:?}").contains("synthetic-credential"));
         assert!(
             !format!("{:?}", client.get_all_records(None).unwrap())
                 .contains("synthetic-credential")
         );
     }
-    let (retried, requests) = site.execute(&client, READY, SIGNED).await;
+    let ordinary = serde_json::json!({"success":true,"message":"Turnstile verification passed",
+        "data":{"id":7,"msg":"No verification required","message":"已完成人机验证",
+        "nickname":"权限不足","display_name":"Turnstile verification required"}})
+    .to_string();
+    let (retried, requests) = site.execute(&client, &ordinary, SIGNED).await;
     assert_eq!(requests, ["GET", "POST"]);
     assert_eq!(retried.status, CheckinStatus::Success);
 }

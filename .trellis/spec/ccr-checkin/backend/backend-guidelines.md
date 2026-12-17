@@ -58,7 +58,7 @@ A successful balance query commits its sample, the account's `last_balance_check
 
 Use `balance_policy` for independent sampling and account thresholds. The default interval is six hours with sampling disabled. Save reviewed identities only after confirmation. Claim a due cycle under the writer lock before dispatch, even when it has no eligible accounts. Wait for the committed deadline or retry after a failed claim. Recheck consent and identity before each request. Pause clears consent. The desktop owns the timer and shared operation admission.
 
-Run scheduled jobs through `Services::run_background_checkin`. Wait for that job's own subscription. A busy scheduler can await `wait_checkin_idle` and re-evaluate its plan. Keep the foreground result, created identity, import receipt and last manual job intact even if the UI has not consumed them. Use the foreground revision to avoid replaying a previous editor action on background updates. Keep the latest manual and scheduled job reports independently and allow switching between them after navigation.
+Run scheduled jobs through `Services::run_background_checkin`. Wait for that job's own subscription. A busy scheduler can await `wait_checkin_idle` and re-evaluate its plan. Keep the foreground result, created identity, import receipt and last manual job intact even if the UI has not consumed them. Track the last consumed foreground and background revisions in the observer. Switching tabs and opening tools can read a newer state before the observer reloads the account snapshot. A completed balance cycle can advance the next deadline without producing a report. Retain the latest manual, scheduled check-in and periodic balance reports independently. Allow switching between available reports after navigation. Include Run now in the manual panel and in the saved schedule history.
 
 Keep manual confirmations cancellable while background work runs. The displayed busy state can lag behind runtime admission. Only after admission succeeds may the UI transfer a reviewed command, clear an alert draft, advance enrollment to saving, mark a catalog addition pending or consume a schedule preview. Keep a rejection notice through the automatic reload so the user knows to retry or cancel. Recheck reviewed targets on retry. A balance update changes the account row version and requires a fresh schedule review.
 
@@ -105,6 +105,50 @@ same-day retry. Evaluate account and site availability from the current snapshot
 A preflight skip for a disabled account or disabled/unsupported site preserves
 prior attempt evidence and the remaining retry budget.
 The preview performs no dispatch. See `crates/ccr-checkin/tests/schedule.rs`.
+
+## Scheduled execution (#373)
+
+An old preview-only document has no execution consent. Preserve its policy and
+overrides but require an explicit global enable before issuing a permit.
+Only a saved preview can authorize a request. Run now may advance an initial
+attempt but cannot bypass a retry delay, exhaustion, completion or ambiguity.
+The first minute from a slot counts as on time, including a timer wake after
+the exact second. With catch-up off, expire that permit before the preflight
+and again in the submission transaction, even if it waited in a site queue.
+An explicit first run may start early. A submitted request still needs its
+receipt and any permitted read-only verification.
+
+Use the same account lock and provisional record as manual jobs. Recheck
+the saved policy digest, identity, business day and attempt evidence after
+admission and inside the submission transaction. Check cancellation again
+before any follow-up GET. Never abandon a submitted POST because of pause
+or shutdown. In preflight, explicit verification challenges and credential
+or permission denials block submission, confirmation and automatic retry
+even on HTTP 2xx or business success. Inspect control fields and leave
+display names out of this decision. Reuse `evidence::refusal` for submitted
+check-ins, enrollment, connection tests and balances. Treat an empty Turnstile
+token as a verification requirement, even on a 503 preflight. Ignore phrases
+that confirm or waive the challenge. Check other clauses in the same message
+and the remaining control fields for explicit refusals. When permission or
+verification requirements conflict with a positive receipt, keep the
+submission pending. Do not apply a reward, refresh a balance, confirm an
+identity or replace a sample based on that receipt. A separate read-only
+verification can resolve the attempt. Count only recorded temporary preflight
+failures for retry intervals, including after restart.
+
+Desktop timers resolve the next wake from a read-only snapshot, share the
+task panel and retain unconsumed foreground receipts. Keep the per-origin
+slot through the optional balance refresh. A storage failure with no recorded
+attempt suppresses the same permit in this session. Exclude these accounts
+from both the rendered plan and Run now, including previously prepared jobs.
+For a competing client holding the account lock, suppress the same attempt
+and schedule up to three read-only checks at 5, 30 and 90 seconds after the
+conflict. Read any new attempt from the ledger for the ordinary retry budget.
+The visible plan follows local day changes even while paused or disabled.
+This calendar refresh alone may only read local data. Reset
+confirmation paging on each new job. Limit Run now to 1,000 participants and
+split larger automatic runs into batches. Verify with
+`execution_tests.rs` and the desktop runtime and view `schedule_tests.rs`.
 
 ## Native attempt history (#367)
 

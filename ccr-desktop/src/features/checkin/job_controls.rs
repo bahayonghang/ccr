@@ -109,6 +109,180 @@ fn balance_tick_while_away_keeps_both_reports_accessible(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn interleaved_pause_and_empty_balance_cycle_refresh_the_saved_deadline(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let (listener, db) = balance_fixture(root.path());
+    let h = open_services(cx, services.clone(), 1280., 800.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("balance-schedule")
+            .is_some_and(|b| b.label().unwrap().contains("off"))
+    });
+    let key = due_balance_request(root.path(), &db);
+    db.execute("UPDATE checkin_accounts SET enabled=0", [])
+        .unwrap();
+    // 暂停签到和无可采样账户的周期都没有任务明细，观察者一次只收到最新状态。
+    services.pause_checkins(true);
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(services.balance_tick(key))
+        .unwrap();
+    assert!(services.checkin_operation_state().background_job.is_none());
+    // 尚未消费后台完成事件时，切页和打开工具会先同步最新操作状态。
+    cx.update_window(h, |_, w, cx| {
+        for tab in [
+            "checkin-tab-accounts",
+            "checkin-tab-transfer",
+            "checkin-tab-overview",
+        ] {
+            w.click(tab, cx);
+            w.render_frame(cx);
+        }
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("balance-schedule")
+            .is_some_and(|b| b.label().unwrap().contains("Next"))
+    });
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn interleaved_checkin_and_sampling_keep_manual_confirmation_and_all_reports(
+    cx: &mut TestAppContext,
+) {
+    use crate::runtime::checkin::OperationError;
+    use ccr_checkin::schedule::{Book, Edit, Schedule};
+    use chrono::{Local, TimeZone};
+    use enrollment_tests::{expect_request, reply};
+    use history_tests::click_control;
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let (listener, db) = balance_fixture(root.path());
+    services.set_checkin_at(
+        Local
+            .with_ymd_and_hms(2099, 1, 5, 12, 0, 0)
+            .earliest()
+            .unwrap(),
+    );
+    let h = open_services(cx, services.clone(), 1280., 1000.);
+    let navigate = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap()
+    };
+    navigate(cx, "nav-checkin");
+    wait(cx, h, |w| w.try_find("checkin-refresh-balances").is_some());
+    click_control(cx, h, "checkin-refresh-balances");
+    let confirm = "checkin-entry-confirm";
+    wait(cx, h, |w| w.try_find(confirm).is_some());
+
+    // 两个计划均在手动确认打开后到期。用回环站点锁住预检，让点击发生在忙碌状态渲染之前。
+    let storage = database::DbAccess::Pool(
+        database::create_pool(&root.path().join("checkin.db"), None).unwrap(),
+    );
+    Book::read(
+        &db,
+        &checkin_repo::get_all_accounts(&db).unwrap(),
+        &checkin_repo::get_all_providers(&db).unwrap(),
+    )
+    .unwrap()
+    .save(
+        &storage,
+        &Edit::Global(Schedule {
+            enabled: true,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let key = due_balance_request(root.path(), &db);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let background = services.clone();
+    let checkin_key = key.clone();
+    let cycle = executor.spawn(async move { background.checkin_tick(checkin_key).await });
+    let probe = expect_request(&listener, "GET ");
+    assert_eq!(
+        executor.block_on(services.balance_tick(key.clone())),
+        Err(OperationError::Busy)
+    );
+    cx.update_window(h, |_, w, cx| {
+        assert_ne!(w.find(confirm).disabled(), Some(true));
+        w.click(confirm, cx);
+        w.render_frame(cx);
+        assert!(w.try_find(confirm).is_some());
+        assert!(
+            w.find("checkin-admission-error")
+                .label()
+                .unwrap()
+                .contains("Try again")
+        );
+    })
+    .unwrap();
+    reply(probe, r#"{"success":true,"data":{"id":7}}"#);
+    reply(
+        expect_request(&listener, "POST "),
+        r#"{"success":true,"data":{"reward":"9 USD"}}"#,
+    );
+    reply(
+        expect_request(&listener, "GET "),
+        r#"{"success":true,"data":{"id":7,"balance":3}}"#,
+    );
+    executor.block_on(cycle).unwrap().unwrap();
+    executor.block_on(services.balance_tick(key)).unwrap();
+    wait(cx, h, |w| {
+        w.try_find(confirm)
+            .is_some_and(|b| b.disabled() != Some(true))
+    });
+    click_control(cx, h, confirm);
+    executor.block_on(services.wait_checkin_idle()).unwrap();
+    navigate(cx, "checkin-tab-accounts");
+    navigate(cx, "checkin-tab-overview");
+    wait(cx, h, |w| {
+        w.try_find("checkin-balance-summary")
+            .is_some_and(|b| b.label().unwrap().contains("Today 1/1"))
+            && w.try_find("balance-schedule")
+                .is_some_and(|b| b.label().unwrap().contains("Next"))
+    });
+    navigate(cx, "nav-usage");
+    navigate(cx, "nav-checkin");
+    wait(cx, h, |w| w.try_find("job-report-manual").is_some());
+    for (tab, expected) in [
+        ("job-report-manual", "refreshed within 30 seconds"),
+        ("job-report-checkin", "9 USD"),
+        ("job-report-background", "refreshed within 30 seconds"),
+        ("job-report-checkin", "9 USD"),
+    ] {
+        click_control(cx, h, tab);
+        cx.update_window(h, |_, w, _| {
+            assert!(
+                w.find("checkin-result-measured")
+                    .label()
+                    .unwrap()
+                    .contains(expected)
+            );
+        })
+        .unwrap();
+    }
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn balance_tick_keeps_manual_confirmation_until_admitted(cx: &mut TestAppContext) {
     balance_tick_during_confirmation(cx, Confirm::Job);
 }
@@ -391,6 +565,16 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
     let owner = RuntimeOwner::new().unwrap();
     let services = services(&owner, root.path()).with_checkin_loopback_fixture();
     let (listener, db) = balance_fixture(root.path());
+    if matches!(case, Confirm::Schedule | Confirm::UpdatedSchedule) {
+        // 核对保存前的采样竞态。固定在默认签到窗口之前，避免保存后已经到期的补签先发请求。
+        use chrono::{Local, TimeZone};
+        services.set_checkin_at(
+            Local
+                .with_ymd_and_hms(2099, 1, 5, 7, 0, 0)
+                .earliest()
+                .unwrap(),
+        );
+    }
     if matches!(case, Confirm::Cdk) {
         let mut provider = CheckinProvider::new("Rewards".into(), "https://x666.me".into());
         provider.builtin_id = Some("builtin-x666".into());
@@ -502,6 +686,29 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
     })
     .unwrap();
     assert!(matches!(listener.accept(),Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    if matches!(case, Confirm::Schedule) {
+        // 已确认开启后再推进到午间。当日补签只发一次预查，明确要求验证时不能提交。
+        services.set_checkin_at(services.checkin_now() + chrono::Duration::hours(5));
+        cx.executor().advance_clock(Duration::from_secs(61));
+        wait(cx, h, |_| {
+            let state = services.checkin_operation_state();
+            state.busy
+                && state
+                    .background_job
+                    .as_ref()
+                    .is_some_and(|job| job.scheduled)
+        });
+        reply(
+            expect_request(&listener, "GET /api/user/self "),
+            r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
+        );
+        executor.block_on(services.wait_checkin_idle()).unwrap();
+        let state = services.checkin_operation_state();
+        let report = state.background_job.as_ref().unwrap();
+        assert!(report.scheduled);
+        assert_eq!(report.items[0].error_code.as_deref(), Some("cf_blocked"));
+        assert!(matches!(listener.accept(),Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    }
     cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
     owner.shutdown();
 }
