@@ -466,7 +466,9 @@ fn merge_cookies(
 ) -> HashMap<String, String> {
     let mut merged = base.clone();
     for (k, v) in extra {
-        merged.insert(k.clone(), v.clone());
+        if WafCookieManager::safe_challenge(k, v) {
+            merged.insert(k.clone(), v.clone());
+        }
     }
     merged
 }
@@ -869,6 +871,14 @@ impl CheckinService {
         let manager = WafCookieManager::with_db(self.db.clone());
         manager
             .get_valid(provider_id)
+            .map(|cache| {
+                cache.filter(|values| {
+                    !values.is_empty()
+                        && values.iter().all(|(k, v)| {
+                            k != "cf_clearance" && WafCookieManager::safe_challenge(k, v)
+                        })
+                })
+            })
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
     }
 
@@ -882,6 +892,14 @@ impl CheckinService {
         let manager = WafCookieManager::with_db(self.db.clone());
         manager
             .get_valid(&Self::cf_cache_key(provider_id))
+            .map(|cache| {
+                cache.filter(|values| {
+                    values.len() == 1
+                        && values
+                            .get("cf_clearance")
+                            .is_some_and(|v| WafCookieManager::safe_challenge("cf_clearance", v))
+                })
+            })
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
     }
 
@@ -2461,6 +2479,21 @@ mod tests {
             .unwrap();
             assert_eq!(confirmed.unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn old_cache_cannot_override_an_encrypted_session_or_add_authentication() {
+        let base = [("session".into(), "account".into())].into();
+        let extra = [
+            ("session".into(), "legacy".into()),
+            ("token".into(), "secret".into()),
+            ("cf_clearance".into(), "clearance".into()),
+        ]
+        .into();
+        let merged = merge_cookies(&base, &extra);
+        assert_eq!(merged["session"], "account");
+        assert!(!merged.contains_key("token"));
+        assert_eq!(merged["cf_clearance"], "clearance");
     }
 
     #[test]

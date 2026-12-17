@@ -43,7 +43,7 @@ fn conflicts(row: &CheckinProvider, proposed: &CheckinProvider) -> bool {
         || CatalogBinding::inspect(proposed).overlaps(&CatalogBinding::inspect(row))
 }
 
-fn clear_verification(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
+pub(super) fn clear_verification(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
     checkin_repo::delete_waf_cookies_by_provider(conn, id)?;
     checkin_repo::delete_waf_cookies_by_provider(conn, &crate::CheckinService::cf_cache_key(id))?;
     Ok(())
