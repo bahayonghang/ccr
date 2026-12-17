@@ -456,7 +456,7 @@ fn read(path: Option<&std::path::Path>) -> Result<DesktopPreferences, Preference
     })
 }
 
-fn reject_redirected_path(path: &std::path::Path) -> Result<(), PreferencesError> {
+pub(super) fn reject_redirected_path(path: &std::path::Path) -> Result<(), PreferencesError> {
     if !path.is_absolute() {
         return Err(PreferencesError::Storage);
     }

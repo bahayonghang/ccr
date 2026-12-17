@@ -136,7 +136,7 @@ impl Lifecycle {
             login_task: None,
         };
         #[cfg(windows)]
-        if !services.is_fixture() {
+        if services.native_lifecycle_enabled() {
             state.startup = Some(Arc::new(windows::RunKey));
             let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
             if let Some(native) = windows::NativeTray::new(window, send) {

@@ -151,7 +151,35 @@ pub fn run() {
     if let Some(code) = runtime::jobs::fixture_child_mode(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
-    let mut arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    run_desktop(
+        std::env::args_os().skip(1).collect(),
+        runtime::Services::new,
+    );
+}
+
+/// Launch the marked Windows lifecycle fixture without a local configuration fallback.
+#[cfg(all(windows, feature = "native-lifecycle-fixture"))]
+pub fn run_lifecycle_fixture() {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let Some(fixture) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| runtime::lifecycle_fixture::LifecycleFixture::prepare(&exe, &args))
+    else {
+        eprintln!("Invalid or missing CCR lifecycle fixture.");
+        std::process::exit(2);
+    };
+    // 两个入口共用登录参数解析和会话去重。此入口只能构造隔离的夹具服务。
+    run_desktop(args, move |executor, _| fixture.services(executor));
+}
+
+fn run_desktop(
+    mut arguments: Vec<std::ffi::OsString>,
+    app_services: impl FnOnce(
+        ccr_app::runtime::RuntimeHandle,
+        runtime::ConfigSource,
+    ) -> runtime::Services
+    + 'static,
+) {
     let autostart = cfg!(windows) && arguments.len() == 1 && arguments[0] == "--autostart";
     if autostart {
         arguments.clear();
@@ -237,7 +265,7 @@ pub fn run() {
                     runtime::Services::new(executor, source).with_sync_loopback_fixture()
                 }
                 runtime::LaunchMode::App(source) => {
-                    let mut services = runtime::Services::new(executor, source);
+                    let mut services = app_services(executor, source);
                     if !services.is_fixture()
                         && let Some(paths) = runtime::insights::local_insights_paths()
                     {

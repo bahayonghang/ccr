@@ -1,5 +1,6 @@
 [package]
 name = "ccr-gpui"
+default-run = "ccr-gpui"
 version = "7.5.1"
 edition = "2024"
 rust-version = "1.100"
@@ -17,7 +18,13 @@ accesskit_windows = { path = "vendor/accesskit_windows" }
 name = "ccr-gpui"
 path = "src/main.rs"
 
+[[bin]]
+name = "ccr-gpui-lifecycle"
+path = "src/lifecycle_fixture.rs"
+required-features = ["native-lifecycle-fixture"]
+
 [features]
+native-lifecycle-fixture = []
 native-checkin-fixture = ["ccr-checkin/test-support"]
 native-sync-fixture = ["ccr-sync/test-support"]
 
