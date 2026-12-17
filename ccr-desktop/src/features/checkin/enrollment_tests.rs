@@ -130,6 +130,77 @@ fn human_review_never_submits_and_discards_a_late_response(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn saved_identity_checks_the_deadline_even_before_the_timer_runs(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let site = CheckinProvider::new("Review".into(), origin.clone());
+    let db = catalog_tests::configured(root.path(), &site);
+    let key =
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(ccr_checkin::CryptoManager::new(&root.path().join("checkin-crypto")).unwrap())
+        })
+        .unwrap();
+    let encrypted = key.encrypt(r#"{"session":"fixture-session"}"#).unwrap();
+    let account = CheckinAccount::new(site.id.clone(), "Account".into(), encrypted, "7".into());
+    checkin_repo::insert_account(&db, &account).unwrap();
+    let services = services(&owner, root.path()).with_checkin_browser(move |url| url == origin);
+    let (h, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::init(cx);
+        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            cx.new(|cx| {
+                let mut view = CheckinView::new(services, w, cx);
+                view.refresh(cx);
+                view
+            })
+        })
+        .unwrap()
+    });
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap()
+    };
+    enter_accounts(cx, h);
+    wait(cx, h, |w| w.try_find("checkin-account-0").is_some());
+    click(cx, "checkin-account-0");
+    click(cx, "human-review");
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-recheck").is_some());
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    for late in [false, true] {
+        click(cx, "human-recheck");
+        let stream = expect_request(&listener, "GET /api/user/self ");
+        // 只推进回执所见的单调时间，模拟界面尚未调度超时回调。
+        if late {
+            cx.update(|cx| view.update(cx, |view, _| view.set_review_elapsed(human::REVIEW_LIMIT)));
+        }
+        reply(stream, r#"{"success":true,"data":{"id":7}}"#);
+        wait(cx, h, |w| w.try_find("human-wait").is_none());
+        cx.update_window(h, |_, w, _| {
+            assert_eq!(w.try_find("human-identity").is_some(), !late);
+            assert_eq!(w.try_find("human-expired").is_some(), late);
+            assert_eq!(w.try_find("human-recheck").is_some(), !late);
+        })
+        .unwrap();
+        assert_eq!(version(), before);
+        assert!(listener.accept().is_err());
+    }
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn new_api_enrollment_drops_a_recheck_started_at_nine_minutes_fifty_nine_seconds(
     cx: &mut TestAppContext,
 ) {

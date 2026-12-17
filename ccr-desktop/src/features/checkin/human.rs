@@ -18,6 +18,16 @@ pub(super) struct Review {
 }
 
 impl CheckinView {
+    #[cfg(test)]
+    pub(super) fn set_review_elapsed(&mut self, elapsed: Duration) {
+        let (start, _) = self
+            .human
+            .as_mut()
+            .and_then(|review| review.opened.as_mut())
+            .expect("open verification window");
+        *start = Instant::now() - elapsed;
+    }
+
     fn review_window(cx: &mut Context<Self>) -> ReviewWindow {
         let start = Instant::now();
         let deadline = cx.background_executor().timer(REVIEW_LIMIT);
@@ -160,6 +170,15 @@ impl CheckinView {
                             }
                             review.pending = None;
                             review.result = match reply.as_ref() {
+                                // 超时回调可能仍在排队，回执本身也必须在期限内到达。
+                                _ if recheck
+                                    && review.opened.as_ref().is_none_or(|(start, _)| {
+                                        start.elapsed() >= REVIEW_LIMIT
+                                    }) =>
+                                {
+                                    review.opened = None;
+                                    Some(Err(OperationError::Interrupted))
+                                }
                                 Completion::Success(()) if !recheck => {
                                     review.opened = Some(Self::review_window(cx));
                                     None
