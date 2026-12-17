@@ -564,6 +564,40 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
 }
 
 #[test]
+fn enrollment_rejects_any_saved_endpoint_outside_the_selected_origin() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let added = run(
+        &services,
+        Operation::AddBuiltin("builtin-anyrouter".into()),
+        1,
+    );
+    let provider = &added.snapshot.as_ref().unwrap().providers[0];
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    for index in 0..3 {
+        let mut altered = provider.clone();
+        *[
+            &mut altered.checkin_path,
+            &mut altered.balance_path,
+            &mut altered.user_info_path,
+        ][index] = ".elsewhere.invalid/api".into();
+        assert!(checkin_repo::update_provider(&conn, &altered).unwrap());
+        let op = Operation::AddAccount(
+            account(altered.id.clone()),
+            EnrollmentTarget::capture(&altered),
+        );
+        assert_eq!(
+            run(&services, op, index as u64 + 2).result,
+            Some(Err(OperationError::TargetsChanged))
+        );
+        assert!(checkin_repo::get_all_accounts(&conn).unwrap().is_empty());
+        assert!(!root.path().join("checkin-crypto").exists());
+    }
+    runtime.shutdown();
+}
+
+#[test]
 fn fixture_refuses_legacy_catalog_identity_before_opening_a_socket() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -588,7 +622,9 @@ fn fixture_refuses_legacy_catalog_identity_before_opening_a_socket() {
         if admitted {
             services = services.with_checkin_loopback_fixture();
         }
-        let conflicts = candidate.name == "AnyRouter" || candidate.builtin_id.is_some();
+        let conflicts = candidate.name == "AnyRouter"
+            || candidate.builtin_id.is_some()
+            || candidate.balance_path.as_deref() == Some("balance");
         let added = run(&services, Operation::AddProvider(candidate), 1);
         let provider_id = added.snapshot.as_ref().unwrap().providers[0].id.clone();
         let enrollment = run(

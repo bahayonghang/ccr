@@ -423,7 +423,7 @@ fn valid_provider(name: &str, url: &str) -> Result<(), OperationError> {
     Ok(())
 }
 
-pub(super) fn provider_url(url: &str) -> Option<reqwest::Url> {
+fn provider_url(url: &str) -> Option<reqwest::Url> {
     reqwest::Url::parse(url).ok().filter(|url| {
         matches!(url.scheme(), "http" | "https")
             && url.host_str().is_some()
@@ -433,6 +433,39 @@ pub(super) fn provider_url(url: &str) -> Option<reqwest::Url> {
             && url.fragment().is_none()
     })
 }
+
+pub(super) fn enrollment_origin(provider: &CheckinProvider) -> Option<String> {
+    let origin = provider_url(&provider.base_url)?.origin();
+    let validation = ccr_checkin::WafCookieManager::policy_for_provider(provider)
+        .and_then(|policy| policy.validation_path);
+    let topup = ccr_checkin::builtin_providers::resolve_builtin_for_provider(provider)
+        .and_then(|site| site.cdk_config)
+        .and_then(|config| config.topup_path);
+    // 请求层直接拼接字符串。URL::join 会掩盖旧库路径缺斜杠造成的主机变化。
+    let base = provider.base_url.trim_end_matches('/');
+    for path in [
+        Some(provider.checkin_path.as_str()),
+        Some(provider.balance_path.as_str()),
+        Some(provider.user_info_path.as_str()),
+        validation.as_deref(),
+        topup.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|path| !path.is_empty())
+    {
+        let url = reqwest::Url::parse(&format!("{base}{path}")).ok()?;
+        if !path.starts_with('/')
+            || url.origin() != origin
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return None;
+        }
+    }
+    Some(origin.ascii_serialization())
+}
+
 fn valid_cookies(secret: &ccr_core::Secret) -> Result<(), OperationError> {
     CookieCredentials::from_json(secret.expose(), String::new())
         .map_err(|_| OperationError::Invalid)?;

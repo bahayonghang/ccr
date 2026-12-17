@@ -108,8 +108,7 @@ impl EnrollmentTarget {
         Self {
             id: provider.id.clone(),
             catalog: ccr_checkin::builtin_providers::CatalogBinding::inspect(provider),
-            origin: operations::provider_url(&provider.base_url)
-                .map(|url| url.origin().ascii_serialization()),
+            origin: operations::enrollment_origin(provider),
             fingerprint: digest.finalize().into(),
         }
     }
