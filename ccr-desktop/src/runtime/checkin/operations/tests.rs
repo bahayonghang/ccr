@@ -107,6 +107,18 @@ fn stale_provider_selection_refuses_diagnostics_or_cookie_replay_to_another_addr
         .storage(&services.source)
         .unwrap();
     let changed = format!("http://{}", destination.local_addr().unwrap());
+    let toggle = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+    assert_eq!(
+        run(
+            &services,
+            Operation::UpdateProvider(target.clone(), Box::new(toggle), 0),
+            3
+        )
+        .result,
+        Some(Err(OperationError::TargetsChanged))
+    );
+    assert!(storage.providers().get(&target.id).unwrap().enabled);
+    let before = storage.accounts().get(&id).unwrap().extra_config;
     let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     conn.execute("UPDATE checkin_providers SET base_url=?1", [changed])
         .unwrap();
@@ -115,6 +127,11 @@ fn stale_provider_selection_refuses_diagnostics_or_cookie_replay_to_another_addr
         .save(&target.id, [("acw_tc".into(), "new".into())].into())
         .unwrap();
     for command in [
+        ExtendedCommand::CdkCredentials {
+            target: target.clone(),
+            account: id.clone(),
+            patch: Secret::new(r#"{"x666_access_token":"stale"}"#),
+        },
         ExtendedCommand::WafDelete(target.clone()),
         ExtendedCommand::WafSave {
             provider: target.clone(),
@@ -132,6 +149,7 @@ fn stale_provider_selection_refuses_diagnostics_or_cookie_replay_to_another_addr
         cache.get_valid(&target.id).unwrap().unwrap()["acw_tc"],
         "new"
     );
+    assert!(storage.accounts().get(&id).unwrap().extra_config == before);
     assert!(matches!(destination.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
     runtime.shutdown();
 }
@@ -692,23 +710,32 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
         .accounts[0]
         .id
         .clone();
+    let storage = services
+        .checkin_operations
+        .storage(&services.source)
+        .unwrap();
     let result = run(
         &services,
         Operation::Extended(ExtendedCommand::CdkCredentials {
+            target: EnrollmentTarget::capture(&storage.providers().get(&provider_id).unwrap()),
             account: id.clone(),
             patch: Secret::new(r#"{"fuli_cookies":{"session":"new-fixture-secret"}}"#),
         }),
         3,
     );
     assert_eq!(result.result, Some(Ok(Outcome::Extended)));
-    let storage = services
-        .checkin_operations
-        .storage(&services.source)
-        .unwrap();
     let config: serde_json::Value =
         serde_json::from_str(&storage.accounts().get(&id).unwrap().extra_config).unwrap();
     assert_eq!(config["future"]["keep"], true);
-    assert_eq!(config["fuli_cookies"]["old"], "retained");
+    assert!(!config.to_string().contains("new-fixture-secret"));
+    assert!(!config.to_string().contains("retained"));
+    let key = ccr_checkin::CryptoManager::load_existing(&storage.crypto).unwrap();
+    let clear = key
+        .decrypt(config["ccr_cdk_encrypted_v1"].as_str().unwrap())
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_str(clear.expose()).unwrap();
+    assert!(saved["fuli_cookies"]["old"] == "retained");
+    assert!(saved["fuli_cookies"]["session"] == "new-fixture-secret");
     let result = run(
         &services,
         Operation::Extended(ExtendedCommand::WafSave {

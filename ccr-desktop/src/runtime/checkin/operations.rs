@@ -32,7 +32,7 @@ pub enum Operation {
     Extended(ExtendedCommand),
     AddBuiltin(String),
     AddProvider(CreateProviderRequest),
-    UpdateProvider(EnrollmentTarget, Box<UpdateProviderRequest>),
+    UpdateProvider(EnrollmentTarget, Box<UpdateProviderRequest>, usize),
     DeleteProvider(EnrollmentTarget),
     AddAccount(CreateAccountRequest, EnrollmentTarget),
     UpdateAccount(String, UpdateAccountRequest),
@@ -690,9 +690,9 @@ async fn execute(
                 .map_err(provider_add_error)?;
             Outcome::Saved
         }
-        Operation::UpdateProvider(target, request) => {
+        Operation::UpdateProvider(target, request, linked) => {
             providers
-                .update_checked(&target.id, *request, |row| {
+                .update_reviewed(&target.id, *request, linked, |row| {
                     EnrollmentTarget::capture(row) == target
                 })
                 .map_err(provider_add_error)?;

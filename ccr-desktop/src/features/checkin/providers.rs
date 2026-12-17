@@ -367,6 +367,7 @@ impl CheckinView {
                                     let operation = Operation::UpdateProvider(
                                         toggle.clone(),
                                         Box::new(request),
+                                        linked,
                                     );
                                     if linked == 0 {
                                         this.start(operation, cx);
@@ -586,7 +587,11 @@ fn cache_status(
     ] {
         if cached || required {
             let status = if cached {
-                text(cx, "Verification cache available", "验证缓存有效")
+                text(
+                    cx,
+                    "Unexpired cache · not validated",
+                    "缓存未过期，尚未校验",
+                )
             } else {
                 text(
                     cx,

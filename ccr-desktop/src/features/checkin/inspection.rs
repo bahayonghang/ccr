@@ -7,6 +7,13 @@ impl CheckinView {
         account: &str,
         target: &crate::runtime::checkin::EnrollmentTarget,
     ) -> bool {
+        if let Some(editor) = &self.extended
+            && (editor.provider.as_ref().is_some_and(|site| site != target)
+                || editor.accounts.len() != 1
+                || !editor.accounts.contains(account))
+        {
+            return false;
+        }
         self.data().is_some_and(|data| {
             data.providers.iter().any(|p| &p.target == target)
                 && data
@@ -40,11 +47,12 @@ impl CheckinView {
         if let Some(editor) = &self.extended
             && editor.accounts.len() == 1
             && let Some(account) = editor.accounts.first()
-            && (self.tab != CheckinTab::Providers
-                || editor
-                    .provider
-                    .as_ref()
-                    .is_some_and(|target| self.report_matches(account, target)))
+            && editor
+                .provider
+                .as_ref()
+                .map_or(self.tab != CheckinTab::Providers, |target| {
+                    self.report_matches(account, target)
+                })
         {
             row = row
                 .child(self.diagnostic_control(account, "checkin-test-connection", false, cx))

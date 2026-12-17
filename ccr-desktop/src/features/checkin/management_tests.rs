@@ -573,7 +573,7 @@ async fn account_tools_read_waf_status_without_cleaning_or_initializing(cx: &mut
     cx.update_window(handle, |_, w, cx| w.click("checkin-waf-status", cx))
         .unwrap();
     wait(cx, handle, |w| {
-        labels(w).contains("WAF · Missing or expired · Cloudflare · Cached")
+        labels(w).contains("WAF · Missing or expired · Cloudflare · Unexpired cache")
     });
     cx.update_window(handle, |_, w, _| {
         assert!(!labels(w).contains("must-never-parse-this-value"))
@@ -609,6 +609,8 @@ async fn provider_detail_reads_cf_cache_for_its_own_provider(cx: &mut TestAppCon
     )
     .unwrap();
     let expires = at("2099-01-01T00:00:00Z");
+    let other = ccr_checkin::CheckinProvider::new("Second".into(), "https://second.invalid".into());
+    checkin_repo::insert_provider(&db, &other).unwrap();
     checkin_repo::upsert_waf_cookies(
         &db,
         "cf-provider-2",
@@ -649,13 +651,27 @@ async fn provider_detail_reads_cf_cache_for_its_own_provider(cx: &mut TestAppCon
     cx.update_window(handle, |_, w, cx| w.click("checkin-read", cx))
         .unwrap();
     wait(cx, handle, |w| {
-        w.try_find("checkin-provider-status")
-            .and_then(|n| n.label().map(|s| s.contains("cache available")))
-            == Some(true)
+        w.try_find("checkin-provider-status").and_then(|n| {
+            n.label()
+                .map(|s| s.contains("Unexpired cache") && s.contains("not validated"))
+        }) == Some(true)
     });
     cx.update_window(handle, |_, w, cx| {
         assert!(!labels(w).contains("unparsed-private-value"));
         w.click("checkin-provider-waf-0", cx);
+        w.render_frame(cx);
+        w.click("checkin-waf-delete", cx);
+        w.render_frame(cx);
+        w.click("checkin-tools-confirm", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| w.try_find("checkin-waf-updated").is_some());
+    cx.update_window(handle, |_, w, cx| {
+        w.click("checkin-waf-provider-1", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-waf-updated").is_none());
+        assert!(w.try_find("checkin-operation-status").is_none());
+        w.click("checkin-waf-provider-0", cx);
         w.render_frame(cx);
         w.click("checkin-verification-account-0", cx);
         w.render_frame(cx);

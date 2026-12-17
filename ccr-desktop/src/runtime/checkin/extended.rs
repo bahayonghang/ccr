@@ -33,6 +33,7 @@ pub enum ExtendedCommand {
         overwrite: bool,
     },
     CdkCredentials {
+        target: EnrollmentTarget,
         account: String,
         patch: Secret,
     },
@@ -56,12 +57,13 @@ pub enum ExtendedReport {
         failed: Vec<String>,
         skipped: Vec<String>,
     },
-    WafSaved,
+    WafSaved(EnrollmentTarget),
     Exported {
         stats: bool,
     },
     Imported(ImportReceipt),
     CdkSaved {
+        target: EnrollmentTarget,
         account: String,
     },
     Recharged {
@@ -160,7 +162,7 @@ pub(super) async fn execute_extended(
                 return Err(OperationError::TargetsChanged);
             }
             owner.invalidate_verification(&provider.id);
-            Ok(ExtendedReport::WafSaved)
+            Ok(ExtendedReport::WafSaved(provider))
         }
         ExtendedCommand::WafDelete(target) => {
             if !WafCookieManager::with_db(storage.db.clone())
@@ -170,7 +172,7 @@ pub(super) async fn execute_extended(
                 return Err(OperationError::TargetsChanged);
             }
             owner.invalidate_verification(&target.id);
-            Ok(ExtendedReport::WafSaved)
+            Ok(ExtendedReport::WafSaved(target))
         }
         ExtendedCommand::Export(path) => {
             validate_transfer_path(source, &path)?;
@@ -191,20 +193,29 @@ pub(super) async fn execute_extended(
         ExtendedCommand::Import { session, overwrite } => {
             owner.commit_transfer(source, &session, overwrite)
         }
-        ExtendedCommand::CdkCredentials { account, patch } => {
+        ExtendedCommand::CdkCredentials {
+            target,
+            account,
+            patch,
+        } => {
             storage.scoped(|| {
-                ccr_checkin::services::cdk_recharge::update_credentials_checked(
+                ccr_checkin::services::cdk_recharge::update_credentials_reviewed(
                     &storage.crypto,
                     storage.db.clone(),
                     &account,
                     &patch,
+                    |site| EnrollmentTarget::capture(site) == target,
                 )
                 .map_err(|error| match error {
                     AccountError::Compatibility(error) => error.into(),
+                    AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
+                    AccountError::ProviderChanged | AccountError::NotFound(_) => {
+                        OperationError::TargetsChanged
+                    }
                     _ => OperationError::Invalid,
                 })
             })?;
-            Ok(ExtendedReport::CdkSaved { account })
+            Ok(ExtendedReport::CdkSaved { target, account })
         }
         ExtendedCommand::Recharge {
             target,
@@ -233,12 +244,18 @@ pub(super) async fn execute_extended(
             )
             .await;
             let confirmed = result
-                .map(|result| ccr_checkin::services::cdk_recharge::confirmed_redemption(&result));
-            owner.observe_result(&target, ProviderAction::Cdk, confirmed.as_ref().copied());
-            let success = confirmed.map_err(|err| match err {
-                ccr_checkin::CheckinServiceError::Provider(_) => OperationError::CdkConfiguration,
-                e => service_error(e),
-            })?;
+                .map(|result| ccr_checkin::services::cdk_recharge::redemption_observation(&result));
+            if let Some(observed) = confirmed.as_ref().copied().transpose() {
+                owner.observe_result(&target, ProviderAction::Cdk, observed);
+            }
+            let success = confirmed
+                .map_err(|err| match err {
+                    ccr_checkin::CheckinServiceError::Provider(_) => {
+                        OperationError::CdkConfiguration
+                    }
+                    e => service_error(e),
+                })?
+                .unwrap_or(false);
             Ok(ExtendedReport::Recharged {
                 account,
                 target,

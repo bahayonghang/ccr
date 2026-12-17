@@ -275,6 +275,7 @@ impl CheckinView {
             let accepts_code = config.topup_path.is_some();
             let source = config.cdk_source_url;
             let target = draft.target.clone();
+            let save_target = target.clone();
             let code = draft.code.clone();
             let patch = draft.patch.clone();
             let charge_account = account.id.clone();
@@ -313,6 +314,7 @@ impl CheckinView {
                 .label(text(cx, "Save CDK credentials", "保存 CDK 凭据"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let command = ExtendedCommand::CdkCredentials {
+                        target: save_target.clone(),
                         account: save_account.clone(),
                         patch: patch.read(cx).value().to_string().into(),
                     };
@@ -374,7 +376,10 @@ impl CheckinView {
             panel = panel.child(self.render_inspection_report(report, cx));
         }
         let message = match self.operation.extended.as_deref() {
-            Some(ExtendedReport::CdkSaved { account: id }) if id == &account.id => {
+            Some(ExtendedReport::CdkSaved {
+                account: id,
+                target,
+            }) if id == &account.id && self.report_matches(id, target) => {
                 Some(text(cx, "CDK credentials saved.", "CDK 凭据已保存。"))
             }
             Some(ExtendedReport::Recharged {

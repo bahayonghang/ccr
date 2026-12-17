@@ -558,7 +558,11 @@ impl CheckinView {
             for item in &snapshot.providers {
                 let status = |cached| {
                     if cached {
-                        text(cx, "Cached", "已缓存")
+                        text(
+                            cx,
+                            "Unexpired cache · not validated",
+                            "缓存未过期，尚未校验",
+                        )
                     } else {
                         text(cx, "Missing or expired", "缺失或过期")
                     }
@@ -948,10 +952,23 @@ impl CheckinView {
                     }
                 }
                 ExtendedReport::Deleted { .. } => {}
-                ExtendedReport::WafSaved => {
-                    children.push(
-                        (text(cx, "WAF cache updated.", "WAF 缓存已更新。")).into_any_element(),
-                    );
+                ExtendedReport::WafSaved(target) => {
+                    if self
+                        .extended
+                        .as_ref()
+                        .and_then(|editor| editor.provider.as_ref())
+                        != Some(target)
+                        || !self
+                            .data()
+                            .is_some_and(|data| data.providers.iter().any(|p| &p.target == target))
+                    {
+                        return children;
+                    }
+                    children.push(super::operations::feedback(
+                        "checkin-waf-updated",
+                        text(cx, "WAF cache updated.", "WAF 缓存已更新。"),
+                        true,
+                    ));
                 }
                 ExtendedReport::Exported { stats } => {
                     if self.tab == CheckinTab::Transfer {
@@ -1000,7 +1017,10 @@ impl CheckinView {
                         children.push(transfer_status("checkin-import-receipt", summary));
                     }
                 }
-                ExtendedReport::CdkSaved { .. } => {
+                ExtendedReport::CdkSaved { account, target } => {
+                    if !self.report_matches(account, target) {
+                        return children;
+                    }
                     children.push(
                         (text(cx, "CDK credentials saved.", "CDK 凭据已保存。")).into_any_element(),
                     );

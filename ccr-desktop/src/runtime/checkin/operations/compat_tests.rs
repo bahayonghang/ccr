@@ -299,10 +299,12 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
         Operation::UpdateProvider(
             target.clone(),
             Box::new(serde_json::from_str(r#"{"name":"changed"}"#).unwrap()),
+            1,
         ),
         Operation::DeleteProvider(target.clone()),
         rename("changed"),
         Operation::Extended(ExtendedCommand::CdkCredentials {
+            target: target.clone(),
             account: "a".into(),
             patch: Secret::from(r#"{"x666_access_token":"fixture"}"#),
         }),
@@ -374,6 +376,7 @@ async fn management_provider_reads_recognize_an_incompatible_renamed_column() {
         Operation::UpdateProvider(
             target.clone(),
             Box::new(serde_json::from_str(r#"{"name":"changed"}"#).unwrap()),
+            1,
         ),
         Operation::Extended(ExtendedCommand::WafSave {
             provider: target.clone(),
@@ -579,7 +582,7 @@ fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
     });
     let extra: serde_json::Value =
         serde_json::from_str(&manager.get("a").unwrap().extra_config).unwrap();
-    assert!(extra["extension"] == 42 && extra["x666_access_token"] == "controlled");
+    assert!(extra["extension"] == 42 && !extra.to_string().contains("controlled"));
 
     let tx = other
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

@@ -372,7 +372,11 @@ impl CheckinView {
                     template.apply(&mut request);
                 }
                 if let Some(target) = target {
-                    Operation::UpdateProvider(target.clone(), Box::new(request))
+                    Operation::UpdateProvider(
+                        target.clone(),
+                        Box::new(request),
+                        self.linked_accounts(editor),
+                    )
                 } else {
                     Operation::AddProvider(CreateProviderRequest {
                         name: value(0),
@@ -478,6 +482,19 @@ impl CheckinView {
             section = section.child(report);
         } else if let Some(result) = self.operation.result {
             let message = match result {
+                Ok(Outcome::Extended)
+                    if matches!(
+                        self.operation.extended.as_deref(),
+                        Some(
+                            ExtendedReport::Inspection(_)
+                                | ExtendedReport::WafSaved(_)
+                                | ExtendedReport::CdkSaved { .. }
+                                | ExtendedReport::Recharged { .. }
+                        )
+                    ) =>
+                {
+                    return section;
+                }
                 Ok(Outcome::Extended) => text(
                     cx,
                     "Account operation completed; see the result below.",
