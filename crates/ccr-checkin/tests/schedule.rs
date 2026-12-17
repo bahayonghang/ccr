@@ -247,3 +247,103 @@ fn schedule_excludes_blocked_or_complete_accounts_and_only_retries_explicit_temp
     assert_eq!(p.slot("one"), excluded(AccountDay::Disabled));
     assert_eq!(p.slot("two"), excluded(AccountDay::Unsupported));
 }
+
+#[test]
+fn overdue_retry_respects_catch_up_without_a_second_draw_today() {
+    let (_home, db) = fixture();
+    let at = Utc.with_ymd_and_hms(2026, 4, 9, 8, 0, 0).unwrap();
+    let mut failed = CheckinRecord::failed("one".into(), String::new(), Some("temporary".into()));
+    failed.checked_in_at = at;
+    db.with_connection(|conn| repo::insert_record(conn, &failed))
+        .unwrap();
+    let plan = |when, catch_up| {
+        preview(&db, when, None)
+            .edited(&Edit::Global(Schedule {
+                enabled: true,
+                policy: Policy {
+                    start: 570,
+                    end: 571,
+                    catch_up,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }))
+            .unwrap()
+    };
+    let retry = at + chrono::Duration::minutes(5);
+    let late = at + chrono::Duration::hours(1);
+    assert_eq!(plan(retry, false).slot("one"), Ok(retry));
+    assert_eq!(plan(late, true).slot("one"), Ok(retry));
+    assert_eq!(
+        plan(late, false).slot("one"),
+        Ok(Utc.with_ymd_and_hms(2026, 4, 10, 9, 30, 0).unwrap())
+    );
+}
+
+#[test]
+fn reenabled_accounts_recover_their_plan_and_keep_prior_attempt_evidence() {
+    let (_home, db) = fixture();
+    let now = Utc.with_ymd_and_hms(2026, 4, 9, 7, 0, 0).unwrap();
+    read(&db)
+        .save(
+            &db,
+            &Edit::Global(Schedule {
+                enabled: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let original = preview(&db, now, None).slot("one").unwrap();
+    let record = |mut r: CheckinRecord, ago: i64| {
+        r.checked_in_at = now - chrono::Duration::minutes(ago);
+        db.with_connection(|conn| repo::insert_record(conn, &r))
+            .unwrap();
+    };
+    for (id, code, ago) in [
+        ("two", "temporary", 10),
+        ("two", "temporary", 2),
+        ("three", "result_unknown", 3),
+    ] {
+        record(
+            CheckinRecord::failed(id.into(), String::new(), Some(code.into())),
+            ago,
+        );
+    }
+    let toggle = |enabled| {
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE checkin_accounts SET enabled=?1 WHERE id='one'",
+                [enabled],
+            )
+        })
+        .unwrap()
+    };
+    toggle(false);
+    for (id, code) in [
+        ("one", "account_disabled"),
+        ("two", "provider_disabled"),
+        ("three", "provider_unsupported"),
+    ] {
+        record(CheckinRecord::skipped(id.into(), None, code.into()), 1);
+    }
+    assert_eq!(
+        preview(&db, now, None).slot("one"),
+        Err(Exclusion::Status(AccountDay::Disabled))
+    );
+    toggle(true);
+    let updated = preview(&db, now, None);
+    assert_eq!(updated.slot("one"), Ok(original));
+    assert_eq!(updated.slot("two"), Ok(now + chrono::Duration::minutes(13)));
+    assert_eq!(
+        updated.slot("three"),
+        Err(Exclusion::Status(AccountDay::PendingConfirmation))
+    );
+    record(
+        CheckinRecord::skipped("one".into(), None, "other".into()),
+        0,
+    );
+    assert_eq!(
+        preview(&db, now, None).slot("one"),
+        Err(Exclusion::Status(AccountDay::Skipped))
+    );
+}

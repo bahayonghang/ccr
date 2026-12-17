@@ -31,6 +31,15 @@ impl Day {
         }
         let error = attempt.error.as_deref();
         let status = AttemptStatus::from_storage(&attempt.status, error);
+        // 未提交请求的停用和协议跳过由当前可用性判定，不能遮住此前的实际尝试。
+        if status == AttemptStatus::Skipped
+            && matches!(
+                AccountDay::classify(crate::CheckinStatus::Skipped, error),
+                AccountDay::Disabled | AccountDay::Unsupported
+            )
+        {
+            return;
+        }
         let day = AccountDay::from_attempt(status, error);
         if day == AccountDay::Temporary {
             self.temporary.push(attempt.checked_at);
@@ -147,6 +156,7 @@ impl<T: TimeZone> Preview<T> {
         };
         let key = &self.book.targets.get(id).ok_or(Exclusion::NoSlot)?.key;
         let zone = self.now.timezone();
+        let eligible = |at| at >= self.now.to_utc() || policy.catch_up;
         if let Some(last) = day.temporary.last() {
             let delay = policy
                 .retry_minutes
@@ -158,7 +168,9 @@ impl<T: TimeZone> Preview<T> {
             if day_start(&at.with_timezone(&zone), day.reset).ok() != Some(day.start) {
                 return Err(Exclusion::RetryAfterReset);
             }
-            return Ok(at);
+            if eligible(at) {
+                return Ok(at);
+            }
         }
         let mut start = day.start;
         for _ in 0..2 {
@@ -176,8 +188,10 @@ impl<T: TimeZone> Preview<T> {
                     .map(|d| d.to_utc())
             }
             .ok_or(Exclusion::NoSlot)?;
-            if let Some(at) = self.draw(key, &policy, start, next)
-                && (at >= self.now.to_utc() || policy.catch_up)
+            // 当天已发生临时失败时，错过的重试不能换成一次新的初始签到。
+            if (start != day.start || day.temporary.is_empty())
+                && let Some(at) = self.draw(key, &policy, start, next)
+                && eligible(at)
             {
                 return Ok(at);
             }
