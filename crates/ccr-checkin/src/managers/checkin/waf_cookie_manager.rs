@@ -199,6 +199,37 @@ impl WafCookieManager {
         Ok(())
     }
 
+    /// Bind explicitly supplied browser cookies to the exact reviewed site under a write lock.
+    pub fn save_checked(
+        &self,
+        provider_id: &str,
+        cookies: HashMap<String, String>,
+        reviewed: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<bool> {
+        let json = serde_json::to_string(&cookies)
+            .map_err(|e| WafCookieError::ParseError(e.to_string()))?;
+        Ok(self.db.with_connection(|conn| {
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            let site = checkin_repo::get_provider_by_id(&tx, provider_id)?;
+            if !site.as_ref().is_some_and(reviewed) {
+                return Ok(false);
+            }
+            let now = Utc::now();
+            checkin_repo::upsert_waf_cookies(
+                &tx,
+                provider_id,
+                &json,
+                now,
+                now + Duration::hours(DEFAULT_CACHE_HOURS),
+            )?;
+            tx.commit()?;
+            Ok(true)
+        })?)
+    }
+
     /// 删除某个 provider 的缓存
     #[allow(dead_code)]
     pub fn delete(&self, provider_id: &str) -> Result<bool> {

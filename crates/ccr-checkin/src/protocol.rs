@@ -30,6 +30,10 @@ pub fn normalized_address(raw: &str) -> Option<String> {
 
 /// Validate the exact concatenated targets used by the request layer.
 pub fn validated_origin(provider: &CheckinProvider) -> Option<String> {
+    reqwest::header::HeaderName::from_bytes(provider.auth_header.as_bytes()).ok()?;
+    if !provider.auth_prefix.is_empty() {
+        reqwest::header::HeaderName::from_bytes(provider.auth_prefix.as_bytes()).ok()?;
+    }
     let base = normalized_address(&provider.base_url)?;
     let origin = reqwest::Url::parse(&base).ok()?.origin();
     let site = resolve_builtin_for_provider(provider);
@@ -67,20 +71,63 @@ pub fn validated_origin(provider: &CheckinProvider) -> Option<String> {
     Some(origin.ascii_serialization())
 }
 
+/// Templates use the existing optional operation paths for compatibility with older databases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderTemplate {
+    NewApi,
+    BalanceOnly,
+    Unknown,
+}
+
+impl ProviderTemplate {
+    /// Explicit template selection resets only omitted paths, never credentials.
+    pub fn apply(self, request: &mut crate::UpdateProviderRequest) {
+        let defaults = CheckinProvider::new(String::new(), String::new());
+        match self {
+            Self::NewApi => {
+                request.checkin_path.get_or_insert(defaults.checkin_path);
+            }
+            Self::BalanceOnly => request.checkin_path = Some(String::new()),
+            Self::Unknown => {
+                request.checkin_path = Some(String::new());
+                request.balance_path = Some(String::new());
+                request.user_info_path = Some(String::new());
+                return;
+            }
+        }
+        request.balance_path.get_or_insert(defaults.balance_path);
+        request
+            .user_info_path
+            .get_or_insert(defaults.user_info_path);
+    }
+}
+
 /// Each operation has its own independent support and observation status.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Capability {
     #[default]
     Unknown,
     Declared,
+    Verified,
+    Failed,
     KnownIssue,
     Unsupported,
 }
 
 impl Capability {
     pub fn available(self) -> bool {
-        self == Self::Declared
+        matches!(self, Self::Declared | Self::Verified | Self::Failed)
     }
+}
+
+/// Actions that can be observed independently for a specific deployment.
+#[derive(Clone, Copy)]
+pub enum ProviderAction {
+    Checkin,
+    Balance,
+    Identity,
+    Verification,
+    Cdk,
 }
 
 /// Capabilities are derived without contacting a provider.
@@ -94,6 +141,26 @@ pub struct ProviderCapabilities {
 }
 
 impl ProviderCapabilities {
+    /// Record only the operation actually attempted. A failed attempt remains retryable.
+    pub fn observe(&mut self, action: ProviderAction, success: bool) {
+        let slot = match action {
+            ProviderAction::Checkin => &mut self.checkin,
+            ProviderAction::Balance => &mut self.balance,
+            ProviderAction::Identity => &mut self.identity,
+            ProviderAction::Verification => &mut self.verification,
+            ProviderAction::Cdk => &mut self.cdk,
+        };
+        if slot.available()
+            || (matches!(action, ProviderAction::Verification) && *slot == Capability::Unknown)
+        {
+            *slot = if success {
+                Capability::Verified
+            } else {
+                Capability::Failed
+            };
+        }
+    }
+
     pub fn inspect(provider: &CheckinProvider) -> Self {
         use Capability::{Declared, KnownIssue, Unknown, Unsupported};
         let catalog = resolve_builtin_for_provider(provider);
