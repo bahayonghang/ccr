@@ -76,6 +76,16 @@ fn open_services(
     width: f32,
     height: f32,
 ) -> gpui_kit::AnyWindowHandle {
+    open_preferences(cx, services, width, height, Default::default())
+}
+
+fn open_preferences(
+    cx: &mut TestAppContext,
+    services: Services,
+    width: f32,
+    height: f32,
+    preferences: crate::runtime::preferences::DesktopPreferences,
+) -> gpui_kit::AnyWindowHandle {
     cx.update(|cx| {
         gpui_kit::init(cx);
         gpui_kit::open_window(
@@ -89,9 +99,7 @@ fn open_services(
             },
             cx,
             |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
-                })
+                cx.new(|cx| Shell::new_with_preferences(services, Ok(preferences), window, cx))
             },
         )
         .unwrap()
@@ -99,6 +107,8 @@ fn open_services(
     })
 }
 
+#[path = "catalog_tests.rs"]
+mod catalog_tests;
 #[path = "job_controls.rs"]
 mod job_controls;
 
@@ -338,8 +348,11 @@ fn account_tools_native_selection_cancel_and_batch_delete(cx: &mut TestAppContex
     })
     .unwrap();
     wait(cx, handle, |window| {
+        // 删除回执先于异步重读返回，等剩余账户的操作控件也就绪再点击。
         labels(window).contains("Deleted: 1; Failed: 0")
             && labels(window).contains("Deleted · Unmeasured account")
+            && window.try_find("checkin-select-0").is_some()
+            && window.try_find("checkin-select-1").is_none()
     });
     fn reveal(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, id: &'static str) {
         for _ in 0..20 {
@@ -529,6 +542,7 @@ async fn unreadable_database_retries_into_empty_store_then_configured_provider(
     database::migrations::run_all_migrations(&conn, migrations.path()).unwrap();
     cx.update_window(handle, |_, window, cx| {
         assert!(window.try_find("checkin-absent").is_none());
+        assert!(window.try_find("catalog-summary").is_none());
         window.click("checkin-read", cx);
     })
     .unwrap();
@@ -550,6 +564,8 @@ async fn unreadable_database_retries_into_empty_store_then_configured_provider(
                 .unwrap()
                 .contains("No providers")
         );
+        assert!(window.find("catalog-builtin-anyrouter").visible());
+        assert!(window.find("checkin-import-config").visible());
         window.click("checkin-read", cx);
     })
     .unwrap();

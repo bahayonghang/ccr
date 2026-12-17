@@ -119,11 +119,7 @@ impl CheckinView {
     ) {
         if self.rows().iter().any(|row| row.id == id) {
             self.remember_editor_source(source);
-            self.edit(
-                operations::EditorKind::Account(Some(id.to_owned())),
-                window,
-                cx,
-            );
+            self.edit(operations::EditorKind::Account(id.to_owned()), window, cx);
         } else {
             self.focus_control(source);
             cx.notify();
@@ -137,7 +133,16 @@ impl CheckinView {
     pub(super) fn show_created_account(&mut self, id: &str) {
         let origin = self.navigation.editor.take();
         self.close_editor();
-        self.navigation.detail = origin;
+        self.navigation.detail = if self.tab == CheckinTab::Accounts && self.show_overview {
+            // 首次开户后总览目录已收起，返回时应聚焦实际创建的账户。
+            self.provider_filter = None;
+            Some(Origin {
+                control: format!("row-{id}"),
+                offset: Default::default(),
+            })
+        } else {
+            origin
+        };
         self.selected = Some(id.to_owned());
         self.scroll.set_offset(Default::default());
         self.focus_control("back");
@@ -145,7 +150,6 @@ impl CheckinView {
 
     pub(super) fn close_editor(&mut self) {
         self.editor = None;
-        self.catalog = false;
         if let Some(origin) = self.navigation.editor.take() {
             self.scroll.set_offset(origin.offset);
             self.focus_control(&origin.control);

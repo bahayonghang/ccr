@@ -12,12 +12,18 @@ pub(super) struct CredentialRead {
     task: Option<Task<()>>,
 }
 
+impl CredentialRead {
+    pub(super) fn cookie_field_index(&self) -> usize {
+        if self.advanced { 1 } else { 3 }
+    }
+}
+
 impl operations::Editor {
     pub(super) fn cookie_patch(
         &self,
         cx: &App,
     ) -> Result<Option<ccr_core::Secret>, crate::runtime::checkin::OperationError> {
-        let value = self.fields[if self.credentials.advanced { 1 } else { 3 }]
+        let value = self.fields[self.credentials.cookie_field_index()]
             .read(cx)
             .value();
         if value.is_empty() {
@@ -27,7 +33,7 @@ impl operations::Editor {
             return Ok(Some(value.to_string().into()));
         }
         // A session-only replacement needs the other saved cookies.
-        if matches!(self.kind, operations::EditorKind::Account(Some(_)))
+        if matches!(self.kind, operations::EditorKind::Account(_))
             && let Some(error) = self.credentials.failed
         {
             return Err(error);
@@ -39,7 +45,7 @@ impl operations::Editor {
             original.as_str()
         })
         .map_err(|_| crate::runtime::checkin::OperationError::Invalid)?;
-        if matches!(self.kind, operations::EditorKind::Account(Some(_)))
+        if matches!(self.kind, operations::EditorKind::Account(_))
             && cookies.get("session").and_then(serde_json::Value::as_str) == Some(value.as_str())
         {
             return Ok(None);
@@ -84,7 +90,7 @@ impl CheckinView {
         let Some(editor) = &mut self.editor else {
             return;
         };
-        let operations::EditorKind::Account(Some(id)) = &editor.kind else {
+        let operations::EditorKind::Account(id) = &editor.kind else {
             return;
         };
         let id = id.clone();
@@ -132,7 +138,7 @@ impl CheckinView {
         };
         if editor.credentials.request != request
             || !matches!(&editor.kind,
-            operations::EditorKind::Account(Some(current)) if current == id)
+            operations::EditorKind::Account(current) if current == id)
         {
             return;
         }
@@ -281,17 +287,19 @@ mod tests {
             .as_ref()
             .unwrap()
             .providers[0]
-            .id
             .clone();
         run(
             &services,
-            Operation::AddAccount(CreateAccountRequest {
-                provider_id: provider,
-                name: "original".into(),
-                cookies_json: r#"{"session":"original-secret","other":"keep"}"#.into(),
-                api_user: "7".into(),
-                extra_config: "{}".into(),
-            }),
+            Operation::AddAccount(
+                CreateAccountRequest {
+                    provider_id: provider.id.clone(),
+                    name: "original".into(),
+                    cookies_json: r#"{"session":"original-secret","other":"keep"}"#.into(),
+                    api_user: "7".into(),
+                    extra_config: "{}".into(),
+                },
+                crate::runtime::checkin::EnrollmentTarget::capture(&provider),
+            ),
             2,
         );
         let id = services
@@ -425,19 +433,21 @@ mod tests {
             .as_ref()
             .unwrap()
             .providers[0]
-            .id
             .clone();
         for (n, name, cookie) in [(2, "first", "first-secret"), (3, "second", "second-secret")] {
             run(
                 &services,
-                Operation::AddAccount(CreateAccountRequest {
-                    provider_id: provider.clone(),
-                    name: name.into(),
-                    cookies_json: format!(r#"{{"session":"{cookie}","other":"opaque-extra"}}"#)
-                        .into(),
-                    api_user: format!("{name}-user"),
-                    extra_config: "{}".into(),
-                }),
+                Operation::AddAccount(
+                    CreateAccountRequest {
+                        provider_id: provider.id.clone(),
+                        name: name.into(),
+                        cookies_json: format!(r#"{{"session":"{cookie}","other":"opaque-extra"}}"#)
+                            .into(),
+                        api_user: format!("{name}-user"),
+                        extra_config: "{}".into(),
+                    },
+                    crate::runtime::checkin::EnrollmentTarget::capture(&provider),
+                ),
                 n,
             );
         }
@@ -470,18 +480,10 @@ mod tests {
         let stale_request = cx
             .update_window(handle, |_, window, cx| {
                 view.update(cx, |this, cx| {
-                    this.edit(
-                        operations::EditorKind::Account(Some(first.clone())),
-                        window,
-                        cx,
-                    );
+                    this.edit(operations::EditorKind::Account(first.clone()), window, cx);
                     let request = this.editor.as_ref().unwrap().credentials.request;
                     assert!(this.editor.as_ref().unwrap().credentials.loading);
-                    this.edit(
-                        operations::EditorKind::Account(Some(second.clone())),
-                        window,
-                        cx,
-                    );
+                    this.edit(operations::EditorKind::Account(second.clone()), window, cx);
                     request
                 })
             })
@@ -533,11 +535,7 @@ mod tests {
         .await;
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |this, cx| {
-                this.edit(
-                    operations::EditorKind::Account(Some(second.clone())),
-                    window,
-                    cx,
-                )
+                this.edit(operations::EditorKind::Account(second.clone()), window, cx)
             });
         })
         .unwrap();
