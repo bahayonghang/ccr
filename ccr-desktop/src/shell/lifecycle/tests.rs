@@ -119,13 +119,18 @@ fn login_is_verified_repeatable_and_does_not_replace_a_conflict() {
 #[derive(Default)]
 struct FakeTray {
     ready: Cell<bool>,
+    icon: Cell<bool>,
     hidden: Cell<bool>,
     blocked: Cell<bool>,
     restores: Cell<usize>,
 }
 impl Tray for Rc<FakeTray> {
     fn install(&mut self, _: bool) -> bool {
+        self.icon.set(self.ready.get());
         self.ready.get()
+    }
+    fn repair_icon(&mut self) {
+        self.icon.set(self.ready.get());
     }
     fn hide(&mut self) -> bool {
         self.hidden.set(self.ready.get());
@@ -140,6 +145,7 @@ impl Tray for Rc<FakeTray> {
     }
     fn remove(&mut self) {
         assert!(!self.hidden.get());
+        self.icon.set(false);
     }
 }
 
@@ -472,7 +478,11 @@ fn controls_are_independent_and_losing_recovery_keeps_the_window_open(cx: &mut T
         assert!(tray.hidden.get());
         assert!(!shell.read(cx).preferences_closing);
         tray.blocked.set(false);
-        shell.update(cx, |shell, cx| shell.tray_event(Event::Lost, w, cx));
+    })
+    .unwrap();
+    cx.simulate_prompt_answer("Retry restore");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
         assert!(!tray.hidden.get());
         assert_eq!(w.find("close-to-tray").checked(), Some(false));
@@ -506,6 +516,76 @@ fn controls_are_independent_and_losing_recovery_keeps_the_window_open(cx: &mut T
     assert_eq!(*login.writes.lock().unwrap(), [true, false]);
     cx.update_window(handle, |_, w, _| w.remove_window())
         .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn failed_recovery_keeps_the_draft_and_requires_a_visible_quit_decision(cx: &mut TestAppContext) {
+    let (handle, shell, _root, owner) = open_lifecycle_window(cx);
+    let tray = Rc::new(FakeTray::default());
+    tray.ready.set(true);
+    tray.blocked.set(true);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-settings", cx);
+        w.render_frame(cx);
+        shell.update(cx, |shell, cx| {
+            shell
+                .settings_nav
+                .search
+                .update(cx, |input, cx| input.set_value("unsaved draft", w, cx));
+            shell.lifecycle.tray = Some(Box::new(tray.clone()));
+            shell.apply_tray(true, cx);
+            shell.window_close(w, cx);
+            tray.icon.set(false);
+            shell.tray_event(Event::Lost, w, cx);
+            shell.tray_event(Event::Lost, w, cx);
+            assert!(
+                tray.icon.get(),
+                "recover the tray as a second entry when possible"
+            );
+            assert!(
+                !shell.preferences_closing,
+                "losing the icon does not authorize quit"
+            );
+        });
+    })
+    .unwrap();
+    assert!(cx.pending_prompt().unwrap().1.contains("Unsaved changes"));
+    cx.simulate_prompt_answer("Retry restore");
+    cx.run_until_parked();
+    assert!(
+        cx.has_pending_prompt(),
+        "repeated recovery failure must keep a reachable action"
+    );
+    assert!(tray.hidden.get());
+    tray.blocked.set(false);
+    cx.simulate_prompt_answer("Retry restore");
+    cx.run_until_parked();
+    assert!(!tray.hidden.get());
+    assert!(!cx.has_pending_prompt());
+    cx.update_window(handle, |_, w, cx| {
+        shell.update(cx, |shell, cx| {
+            assert_eq!(
+                shell.settings_nav.search_query(cx).as_ref(),
+                "unsaved draft"
+            );
+            assert!(!shell.preferences_closing);
+            shell.apply_tray(true, cx);
+            shell.window_close(w, cx);
+            tray.blocked.set(true);
+            shell.tray_event(Event::Quit, w, cx);
+            assert!(!shell.preferences_closing);
+        });
+    })
+    .unwrap();
+    assert!(
+        cx.has_pending_prompt(),
+        "quit confirmation must survive a blocked main window"
+    );
+    cx.simulate_prompt_answer("Quit CCR");
+    cx.run_until_parked();
+    assert!(cx.update(|cx| shell.read(cx).preferences_closing));
     owner.shutdown();
 }
 
@@ -588,7 +668,12 @@ fn hiding_preserves_work_and_explicit_tray_quit_drains_in_flight_work(cx: &mut T
             assert!(!shell.preferences_closing);
             shell.window_close(w, cx);
             assert!(tray.hidden.get());
+            tray.blocked.set(true);
             shell.tray_event(Event::Quit, w, cx);
+            assert!(
+                shell.close_guard.is_pending(),
+                "direct quit must not require restoration"
+            );
         });
     })
     .unwrap();
@@ -599,7 +684,7 @@ fn hiding_preserves_work_and_explicit_tray_quit_drains_in_flight_work(cx: &mut T
         cx.executor().advance_clock(Duration::from_millis(10));
         std::thread::yield_now();
     }
-    assert_eq!(tray.restores.get(), 2);
+    assert_eq!(tray.restores.get(), 1);
     // 测试平台不运行原生事件循环，在最后一个窗口关闭后触发 GPUI 的退出观察者。
     cx.quit();
     assert!(cancellation.is_cancelled());

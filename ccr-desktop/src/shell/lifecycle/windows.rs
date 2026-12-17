@@ -168,10 +168,8 @@ unsafe extern "system" fn callback(
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
 
-impl Tray for NativeTray {
-    fn install(&mut self, chinese: bool) -> bool {
-        self.remove();
-        let hwnd = self.hwnd;
+impl NativeTray {
+    fn add_icon(&self) -> bool {
         // 资源 1 由 build.rs 嵌入，LoadIconW 返回共享图标，不能 DestroyIcon。
         unsafe {
             let Ok(module) = GetModuleHandleW(None) else {
@@ -183,6 +181,33 @@ impl Tray for NativeTray {
             ) else {
                 return false;
             };
+            let mut data = identity(self.hwnd);
+            data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+            data.uCallbackMessage = CALLBACK;
+            data.hIcon = icon;
+            let mut tip = [0; 128];
+            for (out, c) in tip.iter_mut().zip("CCR Desktop".encode_utf16()) {
+                *out = c;
+            }
+            data.szTip = tip;
+            data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            if !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
+                return false;
+            }
+            if !Shell_NotifyIconW(NIM_SETVERSION, &data).as_bool() {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+                return false;
+            }
+            true
+        }
+    }
+}
+
+impl Tray for NativeTray {
+    fn install(&mut self, chinese: bool) -> bool {
+        self.remove();
+        let hwnd = self.hwnd;
+        unsafe {
             let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
             if taskbar_created == 0
                 || !SetWindowSubclass(hwnd, Some(callback), TRAY_ID, 0).as_bool()
@@ -200,18 +225,13 @@ impl Tray for NativeTray {
                 )
             });
             self.installed = true;
-            let mut data = identity(hwnd);
-            data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
-            data.uCallbackMessage = CALLBACK;
-            data.hIcon = icon;
-            let mut tip = [0; 128];
-            for (out, c) in tip.iter_mut().zip("CCR Desktop".encode_utf16()) {
-                *out = c;
-            }
-            data.szTip = tip;
-            data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-            Shell_NotifyIconW(NIM_ADD, &data).as_bool()
-                && Shell_NotifyIconW(NIM_SETVERSION, &data).as_bool()
+            self.add_icon()
+        }
+    }
+    fn repair_icon(&mut self) {
+        // 重建图标时保留原有窗口子类、回调和隐藏监视器。
+        if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &identity(self.hwnd)) }.as_bool() {
+            self.add_icon();
         }
     }
     fn hide(&mut self) -> bool {

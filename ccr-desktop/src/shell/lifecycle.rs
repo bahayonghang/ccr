@@ -67,6 +67,7 @@ impl TrayReport {
 
 trait Tray {
     fn install(&mut self, chinese: bool) -> bool;
+    fn repair_icon(&mut self);
     fn hide(&mut self) -> bool;
     fn restore(&mut self) -> bool;
     fn remove(&mut self);
@@ -103,7 +104,7 @@ pub(super) struct Lifecycle {
     runtime: RuntimeHandle,
     pub(super) tray_requested: bool,
     hidden: bool,
-    recovery_pending: bool,
+    recovery_prompt: Option<Event>,
     recovery: Recovery,
     pub(super) tray_status: Status,
     pub(super) login_status: Status,
@@ -125,7 +126,7 @@ impl Lifecycle {
             runtime: services.executor.clone(),
             tray_requested: false,
             hidden: false,
-            recovery_pending: false,
+            recovery_prompt: None,
             recovery: Recovery::Unverified,
             tray_status: Status::Unavailable,
             login_status: Status::Unavailable,
@@ -217,20 +218,27 @@ impl Shell {
         if self.preferences_closing || !self.lifecycle.hide_on_close() {
             return;
         }
+        if let Some(retry) = &mut self.lifecycle.recovery_prompt {
+            if event == Event::Lost {
+                *retry = Event::Lost;
+            }
+            return;
+        }
+        if event == Event::Quit && !self.close_guard.confirm.get() {
+            self.close_guard.request(window, cx);
+            return;
+        }
         let Some(tray) = self.lifecycle.tray.as_mut() else {
             return;
         };
         // Explorer 重启时，仅恢复确实由托盘隐藏的窗口，不唤起最小化窗口。
         if event != Event::Lost || self.lifecycle.hidden {
             if !tray.restore() {
-                self.lifecycle.recovery = Recovery::Failed;
-                // 图标丢失且原窗口仍不可见，保留监视器重试。再次失败则保存并收尾，
-                // 避免在不可见的确认框后无限等待。
-                if event == Event::Lost
-                    && std::mem::replace(&mut self.lifecycle.recovery_pending, true)
-                {
-                    self.finish_close(window, cx);
+                if event == Event::Lost {
+                    tray.repair_icon();
                 }
+                self.lifecycle.recovery = Recovery::Failed;
+                self.prompt_recovery(event, window, cx);
                 self.publish_tray_status(cx);
                 return;
             }
@@ -238,7 +246,6 @@ impl Shell {
                 self.lifecycle.recovery = Recovery::Restored;
             }
             self.lifecycle.hidden = false;
-            self.lifecycle.recovery_pending = false;
             window.activate_window();
         }
         match event {
@@ -253,6 +260,46 @@ impl Shell {
                 self.focus_main(window, cx);
             }
         }
+    }
+
+    fn prompt_recovery(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::locales::text;
+        use gpui_kit::{PromptButton, PromptLevel};
+        // Windows 的系统提示框独立于隐藏窗口的绘制面。关闭或选择第一项均保留草稿。
+        self.lifecycle.recovery_prompt = Some(if event == Event::Lost {
+            Event::Lost
+        } else {
+            Event::Restore
+        });
+        let response = window.prompt(
+            PromptLevel::Warning,
+            text(cx, "CCR could not restore the window.", "CCR 无法恢复窗口。"),
+            Some(text(
+                cx,
+                "Retry to keep working. Unsaved changes will be lost if you quit. CCR will request cancellation and wait for running tasks to finish.",
+                "可重试恢复并继续工作。退出将丢失未保存的更改，CCR 会请求取消运行中的任务并等待它们结束。",
+            )),
+            &[
+                PromptButton::cancel(text(cx, "Retry restore", "重试恢复")),
+                PromptButton::new(text(cx, "Quit CCR", "退出 CCR")),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |weak, cx| {
+            let answer = response.await;
+            let _ = weak.update_in(cx, |shell, window, cx| {
+                let Some(retry) = shell.lifecycle.recovery_prompt.take() else {
+                    return;
+                };
+                match answer {
+                    Ok(1) => shell.finish_close(window, cx),
+                    Ok(_) => shell.tray_event(retry, window, cx),
+                    // 提示框未能建立时不推断用户意图，保留托盘或图标丢失监视器。
+                    Err(_) => {}
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn update_startup(&mut self, desired: Option<bool>, cx: &mut Context<Self>) {
