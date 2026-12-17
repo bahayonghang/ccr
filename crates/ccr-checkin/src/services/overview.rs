@@ -213,7 +213,7 @@ pub struct Overview {
     today: NaiveDate,
     accounts: BTreeMap<String, (String, Option<Outcome>)>,
     attempts: Option<Vec<Attempt>>,
-    samples: HashMap<String, BTreeMap<NaiveDate, BalanceSnapshot>>,
+    samples: HashMap<String, BTreeMap<NaiveDate, Option<BalanceSnapshot>>>,
     invalid: HashSet<String>,
     pub units: BTreeSet<String>,
     through: DateTime<Utc>,
@@ -282,7 +282,7 @@ impl Overview {
             .flatten()
             .filter_map(|r| r.reward.as_ref().map(|(unit, _)| unit.clone()))
             .collect();
-        let mut samples: HashMap<String, BTreeMap<NaiveDate, BalanceSnapshot>> = HashMap::new();
+        let mut samples = HashMap::new();
         let mut invalid = HashSet::new();
         for (id, rows) in repo::samples(conn, since)? {
             let Some(start) = created.get(id.as_str()) else {
@@ -292,22 +292,24 @@ impl Overview {
                 invalid.insert(id);
                 continue;
             };
-            let account = samples.entry(id).or_default();
-            for mut row in rows {
-                if row.recorded_at > through || row.recorded_at < *start {
+            let account = samples.entry(id).or_insert_with(BTreeMap::new);
+            for row in rows {
+                if row.at > through || row.at < *start {
                     continue;
                 }
-                row.currency = known_unit(&row.currency).unwrap_or_default().to_owned();
-                let date = row.recorded_at.with_timezone(&now.timezone()).date_naive();
-                if account
-                    .get(&date)
-                    .is_none_or(|old| (old.recorded_at, &old.id) < (row.recorded_at, &row.id))
-                {
-                    account.insert(date, row);
-                }
+                let date = row.at.with_timezone(&now.timezone()).date_naive();
+                // 行已按时间和 ID 排序。末次金额损坏只影响该日，不能回退到更早的值。
+                account.insert(
+                    date,
+                    row.value.map(|mut sample| {
+                        sample.currency =
+                            known_unit(&sample.currency).unwrap_or_default().to_owned();
+                        sample
+                    }),
+                );
             }
         }
-        for row in samples.values().flat_map(|days| days.values()) {
+        for row in samples.values().flat_map(|days| days.values()).flatten() {
             if !row.currency.is_empty() && usable(row) {
                 units.insert(row.currency.clone());
             }
@@ -321,6 +323,16 @@ impl Overview {
             units,
             through,
         })
+    }
+
+    /// Use the same identity, clock and ordering for the account list as for the overview.
+    /// Missing keys mean no observation. A present key without a value means unusable.
+    pub fn latest_balance_states(&self) -> HashMap<String, Option<BalanceSnapshot>> {
+        self.samples
+            .iter()
+            .filter_map(|(id, days)| Some((id.clone(), days.values().next_back()?.clone())))
+            .chain(self.invalid.iter().map(|id| (id.clone(), None)))
+            .collect()
     }
 
     /// Site and account scope apply to the view. A unit restricts amounts only.
@@ -365,17 +377,18 @@ impl Overview {
         for (id, (_, exclusion)) in &accounts {
             let days = self.samples.get(*id);
             let latest = days.and_then(|days| days.values().next_back());
-            if self.invalid.contains(*id) {
+            if self.invalid.contains(*id) || matches!(latest, Some(None)) {
                 report.balances.unusable += 1;
             } else {
                 report.balances.add(
-                    latest,
+                    latest.and_then(Option::as_ref),
                     Some(self.through - Duration::hours(24)),
                     filter.unit.as_deref(),
                 );
             }
-            for (day, b) in days.into_iter().flatten() {
-                if *day >= report.calendar_start()
+            for (day, sample) in days.into_iter().flatten() {
+                if let Some(b) = sample
+                    && *day >= report.calendar_start()
                     && usable(b)
                     && !b.currency.is_empty()
                     && filter.unit.as_ref().is_none_or(|unit| *unit == b.currency)

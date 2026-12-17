@@ -61,6 +61,32 @@ fn only_verified_units_contribute_and_excluded_checks_do_not_inflate_the_calenda
 }
 
 #[test]
+fn damaged_amount_only_invalidates_the_date_where_it_was_last() {
+    let (db, mut accounts, providers) = fixture();
+    let now = DateTime::parse_from_rfc3339("2026-03-01T14:00:00Z").unwrap();
+    accounts[0].created_at = "2026-03-01T08:00:00Z".parse().unwrap();
+    db.execute_batch(
+        "INSERT INTO checkin_balances VALUES
+        ('prior-owner','a',10,0,'bad','USD','2026-02-28 10:00:00'),
+        ('current','a',12,0,12,'USD','2026-03-01 12:00:00'),
+        ('earlier','b',10,0,'bad','USD','2026-03-01T10:00:00.000001Z'),
+        ('newer','b',4,0,4,'USD','2026-03-01T10:00:00.000002Z'),
+        ('yesterday','c',3,0,3,'USD','2026-02-28 16:00:00'),
+        ('valid','c',8,0,8,'USD','2026-03-01 08:00:00'),
+        ('broken','c',12,'bad',12,'USD','2026-03-01 10:00:00');",
+    )
+    .unwrap();
+    let report = Overview::read(&db, now, &accounts, &providers)
+        .unwrap()
+        .report(&Filter::default());
+    assert_eq!(report.balances.unusable, 1);
+    assert_eq!(report.balances.groups["USD"].remaining, 16.);
+    assert_eq!(report.days[&report.today].trend["USD"].remaining, 16.);
+    let yesterday = report.today.pred_opt().unwrap();
+    assert_eq!(report.days[&yesterday].trend["USD"].remaining, 3.);
+}
+
+#[test]
 fn legacy_times_and_bad_sample_only_affect_the_owning_account() {
     let (db, mut accounts, providers) = fixture();
     let now = DateTime::parse_from_rfc3339("2026-03-01T14:00:00Z").unwrap();

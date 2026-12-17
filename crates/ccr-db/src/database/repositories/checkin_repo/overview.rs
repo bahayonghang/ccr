@@ -36,11 +36,18 @@ pub fn attempts(conn: &Connection, since: DateTime<Utc>) -> Result<Vec<Attempt>>
     Ok(rows)
 }
 
-/// Read the trend window and the last preceding observation per existing account.
+/// A damaged amount still has an observation time and can supersede an older value.
+pub struct Observation {
+    pub at: DateTime<Utc>,
+    pub value: Option<BalanceSnapshot>,
+}
+
+/// Read the trend window and the last preceding observation in UTC and row ID order.
+/// An account with an unorderable timestamp has no reliable series.
 pub fn samples(
     conn: &Connection,
     since: DateTime<Utc>,
-) -> Result<HashMap<String, Option<Vec<BalanceSnapshot>>>> {
+) -> Result<HashMap<String, Option<Vec<Observation>>>> {
     let mut stmt = conn.prepare(
         "WITH observations AS (
            SELECT b.*, julianday(b.recorded_at) AS stamp
@@ -52,7 +59,8 @@ pub fn samples(
          SELECT o.id, o.account_id, o.total_quota, o.used_quota,
                 o.remaining_quota, o.currency, o.recorded_at
          FROM observations o LEFT JOIN prior p ON p.account_id = o.account_id
-         WHERE o.stamp >= julianday(?1) OR o.stamp = p.last OR o.stamp IS NULL",
+         WHERE o.stamp >= julianday(?1) OR o.stamp = p.last OR o.stamp IS NULL
+         ORDER BY o.id",
     )?;
     let mut rows = stmt.query([since.to_rfc3339()])?;
     let mut samples = HashMap::new();
@@ -62,11 +70,21 @@ pub fn samples(
             .or_insert_with(|| Some(Vec::new()));
         // 遇到无法排序的快照，不能改用旧值。其他账户和记录继续可读。
         if let Some(values) = account {
-            match super::row_to_balance(row) {
-                Ok(value) => values.push(value),
+            let at = row
+                .get::<_, String>(6)
+                .and_then(|s| super::saved_time(&s, 6));
+            match at {
+                Ok(at) => values.push(Observation {
+                    at,
+                    value: super::balance_at(row, at).ok(),
+                }),
                 Err(_) => *account = None,
             }
         }
+    }
+    // 按完整时间精度稳定排序，保留同刻各行的 ID 顺序。
+    for rows in samples.values_mut().flatten() {
+        rows.sort_by_key(|row| row.at);
     }
     Ok(samples)
 }

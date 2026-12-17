@@ -1141,15 +1141,20 @@ fn row_to_record(row: &rusqlite::Row) -> Result<CheckinRecord, rusqlite::Error> 
 }
 
 fn row_to_balance(row: &rusqlite::Row) -> Result<BalanceSnapshot, rusqlite::Error> {
+    let recorded_at = saved_time(&row.get::<_, String>(6)?, 6)?;
+    balance_at(row, recorded_at)
+}
+
+fn balance_at(
+    row: &rusqlite::Row,
+    recorded_at: DateTime<Utc>,
+) -> rusqlite::Result<BalanceSnapshot> {
     let id: String = row.get(0)?;
     let account_id: String = row.get(1)?;
     let total_quota: f64 = row.get(2)?;
     let used_quota: f64 = row.get(3)?;
     let remaining_quota: f64 = row.get(4)?;
     let currency: String = row.get(5)?;
-    let recorded_at_str: String = row.get(6)?;
-
-    let recorded_at = saved_time(&recorded_at_str, 6)?;
 
     Ok(BalanceSnapshot {
         id,

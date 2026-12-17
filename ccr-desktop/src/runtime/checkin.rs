@@ -286,7 +286,7 @@ fn read_connection(
     let providers = checkin_repo::get_all_providers(&tx).map_err(|_| CheckinError::Storage)?;
     let overview =
         Overview::read(&tx, now, &accounts, &providers).map_err(|_| CheckinError::Storage)?;
-    let balances = checkin_repo::latest_balance_states(&tx).map_err(|_| CheckinError::Storage)?;
+    let balances = overview.latest_balance_states();
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
     let statuses = ccr_checkin::record_manager::account_day_statuses(&tx, now);
     tx.commit().map_err(|_| CheckinError::Storage)?;
@@ -538,6 +538,26 @@ mod tests {
         let mixed = data.accounts.iter().find(|a| a.id == "mixed").unwrap();
         assert!(
             matches!(&mixed.balance, StoredBalance::Numbers(v) if v.remaining == "12" && v.recorded_at == "2025-04-03T12:00:00+00:00")
+        );
+        // 未来读数与当前读数在同一毫秒内。两页必须复用同一时刻的最新样本。
+        conn.execute_batch(
+            "INSERT INTO checkin_balances VALUES
+             ('future','mixed',95,0,95,'USD','2025-04-03T12:00:00.000001Z');",
+        )
+        .unwrap();
+        let now = "2025-04-03T12:00:00Z".parse().unwrap();
+        let CheckinSnapshot::Accounts(data) = read_connection(&conn, now).unwrap() else {
+            panic!("expected the same accounts");
+        };
+        assert_eq!(data.balances.groups["USD"].remaining, 12.);
+        assert_eq!(
+            data.overview.report(&Default::default()).balances,
+            data.balances
+        );
+        assert!(
+            data.accounts
+                .iter()
+                .any(|a| a.id == "mixed" && a.balance == mixed.balance)
         );
     }
 
