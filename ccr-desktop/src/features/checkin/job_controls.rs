@@ -133,12 +133,181 @@ fn balance_tick_keeps_enrollment_review_until_admitted(cx: &mut TestAppContext) 
     balance_tick_during_confirmation(cx, Confirm::Enrollment);
 }
 
+#[gpui_kit::test]
+fn balance_tick_keeps_schedule_preview_until_admitted(cx: &mut TestAppContext) {
+    balance_tick_during_confirmation(cx, Confirm::Schedule);
+}
+
+#[gpui_kit::test]
+fn balance_tick_requires_new_schedule_review_after_account_update(cx: &mut TestAppContext) {
+    balance_tick_during_confirmation(cx, Confirm::UpdatedSchedule);
+}
+
+#[gpui_kit::test]
+fn balance_tick_keeps_catalog_selection_until_admitted(cx: &mut TestAppContext) {
+    balance_tick_during_confirmation(cx, Confirm::Catalog);
+}
+
 enum Confirm {
     Job,
     Cdk,
     Export,
     Threshold,
     Enrollment,
+    Schedule,
+    Catalog,
+    UpdatedSchedule,
+}
+
+impl Confirm {
+    fn prepare(
+        &self,
+        cx: &mut TestAppContext,
+        h: gpui_kit::AnyWindowHandle,
+        exported: &std::path::Path,
+    ) -> &'static str {
+        use history_tests::click_control;
+        wait(cx, h, |w| w.try_find("checkin-all").is_some());
+        match self {
+            Confirm::Catalog => {
+                click_control(cx, h, "checkin-tab-providers");
+                click_control(cx, h, "catalog-search");
+                cx.update_window(h, |_, w, cx| {
+                    w.input("anyrouter", cx);
+                    w.render_frame(cx);
+                })
+                .unwrap();
+                "catalog-action-builtin-anyrouter"
+            }
+            Confirm::Schedule | Confirm::UpdatedSchedule => {
+                click_control(cx, h, "checkin-tab-schedule");
+                wait(cx, h, |w| w.try_find("schedule-edit-global").is_some());
+                for id in [
+                    "schedule-edit-global",
+                    "schedule-enabled",
+                    "schedule-preview",
+                ] {
+                    click_control(cx, h, id);
+                }
+                wait(cx, h, |w| w.try_find("schedule-summary").is_some());
+                "schedule-save"
+            }
+            Confirm::Enrollment => {
+                click_control(cx, h, "checkin-tab-providers");
+                click_control(cx, h, "checkin-provider-add-0");
+                click_control(cx, h, "enroll-cookie");
+                cx.update_window(h, |_, w, cx| {
+                    w.input("New desk account", cx);
+                    w.press("tab", cx);
+                    w.input("fixture-session", cx);
+                    w.render_frame(cx);
+                })
+                .unwrap();
+                click_control(cx, h, "enroll-skip");
+                "checkin-save"
+            }
+            Confirm::Threshold => {
+                enter_accounts(cx, h);
+                click_control(cx, h, "checkin-account-0");
+                click_control(cx, h, "balance-rule-add");
+                click_control(cx, h, "balance-limit-input");
+                cx.update_window(h, |_, w, cx| {
+                    w.input("10.5", cx);
+                    w.render_frame(cx);
+                })
+                .unwrap();
+                "balance-limit-save"
+            }
+            Confirm::Export => {
+                click_control(cx, h, "checkin-tab-transfer");
+                click_control(cx, h, "checkin-choose-destination");
+                cx.simulate_new_path_selection(|_| Some(exported.to_owned()));
+                cx.run_until_parked();
+                click_control(cx, h, "checkin-export");
+                "checkin-tools-confirm"
+            }
+            Confirm::Cdk => {
+                enter_accounts(cx, h);
+                click_control(cx, h, "checkin-account-0");
+                click_control(cx, h, "checkin-detail-cdk");
+                click_control(cx, h, "checkin-cdk-credentials");
+                cx.update_window(h, |_, w, cx| {
+                    w.input(r#"{"x666_access_token":"fixture"}"#, cx)
+                })
+                .unwrap();
+                click_control(cx, h, "checkin-cdk-save");
+                "checkin-entry-confirm"
+            }
+            Confirm::Job => {
+                click_control(cx, h, "checkin-all");
+                "checkin-entry-confirm"
+            }
+        }
+    }
+
+    fn verify(
+        &self,
+        cx: &mut TestAppContext,
+        h: gpui_kit::AnyWindowHandle,
+        exported: &std::path::Path,
+        listener: &std::net::TcpListener,
+    ) {
+        use enrollment_tests::{expect_request, reply};
+        match self {
+            Confirm::UpdatedSchedule => {
+                wait(cx, h, |w| {
+                    w.try_find("schedule-edit-global").is_some() && labels(w).contains("Global off")
+                });
+            }
+            Confirm::Catalog => {
+                wait(cx, h, |w| {
+                    w.try_find("checkin-enrollment-target")
+                        .is_some_and(|target| {
+                            target
+                                .label()
+                                .is_some_and(|name| name.contains("anyrouter.top"))
+                        })
+                });
+            }
+            Confirm::Schedule => {
+                wait(cx, h, |w| {
+                    w.try_find("schedule-edit-global").is_some()
+                        && labels(w).contains("1 participating")
+                });
+            }
+            Confirm::Enrollment => {
+                wait(cx, h, |w| w.try_find("enroll-first-checkin").is_some());
+            }
+            Confirm::Threshold => {
+                wait(cx, h, |w| {
+                    w.try_find("balance-rule-USD")
+                        .is_some_and(|b| b.label().is_some_and(|l| l.contains("10.5 USD")))
+                        && w.try_find("balance-limit-save").is_none()
+                });
+            }
+            Confirm::Export => {
+                wait(cx, h, |w| w.try_find("checkin-export-receipt").is_some());
+                assert!(exported.is_file());
+            }
+            Confirm::Cdk => {
+                wait(cx, h, |w| w.try_find("checkin-cdk-saved").is_some());
+            }
+            Confirm::Job => {
+                reply(
+                    expect_request(listener, "GET "),
+                    r#"{"success":true,"data":{"id":7}}"#,
+                );
+                reply(
+                    expect_request(listener, "POST "),
+                    r#"{"success":true,"data":{"reward":"1 USD"}}"#,
+                );
+                wait(cx, h, |w| {
+                    w.try_find("checkin-result-measured")
+                        .is_some_and(|b| b.label().is_some_and(|l| l.contains("1 USD")))
+                });
+            }
+        }
+    }
 }
 
 fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
@@ -169,61 +338,7 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
     })
     .unwrap();
     let exported = root.path().join("fixture-export.json");
-    let confirm = match case {
-        Confirm::Enrollment => {
-            wait(cx, h, |w| w.try_find("checkin-all").is_some());
-            click_control(cx, h, "checkin-tab-providers");
-            click_control(cx, h, "checkin-provider-add-0");
-            click_control(cx, h, "enroll-cookie");
-            cx.update_window(h, |_, w, cx| {
-                w.input("New desk account", cx);
-                w.press("tab", cx);
-                w.input("fixture-session", cx);
-                w.render_frame(cx);
-            })
-            .unwrap();
-            click_control(cx, h, "enroll-skip");
-            "checkin-save"
-        }
-        Confirm::Threshold => {
-            enter_accounts(cx, h);
-            click_control(cx, h, "checkin-account-0");
-            click_control(cx, h, "balance-rule-add");
-            click_control(cx, h, "balance-limit-input");
-            cx.update_window(h, |_, w, cx| {
-                w.input("10.5", cx);
-                w.render_frame(cx);
-            })
-            .unwrap();
-            "balance-limit-save"
-        }
-        Confirm::Export => {
-            wait(cx, h, |w| w.try_find("checkin-all").is_some());
-            click_control(cx, h, "checkin-tab-transfer");
-            click_control(cx, h, "checkin-choose-destination");
-            cx.simulate_new_path_selection(|_| Some(exported.clone()));
-            cx.run_until_parked();
-            click_control(cx, h, "checkin-export");
-            "checkin-tools-confirm"
-        }
-        Confirm::Cdk => {
-            enter_accounts(cx, h);
-            click_control(cx, h, "checkin-account-0");
-            click_control(cx, h, "checkin-detail-cdk");
-            click_control(cx, h, "checkin-cdk-credentials");
-            cx.update_window(h, |_, w, cx| {
-                w.input(r#"{"x666_access_token":"fixture"}"#, cx)
-            })
-            .unwrap();
-            click_control(cx, h, "checkin-cdk-save");
-            "checkin-entry-confirm"
-        }
-        Confirm::Job => {
-            wait(cx, h, |w| w.try_find("checkin-all").is_some());
-            click_control(cx, h, "checkin-all");
-            "checkin-entry-confirm"
-        }
-    };
+    let confirm = case.prepare(cx, h, &exported);
     // 让采样先领取执行权，停在 HTTP 响应之前。当前帧尚未消费运行时状态。
     let executor = tokio::runtime::Runtime::new().unwrap();
     let key = due_balance_request(root.path(), &db);
@@ -236,6 +351,9 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
         w.click(confirm, cx);
         w.render_frame(cx);
         assert!(w.try_find(confirm).is_some());
+        if matches!(case, Confirm::Schedule | Confirm::UpdatedSchedule) {
+            assert!(w.try_find("schedule-summary").is_some());
+        }
         assert!(
             w.find("checkin-admission-error")
                 .label()
@@ -246,17 +364,20 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
             // 运行时忙碌尚未渲染，拒绝受理时不能切成保存中。
             assert_ne!(w.find(confirm).disabled(), Some(true));
         }
-        if matches!(case, Confirm::Threshold) {
-            assert_ne!(w.find("balance-limit-cancel").disabled(), Some(true));
-        }
     })
     .unwrap();
     wait(cx, h, |w| w.find(confirm).disabled() == Some(true));
-    if matches!(case, Confirm::Enrollment) {
-        cx.update_window(h, |_, w, _| {
-            assert_ne!(w.find("checkin-cancel-edit").disabled(), Some(true));
-        })
-        .unwrap();
+    let cancel = match case {
+        Confirm::Threshold => Some("balance-limit-cancel"),
+        Confirm::Enrollment => Some("checkin-cancel-edit"),
+        Confirm::Schedule | Confirm::UpdatedSchedule => Some("schedule-cancel"),
+        Confirm::Job | Confirm::Cdk => Some("checkin-cancel-delete"),
+        Confirm::Export => Some("checkin-tools-cancel"),
+        Confirm::Catalog => None,
+    };
+    if let Some(id) = cancel {
+        cx.update_window(h, |_, w, _| assert_ne!(w.find(id).disabled(), Some(true)))
+            .unwrap();
     }
     if matches!(case, Confirm::Cdk) {
         click_control(cx, h, "checkin-cancel-delete");
@@ -266,7 +387,13 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
         })
         .unwrap();
     }
-    reply(stream, r#"{"success":true,"data":{"id":7,"balance":3}}"#);
+    // 策略预览绑定整行版本。让该例保留旧样本以验证原预览可重试，行变化仍须重新核对。
+    let response = if matches!(case, Confirm::Schedule) {
+        r#"{"success":false}"#
+    } else {
+        r#"{"success":true,"data":{"id":7,"balance":3}}"#
+    };
+    reply(stream, response);
     executor.block_on(cycle).unwrap().unwrap();
     if matches!(case, Confirm::Cdk) {
         wait(cx, h, |w| {
@@ -275,49 +402,28 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
         });
         click_control(cx, h, "checkin-cdk-save");
     }
-    wait(cx, h, |w| {
-        w.try_find(confirm)
-            .is_some_and(|b| b.disabled() != Some(true))
-    });
-    if matches!(case, Confirm::Enrollment) {
-        click_control(cx, h, "enroll-back");
-        click_control(cx, h, "enroll-skip");
+    if matches!(case, Confirm::UpdatedSchedule) {
+        wait(cx, h, |w| {
+            w.try_find("checkin-status").is_none() && w.try_find("schedule-changed").is_some()
+        });
+        cx.update_window(h, |_, w, _| {
+            assert_eq!(w.find(confirm).disabled(), Some(true))
+        })
+        .unwrap();
+        click_control(cx, h, "schedule-cancel");
+    } else {
+        wait(cx, h, |w| {
+            w.try_find(confirm)
+                .is_some_and(|b| b.disabled() != Some(true))
+        });
+        if matches!(case, Confirm::Enrollment) {
+            click_control(cx, h, "enroll-back");
+            click_control(cx, h, "enroll-skip");
+        }
+        assert!(!exported.exists());
+        click_control(cx, h, confirm);
     }
-    assert!(!exported.exists());
-    click_control(cx, h, confirm);
-    match case {
-        Confirm::Enrollment => {
-            wait(cx, h, |w| w.try_find("enroll-first-checkin").is_some());
-        }
-        Confirm::Threshold => {
-            wait(cx, h, |w| {
-                w.try_find("balance-rule-USD")
-                    .is_some_and(|b| b.label().is_some_and(|l| l.contains("10.5 USD")))
-                    && w.try_find("balance-limit-save").is_none()
-            });
-        }
-        Confirm::Export => {
-            wait(cx, h, |w| w.try_find("checkin-export-receipt").is_some());
-            assert!(exported.is_file());
-        }
-        Confirm::Cdk => {
-            wait(cx, h, |w| w.try_find("checkin-cdk-saved").is_some());
-        }
-        Confirm::Job => {
-            reply(
-                expect_request(&listener, "GET "),
-                r#"{"success":true,"data":{"id":7}}"#,
-            );
-            reply(
-                expect_request(&listener, "POST "),
-                r#"{"success":true,"data":{"reward":"1 USD"}}"#,
-            );
-            wait(cx, h, |w| {
-                w.try_find("checkin-result-measured")
-                    .is_some_and(|b| b.label().is_some_and(|l| l.contains("1 USD")))
-            });
-        }
-    }
+    case.verify(cx, h, &exported, &listener);
     cx.update_window(h, |_, w, _| {
         assert!(w.try_find("checkin-admission-error").is_none());
     })
