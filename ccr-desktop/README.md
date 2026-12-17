@@ -89,9 +89,13 @@ GPUI 栈为 `gpui-kit 0.12.0`（精确解析 `gpui-pre` / `gpui-pre-windows 0.3.
 
 [DESIGN.md](DESIGN.md) 是已批准的原生设计源（`design-atlas` `style:native-glass` 跨平台系统背景路线，不 fork 上游 GPUI 引擎）；唯一 token 与强调色守卫映射位于 `src/theme.rs` 与 `src/theme/accent.rs`。窗口材质由 `src/material.rs`（及 `src/material/dwm.rs`、`system.rs`、`root.rs`）按严格优先级（高对比度 > OLED 纯黑 > DirectComposition > 减弱透明度/应用关闭 > OS 能力上限 > 用户选择）解析：Windows 11（`build >= 22621`）提供 Mica / Mica Alt / Acrylic / 实色（条件展开 ClearType 不透明交换链开关，离开 Acrylic 前先清除残留亚克力属性并恢复默认圆角）；Windows 10（`17763 <= build < 22621`）提供实色 / Acrylic；macOS 提供 Vibrancy / 实色；Linux 固定阶梯实色。主侧栏与双栏设置页导航栏统一为 `6px` 圆角中性选区 + `3px` 左侧强调色竖条（仅 `400 / 600` 字重）。全局设置采用 `232px` 导航栏 + 实时跨分页搜索跳转高亮（`<= 760px` 自动折叠为 `56px` 图标条）与 `max-w: 980px` 卡片化四页（外观、工作台偏好、执行环境、诊断），支持 System / Light / Dark / OLED 纯黑、6 组精选强调色与 WCAG AA 守护的系统强调色跟随，以及诊断页只读显示/材质状态读数。全部下拉、开关、卡片与 tooltip 保持无阴影不透明 `flyout` / `tip` 基线，`tests/style_guard.rs` 强制无阴影弹层、单点窗口背景归属、设置/侧栏无 `FontWeight::MEDIUM` 与主题模块外无硬编码十六进制色值。偏好文件保持 `version: 1` 与坏文件拒绝覆盖保护，保存在独立 `ccr/desktop-gpui/preferences.json`。Windows 11 Build 26300（120 DPI）原生验收（轨 A 非激活布局与 4 分页 UIA、沙箱 `PrintWindow` 材质/DWM/圆角恢复/搜索跳转/诊断、ETW 60s 空闲 `1` 帧及独立视觉复核 14/14 PASS）见 [设置重构与跨平台材质原生验收](../.trellis/research/gpui-settings-350/native.md)；用户交互 `Default` 桌面真前台 `BitBlt`、macOS 实机 Vibrancy 与无障碍回退、真实 Windows 10 发行版、Linux 实机、系统高对比度/透明开关实时切换与 150% DPI 仍记为未实测项。
 
-默认关闭仍需确认；设置可明确选择直接退出。设置按钮、应用菜单与 Ctrl/Cmd+Q 复用同一确认和清理路径。
-直接调用平台应用退出的入口受锁定 GPUI 缺少公开 veto hook 限制，不能保证经过窗口确认。
-托盘和 Windows 隐藏/恢复仍不受当前窗口栈支持；这些限制不计为验收通过。
+### 窗口关闭与登录启动（#375）
+
+关闭窗口默认询问，仍可选择直接退出。「设置 → 工作台偏好」另有两个相互独立、默认关闭的 Windows 开关。其他平台和演示模式不连接系统后端，保留前台使用和原退出策略。
+
+- **关闭到托盘**：确认图标和恢复路径已建立才隐藏原窗口。隐藏不停止任务。从图标或菜单恢复原窗口；托盘丢失时恢复窗口并停用隐藏。关闭此开关恢复原关闭策略。托盘「退出 CCR」、设置按钮、应用菜单与 Ctrl/Cmd+Q 均执行原退出确认或直接退出，保存窗口状态并收尾任务。直接调用平台应用退出仍受 GPUI 缺少公开 veto hook 限制，不能保证经过窗口确认。
+- **登录时自动启动**：只注册当前用户的 Windows `Run` 值 `io.github.ccr.gpui`，不安装服务。关闭开关可注销。写后回读核对路径和参数；注册冲突或验证失败时不报告成功，可重新核对。已注册不代表系统允许启动。登录启动请求遇到同一会话已有实例时退出，不改变手动启动的行为。移动可执行文件前请先注销。
+- **验证范围**：`src/shell/lifecycle/tests.rs` 使用能力替身、临时偏好和受控任务验证失败回退、隐藏、恢复、运行时拒绝新任务及等待在途任务。测试平台只有失活模拟，不支持真实最小化。Windows 图标、菜单键盘操作、焦点、最小化、登录启动及去重须另行授权实测，记录并恢复原设置。以上不是原生验收或自动签到联验。
 
 按用户 2026-10-18 指令，本轮只验证核心导航、读取筛选、错误重试、取消/退出、中英文、主题和输入。窗口尺寸/缩放/DPI 矩阵明确 user-deferred，未计通过。原生中文 IME、系统字体 fallback、屏幕阅读器与其他 OS 仍分别以实际证据为准。
 性能比较必须先采集同机 Tauri release 基线，再测 GPUI release；空探针不代表完整迁移性能。
@@ -237,7 +241,7 @@ S2 的持续流量仅有 `not_emitted` 描述，尚无运行时 emitter；没有
 
 按钮保留 Kit 自身语义节点/动作，应用在同一节点补 disabled/busy 标记；禁用文字仍使用可读的语义色。只对实际可编辑输入使用原编辑器，未复制或改写 IME。Kit observation snapshot 在 synthetic callback 前采样，public debug tree 不导出 disabled/busy，均不能代替原生 UIA/screen-reader 状态验证。
 
-资源页提供 Claude 文件与 settings 集合管理、Codex 本地与来源 agents，以及填充指令草稿的模板。MCP 支持单项预设和兼容源复制，秘密保留在后端会话中。窗口偏好在同一窗口恢复、观察并于关闭前保存；系统直接退出与托盘限制不因此解除。
+资源页提供 Claude 文件与 settings 集合管理、Codex 本地与来源 agents，以及填充指令草稿的模板。MCP 支持单项预设和兼容源复制，秘密保留在后端会话中。窗口偏好在同一窗口恢复、观察并于关闭前保存；系统直接退出的限制见上文。
 
 OpenCode 与 Antigravity 资源使用原有全局/项目目录；插件/扩展只提供既有只读清单。Usage 页可直接进入预算与定价，无须先建立用量数据库。签到导入预检当前密钥与原版本，配置导出不等于包含历史和额外账户设置的全库备份。
 
