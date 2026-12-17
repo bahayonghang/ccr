@@ -7,6 +7,7 @@ pub mod balance_manager;
 pub mod balance_policy;
 pub mod builtin_providers;
 pub mod export_manager;
+pub mod notifications;
 pub mod provider_manager;
 pub mod record_manager;
 pub mod schedule;

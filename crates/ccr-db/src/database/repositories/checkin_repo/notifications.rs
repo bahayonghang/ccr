@@ -1,0 +1,69 @@
+//! Durable local receipts. Reads never initialize storage.
+use rusqlite::{Connection, OptionalExtension, Result, Transaction};
+
+fn exists(conn: &Connection) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='checkin_inbox' COLLATE NOCASE)",
+        [],
+        |r| r.get(0),
+    )
+}
+
+pub fn recent(conn: &Connection) -> Result<Vec<(String, String)>> {
+    if !exists(conn)? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id,body FROM main.checkin_inbox
+         WHERE id <> 'settings' AND id NOT GLOB 'low/*'
+         ORDER BY rowid DESC LIMIT 100",
+    )?;
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+}
+
+pub fn load(conn: &Connection, id: &str) -> Result<Option<String>> {
+    if !exists(conn)? {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT body FROM main.checkin_inbox WHERE id=?1",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+/// A duplicate claim cannot cause another system request, even across processes.
+pub fn claim(tx: &Transaction<'_>, id: &str, body: &str) -> Result<bool> {
+    if load(tx, id)?.is_some() {
+        return Ok(false);
+    }
+    put(tx, id, body)?;
+    Ok(true)
+}
+
+pub fn put(tx: &Transaction<'_>, id: &str, body: &str) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS main.checkin_inbox(
+        id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL
+    )",
+    )?;
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
+         WHERE tbl_name='checkin_inbox' COLLATE NOCASE AND type='trigger')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let changed = tx.execute(
+        "INSERT INTO main.checkin_inbox(id,body) VALUES(?1,?2)
+         ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        (id, body),
+    )?;
+    if changed != 1 || load(tx, id)?.as_deref() != Some(body) {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(())
+}

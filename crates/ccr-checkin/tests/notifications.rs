@@ -1,0 +1,89 @@
+#![allow(clippy::unwrap_used)]
+use ccr_checkin::{
+    CheckinAccount, CheckinProvider,
+    account_manager::AccountIdentity,
+    notifications::{Event, Inbox, Item, Kind, Message, ResultKind, Settings, new_receipt},
+};
+use ccr_db::database::{self, DbAccess, repositories::checkin_repo as repo};
+use chrono::Utc;
+
+#[test]
+fn notifications_off_and_failures_only_are_checked_once_per_durable_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture.db");
+    let db = DbAccess::Pool(database::create_app_pool_at(&path, dir.path()).unwrap());
+    let provider = CheckinProvider::new("Fixture".into(), "https://test.invalid".into());
+    let account = CheckinAccount::new(
+        provider.id.clone(),
+        "secret-account".into(),
+        "cookie-marker".into(),
+        String::new(),
+    );
+    db.with_connection(|conn| {
+        repo::insert_provider(conn, &provider)?;
+        repo::insert_account(conn, &account)
+    })
+    .unwrap();
+    let identity = AccountIdentity::capture(&account, Some(&provider));
+    let receipt = |result, balance_failed| Event {
+        id: new_receipt(),
+        at: Utc::now(),
+        kind: Kind::Scheduled,
+        summary: None,
+        items: vec![Item::new(&identity, result, balance_failed)],
+    };
+    let off = receipt(ResultKind::Failed, false);
+    assert!(off.clone().record(&db).unwrap().is_none());
+    let prefs = Settings {
+        system: true,
+        exceptions: true,
+        failures_only: true,
+        daily: true,
+    };
+    Settings::default().save(&db, prefs).unwrap();
+    assert!(off.record(&db).unwrap().is_none());
+    for result in [
+        ResultKind::Skipped,
+        ResultKind::Completed,
+        ResultKind::Already,
+        ResultKind::Unconfirmed,
+    ] {
+        assert!(receipt(result, false).record(&db).unwrap().is_none());
+    }
+    let failed = receipt(ResultKind::Failed, false);
+    let failed_refresh = receipt(ResultKind::Completed, true);
+    for event in [failed, failed_refresh] {
+        let copy = event.clone();
+        let restart = DbAccess::Pool(database::create_pool(&path, None).unwrap());
+        let responses = std::thread::scope(|scope| {
+            let other = scope.spawn(|| copy.record(&restart).unwrap());
+            [event.clone().record(&db).unwrap(), other.join().unwrap()]
+        });
+        let requests = responses.iter().flatten().collect::<Vec<_>>();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].message, Message::Failed);
+        assert_eq!(requests[0].id, event.id);
+        assert!(event.record(&restart).unwrap().is_none());
+    }
+    prefs
+        .save(
+            &db,
+            Settings {
+                failures_only: false,
+                ..prefs
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        receipt(ResultKind::Unconfirmed, false)
+            .record(&db)
+            .unwrap()
+            .unwrap()
+            .message,
+        Message::Unconfirmed
+    );
+    let inbox = db.with_connection(Inbox::read).unwrap();
+    assert_eq!(inbox.events.len(), 8);
+    let log = format!("{inbox:?}");
+    assert!(!log.contains("secret-account") && !log.contains("cookie-marker"));
+}

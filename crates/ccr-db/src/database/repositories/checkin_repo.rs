@@ -2,6 +2,7 @@
 // Replaces JSON file storage for providers, accounts, records, and balances
 
 pub mod balance_policy;
+pub mod notifications;
 pub mod overview;
 pub mod schedule;
 
