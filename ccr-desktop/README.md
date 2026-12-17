@@ -156,7 +156,13 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 切换开户站点会保留账户名，清空 Cookie 和 API 用户标识。重新读取站点期间或读取失败时，保存按钮暂不可用。若读取成功后确认站点发生变化，请取消编辑并重新选站。添加期间会暂时锁定目录筛选。取消开户后焦点回到原按钮，从首次开户详情返回时焦点落在新账户上。
 
+在「提供商」查看站点地址、关联账户数、启停、验证缓存和本次运行的连接结果。展开能力说明，分别核对签到、余额、身份、人工验证和 CDK。选择关联账户可测试连接，兑换需要单独确认。保存和浏览都不会试发请求。测试结论随本地配置版本变化或重启失效，远端静默升级后需重新测试。
+
+「自定义提供商」默认使用 New API 兼容的 Cookie 协议。「仅余额」关闭签到，「未知协议」仅保存站点，选择兼容模板后才可开户。基础地址使用 HTTPS，本机回环测试可用 HTTP。展开高级设置调整以 `/` 开头的路径。认证头和前缀只保存配置，请勿填入密钥。已有账户时可改名和启停。若需更换地址或路径，请新建站点并单独开户。删除前需移除关联账户，确认后同时清除该站点的验证缓存。
+
 在 `ccr-desktop` 下运行 `python scripts/desktop.py cargo test --locked --lib checkin -- --skip export_bindings` 可复查 #359 的无库浏览、首次写入失败与重试、旧记录地址冲突、并发改址和重复添加、键盘添加与返回、账户归属、三主题及 960×640 大字号布局。使用 GPUI 测试窗口、临时 SQLite 和回环服务，未覆盖真实站点、Windows 原生像素或 IME。
+
+同一命令可复查 #360 的提供商表单与删除流程。`provider_editor_applies_templates_and_restores_the_selected_row` 在 960×640 验证地址规范化、协议切换、返回焦点、停用、受限操作和删除结果。`linked_provider_risk_and_verification_stay_reachable_at_large_type` 以 20px 在浅色、深色、OLED 测试窗口核对关联保护和验证入口。仓库根目录运行 `cargo test -p ccr-checkin -p ccr-db -- --skip export_bindings` 可复查共享协议、数据库和回环传输。回环服务模拟重定向，第二个监听端断言没有请求。该证据不涵盖原生系统材质、真实凭据或实际兑换。
 
 - 清空筛选，先从 Ready 行刷新余额，再立即从页头刷新余额。Ready 的近期刷新应跳过，
   Today 有实测值，Expired 失败；Disabled 没有进入该批。再次手动刷新 Ready 会多一条 GET。

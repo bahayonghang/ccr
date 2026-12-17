@@ -75,7 +75,7 @@ Use `tracing` for provider progress, proxy mode, balance/check-in milestones, an
 ### 3. Contracts
 
 - AnyRouter WAF recovery requires `acw_tc`, `cdn_sec_tc`, and `acw_sc__v2`; these names are data-sourced from `providers-catalog.json` `wafCookieNames` and consumed only through backend `WafCookiePolicy`, never duplicated as frontend-only constants.
-- Policy resolution prefers `CheckinProvider.builtin_id`; id/name/domain matching against the catalog is the fallback for legacy rows without `builtin_id`.
+- A saved provider needs an exact normalized catalog base URL for WAF policy, including scheme, port and deployment path. Reject conflicting identity claims. A display name, a host substring or a stored ID alone cannot authorize a different address. An ID-only policy query remains available when no address is supplied.
 - `open_waf_login` may read cookie values from the WebView runtime cookie store and `document.cookie`, but its response must expose only cookie names, missing names, status, source, provider id/name, and a diagnostic message.
 - Cache writes are allowed only after `WafCookieSelection::is_complete()` is true for the provider policy.
 - Retry must be gated by `validate_cached_waf_access` using merged account cookies plus cached WAF cookies, and the validation method must not update balance history or account timestamps.
@@ -143,7 +143,7 @@ if selection.is_complete() {
 - A catalog entry = common metadata (`id`/`name`/`description`/`domain`/`icon`/`bizCategory`/`checkinCategory`/`aliases?`/`tags?`) + optional `checkin` block (field set equivalent to `BuiltinProvider`) + optional `platforms` block (claude/codex/opencode template overrides).
 - `builtin_providers.rs` must not contain provider data literals (golden-test fixtures excepted). All provider data edits happen in the JSON file.
 - The `platforms` block must never contain secrets or check-in-only data (`wafCookieNames`, OAuth client ids); template projection on the frontend is whitelist-based.
-- Runtime lookups (WAF policy, CDK redemption, frontend WAF badge/CDK form, available-builtin filtering) resolve by `builtin_id` first; name matching exists only as a fallback for rows created before v15.
+- Metadata lookups prefer `builtin_id` with name and normalized address fallback for legacy rows. Before WAF policy use or GPUI CDK redemption, verify the actual deployment separately. A catalog badge cannot authorize a credential destination.
 - Both ends validate `schemaVersion === 1` and must fail loudly on mismatch.
 
 ### 4. Validation & Error Matrix
@@ -280,6 +280,13 @@ Manual enrollment in either desktop client and each imported account insert or o
 GPUI catalog enrollment checks the saved ID, legacy aliases and normalized address independently. Conflicting claims require review. Both built-in and custom additions use `ProviderManager::add_distinct` under an immediate write transaction. Compare the entire normalized base URL, preserving distinct deployment paths on the same host. Provider inserts must affect one row. Keep protocol resolution and legacy backfill separate from this read-only identity check.
 
 The GPUI editor shows the validated origin and captures a fingerprint of the selected provider's address, identity and protocol fields. Validate actual concatenated endpoints for check-in, balance, user info, WAF validation and CDK top-up against that origin. Switching provider discards all credential fields and their undo history. Check the selection before opening a writer and again through `AccountManager::create_checked` inside the account insert transaction. The in-transaction predicate must not perform I/O. An unchanged ID or timestamp alone cannot establish that the destination is unchanged.
+
+### GPUI provider management and request destinations
+
+- The New API template uses the existing cookie protocol and path defaults. The balance template leaves the check-in path empty. A site with all three operation paths empty has an unknown protocol. Keep it visible, block enrollment and network operations, and never send probe writes. Header and prefix fields are configuration metadata only.
+- `ProviderCapabilities::inspect` evaluates check-in, balance, identity, manual verification and CDK separately. Known broken check-ins stay blocked. Keep the last observed result per action in the current session, keyed by provider ID, revision, enabled flag and protocol fingerprint. Never infer identity from a quota-only response or verification from cookie presence. A deployment upgrade with no local configuration change has no version signal in this protocol.
+- Read the reviewed provider again inside the update, deletion or verification cookie write transaction. Reject a stale selection, linked-provider deletion, and any linked change of deployment, endpoint paths or authentication settings. Clear both WAF and Cloudflare caches on an effective endpoint change or provider deletion. Repeat account linkage checks under the same lock as deletion.
+- Use normalized HTTPS deployment URLs, allowing plain HTTP only for localhost and loopback. Use `provider_client_builder` for GPUI requests, including explicit CDK and diagnostics. Stop at redirects, even on HTTP 307. Embedded callers supplying their own HTTP client control that client's redirect policy. Redemption requires explicit confirmation and positive service evidence. Never start it as a side effect of check-in.
 
 ### Existing encrypted accounts and missing keys
 
