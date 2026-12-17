@@ -126,7 +126,10 @@ or shutdown. In preflight, explicit verification challenges and credential
 or permission denials block submission, confirmation and automatic retry
 even on HTTP 2xx or business success. Inspect control fields and leave
 display names out of this decision. Reuse `evidence::refusal` for submitted
-check-ins, enrollment, connection tests and balances. When permission or
+check-ins, enrollment, connection tests and balances. Treat an empty Turnstile
+token as a verification requirement, even on a 503 preflight. Ignore phrases
+that confirm or waive the challenge. Check other clauses in the same message
+and the remaining control fields for explicit refusals. When permission or
 verification requirements conflict with a positive receipt, keep the
 submission pending. Do not apply a reward, refresh a balance, confirm an
 identity or replace a sample based on that receipt. A separate read-only
