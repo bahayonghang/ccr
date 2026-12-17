@@ -34,12 +34,15 @@ GPUI command state and observer initialization use `local_metadata_pool()` to pr
 
 The native check-in writer and full application migrations share `database::checkin_compat`. Compare the schema and markers in a single snapshot. For missing check-in columns (or a full-client v10 balance rewrite), recheck under `BEGIN IMMEDIATE`, verify the original credentials, and verify a private SQLite snapshot before the schema change. Commit only once all expected columns and version markers survive. Native check-in writes never run v10 or unrelated application migrations.
 
+`database::checkin_recovery` manages one optional `checkin_import_recovery` row in the shared database. Only a confirmed import into existing storage with committed changes publishes it, inside the same transaction. It records a generated filename, UTC timestamp, full snapshot checksum and post-import configuration fingerprint. A reader treats an absent table as no recovery point. Restore under `BEGIN IMMEDIATE`, check the marker and exact current rows, and back up before changing data. Restore only changed providers/accounts. Reject unknown columns, new dependencies and side effects from triggers or cascades. Verify the result and consume the marker in the same commit.
+
 For the check-in account table, `checkin_repo::attempt_states` returns only
 attempt state fields in the supplied time window. The `ccr-checkin` facade
 owns the local day boundary and precedence of completed attempts.
 
-Provider and account timestamps accept RFC 3339 and the UTC text written by
-SQLite `CURRENT_TIMESTAMP`, including fractional seconds. Never substitute the
+Provider and account timestamps, plus record timestamps in the daily statistics
+export, accept RFC 3339 and the UTC text written by SQLite `CURRENT_TIMESTAMP`,
+including fractional seconds. Never substitute the
 read time for a stored creation date. Invalid timestamps fail the read.
 `matches_delete_backup` streams the entire account row, records and balances
 against the verified backup under the live write lock before later deletions.

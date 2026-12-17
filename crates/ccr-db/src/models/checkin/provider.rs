@@ -83,34 +83,24 @@ impl CheckinProvider {
         }
     }
 
-    /// 获取完整的签到 URL
-    #[allow(dead_code)]
+    /// Compose the URL used by check-in requests, preserving the deployment path.
+    pub fn endpoint_url(&self, path: &str) -> String {
+        format!("{}{path}", self.base_url.trim_end_matches('/'))
+    }
+
+    /// Return the check-in endpoint URL.
     pub fn checkin_url(&self) -> String {
-        format!(
-            "{}{}",
-            self.base_url.trim_end_matches('/'),
-            self.checkin_path
-        )
+        self.endpoint_url(&self.checkin_path)
     }
 
-    /// 获取完整的余额查询 URL
-    #[allow(dead_code)]
+    /// Return the balance endpoint URL.
     pub fn balance_url(&self) -> String {
-        format!(
-            "{}{}",
-            self.base_url.trim_end_matches('/'),
-            self.balance_path
-        )
+        self.endpoint_url(&self.balance_path)
     }
 
-    /// 获取完整的用户信息 URL
-    #[allow(dead_code)]
+    /// Return the identity endpoint URL.
     pub fn user_info_url(&self) -> String {
-        format!(
-            "{}{}",
-            self.base_url.trim_end_matches('/'),
-            self.user_info_path
-        )
+        self.endpoint_url(&self.user_info_path)
     }
 
     /// 生成认证头值

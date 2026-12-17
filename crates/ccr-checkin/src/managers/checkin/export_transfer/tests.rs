@@ -135,7 +135,8 @@ fn confirmed_import_checks_target_and_source_before_initializing_and_reports_bac
     };
     let result = apply(&session, &db, &crypto, false, open).unwrap();
     assert_eq!(result.counts.providers_imported, 1);
-    assert!(crypto.join("backups").join(&result.backup_file).is_file());
+    assert!(!crypto.join("backups").exists());
+    assert!(result.backup.is_none());
     let reviewed = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
     assert!(!reviewed.target_missing());
     assert_eq!(reviewed.preview.conflicting_providers, 1);
@@ -202,6 +203,392 @@ fn two_provider_import(root: &Path) -> (database::DbPool, ImportSession) {
 }
 
 #[test]
+fn malformed_existing_key_blocks_plain_import_before_opening_or_backing_up() {
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("empty.db");
+    let crypto = root.path().join("crypto");
+    let source = root.path().join("plain.json");
+    let site = CheckinProvider::new("Site".into(), "https://site.invalid".into());
+    let row = plain_account("new", &site.id, "7");
+    std::fs::write(
+        &source,
+        serde_json::to_vec(&ExportData::new(vec![site], vec![row])).unwrap(),
+    )
+    .unwrap();
+    let session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
+    std::fs::create_dir(&crypto).unwrap();
+    let key = crypto.join("crypto.key");
+    std::fs::write(&key, b"YWJj").unwrap();
+    let rejected = || {
+        assert!(matches!(
+            ExportManager::preview_file_at(&source, &db, &crypto),
+            Err(ExportError::ExistingKeyUnavailable)
+        ))
+    };
+    rejected();
+    assert!(matches!(
+        apply(&session, &db, &crypto, false, || panic!(
+            "must not initialize storage"
+        )),
+        Err(ExportError::ExistingKeyUnavailable)
+    ));
+    assert!(!db.exists());
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    let original = std::fs::read(&db).unwrap();
+    rejected();
+    assert_eq!(std::fs::read(&db).unwrap(), original);
+    assert_eq!(std::fs::read(key).unwrap(), b"YWJj");
+    assert!(!crypto.join("backups").exists());
+}
+
+#[test]
+fn provider_only_export_never_creates_a_key() {
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let export = root.path().join("providers.json");
+    ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+        ExportManager::with_db(&session.root, DbAccess::Pool(pool))
+            .export_file(&export)
+            .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert!(export.is_file());
+    assert!(!session.root.exists());
+}
+
+#[test]
+fn exported_stats_follow_the_local_day_and_only_count_each_enabled_account_once() {
+    use chrono::{Duration, Local, Utc};
+    use database::repositories::checkin_repo;
+    let root = tempfile::tempdir().unwrap();
+    let pool = database::create_pool(&root.path().join("stats.db"), None).unwrap();
+    let conn = pool.get().unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    let site = CheckinProvider::new("Stats".into(), "https://stats.invalid".into());
+    checkin_repo::insert_provider(&conn, &site).unwrap();
+    let account = |name: &str, enabled| {
+        let mut row =
+            CheckinAccount::new(site.id.clone(), name.into(), "unused".into(), name.into());
+        row.enabled = enabled;
+        checkin_repo::insert_account(&conn, &row).unwrap();
+        row.id
+    };
+    let today = Local::now().date_naive();
+    let midnight = |date: chrono::NaiveDate| {
+        date.and_time(chrono::NaiveTime::MIN)
+            .and_local_timezone(Local)
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    let start = midnight(today);
+    let end = midnight(today.succ_opt().unwrap());
+    let confirmed = account("confirmed", true);
+    let success = |id: String, instant| {
+        let mut record = crate::CheckinRecord::success(id, None, None);
+        record.checked_in_at = instant;
+        checkin_repo::insert_record(&conn, &record).unwrap();
+    };
+    success(confirmed.clone(), start);
+    // 旧客户端按 SQLite UTC 文本落库，后续尝试可混用 RFC 3339 时间。
+    conn.execute(
+        "UPDATE checkin_records SET checked_in_at=?1 WHERE account_id=?2",
+        [
+            start.format("%Y-%m-%d %H:%M:%S").to_string(),
+            confirmed.clone(),
+        ],
+    )
+    .unwrap();
+    success(account("disabled", false), start);
+    success(account("yesterday", true), start - Duration::nanoseconds(1));
+    success(account("tomorrow", true), end);
+    for id in [confirmed, account("failed", true)] {
+        let mut record = crate::CheckinRecord::failed(id, "failed".into(), None);
+        record.checked_in_at = end - Duration::nanoseconds(1);
+        checkin_repo::insert_record(&conn, &record).unwrap();
+    }
+    let crypto = root.path().join("crypto");
+    let export = root.path().join("stats.json");
+    let manager = ExportManager::with_db(&crypto, DbAccess::Pool(pool));
+    manager.export_stats_file(&export).unwrap();
+    let stats: serde_json::Value = serde_json::from_slice(&std::fs::read(export).unwrap()).unwrap();
+    assert_eq!(
+        stats,
+        serde_json::json!({
+            "total_accounts": 4, "checked_in": 1, "failed": 1, "not_checked_in": 2
+        })
+    );
+    assert!(!crypto.exists());
+}
+
+#[test]
+fn stale_key_and_unowned_provider_cache_cannot_be_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(dir.path());
+    let db = session.database_path.as_deref().unwrap();
+    let crypto = &session.root;
+    let conn = pool.get().unwrap();
+    ccr_core::core::LockManager::with_scoped_directory(&dir.path().join("locks"), || {
+        CryptoManager::new(crypto).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert!(matches!(
+        apply(&session, db, crypto, false, || Ok(DbAccess::Pool(
+            pool.clone()
+        ))),
+        Err(ExportError::Conflict)
+    ));
+    let source = session.path();
+    let data: ExportData = serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
+    let preview = ExportManager::preview_file_at(source, db, crypto).unwrap();
+    let id = &data.providers[0].id;
+    for cache in [id.clone(), crate::CheckinService::cf_cache_key(id)] {
+        conn.execute(
+            "INSERT INTO checkin_waf_cookies VALUES(?1,'{}','now','later')",
+            [&cache],
+        )
+        .unwrap();
+        assert!(matches!(
+            ExportManager::preview_file_at(source, db, crypto),
+            Err(ExportError::AssociationRisk)
+        ));
+        assert!(matches!(
+            apply(&preview, db, crypto, false, || Ok(DbAccess::Pool(
+                pool.clone()
+            ))),
+            Err(ExportError::AssociationRisk)
+        ));
+        assert_eq!(
+            conn.execute(
+                "DELETE FROM checkin_waf_cookies WHERE provider_id=?1",
+                [&cache]
+            )
+            .unwrap(),
+            1
+        );
+    }
+    assert!(
+        database::repositories::checkin_repo::get_all_providers(&conn)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn encrypted_overwrite_and_recovery_require_the_original_key_and_keep_history() {
+    use database::repositories::checkin_repo;
+    let root = tempfile::tempdir().unwrap();
+    let crypto = root.path().join("crypto");
+    let db = root.path().join("db.sqlite");
+    let pool = database::create_pool(&db, None).unwrap();
+    let conn = pool.get().unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    let provider = CheckinProvider::new("Local".into(), "https://example.invalid".into());
+    checkin_repo::insert_provider(&conn, &provider).unwrap();
+    let key =
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(CryptoManager::new(&crypto).unwrap())
+        })
+        .unwrap();
+    let mut account = CheckinAccount::new(
+        provider.id.clone(),
+        "Original".into(),
+        key.encrypt(r#"{"cookie":"private"}"#).unwrap(),
+        "7".into(),
+    );
+    account.extra_config = serde_json::json!({
+        "extension": true,
+        "ccr_account_profile": {"group":"fixture", "tags":["saved"]},
+        "ccr_cdk_encrypted_v1": key.encrypt(r#"{"x666_access_token":"synthetic"}"#).unwrap()
+    })
+    .to_string();
+    checkin_repo::insert_account(&conn, &account).unwrap();
+    conn.execute_batch(
+        "UPDATE checkin_providers SET created_at='2026-01-01 00:00:00';
+         UPDATE checkin_accounts SET created_at='2026-01-01 00:00:00.125';",
+    )
+    .unwrap();
+    account.created_at = "2026-01-01T00:00:00.125Z".parse().unwrap();
+    let record = crate::CheckinRecord::success(account.id.clone(), None, None);
+    checkin_repo::insert_record(&conn, &record).unwrap();
+    let manager = ExportManager::with_db(&crypto, DbAccess::Pool(pool.clone()));
+    let source = root.path().join("device.json");
+    manager.export_file(&source).unwrap();
+    assert!(
+        !std::fs::read_to_string(&source)
+            .unwrap()
+            .contains("ccr_cdk_encrypted_v1")
+    );
+    let mut file: ExportData = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    assert!(file.accounts[0].cookies_json_encrypted);
+    assert_eq!(file.accounts[0].created_at, account.created_at);
+    assert_eq!(
+        file.providers[0].created_at,
+        "2026-01-01T00:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap()
+    );
+    conn.execute(
+        "UPDATE checkin_accounts SET extra_config=?1",
+        [r#"{"ccr_cdk_encrypted_v1":"damaged"}"#],
+    )
+    .unwrap();
+    assert!(matches!(
+        ExportManager::preview_file_at(&source, &db, &crypto),
+        Err(ExportError::ExistingKeyUnavailable)
+    ));
+    conn.execute(
+        "UPDATE checkin_accounts SET extra_config=?1",
+        [&account.extra_config],
+    )
+    .unwrap();
+    let mut changed = file.clone();
+    changed.providers[0].checkin_path = "/other".into();
+    std::fs::write(&source, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(matches!(
+        ExportManager::preview_file_at(&source, &db, &crypto),
+        Err(ExportError::AssociationRisk)
+    ));
+    file.accounts[0].name = "Replaced".into();
+    file.accounts[0].cookies_json =
+        Secret::new(key.encrypt(r#"{"cookie":"replacement"}"#).unwrap());
+    std::fs::write(&source, serde_json::to_vec(&file).unwrap()).unwrap();
+    let apply_config = |overwrite| {
+        let preview = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
+        apply(&preview, &db, &crypto, overwrite, || {
+            Ok(DbAccess::Pool(pool.clone()))
+        })
+        .unwrap()
+    };
+    assert_eq!(apply_config(false).counts.accounts_skipped, 1);
+    let saved = || {
+        checkin_repo::get_account_by_id(&conn, &account.id)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(saved().name, "Original");
+    assert_eq!(apply_config(true).counts.accounts_imported, 1);
+    assert_eq!(saved().name, "Replaced");
+    assert_eq!(saved().extra_config, account.extra_config);
+    let review = ExportManager::latest_backup(&db, &crypto).unwrap();
+    // 预览后编辑的本机账户资料不能被恢复覆盖。
+    conn.execute_batch(
+        "UPDATE checkin_accounts SET extra_config=json_set(extra_config, '$.ccr_account_profile.group', 'later')",
+    )
+    .unwrap();
+    assert!(matches!(
+        ExportManager::restore_file_at(&review, &db, &crypto),
+        Err(ExportError::RestoreConflict)
+    ));
+    assert!(saved().extra_config.contains("later"));
+    conn.execute(
+        "UPDATE checkin_accounts SET extra_config=?1",
+        [&account.extra_config],
+    )
+    .unwrap();
+    let original_key = std::fs::read(key.key_path()).unwrap();
+    std::fs::write(key.key_path(), b"wrong").unwrap();
+    assert!(matches!(
+        ExportManager::restore_file_at(&review, &db, &crypto),
+        Err(ExportError::ExistingKeyUnavailable)
+    ));
+    assert_eq!(saved().name, "Replaced");
+    std::fs::write(key.key_path(), original_key).unwrap();
+    ExportManager::restore_file_at(&review, &db, &crypto).unwrap();
+    let original_dates: (String, String) = conn
+        .query_row(
+            "SELECT p.created_at, a.created_at FROM checkin_accounts a
+             JOIN checkin_providers p ON a.provider_id=p.id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        original_dates,
+        (
+            "2026-01-01 00:00:00".into(),
+            "2026-01-01 00:00:00.125".into()
+        )
+    );
+    assert_eq!(
+        serde_json::to_vec(&saved()).unwrap(),
+        serde_json::to_vec(&account).unwrap()
+    );
+    assert_eq!(
+        checkin_repo::get_all_records(&conn, 10).unwrap()[0].id,
+        record.id
+    );
+}
+
+#[test]
+fn verified_restore_is_atomic_and_preserves_unrelated_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let db = session.database_path.as_deref().unwrap();
+    let crypto = &session.root;
+    let conn = pool.get().unwrap();
+    let receipt = apply(&session, db, crypto, false, || {
+        Ok(DbAccess::Pool(pool.clone()))
+    })
+    .unwrap();
+    let candidate = ExportManager::latest_backup(db, crypto).unwrap();
+    assert_eq!(candidate.file, receipt.backup.as_ref().unwrap().file);
+    let backup = crypto.join("backups").join(&candidate.file);
+    let original = std::fs::read(&backup).unwrap();
+    let restore = || ExportManager::restore_file_at(&candidate, db, crypto);
+    let count = || {
+        database::repositories::checkin_repo::get_all_providers(&conn)
+            .unwrap()
+            .len()
+    };
+    conn.execute_batch("CREATE TABLE other(data TEXT); INSERT INTO other VALUES('preserved')")
+        .unwrap();
+    std::fs::write(&backup, b"corrupt").unwrap();
+    assert!(restore().is_err());
+    assert_eq!(count(), 2);
+    std::fs::write(&backup, &original).unwrap();
+    conn.execute_batch("UPDATE checkin_providers SET enabled=0")
+        .unwrap();
+    assert!(restore().is_err());
+    assert_eq!(count(), 2);
+    conn.execute_batch(
+        "UPDATE checkin_providers SET enabled=1;
+        INSERT INTO checkin_waf_cookies SELECT id,'{}','now','later' FROM checkin_providers",
+    )
+    .unwrap();
+    assert!(restore().is_err());
+    conn.execute_batch("UPDATE checkin_waf_cookies SET provider_id='cf-' || provider_id")
+        .unwrap();
+    assert!(restore().is_err());
+    assert_eq!(count(), 2);
+    conn.execute_batch(
+        "DELETE FROM checkin_waf_cookies;
+        CREATE TRIGGER fail_restore AFTER DELETE ON checkin_providers
+        BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+    )
+    .unwrap();
+    assert!(restore().is_err());
+    assert_eq!(count(), 2);
+    conn.execute_batch("DROP TRIGGER fail_restore;").unwrap();
+    let rollback = restore().unwrap();
+    assert!(crypto.join("backups").join(rollback.file).is_file());
+    assert_eq!(count(), 0);
+    assert_eq!(
+        conn.query_row("SELECT data FROM other", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "preserved"
+    );
+    assert!(restore().is_err());
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+}
+
+#[test]
 fn source_changed_during_backup_reports_conflict_with_the_verified_file() {
     let root = tempfile::tempdir().unwrap();
     let (pool, session) = two_provider_import(root.path());
@@ -226,7 +613,12 @@ fn source_changed_during_backup_reports_conflict_with_the_verified_file() {
         panic!("missing conflict receipt");
     };
     assert!(matches!(*source, ExportError::Conflict));
-    assert!(crypto.join("backups").join(receipt.backup_file).is_file());
+    assert!(
+        crypto
+            .join("backups")
+            .join(receipt.backup.unwrap().file)
+            .is_file()
+    );
     assert!(!receipt.counts.success);
     assert_eq!(receipt.counts.accounts_imported, 0);
     assert_eq!(receipt.counts.providers_imported, 0);
@@ -288,7 +680,7 @@ fn failed_import_reports_exact_committed_counts_and_verified_recovery_file() {
         assert!(!receipt.counts.success);
         assert_eq!(receipt.counts.providers_imported, expected);
         let backup = rusqlite::Connection::open_with_flags(
-            crypto.join("backups").join(receipt.backup_file),
+            crypto.join("backups").join(receipt.backup.unwrap().file),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
@@ -296,6 +688,156 @@ fn failed_import_reports_exact_committed_counts_and_verified_recovery_file() {
         assert_eq!(rows(&conn).unwrap().len(), expected);
         assert!(rows(&backup).unwrap().is_empty());
     }
+}
+
+#[test]
+fn transfer_rejects_shared_waf_and_cf_cache_keys_even_before_the_cache_is_filled() {
+    let site = CheckinProvider::new("A".into(), "https://a.invalid".into());
+    let mut alias = CheckinProvider::new("B".into(), "https://b.invalid".into());
+    alias.id = crate::CheckinService::cf_cache_key(&site.id);
+    let both = vec![site.clone(), alias.clone()];
+    let unrelated = CheckinProvider::new("C".into(), "https://c.invalid".into());
+    bind_providers(&mut ExportData::new(vec![unrelated], vec![]), &both).unwrap();
+    for (incoming, existing) in [
+        (vec![site.clone(), alias.clone()], vec![]),
+        (vec![site.clone()], both.clone()),
+        (vec![alias.clone()], both),
+        (vec![site.clone()], vec![alias.clone()]),
+        (vec![alias], vec![site]),
+    ] {
+        assert!(matches!(
+            bind_providers(&mut ExportData::new(incoming, vec![]), &existing),
+            Err(ExportError::AssociationRisk)
+        ));
+    }
+}
+
+#[test]
+fn ambiguous_deployment_stops_skip_and_overwrite_before_any_write() {
+    use database::repositories::checkin_repo;
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("checkin.db");
+    let crypto = root.path().join("crypto");
+    let source = root.path().join("source.json");
+    let pool = database::create_pool(&db, None).unwrap();
+    let conn = pool.get().unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    let local = CheckinProvider::new("Shared".into(), "https://site.invalid/tenant".into());
+    checkin_repo::insert_provider(&conn, &local).unwrap();
+    let incoming = CheckinProvider::new(local.name.clone(), local.base_url.clone());
+    let account = plain_account("new", &incoming.id, "7");
+    let mut data = ExportData::new(vec![incoming], vec![account]);
+    std::fs::write(&source, serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
+    for suffix in ["//.", "//%2e"] {
+        data.providers[0].base_url = format!("{}{suffix}", local.base_url);
+        let bytes = serde_json::to_vec(&data).unwrap();
+        std::fs::write(&source, &bytes).unwrap();
+        assert!(matches!(
+            ExportManager::preview_file_at(&source, &db, &crypto),
+            Err(ExportError::AssociationRisk)
+        ));
+        // 模拟旧预览已接受同一份字节，验证两种提交模式在写锁内仍拒绝歧义部署。
+        session.version = guarded_write::content_version_token(&bytes);
+        for overwrite in [false, true] {
+            assert!(matches!(
+                apply(&session, &db, &crypto, overwrite, || Ok(DbAccess::Pool(
+                    pool.clone()
+                ))),
+                Err(ExportError::AssociationRisk)
+            ));
+        }
+    }
+    assert_eq!(
+        checkin_repo::get_all_providers(&conn).unwrap()[0].base_url,
+        local.base_url
+    );
+    assert!(checkin_repo::get_all_accounts(&conn).unwrap().is_empty());
+    assert!(!crypto.join("crypto.key").exists());
+    assert!(!crypto.join("backups").exists());
+}
+
+#[test]
+fn same_site_must_match_every_request_target_and_auth_field() {
+    let local = CheckinProvider::new("Shared".into(), "https://site.invalid/tenant".into());
+    let edits: [fn(&mut CheckinProvider); 6] = [
+        |p| p.base_url.push(' '),
+        |p| p.checkin_path = "/wrong".into(),
+        |p| p.balance_path = "/wrong".into(),
+        |p| p.user_info_path = "/wrong".into(),
+        |p| p.auth_header = "X-Custom".into(),
+        |p| p.auth_prefix = "Custom".into(),
+    ];
+    for edit in edits {
+        let mut incoming = local.clone();
+        incoming.id = "foreign".into();
+        edit(&mut incoming);
+        let mut data = ExportData::new(vec![incoming], vec![]);
+        assert!(matches!(
+            bind_providers(&mut data, std::slice::from_ref(&local)),
+            Err(ExportError::AssociationRisk)
+        ));
+    }
+    let mut unsafe_site = local.clone();
+    unsafe_site.checkin_path = "/../outside".into();
+    assert!(matches!(
+        bind_providers(&mut ExportData::new(vec![unsafe_site], vec![]), &[]),
+        Err(ExportError::AssociationRisk)
+    ));
+}
+
+fn plain_account(id: &str, provider: &str, user: &str) -> ExportAccount {
+    ExportAccount {
+        id: id.into(),
+        provider_id: provider.into(),
+        name: "Imported".into(),
+        cookies_json: Secret::new("{}"),
+        cookies_json_encrypted: false,
+        api_user: user.into(),
+        enabled: true,
+        created_at: chrono::Utc::now(),
+    }
+}
+
+#[test]
+fn import_conflict_cannot_rebind_an_account_even_without_history_or_extensions() {
+    use database::repositories::checkin_repo;
+    let dir = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(dir.path());
+    let db = session.database_path.as_deref().unwrap();
+    let key = ccr_core::core::LockManager::with_scoped_directory(&dir.path().join("locks"), || {
+        Ok(CryptoManager::new(&session.root).unwrap())
+    })
+    .unwrap();
+    let local = CheckinProvider::new("Local".into(), "https://site.invalid".into());
+    let other = CheckinProvider::new("Other".into(), "https://other.invalid".into());
+    let account = CheckinAccount::new(
+        local.id.clone(),
+        "Local".into(),
+        key.encrypt("{}").unwrap(),
+        "7".into(),
+    );
+    let conn = pool.get().unwrap();
+    checkin_repo::insert_provider(&conn, &local).unwrap();
+    checkin_repo::insert_account(&conn, &account).unwrap();
+    for (site, user) in [(other, "7"), (local.clone(), "8")] {
+        let row = plain_account(&account.id, &site.id, user);
+        let data = ExportData::new(vec![site], vec![row]);
+        std::fs::write(session.path(), serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(matches!(
+            ExportManager::preview_file_at(session.path(), db, &session.root),
+            Err(ExportError::AssociationRisk)
+        ));
+    }
+    let prior = checkin_repo::get_account_by_id(&conn, &account.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (prior.provider_id, prior.api_user),
+        (local.id, account.api_user)
+    );
+    assert!(!session.root.join("backups").exists());
 }
 
 #[test]
@@ -308,7 +850,7 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
     conn.execute_batch(database::schema::CREATE_TABLES_SQL)
         .unwrap();
     let local = CheckinProvider::new("Shared".into(), "https://old.invalid".into());
-    let foreign = CheckinProvider::new("Shared".into(), "https://new.invalid".into());
+    let mut foreign = CheckinProvider::new("Shared".into(), "https://new.invalid".into());
     let repo = ProviderManager::with_db(DbAccess::Pool(pool.clone()));
     ccr_db::database::repositories::checkin_repo::insert_provider(&conn, &local).unwrap();
     let account = ExportAccount {
@@ -322,6 +864,32 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
         created_at: chrono::Utc::now(),
     };
     let source = root.path().join("source.json");
+    std::fs::write(
+        &source,
+        serde_json::to_vec(&ExportData::new(
+            vec![foreign.clone()],
+            vec![account.clone()],
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        ExportManager::preview_file_at(&source, &db, &crypto),
+        Err(ExportError::AssociationRisk)
+    ));
+    assert!(!crypto.exists());
+    let mut no_source = account.clone();
+    no_source.provider_id.clone_from(&local.id);
+    std::fs::write(
+        &source,
+        serde_json::to_vec(&ExportData::new(vec![], vec![no_source])).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        ExportManager::preview_file_at(&source, &db, &crypto),
+        Err(ExportError::AssociationRisk)
+    ));
+    foreign.base_url.clone_from(&local.base_url);
     std::fs::write(
         &source,
         serde_json::to_vec(&ExportData::new(vec![foreign], vec![account])).unwrap(),
@@ -352,14 +920,7 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
             assert!(saved.extra_config.contains("concurrent"));
             assert!(saved.last_checkin_at.is_some());
         }
-        assert_eq!(
-            repo.get(&local.id).unwrap().base_url,
-            if overwrite {
-                "https://new.invalid"
-            } else {
-                "https://old.invalid"
-            }
-        );
+        assert_eq!(repo.get(&local.id).unwrap().base_url, "https://old.invalid");
         assert_eq!(
             AccountManager::with_db(&crypto, DbAccess::Pool(pool.clone()))
                 .get("a")
@@ -373,6 +934,17 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
 #[test]
 fn transfer_uses_scoped_database_preserves_extensions_and_refuses_stale_preview() {
     let root = tempfile::tempdir().unwrap();
+    ccr_core::core::LockManager::with_scoped_directory(
+        &root.path().join("crypto/test-locks"),
+        || {
+            transfer_in_fixture(&root);
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+fn transfer_in_fixture(root: &tempfile::TempDir) {
     let crypto = root.path().join("crypto");
     let pool = database::create_pool(&root.path().join("source.db"), None).unwrap();
     {
@@ -536,7 +1108,7 @@ fn transfer_uses_scoped_database_preserves_extensions_and_refuses_stale_preview(
 enum ConcurrentWrite {
     Manual,
     ImportNew,
-    ImportMove,
+    ImportOverwrite,
 }
 
 #[test]
@@ -548,8 +1120,8 @@ fn concurrent_provider_removal_rejects_insert_before_any_import_write() {
     concurrent_provider_deletion(ConcurrentWrite::ImportNew);
 }
 #[test]
-fn concurrent_provider_removal_rejects_move_before_any_import_write() {
-    concurrent_provider_deletion(ConcurrentWrite::ImportMove);
+fn concurrent_provider_removal_rejects_overwrite_before_any_import_write() {
+    concurrent_provider_deletion(ConcurrentWrite::ImportOverwrite);
 }
 
 fn concurrent_provider_deletion(write: ConcurrentWrite) {
@@ -557,7 +1129,7 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static MANUAL: AtomicBool = AtomicBool::new(false);
     static INSERT: AtomicBool = AtomicBool::new(false);
-    static MOVE: AtomicBool = AtomicBool::new(false);
+    static OVERWRITE: AtomicBool = AtomicBool::new(false);
     fn waiting(signal: &AtomicBool, attempt: i32) -> bool {
         signal.store(true, Ordering::Release);
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -566,7 +1138,7 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
     let (signal, busy): (&AtomicBool, fn(i32) -> bool) = match write {
         ConcurrentWrite::Manual => (&MANUAL, |i| waiting(&MANUAL, i)),
         ConcurrentWrite::ImportNew => (&INSERT, |i| waiting(&INSERT, i)),
-        ConcurrentWrite::ImportMove => (&MOVE, |i| waiting(&MOVE, i)),
+        ConcurrentWrite::ImportOverwrite => (&OVERWRITE, |i| waiting(&OVERWRITE, i)),
     };
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("checkin.db");
@@ -602,25 +1174,15 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
             Ok(accounts.create(req(&retained.id)).unwrap())
         })
         .unwrap();
-    let moved_id = if write == ConcurrentWrite::ImportMove {
-        prior.id.as_str()
+    let first = if write == ConcurrentWrite::ImportOverwrite {
+        plain_account(&prior.id, &retained.id, "7")
     } else {
-        "new-account"
-    };
-    let row = |id: &str, provider: &str| ExportAccount {
-        id: id.into(),
-        provider_id: provider.into(),
-        name: "Imported".into(),
-        cookies_json: Secret::new("{}"),
-        cookies_json_encrypted: false,
-        api_user: "8".into(),
-        enabled: true,
-        created_at: chrono::Utc::now(),
+        plain_account("first-row", &retained.id, "8")
     };
     let source = root.path().join("import.json");
     let config = ExportData::new(
-        vec![],
-        vec![row("first-row", &retained.id), row(moved_id, &target.id)],
+        vec![retained.clone(), target.clone()],
+        vec![first, plain_account("new-account", &target.id, "8")],
     );
     std::fs::write(&source, serde_json::to_vec(&config).unwrap()).unwrap();
     let session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
@@ -663,6 +1225,7 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
     assert_eq!(accounts.get(&prior.id).unwrap().name, prior.name);
     if write != ConcurrentWrite::Manual {
         assert!(accounts.get("first-row").is_err());
+        assert!(accounts.get("new-account").is_err());
         checkin_repo::insert_provider(&other, &target).unwrap();
         let retry = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
         let receipt = apply(&retry, &db, &crypto, true, || Ok(db_access.clone())).unwrap();
@@ -673,6 +1236,9 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
             ),
             (2, 0)
         );
-        assert_eq!(accounts.get(moved_id).unwrap().provider_id, target.id);
+        assert_eq!(accounts.get("new-account").unwrap().provider_id, target.id);
+        if write == ConcurrentWrite::ImportOverwrite {
+            assert_eq!(accounts.get(&prior.id).unwrap().name, "Imported");
+        }
     }
 }

@@ -257,10 +257,15 @@ mod tests {
             }),
             3,
         );
-        for root in [source_root.path(), target_root.path()] {
-            assert!(root.join("checkin-crypto/crypto.key").is_file());
-            assert!(root.join("checkin-locks").is_dir());
-        }
+        assert!(!source_root.path().join("checkin-crypto").exists());
+        assert!(!source_root.path().join("checkin-locks").exists());
+        assert!(
+            target_root
+                .path()
+                .join("checkin-crypto/crypto.key")
+                .is_file()
+        );
+        assert!(target_root.path().join("checkin-locks").is_dir());
         runtime.shutdown();
     }
 

@@ -61,6 +61,7 @@ pub enum ExtendedCommand {
     WafDelete(EnrollmentTarget),
     Export(PathBuf),
     ExportStats(PathBuf),
+    Restore(Arc<database::checkin_recovery::RecoveryPoint>),
     Import {
         session: Arc<ImportSession>,
         overwrite: bool,
@@ -97,6 +98,10 @@ pub enum ExtendedReport {
         stats: bool,
     },
     Imported(ImportReceipt),
+    Restored {
+        source: String,
+        rollback: ccr_checkin::export_manager::ImportBackup,
+    },
     CdkSaved {
         target: EnrollmentTarget,
         account: String,
@@ -226,6 +231,7 @@ pub(super) async fn execute_extended(
                 .map_err(import_error)?;
             Ok(ExtendedReport::Exported { stats: true })
         }
+        ExtendedCommand::Restore(point) => transfer::restore(source, &point),
         ExtendedCommand::Import { session, overwrite } => {
             owner.commit_transfer(source, &session, overwrite)
         }
@@ -308,9 +314,13 @@ pub(super) fn import_error(
     match error {
         ExportError::Target(error) => error.into(),
         ExportError::DestinationExists => OperationError::ExportDestinationExists,
+        ExportError::ExportFailed(_) => OperationError::ExportFailed,
         ExportError::ExistingKeyUnavailable => OperationError::CryptoKeyUnavailable,
         ExportError::CryptoError(_) => OperationError::ImportCredentials,
         ExportError::Conflict => OperationError::ImportConflict,
+        ExportError::AssociationRisk => OperationError::ImportAssociation,
+        ExportError::RestoreConflict => OperationError::RestoreConflict,
+        ExportError::NoBackup => OperationError::NoBackup,
         ExportError::VersionIncompatible(_) | ExportError::ImportFailed(_) => {
             OperationError::ImportInvalid
         }

@@ -32,6 +32,19 @@ fn open_credentials(
     Ok(fields)
 }
 
+// 导入与恢复只校验本机扩展密文，不改写旧扩展、不返回凭据。
+pub(crate) fn verify_sealed_credentials(
+    extra: &str,
+    key: &CryptoManager,
+) -> Result<(), AccountError> {
+    if let Ok(mut config) = serde_json::from_str::<serde_json::Map<String, Value>>(extra)
+        && config.contains_key(SEALED)
+    {
+        open_credentials(&mut config, key)?;
+    }
+    Ok(())
+}
+
 fn can_redeem(kind: &str, extra: &CdkExtraConfig, has_code: bool, topup: bool) -> bool {
     if has_code {
         return topup;
@@ -125,7 +138,7 @@ pub async fn execute_checked(
             let topup = config
                 .topup_path
                 .as_ref()
-                .map(|path| format!("{}{}", provider.base_url.trim_end_matches('/'), path));
+                .map(|path| provider.endpoint_url(path));
             Ok::<_, CheckinServiceError>((
                 provider,
                 config,
