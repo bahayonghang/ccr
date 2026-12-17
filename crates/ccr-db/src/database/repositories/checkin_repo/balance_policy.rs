@@ -1,7 +1,7 @@
 //! Optional local preferences. Readers leave older databases untouched.
 use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
 
-fn exists(conn: &Connection, name: &str) -> Result<bool> {
+pub(super) fn exists(conn: &Connection, name: &str) -> Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name=?1 AND type='table')",
         [name],

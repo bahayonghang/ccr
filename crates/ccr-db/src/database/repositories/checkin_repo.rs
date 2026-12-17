@@ -1079,11 +1079,30 @@ pub fn matches_delete_backup(
     backup: &Connection,
     id: &str,
 ) -> rusqlite::Result<bool> {
+    // 阈值表按需创建。备份后才创建时，仅拒绝已写入新阈值的目标，不影响其他账户。
+    let limits = match (
+        balance_policy::exists(live, "checkin_balance_limits")?,
+        balance_policy::exists(backup, "checkin_balance_limits")?,
+    ) {
+        (true, true) => {
+            Some("SELECT * FROM main.checkin_balance_limits WHERE account_id=?1 ORDER BY unit")
+        }
+        (false, false) => None,
+        _ if balance_policy::limits(live, Some(id))?
+            == balance_policy::limits(backup, Some(id))? =>
+        {
+            None
+        }
+        _ => return Ok(false),
+    };
     for sql in [
         "SELECT * FROM checkin_accounts WHERE id=?1",
         "SELECT * FROM checkin_records WHERE account_id=?1 ORDER BY id",
         "SELECT * FROM checkin_balances WHERE account_id=?1 ORDER BY id",
-    ] {
+    ]
+    .into_iter()
+    .chain(limits)
+    {
         let mut current = live.prepare(sql)?;
         let mut saved = backup.prepare(sql)?;
         if !current.column_names().eq(saved.column_names()) {
