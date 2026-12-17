@@ -68,7 +68,7 @@ Evidence: `.trellis/tasks/archive/2026-07/07-03-arch-sqlite-seam/research/veto-r
 
 ## Native check-in record queries (#367)
 
-`repositories::checkin_history::read_page` runs inside one short-lived read-only transaction. Count and page use identical filters, including inclusive local calendar days and literal search over redacted fields. Sort by normalized RFC 3339 instant and record ID, retaining every attempt and returning up to 20 rows. Never join a record to a newer account reusing the same ID. Unresolved targets remain visible in the unfiltered ledger.
+`repositories::checkin_history::read_page` runs inside one short-lived read-only transaction. Count and page use identical filters, including inclusive local calendar days and literal search over redacted fields. Sort by normalized RFC 3339 instant and record ID, retaining every attempt and returning up to 20 rows. Never join a record to a newer account or provider reusing the same ID. Unresolved targets remain visible in the unfiltered ledger.
 
 ## Error Handling
 

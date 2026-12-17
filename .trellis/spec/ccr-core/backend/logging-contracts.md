@@ -81,6 +81,7 @@ Correct: set child `CCR_ROOT` to the temporary root, then assert that initializa
 
 - `redact_log_text(&str) -> String` handles JSON and free text at the shared write boundary.
 - `is_sensitive_log_key(&str) -> bool` owns sensitive key classification.
+- `redact_log_text_with_keys` preserves the caller's normalized sensitive field names through nested objects, arrays and string values. Parse JSON before scanning free text so a line break after a field name cannot expose provider credentials.
 
 ### 3. Contracts
 
