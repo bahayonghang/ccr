@@ -4,6 +4,8 @@ use ccr_app::runtime::{Platform, RuntimeOwner};
 use ccr_checkin::BalanceManager;
 use ccr_core::Secret;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[path = "compat_tests.rs"]
+mod compat_tests;
 #[path = "job_tests.rs"]
 mod job_tests;
 async fn read_headers(socket: &mut tokio::net::TcpStream) -> String {

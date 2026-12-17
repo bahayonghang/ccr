@@ -74,6 +74,21 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             "Import rejected. Check the legacy configuration format, file path and unsupported fields.",
             "导入被拒绝。请检查旧版配置格式、文件路径及不受支持的字段。",
         ),
+        OperationError::Incompatible => text(
+            cx,
+            "Incompatible local database. Use a compatible version of CCR before saving.",
+            "本机数据库版本不兼容，请使用匹配的 CCR 版本后再保存。",
+        ),
+        OperationError::BackupFailed => text(
+            cx,
+            "Could not verify the backup. Nothing was upgraded. Check free space and permissions, then retry.",
+            "备份未能通过校验，未执行升级。检查磁盘空间和写入权限后重试。",
+        ),
+        OperationError::MigrationFailed => text(
+            cx,
+            "Upgrade failed. Reload first. If unreadable, close all CCR clients and review the checkin-pre-*.bak backup alongside the shared database before restoring.",
+            "升级失败，请先重读。若仍无法读取，请关闭所有 CCR 客户端，核对共享库同目录的 checkin-pre-*.bak 备份后再恢复。",
+        ),
         OperationError::Storage => text(
             cx,
             "The operation did not finish. Read saved data before retrying; earlier items may already be saved.",

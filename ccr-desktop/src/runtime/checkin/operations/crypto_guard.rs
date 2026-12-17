@@ -11,15 +11,14 @@ impl Storage {
 
     /// Empty captured storage keeps the existing first-use initialization path.
     pub(super) fn guard_crypto_initialization(&self) -> Result<(), OperationError> {
-        if !self
-            .accounts()
-            .load_all()
-            .map_err(|_| OperationError::Storage)?
-            .is_empty()
-        {
-            self.require_existing_crypto()?;
-        }
-        Ok(())
+        self.accounts()
+            .verify_device_key()
+            .map_err(|error| match error {
+                ccr_checkin::account_manager::AccountError::CryptoError(_) => {
+                    OperationError::CryptoKeyUnavailable
+                }
+                _ => OperationError::Storage,
+            })
     }
 }
 

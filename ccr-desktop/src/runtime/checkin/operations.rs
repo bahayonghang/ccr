@@ -43,6 +43,9 @@ pub enum Operation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationError {
     Storage,
+    Incompatible,
+    BackupFailed,
+    MigrationFailed,
     Invalid,
     Busy,
     Unsupported,
@@ -60,6 +63,20 @@ pub enum OperationError {
     ImportInvalid,
     ExportDestinationExists,
     TargetsChanged,
+}
+
+impl From<database::checkin_compat::CompatibilityError> for OperationError {
+    fn from(error: database::checkin_compat::CompatibilityError) -> Self {
+        use database::checkin_compat::CompatibilityError as Error;
+        match error {
+            Error::Storage => Self::Storage,
+            Error::Conflict => Self::TargetsChanged,
+            Error::Incompatible => Self::Incompatible,
+            Error::BackupFailed => Self::BackupFailed,
+            Error::MigrationFailed => Self::MigrationFailed,
+            Error::KeyUnavailable => Self::CryptoKeyUnavailable,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,58 +200,36 @@ fn reject_links(path: &Path) -> Result<(), OperationError> {
 impl CheckinOperations {
     fn storage(&self, source: &ConfigSource) -> Result<Storage, OperationError> {
         let mut cache = self.storage.lock().map_err(|_| OperationError::Storage)?;
+        let paths = transfer::TransferPaths::capture(source)?;
+        if existing_file(paths.database.clone())
+            .map_err(|_| OperationError::Storage)?
+            .is_none()
+        {
+            if cache.is_some() || source.is_benchmark() {
+                return Err(OperationError::TargetsChanged);
+            }
+            database::checkin_compat::publish_initial_schema(&paths.database)?;
+        }
+        ccr_checkin::prepare_native_write(&paths.database, &paths.crypto)?;
         if let Some(storage) = cache.as_ref() {
             return Ok(storage.clone());
         }
-        let storage = match source {
-            ConfigSource::Benchmark(layout) => Storage {
-                db: DbAccess::Pool(layout.main_pool().map_err(|_| OperationError::Storage)?),
-                crypto: layout.path("crypto/checkin"),
-                locks: Some(layout.path("locks")),
-            },
-            ConfigSource::Local => Storage {
-                db: DbAccess::Pool(match database::get_pool() {
-                    Some(pool) => pool.clone(),
-                    None => database::initialize_app_pool().map_err(|_| OperationError::Storage)?,
-                }),
-                crypto: CheckinService::default_checkin_dir()
-                    .map_err(|_| OperationError::Storage)?,
-                locks: None,
-            },
-            ConfigSource::Fixture { registry, .. } => {
-                if !registry.is_absolute() {
-                    return Err(OperationError::Storage);
-                }
-                let root = registry.parent().ok_or(OperationError::Storage)?;
-                let canonical = root.canonicalize().map_err(|_| OperationError::Storage)?;
-                let database_path = canonical.join("checkin.db");
-                let crypto = canonical.join("checkin-crypto");
-                let home = canonical.join("checkin-migration-home");
-                let locks = canonical.join("checkin-locks");
-                for path in [&database_path, &crypto, &home, &locks] {
-                    reject_links(path)?;
-                }
-                std::fs::create_dir_all(&home).map_err(|_| OperationError::Storage)?;
-                if std::fs::read_dir(&home)
-                    .map_err(|_| OperationError::Storage)?
-                    .next()
-                    .is_some()
-                {
-                    return Err(OperationError::Storage);
-                }
-                let pool = database::create_pool(&database_path, None)
-                    .map_err(|_| OperationError::Storage)?;
-                {
-                    let conn = pool.get().map_err(|_| OperationError::Storage)?;
-                    database::migrations::run_all_migrations(&conn, &home)
-                        .map_err(|_| OperationError::Storage)?;
-                }
-                Storage {
-                    db: DbAccess::Pool(pool),
-                    crypto,
-                    locks: Some(locks),
-                }
+        // 不把仅补齐签到列的数据库登记为已完成所有领域迁移的全局池。
+        let pool = match source {
+            ConfigSource::Benchmark(layout) => {
+                layout.main_pool().map_err(|_| OperationError::Storage)?
             }
+            ConfigSource::Local => {
+                database::local_checkin_pool().map_err(|_| OperationError::Storage)?
+            }
+            ConfigSource::Fixture { .. } => {
+                database::create_pool(&paths.database, None).map_err(|_| OperationError::Storage)?
+            }
+        };
+        let storage = Storage {
+            db: DbAccess::Pool(pool),
+            crypto: paths.crypto,
+            locks: paths.locks,
         };
         *cache = Some(storage.clone());
         Ok(storage)
@@ -255,6 +250,16 @@ impl CheckinOperations {
                     Ok(Outcome::Extended)
                 });
             return (outcome, None);
+        }
+        if matches!(operation, Operation::Manage) {
+            let read = || match database_path(source).map_err(|_| OperationError::Storage)? {
+                None => Ok(ManagementSnapshot::default()),
+                Some(_) => transfer::existing_export_storage(source)?.snapshot(),
+            };
+            return match read() {
+                Ok(snapshot) => (Ok(Outcome::Loaded), Some(snapshot)),
+                Err(error) => (Err(error), None),
+            };
         }
         let account_job = matches!(operation, Operation::Job(_));
         let exporting = matches!(
@@ -599,7 +604,7 @@ async fn execute(
             }
             storage.scoped(|| {
                 if request.cookies_json.is_some() {
-                    storage.require_existing_crypto()?;
+                    storage.guard_crypto_initialization()?;
                 }
                 accounts
                     .update(&id, request)

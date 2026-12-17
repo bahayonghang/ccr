@@ -24,6 +24,7 @@ use ccr_app::runtime::{AdmissionError, RequestKey, TaskSubscription};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckinError {
+    Incompatible,
     Unsupported,
     Storage,
 }
@@ -31,6 +32,9 @@ pub enum CheckinError {
 impl CheckinError {
     pub fn message(self) -> &'static str {
         match self {
+            Self::Incompatible => {
+                "Incompatible database. Use a matching CCR version. / 数据库版本不兼容，请使用匹配的 CCR 版本。"
+            }
             Self::Unsupported => {
                 "Check-in accounts are read only for the local environment. / 只在本地环境读取签到账户"
             }
@@ -280,6 +284,12 @@ fn open_reader(path: &Path) -> Result<rusqlite::Connection, CheckinError> {
         .map_err(|_| CheckinError::Storage)?;
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|_| CheckinError::Storage)?;
+    ccr_db::database::checkin_compat::prepare_reader(&conn).map_err(|e| match e {
+        ccr_db::database::checkin_compat::CompatibilityError::Incompatible => {
+            CheckinError::Incompatible
+        }
+        _ => CheckinError::Storage,
+    })?;
     Ok(conn)
 }
 
@@ -378,7 +388,7 @@ mod tests {
         assert!(!rendered.contains("cookies"));
     }
 
-    fn public_read(root: &Path) -> Result<CheckinSnapshot, CheckinError> {
+    pub(super) fn public_read(root: &Path) -> Result<CheckinSnapshot, CheckinError> {
         use ccr_app::runtime::{Completion, Platform, RuntimeOwner, TaskEvent};
         let runtime = RuntimeOwner::new().unwrap();
         let services = Services::new(
