@@ -17,6 +17,15 @@ pub enum AttemptStatus {
 }
 
 impl AttemptStatus {
+    /// A completion wins over an unresolved submission, then use the latest attempt.
+    pub fn day_priority(self) -> u8 {
+        match self {
+            Self::Success | Self::AlreadyCheckedIn => 2,
+            Self::Unconfirmed => 1,
+            Self::Failed | Self::Skipped => 0,
+        }
+    }
+
     /// Decode both legacy status strings and the four-state record format.
     pub fn from_storage(status: &str, code: Option<&str>) -> Self {
         match (status, code) {

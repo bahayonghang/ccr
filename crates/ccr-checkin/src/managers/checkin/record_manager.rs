@@ -105,6 +105,15 @@ pub enum AccountDay {
 }
 
 impl AccountDay {
+    pub(crate) fn from_attempt(status: AttemptStatus, code: Option<&str>) -> Self {
+        match status {
+            AttemptStatus::Success | AttemptStatus::AlreadyCheckedIn => Self::Completed,
+            AttemptStatus::Skipped => Self::Skipped,
+            AttemptStatus::Failed => Self::classify(CheckinStatus::Failed, code),
+            AttemptStatus::Unconfirmed => Self::PendingConfirmation,
+        }
+    }
+
     /// Project a check-in receipt or a historical row through the same status mapping.
     pub fn classify(status: CheckinStatus, code: Option<&str>) -> Self {
         match status {
@@ -165,14 +174,7 @@ pub(crate) fn statuses_in(
     let attempts = checkin_repo::attempt_states(conn, start, now)?;
     let mut today = std::collections::HashMap::new();
     for attempt in attempts {
-        let day = match attempt.status {
-            AttemptStatus::Success | AttemptStatus::AlreadyCheckedIn => AccountDay::Completed,
-            AttemptStatus::Skipped => AccountDay::Skipped,
-            AttemptStatus::Failed => {
-                AccountDay::classify(CheckinStatus::Failed, attempt.error_code.as_deref())
-            }
-            AttemptStatus::Unconfirmed => AccountDay::PendingConfirmation,
-        };
+        let day = AccountDay::from_attempt(attempt.status, attempt.error_code.as_deref());
         today.insert(attempt.account, day);
     }
     Ok(today)

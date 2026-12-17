@@ -30,6 +30,39 @@ fn fixture() -> (Connection, Vec<CheckinAccount>, Vec<CheckinProvider>) {
 }
 
 #[test]
+fn overview_matches_current_day_when_a_later_skip_follows_an_unknown_result() {
+    use ccr_checkin::record_manager::{AccountDay, account_day_statuses};
+    let (db, accounts, providers) = fixture();
+    let now = DateTime::parse_from_rfc3339("2026-05-01T00:20:00+08:00").unwrap();
+    db.execute_batch(
+        "INSERT INTO checkin_records(id,account_id,status,error_code,checked_in_at) VALUES
+        ('prev','a','success',NULL,'2026-04-30 15:59:59'),
+        ('a1','a','failed','result_unknown','2026-04-30 16:00:00'),
+        ('a2','a','skipped','account_disabled','2026-04-30 16:05:00'),
+        ('b1','b','already_checked_in',NULL,'2026-04-30 16:01:00'),
+        ('b2','b','failed','unknown','2026-04-30 16:02:00'),
+        ('c1','c','failed','cookie_expired','2026-04-30 16:00:00'),
+        ('c2','c','skipped','provider_disabled','2026-04-30 16:03:00');",
+    )
+    .unwrap();
+    let states = account_day_statuses(&db, now).unwrap();
+    assert_eq!(states["a"], AccountDay::PendingConfirmation);
+    assert_eq!(states["b"], AccountDay::Completed);
+    assert_eq!(states["c"], AccountDay::Skipped);
+    let report = Overview::read(&db, now, &accounts, &providers)
+        .unwrap()
+        .report(&Filter::default());
+    assert_eq!(report.completed, 1);
+    assert_eq!(
+        report.attention,
+        [
+            ("a".into(), Outcome::Unconfirmed),
+            ("c".into(), Outcome::Skipped)
+        ]
+    );
+}
+
+#[test]
 fn only_verified_units_contribute_and_excluded_checks_do_not_inflate_the_calendar() {
     let (db, accounts, providers) = fixture();
     let now = DateTime::parse_from_rfc3339("2026-03-31T15:00:00Z").unwrap();

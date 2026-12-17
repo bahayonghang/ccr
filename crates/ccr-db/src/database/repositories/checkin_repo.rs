@@ -726,14 +726,7 @@ pub fn attempt_states(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     // 完成优先，其次是待确认。失败和跳过按精确时间及 ID 取最后一次。
-    rows.sort_by_key(|(at, _, row)| {
-        let rank = match row.status {
-            AttemptStatus::Success | AttemptStatus::AlreadyCheckedIn => 2,
-            AttemptStatus::Unconfirmed => 1,
-            _ => 0,
-        };
-        std::cmp::Reverse((rank, *at))
-    });
+    rows.sort_by_key(|(at, _, row)| std::cmp::Reverse((row.status.day_priority(), *at)));
     let mut seen = std::collections::HashSet::new();
     Ok(rows
         .into_iter()
