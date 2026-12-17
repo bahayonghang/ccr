@@ -8,6 +8,7 @@ pub mod builtin_providers;
 pub mod export_manager;
 pub mod provider_manager;
 pub mod record_manager;
+pub mod schedule;
 pub mod waf_cookie_manager;
 
 pub use account_manager::AccountManager;
