@@ -51,16 +51,36 @@ pub(super) fn response_user(json: &Value) -> super::Result<Option<String>> {
     Ok(user)
 }
 
+const MESSAGE_KEYS: [&str; 4] = ["message", "msg", "data", "error"];
+
+// 解析、分类和展示使用同一组消息来源。不能让外层的普通提示遮住内层拒绝。
+pub(super) fn response_messages(json: &Value) -> impl Iterator<Item = &str> {
+    std::iter::once(json)
+        .chain(json.get("data"))
+        .flat_map(|object| {
+            MESSAGE_KEYS
+                .into_iter()
+                .filter_map(move |key| object.get(key)?.as_str())
+        })
+}
+
+pub(super) fn response_message(json: &Value) -> Option<&str> {
+    response_messages(json)
+        .find(|message| rejection(message).is_some())
+        .or_else(|| response_messages(json).next())
+}
+
 // 只识别明确的错误语句。普通提示、奖励文案不能单独判定请求成功或失败。
 fn rejection(text: &str) -> Option<Evidence> {
+    if crate::core::error::is_auth_denial(text) {
+        return Some(Evidence::Credentials);
+    }
     match text
         .trim()
         .trim_end_matches(['!', '.', '！', '。'])
         .to_ascii_lowercase()
         .as_str()
     {
-        "unauthorized" | "forbidden" | "未登录" | "登录已过期" | "token expired"
-        | "cookie expired" => Some(Evidence::Credentials),
         "failed" | "failure" | "error" | "denied" | "permission denied" | "access denied" => {
             Some(Evidence::Denied)
         }
@@ -106,7 +126,7 @@ pub(super) fn evidence(status: reqwest::StatusCode, json: &Value, duplicate: boo
                 None => return Evidence::Unknown,
             }
         }
-        for key in ["status", "message", "msg", "error"] {
+        for key in std::iter::once("status").chain(MESSAGE_KEYS) {
             let Some(value) = object.get(key) else {
                 continue;
             };

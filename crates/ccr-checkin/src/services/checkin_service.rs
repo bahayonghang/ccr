@@ -23,7 +23,7 @@ use std::time::Duration;
 
 mod evidence;
 mod execution;
-use evidence::{Evidence, evidence, response_user};
+use evidence::{Evidence, evidence, response_message, response_messages, response_user};
 #[cfg(test)]
 mod execution_tests;
 #[cfg(any(test, feature = "test-support"))]
@@ -422,28 +422,22 @@ struct CheckinSuccessOutcome {
 /// 宽容解析签到 JSON 响应（统一出口，所有 JSON 路径都经过这里）。
 ///
 /// 成功 = `success == true || status == "success" || ret == 1 || code == 0 || code == 200`；
-/// message 取 `message || msg || data`（字符串时）；
+/// 支持 message、msg、字符串 data 和 error，优先保留明确拒绝或重复提示；
 /// 明确的重复签到提示兼容旧站点的 HTTP 400 响应，不能覆盖授权失败。
 fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value) -> CheckinOutcome {
-    let message = data["message"]
-        .as_str()
-        .or(data["msg"].as_str())
-        .or(data["data"].as_str())
-        .or(data["error"].as_str())
-        .map(|s| s.to_string());
+    let message = response_message(data).map(str::to_owned);
 
     let Ok(probe) = parse_user_info_probe(data) else {
         return CheckinOutcome::Unconfirmed;
     };
-    let duplicate = matches!(status.as_u16(), 200..=299 | 400 | 409)
-        && message
-            .as_deref()
-            .is_some_and(is_already_checked_in_message);
-    let signals = evidence(status, data, duplicate);
-    if duplicate {
+    let duplicate = response_messages(data)
+        .find(|text| is_already_checked_in_message(text))
+        .filter(|_| matches!(status.as_u16(), 200..=299 | 400 | 409));
+    let signals = evidence(status, data, duplicate.is_some());
+    if let Some(message) = duplicate {
         return if signals == Evidence::Accepted && probe.checked_in_today != Some(false) {
             CheckinOutcome::AlreadyCheckedIn {
-                message: message.unwrap_or_default(),
+                message: message.to_owned(),
             }
         } else {
             CheckinOutcome::Unconfirmed
@@ -1056,11 +1050,7 @@ impl CheckinService {
         let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
         let decision = evidence(status, &json, false);
         if decision != Evidence::Accepted {
-            let message = json["message"]
-                .as_str()
-                .or_else(|| json["msg"].as_str())
-                .or_else(|| json["error"].as_str())
-                .unwrap_or("Preflight denied");
+            let message = response_message(&json).unwrap_or("Preflight denied");
             return Err(decision.failure(status, message, &cookies));
         }
         let probe = parse_user_info_probe(&json)?;
@@ -2266,6 +2256,10 @@ mod tests {
             (r#"{"success":true,"id":8,"data":{"id":7}}"#, false),
             (r#"{"success":true,"ret":0,"data":{"id":7}}"#, false),
             (
+                r#"{"success":true,"message":"Unauthorized request","data":{"id":7}}"#,
+                false,
+            ),
+            (
                 r#"{"success":true,"code":200,"message":"Unauthorized","data":{"id":7}}"#,
                 false,
             ),
@@ -2663,6 +2657,8 @@ mod tests {
             serde_json::json!({"ret": 1, "msg": "签到成功"}),
             serde_json::json!({"code": 0, "message": "签到成功"}),
             serde_json::json!({"code": 200, "message": "签到成功"}),
+            serde_json::json!({"code": 200, "data": "获得 10000 tokens"}),
+            serde_json::json!({"code": 200, "data": "401 tokens"}),
         ];
 
         for data in &cases {

@@ -122,6 +122,15 @@ async fn business_credential_denials_retain_the_repair_code_before_and_after_sub
         r#"{"status":"unauthorized"}"#,
         r#"{"code":200,"message":"unauthorized"}"#,
         r#"{"code":200,"msg":"Unauthorized"}"#,
+        r#"{"code":200,"data":"unauthorized"}"#,
+        r#"{"code":200,"message":"Unauthorized request"}"#,
+        r#"{"code":200,"message":"ok","data":{"msg":"Unauthorized request"}}"#,
+        r#"{"code":200,"error":"token invalid"}"#,
+        r#"{"code":200,"msg":"session expired"}"#,
+        r#"{"code":200,"message":"Cookie 无效"}"#,
+        r#"{"code":200,"message":"cookie missing in request"}"#,
+        r#"{"code":200,"message":"HTTP 401: 签到失败"}"#,
+        r#"{"code":200,"message":"HTTP 403 Forbidden"}"#,
     ] {
         let site = Site::new().await;
         let client = site.client();
@@ -151,6 +160,7 @@ async fn business_credential_denials_retain_the_repair_code_before_and_after_sub
 #[tokio::test]
 async fn envelope_codes_do_not_authorize_a_denied_or_timed_out_preflight() {
     for body in [
+        r#"{"code":200,"message":"Unauthorized request"}"#,
         r#"{"code":200,"message":"unauthorized"}"#,
         r#"{"success":true,"data":{"msg":"Permission denied"}}"#,
         r#"{"ret":1,"message":"Gateway timeout"}"#,
@@ -171,6 +181,8 @@ async fn rejection_conflicting_with_completion_cannot_release_the_gate() {
         r#"{"ret":0,"check_in_today":true}"#,
         r#"{"status":"failed","checkin_status":"checked"}"#,
         r#"{"success":true,"message":"unauthorized","data":{"reward":1}}"#,
+        r#"{"success":true,"message":"ok","data":"Unauthorized request"}"#,
+        r#"{"code":200,"message":"今日已签到","data":"Unauthorized request"}"#,
         r#"{"code":200,"message":"Gateway timeout"}"#,
         r#"{"code":200,"status":"pending"}"#,
         r#"{"code":200,"status":504}"#,
@@ -703,6 +715,7 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
             "cookie_expired",
         ),
         ("503 Unavailable\n{}", "temporary"),
+        ("429 Too Many Requests\n{}", "temporary"),
     ] {
         let (failed, requests) = site.execute(&client, probe, SIGNED).await;
         assert_eq!(requests, ["GET"]);
