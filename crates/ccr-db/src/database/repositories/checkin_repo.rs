@@ -678,9 +678,7 @@ pub fn get_today_status_counts(
     let mut states = std::collections::HashMap::<String, u8>::new();
     while let Some(row) = rows.next()? {
         let stamp: String = row.get(1)?;
-        let at = DateTime::parse_from_rfc3339(&stamp).map_err(|err| {
-            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(err))
-        })?;
+        let at = saved_time(&stamp, 1)?;
         if at.with_timezone(&chrono::Local).date_naive() == today {
             let state = states.entry(row.get(0)?).or_default();
             *state = (*state).max(row.get(2)?);

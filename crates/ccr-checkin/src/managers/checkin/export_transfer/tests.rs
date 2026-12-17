@@ -253,6 +253,15 @@ fn exported_stats_follow_the_local_day_and_only_count_each_enabled_account_once(
         checkin_repo::insert_record(&conn, &record).unwrap();
     };
     success(confirmed.clone(), start);
+    // 旧客户端按 SQLite UTC 文本落库，后续尝试可混用 RFC 3339 时间。
+    conn.execute(
+        "UPDATE checkin_records SET checked_in_at=?1 WHERE account_id=?2",
+        [
+            start.format("%Y-%m-%d %H:%M:%S").to_string(),
+            confirmed.clone(),
+        ],
+    )
+    .unwrap();
     success(account("disabled", false), start);
     success(account("yesterday", true), start - Duration::nanoseconds(1));
     success(account("tomorrow", true), end);
@@ -354,10 +363,17 @@ fn encrypted_overwrite_and_recovery_require_the_original_key_and_keep_history() 
     );
     account.extra_config = serde_json::json!({
         "extension": true,
+        "ccr_account_profile": {"group":"fixture", "tags":["saved"]},
         "ccr_cdk_encrypted_v1": key.encrypt(r#"{"x666_access_token":"synthetic"}"#).unwrap()
     })
     .to_string();
     checkin_repo::insert_account(&conn, &account).unwrap();
+    conn.execute_batch(
+        "UPDATE checkin_providers SET created_at='2026-01-01 00:00:00';
+         UPDATE checkin_accounts SET created_at='2026-01-01 00:00:00.125';",
+    )
+    .unwrap();
+    account.created_at = "2026-01-01T00:00:00.125Z".parse().unwrap();
     let record = crate::CheckinRecord::success(account.id.clone(), None, None);
     checkin_repo::insert_record(&conn, &record).unwrap();
     let manager = ExportManager::with_db(&crypto, DbAccess::Pool(pool.clone()));
@@ -370,6 +386,13 @@ fn encrypted_overwrite_and_recovery_require_the_original_key_and_keep_history() 
     );
     let mut file: ExportData = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
     assert!(file.accounts[0].cookies_json_encrypted);
+    assert_eq!(file.accounts[0].created_at, account.created_at);
+    assert_eq!(
+        file.providers[0].created_at,
+        "2026-01-01T00:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap()
+    );
     conn.execute(
         "UPDATE checkin_accounts SET extra_config=?1",
         [r#"{"ccr_cdk_encrypted_v1":"damaged"}"#],
@@ -413,6 +436,21 @@ fn encrypted_overwrite_and_recovery_require_the_original_key_and_keep_history() 
     assert_eq!(saved().name, "Replaced");
     assert_eq!(saved().extra_config, account.extra_config);
     let review = ExportManager::latest_backup(&db, &crypto).unwrap();
+    // 预览后编辑的本机账户资料不能被恢复覆盖。
+    conn.execute_batch(
+        "UPDATE checkin_accounts SET extra_config=json_set(extra_config, '$.ccr_account_profile.group', 'later')",
+    )
+    .unwrap();
+    assert!(matches!(
+        ExportManager::restore_file_at(&review, &db, &crypto),
+        Err(ExportError::RestoreConflict)
+    ));
+    assert!(saved().extra_config.contains("later"));
+    conn.execute(
+        "UPDATE checkin_accounts SET extra_config=?1",
+        [&account.extra_config],
+    )
+    .unwrap();
     let original_key = std::fs::read(key.key_path()).unwrap();
     std::fs::write(key.key_path(), b"wrong").unwrap();
     assert!(matches!(
@@ -422,6 +460,21 @@ fn encrypted_overwrite_and_recovery_require_the_original_key_and_keep_history() 
     assert_eq!(saved().name, "Replaced");
     std::fs::write(key.key_path(), original_key).unwrap();
     ExportManager::restore_file_at(&review, &db, &crypto).unwrap();
+    let original_dates: (String, String) = conn
+        .query_row(
+            "SELECT p.created_at, a.created_at FROM checkin_accounts a
+             JOIN checkin_providers p ON a.provider_id=p.id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        original_dates,
+        (
+            "2026-01-01 00:00:00".into(),
+            "2026-01-01 00:00:00.125".into()
+        )
+    );
     assert_eq!(
         serde_json::to_vec(&saved()).unwrap(),
         serde_json::to_vec(&account).unwrap()
