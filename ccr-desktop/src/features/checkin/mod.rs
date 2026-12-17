@@ -46,12 +46,13 @@ use gpui_kit::{
 };
 use gpui_kit::{AppContext, Entity, Pixels, Point, ScrollHandle, Subscription};
 
-// 旧库可能把凭据写入账户 ID。只有普通标识符能原样作为控件键，保留摘要前缀避免重名。
+// 字母、数字、连字符和下划线也能组成密钥。仅保留无需脱敏的普通标识符，并预留摘要前缀。
 fn account_control_id(id: &str) -> std::borrow::Cow<'_, str> {
     if !id.starts_with("legacy-")
         && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        && ccr_checkin::services::checkin_service::redact_provider_feedback(id) == id
     {
         return id.into();
     }

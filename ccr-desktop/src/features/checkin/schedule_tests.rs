@@ -66,21 +66,39 @@ fn preview_and_cancel_do_not_write_create_a_key_or_start_any_jobs(cx: &mut TestA
     owner.shutdown();
 }
 
+#[test]
+fn control_ids_hide_tokens_and_cannot_alias_an_existing_digest() {
+    let mut keys = std::collections::HashSet::new();
+    for id in legacy_secret_ids()
+        .into_iter()
+        .chain([format!("nap_sentinel-{}", "b".repeat(34))])
+    {
+        let key = account_control_id(&id);
+        assert!(!key.contains("sentinel"));
+        assert_ne!(key, account_control_id(&key));
+        assert!(keys.insert(key.into_owned()));
+    }
+    assert_eq!(account_control_id("measured"), "measured");
+}
+
 #[gpui_kit::test]
 fn legacy_account_secrets_are_absent_from_plan_table_and_batch_controls(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
+    for id in legacy_secret_ids() {
+        check_legacy_account_controls(cx, &id);
+    }
+}
+
+fn check_legacy_account_controls(cx: &mut TestAppContext, id: &str) {
     let root = tempfile::tempdir().unwrap();
     seed(root.path());
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
-    let id = "session=legacy-sentinel; cf_clearance=challenge-sentinel";
     db.execute(
         "UPDATE checkin_accounts SET id=?1 WHERE id='unmeasured'",
         [id],
     )
     .unwrap();
     let key = account_control_id(id);
-    assert!(!key.contains("sentinel"));
-    assert_ne!(key, account_control_id(&key));
     let owner = RuntimeOwner::new().unwrap();
     let h = open_size(cx, &owner, root.path(), 1280., 1200.);
     cx.update_window(h, |_, w, cx| {
