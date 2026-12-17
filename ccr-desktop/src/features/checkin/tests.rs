@@ -806,7 +806,7 @@ mod management;
 mod history_reader;
 
 #[path = "history_tests.rs"]
-mod history_tests;
+pub(super) mod history_tests;
 
 #[gpui_kit::test]
 async fn metadata_only_save_preserves_a_redacted_name_without_key(cx: &mut TestAppContext) {

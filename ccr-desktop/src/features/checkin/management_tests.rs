@@ -190,10 +190,10 @@ async fn account_tools_read_fresh_balances_from_current_accounts(cx: &mut TestAp
         w.render_frame(cx);
     })
     .unwrap();
-    // A read must work even when writer initialization is unavailable.
-    std::fs::write(
-        root.path().join("checkin-migration-home/occupied"),
-        "fixture",
+    // 模拟缺少原密钥的旧库。余额读取不能触发补列或密钥验证。
+    db.execute_batch(
+        "DELETE FROM migrations WHERE version = 8;
+        ALTER TABLE checkin_records DROP COLUMN error_code;",
     )
     .unwrap();
     for (id, unit, total) in [
@@ -216,6 +216,11 @@ async fn account_tools_read_fresh_balances_from_current_accounts(cx: &mut TestAp
             })
         }) == Some(true)
     });
+    assert!(
+        db.prepare("SELECT error_code FROM checkin_records")
+            .is_err()
+    );
+    assert!(!root.path().join("checkin-crypto").exists());
     cx.update_window(handle, |_, w, _| w.remove_window())
         .unwrap();
     owner.shutdown();

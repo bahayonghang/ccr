@@ -115,7 +115,11 @@ fn sidebar_records_filter_and_return_to_the_failed_account(cx: &mut TestAppConte
     owner.shutdown();
 }
 
-fn click_control(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, id: &str) {
+pub(in crate::features::checkin) fn click_control(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    id: &str,
+) {
     for _ in 0..80 {
         let clicked = cx
             .update_window(handle, |_, w, cx| {

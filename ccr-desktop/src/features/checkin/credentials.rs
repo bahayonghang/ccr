@@ -186,25 +186,17 @@ impl CheckinView {
 }
 
 pub(super) fn read_error_notice(error: OperationError, cx: &App) -> gpui_kit::AnyElement {
-    let message = if error == OperationError::CryptoKeyUnavailable {
-        text(
-            cx,
-            "The original credential key is missing or unreadable. Restore it before using saved credentials. Name and enabled status can still be edited.",
-            "原凭据密钥缺失或无法读取，请先恢复该密钥再使用已保存凭据。仍可编辑名称和启用状态。",
-        )
-    } else {
-        text(
-            cx,
-            "Saved credentials could not be read. Blank fields retain them; enter replacements to update.",
-            "无法读取已保存凭据。留空会保留原值，可输入替换值进行更新。",
-        )
-    };
+    use gpui_kit::component::{Icon, IconName};
+    let message = operations::error(cx, error);
     div()
         .id("checkin-credential-read-error")
         .test_support()
         .role(gpui_kit::Role::Status)
         .aria_label(message)
-        .child(message)
+        .flex()
+        .gap(px(theme::CONTROL_GAP))
+        .child(Icon::new(IconName::TriangleAlert).size(px(theme::NAV_ICON_SIZE)))
+        .child(div().min_w_0().child(message))
         .into_any_element()
 }
 
@@ -250,6 +242,15 @@ mod tests {
     async fn missing_key_editor_requires_recovery_but_keeps_metadata_savable(
         cx: &mut TestAppContext,
     ) {
+        check_key_recovery(cx, false).await;
+    }
+
+    #[gpui_kit::test]
+    async fn wrong_key_editor_requires_recovery_before_legacy_upgrade(cx: &mut TestAppContext) {
+        check_key_recovery(cx, true).await;
+    }
+
+    async fn check_key_recovery(cx: &mut TestAppContext, legacy: bool) {
         cx.executor().allow_parking();
         let root = tempfile::tempdir().unwrap();
         let owner = RuntimeOwner::new().unwrap();
@@ -309,10 +310,28 @@ mod tests {
         );
         let encrypted = accounts.get(&id).unwrap().cookies_json_encrypted;
         let key = root.path().join("checkin-crypto/crypto.key");
-        std::fs::remove_file(&key).unwrap();
+        if legacy {
+            let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+            conn.execute_batch("ALTER TABLE checkin_records DROP COLUMN error_code")
+                .unwrap();
+            std::fs::write(&key, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+        } else {
+            std::fs::remove_file(&key).unwrap();
+        }
         let (handle, view) = cx.update(|cx| {
             gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            crate::theme::init(cx);
+            let options = WindowOptions {
+                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                    gpui_kit::Bounds::centered(
+                        None,
+                        gpui_kit::size(gpui_kit::px(960.), gpui_kit::px(640.)),
+                        cx,
+                    ),
+                )),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| CheckinView::new(services, window, cx))
             })
             .unwrap()
@@ -344,16 +363,31 @@ mod tests {
                     .value(),
                 "original"
             );
-            let warning = window.find("checkin-credential-read-error");
-            assert!(warning.label().unwrap().contains("Restore it"));
-            assert!(!warning.label().unwrap().contains("enter replacements"));
+            use crate::theme::{self, ColorScheme, Preference};
+            for (preference, scheme) in [
+                (Preference::Light, ColorScheme::Light),
+                (Preference::Dark, ColorScheme::Dark),
+                (Preference::Black, ColorScheme::Oled),
+            ] {
+                theme::apply(preference, window, cx);
+                gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.));
+                window.render_frame(cx);
+                assert_eq!(theme::color_scheme(cx), scheme);
+                let warning = window.find("checkin-credential-read-error");
+                let label = warning.label().unwrap();
+                assert!(label.contains("Restore") && label.contains("upgrade"));
+                assert!(!label.contains("enter replacements"));
+                assert!(!label.contains("original-secret"));
+                assert!(warning.bounds().size.width <= gpui_kit::px(960.));
+                assert!(window.try_find("checkin-save").is_some());
+            }
             let session = view.read(cx).editor.as_ref().unwrap().fields[3].clone();
             session.update(cx, |state, cx| {
                 state.set_value("must-not-replace", window, cx)
             });
-            window.click("checkin-save", cx);
         })
         .unwrap();
+        super::super::tests::history_tests::click_control(cx, handle, "checkin-save");
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
             !view.read(cx).operation.busy
         })
@@ -370,17 +404,45 @@ mod tests {
             name.update(cx, |state, cx| {
                 state.set_value("metadata-without-key", window, cx)
             });
-            window.render_frame(cx);
-            window.click("checkin-save", cx);
         })
         .unwrap();
+        super::super::tests::history_tests::click_control(cx, handle, "checkin-save");
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
-            view.read(cx).editor.is_none()
+            if legacy {
+                !view.read(cx).operation.busy
+            } else {
+                view.read(cx).editor.is_none()
+            }
         })
         .await;
-        assert!(!key.exists());
+        if legacy {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(
+                    view.read(cx).operation.result,
+                    Some(Err(OperationError::CryptoKeyUnavailable))
+                );
+                window.press("escape", cx);
+                window.render_frame(cx);
+                assert!(window.try_find("checkin-editor").is_none());
+            })
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&key).unwrap(),
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            );
+        } else {
+            assert!(!key.exists());
+        }
         let account = accounts.get(&id).unwrap();
-        assert_eq!(account.name, "metadata-without-key");
+        assert_eq!(
+            account.name,
+            if legacy {
+                "original"
+            } else {
+                "metadata-without-key"
+            }
+        );
         assert_eq!(account.cookies_json_encrypted, encrypted);
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |this, cx| this.suspend(cx));

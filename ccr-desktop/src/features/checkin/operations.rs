@@ -146,8 +146,8 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
         ),
         OperationError::CryptoKeyUnavailable => text(
             cx,
-            "The original credential key is missing or unreadable. Restore it before using existing encrypted accounts.",
-            "原凭据密钥缺失或无法读取，请先恢复该密钥再使用已有加密账户。",
+            "Restore the original device key to use saved credentials. If the database needs an upgrade, restore the key before any edit.",
+            "请恢复原设备密钥后再使用已保存的凭据。若数据库需要升级，修改名称或启停状态前也须恢复密钥。",
         ),
     }
 }
