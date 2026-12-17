@@ -349,10 +349,10 @@ fn read(path: Option<&std::path::Path>) -> Result<DesktopPreferences, Preference
             .get("confirm_quit")
             .and_then(|v| v.as_bool())
             .ok_or(PreferencesError::Invalid)?,
-        close_to_tray: value
-            .get("close_to_tray")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
+        close_to_tray: match value.get("close_to_tray") {
+            None => false,
+            Some(value) => value.as_bool().ok_or(PreferencesError::Invalid)?,
+        },
         window: match value.get("window") {
             None | Some(serde_json::Value::Null) => None,
             Some(window) => {
@@ -495,6 +495,31 @@ fn transparency_from_key(key: &str) -> Option<TransparencyPreference> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_tray_setting_is_legacy_but_invalid_values_block_overwrite() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("preferences.json");
+        let mut value =
+            serde_json::json!({"version":1,"theme":"light","language":"en","confirm_quit":true});
+        std::fs::write(&path, value.to_string()).unwrap();
+        assert!(!read(Some(&path)).unwrap().close_to_tray);
+        for damaged in [
+            serde_json::json!("true"),
+            serde_json::json!(1),
+            serde_json::Value::Null,
+        ] {
+            value["close_to_tray"] = damaged;
+            let bytes = value.to_string();
+            std::fs::write(&path, &bytes).unwrap();
+            assert!(matches!(read(Some(&path)), Err(PreferencesError::Invalid)));
+            assert_eq!(
+                write(Some(&path), &DesktopPreferences::default()),
+                Err(PreferencesError::Invalid)
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+        }
+    }
 
     #[test]
     fn invalid_environment_never_defaults_to_local_or_replaces_the_file() {
