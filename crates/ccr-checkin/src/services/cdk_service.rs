@@ -67,7 +67,7 @@ impl CdkExtraConfig {
             || self
                 .x666_access_token
                 .as_deref()
-                .is_some_and(crate::access::json_contains_token)
+                .is_some_and(crate::access::contains_token)
     }
 
     /// 从 JSON 字符串解析
@@ -184,8 +184,8 @@ impl CdkService {
     ) -> CdkRun {
         if extra_config.contains_personal_token()
             || crate::access::cookies_contain_token(topup_cookies)
-            || crate::access::json_contains_token(topup_api_user)
-            || crate::access::json_contains_token(cdk_type)
+            || crate::access::contains_token(topup_api_user)
+            || crate::access::contains_token(cdk_type)
             || topup_url.is_some_and(crate::access::contains_token)
         {
             return CdkRun {
@@ -284,7 +284,7 @@ impl CdkService {
 
         if all_codes
             .iter()
-            .any(|code| crate::access::json_contains_token(code))
+            .any(|code| crate::access::contains_token(code))
         {
             return rejected_credentials();
         }
@@ -507,7 +507,7 @@ impl CdkService {
 
         if all_codes
             .iter()
-            .any(|code| crate::access::json_contains_token(code))
+            .any(|code| crate::access::contains_token(code))
         {
             return rejected_credentials();
         }

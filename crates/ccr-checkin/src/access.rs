@@ -21,13 +21,12 @@ impl TokenEnrollment {
         !self.name.trim().is_empty()
             && !self.name.chars().any(char::is_control)
             && !contains_token(&self.name)
-            && !json_contains_token(&self.profile)
+            && !contains_token(&self.profile)
             && valid_pair(&self.token, &self.user)
     }
 }
 
-/// Exclude personal tokens from legacy cookie requests and display metadata.
-pub fn contains_token(value: &str) -> bool {
+fn raw_token(value: &str) -> bool {
     value.match_indices("nap_").any(|(index, _)| {
         value
             .as_bytes()
@@ -37,25 +36,39 @@ pub fn contains_token(value: &str) -> bool {
 }
 
 /// Reject a misplaced personal token even if its JSON key or value uses Unicode escapes.
-pub fn json_contains_token(text: &str) -> bool {
+pub fn contains_token(text: &str) -> bool {
     fn visit(value: &serde_json::Value) -> bool {
         match value {
-            serde_json::Value::Object(map) => {
-                map.iter().any(|(key, v)| contains_token(key) || visit(v))
-            }
+            serde_json::Value::Object(map) => map.iter().any(|(key, v)| raw_token(key) || visit(v)),
             serde_json::Value::Array(items) => items.iter().any(visit),
-            serde_json::Value::String(v) => contains_token(v),
+            serde_json::Value::String(v) => raw_token(v),
             _ => false,
         }
     }
-    contains_token(text)
+    raw_token(text)
         || (text.contains(r#"\u"#) && serde_json::from_str(text).is_ok_and(|value| visit(&value)))
+}
+
+pub(crate) fn provider_contains_token(site: &CheckinProvider) -> bool {
+    [
+        &site.id,
+        &site.name,
+        &site.base_url,
+        &site.checkin_path,
+        &site.balance_path,
+        &site.user_info_path,
+        &site.auth_header,
+        &site.auth_prefix,
+    ]
+    .into_iter()
+    .any(|value| contains_token(value))
+        || site.builtin_id.as_deref().is_some_and(contains_token)
 }
 
 pub(crate) fn cookies_contain_token(cookies: &std::collections::HashMap<String, String>) -> bool {
     cookies
         .iter()
-        .any(|(key, value)| json_contains_token(key) || json_contains_token(value))
+        .any(|(key, value)| contains_token(key) || contains_token(value))
 }
 
 fn token_char(b: u8) -> bool {

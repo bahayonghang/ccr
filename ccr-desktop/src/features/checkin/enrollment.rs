@@ -69,7 +69,7 @@ impl Editor {
         if name.trim().is_empty()
             || name.chars().any(char::is_control)
             || ccr_checkin::access::contains_token(&name)
-            || ccr_checkin::access::json_contains_token(&profile)
+            || ccr_checkin::access::contains_token(&profile)
         {
             return None;
         }

@@ -73,7 +73,7 @@ impl AccountProfile {
 
 impl ProfileEdit {
     pub(super) fn apply(self, extra: &str) -> Result<String> {
-        if crate::access::json_contains_token(&self.next.initial_config()) {
+        if crate::access::contains_token(&self.next.initial_config()) {
             return Err(AccountError::InvalidConfig);
         }
         let mut value: Value =

@@ -43,7 +43,7 @@ pub(super) fn credentials_for(
         .map_err(|_| CheckinServiceError::InvalidCredentials)?;
     // 独立奖励服务会先取码，必须在此之前排除本地账号请求头错误。
     let header = cookie_header_string(&credentials.cookies);
-    if crate::access::json_contains_token(&credentials.api_user)
+    if crate::access::contains_token(&credentials.api_user)
         || crate::access::cookies_contain_token(&credentials.cookies)
         || reqwest::header::HeaderValue::from_str(&credentials.api_user).is_err()
         || reqwest::header::HeaderValue::from_str(&header).is_err()
@@ -544,11 +544,11 @@ pub fn redact_provider_feedback(message: &str) -> String {
 
 fn redact_feedback(message: &str, keys: &[&str]) -> String {
     // 旧库账户 ID 也可能包含个人令牌。完整遮蔽，避免前后缀进入控件和回执。
-    if crate::access::json_contains_token(message) {
+    if crate::access::contains_token(message) {
         return "****".into();
     }
     let safe = ccr_core::core::log_redact::redact_log_text_with_keys(message, keys);
-    if crate::access::json_contains_token(&safe) {
+    if crate::access::contains_token(&safe) {
         "****".into()
     } else {
         safe
@@ -1647,7 +1647,7 @@ impl CheckinService {
             .map_err(|_| CheckinServiceError::InvalidCredentials)?;
         // 保留站点用户标识的可选字符串格式，每个字段只能组成一个请求头值。
         if !api_user.bytes().all(|b| b.is_ascii_graphic())
-            || crate::access::json_contains_token(api_user)
+            || crate::access::contains_token(api_user)
             || values.cookies.is_empty()
             || crate::access::cookies_contain_token(&values.cookies)
             || values.cookies.iter().any(|(name, value)| {

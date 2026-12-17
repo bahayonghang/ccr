@@ -13,6 +13,7 @@ fn request_address(raw: &str) -> Option<String> {
     // 请求层在原值后拼接端点。不能先 trim，否则尾部空格会变成部署路径中的 %20。
     let (_, authority) = raw.split_once("://")?;
     if authority.starts_with('/')
+        || crate::access::contains_token(raw)
         || authority.split('/').next()?.contains('@')
         || raw.contains('\\')
         || raw.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -45,6 +46,9 @@ pub(crate) fn same_request_config(left: &CheckinProvider, right: &CheckinProvide
 
 /// Validate the exact concatenated targets used by the request layer.
 pub fn validated_origin(provider: &CheckinProvider) -> Option<String> {
+    if crate::access::provider_contains_token(provider) {
+        return None;
+    }
     reqwest::header::HeaderName::from_bytes(provider.auth_header.as_bytes()).ok()?;
     if !provider.auth_prefix.is_empty() {
         reqwest::header::HeaderName::from_bytes(provider.auth_prefix.as_bytes()).ok()?;

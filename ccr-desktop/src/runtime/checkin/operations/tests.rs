@@ -257,7 +257,17 @@ fn provider_form_validates_before_initialization_and_normalizes_the_saved_site()
     invalid.balance_path = Some(".other.invalid/quota".into());
     let mut injected = provider("https://safe.invalid");
     injected.auth_header = Some("Header\r\nX-Injection".into());
-    for candidate in [invalid, injected, provider("http://untrusted.invalid")] {
+    let mut token_name = provider("https://safe.invalid");
+    token_name.name = format!("nap_{}", "k".repeat(43));
+    let mut token_prefix = provider("https://safe.invalid");
+    token_prefix.auth_prefix = Some(token_name.name.clone());
+    for candidate in [
+        invalid,
+        injected,
+        token_name,
+        token_prefix,
+        provider("http://untrusted.invalid"),
+    ] {
         assert_eq!(
             run(&services, Operation::AddProvider(candidate), 1).result,
             Some(Err(OperationError::Invalid))

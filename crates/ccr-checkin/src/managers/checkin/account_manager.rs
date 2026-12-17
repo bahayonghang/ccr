@@ -143,7 +143,7 @@ impl AccountManager {
             balance_currency: None,
             total_quota: None,    // 由 Service 层填充
             total_consumed: None, // 由 Service 层填充
-            extra_config: if crate::access::json_contains_token(&account.extra_config) {
+            extra_config: if crate::access::contains_token(&account.extra_config) {
                 "{}".into()
             } else {
                 account.extra_config.clone()
@@ -188,7 +188,7 @@ impl AccountManager {
     /// 仅做 JSON map 迭代 + 格式化；掩码算法本身由 [`Secret`] 的 Display
     /// 提供（全仓唯一实现 ccr_core::mask_sensitive），此处不携带第二套规则
     fn masked_cookies_display(plaintext: &Secret) -> String {
-        if crate::access::json_contains_token(plaintext.expose()) {
+        if crate::access::contains_token(plaintext.expose()) {
             return "****".into();
         }
         match serde_json::from_str::<std::collections::HashMap<String, String>>(plaintext.expose())
@@ -227,8 +227,8 @@ impl AccountManager {
     ) -> Result<CheckinAccount> {
         if crate::access::contains_token(&request.name)
             || crate::access::contains_token(&request.api_user)
-            || crate::access::json_contains_token(&request.extra_config)
-            || crate::access::json_contains_token(request.cookies_json.expose())
+            || crate::access::contains_token(&request.extra_config)
+            || crate::access::contains_token(request.cookies_json.expose())
         {
             return Err(AccountError::InvalidConfig);
         }
@@ -417,11 +417,11 @@ impl AccountManager {
             || request
                 .extra_config
                 .as_deref()
-                .is_some_and(crate::access::json_contains_token)
+                .is_some_and(crate::access::contains_token)
             || request
                 .cookies_json
                 .as_ref()
-                .is_some_and(|v| crate::access::json_contains_token(v.expose()))
+                .is_some_and(|v| crate::access::contains_token(v.expose()))
         {
             return Err(AccountError::InvalidConfig);
         }
@@ -583,7 +583,7 @@ impl AccountManager {
         if crate::access::uses_token(&account)
             || crate::access::contains_token(&account.name)
             || crate::access::contains_token(&account.api_user)
-            || crate::access::json_contains_token(&account.extra_config)
+            || crate::access::contains_token(&account.extra_config)
         {
             return Err(AccountError::InvalidConfig);
         }

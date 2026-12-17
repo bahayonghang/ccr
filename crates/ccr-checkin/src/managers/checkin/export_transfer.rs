@@ -375,6 +375,7 @@ impl ExportManager {
         source: &ExportData,
         existing_accounts: &[CheckinAccount],
     ) -> Result<(ExportData, Option<CryptoManager>)> {
+        Self::check_provider_fields(&source.providers)?;
         let crypto = if !existing_accounts.is_empty() {
             Some(transfer_key(root, existing_accounts)?)
         } else if source
@@ -427,6 +428,7 @@ impl ExportManager {
 
     pub fn export_file(&self, path: &Path) -> Result<()> {
         let (providers, accounts) = self.current_rows(None)?;
+        Self::check_provider_fields(&providers)?;
         if !accounts.is_empty() {
             transfer_key(&self.checkin_dir, &accounts)?;
         }

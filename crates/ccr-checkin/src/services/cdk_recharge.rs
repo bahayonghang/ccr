@@ -110,7 +110,7 @@ pub async fn execute_for_account(
     code: &Secret,
     reviewed: impl FnOnce(&crate::CheckinAccount, &crate::CheckinProvider) -> bool + Send + 'static,
 ) -> Result<Value, CheckinServiceError> {
-    if crate::access::json_contains_token(code.expose()) {
+    if crate::access::contains_token(code.expose()) {
         return Err(CheckinServiceError::Provider(
             "Check redemption method and CDK credentials".into(),
         ));
@@ -345,7 +345,7 @@ pub fn update_account_credentials(
             let clear = Secret::new(
                 serde_json::to_string(&current).map_err(|_| AccountError::InvalidConfig)?,
             );
-            if crate::access::json_contains_token(clear.expose()) {
+            if crate::access::contains_token(clear.expose()) {
                 return Err(AccountError::InvalidPatch("Invalid CDK credential value"));
             }
             let sealed = key.encrypt(clear.expose()).map_err(|_| {

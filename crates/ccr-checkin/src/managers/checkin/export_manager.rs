@@ -60,6 +60,13 @@ pub struct ExportManager {
 }
 
 impl ExportManager {
+    fn check_provider_fields(providers: &[CheckinProvider]) -> Result<()> {
+        if providers.iter().any(crate::access::provider_contains_token) {
+            return Err(ExportError::AssociationRisk);
+        }
+        Ok(())
+    }
+
     fn check_account_fields(accounts: &[ExportAccount]) -> Result<()> {
         for account in accounts {
             if [
@@ -70,7 +77,7 @@ impl ExportManager {
             ]
             .into_iter()
             .any(|s| crate::access::contains_token(s))
-                || crate::access::json_contains_token(account.cookies_json.expose())
+                || crate::access::contains_token(account.cookies_json.expose())
             {
                 return Err(ExportError::AssociationRisk);
             }
@@ -100,6 +107,7 @@ impl ExportManager {
         let providers = provider_manager
             .load_all()
             .map_err(|e| ExportError::ProviderError(e.to_string()))?;
+        Self::check_provider_fields(&providers)?;
 
         // 获取所有账号
         let accounts = if options.providers_only {
@@ -175,6 +183,7 @@ impl ExportManager {
 
     /// 预览导入
     pub fn preview_import(&self, data: &ExportData) -> Result<ImportPreviewResponse> {
+        Self::check_provider_fields(&data.providers)?;
         Self::check_account_fields(&data.accounts)?;
         let provider_manager = ProviderManager::with_db(self.db.clone());
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
@@ -291,6 +300,7 @@ impl ExportManager {
 
     /// 执行导入
     pub fn import(&self, data: ExportData, options: &ImportOptions) -> Result<ImportResult> {
+        Self::check_provider_fields(&data.providers)?;
         Self::check_account_fields(&data.accounts)?;
         let mut result = ImportResult::success("导入完成");
         let provider_manager = ProviderManager::with_db(self.db.clone());
@@ -345,7 +355,7 @@ impl ExportManager {
                 let cookies_json_encrypted = if export_account.cookies_json_encrypted {
                     // 尝试解密并重新加密（验证密钥是否匹配）
                     match crypto.decrypt(export_account.cookies_json.expose()) {
-                        Ok(plaintext) if crate::access::json_contains_token(plaintext.expose()) => {
+                        Ok(plaintext) if crate::access::contains_token(plaintext.expose()) => {
                             return Err(ExportError::AssociationRisk);
                         }
                         Ok(plaintext) => crypto

@@ -175,7 +175,7 @@ impl Services {
             } else {
                 account.api_user
             };
-            let cookies = if ccr_checkin::access::json_contains_token(cookies.expose()) {
+            let cookies = if ccr_checkin::access::contains_token(cookies.expose()) {
                 Secret::from("")
             } else {
                 cookies
