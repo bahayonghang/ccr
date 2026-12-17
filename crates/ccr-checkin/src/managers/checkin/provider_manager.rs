@@ -80,46 +80,57 @@ impl ProviderManager {
 
     /// 更新提供商
     pub fn update(&self, id: &str, request: UpdateProviderRequest) -> Result<CheckinProvider> {
-        // 先获取现有提供商
-        let mut provider = self.get(id)?;
+        // 取得写锁后再读整行，保留其他客户端刚提交的地址和启停状态。
+        let provider = self.db.with_connection(|conn| {
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            let Some(mut provider) = checkin_repo::get_provider_by_id(&tx, id)? else {
+                return Ok(Err(ProviderError::NotFound(id.to_owned())));
+            };
 
-        // 检查新名称是否与其他提供商冲突
-        if let Some(ref new_name) = request.name {
-            let existing = self.db.with_connection(checkin_repo::get_all_providers)?;
-            if existing.iter().any(|p| p.id != id && &p.name == new_name) {
-                return Err(ProviderError::AlreadyExists(new_name.clone()));
+            // 检查新名称是否与其他提供商冲突
+            if let Some(ref new_name) = request.name {
+                let existing = checkin_repo::get_all_providers(&tx)?;
+                if existing.iter().any(|p| p.id != id && &p.name == new_name) {
+                    return Ok(Err(ProviderError::AlreadyExists(new_name.clone())));
+                }
             }
-        }
 
-        // 应用更新
-        if let Some(name) = request.name {
-            provider.name = name;
-        }
-        if let Some(base_url) = request.base_url {
-            provider.base_url = base_url;
-        }
-        if let Some(checkin_path) = request.checkin_path {
-            provider.checkin_path = checkin_path;
-        }
-        if let Some(balance_path) = request.balance_path {
-            provider.balance_path = balance_path;
-        }
-        if let Some(user_info_path) = request.user_info_path {
-            provider.user_info_path = user_info_path;
-        }
-        if let Some(auth_header) = request.auth_header {
-            provider.auth_header = auth_header;
-        }
-        if let Some(auth_prefix) = request.auth_prefix {
-            provider.auth_prefix = auth_prefix;
-        }
-        if let Some(enabled) = request.enabled {
-            provider.enabled = enabled;
-        }
-        provider.updated_at = Some(Utc::now());
+            // 应用更新
+            if let Some(name) = request.name {
+                provider.name = name;
+            }
+            if let Some(base_url) = request.base_url {
+                provider.base_url = base_url;
+            }
+            if let Some(checkin_path) = request.checkin_path {
+                provider.checkin_path = checkin_path;
+            }
+            if let Some(balance_path) = request.balance_path {
+                provider.balance_path = balance_path;
+            }
+            if let Some(user_info_path) = request.user_info_path {
+                provider.user_info_path = user_info_path;
+            }
+            if let Some(auth_header) = request.auth_header {
+                provider.auth_header = auth_header;
+            }
+            if let Some(auth_prefix) = request.auth_prefix {
+                provider.auth_prefix = auth_prefix;
+            }
+            if let Some(enabled) = request.enabled {
+                provider.enabled = enabled;
+            }
+            provider.updated_at = Some(Utc::now());
 
-        self.db
-            .with_connection(|conn| checkin_repo::update_provider(conn, &provider))?;
+            if !checkin_repo::update_provider(&tx, &provider)? {
+                return Ok(Err(ProviderError::NotFound(id.to_owned())));
+            }
+            tx.commit()?;
+            Ok(Ok(provider))
+        })??;
 
         tracing::info!("Updated provider: {} ({})", provider.name, provider.id);
         Ok(provider)

@@ -3,8 +3,15 @@ use crate::runtime::checkin::tests::public_read;
 use ccr_checkin::core::crypto::CryptoManager;
 use rusqlite::Connection;
 
+fn fixture_key(root: &Path, directory: &str) -> CryptoManager {
+    ccr_core::core::LockManager::with_scoped_directory(&root.join("checkin-locks"), || {
+        Ok(CryptoManager::new(&root.join(directory)).unwrap())
+    })
+    .unwrap()
+}
+
 fn legacy(root: &Path) -> String {
-    let crypto = CryptoManager::new(&root.join("checkin-crypto")).unwrap();
+    let crypto = fixture_key(root, "checkin-crypto");
     let encrypted = crypto.encrypt(r#"{"session":"synthetic"}"#).unwrap();
     let conn = Connection::open(root.join("checkin.db")).unwrap();
     database::migrations::run_initial_migration(&conn).unwrap();
@@ -87,7 +94,7 @@ fn wrong_device_key_blocks_upgrade_and_later_credential_replacement() {
     let before = std::fs::read(&path).unwrap();
     let key = root.path().join("checkin-crypto/crypto.key");
     let original = std::fs::read(&key).unwrap();
-    let wrong = CryptoManager::new(&root.path().join("other")).unwrap();
+    let wrong = fixture_key(root.path(), "other");
     let wrong_bytes = std::fs::read(wrong.key_path()).unwrap();
     std::fs::write(&key, &wrong_bytes).unwrap();
     let runtime = RuntimeOwner::new().unwrap();
@@ -274,6 +281,7 @@ fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
         .unwrap()
         .busy_handler(Some(wait_for_lock))
         .unwrap();
+    let providers = ProviderManager::with_db(DbAccess::Pool(pool.clone()));
     let manager = AccountManager::with_db(&crypto, DbAccess::Pool(pool));
     let mut other = Connection::open(&path).unwrap();
     let tx = other
@@ -305,6 +313,31 @@ fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
     assert_eq!(saved.name, "new name");
     assert_eq!(saved.extra_config, "{}");
     assert!(saved.cookies_json_encrypted == encrypted);
+
+    WAITING.store(false, Ordering::Release);
+    let tx = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute(
+        "UPDATE checkin_providers SET base_url='https://new.invalid', enabled=0 WHERE id='p'",
+        [],
+    )
+    .unwrap();
+    let request = serde_json::from_value(serde_json::json!({"name": "renamed"})).unwrap();
+    std::thread::scope(|scope| {
+        let updating = scope.spawn(|| providers.update("p", request));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !WAITING.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        tx.commit().unwrap();
+        updating.join().unwrap().unwrap();
+    });
+    let provider = providers.get("p").unwrap();
+    assert_eq!(provider.name, "renamed");
+    assert_eq!(provider.base_url, "https://new.invalid");
+    assert!(!provider.enabled);
 }
 
 #[test]
