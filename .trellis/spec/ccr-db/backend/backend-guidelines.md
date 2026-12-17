@@ -66,6 +66,10 @@ Evidence: `.trellis/tasks/archive/2026-07/07-03-arch-sqlite-seam/research/veto-r
 - **No cross-stack seam crate.** CLI-side crates (ccr/ccr-cli → ccr-store) do not depend on ccr-db; a shared seam inside ccr-db would drag migrations + check-in models into every CLI build. The seam is `ccr_core::core::sqlite`, which both stacks already consume.
 - Error direction follows the CcrError Freeze ADR: the seam speaks primitives, ccr-db wraps into `DbError`, ccr-store wraps into `CcrError` at its own boundary; no `impl From<DbError> for CcrError`.
 
+## Native check-in record queries (#367)
+
+`repositories::checkin_history::read_page` runs inside one short-lived read-only transaction. Count and page use identical filters, including inclusive local calendar days and literal search over redacted fields. Sort by normalized RFC 3339 instant and record ID, retaining every attempt and returning up to 20 rows. Never join a record to a newer account reusing the same ID. Unresolved targets remain visible in the unfiltered ledger.
+
 ## Error Handling
 
 Use `DbError` and `MigrationError`. Convert `rusqlite`, IO, and serialization errors at the database boundary and include operation context. (`ExecutorError` and `core/executor.rs` were deleted in 07-03-arch-sqlite-seam: zero callers workspace-wide, a leftover from the pre-Tauri web backend.)
