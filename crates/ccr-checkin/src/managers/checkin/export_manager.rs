@@ -119,6 +119,10 @@ impl ExportManager {
         let mut export_accounts = Vec::with_capacity(accounts.len());
 
         for account in accounts {
+            // 旧配置格式只支持 Cookie，令牌仅保留在本机和已验证的完整库备份中。
+            if crate::access::uses_token(account) {
+                continue;
+            }
             let (cookies_json, encrypted) = if options.include_plaintext_keys {
                 // 导出明文 Cookies JSON（用户显式选择 include_plaintext_keys，
                 // 明文导出是合法消费点）

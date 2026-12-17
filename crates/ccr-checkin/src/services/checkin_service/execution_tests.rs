@@ -114,6 +114,123 @@ impl Site {
 const READY: &str = r#"{"success":true,"data":{"id":7,"check_in_today":false}}"#;
 const SIGNED: &str = r#"{"success":true,"data":{"reward":"1 USD"}}"#;
 
+fn token_request(site: &Site) -> crate::access::TokenEnrollment {
+    crate::access::TokenEnrollment {
+        provider_id: site.provider.id.clone(),
+        name: "Token user".into(),
+        token: format!("nap_{}", "a".repeat(43)).into(),
+        user: "7".into(),
+        profile: "{}".into(),
+    }
+}
+
+#[tokio::test]
+async fn new_api_token_is_never_a_cookie_and_replacement_preserves_other_accounts() {
+    let site = Site::new().await;
+    let db = site.client().db;
+    let accounts = AccountManager::with_db(site.root.path(), db);
+    let original = accounts.get(&site.id).unwrap();
+    let token = accounts
+        .create_token_checked(token_request(&site), |_| true)
+        .unwrap();
+    assert!(!token.cookies_json_encrypted.contains("nap_"));
+    assert!(accounts.get_cookies_json(&token.id).is_err());
+    let key = CryptoManager::load_existing(site.root.path()).unwrap();
+    assert!(key.decrypt(&token.cookies_json_encrypted).is_err());
+    assert!(
+        key.decrypt(token.cookies_json_encrypted.split_once(':').unwrap().1)
+            .is_err()
+    );
+    let exported = crate::ExportManager::with_db(site.root.path(), site.client().db)
+        .export(&crate::ExportOptions::default())
+        .unwrap();
+    assert_eq!(exported.accounts.len(), 1);
+    assert_eq!(exported.accounts[0].id, site.id);
+    let legacy = CheckinService::with_db_and_client(
+        site.root.path().into(),
+        site.client().db,
+        provider_client_builder().no_proxy().build().unwrap(),
+    );
+    assert!(legacy.query_balance(&token.id).await.is_err());
+    assert!(legacy.test_connection(&token.id).await.is_err());
+    assert!(legacy.checkin(&token.id).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), site.listener.accept())
+            .await
+            .is_err()
+    );
+    assert!(crate::device_key_verifier(site.root.path())(
+        &token.cookies_json_encrypted
+    ));
+    let identity = AccountIdentity::capture(&token, Some(&site.provider));
+    let replace = |value| accounts.change_token(&token.id, &identity, value);
+    assert!(replace(Some("sk-not-a-personal-token".into())).is_err());
+    let next = replace(Some(format!("nap_{}", "b".repeat(43)).into())).unwrap();
+    assert_ne!(next.cookies_json_encrypted, token.cookies_json_encrypted);
+    let backup = std::fs::read_dir(site.root.path().join("backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let restored = site.root.path().join("restored.db");
+    std::fs::copy(backup, &restored).unwrap();
+    let pool = database::create_pool(&restored, None).unwrap();
+    let restored_accounts = AccountManager::with_db(site.root.path(), DbAccess::Pool(pool));
+    assert_eq!(
+        restored_accounts
+            .get(&token.id)
+            .unwrap()
+            .cookies_json_encrypted,
+        token.cookies_json_encrypted
+    );
+    assert_eq!(
+        restored_accounts
+            .get_cookies_json(&site.id)
+            .unwrap()
+            .0
+            .expose(),
+        r#"{"session":"synthetic-credential"}"#
+    );
+    assert!(
+        restored_accounts
+            .change_token(&token.id, &identity, None)
+            .is_ok()
+    );
+    assert!(replace(None).is_err());
+    let next_identity = AccountIdentity::capture(&next, Some(&site.provider));
+    let forgotten = accounts
+        .change_token(&next.id, &next_identity, None)
+        .unwrap();
+    assert!(!forgotten.enabled);
+    assert!(accounts.get_cookies_json(&next.id).is_err());
+    assert_eq!(
+        std::fs::read_dir(site.root.path().join("backups"))
+            .unwrap()
+            .count(),
+        3
+    );
+    let old_key = std::fs::read(key.key_path()).unwrap();
+    std::fs::write(
+        key.key_path(),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    .unwrap();
+    assert!(!crate::device_key_verifier(site.root.path())(
+        &token.cookies_json_encrypted
+    ));
+    assert!(
+        accounts
+            .create_token_checked(token_request(&site), |_| true)
+            .is_err()
+    );
+    std::fs::write(key.key_path(), old_key).unwrap();
+    assert_eq!(
+        accounts.get(&site.id).unwrap().cookies_json_encrypted,
+        original.cookies_json_encrypted
+    );
+}
+
 #[tokio::test]
 async fn business_credential_denials_retain_the_repair_code_before_and_after_submission() {
     for body in [

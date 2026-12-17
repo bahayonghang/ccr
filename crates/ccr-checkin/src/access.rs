@@ -1,0 +1,116 @@
+//! Scoped New API user tokens. Only an explicit selection of the documented
+//! custom deployment contract can create this credential.
+use crate::account_manager::{AccountError, Result};
+use crate::{CheckinAccount, CheckinProvider, CryptoError, CryptoManager};
+use ccr_core::Secret;
+
+const TAG: &str = "!new-api-pat-v1:";
+const FORGOTTEN: &str = "-";
+
+#[derive(Clone)]
+pub struct TokenEnrollment {
+    pub provider_id: String,
+    pub name: String,
+    pub user: String,
+    pub token: Secret,
+    pub profile: String,
+}
+
+impl TokenEnrollment {
+    pub fn valid(&self) -> bool {
+        !self.name.trim().is_empty()
+            && !self.name.chars().any(char::is_control)
+            && valid_pair(&self.token, &self.user)
+    }
+}
+
+pub fn valid_pair(token: &Secret, user: &str) -> bool {
+    user.parse::<u64>()
+        .is_ok_and(|id| id > 0 && id.to_string() == user)
+        && token.expose().strip_prefix("nap_").is_some_and(|key| {
+            key.len() == 43
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+}
+
+/// Eligibility for an explicit protocol choice, never proof of a grant.
+/// Only canonical custom sites can opt in. Catalog declarations are insufficient.
+pub fn supported(p: &CheckinProvider) -> bool {
+    let Some(origin) = crate::protocol::validated_origin(p) else {
+        return false;
+    };
+    let local = cfg!(any(test, feature = "test-support"))
+        && reqwest::Url::parse(&origin)
+            .ok()
+            .and_then(|url| {
+                url.host_str()?
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .ok()
+            })
+            .is_some_and(|ip| ip.is_loopback());
+    (origin.starts_with("https://") || local)
+        && p.base_url.trim_end_matches('/') == origin
+        && p.builtin_id.is_none()
+        && crate::builtin_providers::resolve_builtin_for_provider(p).is_none()
+        && p.user_info_path == "/api/user/self"
+        && p.balance_path == "/api/user/self"
+        && matches!(p.checkin_path.as_str(), "/api/user/checkin" | "")
+        && p.auth_header == "Authorization"
+        && p.auth_prefix == "Bearer"
+}
+
+pub fn uses_token(account: &CheckinAccount) -> bool {
+    account.cookies_json_encrypted.starts_with(TAG)
+}
+
+// 版本前缀不是 Base64，旧客户端直接拒绝。即使前缀被剥离，空 AAD 的 Cookie 解密仍然失败。
+pub(crate) fn verify(key: &CryptoManager, value: &str) -> std::result::Result<(), CryptoError> {
+    match value.strip_prefix(TAG) {
+        Some(sealed) => key.open(sealed, TAG.as_bytes()),
+        None => key.decrypt(value),
+    }
+    .map(drop)
+}
+
+fn binding(account: &CheckinAccount, site: &CheckinProvider) -> Result<String> {
+    let bytes = serde_json::to_vec(&(
+        &account.id,
+        account.created_at,
+        &account.api_user,
+        &account.provider_id,
+        &site.id,
+        site.created_at,
+        &site.base_url,
+        &site.builtin_id,
+        &site.user_info_path,
+        &site.checkin_path,
+        &site.balance_path,
+        &site.auth_header,
+        &site.auth_prefix,
+    ))
+    .map_err(|_| AccountError::InvalidConfig)?;
+    Ok(ccr_core::core::guarded_write::content_version_token(&bytes))
+}
+
+pub(crate) fn seal(
+    key: &CryptoManager,
+    account: &CheckinAccount,
+    site: &CheckinProvider,
+    token: Option<&Secret>,
+) -> Result<String> {
+    if token.is_some_and(|secret| !valid_pair(secret, &account.api_user) || !supported(site)) {
+        return Err(AccountError::InvalidConfig);
+    }
+    let payload = Secret::new(format!(
+        "{}:{}",
+        binding(account, site)?,
+        token.map_or(FORGOTTEN, |s| s.expose())
+    ));
+    let encrypted = key
+        .seal(payload.expose(), TAG.as_bytes())
+        .map_err(|_| AccountError::CryptoError("Cannot encrypt access token".into()))?;
+    Ok(format!("{TAG}{encrypted}"))
+}
