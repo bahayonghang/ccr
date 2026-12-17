@@ -13,13 +13,14 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use ccr_checkin::access::{contains_token, display_label};
 use ccr_checkin::managers::checkin::{
     AccountManager, BalanceManager, ExportManager, ProviderManager, RecordManager,
     WafCookieManager, get_checkin_dir,
 };
 use ccr_checkin::models::checkin::{
-    CheckinRecordsResponse, CheckinStatus, CreateAccountRequest, CreateProviderRequest,
-    ExportOptions, UpdateAccountRequest, UpdateProviderRequest,
+    CheckinProvider, CheckinRecordsResponse, CheckinStatus, CreateAccountRequest,
+    CreateProviderRequest, ExportOptions, UpdateAccountRequest, UpdateProviderRequest,
 };
 use ccr_checkin::services::checkin_service::{CheckinExecutionResult, CheckinService};
 
@@ -100,6 +101,14 @@ fn build_failed_checkin_result_with_code(
     }
 }
 
+fn provider_display_names(providers: Vec<CheckinProvider>) -> HashMap<String, String> {
+    providers
+        .into_iter()
+        .filter(|provider| !contains_token(&provider.id))
+        .map(|provider| (provider.id, display_label(&provider.name)))
+        .collect()
+}
+
 async fn load_checkin_job_accounts(
     account_ids: Vec<String>,
 ) -> Result<Vec<CheckinJobAccountMeta>, String> {
@@ -111,6 +120,9 @@ async fn load_checkin_job_accounts(
         let mut deduped_ids = Vec::new();
         let mut seen = HashSet::new();
         for account_id in account_ids {
+            if contains_token(&account_id) {
+                return Err("Invalid check-in account ID".into());
+            }
             if seen.insert(account_id.clone()) {
                 deduped_ids.push(account_id);
             }
@@ -127,10 +139,7 @@ async fn load_checkin_job_accounts(
         let providers = provider_manager
             .load_all()
             .map_err(|e| format!("Failed to load providers: {}", e))?;
-        let provider_map: HashMap<String, String> = providers
-            .into_iter()
-            .map(|provider| (provider.id, provider.name))
-            .collect();
+        let provider_map = provider_display_names(providers);
 
         let mut metas = Vec::with_capacity(deduped_ids.len());
         let mut missing = Vec::new();
@@ -140,10 +149,10 @@ async fn load_checkin_job_accounts(
                 let provider_name = provider_map
                     .get(&account.provider_id)
                     .cloned()
-                    .unwrap_or_else(|| account.provider_id.clone());
+                    .unwrap_or_else(|| display_label(&account.provider_id));
                 metas.push(CheckinJobAccountMeta {
                     account_id: account.id.clone(),
-                    account_name: account.name.clone(),
+                    account_name: display_label(&account.name),
                     provider_name,
                 });
             } else {
@@ -416,6 +425,9 @@ pub async fn test_provider_connection(
 ) -> Result<Value, String> {
     run_blocking(move || {
         // Validate the provider exists and return its configuration as a test result
+        if contains_token(&id) {
+            return Err("Invalid check-in provider ID".into());
+        }
         let provider_manager = ProviderManager::new();
         let provider = provider_manager
             .get(&id)
@@ -424,8 +436,8 @@ pub async fn test_provider_connection(
         Ok(serde_json::json!({
             "success": true,
             "provider_id": provider.id,
-            "provider_name": provider.name,
-            "base_url": provider.base_url,
+            "provider_name": display_label(&provider.name),
+            "base_url": display_label(&provider.base_url),
             "message": "Provider configuration is valid"
         }))
     })
@@ -459,8 +471,7 @@ pub async fn list_accounts(
 
         // Enrich with provider names and balance data
         let providers = provider_manager.load_all().unwrap_or_default();
-        let provider_map: std::collections::HashMap<String, String> =
-            providers.into_iter().map(|p| (p.id, p.name)).collect();
+        let provider_map = provider_display_names(providers);
 
         let balance_map = balance_manager.get_latest_map().unwrap_or_default();
 
@@ -470,7 +481,7 @@ pub async fn list_accounts(
             }
             if let Some(balance) = balance_map.get(&account.id) {
                 account.latest_balance = Some(balance.remaining_quota);
-                account.balance_currency = Some(balance.currency.clone());
+                account.balance_currency = Some(display_label(&balance.currency));
                 account.total_quota = Some(balance.total_quota);
                 account.total_consumed = Some(balance.used_quota);
             }
@@ -879,11 +890,14 @@ pub async fn list_waf_cookies(_state: State<'_, AppState>) -> Result<Value, Stri
         let waf_manager = WafCookieManager::new();
         let mut waf_entries: Vec<Value> = Vec::new();
 
-        for provider in &providers {
+        for provider in providers
+            .iter()
+            .filter(|provider| !contains_token(&provider.id))
+        {
             if let Ok(Some(cookies)) = waf_manager.get_valid(&provider.id) {
                 waf_entries.push(serde_json::json!({
                     "provider_id": provider.id,
-                    "provider_name": provider.name,
+                    "provider_name": display_label(&provider.name),
                     "cookies": cookies
                 }));
             }
@@ -1115,6 +1129,19 @@ pub async fn get_account_dashboard(
 mod tests {
     use super::*;
     use ccr_checkin::core::error::CheckinServiceError;
+
+    #[test]
+    fn checkin_provider_display_preserves_lookup_ids_and_hides_misplaced_tokens() {
+        let token = format!("nap_{}", "t".repeat(43));
+        let unsafe_name = CheckinProvider::new(token.clone(), "https://fixture.invalid".into());
+        let ordinary = CheckinProvider::new("Local".into(), "https://local.invalid".into());
+        let mut unsafe_id = ordinary.clone();
+        unsafe_id.id = token.clone();
+        let labels = provider_display_names(vec![unsafe_name.clone(), ordinary.clone(), unsafe_id]);
+        assert_eq!(labels[&ordinary.id], "Local");
+        assert_eq!(labels[&unsafe_name.id], "****");
+        assert!(!labels.contains_key(&token));
+    }
 
     fn test_meta() -> CheckinJobAccountMeta {
         CheckinJobAccountMeta {
