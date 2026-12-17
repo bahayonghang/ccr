@@ -246,7 +246,7 @@ const bp = resolveBuiltinProvider(builtinProviders, provider);
 
 ### 2. Signatures
 
-- `apply_browser_headers(builder, base_url) -> RequestBuilder` — shared fingerprint header set; `build_balance_request(...)` (GET) and `build_checkin_request(...)` (POST) are the only request constructors for user-info/balance/check-in calls.
+- `apply_browser_headers(builder, base_url) -> RequestBuilder` supplies shared headers. Cookie-based user info, balance and check-in calls use only `build_balance_request(...)` (GET) and `build_checkin_request(...)` (POST). Scoped New API tokens use the separate cookie-free request path in `checkin_service/token.rs`.
 - `is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool` / `is_waf_challenge(text: &str) -> bool` — runtime detection, evaluated on every response for every provider.
 - `interpret_checkin_json(status, &serde_json::Value) -> CheckinOutcome` distinguishes `Success`, `AlreadyCheckedIn`, `Failed` and `Unconfirmed` for check-in JSON.
 - `CheckinService::confirmed_user` requires a successful non-challenge response, explicit success and a positive `data.id`. Check both levels for inconsistent identifiers and denials. Match any configured API user.
@@ -352,15 +352,15 @@ For check-in changes, run:
 
 The [desktop protocol matrix](../../../../ccr-desktop/README.md#用户令牌与人工验证362) pins New API v1.0.0-rc.52 and the official routes. Require explicit opt-in for canonical custom deployments. Never infer a grant from a prefix, a profile or a balance. Validate the returned site user before querying status. Use a cookie-free, redirect-free transport and preserve the account lock, pending record and daily submission gate. No browser state or challenge bypass is part of this protocol.
 
-Apply the shared request headers. Check all supplied identities on each route and require the submission date to match the captured business day. Contradictory or unreliable POST evidence stays pending until independent read-only confirmation. Distinguish the explicit HTTP 403 `ACCESS_TOKEN_SCOPE_DENIED` envelope from expired credentials, verification challenges and ordinary business failures.
+Apply the shared request headers. Check all supplied identities and status flags at the response root, under `data` and under `data.stats`. Reject conflicting flags before submission or confirmation. Require the submission date to match the captured business day. Contradictory or unreliable POST evidence stays pending until independent read-only confirmation. Distinguish the explicit HTTP 403 `ACCESS_TOKEN_SCOPE_DENIED` envelope from expired credentials, verification challenges and ordinary business failures.
 
 Keep raw quota and explicit rewards in the unit `quota · <validated origin>`. Only credit that unit when the stored token account still points to that origin. Keep provider-supplied currency parsing on the standard unit allowlist. Never pool quotas across deployments or infer an exchange rate.
 
 The existing encrypted column stores either legacy cookie ciphertext or a tagged AES-GCM envelope with distinct associated data. The encrypted payload binds the principal and deployment. Legacy cookie decryption must fail even when the prefix is stripped. Verify the key separately from current binding so an address change does not invalidate the entire store. Token replacements and local removal require a verified full backup under the write lock. Cookie-format export excludes token accounts and imports must not overwrite them.
 
-Reject personal tokens in decoded cookie names and values, account metadata, profile edits and legacy imports. Redact existing misplaced tokens before projecting editable fields and exporting configuration.
+Reject personal tokens in decoded cookie names and values, verification caches, redemption credentials, account metadata, profile edits and provider settings. Ignore contaminated verification caches on read. Check configuration imports and exports before writing. Redact misplaced tokens before and after decoding provider feedback, including persisted receipts, rewards and editable data.
 
-The manual verification action opens only the reviewed HTTPS origin. The native UI captures one target for launch and explicit read-only recheck. Check it before dispatch and after the reply. Drop the subscription on cancellation or expiry of the ten-minute review window. A browser launch never counts as identity verification or check-in.
+The manual verification action opens only the reviewed HTTPS origin. The native UI captures one target for launch and explicit read-only recheck. Check it before dispatch and after the reply. Drop the subscription on cancellation or expiry of the ten-minute review window. The original deadline also applies to enrollment rechecks already in flight. A browser launch never counts as identity verification or check-in.
 
 ### Account writes and concurrent provider deletion
 
