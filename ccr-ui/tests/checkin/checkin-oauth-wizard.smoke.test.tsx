@@ -117,7 +117,7 @@ describe('check-in oauth wizard and import/export', () => {
     expect(extractApiUserFromCredentials('{"api_user":"u1"}')).toBe('u1')
 
     render(<AccountDashboardCalendar calendar={null} />)
-    render(
+    const calendar = render(
       <AccountDashboardCalendar
         calendar={{
           account_id: 'a1',
@@ -126,11 +126,15 @@ describe('check-in oauth wizard and import/export', () => {
           days: [
             { date: '2026-01-01', is_checked_in: true, reward_amount: 1, income_increment: 0 },
             { date: '2026-01-02', is_checked_in: false, reward_amount: 0, income_increment: 0 },
+            { date: '2026-01-03', is_checked_in: true, income_increment: 123 },
           ],
           month_stats: { check_in_rate: 50 },
         } as never}
       />,
     )
+    expect(calendar.getByText('+1.00')).toBeTruthy()
+    expect(calendar.queryByText('+123.00')).toBeNull()
+    expect(calendar.getByTitle(/2026-01-03/).title).not.toContain('123.00')
     render(
       <AccountDashboardTrend
         trend={{

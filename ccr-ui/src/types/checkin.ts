@@ -495,7 +495,7 @@ export interface CheckinDashboardDay {
   date: string
   is_checked_in: boolean
   income_increment?: number | null
-  /** 当日奖励金额（后端解析 balance delta 或 reward 字串；无则缺省） */
+  /** 当日回执明确的奖励金额，排除余额变化和站点原始额度。 */
   reward_amount?: number | null
   current_balance: number
   total_consumed: number
