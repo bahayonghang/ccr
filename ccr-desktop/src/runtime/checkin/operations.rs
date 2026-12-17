@@ -165,6 +165,17 @@ impl Storage {
     fn providers(&self) -> ProviderManager {
         ProviderManager::with_db(self.db.clone())
     }
+    fn provider_for_write(&self, id: &str) -> Result<CheckinProvider, OperationError> {
+        // 在同一读快照检查版本和提供商，防止新版改列被误报为输入错误。实际写入仍在写锁内复核。
+        self.db
+            .transaction(|tx| {
+                if let Err(error) = database::checkin_compat::validate_writer(tx) {
+                    return Ok(Err(error.into()));
+                }
+                Ok(checkin_repo::get_provider_by_id(tx, id)?.ok_or(OperationError::Invalid))
+            })
+            .map_err(|_| OperationError::Storage)?
+    }
     fn snapshot(&self) -> Result<ManagementSnapshot, OperationError> {
         Ok(ManagementSnapshot {
             providers: self
@@ -640,7 +651,7 @@ async fn execute(
             Outcome::Saved
         }
         Operation::UpdateProvider(id, request) => {
-            let old = providers.get(&id).map_err(|_| OperationError::Invalid)?;
+            let old = storage.provider_for_write(&id)?;
             valid_provider(
                 request.name.as_deref().unwrap_or(&old.name),
                 request.base_url.as_deref().unwrap_or(&old.base_url),

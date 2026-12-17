@@ -192,7 +192,7 @@ impl WafCookieManager {
         let expires_at = fetched_at + Duration::hours(DEFAULT_CACHE_HOURS);
 
         super::with_writer(&self.db, |conn| -> Result<()> {
-            let _ = checkin_repo::delete_expired_waf_cookies(conn);
+            checkin_repo::delete_expired_waf_cookies(conn).map_err(DbError::from)?;
             checkin_repo::upsert_waf_cookies(
                 conn,
                 provider_id,

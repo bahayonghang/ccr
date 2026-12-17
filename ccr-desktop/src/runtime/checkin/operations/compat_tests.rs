@@ -323,6 +323,67 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
     assert_eq!(version(), before);
 }
 
+#[tokio::test]
+async fn management_waf_cleanup_rollback_cannot_autocommit_a_new_cookie() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let storage = owner.storage(&source).unwrap();
+    let conn = Connection::open(root.path().join("checkin.db")).unwrap();
+    conn.execute_batch(
+        "INSERT INTO checkin_waf_cookies(provider_id,cookies_json,fetched_at,expires_at)
+         VALUES('expired','{}','2000-01-01','2000-01-02');
+         CREATE TRIGGER fail_cleanup BEFORE DELETE ON checkin_waf_cookies
+         BEGIN SELECT RAISE(ROLLBACK, 'fixture rollback'); END;",
+    )
+    .unwrap();
+    let command = Operation::Extended(ExtendedCommand::WafSave {
+        provider: "p".into(),
+        cookies: Secret::from(r#"{"cookie":"fixture"}"#),
+    });
+    assert_eq!(
+        execute(&storage, &source, &owner, command).await,
+        Err(OperationError::Storage)
+    );
+    let cached: String = conn
+        .query_row(
+            "SELECT group_concat(provider_id) FROM checkin_waf_cookies",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cached, "expired");
+}
+
+#[tokio::test]
+async fn management_provider_reads_recognize_an_incompatible_renamed_column() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let storage = owner.storage(&source).unwrap();
+    let other = advance_schema(root.path());
+    other
+        .execute_batch("ALTER TABLE checkin_providers RENAME COLUMN builtin_id TO future_id")
+        .unwrap();
+    let mut errors = Vec::new();
+    for command in [
+        Operation::UpdateProvider(
+            "p".into(),
+            serde_json::from_str(r#"{"name":"changed"}"#).unwrap(),
+        ),
+        Operation::Extended(ExtendedCommand::WafSave {
+            provider: "p".into(),
+            cookies: Secret::from(r#"{"cookie":"fixture"}"#),
+        }),
+        Operation::Extended(ExtendedCommand::WafDelete("p".into())),
+    ] {
+        errors.push(execute(&storage, &source, &owner, command).await);
+    }
+    assert_eq!(errors, vec![Err(OperationError::Incompatible); 3]);
+}
+
 #[test]
 fn key_failure_after_import_backup_preserves_receipt_and_recovery_action() {
     let root = tempfile::tempdir().unwrap();

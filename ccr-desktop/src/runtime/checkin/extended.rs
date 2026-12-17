@@ -72,7 +72,6 @@ pub(super) async fn execute_extended(
     command: ExtendedCommand,
 ) -> Result<ExtendedReport, OperationError> {
     let accounts = storage.accounts();
-    let providers = storage.providers();
     match command {
         ExtendedCommand::Inspect(command) => inspection::inspect(storage, source, owner, command)
             .await
@@ -123,9 +122,7 @@ pub(super) async fn execute_extended(
             Ok(ExtendedReport::Deleted { completed, failed })
         }
         ExtendedCommand::WafSave { provider, cookies } => {
-            let entry = providers
-                .get(&provider)
-                .map_err(|_| OperationError::Invalid)?;
+            let entry = storage.provider_for_write(&provider)?;
             let values: std::collections::HashMap<String, String> =
                 serde_json::from_str(cookies.expose()).map_err(|_| OperationError::Invalid)?;
             if values.is_empty() {
@@ -149,7 +146,7 @@ pub(super) async fn execute_extended(
             Ok(ExtendedReport::WafSaved)
         }
         ExtendedCommand::WafDelete(id) => {
-            providers.get(&id).map_err(|_| OperationError::Invalid)?;
+            storage.provider_for_write(&id)?;
             WafCookieManager::with_db(storage.db.clone())
                 .delete(&id)
                 .map_err(waf_write_error)?;
