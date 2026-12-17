@@ -14,7 +14,7 @@ pub fn history_page(
     conn: &rusqlite::Connection,
     query: &database::repositories::checkin_history::RecordQuery,
 ) -> rusqlite::Result<database::repositories::checkin_history::Attempts> {
-    database::repositories::checkin_history::read_page(
+    let mut page = database::repositories::checkin_history::read_page(
         conn,
         query,
         |status, code| match (status, code) {
@@ -26,7 +26,14 @@ pub fn history_page(
             _ => "unknown",
         },
         crate::services::checkin_service::redact_provider_feedback,
-    )
+    )?;
+    // 旧版会把余额差推断写进 reward。只修改本次读取的投影，保留原始流水。
+    for row in &mut page.rows {
+        row.reward = row.reward.take().filter(|reward| {
+            row.status == "success" && !reward.trim().is_empty() && !reward.contains("余额差推断")
+        });
+    }
+    Ok(page)
 }
 
 #[derive(Debug, thiserror::Error)]

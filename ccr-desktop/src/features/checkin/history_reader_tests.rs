@@ -2,6 +2,39 @@ use super::*;
 use crate::runtime::checkin::history::RecordQuery;
 
 #[test]
+fn only_explicit_success_rewards_are_presented_as_earned() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO checkin_records(id,account_id,status,reward,checked_in_at) VALUES
+        ('a','measured','already_checked_in','1 USD','2025-05-01T00:00:00Z'),
+        ('b','measured','success','+$8.00（余额差推断）','2025-05-01T00:00:00Z'),
+        ('c','measured','success','0 USD','2025-05-01T00:00:00Z');",
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let page = services(&owner, root.path())
+        .checkin_records(&RecordQuery::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.total, 3);
+    let rewards: Vec<_> = page
+        .rows
+        .iter()
+        .map(|r| (r.id.as_str(), r.reward.as_deref()))
+        .collect();
+    assert_eq!(rewards, [("c", Some("0 USD")), ("b", None), ("a", None)]);
+    let original: String = db
+        .query_row("SELECT reward FROM checkin_records WHERE id='b'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(original, "+$8.00（余额差推断）");
+    owner.shutdown();
+}
+
+#[test]
 fn records_filter_unknown_attempts_without_searching_secrets() {
     let root = tempfile::tempdir().unwrap();
     seed(root.path());
