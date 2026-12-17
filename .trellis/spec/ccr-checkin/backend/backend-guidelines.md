@@ -40,9 +40,30 @@ if it is missing or damaged; it must never generate a replacement key. Cover
 both cases with an injected pool and captured temporary locks. This contract
 does not redefine account creation or other legacy import/export recovery flows.
 
+Account notes, groups and tags are plaintext display metadata under
+`extra_config.ccr_account_profile`. A present profile must be a JSON object.
+Ignore other shapes on read and reject profile edits without overwriting the
+original account or extension data. Project only the display fields. Compare the
+reviewed raw profile version inside the writer transaction. Merge only fields
+edited in the form to preserve the original text behind redacted display values
+and unrelated provider extensions. A reviewed enable, disable or deletion
+checks both the account and provider version for each target under its own
+write lock. Verify one full database backup before the first deletion. If a
+later account or its associated records or balances differ from that backup,
+reject its deletion and report the failure for that target.
+
 Network services use `reqwest` clients and proxy detection. Preserve explicit WAF/Cloudflare/cookie-expired error classification in `CheckinServiceError::error_code()`.
 
 A successful balance query commits its sample, the account's `last_balance_check_at` (the same instant), and retention cleanup in one transaction. If persistence fails, the previous snapshot and refresh time remain available together. Native batch jobs use that stored time for their 30-second window. A single explicit refresh can query immediately. Before dispatching each queued account, recheck its saved eligibility, provider identity and last successful sample. Pin the admitted provider for that request.
+
+Native check-in and balance jobs bind the reviewed account, creation time,
+enabled state, provider, encrypted cookie and API user to one opaque identity.
+Revalidate it before decryption and within the transaction saving the result.
+Both check-in and balance writes recheck schema compatibility under the write
+lock. If another client upgraded the catalog while a balance request was in
+flight, preserve the previous sample and last refresh time.
+Do not hold a writer across a network request. A historical credential error
+can open the editor only while the same identity is still current.
 
 The optional `test-support` loopback service pins one custom provider after checking the base and all composed endpoint origins. It rejects explicit and legacy built-in identities, uses a proxy-free client with redirects disabled, and has no automatic challenge handling. Native startup owns feature, switch and marked catalog admission.
 

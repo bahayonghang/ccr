@@ -3,6 +3,7 @@
 
 use crate::core::crypto::CryptoManager;
 use crate::core::error::CheckinServiceError;
+use crate::managers::checkin::account_manager::AccountIdentity;
 use crate::managers::checkin::{
     AccountManager, BalanceManager, ProviderManager, RecordManager, WafCookieManager,
 };
@@ -90,6 +91,7 @@ pub struct CheckinService {
     /// 签到数据目录
     checkin_dir: PathBuf,
     pinned_provider: Option<std::sync::Arc<CheckinProvider>>,
+    pinned_account: Option<AccountIdentity>,
     /// HTTP 客户端
     client: Client,
     /// 统一的代理配置（保证 HTTP 请求与浏览器出口一致）
@@ -802,6 +804,7 @@ impl CheckinService {
         Self {
             db: ccr_db::database::DbAccess::Global,
             pinned_provider: None,
+            pinned_account: None,
             checkin_dir,
             client,
             proxy_url,
@@ -814,6 +817,7 @@ impl CheckinService {
         Self {
             db: ccr_db::database::DbAccess::Global,
             pinned_provider: None,
+            pinned_account: None,
             checkin_dir,
             client,
             proxy_url,
@@ -847,11 +851,53 @@ impl CheckinService {
     ) -> Self {
         Self {
             pinned_provider: None,
+            pinned_account: None,
             checkin_dir,
             db,
             client,
             proxy_url: None,
         }
+    }
+
+    /// Recheck the reviewed principal before decrypting credentials and persisting responses.
+    pub fn with_account_identity(mut self, identity: AccountIdentity) -> Self {
+        self.pinned_account = Some(identity);
+        self
+    }
+
+    fn request_target(&self, id: &str) -> Result<(crate::CheckinAccount, CheckinProvider)> {
+        let manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
+        let account = match &self.pinned_account {
+            Some(identity) => manager.admitted_account(id, identity),
+            None => manager.get(id),
+        }
+        .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
+        let provider = self.provider(&account.provider_id)?;
+        if let Some(identity) = &self.pinned_account
+            && !identity.matches(&account, &provider)
+        {
+            return Err(CheckinServiceError::Account(
+                "Confirmed account changed".into(),
+            ));
+        }
+        Ok((account, provider))
+    }
+
+    fn save_attempt(&self, record: CheckinRecord, update_time: bool) -> Result<()> {
+        let accounts = AccountManager::with_db(&self.checkin_dir, self.db.clone());
+        if let Some(identity) = &self.pinned_account {
+            // 网络调用不能持有写锁。回写时在一个事务中重验身份、记录历史并更新时间。
+            return accounts
+                .save_attempt(identity, &record, update_time)
+                .map_err(|e| CheckinServiceError::Record(e.to_string()));
+        }
+        let record = RecordManager::with_db(self.db.clone())
+            .add(record)
+            .map_err(|e| CheckinServiceError::Record(e.to_string()))?;
+        if update_time {
+            let _ = accounts.update_checkin_time(&record.account_id);
+        }
+        Ok(())
     }
 
     fn provider(&self, id: &str) -> Result<CheckinProvider> {
@@ -965,16 +1011,8 @@ impl CheckinService {
 
     /// 执行单个账号签到
     pub async fn checkin(&self, account_id: &str) -> Result<CheckinExecutionResult> {
-        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let record_manager = RecordManager::with_db(self.db.clone());
-
-        // 获取账号信息
-        let account = account_manager
-            .get(account_id)
-            .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
-
-        // 获取提供商信息
-        let provider = self.provider(&account.provider_id)?;
+        let (account, provider) = self.request_target(account_id)?;
 
         tracing::info!(
             "[签到开始] 账号: {} | 提供商: {} | ID: {}",
@@ -997,9 +1035,7 @@ impl CheckinService {
                 Some(skip_message.clone()),
                 skip_reason.clone(),
             );
-            record_manager
-                .add(record)
-                .map_err(|e| CheckinServiceError::Record(e.to_string()))?;
+            self.save_attempt(record, false)?;
 
             return Ok(CheckinExecutionResult {
                 account_id: account_id.to_string(),
@@ -1074,21 +1110,12 @@ impl CheckinService {
             .fetch_user_info_probe(&provider, &credentials, &account.name)
             .await;
 
-        let current = account_manager
-            .get(account_id)
+        AccountManager::with_db(&self.checkin_dir, self.db.clone())
+            .admitted_account(
+                account_id,
+                &AccountIdentity::capture(&account, Some(&provider)),
+            )
             .map_err(|_| CheckinServiceError::Account("Account changed".into()))?;
-        let site = ProviderManager::with_db(self.db.clone())
-            .get(&current.provider_id)
-            .map_err(|_| CheckinServiceError::Provider("Provider changed".into()))?;
-        if current.api_user != account.api_user
-            || current.cookies_json_encrypted != account.cookies_json_encrypted
-            || current.created_at != account.created_at
-            || site.id != provider.id
-            || site.updated_at != provider.updated_at
-            || evaluate_skip_reason(&current, &site).is_some()
-        {
-            return Err(CheckinServiceError::Account("Account changed".into()));
-        }
 
         if probe_before.and_then(|p| p.checked_in_today) == Some(true) {
             tracing::info!(
@@ -1101,12 +1128,7 @@ impl CheckinService {
                 account_id.to_string(),
                 Some("今日已签到（远程预查）".to_string()),
             );
-            record_manager
-                .add(record)
-                .map_err(|e| CheckinServiceError::Record(e.to_string()))?;
-
-            // 更新签到时间
-            let _ = account_manager.update_checkin_time(account_id);
+            self.save_attempt(record, true)?;
 
             let result = CheckinExecutionResult {
                 account_id: account_id.to_string(),
@@ -1226,12 +1248,7 @@ impl CheckinService {
         };
 
         // 保存签到记录
-        record_manager
-            .add(record)
-            .map_err(|e| CheckinServiceError::Record(e.to_string()))?;
-
-        // 更新账号最后签到时间
-        let _ = account_manager.update_checkin_time(account_id);
+        self.save_attempt(record, true)?;
 
         // CDK 充值：签到完成后，检查是否有 CDK 需要处理
         if result.status == CheckinStatus::Success
@@ -1456,14 +1473,8 @@ impl CheckinService {
 
     /// 查询账号余额
     pub async fn query_balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
-        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let balance_manager = BalanceManager::with_db(self.db.clone());
-
-        let account = account_manager
-            .get(account_id)
-            .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
-
-        let provider = self.provider(&account.provider_id)?;
+        let (account, provider) = self.request_target(account_id)?;
         if !provider.enabled
             || !crate::protocol::ProviderCapabilities::inspect(&provider)
                 .balance
@@ -1481,7 +1492,7 @@ impl CheckinService {
             .await?;
 
         balance_manager
-            .save_refresh(&snapshot)
+            .save_refresh(&snapshot, self.pinned_account.as_ref())
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))?;
 
         Ok(snapshot)
@@ -1693,6 +1704,7 @@ impl CheckinService {
                     let svc = CheckinService {
                         db,
                         pinned_provider: self.pinned_provider.clone(),
+                        pinned_account: self.pinned_account.clone(),
                         checkin_dir,
                         client,
                         proxy_url,

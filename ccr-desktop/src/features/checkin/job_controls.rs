@@ -172,10 +172,18 @@ async fn filtered_header_selection_and_row_use_confirmed_ids_and_return_to_crede
         assert_eq!(w.find("result-edit-measured").focused(), Some(true));
         assert!(!labels(w).contains("private-test-value"));
         conn.execute("UPDATE checkin_accounts SET cookies_json_encrypted='invalid-test-ciphertext' WHERE id='measured'", []).unwrap();
-        w.click("checkin-refresh-measured",cx);
-        w.render_frame(cx);
-        w.click("checkin-entry-confirm",cx);
+        w.click("checkin-read",cx);
     }).unwrap();
+    wait(cx, handle, |w| {
+        w.try_find("checkin-refresh-measured").is_some()
+            && w.try_find("result-edit-measured").is_none()
+    });
+    cx.update_window(handle, |_, w, cx| {
+        w.click("checkin-refresh-measured", cx);
+        w.render_frame(cx);
+        w.click("checkin-entry-confirm", cx);
+    })
+    .unwrap();
     wait(cx, handle, |w| {
         assert_eq!(w.find("checkin-tab-accounts").label(), Some("Accounts"));
         w.try_find("checkin-result-measured")
@@ -202,6 +210,19 @@ async fn filtered_header_selection_and_row_use_confirmed_ids_and_return_to_crede
         w.simulate_next_frame(cx);
         w.render_frame(cx);
         assert_eq!(w.find("result-edit-measured").focused(), Some(true));
+        conn.execute(
+            "UPDATE checkin_accounts SET created_at='2026-01-02 00:00:00' WHERE id='measured'",
+            [],
+        )
+        .unwrap();
+        w.click("checkin-read", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| {
+        w.try_find("checkin-refresh-measured").is_some()
+    });
+    cx.update_window(handle, |_, w, _| {
+        assert!(w.try_find("result-edit-measured").is_none());
         w.remove_window();
     })
     .unwrap();

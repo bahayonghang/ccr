@@ -11,6 +11,7 @@ use ccr_db::database::{self, DbAccess};
 use std::path::{Path, PathBuf};
 #[path = "export_transfer.rs"]
 mod transfer;
+pub(crate) use transfer::safe_target;
 pub use transfer::{ImportReceipt, ImportSession};
 
 #[derive(Debug, thiserror::Error)]

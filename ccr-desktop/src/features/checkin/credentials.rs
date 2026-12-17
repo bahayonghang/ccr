@@ -137,6 +137,10 @@ impl CheckinView {
             key,
             id.clone(),
             editor.reviewed_site.clone(),
+            editor
+                .initial_account
+                .as_ref()
+                .map(|row| row.version.identity.clone()),
         ) {
             Ok(mut subscription) => {
                 editor.credentials.task = Some(cx.spawn(async move |weak, cx| {
