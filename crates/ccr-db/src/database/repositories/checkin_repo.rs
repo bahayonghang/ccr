@@ -56,7 +56,7 @@ pub fn insert_provider(
     if inserted != 1 {
         return Err(rusqlite::Error::StatementChangedRows(inserted));
     }
-    debug!("Inserted provider: {} ({})", provider.name, provider.id);
+    debug!("Inserted check-in provider");
     Ok(())
 }
 
@@ -188,7 +188,7 @@ pub fn insert_account(conn: &Connection, account: &CheckinAccount) -> Result<(),
     if inserted != 1 {
         return Err(rusqlite::Error::StatementChangedRows(inserted));
     }
-    debug!("Inserted account: {} ({})", account.name, account.id);
+    debug!("Inserted check-in account");
     Ok(())
 }
 

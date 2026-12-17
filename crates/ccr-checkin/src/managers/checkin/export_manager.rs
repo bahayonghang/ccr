@@ -11,7 +11,7 @@ use ccr_db::database::{self, DbAccess};
 use std::path::{Path, PathBuf};
 #[path = "export_transfer.rs"]
 mod transfer;
-pub use transfer::{ImportReceipt, ImportSession};
+pub use transfer::{ImportBackup, ImportReceipt, ImportSession};
 
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
@@ -22,11 +22,15 @@ pub enum ExportError {
     Conflict,
     #[error("Provider identity or credential destination requires review")]
     AssociationRisk,
+    #[error("No committed import recovery point is available")]
+    NoBackup,
+    #[error("Cannot verify the backup or its target")]
+    RestoreConflict,
     #[error("The original local credential key is missing or unreadable")]
     ExistingKeyUnavailable,
     #[error("Export requires a new destination file")]
     DestinationExists,
-    #[error("Import stopped after saving the verified backup")]
+    #[error("Import stopped before completion")]
     PartialImport {
         receipt: Box<ImportReceipt>,
         source: Box<ExportError>,

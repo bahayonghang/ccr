@@ -48,6 +48,22 @@ pub struct CryptoManager {
 }
 
 impl CryptoManager {
+    pub(crate) fn key_revision(root: &Path) -> Result<Option<String>, CryptoError> {
+        match fs::read(root.join(CRYPTO_KEY_FILE)) {
+            Ok(bytes) => Ok(Some(ccr_core::core::guarded_write::content_version_token(
+                &bytes,
+            ))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(CryptoError::KeyReadError(
+                "Cannot read the original key".into(),
+            )),
+        }
+    }
+
+    pub(crate) fn still_current(&self) -> bool {
+        Self::load_key(&self.key_path).is_ok_and(|key| key == self.key)
+    }
+
     /// 创建或加载加密管理器
     ///
     /// 如果密钥文件存在，则加载；否则生成新密钥
