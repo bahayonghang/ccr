@@ -95,46 +95,10 @@ fn rejection(text: &str) -> Option<Evidence> {
     }
 }
 
-// 同名昵称、验证通过等信息不是挑战。只有要求验证或验证失败时才拦截。
+// 逐句识别明确的验证要求。通过提示中的验证名称不能和其他句子的 required 拼成挑战。
 fn requires_verification(text: &str) -> bool {
-    let mut words = text.replace('_', " ");
-    // 只略过这段已通过或免验证的描述。其他字段或同一消息中的明确拒绝仍需检查。
-    for neutral in [
-        "no turnstile verification required",
-        "no verification required",
-        "no captcha required",
-        "challenge not required",
-        "challenge passed",
-        "challenge completed",
-        "not required",
-        "不需要验证",
-        "不需要人机验证",
-        "无需完成人机验证",
-    ] {
-        if words.contains(neutral) {
-            words = words.replace(neutral, " ");
-        }
-    }
-    if words.contains("turnstile")
-        && (words.contains("token is empty") || words.contains("令牌为空"))
-    {
-        return true;
-    }
-    let challenge = ["turnstile", "verification", "captcha"]
-        .iter()
-        .any(|name| words.contains(name));
-    challenge
-        && [
-            "required",
-            "failed",
-            "missing",
-            "invalid",
-            "challenge",
-            "error",
-            "please complete",
-        ]
-        .iter()
-        .any(|key| words.contains(key))
+    if text.contains("验证失败")
+        || text.contains("验证未通过")
         || [
             "需要验证",
             "需要人机验证",
@@ -142,11 +106,60 @@ fn requires_verification(text: &str) -> bool {
             "请完成人机验证",
             "请先完成人机验证",
             "需完成人机验证",
-            "验证失败",
-            "验证未通过",
         ]
         .iter()
-        .any(|key| words.contains(key))
+        .any(|key| {
+            text.match_indices(key)
+                .any(|(i, _)| !text[..i].ends_with(['不', '无']))
+        })
+    {
+        return true;
+    }
+    // 同时支持 verification_required 等状态码和带空格的文案。只匹配相邻完整词。
+    let words: Vec<_> = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    for (index, &name) in words.iter().enumerate() {
+        if !matches!(name, "turnstile" | "verification" | "captcha") {
+            continue;
+        }
+        let before = &words[..index];
+        let after = &words[index + 1..];
+        if matches!(before, [.., "no"] | [.., "no", "turnstile"]) {
+            continue;
+        }
+        if matches!(
+            before,
+            [.., "invalid" | "missing"]
+                | [.., "please", "complete"]
+                | [.., "please", "complete", "the"]
+        ) || matches!(
+            after,
+            ["please", "complete", ..] | ["token", "is", "empty", ..] | ["令牌为空", ..]
+        ) {
+            return true;
+        }
+        let rest = match after {
+            [
+                "verification" | "validation" | "challenge" | "token",
+                rest @ ..,
+            ] => rest,
+            _ => after,
+        };
+        let rest = match rest {
+            ["is" | "has", rest @ ..] => rest,
+            _ => rest,
+        };
+        if matches!(
+            rest,
+            ["failed" | "missing" | "invalid" | "error" | "required", ..]
+        ) || after == ["challenge"]
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,31 +191,33 @@ pub(super) fn refusal(json: &Value) -> Option<Refusal> {
     });
     for message in json.as_str().into_iter().chain(messages) {
         let message = message.trim().to_ascii_lowercase();
-        if requires_verification(&message) {
-            return Some(Refusal::Verification);
-        }
         // 同一条提示也可能同时说明验证通过和权限不足，分句核对独立的拒绝信号。
-        for text in message
-            .split([';', '；', ',', '，', '。', '\n'])
+        for clause in message
+            .split([';', '；', '.', '。', '!', '！', '?', '？', '\n'])
             .flat_map(|clause| clause.split(" but "))
-            .map(str::trim)
         {
-            let rejection = rejection(text);
-            credentials |= matches!(
-                text,
-                "access_token_expired"
-                    | "auth_unauthorized"
-                    | "auth_token_expired"
-                    | "access_token_legacy_retired"
-            ) || rejection == Some(Evidence::Credentials);
-            denied |= matches!(
-                text,
-                "access_token_scope_denied" | "insufficient permissions"
-            ) || text.contains("权限不足")
-                || text.contains("没有权限")
-                || text.starts_with("permission denied:")
-                || text.starts_with("access denied:")
-                || rejection == Some(Evidence::Denied);
+            // 保留「Turnstile, please complete」这种名称和要求间的逗号。
+            if requires_verification(clause) {
+                return Some(Refusal::Verification);
+            }
+            for text in clause.split([',', '，']).map(str::trim) {
+                let rejection = rejection(text);
+                credentials |= matches!(
+                    text,
+                    "access_token_expired"
+                        | "auth_unauthorized"
+                        | "auth_token_expired"
+                        | "access_token_legacy_retired"
+                ) || rejection == Some(Evidence::Credentials);
+                denied |= matches!(
+                    text,
+                    "access_token_scope_denied" | "insufficient permissions"
+                ) || text.contains("权限不足")
+                    || text.contains("没有权限")
+                    || text.starts_with("permission denied:")
+                    || text.starts_with("access denied:")
+                    || rejection == Some(Evidence::Denied);
+            }
         }
     }
     if credentials {

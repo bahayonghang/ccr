@@ -607,6 +607,15 @@ async fn balance_limit_rejects_trigger_changes_after_save_and_delete() {
 async fn completed_or_waived_turnstile_checks_are_not_rejections() {
     for message in [
         "Turnstile challenge passed",
+        "Turnstile challenge passed, no further action required",
+        "Turnstile challenge passed. No further action required.",
+        "No Turnstile challenge required",
+        "No Turnstile verification required.",
+        "Verification passed. No error.",
+        "Turnstile verification passed with no errors",
+        "No verification error.",
+        "Turnstile challenge passed, error-free.",
+        "Turnstile 验证通过。无需完成人机验证。",
         "不需要人机验证",
         "无需完成人机验证",
         "Turnstile challenge not required",
@@ -647,6 +656,10 @@ async fn explicit_refusal_overrides_a_successful_balance_sample() {
     let saved = BalanceSnapshot::new(site.id.clone(), 12., 2., 10., "USD".into());
     checkin_repo::insert_balance(&db, &saved).unwrap();
     for (body, code) in [
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed. Permission denied.","data":{"id":7,"balance":0}}"#,
+            "api_error",
+        ),
         (
             r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7,"balance":0}}"#,
             "cf_blocked",
@@ -702,6 +715,14 @@ async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
     let cookie = ccr_core::Secret::from(r#"{"session":"synthetic"}"#);
     for (body, expected) in [
         (
+            r#"{"success":true,"message":"Turnstile challenge passed. Permission denied.","data":{"id":7}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"No Turnstile challenge required.","data":{"id":7}}"#,
+            Some(7),
+        ),
+        (
             r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
             None,
         ),
@@ -742,6 +763,9 @@ async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
 #[tokio::test]
 async fn explicit_refusal_conflicting_with_submission_stays_pending() {
     for body in [
+        r#"{"success":true,"message":"Turnstile challenge passed. Permission denied."}"#,
+        r#"{"success":true,"message":"Turnstile 验证通过。权限不足。"}"#,
+        r#"{"success":true,"message":"No Turnstile challenge required. Turnstile token is empty."}"#,
         r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
         r#"{"success":true,"message":"Turnstile 令牌为空","data":{"id":7}}"#,
         r#"{"success":true,"message":"Turnstile challenge passed","data":{"msg":"Turnstile verification failed"}}"#,
@@ -1406,6 +1430,26 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
         ),
         ("403 Forbidden\nJust a moment", "cf_blocked"),
         (
+            "503 Unavailable\n{\"message\":\"Turnstile challenge passed. Permission denied.\"}",
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed. Permission denied.","data":{"id":7}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile 验证通过。权限不足。"}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"No Turnstile challenge required. Turnstile verification failed."}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"不需要人机验证。Turnstile 令牌为空！"}"#,
+            "cf_blocked",
+        ),
+        (
             "503 Unavailable\n{\"message\":\"Turnstile token is empty\"}",
             "cf_blocked",
         ),
@@ -1443,6 +1487,18 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
         ),
         (
             r#"{"success":true,"message":"Turnstile, please complete before submitting"}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Please complete the Turnstile verification."}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile verification has failed."}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Verification passed. TURNSTILE_VERIFICATION_REQUIRED."}"#,
             "cf_blocked",
         ),
         (
@@ -1504,9 +1560,9 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
         ("429 Too Many Requests\n{}", "temporary"),
     ] {
         let (failed, requests) = site.execute(&client, probe, SIGNED).await;
-        assert_eq!(requests, ["GET"]);
-        assert_eq!(failed.error_code.as_deref(), Some(expected));
-        assert_eq!(failed.retryable(), expected == "temporary");
+        assert_eq!(requests, ["GET"], "{probe}");
+        assert_eq!(failed.error_code.as_deref(), Some(expected), "{probe}");
+        assert_eq!(failed.retryable(), expected == "temporary", "{probe}");
         assert!(!format!("{failed:?}").contains("synthetic-credential"));
         assert!(
             !format!("{:?}", client.get_all_records(None).unwrap())
