@@ -23,6 +23,7 @@ pub(super) struct Editor {
     pub(super) fields: Vec<Entity<InputState>>,
     provider: Option<String>,
     pub(super) initial_name: Option<String>,
+    initial_enabled: bool,
     enabled: bool,
     pub(super) credentials: super::credentials::CredentialRead,
 }
@@ -42,6 +43,20 @@ pub(super) fn status(cx: &App, value: CheckinStatus) -> &'static str {
         ),
     }
 }
+pub(super) fn warning(id: &'static str, message: &'static str) -> gpui_kit::AnyElement {
+    use gpui_kit::component::{Icon, IconName};
+    div()
+        .id(id)
+        .test_support()
+        .role(gpui_kit::Role::Status)
+        .aria_label(message)
+        .flex()
+        .gap(px(theme::CONTROL_GAP))
+        .child(Icon::new(IconName::TriangleAlert).size(px(theme::NAV_ICON_SIZE)))
+        .child(div().min_w_0().child(message))
+        .into_any_element()
+}
+
 pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
     match value {
         OperationError::TargetsChanged => text(
@@ -81,8 +96,8 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
         ),
         OperationError::BackupFailed => text(
             cx,
-            "Could not verify the backup. Nothing was upgraded. Check free space and permissions, then retry.",
-            "备份未能通过校验，未执行升级。检查磁盘空间和写入权限后重试。",
+            "Could not verify the backup. The operation stopped. Check free space and permissions, then retry.",
+            "备份未能通过校验，操作已停止。检查磁盘空间和写入权限后重试。",
         ),
         OperationError::MigrationFailed => text(
             cx,
@@ -256,6 +271,7 @@ impl CheckinView {
             kind,
             provider,
             enabled,
+            initial_enabled: enabled,
             credentials: super::credentials::CredentialRead::default(),
             initial_name: account_name.clone(),
             fields: (0..count)
@@ -303,6 +319,7 @@ impl CheckinView {
             let field = value(index);
             (!field.is_empty()).then_some(field)
         };
+        let enabled = (editor.enabled != editor.initial_enabled).then_some(editor.enabled);
         let operation = match &editor.kind {
             EditorKind::Provider(None) => Operation::AddProvider(CreateProviderRequest {
                 name: value(0),
@@ -324,7 +341,7 @@ impl CheckinView {
                     user_info_path: optional(4),
                     auth_header: optional(5),
                     auth_prefix: optional(6),
-                    enabled: Some(editor.enabled),
+                    enabled,
                 },
             ),
             EditorKind::Account(None) => {
@@ -339,16 +356,22 @@ impl CheckinView {
                     extra_config: "{}".into(),
                 })
             }
-            EditorKind::Account(Some(id)) => Operation::UpdateAccount(
-                id.clone(),
-                UpdateAccountRequest {
+            EditorKind::Account(Some(id)) => {
+                let request = UpdateAccountRequest {
                     name: optional(0).filter(|name| Some(name) != editor.initial_name.as_ref()),
                     cookies_json: cookies,
-                    api_user: optional(2),
-                    enabled: Some(editor.enabled),
+                    api_user: editor.api_user_patch(optional(2)),
+                    enabled,
                     extra_config: None,
-                },
-            ),
+                };
+                if (request.cookies_json.is_some() || request.api_user.is_some())
+                    && let Some(revision) = &editor.credentials.revision
+                {
+                    Operation::EditCredentials(id.clone(), request, revision.clone())
+                } else {
+                    Operation::UpdateAccount(id.clone(), request)
+                }
+            }
         };
         self.start(operation, cx);
     }
@@ -418,7 +441,9 @@ impl CheckinView {
                 Ok(Outcome::BalanceUpdated) => {
                     text(cx, "Balance refreshed and stored.", "余额已刷新并保存。")
                 }
-                Err(value) => error(cx, value),
+                Err(value) => {
+                    return section.child(warning("checkin-operation-status", error(cx, value)));
+                }
             };
             section = section.child(
                 div()

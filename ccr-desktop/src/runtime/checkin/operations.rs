@@ -35,6 +35,7 @@ pub enum Operation {
     DeleteProvider(String),
     AddAccount(CreateAccountRequest),
     UpdateAccount(String, UpdateAccountRequest),
+    EditCredentials(String, UpdateAccountRequest, String),
     DeleteAccount(String),
     Checkin(String),
     Balance(String),
@@ -502,6 +503,34 @@ fn service_for_provider(
     ))
 }
 
+fn update_account(
+    storage: &Storage,
+    id: &str,
+    request: UpdateAccountRequest,
+    expected_revision: Option<String>,
+) -> Result<Outcome, OperationError> {
+    use ccr_checkin::account_manager::AccountError;
+    if request.name.as_deref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(OperationError::Invalid);
+    }
+    if let Some(secret) = &request.cookies_json {
+        valid_cookies(secret)?;
+    }
+    storage.scoped(|| {
+        storage
+            .accounts()
+            .update_checked(id, request, |account| {
+                expected_revision.is_none_or(|expected| credentials::revision(account) == expected)
+            })
+            .map_err(|error| match error {
+                AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
+                AccountError::NotFound(_) | AccountError::Changed => OperationError::TargetsChanged,
+                _ => OperationError::Storage,
+            })
+    })?;
+    Ok(Outcome::Saved)
+}
+
 async fn execute(
     storage: &Storage,
     source: &ConfigSource,
@@ -598,25 +627,9 @@ async fn execute(
                 .created_account = Some(account.id);
             Outcome::Saved
         }
-        Operation::UpdateAccount(id, request) => {
-            if request.name.as_deref().is_some_and(|s| s.trim().is_empty()) {
-                return Err(OperationError::Invalid);
-            }
-            if let Some(secret) = &request.cookies_json {
-                valid_cookies(secret)?;
-            }
-            storage.scoped(|| {
-                accounts.update(&id, request).map_err(|error| match error {
-                    ccr_checkin::account_manager::AccountError::CryptoError(_) => {
-                        OperationError::CryptoKeyUnavailable
-                    }
-                    ccr_checkin::account_manager::AccountError::NotFound(_) => {
-                        OperationError::TargetsChanged
-                    }
-                    _ => OperationError::Storage,
-                })
-            })?;
-            Outcome::Saved
+        Operation::UpdateAccount(id, request) => update_account(storage, &id, request, None)?,
+        Operation::EditCredentials(id, request, revision) => {
+            update_account(storage, &id, request, Some(revision))?
         }
         Operation::DeleteAccount(id) => {
             accounts.delete(&id).map_err(|_| OperationError::Storage)?;

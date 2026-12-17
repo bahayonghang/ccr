@@ -1,6 +1,7 @@
 //! A read belongs to one editor instance, never the app's retained job state.
 use super::*;
 use crate::runtime::checkin::{AccountCredentials, OperationError};
+use ccr_core::core::guarded_write::content_version_token;
 
 #[derive(Default)]
 pub(super) struct CredentialRead {
@@ -9,10 +10,20 @@ pub(super) struct CredentialRead {
     pub advanced: bool,
     request: u64,
     loaded: Option<AccountCredentials>,
+    initial_cookies: Option<String>,
+    initial_api_user: Option<String>,
+    pub(super) revision: Option<String>,
     task: Option<Task<()>>,
 }
 
 impl operations::Editor {
+    pub(super) fn api_user_patch(&self, value: Option<String>) -> Option<String> {
+        value.filter(|user| {
+            self.credentials.initial_api_user.as_ref()
+                != Some(&content_version_token(user.as_bytes()))
+        })
+    }
+
     pub(super) fn cookie_patch(
         &self,
         cx: &App,
@@ -24,6 +35,11 @@ impl operations::Editor {
             return Ok(None);
         }
         if self.credentials.advanced {
+            if self.credentials.initial_cookies.as_ref()
+                == Some(&content_version_token(value.as_bytes()))
+            {
+                return Ok(None);
+            }
             return Ok(Some(value.to_string().into()));
         }
         // A session-only replacement needs the other saved cookies.
@@ -163,6 +179,11 @@ impl CheckinView {
             return;
         };
         editor.initial_name = Some(value.name.clone());
+        editor.credentials.initial_cookies =
+            Some(content_version_token(value.cookies.expose().as_bytes()));
+        editor.credentials.initial_api_user =
+            Some(content_version_token(value.api_user.expose().as_bytes()));
+        editor.credentials.revision = Some(value.revision);
         for (field, value) in editor.fields.iter().zip([
             value.name.as_str(),
             value.cookies.expose(),
@@ -186,18 +207,10 @@ impl CheckinView {
 }
 
 pub(super) fn read_error_notice(error: OperationError, cx: &App) -> gpui_kit::AnyElement {
-    use gpui_kit::component::{Icon, IconName};
-    let message = operations::error(cx, error);
-    div()
-        .id("checkin-credential-read-error")
-        .test_support()
-        .role(gpui_kit::Role::Status)
-        .aria_label(message)
-        .flex()
-        .gap(px(theme::CONTROL_GAP))
-        .child(Icon::new(IconName::TriangleAlert).size(px(theme::NAV_ICON_SIZE)))
-        .child(div().min_w_0().child(message))
-        .into_any_element()
+    operations::warning(
+        "checkin-credential-read-error",
+        operations::error(cx, error),
+    )
 }
 
 #[cfg(test)]
@@ -242,15 +255,32 @@ mod tests {
     async fn missing_key_editor_requires_recovery_but_keeps_metadata_savable(
         cx: &mut TestAppContext,
     ) {
-        check_key_recovery(cx, false).await;
+        check_key_recovery(cx, FixtureKey::Missing).await;
     }
 
     #[gpui_kit::test]
     async fn wrong_key_editor_requires_recovery_before_legacy_upgrade(cx: &mut TestAppContext) {
-        check_key_recovery(cx, true).await;
+        check_key_recovery(cx, FixtureKey::WrongLegacy).await;
     }
 
-    async fn check_key_recovery(cx: &mut TestAppContext, legacy: bool) {
+    #[derive(Clone, Copy)]
+    enum FixtureKey {
+        Original,
+        Missing,
+        WrongLegacy,
+    }
+
+    async fn seeded_editor(
+        cx: &mut TestAppContext,
+        fixture: FixtureKey,
+    ) -> (
+        tempfile::TempDir,
+        RuntimeOwner,
+        ccr_checkin::AccountManager,
+        String,
+        gpui_kit::AnyWindowHandle,
+        gpui_kit::Entity<CheckinView>,
+    ) {
         cx.executor().allow_parking();
         let root = tempfile::tempdir().unwrap();
         let owner = RuntimeOwner::new().unwrap();
@@ -308,14 +338,13 @@ mod tests {
             &root.path().join("checkin-crypto"),
             ccr_db::database::DbAccess::Pool(pool),
         );
-        let encrypted = accounts.get(&id).unwrap().cookies_json_encrypted;
         let key = root.path().join("checkin-crypto/crypto.key");
-        if legacy {
+        if matches!(fixture, FixtureKey::WrongLegacy) {
             let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
             conn.execute_batch("ALTER TABLE checkin_records DROP COLUMN error_code")
                 .unwrap();
             std::fs::write(&key, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
-        } else {
+        } else if matches!(fixture, FixtureKey::Missing) {
             std::fs::remove_file(&key).unwrap();
         }
         let (handle, view) = cx.update(|cx| {
@@ -351,6 +380,190 @@ mod tests {
             !view.read(cx).editor.as_ref().unwrap().credentials.loading
         })
         .await;
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        (root, owner, accounts, id, handle, view)
+    }
+
+    #[gpui_kit::test]
+    async fn advanced_rename_preserves_concurrent_edits(cx: &mut TestAppContext) {
+        let (root, owner, accounts, id, handle, view) =
+            seeded_editor(cx, FixtureKey::Original).await;
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |this, cx| this.advanced_cookies(window, cx));
+            let name = view.read(cx).editor.as_ref().unwrap().fields[0].clone();
+            name.update(cx, |state, cx| state.set_value("renamed", window, cx));
+        })
+        .unwrap();
+        let key =
+            ccr_checkin::CryptoManager::load_existing(&root.path().join("checkin-crypto")).unwrap();
+        let ciphertext = key
+            .encrypt(r#"{"session":"concurrent","other":"new"}"#)
+            .unwrap();
+        rusqlite::Connection::open(root.path().join("checkin.db")).unwrap().execute(
+            "UPDATE checkin_accounts SET api_user='updated', enabled=0, cookies_json_encrypted=?1",
+            [&ciphertext]).unwrap();
+        super::super::tests::history_tests::click_control(cx, handle, "checkin-save");
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            view.read(cx).editor.is_none()
+        })
+        .await;
+        let saved = accounts.get(&id).unwrap();
+        assert_eq!(saved.name, "renamed");
+        assert!(
+            saved.api_user == "updated"
+                && !saved.enabled
+                && saved.cookies_json_encrypted == ciphertext
+        );
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |this, cx| this.suspend(cx));
+            window.remove_window();
+        })
+        .unwrap();
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
+    async fn changing_a_session_requires_the_reviewed_credentials(cx: &mut TestAppContext) {
+        let (root, owner, accounts, id, handle, view) =
+            seeded_editor(cx, FixtureKey::Original).await;
+        cx.update_window(handle, |_, window, cx| {
+            let session = view.read(cx).editor.as_ref().unwrap().fields[3].clone();
+            session.update(cx, |state, cx| state.set_value("ours", window, cx));
+        })
+        .unwrap();
+        let key =
+            ccr_checkin::CryptoManager::load_existing(&root.path().join("checkin-crypto")).unwrap();
+        let ciphertext = key
+            .encrypt(r#"{"session":"external","other":"fresh"}"#)
+            .unwrap();
+        rusqlite::Connection::open(root.path().join("checkin.db"))
+            .unwrap()
+            .execute(
+                "UPDATE checkin_accounts SET cookies_json_encrypted=?1",
+                [&ciphertext],
+            )
+            .unwrap();
+        super::super::tests::history_tests::click_control(cx, handle, "checkin-save");
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            !view.read(cx).operation.busy
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(
+                view.read(cx).operation.result,
+                Some(Err(OperationError::TargetsChanged))
+            );
+            assert!(accounts.get(&id).unwrap().cookies_json_encrypted == ciphertext);
+            view.update(cx, |this, cx| this.suspend(cx));
+            window.remove_window();
+        })
+        .unwrap();
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
+    async fn failed_backup_offers_retry_and_restores_focus(cx: &mut TestAppContext) {
+        check_storage_failure(cx, OperationError::BackupFailed, "retry").await;
+    }
+
+    #[gpui_kit::test]
+    async fn failed_upgrade_offers_recovery_and_restores_focus(cx: &mut TestAppContext) {
+        check_storage_failure(cx, OperationError::MigrationFailed, "checkin-pre-*.bak").await;
+    }
+
+    #[gpui_kit::test]
+    async fn future_schema_requires_a_compatible_client_and_restores_focus(
+        cx: &mut TestAppContext,
+    ) {
+        check_storage_failure(cx, OperationError::Incompatible, "compatible version").await;
+    }
+
+    async fn check_storage_failure(cx: &mut TestAppContext, expected: OperationError, hint: &str) {
+        use crate::runtime::checkin::ExtendedCommand;
+        use crate::theme::{self, Preference};
+        let (root, owner, accounts, id, handle, view) =
+            seeded_editor(cx, FixtureKey::Original).await;
+        let path = root.path().canonicalize().unwrap();
+        let db = path.join("checkin.db");
+        let crypto = path.join("checkin-crypto");
+        let original = accounts.get(&id).unwrap();
+        if expected == OperationError::BackupFailed {
+            let source = path.join("reviewed.json");
+            std::fs::write(
+                &source,
+                serde_json::to_vec(&ccr_checkin::ExportData::new(vec![], vec![])).unwrap(),
+            )
+            .unwrap();
+            let session =
+                ccr_checkin::ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
+            std::fs::write(crypto.join("backups"), b"occupied").unwrap();
+            cx.update(|cx| {
+                view.update(cx, |this, cx| {
+                    this.start(
+                        Operation::Extended(ExtendedCommand::Import {
+                            session: Arc::new(session),
+                            overwrite: false,
+                        }),
+                        cx,
+                    )
+                })
+            });
+        } else {
+            rusqlite::Connection::open(&db).unwrap().execute_batch(
+                if expected == OperationError::MigrationFailed {
+                    "ALTER TABLE checkin_records DROP COLUMN error_code;
+                     DELETE FROM migrations WHERE version=8;
+                     CREATE TRIGGER fail_upgrade BEFORE INSERT ON migrations WHEN NEW.version=8
+                     BEGIN SELECT RAISE(ABORT,'fixture'); END;"
+                } else {
+                    "INSERT INTO migrations(version,name,applied_at) VALUES(999,'future','2026-01-01')"
+                }).unwrap();
+            cx.update_window(handle, |_, window, cx| {
+                let name = view.read(cx).editor.as_ref().unwrap().fields[0].clone();
+                name.update(cx, |state, cx| state.set_value("blocked", window, cx));
+            })
+            .unwrap();
+            super::super::tests::history_tests::click_control(cx, handle, "checkin-save");
+        }
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            !view.read(cx).operation.busy && !view.read(cx).busy
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(view.read(cx).operation.result, Some(Err(expected)));
+            for preference in [Preference::Light, Preference::Dark, Preference::Black] {
+                theme::apply(preference, window, cx);
+                gpui_kit::component::Theme::update(cx, |t| t.font_size = gpui_kit::px(20.));
+                window.render_frame(cx);
+                let notice = window.find("checkin-operation-status");
+                let label = notice.label().unwrap();
+                assert!(label.contains(hint));
+                assert!(!label.contains("original-secret"));
+                assert!(!label.contains("Nothing was upgraded"));
+                assert!(notice.bounds().size.width <= gpui_kit::px(960.));
+            }
+            window.press("escape", cx);
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("checkin-editor").is_none());
+            assert_eq!(window.find("checkin-read").focused(), Some(true));
+            view.update(cx, |this, cx| this.suspend(cx));
+            window.remove_window();
+        })
+        .unwrap();
+        let saved = accounts.get(&id).unwrap();
+        assert_eq!(saved.name, original.name);
+        assert!(saved.cookies_json_encrypted == original.cookies_json_encrypted);
+        owner.shutdown();
+    }
+
+    async fn check_key_recovery(cx: &mut TestAppContext, fixture: FixtureKey) {
+        let legacy = matches!(fixture, FixtureKey::WrongLegacy);
+        let (root, owner, accounts, id, handle, view) = seeded_editor(cx, fixture).await;
+        let encrypted = accounts.get(&id).unwrap().cookies_json_encrypted;
+        let key = root.path().join("checkin-crypto/crypto.key");
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
@@ -631,6 +844,7 @@ mod tests {
                         name: "stale".into(),
                         cookies: "stale-secret".into(),
                         api_user: "stale-user".into(),
+                        revision: "stale".into(),
                     }),
                     cx,
                 );
@@ -645,6 +859,7 @@ mod tests {
                         name: "late".into(),
                         cookies: "late-secret".into(),
                         api_user: "late-user".into(),
+                        revision: "late".into(),
                     }),
                     cx,
                 );

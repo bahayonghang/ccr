@@ -11,6 +11,16 @@ pub struct AccountCredentials {
     pub name: String,
     pub cookies: Secret,
     pub api_user: Secret,
+    pub revision: String,
+}
+
+pub(super) fn revision(account: &CheckinAccount) -> String {
+    use ccr_core::core::guarded_write::content_version_token;
+    format!(
+        "{}:{}",
+        content_version_token(account.cookies_json_encrypted.as_bytes()),
+        content_version_token(account.api_user.as_bytes())
+    )
 }
 
 impl Services {
@@ -68,6 +78,7 @@ impl Services {
             let cookies = crypto
                 .decrypt(&account.cookies_json_encrypted)
                 .map_err(|_| OperationError::CryptoKeyUnavailable)?;
+            let revision = revision(&account);
             let api_user = account.api_user;
             if cancel.is_cancelled() {
                 return Err(OperationError::Interrupted);
@@ -77,6 +88,7 @@ impl Services {
                 name: account.name,
                 cookies,
                 api_user: api_user.into(),
+                revision,
             })
         })
     }
