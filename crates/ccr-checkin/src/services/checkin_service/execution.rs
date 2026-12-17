@@ -95,8 +95,8 @@ impl CheckinService {
             let skipped = record.status == CheckinStatus::Skipped;
             CheckinExecutionResult {
                 account_id: account.id.clone(),
-                account_name: account.name.clone(),
-                provider_name: provider.name.clone(),
+                account_name: redact_provider_feedback(&account.name),
+                provider_name: redact_provider_feedback(&provider.name),
                 status: record.status,
                 message: record.message,
                 error_code: if skipped {

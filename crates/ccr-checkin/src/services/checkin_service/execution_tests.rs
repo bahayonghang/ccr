@@ -104,6 +104,58 @@ const READY: &str = r#"{"success":true,"data":{"id":7,"check_in_today":false}}"#
 const SIGNED: &str = r#"{"success":true,"data":{"reward":"1 USD"}}"#;
 
 #[tokio::test]
+async fn conflicting_status_and_denials_cannot_confirm_or_authorize_submission() {
+    let site = Site::new().await;
+    let client = site.client();
+    for invalid in [
+        r#"{"success":true,"data":{"check_in_today":true,"is_checked_in":false}}"#,
+        r#"{"data":{"check_in_today":false,"checkin_status":"checked"}}"#,
+        r#"{"ret":0,"message":"denied"}"#,
+        r#"{"code":1,"success":true,"data":{"check_in_today":true}}"#,
+    ] {
+        let (result, requests) = site.execute(&client, invalid, SIGNED).await;
+        assert_eq!(requests, ["GET"], "{invalid}");
+        assert_eq!(result.status, CheckinStatus::Failed, "{invalid}");
+        assert!(!result.retryable());
+    }
+    for invalid in [
+        "401 Unauthorized\n{\"message\":\"token already expired\"}",
+        "403 Forbidden\n{\"message\":\"already checked in today\"}",
+    ] {
+        let (result, requests) = site.execute(&client, READY, invalid).await;
+        assert_eq!(requests, ["GET", "POST"]);
+        assert_eq!(result.error_code.as_deref(), Some("cookie_expired"));
+    }
+    assert_eq!(client.get_today_stats().unwrap().checked_in, 0);
+}
+
+#[tokio::test]
+async fn zero_and_numeric_rewards_survive_without_leaking_display_names() {
+    for amount in ["0", "2.25"] {
+        let site = Site::new().await;
+        site.connection()
+            .execute("UPDATE checkin_accounts SET name='session=hidden-name'", [])
+            .unwrap();
+        let response = format!(r#"{{"success":true,"data":{{"reward":{amount}}}}}"#);
+        let client = site.client();
+        let (result, requests) = site.execute(&client, READY, &response).await;
+        assert_eq!(requests, ["GET", "POST"]);
+        assert_eq!(result.reward.as_deref(), Some(amount));
+        assert_eq!(
+            client.get_all_records(None).unwrap().records[0]
+                .reward
+                .as_deref(),
+            Some(amount)
+        );
+        assert!(
+            !serde_json::to_string(&result)
+                .unwrap()
+                .contains("hidden-name")
+        );
+    }
+}
+
+#[tokio::test]
 async fn reused_ids_preserve_old_history_without_inheriting_today_or_suppressing_checkin() {
     let site = Site::new().await;
     let now = chrono::Utc::now();
@@ -213,6 +265,7 @@ async fn interrupted_post_can_only_be_reconciled_by_reading_the_same_account() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].error_code.as_deref(), Some("result_unknown"));
     for probe in [
+        r#"{"success":true,"data":{"id":7,"check_in_today":true,"is_checked_in":false}}"#,
         r#"{"success":true,"data":{"id":7,"quota":1}}"#,
         r#"{"success":true,"data":{"id":8,"check_in_today":true}}"#,
         r#"{"success":true,"data":{"id":7,"checkin_status":"unchecked"}}"#,

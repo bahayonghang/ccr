@@ -369,9 +369,9 @@ const ALREADY_CHECKED_IN_KEYWORDS: [&str; 7] = [
     "已经签到",
     "重复签到",
     "签到过",
-    "already checked",
-    "already signed",
-    "already",
+    "already checked in",
+    "already signed in",
+    "already attended",
 ];
 
 /// 判断签到响应消息是否表示「今日已签到」
@@ -409,8 +409,7 @@ struct CheckinSuccessOutcome {
 ///
 /// 成功 = `success == true || status == "success" || ret == 1 || code == 0 || code == 200`；
 /// message 取 `message || msg || data`（字符串时）；
-/// 已签到关键词无论 HTTP 状态/成功标志一律归一为 AlreadyCheckedIn，
-/// 消灭「其实已签到却报失败」（Newapi-checkin 直连路径漏归一的教训）。
+/// 明确的重复签到提示兼容旧站点的 HTTP 400 响应，不能覆盖授权失败。
 fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value) -> CheckinOutcome {
     let success = data["success"].as_bool() == Some(true)
         || data["status"].as_str() == Some("success")
@@ -425,8 +424,9 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
         .or(data["error"].as_str())
         .map(|s| s.to_string());
 
-    // 已签到关键词归一优先于一切失败分支（统一出口的关键约束）
-    if let Some(msg) = message.as_deref()
+    if matches!(status.as_u16(), 200..=299 | 400 | 409)
+        && !rejected_checkin_code(data)
+        && let Some(msg) = message.as_deref()
         && is_already_checked_in_message(msg)
     {
         return CheckinOutcome::AlreadyCheckedIn {
@@ -434,7 +434,7 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
         };
     }
 
-    if !status.is_success() || explicitly_denied(data) {
+    if !status.is_success() || explicitly_denied(data) || rejected_checkin_code(data) {
         return CheckinOutcome::Failed {
             message: message.unwrap_or_else(|| "签到失败".to_string()),
         };
@@ -444,6 +444,8 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
         let reward = data["data"].as_object().and_then(|d| {
             if let Some(reward_str) = d.get("reward").and_then(|v| v.as_str()) {
                 Some(reward_str.to_string())
+            } else if let Some(serde_json::Value::Number(amount)) = d.get("reward") {
+                Some(amount.to_string())
             } else {
                 d.get("points")
                     .and_then(|v| v.as_i64())
@@ -462,6 +464,13 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
 }
 
 // 明确的业务拒绝优先于附带的余额、奖励或兼容状态码。
+fn rejected_checkin_code(data: &serde_json::Value) -> bool {
+    data.get("ret").is_some_and(|v| v != 1 && v != "1")
+        || data
+            .get("code")
+            .is_some_and(|v| v != 0 && v != 200 && v != "0" && v != "200")
+}
+
 pub(super) fn explicitly_denied(data: &serde_json::Value) -> bool {
     data["success"] == false
         || data["status"] == false
@@ -629,27 +638,36 @@ struct UserInfoProbe {
 }
 
 /// 解析用户信息响应为预查样本（兼容 check_in_today / is_checked_in / checkin_status 三种字段）
-fn parse_user_info_probe(json: &serde_json::Value) -> UserInfoProbe {
-    let data = json.get("data").unwrap_or(json);
-
-    let checked_in_today = data
-        .get("check_in_today")
-        .and_then(|v| v.as_bool())
-        .or_else(|| data.get("is_checked_in").and_then(|v| v.as_bool()))
-        .or_else(|| {
-            data.get("checkin_status")
-                .and_then(|v| v.as_str())
-                .and_then(|s| match s {
-                    "checked" => Some(true),
-                    "not_checked" => Some(false),
-                    _ => None,
-                })
-        });
-
-    UserInfoProbe {
-        checked_in_today,
-        quota: data.get("quota").and_then(|v| v.as_f64()),
+fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
+    let mut checked_in_today = None;
+    let invalid = || CheckinServiceError::Api("Inconsistent check-in status".into());
+    // 同时检查外层和 data，互相矛盾或无法识别的状态不能证明已签或授权写入。
+    for object in std::iter::once(json).chain(json.get("data")) {
+        for key in ["check_in_today", "is_checked_in", "checkin_status"] {
+            let Some(value) = object.get(key) else {
+                continue;
+            };
+            let checked = match (key, value.as_str()) {
+                ("checkin_status", Some("checked")) => true,
+                ("checkin_status", Some("not_checked")) => false,
+                _ => value.as_bool().ok_or_else(invalid)?,
+            };
+            if checked_in_today
+                .replace(checked)
+                .is_some_and(|old| old != checked)
+            {
+                return Err(invalid());
+            }
+        }
     }
+    Ok(UserInfoProbe {
+        checked_in_today,
+        quota: json
+            .get("data")
+            .unwrap_or(json)
+            .get("quota")
+            .and_then(|v| v.as_f64()),
+    })
 }
 
 /// 提取预查样本的剩余额度（USD，两位小数）
@@ -1026,7 +1044,11 @@ impl CheckinService {
             return Err(temporary());
         }
         let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
-        if !status.is_success() || explicitly_denied(&json) || !json.is_object() {
+        if !status.is_success()
+            || explicitly_denied(&json)
+            || rejected_checkin_code(&json)
+            || !json.is_object()
+        {
             let message = json["message"]
                 .as_str()
                 .or_else(|| json["msg"].as_str())
@@ -1044,7 +1066,7 @@ impl CheckinService {
         {
             return Err(CheckinServiceError::InvalidCredentials);
         }
-        Ok(Some(parse_user_info_probe(&json)))
+        parse_user_info_probe(&json).map(Some)
     }
 
     fn request_cookies(
@@ -1083,7 +1105,7 @@ impl CheckinService {
         tracing::info!(
             provider_id = %provider.id,
             account_id,
-            account_name,
+            account_name = %redact_provider_feedback(account_name),
             status = %status.as_u16(),
             content_kind = response_content_kind(&body),
             challenge = response_challenge_classification(status, &body),
@@ -1114,7 +1136,7 @@ impl CheckinService {
                         && status.as_u16() != 408
                         && (status.is_client_error()
                             || explicitly_denied(&data)
-                            || data["ret"] == 0) =>
+                            || rejected_checkin_code(&data)) =>
                 {
                     Err(provider_response_error(status, &message, &cookies))
                 }
@@ -1166,7 +1188,12 @@ impl CheckinService {
         let credentials = credentials_for(&self.checkin_dir, &account)?;
 
         let snapshot = self
-            .do_query_balance(&provider, &credentials, account_id, &account.name)
+            .do_query_balance(
+                &provider,
+                &credentials,
+                account_id,
+                &redact_provider_feedback(&account.name),
+            )
             .await?;
 
         balance_manager
@@ -2727,13 +2754,20 @@ mod tests {
             "重复签到",
             "签到过",
             "ALREADY CHECKED IN",
-            "Already Signed",
-            "already",
+            "Already Signed in",
+            "already attended",
         ] {
             assert!(is_already_checked_in_message(msg), "message: {msg}");
         }
 
-        for msg in ["签到成功", "余额不足", "checkin ok", "您已成功签到"] {
+        for msg in [
+            "签到成功",
+            "余额不足",
+            "checkin ok",
+            "您已成功签到",
+            "already",
+            "token already expired",
+        ] {
             assert!(!is_already_checked_in_message(msg), "message: {msg}");
         }
     }
@@ -2813,24 +2847,27 @@ mod tests {
         // data 包裹 + check_in_today + quota/used_quota
         let probe = parse_user_info_probe(&serde_json::json!({
             "data": {"check_in_today": true, "quota": 5_000_000.0, "used_quota": 1_000_000.0}
-        }));
+        }))
+        .unwrap();
         assert_eq!(probe.checked_in_today, Some(true));
         assert_eq!(probe.quota, Some(5_000_000.0));
 
         // 扁平结构 + is_checked_in
-        let probe = parse_user_info_probe(&serde_json::json!({"is_checked_in": false}));
+        let probe = parse_user_info_probe(&serde_json::json!({"is_checked_in": false})).unwrap();
         assert_eq!(probe.checked_in_today, Some(false));
 
         // checkin_status 字符串
         let probe =
-            parse_user_info_probe(&serde_json::json!({"data": {"checkin_status": "not_checked"}}));
+            parse_user_info_probe(&serde_json::json!({"data": {"checkin_status": "not_checked"}}))
+                .unwrap();
         assert_eq!(probe.checked_in_today, Some(false));
         let probe =
-            parse_user_info_probe(&serde_json::json!({"data": {"checkin_status": "checked"}}));
+            parse_user_info_probe(&serde_json::json!({"data": {"checkin_status": "checked"}}))
+                .unwrap();
         assert_eq!(probe.checked_in_today, Some(true));
 
         // 无相关字段
-        let probe = parse_user_info_probe(&serde_json::json!({"data": {"id": 1}}));
+        let probe = parse_user_info_probe(&serde_json::json!({"data": {"id": 1}})).unwrap();
         assert_eq!(probe.checked_in_today, None);
         assert_eq!(probe.quota, None);
     }
