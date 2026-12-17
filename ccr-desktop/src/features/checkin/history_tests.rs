@@ -1,6 +1,32 @@
 use super::*;
 
 #[gpui_kit::test]
+fn broken_balance_time_does_not_hide_other_accounts_or_records(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "UPDATE checkin_balances SET recorded_at='invalid';
+        INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+        VALUES('ok','unmeasured','success','2025-04-03T00:00:00Z')",
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    click_control(cx, h, "checkin-tab-records");
+    wait_ui(cx, h, |w| w.try_find("checkin-record-row-ok").is_some());
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn record_detail_masks_provider_and_account_names(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
