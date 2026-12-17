@@ -68,7 +68,7 @@ impl Summary {
                 .iter()
                 .map(|(id, _)| id)
                 .collect::<std::collections::HashSet<_>>();
-            let items = accounts
+            let items: Vec<_> = accounts
                 .iter()
                 .filter(|account| !excluded.contains(&account.id))
                 .filter_map(|account| {
@@ -89,6 +89,9 @@ impl Summary {
                     ))
                 })
                 .collect();
+            if items.is_empty() {
+                return Ok(None);
+            }
             let event = Event {
                 id: id.clone(),
                 at: now.to_utc(),

@@ -8,6 +8,43 @@ use ccr_db::database::{self, DbAccess, repositories::checkin_repo as repo};
 use chrono::Utc;
 
 #[test]
+fn notifications_ignore_balance_samples_without_checkin_attempts() {
+    use ccr_checkin::{BalanceSnapshot, notifications::Summary};
+    let dir = tempfile::tempdir().unwrap();
+    let db = DbAccess::Pool(
+        database::create_app_pool_at(&dir.path().join("fixture.db"), dir.path()).unwrap(),
+    );
+    let provider = CheckinProvider::new("Fixture".into(), "https://test.invalid".into());
+    let mut account = CheckinAccount::new(
+        provider.id.clone(),
+        "Fixture".into(),
+        "fixture".into(),
+        String::new(),
+    );
+    account.enabled = false;
+    let sample = BalanceSnapshot::new(account.id.clone(), 10., 5., 5., "USD".into());
+    db.with_connection(|conn| {
+        repo::insert_provider(conn, &provider)?;
+        repo::insert_account(conn, &account)?;
+        repo::insert_balance(conn, &sample)
+    })
+    .unwrap();
+    Settings::default()
+        .save(
+            &db,
+            Settings {
+                system: true,
+                daily: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let tomorrow = sample.recorded_at + chrono::Days::new(1);
+    assert!(Summary::close(&db, tomorrow).unwrap().is_none());
+    assert!(db.with_connection(Inbox::read).unwrap().events.is_empty());
+}
+
+#[test]
 fn notifications_off_and_failures_only_are_checked_once_per_durable_event() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fixture.db");
