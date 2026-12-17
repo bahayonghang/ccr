@@ -90,6 +90,10 @@ pub struct CheckinView {
     message: Option<&'static str>,
     focus: FocusHandle,
     operation: Arc<OperationState>,
+    detail_operation: Option<(
+        crate::runtime::checkin::RecordTarget,
+        crate::runtime::checkin::CredentialTarget,
+    )>,
     observation: Option<Task<()>>,
     editor: Option<Editor>,
     enrollment_receipt: Option<enrollment::Receipt>,
@@ -136,6 +140,7 @@ impl CheckinView {
             show_overview: false,
             dashboard: Default::default(),
             selected: None,
+            detail_operation: None,
             checked_ids: Default::default(),
             prior_accounts: Default::default(),
             tab: CheckinTab::Overview,
@@ -302,6 +307,7 @@ impl CheckinView {
             self.close_detail();
         }
         self.snapshot = Some(snapshot);
+        self.reconcile_account_actions();
         self.show_overview = self.rows().is_empty();
         if self.tab == CheckinTab::Overview && self.show_overview {
             self.tab = CheckinTab::Accounts;
@@ -392,7 +398,15 @@ fn numbers_line(cx: &App, numbers: &StoredNumbers) -> String {
     }
 }
 
-fn detail_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
+fn missing_last_checkin_time(cx: &App) -> &'static str {
+    text(
+        cx,
+        "Last check-in time was not recorded.",
+        "未记录上次签到时间。",
+    )
+}
+
+fn identity_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
     let mut lines = vec![account.name.clone()];
     lines.push(format!(
         "ID · {}",
@@ -404,7 +418,8 @@ fn detail_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
         (text(cx, "Tags", "标签"), account.profile.tags.join(", ")),
     ] {
         if !value.is_empty() {
-            lines.push(format!("{label} · {value}"));
+            let safe = ccr_checkin::services::checkin_service::redact_provider_feedback(&value);
+            lines.push(format!("{label} · {safe}"));
         }
     }
     lines.push(match account.provider_name.as_deref() {
@@ -433,22 +448,8 @@ fn detail_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
                 format!("Last check-in at {time}.")
             }
         }
-        None => text(
-            cx,
-            "No check-in is recorded for this account.",
-            "这个账户没有签到记录。",
-        )
-        .to_string(),
+        None => missing_last_checkin_time(cx).to_string(),
     });
-    lines.extend(balance_lines(cx, &account.balance));
-    lines.push(
-        text(
-            cx,
-            "Reading this page does not contact the provider. Use the actions to check in or refresh balance.",
-            "读取此页不会联系提供商。使用操作按钮执行签到或刷新余额。",
-        )
-        .to_string(),
-    );
     lines
 }
 

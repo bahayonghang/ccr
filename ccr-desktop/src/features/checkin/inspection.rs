@@ -4,6 +4,18 @@ use crate::runtime::checkin::InspectionReport;
 impl CheckinView {
     pub(in crate::features::checkin) fn report_matches(
         &self,
+        account: &crate::runtime::checkin::CredentialTarget,
+        target: &crate::runtime::checkin::EnrollmentTarget,
+    ) -> bool {
+        self.site_matches(&account.id, target)
+            && self
+                .rows()
+                .iter()
+                .any(|row| row.id == account.id && row.version.identity == account.identity)
+    }
+
+    fn site_matches(
+        &self,
         account: &str,
         target: &crate::runtime::checkin::EnrollmentTarget,
     ) -> bool {
@@ -51,7 +63,7 @@ impl CheckinView {
                 .provider
                 .as_ref()
                 .map_or(self.tab != CheckinTab::Providers, |target| {
-                    self.report_matches(account, target)
+                    self.site_matches(account, target)
                 })
         {
             row = row
@@ -89,7 +101,7 @@ impl CheckinView {
             } => {
                 let label = format!(
                     "{} · {}",
-                    account,
+                    ccr_checkin::services::checkin_service::redact_provider_feedback(&account.id),
                     if *success {
                         text(cx, "Connection succeeded", "连接成功")
                     } else {
@@ -114,7 +126,7 @@ impl CheckinView {
             } => {
                 let label = format!(
                     "{} · {} · {} · {}",
-                    account,
+                    ccr_checkin::services::checkin_service::redact_provider_feedback(&account.id),
                     if *success {
                         text(cx, "WAF access validated", "WAF 访问校验成功")
                     } else {

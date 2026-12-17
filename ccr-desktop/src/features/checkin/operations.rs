@@ -291,6 +291,11 @@ impl CheckinView {
             request_id: self.generation,
         };
         let is_job = matches!(operation, Operation::Job(_));
+        self.detail_operation = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.rows().iter().find(|row| row.id == id))
+            .and_then(|row| Some((row.record_target()?, row.into())));
         if let Err(value) = self.services.start_checkin(key, operation) {
             let mut state = (*self.operation).clone();
             state.result = Some(Err(value));
@@ -673,98 +678,108 @@ impl CheckinView {
         children
     }
 
-    pub(super) fn render_account_rows(
+    pub(super) fn account_controls(
         &self,
-        snapshot: &CheckinData,
+        index: usize,
+        a: &CheckinAccountRow,
         cx: &mut Context<Self>,
-    ) -> Vec<gpui_kit::AnyElement> {
-        let mut children = Vec::new();
+    ) -> impl IntoElement + use<> {
         let locked = self.operation.busy;
-        for (index, a) in snapshot
-            .accounts
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| Some(&a.id) == self.selected.as_ref())
-        {
-            let id = a.id.clone();
-            let delete = id.clone();
-            let toggle = crate::runtime::checkin::ChangeTarget::from(a);
-            let enabled = a.enabled;
-            children.push(
-                (div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(theme::CONTROL_GAP))
-                    .child(
-                        self.origin_control(
-                            "toggle",
-                            semantics::ghost_button(
-                                Button::new("checkin-toggle-account")
-                                    .label(if enabled {
-                                        text(cx, "Disable account", "停用账户")
-                                    } else {
-                                        text(cx, "Enable account", "启用账户")
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.focus_control("toggle");
-                                        this.start(
-                                            Operation::Extended(ExtendedCommand::Change(
-                                                crate::runtime::checkin::AccountChange::Enabled(
-                                                    !enabled,
-                                                ),
-                                                vec![toggle.clone()],
-                                            )),
-                                            cx,
-                                        );
-                                    })),
-                                locked,
-                                false,
-                                cx,
-                            ),
-                        ),
-                    )
-                    .child(
-                        self.origin_control(
-                            "edit",
-                            semantics::button(
-                                Button::new(("checkin-edit-account", index))
-                                    .label(text(cx, "Edit account", "编辑账户"))
-                                    .ghost()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_account_credentials(&id, "edit", window, cx)
-                                    })),
-                                locked,
-                                false,
-                                cx,
-                            ),
-                        ),
-                    )
-                    .child(
-                        self.origin_control(
-                            "account-delete",
-                            semantics::button(
-                                Button::new(("checkin-delete-account", index))
-                                    .label(text(cx, "Delete account", "删除账户"))
-                                    .ghost()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.confirm_change(
-                                            crate::runtime::checkin::AccountChange::Delete,
-                                            [delete.clone()].into(),
-                                            "account-delete",
-                                            cx,
-                                        );
-                                    })),
-                                locked,
-                                false,
-                                cx,
-                            ),
-                        ),
-                    ))
-                .into_any_element(),
-            );
-        }
+        let id = a.id.clone();
 
-        children
+        let toggle = crate::runtime::checkin::ChangeTarget::from(a);
+        let enabled = a.enabled;
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(theme::CONTROL_GAP))
+            .child(
+                self.origin_control(
+                    "toggle",
+                    semantics::ghost_button(
+                        Button::new("checkin-toggle-account")
+                            .label(if enabled {
+                                text(cx, "Disable account", "停用账户")
+                            } else {
+                                text(cx, "Enable account", "启用账户")
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.focus_control("toggle");
+                                this.start(
+                                    Operation::Extended(ExtendedCommand::Change(
+                                        crate::runtime::checkin::AccountChange::Enabled(!enabled),
+                                        vec![toggle.clone()],
+                                    )),
+                                    cx,
+                                );
+                            })),
+                        locked,
+                        false,
+                        cx,
+                    ),
+                ),
+            )
+            .child(
+                self.origin_control(
+                    "edit",
+                    semantics::button(
+                        Button::new(("checkin-edit-account", index))
+                            .label(text(cx, "Edit account", "编辑账户"))
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_account_credentials(&id, "edit", window, cx)
+                            })),
+                        locked,
+                        false,
+                        cx,
+                    ),
+                ),
+            )
+    }
+
+    pub(super) fn account_danger(
+        &self,
+        account: &CheckinAccountRow,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let delete = account.id.clone();
+        let message = text(
+            cx,
+            "Deleting this account removes its credentials, notes, tags, groups, check-in records and balance history. A local database backup is verified first.",
+            "删除此账户会移除凭据、备注、标签、分组、签到记录和余额历史。删除前会备份并校验本机数据库。",
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP))
+            .child(crate::shell::badge::section_heading(
+                text(cx, "Danger zone", "危险操作"),
+                None,
+                cx,
+            ))
+            .child(warning("checkin-danger", message))
+            .child(
+                div().flex().child(
+                    self.origin_control(
+                        "account-delete",
+                        semantics::ghost_button(
+                            Button::new("checkin-detail-delete")
+                                .label(text(cx, "Delete account", "删除账户"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirm_change(
+                                        crate::runtime::checkin::AccountChange::Delete,
+                                        [delete.clone()].into(),
+                                        "account-delete",
+                                        cx,
+                                    );
+                                })),
+                            self.operation.busy,
+                            false,
+                            cx,
+                        ),
+                    ),
+                ),
+            )
     }
 
     pub(super) fn render_management_editor(

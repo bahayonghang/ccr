@@ -14,14 +14,24 @@ pub struct Attempt {
 
 /// Load only saved classifications and explicit award fields, never provider messages.
 pub fn attempts(conn: &Connection, since: DateTime<Utc>) -> Result<Vec<Attempt>> {
+    attempts_for(conn, since, None)
+}
+
+/// Optionally restrict the projection to a single account before decoding rows.
+pub fn attempts_for(
+    conn: &Connection,
+    since: DateTime<Utc>,
+    account: Option<&str>,
+) -> Result<Vec<Attempt>> {
     let mut stmt = conn.prepare(
         "SELECT r.account_id, r.checked_in_at, r.status, r.error_code, r.reward
          FROM checkin_records r JOIN checkin_accounts a ON a.id = r.account_id
-         WHERE julianday(r.checked_in_at) >= julianday(?1) OR julianday(r.checked_in_at) IS NULL
+         WHERE (?2 IS NULL OR r.account_id = ?2)
+           AND (julianday(r.checked_in_at) >= julianday(?1) OR julianday(r.checked_in_at) IS NULL)
          ORDER BY r.id",
     )?;
     let mut rows = stmt
-        .query_map([since.to_rfc3339()], |r| {
+        .query_map((since.to_rfc3339(), account), |r| {
             Ok(Attempt {
                 account: r.get(0)?,
                 checked_at: super::saved_time(&r.get::<_, String>(1)?, 1)?,
@@ -48,10 +58,20 @@ pub fn samples(
     conn: &Connection,
     since: DateTime<Utc>,
 ) -> Result<HashMap<String, Option<Vec<Observation>>>> {
+    samples_for(conn, since, None)
+}
+
+/// Apply a detail scope before computing the previous snapshot and trend.
+pub fn samples_for(
+    conn: &Connection,
+    since: DateTime<Utc>,
+    account: Option<&str>,
+) -> Result<HashMap<String, Option<Vec<Observation>>>> {
     let mut stmt = conn.prepare(
         "WITH observations AS (
            SELECT b.*, julianday(b.recorded_at) AS stamp
            FROM checkin_balances b JOIN checkin_accounts a ON a.id = b.account_id
+           WHERE ?2 IS NULL OR b.account_id = ?2
          ), prior AS (
            SELECT account_id, MAX(stamp) AS last FROM observations WHERE stamp < julianday(?1)
            GROUP BY account_id
@@ -62,7 +82,7 @@ pub fn samples(
          WHERE o.stamp >= julianday(?1) OR o.stamp = p.last OR o.stamp IS NULL
          ORDER BY o.id",
     )?;
-    let mut rows = stmt.query([since.to_rfc3339()])?;
+    let mut rows = stmt.query((since.to_rfc3339(), account))?;
     let mut samples = HashMap::new();
     while let Some(row) = rows.next()? {
         let account = samples

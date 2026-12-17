@@ -92,6 +92,21 @@ pub async fn execute_checked(
     code: &Secret,
     reviewed: impl FnOnce(&crate::CheckinProvider) -> bool + Send + 'static,
 ) -> Result<Value, CheckinServiceError> {
+    execute_for_account(checkin_dir, db, client, account_id, code, move |_, site| {
+        reviewed(site)
+    })
+    .await
+}
+
+/// Check the reviewed account and site before opening any credentials.
+pub async fn execute_for_account(
+    checkin_dir: &Path,
+    db: DbAccess,
+    client: reqwest::Client,
+    account_id: &str,
+    code: &Secret,
+    reviewed: impl FnOnce(&crate::CheckinAccount, &crate::CheckinProvider) -> bool + Send + 'static,
+) -> Result<Value, CheckinServiceError> {
     let has_code = !code.expose().is_empty();
     let directory = checkin_dir.to_path_buf();
     let account_id = account_id.to_owned();
@@ -101,12 +116,16 @@ pub async fn execute_checked(
             let account = account_manager
                 .get(&account_id)
                 .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
-            let credentials = super::checkin_service::credentials_for(&directory, &account)?;
             let provider = ProviderManager::with_db(db)
                 .get(&account.provider_id)
                 .map_err(|e| CheckinServiceError::Provider(e.to_string()))?;
-            if !reviewed(&provider)
-                || !provider.enabled
+            if !reviewed(&account, &provider) {
+                return Err(CheckinServiceError::Account(
+                    "Account or provider changed".into(),
+                ));
+            }
+            let credentials = super::checkin_service::credentials_for(&directory, &account)?;
+            if !provider.enabled
                 || !crate::protocol::ProviderCapabilities::inspect(&provider)
                     .cdk
                     .available()
@@ -267,6 +286,17 @@ pub fn update_credentials_reviewed(
     account_id: &str,
     patch: &Secret,
     reviewed: impl FnOnce(&crate::CheckinProvider) -> bool,
+) -> Result<(), AccountError> {
+    update_account_credentials(checkin_dir, db, account_id, patch, |_, site| reviewed(site))
+}
+
+/// Recheck both identities under the credential writer's lock.
+pub fn update_account_credentials(
+    checkin_dir: &Path,
+    db: DbAccess,
+    account_id: &str,
+    patch: &Secret,
+    reviewed: impl FnOnce(&crate::CheckinAccount, &crate::CheckinProvider) -> bool,
 ) -> Result<(), AccountError> {
     let patch: Value = serde_json::from_str(patch.expose())
         .map_err(|_| AccountError::InvalidPatch("Invalid CDK credential object"))?;

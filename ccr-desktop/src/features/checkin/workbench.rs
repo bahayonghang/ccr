@@ -404,8 +404,17 @@ impl CheckinView {
                 body = body.child(self.render_operation_result(cx));
             }
             body = body.children(self.render_management_editor(cx));
-        } else if self.selected.is_some() && self.data().is_some() {
-            body = body.child(self.render_operation_result(cx));
+        } else if let Some(id) = &self.selected
+            && self.data().is_some()
+        {
+            if self.operation.busy
+                || (!self.detail_replaced()
+                    && self.detail_operation.as_ref().is_some_and(|(target, _)| {
+                        self.record_target_for(id).as_ref() == Some(target)
+                    }))
+            {
+                body = body.child(self.render_operation_result(cx));
+            }
             let wide = window.viewport_size().width >= px(1150.)
                 && matches!(self.tab, CheckinTab::Accounts | CheckinTab::Records)
                 && self.extended.is_none();
@@ -592,10 +601,11 @@ impl CheckinView {
 
     fn detail_panel(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let mut panel = div().flex().flex_col().gap(px(theme::CONTROL_GAP));
-        if let Some(account) = self
+        if let Some((index, account)) = self
             .rows()
             .iter()
-            .find(|a| Some(&a.id) == self.selected.as_ref())
+            .enumerate()
+            .find(|(_, a)| Some(&a.id) == self.selected.as_ref())
         {
             let back = self.origin_control(
                 "back",
@@ -616,23 +626,62 @@ impl CheckinView {
                 ),
             );
             panel = panel.child(div().flex().items_start().child(back));
+            if self.detail_replaced() {
+                return panel.child(self.calendar_panel(cx)).into_any_element();
+            }
             panel = panel.children(self.enrollment_result(account, cx));
-            let lines = detail_lines(cx, account);
-            let mut detail = div()
+            let identity = identity_lines(cx, account);
+            let mut balance = balance_lines(cx, &account.balance);
+            if self
+                .data()
+                .is_some_and(|data| data.overview.balance_is_stale(&account.id))
+            {
+                balance.push(
+                    text(cx, "Stale · older than 24 hours", "已过期 · 超过 24 小时").to_owned(),
+                );
+            }
+            let privacy = text(
+                cx,
+                "Credentials are hidden. Reading this page does not contact the provider.",
+                "凭据已遮蔽，查看详情不会联系提供商。",
+            );
+            let label = format!("{} {} {privacy}", identity.join(" "), balance.join(" "));
+            let detail = div()
                 .id("checkin-detail")
                 .test_support()
-                .aria_label(SharedString::from(lines.join(" ")))
+                .aria_label(SharedString::from(label))
                 .flex()
                 .flex_col()
-                .gap(px(theme::CONTROL_GAP));
-            if let Some(data) = self.data() {
-                detail = detail.children(self.render_account_rows(data, cx));
-            }
-            detail = detail
+                .w_full()
+                .min_w_0()
+                .p(px(12.))
+                .gap(px(theme::CONTROL_GAP))
+                .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
+                .font_features(theme::tabular_figures())
+                .child(badge::section_heading(
+                    text(cx, "Connection and credentials", "连接与凭据"),
+                    None,
+                    cx,
+                ))
+                .child(self.account_controls(index, account, cx))
                 .child(self.account_diagnostics(account, cx))
-                .children(lines)
-                .children(self.render_selected_actions(account.today, cx));
-            panel = panel.child(detail).child(self.calendar_panel(cx));
+                .child(privacy)
+                .child(badge::section_heading(
+                    text(cx, "Account information", "基本信息"),
+                    None,
+                    cx,
+                ))
+                .children(identity)
+                .child(badge::section_heading(
+                    text(cx, "Balance snapshot", "余额快照"),
+                    None,
+                    cx,
+                ))
+                .child(div().flex().flex_col().text_right().children(balance))
+                .children(self.render_selected_actions(account.today, cx))
+                .child(self.calendar_panel(cx))
+                .child(self.account_danger(account, cx));
+            panel = panel.child(detail);
         }
         panel.into_any_element()
     }

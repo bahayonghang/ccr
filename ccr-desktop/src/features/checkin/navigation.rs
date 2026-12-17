@@ -117,6 +117,7 @@ impl CheckinView {
             self.cdk = None;
             self.navigation.editor = None;
             self.navigation.detail = Some(self.origin(source));
+            self.history.reset_detail();
             self.selected = Some(id.to_owned());
             self.scroll.set_offset(Default::default());
             self.focus_control("back");

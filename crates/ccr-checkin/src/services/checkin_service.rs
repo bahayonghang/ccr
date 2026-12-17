@@ -1636,13 +1636,7 @@ impl CheckinService {
 
     /// 测试账号连接
     pub async fn test_connection(&self, account_id: &str) -> Result<bool> {
-        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
-
-        let account = account_manager
-            .get(account_id)
-            .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
-
-        let provider = self.provider(&account.provider_id)?;
+        let (account, provider) = self.request_target(account_id)?;
         if !provider.enabled
             || !crate::protocol::ProviderCapabilities::inspect(&provider)
                 .identity
@@ -1682,13 +1676,7 @@ impl CheckinService {
         &self,
         account_id: &str,
     ) -> Result<WafCookieValidationResult> {
-        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
-
-        let account = account_manager
-            .get(account_id)
-            .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
-
-        let provider = self.provider(&account.provider_id)?;
+        let (account, provider) = self.request_target(account_id)?;
 
         if !provider.enabled
             || !crate::protocol::ProviderCapabilities::inspect(&provider)
