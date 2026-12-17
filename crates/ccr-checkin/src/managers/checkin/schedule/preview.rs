@@ -24,7 +24,7 @@ pub struct Permit {
 
 impl Permit {
     /// Manual advancement and automatic dispatch share one attempt budget.
-    pub fn same_attempt(&self, other: &Self) -> bool {
+    fn same_attempt(&self, other: &Self) -> bool {
         self.id == other.id
             && self.identity == other.identity
             && self.revision == other.revision
@@ -72,6 +72,7 @@ impl Permit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exclusion {
+    AnotherClient,
     Unrecorded,
     GlobalOff,
     AccountOff,
@@ -79,6 +80,36 @@ pub enum Exclusion {
     NoSlot,
     RetryLimit,
     RetryAfterReset,
+}
+
+/// Per-session attempts awaiting new evidence from the shared database.
+#[derive(Default)]
+pub struct DispatchHistory {
+    attempts: HashMap<String, HeldAttempt>,
+}
+
+struct HeldAttempt {
+    permit: Permit,
+    conflict_at: Option<DateTime<Utc>>,
+}
+
+impl DispatchHistory {
+    pub fn contains(&self, permit: &Permit) -> bool {
+        self.attempts
+            .get(&permit.id)
+            .is_some_and(|held| held.permit.same_attempt(permit))
+    }
+
+    /// A lock held by another client may produce a new receipt after the local job finishes.
+    pub fn remember(&mut self, permit: Permit, conflict_at: Option<DateTime<Utc>>) {
+        self.attempts.insert(
+            permit.id.clone(),
+            HeldAttempt {
+                permit,
+                conflict_at,
+            },
+        );
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,7 +169,8 @@ pub struct Preview<T: TimeZone = Local> {
     pub now: DateTime<T>,
     pub recent: Vec<ScheduledAttempt>,
     days: BTreeMap<String, Day>,
-    unrecorded: BTreeSet<String>,
+    held: BTreeMap<String, Exclusion>,
+    pub recheck_at: Option<DateTime<Utc>>,
 }
 
 impl<T: TimeZone> PartialEq for Preview<T> {
@@ -147,7 +179,8 @@ impl<T: TimeZone> PartialEq for Preview<T> {
             && self.now == other.now
             && self.now.offset().fix() == other.now.offset().fix()
             && self.days == other.days
-            && self.unrecorded == other.unrecorded
+            && self.held == other.held
+            && self.recheck_at == other.recheck_at
             && self.recent == other.recent
     }
 }
@@ -159,7 +192,8 @@ impl<T: TimeZone> Preview<T> {
             now,
             book: Book::default(),
             days: BTreeMap::new(),
-            unrecorded: BTreeSet::new(),
+            held: BTreeMap::new(),
+            recheck_at: None,
             recent: Vec::new(),
         }
     }
@@ -245,13 +279,15 @@ impl<T: TimeZone> Preview<T> {
             now,
             days,
             recent,
-            unrecorded: BTreeSet::new(),
+            held: BTreeMap::new(),
+            recheck_at: None,
         })
     }
 
-    /// An unchanged permit after execution has no matching result in storage.
-    pub fn exclude_unrecorded(&mut self, dispatched: &mut HashMap<String, Permit>) {
-        dispatched.retain(|id, permit| {
+    /// Drop holds when the policy, identity, business day or recorded attempt changes.
+    pub fn apply_history(&mut self, dispatched: &mut DispatchHistory) {
+        dispatched.attempts.retain(|id, held| {
+            let permit = &held.permit;
             self.days.get(id) == Some(&permit.day)
                 && self.book.revision.as_ref() == Some(&permit.revision)
                 && self
@@ -260,25 +296,41 @@ impl<T: TimeZone> Preview<T> {
                     .get(id)
                     .is_some_and(|t| t.version.identity == permit.identity)
         });
-        self.unrecorded = dispatched.keys().cloned().collect();
+        self.held.clear();
+        self.recheck_at = None;
+        for (id, attempt) in &dispatched.attempts {
+            let reason = if let Some(at) = attempt.conflict_at {
+                // 从首次冲突计算固定的三次只读复查。重读界面不延长窗口，也不重发原预查。
+                if let Some(next) = [5, 30, 90]
+                    .into_iter()
+                    .map(|s| at + Duration::seconds(s))
+                    .find(|t| *t > self.now.to_utc())
+                {
+                    self.recheck_at = Some(self.recheck_at.map_or(next, |old| old.min(next)));
+                }
+                Exclusion::AnotherClient
+            } else {
+                Exclusion::Unrecorded
+            };
+            self.held.insert(id.clone(), reason);
+        }
     }
 
     pub fn unrecorded_count(&self) -> usize {
-        self.unrecorded.len()
+        self.held
+            .values()
+            .filter(|r| **r == Exclusion::Unrecorded)
+            .count()
     }
 
     pub fn edited(&self, edit: &Edit) -> Result<Self, AccountError> {
-        let book = self.book.edited(edit)?;
-        let unrecorded = if book.stored == self.book.stored {
-            self.unrecorded.clone()
-        } else {
-            BTreeSet::new()
-        };
-        Ok(Self {
-            book,
-            unrecorded,
-            ..self.clone()
-        })
+        let mut next = self.clone();
+        next.book = self.book.edited(edit)?;
+        if next.book.stored != self.book.stored {
+            next.held.clear();
+            next.recheck_at = None;
+        }
+        Ok(next)
     }
 
     /// Run now may advance the first check-in only. It never bypasses a retry delay.
@@ -310,8 +362,8 @@ impl<T: TimeZone> Preview<T> {
     /// Keep an overdue slot intact when today's catch-up policy permits it.
     pub fn slot(&self, id: &str) -> Result<DateTime<Utc>, Exclusion> {
         let day = self.days.get(id).ok_or(Exclusion::NoSlot)?;
-        if self.unrecorded.contains(id) {
-            return Err(Exclusion::Unrecorded);
+        if let Some(why) = self.held.get(id) {
+            return Err(*why);
         }
         if let Some(blocked) = day.blocked {
             return Err(Exclusion::Status(blocked));

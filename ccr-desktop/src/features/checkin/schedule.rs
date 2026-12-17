@@ -124,6 +124,11 @@ fn identity(row: &CheckinAccountRow, cx: &App) -> String {
 
 fn exclusion(cx: &App, why: Exclusion) -> (IconName, &'static str) {
     let reason = match why {
+        Exclusion::AnotherClient => text(
+            cx,
+            "Another client held the account. Reload to check its result.",
+            "其他客户端曾占用此账户，可重新读取结果。",
+        ),
         Exclusion::Unrecorded => text(
             cx,
             "No result saved. Automatic retry paused.",

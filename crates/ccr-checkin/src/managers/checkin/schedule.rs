@@ -1,7 +1,7 @@
 //! Local check-in preferences and side-effect-free schedule previews.
 use serde::{Deserialize, Serialize};
 mod preview;
-pub use preview::{Exclusion, Permit, Preview, ScheduledAttempt, Trigger};
+pub use preview::{DispatchHistory, Exclusion, Permit, Preview, ScheduledAttempt, Trigger};
 
 /// Local wall-clock minutes in [start, end), with at most two retry delays.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

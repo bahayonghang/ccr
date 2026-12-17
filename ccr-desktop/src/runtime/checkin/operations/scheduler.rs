@@ -16,6 +16,25 @@ pub(super) struct Dispatch {
 }
 
 impl Dispatch {
+    pub(super) fn record(
+        mut self,
+        report: &JobReport,
+        history: &mut ccr_checkin::schedule::DispatchHistory,
+    ) {
+        let now = Local::now();
+        #[cfg(test)]
+        let now = self.clock.unwrap_or(now);
+        for item in &report.items {
+            let Some(permit) = self.permits.remove(&item.target.id) else {
+                continue;
+            };
+            match item.skip_reason.as_deref() {
+                Some("stopped" | "policy_changed" | "day_changed") => {}
+                Some("in_progress") => history.remember(permit, Some(now.to_utc())),
+                _ => history.remember(permit, None),
+            }
+        }
+    }
     pub(super) fn refresh(&self, id: &str) -> bool {
         self.permits.get(id).is_some_and(Permit::refresh_balance)
     }
@@ -92,7 +111,7 @@ impl Services {
         if let CheckinSnapshot::Accounts(data) = &mut snapshot
             && let Some(plan) = data.schedule.as_mut()
         {
-            Arc::make_mut(plan).exclude_unrecorded(&mut dispatched);
+            Arc::make_mut(plan).apply_history(&mut dispatched);
         }
         Ok(snapshot)
     }
@@ -156,6 +175,7 @@ impl Services {
             .accounts
             .iter()
             .filter_map(|a| plan.slot(&a.id).ok())
+            .chain(plan.recheck_at)
             .fold(tomorrow.to_utc(), std::cmp::min);
         Ok(Wake::Sleep((next - now.to_utc()).to_std().ok()))
     }

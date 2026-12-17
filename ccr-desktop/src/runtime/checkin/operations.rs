@@ -173,7 +173,7 @@ impl OperationState {
     }
 }
 pub struct CheckinOperations {
-    dispatched: Mutex<HashMap<String, ccr_checkin::schedule::Permit>>,
+    dispatched: Mutex<ccr_checkin::schedule::DispatchHistory>,
     schedule_changes: watch::Sender<()>,
     state: Mutex<OperationState>,
     updates: watch::Sender<Arc<OperationState>>,
@@ -790,29 +790,17 @@ async fn execute(
                     .dispatched
                     .lock()
                     .map_err(|_| OperationError::Storage)?;
-                if plan
-                    .permits
-                    .iter()
-                    .any(|(id, current)| seen.get(id).is_some_and(|old| old.same_attempt(current)))
-                {
+                if plan.permits.values().any(|current| seen.contains(current)) {
                     return Err(OperationError::TargetsChanged);
                 }
             }
             let report = jobs::run_job(storage, source, owner, job).await;
-            if let Some(mut dispatch) = dispatch {
-                for item in &report.items {
-                    if matches!(
-                        item.skip_reason.as_deref(),
-                        Some("stopped" | "policy_changed" | "day_changed")
-                    ) {
-                        dispatch.permits.remove(&item.target.id);
-                    }
-                }
-                owner
+            if let Some(dispatch) = dispatch {
+                let mut history = owner
                     .dispatched
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .extend(dispatch.permits);
+                    .map_err(|_| OperationError::Storage)?;
+                dispatch.record(&report, &mut history);
             }
             owner
                 .state

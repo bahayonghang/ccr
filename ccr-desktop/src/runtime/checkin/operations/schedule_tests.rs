@@ -82,6 +82,81 @@ fn run_now_rejects_oversize_while_automatic_batches_stay_bounded() {
 }
 
 #[test]
+fn competing_client_is_rechecked_without_replaying_its_preflight() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let session =
+        || Services::new(owner.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let first = session();
+    let other = session();
+    let mut calls = queued_sites(&first, &network, 1, 1);
+    let mut policy = eight();
+    policy.policy.refresh_balance = false;
+    schedule(&first, policy);
+    first.set_checkin_at(day());
+    other.set_checkin_at(day());
+    network.block_on(async {
+        let (delay, ()) = tokio::join!(first.checkin_tick(key(750)), async {
+            let (_, headers, mut probe) = request(&mut calls).await;
+            assert!(headers.starts_with("GET"));
+            let wait = other.checkin_tick(key(751)).await.unwrap().unwrap();
+            let report = other
+                .checkin_operation_state()
+                .background_job
+                .clone()
+                .unwrap();
+            assert_eq!(report.items[0].skip_reason.as_deref(), Some("in_progress"));
+            assert!(
+                wait >= Duration::from_secs(1) && wait < Duration::from_secs(60),
+                "{wait:?}"
+            );
+            assert_eq!(
+                snapshot(&other).await.schedule.unwrap().unrecorded_count(),
+                0
+            );
+            other.set_checkin_at(day() + wait);
+            let second = other.checkin_tick(key(752)).await.unwrap().unwrap();
+            assert!(second >= Duration::from_secs(1) && second < Duration::from_secs(60));
+            assert!(Arc::ptr_eq(
+                other
+                    .checkin_operation_state()
+                    .background_job
+                    .as_ref()
+                    .unwrap(),
+                &report
+            ));
+            assert!(calls.try_recv().is_err());
+            probe
+                .write_all(
+                    b"HTTP/1.1 503 Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                )
+                .await
+                .unwrap();
+            other.set_checkin_at(day() + wait + second);
+        });
+        assert_eq!(delay.unwrap(), Some(Duration::from_secs(300)));
+        let next = other.checkin_tick(key(753)).await.unwrap().unwrap();
+        assert_eq!(
+            other.checkin_now() + next,
+            day() + chrono::Duration::minutes(5)
+        );
+        assert!(calls.try_recv().is_err());
+        other.set_checkin_at(day() + chrono::Duration::minutes(5));
+        let (next, ()) = tokio::join!(other.checkin_tick(key(754)), async {
+            for method in ["GET", "POST"] {
+                let (_, headers, stream) = request(&mut calls).await;
+                assert!(headers.starts_with(method));
+                reply(stream, r#"{"success":true}"#).await;
+            }
+        });
+        assert_eq!(next.unwrap(), Some(Duration::from_secs(16 * 3600 - 300)));
+        assert!(calls.try_recv().is_err());
+    });
+    owner.shutdown();
+}
+
+#[test]
 fn a_rejected_attempt_write_does_not_replay_or_delay_another_due_account() {
     use ccr_checkin::schedule::Rule;
     let root = tempfile::tempdir().unwrap();
