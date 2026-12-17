@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[cfg(test)]
+mod execution_tests;
 #[cfg(any(test, feature = "test-support"))]
 mod fixture;
 
@@ -1012,6 +1014,33 @@ impl CheckinService {
             });
         }
 
+        // 进程崩溃时操作系统释放锁。锁文件保留，避免删除后不同客户端锁住两个文件。
+        let token = ccr_core::core::guarded_write::content_version_token(account_id.as_bytes());
+        let execution = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.checkin_dir.join(format!("checkin-{token}.lock")))
+            .map_err(|_| CheckinServiceError::Record("Cannot open check-in lock".into()))?;
+        match execution.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Ok(CheckinExecutionResult {
+                    account_id: account_id.to_string(),
+                    account_name: account.name.clone(),
+                    provider_name: provider.name.clone(),
+                    status: CheckinStatus::Skipped,
+                    message: Some("正在签到，请等待本次结果".into()),
+                    error_code: None,
+                    skip_reason: Some("in_progress".into()),
+                    reward: None,
+                    balance: None,
+                });
+            }
+            Err(_) => return Err(CheckinServiceError::Record("Cannot lock account".into())),
+        }
+
         // 检查今日是否已签到
         let already_checked = record_manager
             .has_checked_in_today(account_id)
@@ -1023,14 +1052,6 @@ impl CheckinService {
                 account.name,
                 provider.name
             );
-
-            let record = CheckinRecord::already_checked_in(
-                account_id.to_string(),
-                Some("今日已签到".to_string()),
-            );
-            record_manager
-                .add(record)
-                .map_err(|e| CheckinServiceError::Record(e.to_string()))?;
 
             return Ok(CheckinExecutionResult {
                 account_id: account_id.to_string(),
@@ -1052,6 +1073,22 @@ impl CheckinService {
         let probe_before = self
             .fetch_user_info_probe(&provider, &credentials, &account.name)
             .await;
+
+        let current = account_manager
+            .get(account_id)
+            .map_err(|_| CheckinServiceError::Account("Account changed".into()))?;
+        let site = ProviderManager::with_db(self.db.clone())
+            .get(&current.provider_id)
+            .map_err(|_| CheckinServiceError::Provider("Provider changed".into()))?;
+        if current.api_user != account.api_user
+            || current.cookies_json_encrypted != account.cookies_json_encrypted
+            || current.created_at != account.created_at
+            || site.id != provider.id
+            || site.updated_at != provider.updated_at
+            || evaluate_skip_reason(&current, &site).is_some()
+        {
+            return Err(CheckinServiceError::Account("Account changed".into()));
+        }
 
         if probe_before.and_then(|p| p.checked_in_today) == Some(true) {
             tracing::info!(
