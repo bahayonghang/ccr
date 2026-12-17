@@ -94,16 +94,17 @@ impl ExportManager {
         accounts: &[CheckinAccount],
         options: &ExportOptions,
     ) -> Result<Vec<ExportAccount>> {
-        let crypto = CryptoManager::new(&self.checkin_dir)
-            .map_err(|e| ExportError::CryptoError(e.to_string()))?;
-
-        Self::encode_accounts(accounts, options, &crypto)
+        let key = (options.include_plaintext_keys && !accounts.is_empty())
+            .then(|| CryptoManager::load_existing(&self.checkin_dir))
+            .transpose()
+            .map_err(|_| ExportError::ExistingKeyUnavailable)?;
+        Self::encode_accounts(accounts, options, key.as_ref())
     }
 
     fn encode_accounts(
         accounts: &[CheckinAccount],
         options: &ExportOptions,
-        crypto: &CryptoManager,
+        crypto: Option<&CryptoManager>,
     ) -> Result<Vec<ExportAccount>> {
         let mut export_accounts = Vec::with_capacity(accounts.len());
 
@@ -112,6 +113,7 @@ impl ExportManager {
                 // 导出明文 Cookies JSON（用户显式选择 include_plaintext_keys，
                 // 明文导出是合法消费点）
                 let plaintext = crypto
+                    .ok_or(ExportError::ExistingKeyUnavailable)?
                     .decrypt(&account.cookies_json_encrypted)
                     .map_err(|e| ExportError::CryptoError(e.to_string()))?;
                 (plaintext, false)
@@ -274,6 +276,20 @@ impl ExportManager {
             .load_all()
             .map_err(|error| ExportError::AccountError(error.to_string()))?;
 
+        // 旧客户端也必须先验证本地密文，避免写入提供商后才发现密钥已丢失。
+        let existing_key = if !options.providers_only
+            && !data.accounts.is_empty()
+            && validated_key.is_none()
+            && !existing_accounts.is_empty()
+        {
+            Some(
+                crate::account_manager::verified_key(&self.checkin_dir, &existing_accounts)
+                    .map_err(|_| ExportError::ExistingKeyUnavailable)?,
+            )
+        } else {
+            None
+        };
+
         // 导入提供商
         if !options.accounts_only {
             let overwrite = options.conflict_strategy == ImportConflictStrategy::Overwrite;
@@ -288,9 +304,9 @@ impl ExportManager {
         }
 
         // 导入账号
-        if !options.providers_only {
+        if !options.providers_only && (!data.accounts.is_empty() || existing_accounts.is_empty()) {
             let first_use;
-            let crypto = match validated_key {
+            let crypto = match validated_key.or(existing_key.as_ref()) {
                 Some(key) => key,
                 None => {
                     first_use = CryptoManager::new(&self.checkin_dir)

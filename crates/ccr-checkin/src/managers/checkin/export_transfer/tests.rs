@@ -20,6 +20,47 @@ fn apply(
 }
 
 #[test]
+fn preview_and_apply_report_target_and_backup_failures_separately() {
+    use database::checkin_compat::CompatibilityError;
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("checkin.db");
+    let crypto = root.path().join("crypto");
+    let source = root.path().join("source.json");
+    let data = ExportData::new(
+        vec![CheckinProvider::new(
+            "Test".into(),
+            "https://site.invalid".into(),
+        )],
+        vec![],
+    );
+    std::fs::write(&source, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert!(matches!(
+        ExportManager::preview_file_at(&source, root.path(), &crypto),
+        Err(ExportError::Target(CompatibilityError::Storage(_)))
+    ));
+    let pool = database::create_pool(&db, None).unwrap();
+    let conn = pool.get().unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    let session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
+    std::fs::create_dir(&crypto).unwrap();
+    std::fs::write(crypto.join("backups"), b"occupied").unwrap();
+    assert!(matches!(
+        apply(&session, &db, &crypto, false, || Ok(DbAccess::Pool(
+            pool.clone()
+        ))),
+        Err(ExportError::Target(CompatibilityError::BackupFailed(_)))
+    ));
+    assert!(
+        database::repositories::checkin_repo::get_all_providers(&conn)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(std::fs::read(crypto.join("backups")).unwrap(), b"occupied");
+    assert!(!crypto.join("crypto.key").exists());
+}
+
+#[test]
 fn preview_without_database_leaves_target_absent_and_binds_its_identity() {
     let root = tempfile::tempdir().unwrap();
     let target = root.path().join("destination");

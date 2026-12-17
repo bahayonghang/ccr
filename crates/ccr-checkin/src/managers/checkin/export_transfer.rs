@@ -1,6 +1,7 @@
 //! Native file transfer keeps the legacy schema and captured database/crypto owner.
 use super::*;
 use ccr_core::core::guarded_write;
+use ccr_db::{core::error::DbError, database::checkin_compat::CompatibilityError};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -140,15 +141,23 @@ fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result
 fn publish_initial_schema(database: &Path) -> Result<()> {
     database::checkin_compat::publish_initial_schema(database).map_err(|error| match error {
         database::checkin_compat::CompatibilityError::Conflict => ExportError::Conflict,
-        _ => ExportError::ImportFailed("Cannot publish initial schema".into()),
+        error => error.into(),
     })?;
     Ok(())
 }
 
 fn row_version(providers: &[CheckinProvider], accounts: &[CheckinAccount]) -> Result<String> {
     let value = serde_json::to_vec(&(providers, accounts))
-        .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+        .map_err(|error| CompatibilityError::Storage(error.into()))?;
     Ok(guarded_write::content_version_token(&value))
+}
+
+fn safe_target(path: &Path) -> std::result::Result<(), DbError> {
+    safe_file(path).map_err(|_| DbError::Io("Unsupported destination path".into()))
+}
+
+fn target_io(error: std::io::Error) -> CompatibilityError {
+    CompatibilityError::Storage(error.into())
 }
 
 fn safe_file(path: &Path) -> Result<()> {
@@ -279,11 +288,15 @@ impl ExportManager {
         Ok((data, crypto))
     }
 
-    pub fn export_file(&self, path: &Path) -> Result<()> {
-        let (providers, accounts) = self
+    fn current_rows(&self) -> Result<(Vec<CheckinProvider>, Vec<CheckinAccount>)> {
+        Ok(self
             .db
             .with_connection(|conn| Ok(read_rows(conn)))
-            .map_err(database::checkin_compat::CompatibilityError::from)??;
+            .map_err(CompatibilityError::from)??)
+    }
+
+    pub fn export_file(&self, path: &Path) -> Result<()> {
+        let (providers, accounts) = self.current_rows()?;
         let crypto = if accounts.is_empty() {
             CryptoManager::new(&self.checkin_dir)
                 .map_err(|e| ExportError::CryptoError(e.to_string()))?
@@ -293,7 +306,7 @@ impl ExportManager {
         };
         let data = ExportData::new(
             providers,
-            Self::encode_accounts(&accounts, &ExportOptions::default(), &crypto)?,
+            Self::encode_accounts(&accounts, &ExportOptions::default(), Some(&crypto))?,
         );
         let bytes = serde_json::to_vec_pretty(&data)
             .map_err(|e| ExportError::ExportFailed(e.to_string()))?;
@@ -344,8 +357,8 @@ impl ExportManager {
 
     /// Preview against the captured destination without acquiring a write pool or migrating.
     pub fn preview_file_at(path: &Path, database: &Path, root: &Path) -> Result<ImportSession> {
-        safe_file(database)?;
-        safe_file(root)?;
+        safe_target(database).map_err(CompatibilityError::from)?;
+        safe_target(root).map_err(CompatibilityError::from)?;
         let (mut data, version) = Self::read_import(path)?;
         let (providers, accounts, database_version) = match std::fs::metadata(database) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (vec![], vec![], None),
@@ -354,11 +367,12 @@ impl ExportManager {
                 let version = row_version(&providers, &accounts)?;
                 (providers, accounts, Some(version))
             }
-            _ => {
-                return Err(ExportError::ImportFailed(
-                    "Cannot read target database".into(),
-                ));
+            Ok(_) => {
+                return Err(
+                    CompatibilityError::Storage(DbError::Io("Not a database file".into())).into(),
+                );
             }
+            Err(error) => return Err(target_io(error).into()),
         };
         Self::validated_native_data(root, &data, &accounts)?;
         bind_providers(&mut data, &providers)?;
@@ -375,10 +389,7 @@ impl ExportManager {
 
     pub fn preview_file(&self, path: &Path) -> Result<ImportSession> {
         let (mut data, version) = Self::read_import(path)?;
-        let (providers, accounts) = self
-            .db
-            .with_connection(|conn| Ok(read_rows(conn)))
-            .map_err(database::checkin_compat::CompatibilityError::from)??;
+        let (providers, accounts) = self.current_rows()?;
         Self::validated_native_data(&self.checkin_dir, &data, &accounts)?;
         bind_providers(&mut data, &providers)?;
         let preview = Self::preview_against(&data, &providers, &accounts);
@@ -402,11 +413,9 @@ impl ExportManager {
         if session.database_path.as_deref() != Some(database) || session.root != root {
             return Err(ExportError::Conflict);
         }
-        safe_file(database)?;
-        safe_file(root)?;
-        let missing = !database
-            .try_exists()
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+        safe_target(database).map_err(CompatibilityError::from)?;
+        safe_target(root).map_err(CompatibilityError::from)?;
+        let missing = !database.try_exists().map_err(target_io)?;
         if missing != session.target_missing() {
             return Err(ExportError::Conflict);
         }
@@ -429,8 +438,11 @@ impl ExportManager {
             .with_connection(|conn| Ok((conn.path().map(PathBuf::from), read_rows(conn))))
             .map_err(database::checkin_compat::CompatibilityError::from)?;
         let (providers, accounts) = rows?;
-        if opened.and_then(|p| p.canonicalize().ok())
-            != Some(database.canonicalize().map_err(|_| ExportError::Conflict)?)
+        if opened
+            .map(|p| p.canonicalize())
+            .transpose()
+            .map_err(target_io)?
+            != Some(database.canonicalize().map_err(target_io)?)
             || row_version(&providers, &accounts)? != expected
         {
             return Err(ExportError::Conflict);
@@ -447,10 +459,7 @@ impl ExportManager {
         if session.database_path.is_some() || session.root != self.checkin_dir {
             return Err(ExportError::Conflict);
         }
-        let (providers, accounts) = self
-            .db
-            .with_connection(|conn| Ok(read_rows(conn)))
-            .map_err(database::checkin_compat::CompatibilityError::from)??;
+        let (providers, accounts) = self.current_rows()?;
         if Some(row_version(&providers, &accounts)?) != session.database_version {
             return Err(ExportError::Conflict);
         }
@@ -466,13 +475,12 @@ impl ExportManager {
         key: Option<&CryptoManager>,
         overwrite: bool,
     ) -> Result<ImportReceipt> {
-        let providers = ProviderManager::with_db(self.db.clone())
-            .load_all()
-            .map_err(|e| ExportError::ProviderError(e.to_string()))?;
+        let (providers, _) = self.current_rows()?;
         bind_providers(&mut validated, &providers)?;
         let backups = self.checkin_dir.join("backups");
-        safe_file(&backups)?;
-        std::fs::create_dir_all(&backups).map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+        safe_target(&backups).map_err(CompatibilityError::BackupFailed)?;
+        std::fs::create_dir_all(&backups)
+            .map_err(|error| CompatibilityError::BackupFailed(error.into()))?;
         let backup_file = format!("pre-import-{}.db", uuid::Uuid::new_v4());
         let backup = backups.join(&backup_file);
         self.db
@@ -481,8 +489,8 @@ impl ExportManager {
                     conn, &backup,
                 ))
             })
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+            .map_err(CompatibilityError::BackupFailed)?
+            .map_err(CompatibilityError::BackupFailed)?;
         let mut counts = ImportResult::success("导入完成");
         let result = self.import_counted(
             validated,
