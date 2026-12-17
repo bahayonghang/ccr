@@ -303,6 +303,7 @@ fn hiding_preserves_work_and_explicit_tray_quit_drains_in_flight_work(cx: &mut T
     let runtime = owner.handle();
     let (handle, shell) = cx.update(|cx| {
         crate::init_ui(cx);
+        crate::install_shutdown(cx, runtime.clone());
         gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
             cx.new(|cx| {
                 Shell::new_with_preferences(
@@ -339,7 +340,7 @@ fn hiding_preserves_work_and_explicit_tray_quit_drains_in_flight_work(cx: &mut T
     let (started, receive) = mpsc::channel();
     let (finish, release) = mpsc::channel();
     let (complete, joined) = mpsc::channel();
-    let _subscription = runtime
+    let subscription = runtime
         .job(key.clone(), move |cancel, _| {
             started.send(cancel.clone()).unwrap();
             release.recv_timeout(Duration::from_secs(15)).unwrap();
@@ -385,18 +386,22 @@ fn hiding_preserves_work_and_explicit_tray_quit_drains_in_flight_work(cx: &mut T
         std::thread::yield_now();
     }
     assert_eq!(tray.restores.get(), 2);
-    let shutdown = std::thread::spawn(move || owner.shutdown());
-    while !cancellation.is_cancelled() {
-        assert!(Instant::now() < deadline);
-        std::thread::yield_now();
-    }
+    // 测试平台不运行原生事件循环，在最后一个窗口关闭后触发 GPUI 的退出观察者。
+    cx.quit();
+    assert!(cancellation.is_cancelled());
     assert!(
         runtime
             .job(key, |_, _| Completion::<(), ()>::Success(()))
             .is_err()
     );
+    assert!(subscription.terminal().is_none());
+    let shutdown = std::thread::spawn(move || crate::finish_shutdown(owner, None));
     assert!(!shutdown.is_finished());
     finish.send(()).unwrap();
     shutdown.join().unwrap();
     assert_eq!(joined.recv().unwrap(), "completed");
+    assert!(matches!(
+        subscription.terminal().as_deref(),
+        Some(Completion::Success(()))
+    ));
 }

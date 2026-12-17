@@ -86,6 +86,24 @@ pub fn init_ui(cx: &mut gpui_kit::App) {
     material::init(cx);
 }
 
+fn install_shutdown(cx: &mut gpui_kit::App, runtime: ccr_app::runtime::RuntimeHandle) {
+    cx.set_quit_mode(QuitMode::LastWindowClosed);
+    cx.on_app_quit(move |_| {
+        let runtime = runtime.clone();
+        async move { runtime.shutdown().await }
+    })
+    .detach();
+}
+
+fn finish_shutdown(owner: ccr_app::runtime::RuntimeOwner, services: Option<runtime::Services>) {
+    // GPUI 的退出观察者只有 200ms。事件循环结束后仍需等已派发的任务返回实际终态。
+    owner.shutdown_after(async move {
+        if let Some(services) = services {
+            services.disconnect_ssh().await;
+        }
+    });
+}
+
 pub fn run() {
     if let Some(code) = runtime::jobs::fixture_child_mode(std::env::args_os().skip(1)) {
         std::process::exit(code);
@@ -129,15 +147,7 @@ pub fn run() {
         .run(move |cx| {
             init_ui(cx);
             cx.set_app_identity("io.github.ccr.gpui", "CCR Desktop (GPUI)");
-            cx.set_quit_mode(QuitMode::LastWindowClosed);
-            let shutdown = executor.clone();
-            cx.on_app_quit(move |_| {
-                let shutdown = shutdown.clone();
-                async move {
-                    shutdown.shutdown().await;
-                }
-            })
-            .detach();
+            install_shutdown(cx, executor.clone());
             let services = match mode {
                 runtime::LaunchMode::Benchmark(root) => {
                     cx.spawn(async move |cx| {
@@ -208,15 +218,9 @@ pub fn run() {
             })
             .detach();
         });
-    // GPUI quit observers have a 200ms platform budget. The owner remains alive
-    // outside the event loop and joins all started work before process return.
     frame_diagnostics::flush();
     let services = ssh_cleanup.lock().unwrap_or_else(|p| p.into_inner()).take();
-    owner.shutdown_after(async move {
-        if let Some(services) = services {
-            services.disconnect_ssh().await;
-        }
-    });
+    finish_shutdown(owner, services);
     if failed.load(std::sync::atomic::Ordering::Relaxed) {
         std::process::exit(1);
     }
