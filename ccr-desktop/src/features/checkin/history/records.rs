@@ -447,10 +447,22 @@ impl CheckinView {
                     )),
             );
         }
+        // 旧回执中的“今日”是记录当日。仅转换固定文案，保留站点自定义原因。
+        let message = match (row.status, row.reason.as_deref()) {
+            (AttemptStatus::AlreadyCheckedIn, Some("今日已签到")) => Some(status),
+            (AttemptStatus::AlreadyCheckedIn, Some("今日已签到（远程预查）")) => {
+                Some(text(
+                    cx,
+                    "Already checked in (provider check)",
+                    "当日已签（远程预查）",
+                ))
+            }
+            (_, value) => value,
+        };
         let mut reason = Vec::new();
         for (label, value) in [
-            (text(cx, "Reason", "原因"), row.reason.as_ref()),
-            (text(cx, "Code", "错误码"), row.error_code.as_ref()),
+            (text(cx, "Reason", "原因"), message),
+            (text(cx, "Code", "错误码"), row.error_code.as_deref()),
         ] {
             if let Some(value) = value {
                 reason.push(format!("{label} {value}"));
