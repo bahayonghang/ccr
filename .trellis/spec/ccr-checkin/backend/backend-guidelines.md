@@ -85,6 +85,8 @@ Select a single current attempt by account ID, record ID, exact time and outcome
 
 Check a receipt's identity digest before offering its credential editor, then revalidate the selected snapshot before decrypting credentials. A historical ID without a digest still requires the selected snapshot and current attempt checks. Keep saved replacements independent per account and attempt. A newer result, changed identity or new day invalidates the affected link.
 
+Carry the selected receipt into the editor. An older job or a failed balance refresh must never grant a retry for a different check-in. Keep unresolved status consistent across the ledger, task receipt and inbox when a cookie-only probe omits or changes its user.
+
 Temporary failures allow a confirmed retry. Site challenges require a fresh verified review. For cookie-only requests, match the original user digest when available and bind the user seen at review to the next probe. Reject a mismatch or missing user before recording a completion or submitting again. Unresolved submissions allow only read-only reconciliation of the same row. Permission refusals never authorize a retry. See `checkin_service/execution_tests.rs` and the GPUI `recovery_tests.rs` fixtures.
 
 ## Local scheduling policy and preview (#372)
