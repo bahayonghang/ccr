@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::checkin::history::RecordQuery;
+use crate::runtime::checkin::history::{AttemptStatus, RecordQuery};
 
 #[test]
 fn sqlite_utc_dates_preserve_the_ledger_target_order_and_local_day() {
@@ -140,14 +140,14 @@ fn records_filter_unknown_attempts_without_searching_secrets() {
     let owner = RuntimeOwner::new().unwrap();
     let service = services(&owner, root.path());
     let mut q = RecordQuery {
-        status: Some("unknown".into()),
+        status: Some(AttemptStatus::Unconfirmed),
         ..Default::default()
     };
     let page = service.checkin_records(&q).unwrap().unwrap();
     assert_eq!(page.total, 2);
     assert!(page.rows.iter().all(|row| !row.needs_credentials()));
     assert!(!format!("{page:?}").contains("hidden-"));
-    q.status = Some("failed".into());
+    q.status = Some(AttemptStatus::Failed);
     assert_eq!(service.checkin_records(&q).unwrap().unwrap().total, 1);
     q.status = None;
     for (keyword, count) in [("hidden-message", 0), ("%", 0), ("RECHECK", 2)] {
@@ -301,7 +301,7 @@ fn filtered_records_retain_saved_fields_and_enabled_today_counts() {
     let mut q = RecordQuery {
         account: Some("measured".into()),
         provider: Some("provider-1".into()),
-        status: Some("success".into()),
+        status: Some(AttemptStatus::Success),
         keyword: "fixture provider".into(),
         page: 7,
         ..Default::default()
@@ -329,7 +329,7 @@ fn filtered_records_retain_saved_fields_and_enabled_today_counts() {
         assert_eq!(s.checkin_records(&q).unwrap().unwrap().total, 0);
     }
     q.keyword = "refused".into();
-    q.status = Some("failed".into());
+    q.status = Some(AttemptStatus::Failed);
     let failed = s.checkin_records(&q).unwrap().unwrap();
     assert!(failed.rows[0].needs_credentials());
     let message = failed.rows[0].reason.as_deref().unwrap();

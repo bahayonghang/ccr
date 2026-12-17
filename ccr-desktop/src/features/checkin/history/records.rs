@@ -1,7 +1,6 @@
 use super::*;
-use crate::runtime::checkin::{HistoryRecord, RECORDS_PER_PAGE};
+use crate::runtime::checkin::{AttemptStatus, HistoryRecord, RECORDS_PER_PAGE};
 use crate::shell::badge;
-use ccr_db::models::checkin::CheckinStatus;
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,26 +43,31 @@ impl CheckinView {
         let mut status = div().flex().flex_wrap().items_center().gap(px(4.));
         for (id, value, en, zh) in [
             ("all", None, "All statuses", "全部状态"),
-            ("success", Some("success"), "Succeeded", "成功"),
+            ("success", Some(AttemptStatus::Success), "Succeeded", "成功"),
             (
                 "already",
-                Some("already_checked_in"),
+                Some(AttemptStatus::AlreadyCheckedIn),
                 "Already checked in",
                 "已签到",
             ),
-            ("failed", Some("failed"), "Failed", "失败"),
-            ("skipped", Some("skipped"), "Skipped", "跳过"),
-            ("unknown", Some("unknown"), "Unconfirmed", "待确认"),
+            ("failed", Some(AttemptStatus::Failed), "Failed", "失败"),
+            ("skipped", Some(AttemptStatus::Skipped), "Skipped", "跳过"),
+            (
+                "unknown",
+                Some(AttemptStatus::Unconfirmed),
+                "Unconfirmed",
+                "待确认",
+            ),
         ] {
             status = status.child(badge::filter_chip(
                 Button::new(format!("checkin-filter-{id}"))
                     .label(text(cx, en, zh))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.history.filter.status = value.map(str::to_owned);
+                        this.history.filter.status = value;
                         this.history.filter.page = 1;
                         cx.notify();
                     })),
-                filter.status.as_deref() == value,
+                filter.status == value,
                 false,
                 cx,
             ));
@@ -321,13 +325,13 @@ impl CheckinView {
 
     fn record_row(&self, row: &HistoryRecord, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (icon, status) = match row.status {
-            Some(CheckinStatus::Success) => (IconName::Check, text(cx, "Succeeded", "成功")),
-            Some(CheckinStatus::AlreadyCheckedIn) => {
+            AttemptStatus::Success => (IconName::Check, text(cx, "Succeeded", "成功")),
+            AttemptStatus::AlreadyCheckedIn => {
                 (IconName::Check, text(cx, "Already checked in", "今日已签"))
             }
-            Some(CheckinStatus::Skipped) => (IconName::Info, text(cx, "Skipped", "跳过")),
-            Some(CheckinStatus::Failed) => (IconName::TriangleAlert, text(cx, "Failed", "失败")),
-            None => (
+            AttemptStatus::Skipped => (IconName::Info, text(cx, "Skipped", "跳过")),
+            AttemptStatus::Failed => (IconName::TriangleAlert, text(cx, "Failed", "失败")),
+            AttemptStatus::Unconfirmed => (
                 IconName::Info,
                 text(
                     cx,

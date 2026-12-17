@@ -6,11 +6,23 @@ use rusqlite::{Connection, OptionalExtension, Result, functions::FunctionFlags, 
 
 pub const RECORDS_PER_PAGE: usize = 20;
 
+/// Read-only ledger outcomes. The persisted four-state model stays unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttemptStatus {
+    Success,
+    AlreadyCheckedIn,
+    Skipped,
+    Failed,
+    Unconfirmed,
+}
+
+type Classify = fn(&str, Option<&str>) -> AttemptStatus;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordQuery {
     pub account: Option<String>,
     pub provider: Option<String>,
-    pub status: Option<String>,
+    pub status: Option<AttemptStatus>,
     pub keyword: String,
     /// Inclusive calendar dates in the machine's local time zone.
     pub from: Option<NaiveDate>,
@@ -65,7 +77,7 @@ pub struct Attempt {
     pub account_id: String,
     pub account: Option<String>,
     pub provider: Option<String>,
-    pub status: String,
+    pub status: AttemptStatus,
     pub at: DateTime<Utc>,
     pub reason: Option<String>,
     pub error_code: Option<String>,
@@ -92,11 +104,11 @@ pub struct DayCounts {
 }
 
 // 今日摘要按启用账户去重，成功或已签到优先。未完成的账户按最近一次尝试呈现。
-fn today_counts(conn: &Connection) -> Result<DayCounts> {
+fn today_counts(conn: &Connection, classify: Classify) -> Result<DayCounts> {
     let now = Local::now();
     let mut stmt = conn.prepare(
         "WITH daily AS (
-           SELECT a.id, ccr_result(r.status,r.error_code) AS outcome,
+           SELECT a.id, r.status, r.error_code,
                   row_number() OVER (PARTITION BY a.id
                     ORDER BY (r.status IN ('success','already_checked_in')) DESC,
                              ccr_instant(r.checked_in_at) DESC, r.id DESC) AS seq
@@ -106,7 +118,7 @@ fn today_counts(conn: &Connection) -> Result<DayCounts> {
            WHERE a.enabled=1 AND ccr_day(r.checked_in_at)=?1
              AND ccr_instant(r.checked_in_at) BETWEEN ccr_instant(a.created_at) AND ?2
          )
-         SELECT d.outcome FROM checkin_accounts a
+         SELECT d.status, d.error_code FROM checkin_accounts a
          LEFT JOIN daily d ON d.id=a.id AND d.seq=1 WHERE a.enabled=1",
     )?;
     let mut rows = stmt.query((
@@ -117,12 +129,14 @@ fn today_counts(conn: &Connection) -> Result<DayCounts> {
     let mut counts = DayCounts::default();
     while let Some(row) = rows.next()? {
         counts.enabled += 1;
-        match row.get::<_, Option<String>>(0)?.as_deref() {
-            Some("success" | "already_checked_in") => counts.checked += 1,
-            Some("failed") => counts.failed += 1,
-            Some("skipped") => counts.skipped += 1,
-            Some(_) => counts.unknown += 1,
-            None => {}
+        let Some(status) = row.get::<_, Option<String>>(0)? else {
+            continue;
+        };
+        match classify(&status, row.get::<_, Option<String>>(1)?.as_deref()) {
+            AttemptStatus::Success | AttemptStatus::AlreadyCheckedIn => counts.checked += 1,
+            AttemptStatus::Failed => counts.failed += 1,
+            AttemptStatus::Skipped => counts.skipped += 1,
+            AttemptStatus::Unconfirmed => counts.unknown += 1,
         }
     }
     Ok(counts)
@@ -132,17 +146,18 @@ fn today_counts(conn: &Connection) -> Result<DayCounts> {
 pub fn read_page(
     conn: &Connection,
     query: &RecordQuery,
-    classify: fn(&str, Option<&str>) -> &'static str,
+    classify: Classify,
     redact: fn(&str) -> String,
 ) -> Result<Attempts> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DIRECTONLY
         | FunctionFlags::SQLITE_DETERMINISTIC;
+    // 枚举只在当前查询的 WHERE 中以整数比较，不写入数据库。
     conn.create_scalar_function("ccr_result", 2, flags, move |ctx| {
         Ok(classify(
             &ctx.get::<String>(0)?,
             ctx.get::<Option<String>>(1)?.as_deref(),
-        ))
+        ) as i64)
     })?;
     conn.create_scalar_function("ccr_search", 1, flags, move |ctx| {
         Ok(ctx
@@ -177,7 +192,7 @@ pub fn read_page(
     let args = params![
         query.account,
         query.provider,
-        query.status,
+        query.status.map(|s| s as i64),
         keyword,
         query.from.map(|d| d.to_string()),
         query.through.map(|d| d.to_string())
@@ -187,7 +202,7 @@ pub fn read_page(
     let page = query.page.clamp(1, total.div_ceil(RECORDS_PER_PAGE).max(1));
     let offset = (page - 1) * RECORDS_PER_PAGE;
     let mut stmt = conn.prepare(&format!(
-        "SELECT r.id, r.account_id, a.name, p.name, ccr_result(r.status,r.error_code),
+        "SELECT r.id, r.account_id, a.name, p.name, r.status,
                 r.checked_in_at, r.message, r.error_code, r.reward, r.balance_before, r.balance_after,
                 a.created_at, p.id, p.created_at
          {from} ORDER BY ccr_instant(r.checked_in_at) DESC, r.id DESC
@@ -213,7 +228,10 @@ pub fn read_page(
                 account_id: r.get(1)?,
                 account: safe(2)?,
                 provider: safe(3)?,
-                status: r.get(4)?,
+                status: classify(
+                    &r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(7)?.as_deref(),
+                ),
                 at: saved_time(&r.get::<_, String>(5)?, 5)?,
                 reason: safe(6)?,
                 error_code: safe(7)?,
@@ -232,6 +250,6 @@ pub fn read_page(
         page,
         total,
         has_records,
-        today: today_counts(conn)?,
+        today: today_counts(conn, classify)?,
     })
 }

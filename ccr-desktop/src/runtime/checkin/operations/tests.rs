@@ -634,7 +634,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
     let records = services
         .checkin_records(&RecordQuery {
             account: Some(id.clone()),
-            status: Some("success".into()),
+            status: Some(AttemptStatus::Success),
             ..Default::default()
         })
         .unwrap()
@@ -717,7 +717,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
             .unwrap()
             .rows[0]
             .status,
-        Some(CheckinStatus::Success)
+        AttemptStatus::Success
     );
     runtime.shutdown();
 }

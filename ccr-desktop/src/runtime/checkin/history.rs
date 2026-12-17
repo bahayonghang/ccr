@@ -1,10 +1,10 @@
 //! Local history queries never acquire a writer, run migrations or load a key.
 use super::*;
 mod days;
+use ccr_db::database::repositories::checkin_history::Attempt;
 pub use ccr_db::database::repositories::checkin_history::{
-    RECORDS_PER_PAGE, RecordQuery, RecordTarget,
+    AttemptStatus, RECORDS_PER_PAGE, RecordQuery, RecordTarget,
 };
-use ccr_db::{database::repositories::checkin_history::Attempt, models::checkin::CheckinStatus};
 pub use days::*;
 
 impl CheckinAccountRow {
@@ -25,7 +25,7 @@ pub struct HistoryRecord {
     pub account_id: String,
     pub account: Option<String>,
     pub provider: Option<String>,
-    pub status: Option<CheckinStatus>,
+    pub status: AttemptStatus,
     pub at: String,
     pub reason: Option<String>,
     pub error_code: Option<String>,
@@ -41,7 +41,7 @@ pub fn credential_error_code(code: Option<&str>) -> bool {
 impl HistoryRecord {
     pub fn needs_credentials(&self) -> bool {
         self.target.is_some()
-            && self.status == Some(CheckinStatus::Failed)
+            && self.status == AttemptStatus::Failed
             && credential_error_code(self.error_code.as_deref())
     }
 
@@ -52,13 +52,7 @@ impl HistoryRecord {
             account_id: row.account_id,
             account: row.account,
             provider: row.provider,
-            status: match row.status.as_str() {
-                "success" => Some(CheckinStatus::Success),
-                "already_checked_in" => Some(CheckinStatus::AlreadyCheckedIn),
-                "skipped" => Some(CheckinStatus::Skipped),
-                "failed" => Some(CheckinStatus::Failed),
-                _ => None,
-            },
+            status: row.status,
             at: row
                 .at
                 .with_timezone(&chrono::Local)
