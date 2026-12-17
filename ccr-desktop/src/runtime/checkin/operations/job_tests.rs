@@ -607,22 +607,18 @@ fn documented_fixture_imports_via_preview_and_runs_the_marked_custom_provider() 
     }
     drop(server);
     let journal: Vec<_> = output.lines().collect::<Result<_, _>>().unwrap();
-    assert_eq!(journal.len(), 7);
-    assert_eq!(
-        journal.iter().filter(|line| line.contains("Ready")).count(),
-        3
-    );
-    assert_eq!(
-        journal.iter().filter(|line| line.contains("Today")).count(),
-        2
-    );
-    assert_eq!(
+    assert_eq!(journal.len(), 6);
+    let requests = |name: &str| {
         journal
             .iter()
-            .filter(|line| line.contains("Expired"))
-            .count(),
-        2
-    );
+            .filter(|line| line.contains(name))
+            .filter_map(|line| line.split_whitespace().nth(1))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(requests("Ready"), ["GET", "POST", "GET"]);
+    assert_eq!(requests("Today"), ["GET", "GET"]);
+    assert_eq!(requests("Expired"), ["GET"]);
+    assert!(journal.iter().any(|line| line.ends_with("GET Expired 401")));
     drop(services);
     runtime.shutdown();
     std::fs::remove_dir_all(root).unwrap();
