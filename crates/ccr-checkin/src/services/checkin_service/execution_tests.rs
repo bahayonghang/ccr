@@ -178,6 +178,76 @@ async fn scheduled_restart_uses_the_same_attempts_for_budget_and_history() {
 }
 
 #[tokio::test]
+async fn scheduled_without_catchup_expires_in_the_queue_and_during_preflight() {
+    use crate::schedule::{Edit, Policy, Preview, Schedule, Trigger};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let site = Site::new().await;
+    let at = Local::now()
+        .date_naive()
+        .and_hms_opt(8, 0, 0)
+        .unwrap()
+        .and_local_timezone(Local)
+        .earliest()
+        .unwrap();
+    let db = site.connection();
+    let plan = || {
+        Preview::read(
+            &db,
+            at,
+            &checkin_repo::get_all_accounts(&db).unwrap(),
+            std::slice::from_ref(&site.provider),
+            |_| None,
+        )
+        .unwrap()
+    };
+    plan()
+        .book
+        .save(
+            &site.client().db,
+            &Edit::Global(Schedule {
+                enabled: true,
+                policy: Policy {
+                    start: 480,
+                    end: 481,
+                    catch_up: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let expired = std::sync::Arc::new(AtomicBool::new(true));
+    let clock = expired.clone();
+    let client = site
+        .client()
+        .with_fixture_day(
+            move || {
+                at.to_utc()
+                    + chrono::Duration::seconds(if clock.load(Ordering::SeqCst) { 60 } else { 59 })
+            },
+            None,
+        )
+        .with_schedule(plan().permit(&site.id, Trigger::Due).unwrap(), || true);
+    let (result, requests) = site.execute(&client, READY, SIGNED).await;
+    assert!(requests.is_empty(), "{requests:?}");
+    assert_eq!(result.status, CheckinStatus::Skipped);
+    expired.store(false, Ordering::SeqCst);
+    let mut request = Box::pin(client.checkin(&site.id));
+    let result = loop {
+        tokio::select! {
+            (method, stream) = site.receive() => {
+                assert_eq!(method,"GET");
+                expired.store(true, Ordering::SeqCst);
+                reply(stream,READY).await;
+            }
+            result = &mut request => break result.unwrap(),
+        }
+    };
+    assert_eq!(result.status, CheckinStatus::Skipped);
+    assert!(client.get_all_records(None).unwrap().records.is_empty());
+}
+
+#[tokio::test]
 async fn scheduled_preflight_rechecks_policy_under_the_submission_lock() {
     use crate::schedule::{Edit, Preview, Schedule, Trigger};
     let site = Site::new().await;
@@ -953,6 +1023,22 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
         ),
         ("503 Unavailable\n{}", "temporary"),
         ("503 Unavailable\n{\"code\":403}", "cookie_expired"),
+        (
+            "503 Unavailable\n{\"success\":false,\"message\":\"Turnstile verification required\"}",
+            "cf_blocked",
+        ),
+        (
+            "429 Too Many Requests\n{\"code\":\"ACCESS_TOKEN_SCOPE_DENIED\"}",
+            "api_error",
+        ),
+        (
+            "503 Unavailable\n{\"code\":405,\"message\":\"权限不足\"}",
+            "api_error",
+        ),
+        (
+            "429 Too Many Requests\n{\"data\":{\"stats\":{\"code\":\"ACCESS_TOKEN_EXPIRED\"}}}",
+            "cookie_expired",
+        ),
         (
             "429 Too Many Requests\n{\"data\":{\"message\":\"permission denied\"}}",
             "api_error",

@@ -92,19 +92,63 @@ fn rejection(text: &str) -> Option<Evidence> {
 }
 
 // 预查还没提交，网关状态不能盖过明确的凭据或权限拒绝。提交后的同类响应仍待确认。
-pub(super) fn preflight_denial(json: &Value, body: &str) -> Option<Evidence> {
-    let fields = std::iter::once(json).chain(json.get("data"));
-    if fields
-        .clone()
-        .any(|object| matches!(number(&object["code"]), Some(401 | 403)))
-    {
-        return Some(Evidence::Credentials);
+pub(super) fn preflight_denial(json: &Value, body: &str) -> Option<super::CheckinServiceError> {
+    // 只读响应控制字段，不把账户名、余额单位等用户数据当作错误。原文不进流水。
+    let fields = [json, &json["data"], &json["data"]["stats"], &json["error"]];
+    let mut denied = false;
+    let mut credentials = false;
+    for object in fields {
+        match number(&object["code"]) {
+            Some(401 | 403) => credentials = true,
+            Some(400 | 404 | 405 | 409 | 422) => denied = true,
+            _ => {}
+        }
     }
-    std::iter::once(body)
-        .chain(fields.filter_map(|o| o["status"].as_str()))
-        .chain(response_messages(json))
-        .filter_map(rejection)
-        .find(|e| matches!(e, Evidence::Denied | Evidence::Credentials))
+    let messages = fields.into_iter().flat_map(|object| {
+        MESSAGE_KEYS
+            .into_iter()
+            .chain(["code", "status"])
+            .filter_map(move |key| object.get(key)?.as_str())
+    });
+    for message in json
+        .as_str()
+        .or_else(|| json.is_null().then_some(body))
+        .into_iter()
+        .chain(messages)
+    {
+        let text = message.trim().to_ascii_lowercase();
+        if text.contains("turnstile")
+            || text.contains("verification required")
+            || text.contains("人机验证")
+            || text.contains("需要验证")
+        {
+            return Some(super::CheckinServiceError::Api(
+                "Cloudflare verification required".into(),
+            ));
+        }
+        let rejection = rejection(&text);
+        credentials |= matches!(
+            text.as_str(),
+            "access_token_expired"
+                | "auth_unauthorized"
+                | "auth_token_expired"
+                | "access_token_legacy_retired"
+        ) || rejection == Some(Evidence::Credentials);
+        denied |= matches!(
+            text.as_str(),
+            "access_token_scope_denied" | "insufficient permissions"
+        ) || text.contains("权限不足")
+            || text.contains("没有权限")
+            || rejection == Some(Evidence::Denied);
+    }
+    (denied || credentials).then(|| super::CheckinServiceError::ProviderResponse {
+        code: if credentials {
+            "cookie_expired"
+        } else {
+            "api_error"
+        },
+        message: "User information denied".into(),
+    })
 }
 
 // HTTP 与外层业务字段共同判定。code=200 只能表示正常返回，不能抵消明确的拒绝。

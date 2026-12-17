@@ -295,7 +295,7 @@ impl CheckinService {
             .and_then(|p| p.site_user.as_deref())
             .filter(|_| !credentials.has_api_user());
         // HTTP 请求构建成功才获取写锁，事务内重验身份并持久化占位。网络等待期间不占用数据库。
-        let mut stopped = false;
+        let mut stopped = None;
         let outcome = self
             .do_checkin(
                 &provider,
@@ -306,18 +306,22 @@ impl CheckinService {
                 || {
                     accounts
                         .begin_submission(&identity, site_user, &mut pending, start, |tx| {
+                            let at = self.clock.now();
                             if self.schedule.as_ref().is_some_and(|gate| {
                                 !gate
                                     .permit
-                                    .current(tx, account_id, self.clock.now(), false)
+                                    .current(tx, account_id, at, false)
                                     .unwrap_or(false)
-                                    || !(gate.active)()
-                            }) || !may_submit()
-                            {
-                                stopped = true;
+                            }) {
+                                stopped = Some("policy_changed");
                                 return None;
                             }
-                            let at = self.clock.now();
+                            if self.schedule.as_ref().is_some_and(|gate| !(gate.active)())
+                                || !may_submit()
+                            {
+                                stopped = Some("stopped");
+                                return None;
+                            }
                             (start_at(at).ok() == Some(start)).then_some(at.to_utc())
                         })
                         .map_err(|err| {
@@ -335,11 +339,11 @@ impl CheckinService {
                 },
             )
             .await;
-        if stopped {
+        if let Some(reason) = stopped {
             return Ok(receipt(CheckinRecord::skipped(
                 account.id.clone(),
                 None,
-                "stopped".into(),
+                reason.into(),
             )));
         }
         let mut record = match outcome {

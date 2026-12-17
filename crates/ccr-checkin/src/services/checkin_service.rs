@@ -1062,7 +1062,7 @@ impl CheckinService {
         let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
         if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
             if let Some(refusal) = evidence::preflight_denial(&json, &body) {
-                return Err(refusal.failure(status, "User information denied", &cookies));
+                return Err(refusal);
             }
             return Err(temporary());
         }

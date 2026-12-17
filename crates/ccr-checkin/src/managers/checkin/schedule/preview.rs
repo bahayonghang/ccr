@@ -18,6 +18,7 @@ pub struct Permit {
     identity: crate::account_manager::AccountIdentity,
     day: Day,
     not_before: DateTime<Utc>,
+    expires: Option<DateTime<Utc>>,
     refresh_balance: bool,
 }
 
@@ -35,6 +36,7 @@ impl Permit {
     ) -> rusqlite::Result<bool> {
         if self.id != id
             || now.to_utc() < self.not_before
+            || (!follow_up && self.expires.is_some_and(|end| now.to_utc() >= end))
             || day_start(&now, self.day.reset)? != self.day.start
             || repo::schedule::load(conn)?
                 .is_none_or(|raw| content_version_token(raw.as_bytes()) != self.revision)
@@ -226,18 +228,15 @@ impl<T: TimeZone> Preview<T> {
         let day = self.days.get(id)?;
         let at = self.slot(id).ok()?;
         let now = self.now.to_utc();
-        let not_before = if trigger == Trigger::RunNow && day.temporary.is_empty() {
-            now
-        } else {
-            at
-        };
+        let immediate = trigger == Trigger::RunNow && day.temporary.is_empty();
+        let not_before = if immediate { now } else { at };
         if self.book.draft || not_before > now {
             return None;
         }
-        let refresh_balance = match self.book.rule(id) {
+        let policy = match self.book.rule(id) {
             Rule::Off => return None,
-            Rule::Custom(p) => p.refresh_balance,
-            Rule::Inherit => self.book.global().policy.refresh_balance,
+            Rule::Custom(p) => p,
+            Rule::Inherit => self.book.global().policy.clone(),
         };
         Some(Permit {
             id: id.to_owned(),
@@ -245,7 +244,8 @@ impl<T: TimeZone> Preview<T> {
             identity: self.book.targets.get(id)?.version.identity.clone(),
             day: day.clone(),
             not_before,
-            refresh_balance,
+            expires: (!immediate && !policy.catch_up).then(|| at + Duration::minutes(1)),
+            refresh_balance: policy.refresh_balance,
         })
     }
 
