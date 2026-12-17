@@ -181,7 +181,9 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 按 Tab 可聚焦完整脱敏原因和错误码。结果待确认时先核实站点状态。成功记录只显示明确奖励，保留零值，排除旧版标注为余额差推断的金额。账户序号帮助辨认同名项，实际跳转会复核本机账户和提供商的 ID 与创建时间。原账户或站点已删除或被替换时，记录会提示无法打开。旧库只保存关联 ID，无法恢复改名前的名称。详情与流水并排显示时，可以保留详情继续翻页和修改筛选。
 
-在 `ccr-desktop` 运行 `python scripts/desktop.py cargo test --locked --lib features::checkin::tests::history -- --skip export_bindings` 可复查隔离 SQLite 和无头窗口中的跨日边界、重名、改名、ID 复用、翻页返回、重试及敏感字段遮蔽。这些测试未覆盖真实站点、原生窗口、输入法和屏幕阅读器。
+旧库中 SQLite 自动写入的时间按 UTC 解读，随后转为本机日期。详情会再次复核账户与站点，并排除早于当前账户或站点创建时间的签到和余额。修复凭据后会重读原页，保留筛选并在原按钮仍可用时恢复焦点和滚动位置。
+
+在 `ccr-desktop` 运行 `python scripts/desktop.py cargo test --locked --lib -- --skip export_bindings features::checkin::tests::history record_repair_restores` 可复查隔离 SQLite 和无头窗口中的跨日边界、重名、改名、ID 复用、翻页返回、修复保存、重试及敏感字段遮蔽。这些测试未覆盖真实站点、原生窗口、输入法和屏幕阅读器。
 
 ### 签到账户表格与批量管理（#364）
 

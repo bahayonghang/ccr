@@ -69,9 +69,9 @@ The optional `test-support` loopback service pins one custom provider after chec
 
 ## Native attempt history (#367)
 
-- Use `record_manager::history_page` for GPUI record browsing. Apply the same provider redaction before keyword matching and display. Unknown persisted states and uncertain failure codes remain unconfirmed in filters, rows and the all-enabled daily summary. Keep the existing four-state Tauri wire model unchanged.
+- Use `record_manager::history_page` for GPUI record browsing. Apply the same provider redaction before keyword matching and display, including account and provider names in the detail and repair editor. Use `AttemptStatus` for filters, rows and the all-enabled daily summary. Unknown persisted states and uncertain failure codes remain unconfirmed. Keep the existing four-state Tauri wire model unchanged.
 - Show explicit success rewards including zero. Omit legacy values marked `余额差推断` and rewards on already-completed attempts without changing stored evidence.
-- Revalidate account and provider IDs and creation times when following a record. A rename is allowed. A missing or replaced target cannot open the editor. Credential reads and writes check identity again. See `ccr-desktop/src/features/checkin/history_reader_tests.rs` and `history_tests.rs` for isolated reader and headless behavior tests.
+- Revalidate account and provider IDs and creation times when following a record. A rename is allowed. A missing or replaced target cannot open the editor. Credential reads and writes check identity again. After saving, restore the invoking control once its record page has loaded. See `ccr-desktop/src/features/checkin/history_reader_tests.rs`, `history_tests.rs` and `credentials.rs` for isolated reader and headless behavior tests.
 
 ## Error Handling
 
