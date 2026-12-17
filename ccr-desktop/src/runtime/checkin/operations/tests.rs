@@ -211,6 +211,12 @@ fn explicit_builtin_add_recognizes_saved_identity_and_legacy_aliases() {
         ),
         ("AnyRouter", "https://alias.invalid", None),
         ("Renamed", "https://anyrouter.top/", None),
+        ("AgentRouter", "https://anyrouter.top/", None),
+        (
+            "Other",
+            "https://ANYROUTER.top:443/",
+            Some("builtin-hotaru"),
+        ),
         ("AnyRouter", "https://alias.invalid", Some("builtin-hotaru")),
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -551,7 +557,7 @@ fn fixture_does_not_follow_a_redirect_to_another_listener() {
 }
 
 #[test]
-fn concurrent_provider_removal_and_account_creation_never_orphan_accounts() {
+fn concurrent_provider_changes_do_not_orphan_accounts_or_duplicate_sites() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static WRITER_WAITING: AtomicBool = AtomicBool::new(false);
     fn wait_for_writer(attempt: i32) -> bool {
@@ -559,7 +565,11 @@ fn concurrent_provider_removal_and_account_creation_never_orphan_accounts() {
         std::thread::sleep(Duration::from_millis(1));
         attempt < 5000
     }
-    for delete_first in [false, true] {
+    for expected in [
+        OperationError::Invalid,
+        OperationError::ProviderInUse,
+        OperationError::DuplicateProvider,
+    ] {
         let root = tempfile::tempdir().unwrap();
         let db_path = root.path().join("checkin.db");
         let pool = database::create_pool(
@@ -589,7 +599,11 @@ fn concurrent_provider_removal_and_account_creation_never_orphan_accounts() {
         let tx = external
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
-        let operation = if delete_first {
+        let operation = if expected == OperationError::DuplicateProvider {
+            let other = CheckinProvider::new("AnyRouter".into(), "https://agentrouter.org/".into());
+            checkin_repo::insert_provider(&tx, &other).unwrap();
+            Operation::AddBuiltin("builtin-agentrouter".into())
+        } else if expected == OperationError::Invalid {
             checkin_repo::delete_provider(&tx, &provider.id).unwrap();
             Operation::AddAccount(account(provider.id.clone()))
         } else {
@@ -616,12 +630,11 @@ fn concurrent_provider_removal_and_account_creation_never_orphan_accounts() {
         }
         assert_eq!(
             services.checkin_operation_state().result,
-            Some(Err(if delete_first {
-                OperationError::Invalid
-            } else {
-                OperationError::ProviderInUse
-            }))
+            Some(Err(expected))
         );
+        if expected == OperationError::DuplicateProvider {
+            assert_eq!(checkin_repo::get_all_providers(&external).unwrap().len(), 2);
+        }
         let count:i64=external.query_row("SELECT count(*) FROM checkin_accounts a LEFT JOIN checkin_providers p ON p.id=a.provider_id WHERE p.id IS NULL",[],|r| r.get(0)).unwrap();
         assert_eq!(count, 0);
         owner.shutdown();

@@ -336,6 +336,59 @@ pub fn resolve_builtin_for_provider(provider: &CheckinProvider) -> Option<Builti
     })
 }
 
+/// Catalog identities claimed by a saved row, independent of protocol resolution.
+/// A legacy name or stored ID can disagree with the actual endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogBinding {
+    ids: Vec<String>,
+    conflict: bool,
+}
+
+impl CatalogBinding {
+    /// Inspect the saved identity and address without modifying the provider.
+    pub fn inspect(provider: &CheckinProvider) -> Self {
+        let mut ids = Vec::new();
+        let mut conflict = false;
+        let derived_id = format!("builtin-{}", provider.name.to_lowercase());
+        let url = reqwest::Url::parse(provider.base_url.trim_end_matches('/')).ok();
+        for entry in &get_providers_catalog().providers {
+            let Some(config) = &entry.checkin else {
+                continue;
+            };
+            let same_address = url.as_ref().is_some_and(|url| {
+                url.as_str().trim_end_matches('/') == config.base_url.trim_end_matches('/')
+            });
+            if same_address
+                || provider.id == entry.id
+                || provider.builtin_id.as_ref() == Some(&entry.id)
+                || provider.name == entry.name
+                || derived_id == entry.id
+            {
+                conflict |= !same_address
+                    || provider
+                        .builtin_id
+                        .as_ref()
+                        .is_some_and(|id| *id != entry.id);
+                ids.push(entry.id.clone());
+            }
+        }
+        Self {
+            conflict: conflict || ids.len() > 1,
+            ids,
+        }
+    }
+
+    /// Any claim prevents adding a second copy of that catalog site.
+    pub fn claims(&self, id: &str) -> bool {
+        self.ids.iter().any(|saved| saved == id)
+    }
+
+    /// Conflicting identities or addresses require review before enrollment.
+    pub fn requires_review(&self) -> bool {
+        self.conflict
+    }
+}
+
 /// 检查是否是内置提供商 ID
 #[allow(dead_code)]
 pub fn is_builtin_provider_id(id: &str) -> bool {

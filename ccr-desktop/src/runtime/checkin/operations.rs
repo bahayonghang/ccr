@@ -13,9 +13,7 @@ pub use jobs::{
 #[path = "extended.rs"]
 mod extended;
 use ccr_app::runtime::Completion;
-use ccr_checkin::managers::checkin::builtin_providers::{
-    get_builtin_provider_by_id, resolve_builtin_for_provider,
-};
+use ccr_checkin::builtin_providers::get_builtin_provider_by_id;
 use ccr_checkin::{AccountManager, CheckinService, ProviderManager};
 use ccr_db::{
     database::{self, DbAccess},
@@ -527,24 +525,11 @@ async fn execute(
             Outcome::Extended
         }
         Operation::AddBuiltin(id) => {
-            let provider = get_builtin_provider_by_id(&id)
-                .ok_or(OperationError::Invalid)?
-                .to_checkin_provider();
-            if providers
-                .load_all()
-                .map_err(|_| OperationError::Storage)?
-                .iter()
-                .filter_map(resolve_builtin_for_provider)
-                .any(|configured| configured.id == id)
-            {
-                return Err(OperationError::DuplicateProvider);
-            }
-            let (added, _) = providers
-                .import_batch(vec![provider], false)
-                .map_err(|_| OperationError::Storage)?;
-            if added == 0 {
-                return Err(OperationError::DuplicateProvider);
-            }
+            use ccr_checkin::provider_manager::ProviderError;
+            providers.add_builtin(&id).map_err(|error| match error {
+                ProviderError::AlreadyExists(_) => OperationError::DuplicateProvider,
+                _ => OperationError::Storage,
+            })?;
             Outcome::Saved
         }
         Operation::AddProvider(request) => {

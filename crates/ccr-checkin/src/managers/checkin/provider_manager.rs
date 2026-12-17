@@ -62,6 +62,29 @@ impl ProviderManager {
         Ok(providers.into_iter().find(|p| p.name == name))
     }
 
+    /// Add one catalog site, rechecking all legacy aliases under the write lock.
+    pub fn add_builtin(&self, id: &str) -> Result<()> {
+        use super::builtin_providers::{CatalogBinding, get_builtin_provider_by_id};
+        let provider = get_builtin_provider_by_id(id)
+            .ok_or_else(|| ProviderError::NotFound(id.to_owned()))?
+            .to_checkin_provider();
+        self.db.with_connection(|conn| {
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            if checkin_repo::get_all_providers(&tx)?
+                .iter()
+                .any(|row| CatalogBinding::inspect(row).claims(id))
+            {
+                return Ok(Err(ProviderError::AlreadyExists(id.to_owned())));
+            }
+            checkin_repo::insert_provider(&tx, &provider)?;
+            tx.commit()?;
+            Ok(Ok(()))
+        })?
+    }
+
     /// 创建提供商
     pub fn create(&self, request: CreateProviderRequest) -> Result<CheckinProvider> {
         // 检查名称是否已存在
