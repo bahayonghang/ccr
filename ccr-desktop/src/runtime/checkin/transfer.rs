@@ -125,12 +125,12 @@ impl CheckinOperations {
         };
         match result {
             Ok(receipt) => Ok(ExtendedReport::Imported(receipt)),
-            Err(ExportError::PartialImport(receipt)) => {
+            Err(ExportError::PartialImport { receipt, source }) => {
                 self.state
                     .lock()
                     .map_err(|_| OperationError::Storage)?
                     .extended = Some(Arc::new(ExtendedReport::Imported(*receipt)));
-                Err(OperationError::Storage)
+                Err(extended::import_error(*source))
             }
             Err(error) => Err(admission_error.unwrap_or_else(|| extended::import_error(error))),
         }

@@ -492,7 +492,13 @@ impl ExportManager {
                     conn,
                     rusqlite::TransactionBehavior::Immediate,
                 )?;
-                Ok(self.apply_locked(tx, session, expected, overwrite))
+                Ok(self.apply_locked(
+                    tx,
+                    session,
+                    expected,
+                    overwrite,
+                    database::backup::create_verified_backup,
+                ))
             })
             .map_err(CompatibilityError::from)?
     }
@@ -503,6 +509,7 @@ impl ExportManager {
         session: &ImportSession,
         expected: &str,
         overwrite: bool,
+        create_backup: impl FnOnce(&rusqlite::Connection, &Path) -> std::result::Result<(), DbError>,
     ) -> Result<ImportReceipt> {
         use ccr_db::database::repositories::checkin_repo;
         let path = PathBuf::from(tx.path().ok_or(ExportError::Conflict)?);
@@ -512,6 +519,7 @@ impl ExportManager {
         {
             return Err(ExportError::Conflict);
         }
+        database::checkin_compat::validate_import_writer(&tx)?;
         let providers = checkin_repo::get_all_providers(&tx)?;
         let accounts = checkin_repo::get_all_accounts(&tx)?;
         if row_version(&providers, &accounts)? != expected {
@@ -529,20 +537,28 @@ impl ExportManager {
         let reader =
             rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(|error| CompatibilityError::BackupFailed(error.into()))?;
-        database::backup::create_verified_backup(&reader, &backup)
-            .map_err(CompatibilityError::BackupFailed)?;
+        create_backup(&reader, &backup).map_err(CompatibilityError::BackupFailed)?;
         drop(reader);
-        session.reviewed_bytes()?;
+        // 没有成功提交的事务一律报告零行，保留已验证的备份和具体失败原因。
+        let uncommitted = |source| ExportError::PartialImport {
+            receipt: Box::new(ImportReceipt {
+                counts: ImportResult::failure("Import stopped"),
+                backup_file: backup_file.clone(),
+            }),
+            source: Box::new(source),
+        };
+        session.reviewed_bytes().map_err(&uncommitted)?;
         let key = match key {
             Some(key) => key,
-            None => CryptoManager::new(&self.checkin_dir).map_err(|error| match error {
-                crate::CryptoError::DirectoryError(_) | crate::CryptoError::KeyWriteError(_) => {
-                    ExportError::Target(CompatibilityError::Storage(DbError::Io(
-                        "Cannot save device key".into(),
-                    )))
-                }
-                _ => ExportError::ExistingKeyUnavailable,
-            })?,
+            None => CryptoManager::new(&self.checkin_dir)
+                .map_err(|error| match error {
+                    crate::CryptoError::DirectoryError(_)
+                    | crate::CryptoError::KeyWriteError(_) => ExportError::Target(
+                        CompatibilityError::Storage(DbError::Io("Cannot save device key".into())),
+                    ),
+                    _ => ExportError::ExistingKeyUnavailable,
+                })
+                .map_err(&uncommitted)?,
         };
         let mut counts = ImportResult::success("导入完成");
         let result = import_rows(
@@ -570,15 +586,18 @@ impl ExportManager {
                 },
             )
         });
-        tx.commit()?;
+        tx.commit().map_err(|error| uncommitted(error.into()))?;
         let mut receipt = ImportReceipt {
             counts,
             backup_file,
         };
-        if result.is_err() {
+        if let Err(source) = result {
             receipt.counts.success = false;
             receipt.counts.message = "Import stopped".into();
-            return Err(ExportError::PartialImport(Box::new(receipt)));
+            return Err(ExportError::PartialImport {
+                receipt: Box::new(receipt),
+                source: Box::new(source),
+            });
         }
         Ok(receipt)
     }

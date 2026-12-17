@@ -182,39 +182,120 @@ fn first_import_open_failure_can_be_previewed_and_retried() {
     );
 }
 
-#[test]
-fn failed_import_reports_exact_committed_counts_and_verified_recovery_file() {
-    let root = tempfile::tempdir().unwrap();
-    let db = root.path().join("checkin.db");
-    let crypto = root.path().join("crypto");
+fn two_provider_import(root: &Path) -> (database::DbPool, ImportSession) {
+    let db = root.join("checkin.db");
+    let crypto = root.join("crypto");
     let pool = database::create_pool(&db, None).unwrap();
     let conn = pool.get().unwrap();
     conn.execute_batch(database::schema::CREATE_TABLES_SQL)
         .unwrap();
-    conn.execute_batch("CREATE TRIGGER reject_second BEFORE INSERT ON checkin_providers WHEN NEW.name = 'Second' BEGIN SELECT RAISE(FAIL, 'fixture failure'); END;").unwrap();
     let providers = ["First", "Second"]
         .map(|name| CheckinProvider::new(name.into(), "https://example.invalid".into()));
-    let source = root.path().join("source.json");
+    let source = root.join("source.json");
     std::fs::write(
         &source,
         serde_json::to_vec(&ExportData::new(providers.into(), vec![])).unwrap(),
     )
     .unwrap();
     let session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
-    let Err(ExportError::PartialImport(receipt)) = apply(&session, &db, &crypto, false, || {
-        Ok(DbAccess::Pool(pool.clone()))
-    }) else {
-        panic!("partial receipt required");
+    (pool, session)
+}
+
+#[test]
+fn source_changed_during_backup_reports_conflict_with_the_verified_file() {
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let mut conn = pool.get().unwrap();
+    let crypto = &session.root;
+    let manager = ExportManager::with_db(crypto, DbAccess::Pool(pool.clone()));
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let result = manager.apply_locked(
+        tx,
+        &session,
+        session.database_version.as_deref().unwrap(),
+        false,
+        |reader, backup| {
+            database::backup::create_verified_backup(reader, backup)?;
+            std::fs::write(session.path(), b"changed")?;
+            Ok(())
+        },
+    );
+    let Err(ExportError::PartialImport { receipt, source }) = result else {
+        panic!("missing conflict receipt");
     };
-    assert_eq!(receipt.counts.providers_imported, 1);
-    let backup = rusqlite::Connection::open_with_flags(
-        crypto.join("backups").join(receipt.backup_file),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let rows = ccr_db::database::repositories::checkin_repo::get_all_providers;
-    assert_eq!(rows(&conn).unwrap().len(), 1);
-    assert!(rows(&backup).unwrap().is_empty());
+    assert!(matches!(*source, ExportError::Conflict));
+    assert!(crypto.join("backups").join(receipt.backup_file).is_file());
+    assert!(!receipt.counts.success);
+    assert_eq!(receipt.counts.accounts_imported, 0);
+    assert_eq!(receipt.counts.providers_imported, 0);
+    assert!(!crypto.join("crypto.key").exists());
+}
+
+#[test]
+fn import_rechecks_schema_after_writer_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let db = session.database_path.as_deref().unwrap();
+    let crypto = &session.root;
+    let conn = pool.get().unwrap();
+    let result = apply(&session, db, crypto, false, || {
+        conn.execute_batch(
+            "INSERT INTO migrations(version,name,applied_at) VALUES(999,'future','2026-01-01')",
+        )?;
+        Ok(DbAccess::Pool(pool.clone()))
+    });
+    assert!(matches!(
+        result,
+        Err(ExportError::Target(CompatibilityError::Incompatible))
+    ));
+    assert!(!crypto.join("backups").exists());
+    assert!(!crypto.join("crypto.key").exists());
+    assert!(
+        database::repositories::checkin_repo::get_all_providers(&conn)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn failed_import_reports_exact_committed_counts_and_verified_recovery_file() {
+    for (trigger, expected) in [("FAIL", 1), ("ROLLBACK", 0)] {
+        let root = tempfile::tempdir().unwrap();
+        let (pool, session) = two_provider_import(root.path());
+        let db = session.database_path.as_deref().unwrap();
+        let crypto = &session.root;
+        let conn = pool.get().unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER reject_second BEFORE INSERT ON checkin_providers WHEN NEW.name='Second'
+             BEGIN SELECT RAISE({trigger}, 'fixture rejection'); END;"
+        ))
+        .unwrap();
+        let Err(ExportError::PartialImport { receipt, source }) =
+            apply(&session, db, crypto, false, || {
+                Ok(DbAccess::Pool(pool.clone()))
+            })
+        else {
+            panic!("missing backup receipt");
+        };
+        if expected == 0 {
+            assert!(matches!(
+                *source,
+                ExportError::Target(CompatibilityError::Storage(_))
+            ));
+        }
+        assert!(!receipt.counts.success);
+        assert_eq!(receipt.counts.providers_imported, expected);
+        let backup = rusqlite::Connection::open_with_flags(
+            crypto.join("backups").join(receipt.backup_file),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let rows = ccr_db::database::repositories::checkin_repo::get_all_providers;
+        assert_eq!(rows(&conn).unwrap().len(), expected);
+        assert!(rows(&backup).unwrap().is_empty());
+    }
 }
 
 #[test]

@@ -25,7 +25,10 @@ pub enum ExportError {
     #[error("Export requires a new destination file")]
     DestinationExists,
     #[error("Import stopped after saving the verified backup")]
-    PartialImport(Box<ImportReceipt>),
+    PartialImport {
+        receipt: Box<ImportReceipt>,
+        source: Box<ExportError>,
+    },
     #[error("Failed to export: {0}")]
     ExportFailed(String),
     #[error("Failed to import: {0}")]
