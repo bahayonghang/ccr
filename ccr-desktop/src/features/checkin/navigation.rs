@@ -5,16 +5,25 @@ use std::cell::Cell;
 struct Origin {
     control: String,
     offset: Point<Pixels>,
+    repair: Option<RepairControls>,
+}
+
+#[derive(Clone)]
+pub(super) struct RepairControls {
+    pub retry: String,
+    pub fallback: String,
 }
 
 pub(super) struct Navigation {
     detail: Option<Origin>,
     editor: Option<Origin>,
     target: String,
+    fallback: Option<String>,
     pending: bool,
     return_offset: Option<Point<Pixels>>,
     mounted: Cell<bool>,
     anchor: FocusHandle,
+    receipt: FocusHandle,
 }
 
 impl Navigation {
@@ -23,10 +32,12 @@ impl Navigation {
             detail: None,
             editor: None,
             target: String::new(),
+            fallback: None,
             pending: false,
             return_offset: None,
             mounted: Cell::new(false),
             anchor: cx.focus_handle().tab_stop(false),
+            receipt: cx.focus_handle().tab_stop(true),
         }
     }
 
@@ -34,12 +45,17 @@ impl Navigation {
         self.detail = None;
         self.editor = None;
         self.target.clear();
+        self.fallback = None;
         self.pending = false;
         self.return_offset = None;
     }
 }
 
 impl CheckinView {
+    pub(super) fn receipt_focus(&self, key: &str) -> Option<&FocusHandle> {
+        (self.navigation.target == key).then_some(&self.navigation.receipt)
+    }
+
     // uniform_list 在布局阶段才挂载行；在第一次恢复焦点前按 ID 确认目标仍在表中。
     pub(super) fn expect_row_focus(&self, id: &str) {
         if !self.navigation.pending {
@@ -73,17 +89,20 @@ impl CheckinView {
         Origin {
             control: control.to_owned(),
             offset: self.scroll.offset(),
+            repair: None,
         }
     }
 
     pub(super) fn focus_control(&mut self, key: &str) {
         self.navigation.target = key.to_owned();
+        self.navigation.fallback = None;
         self.navigation.pending = true;
         self.navigation.return_offset = None;
     }
 
     fn restore_origin(&mut self, origin: Origin) {
         self.focus_control(&origin.control);
+        self.navigation.fallback = origin.repair.map(|keys| keys.fallback);
         self.navigation.return_offset = Some(origin.offset);
     }
 
@@ -97,6 +116,14 @@ impl CheckinView {
         if self.navigation.pending
             && (panel || (!self.busy && !self.operation.busy && !reading_page))
         {
+            // 原入口随保存消失且不可再试时，焦点仍留在同一行。
+            if !self.navigation.mounted.get()
+                && let Some(fallback) = self.navigation.fallback.take()
+            {
+                self.navigation.target = fallback;
+                cx.notify();
+                return;
+            }
             self.navigation.pending = false;
             if let Some(offset) = self.navigation.return_offset.take() {
                 self.scroll.set_offset(offset);
@@ -164,6 +191,30 @@ impl CheckinView {
         self.navigation.editor = Some(self.origin(source));
     }
 
+    pub(super) fn open_credential_repair(
+        &mut self,
+        id: &str,
+        source: &str,
+        selected: Option<&ccr_checkin::record_manager::Recovery>,
+        controls: RepairControls,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_account_credentials(id, source, window, cx);
+        if let Some(origin) = &mut self.navigation.editor {
+            origin.repair = Some(controls);
+        }
+        // 开启编辑器只授权所选流水。余额失败和旧任务不继承当前账户的最新尝试。
+        if let Some(row) = self
+            .editor
+            .as_mut()
+            .and_then(|editor| editor.initial_account.as_mut())
+            && row.recovery.as_ref() != selected
+        {
+            row.recovery = None;
+        }
+    }
+
     pub(super) fn show_created_account(&mut self, id: &str) {
         let origin = self.navigation.editor.take();
         self.close_editor();
@@ -173,6 +224,7 @@ impl CheckinView {
             Some(Origin {
                 control: format!("row-{}", account_control_id(id)),
                 offset: Default::default(),
+                repair: None,
             })
         } else {
             origin
@@ -183,17 +235,10 @@ impl CheckinView {
     }
 
     pub(super) fn focus_repaired_attempt(&mut self) {
-        if let Some(origin) = &mut self.navigation.editor {
-            for (source, retry) in [
-                ("result-edit-", "result-retry-"),
-                ("overview-fix-", "overview-retry-"),
-                ("checkin-record-repair-", "checkin-record-retry-"),
-            ] {
-                if let Some(key) = origin.control.strip_prefix(source) {
-                    origin.control = format!("{retry}{key}");
-                    break;
-                }
-            }
+        if let Some(origin) = &mut self.navigation.editor
+            && let Some(controls) = &origin.repair
+        {
+            origin.control.clone_from(&controls.retry);
         }
     }
 

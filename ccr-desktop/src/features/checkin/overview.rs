@@ -225,6 +225,7 @@ impl CheckinView {
             let source = key.clone();
             let id = id.clone();
             let identity = account.version.identity.clone();
+            let selected = account.recovery.clone();
             let label = format!("{} · {}", reason(*status, cx), account_label(*i, account));
             let action = if repair {
                 text(cx, "Edit credentials", "编辑凭据")
@@ -241,7 +242,18 @@ impl CheckinView {
                             .iter()
                             .any(|r| r.id == id && r.version.identity == identity)
                         {
-                            this.open_account_credentials(&id, &source, w, cx);
+                            let key = account_control_id(&id);
+                            this.open_credential_repair(
+                                &id,
+                                &source,
+                                selected.as_ref(),
+                                navigation::RepairControls {
+                                    retry: format!("overview-retry-{key}"),
+                                    fallback: format!("overview-open-{key}"),
+                                },
+                                w,
+                                cx,
+                            );
                         }
                     } else {
                         this.open_account_detail(&id, &source, cx);

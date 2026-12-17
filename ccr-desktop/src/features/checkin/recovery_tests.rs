@@ -132,6 +132,176 @@ fn fail(db: &rusqlite::Connection, account: &str, id: &str, code: &str) {
     checkin_repo::insert_record(db, &row).unwrap();
 }
 
+fn change_session(cx: &mut TestAppContext, h: gpui_kit::AnyWindowHandle) {
+    wait(cx, h, |w| {
+        w.try_find("checkin-save").is_some() && w.try_find("checkin-credential-loading").is_none()
+    });
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-input-3", cx);
+        w.press("ctrl-a", cx);
+        w.input("replacement-secret", cx);
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn recovery_old_job_must_not_authorize_a_newer_failure(cx: &mut TestAppContext) {
+    unrelated_job(cx, false);
+}
+
+#[gpui_kit::test]
+fn recovery_balance_editor_cannot_authorize_a_checkin_attempt(cx: &mut TestAppContext) {
+    unrelated_job(cx, true);
+}
+
+fn unrelated_job(cx: &mut TestAppContext, balance: bool) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let (listener, db) = job_controls::balance_fixture(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_services(
+        cx,
+        services(&owner, root.path()).with_checkin_loopback_fixture(),
+        1280.,
+        1200.,
+    );
+    let click = |cx: &mut TestAppContext, id: &str| click_control(cx, h, id);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    click(
+        cx,
+        if balance {
+            "checkin-refresh-balances"
+        } else {
+            "checkin-all"
+        },
+    );
+    click(cx, "checkin-entry-confirm");
+    deny_credentials(&listener, "7");
+    wait(cx, h, |w| w.try_find("result-edit-measured").is_some());
+    fail(&db, "measured", "newer", "cookie_expired");
+    db.execute("UPDATE checkin_accounts SET name='Current account'", [])
+        .unwrap();
+    click(cx, "checkin-read");
+    wait(cx, h, |w| {
+        w.try_find("result-edit-measured").is_some() && labels(w).contains("Current account")
+    });
+    click(cx, "result-edit-measured");
+    change_session(cx, h);
+    wait(cx, h, |w| {
+        w.try_find("result-edit-measured").is_none()
+            && w.try_find("checkin-all").is_some()
+            && w.try_find("overview-fix-measured").is_some()
+    });
+    cx.update_window(h, |_, w, cx| {
+        assert!(w.try_find("overview-retry-measured").is_none());
+        assert!(w.try_find("result-retry-measured").is_none());
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("checkin-result-measured").focused(), Some(true));
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(listener.accept().is_err());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn recovery_masked_edit_returns_focus_to_retry(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let (listener, db) = job_controls::balance_fixture(root.path());
+    let id = "session=legacy-cookie-value";
+    db.execute("PRAGMA foreign_keys = OFF", []).unwrap();
+    db.execute("UPDATE checkin_accounts SET id=?1", [id])
+        .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_services(
+        cx,
+        services(&owner, root.path()).with_checkin_loopback_fixture(),
+        1280.,
+        1200.,
+    );
+    let click = |cx: &mut TestAppContext, key: &str| click_control(cx, h, key);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    click(cx, "checkin-all");
+    click(cx, "checkin-entry-confirm");
+    deny_credentials(&listener, "7");
+    wait(cx, h, |w| w.try_find("masked-result-edit-0").is_some());
+    click(cx, "masked-result-edit-0");
+    change_session(cx, h);
+    let retry = format!("result-retry-{}", account_control_id(id));
+    wait(cx, h, |w| w.try_find(retry.clone()).is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert!(!labels(w).contains("legacy-cookie-value"));
+        assert_eq!(w.find(retry).focused(), Some(true));
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(listener.accept().is_err());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn recovery_permission_edit_returns_focus_to_account_without_retry(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let (listener, db) = job_controls::balance_fixture(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_services(
+        cx,
+        services(&owner, root.path()).with_checkin_loopback_fixture(),
+        1280.,
+        1200.,
+    );
+    let click = |cx: &mut TestAppContext, key: &str| click_control(cx, h, key);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    click(cx, "checkin-all");
+    click(cx, "checkin-entry-confirm");
+    deny_credentials(&listener, "7");
+    wait(cx, h, |w| w.try_find("overview-fix-measured").is_some());
+    db.execute(
+        "UPDATE checkin_records SET error_code='wallet_write_denied'",
+        [],
+    )
+    .unwrap();
+    click(cx, "checkin-read");
+    wait(cx, h, |w| {
+        w.try_find("overview-fix-measured")
+            .is_some_and(|r| r.label().unwrap().contains("wallet:write"))
+    });
+    click(cx, "overview-fix-measured");
+    change_session(cx, h);
+    wait(cx, h, |w| w.try_find("overview-open-measured").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert!(w.try_find("overview-retry-measured").is_none());
+        assert_eq!(w.find("overview-open-measured").focused(), Some(true));
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(listener.accept().is_err());
+    owner.shutdown();
+}
+
 fn deny_credentials(listener: &std::net::TcpListener, user: &str) {
     use std::io::Write;
     let mut request = enrollment_tests::request(

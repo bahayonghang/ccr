@@ -647,6 +647,11 @@ impl CheckinView {
             };
             let id = target.id.clone();
             let identity = account.version.identity.clone();
+            let selected = item.recovery.clone();
+            let controls = navigation::RepairControls {
+                retry: format!("result-retry-{}", account_control_id(&id)),
+                fallback: control_id("checkin-result"),
+            };
             let source = control_id(prefix);
             let control = source.clone();
             let action = Button::new(control.clone())
@@ -659,7 +664,14 @@ impl CheckinView {
                         .any(|r| r.id == id && r.version.identity == identity)
                     {
                         if edit {
-                            this.open_account_credentials(&id, &control, window, cx);
+                            this.open_credential_repair(
+                                &id,
+                                &control,
+                                selected.as_ref(),
+                                controls.clone(),
+                                window,
+                                cx,
+                            );
                         } else {
                             this.open_account_detail(&id, &control, cx);
                         }
@@ -676,6 +688,15 @@ impl CheckinView {
                     cx,
                 ));
             }
+        } else if !self.operation.busy
+            && let Some(focus) = self.receipt_focus(&control_id("checkin-result"))
+        {
+            return self
+                .origin_control(
+                    &control_id("checkin-result"),
+                    row.track_focus(focus).tab_stop(true),
+                )
+                .into_any_element();
         }
         row.into_any_element()
     }
