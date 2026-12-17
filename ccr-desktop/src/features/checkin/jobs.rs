@@ -433,7 +433,11 @@ impl CheckinView {
     }
 
     pub(super) fn job_report(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let report = self.operation.last_job.as_ref()?;
+        let report = self
+            .operation
+            .background_job
+            .as_ref()
+            .or(self.operation.last_job.as_ref())?;
         let counts = report.counts();
         let progress = progress_label(report, &counts, cx);
         let running = self.operation.busy && counts.completed < report.items.len();

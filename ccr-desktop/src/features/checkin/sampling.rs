@@ -24,11 +24,8 @@ pub(super) fn timer(services: Services, cx: &mut Context<CheckinView>) -> Task<(
                     continue;
                 }
                 Err(OperationError::Busy) => {
-                    let mut updates = services.observe_checkin();
-                    while updates.borrow_and_update().busy {
-                        if updates.changed().await.is_err() {
-                            return;
-                        }
+                    if services.wait_checkin_idle().await.is_err() {
+                        return;
                     }
                     continue;
                 }

@@ -76,18 +76,8 @@ impl Services {
             Wake::Empty(plan) => Operation::AdvanceBalancePlan(plan),
             Wake::Refresh(job) => Operation::Job(job),
         };
-        let mut changes = self.observe_checkin();
-        self.start_checkin(key.clone(), operation)?;
         // 排队成功并不表示锁内已认领周期。失败应交给计时器重试，不得直接等整个周期。
-        while changes.borrow_and_update().busy {
-            changes
-                .changed()
-                .await
-                .map_err(|_| OperationError::Interrupted)?;
-        }
-        if let Some(Err(error)) = changes.borrow().result {
-            return Err(error);
-        }
+        self.run_background_checkin(key.clone(), operation).await?;
         // 以实际落库时间计算下一次唤醒，避免慢请求导致周期不断后移。
         match self.balance_wake(key).await? {
             Wake::Wait(delay) => Ok(delay),
@@ -98,7 +88,7 @@ impl Services {
     async fn balance_wake(&self, key: RequestKey) -> Result<Wake, OperationError> {
         let now = self.checkin_operations.balance_now();
         let source = self.source.clone();
-        let mut read = self
+        let read = self
             .executor
             .read(key, move |_, _| {
                 let Some(path) = database_path(&source)? else {
@@ -134,17 +124,23 @@ impl Services {
                 Ok(Wake::Refresh(job))
             })
             .map_err(|_| OperationError::Interrupted)?;
-        while let Some(event) = read.next().await {
-            if let TaskEvent::Terminal(result) = event {
-                match result.as_ref() {
-                    Completion::Success(wake) => return Ok(wake.clone()),
-                    Completion::Failed(error) | Completion::CleanupFailed(error) => {
-                        return Err(*error);
-                    }
-                    _ => break,
+        terminal(read).await
+    }
+}
+
+pub(super) async fn terminal<T: Clone>(
+    mut read: TaskSubscription<T, OperationError>,
+) -> Result<T, OperationError> {
+    while let Some(event) = read.next().await {
+        if let TaskEvent::Terminal(result) = event {
+            match result.as_ref() {
+                Completion::Success(wake) => return Ok(wake.clone()),
+                Completion::Failed(error) | Completion::CleanupFailed(error) => {
+                    return Err(*error);
                 }
+                _ => break,
             }
         }
-        Err(OperationError::Interrupted)
     }
+    Err(OperationError::Interrupted)
 }

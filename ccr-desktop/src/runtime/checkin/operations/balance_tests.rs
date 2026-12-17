@@ -104,20 +104,63 @@ fn checkin_balance_timer_advances_an_empty_cycle_and_reports_failed_claims() {
         Some(Ok(Outcome::Saved))
     );
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    // 前台观察者直到下一轮后台任务完成后才读取最新值。
+    let mut observer = services.observe_checkin();
+    let mut next = account(site.clone());
+    next.name = "Just saved".into();
+    next.api_user = "8".into();
+    let saved = run(&services, enroll(&services, next), 4);
+    assert!(saved.created_identity.is_some());
     db.execute("UPDATE checkin_providers SET enabled=0", [])
         .unwrap();
     clock(3);
     assert_eq!(tick(), Ok(Some(Duration::from_secs(7200))));
     assert_eq!(latest(&services).balance_plan.due(), Some(now + hours(5)));
+    let retained = observer.borrow_and_update().clone();
+    assert_eq!(retained.result, Some(Ok(Outcome::Saved)));
+    assert_eq!(retained.created_account, saved.created_account);
+    assert!(retained.created_identity == saved.created_identity);
+    let paths = transfer::TransferPaths::capture(&services.source).unwrap();
+    let input = root.path().join("import.json");
+    let imported = CheckinProvider::new("Imported".into(), "https://example.invalid".into());
+    std::fs::write(
+        &input,
+        serde_json::to_vec(&ExportData::new(vec![imported], vec![])).unwrap(),
+    )
+    .unwrap();
+    let session =
+        ccr_checkin::ExportManager::preview_file_at(&input, &paths.database, &paths.crypto)
+            .unwrap();
+    let receipt = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Import {
+            session: Arc::new(session),
+            overwrite: false,
+        }),
+        5,
+    );
+    assert!(matches!(
+        receipt.extended.as_deref(),
+        Some(ExtendedReport::Imported(_))
+    ));
+    clock(5);
+    assert_eq!(tick(), Ok(Some(Duration::from_secs(7200))));
+    let retained = observer.borrow_and_update().clone();
+    assert_eq!(retained.result, Some(Ok(Outcome::Extended)));
+    assert!(Arc::ptr_eq(
+        receipt.extended.as_ref().unwrap(),
+        retained.extended.as_ref().unwrap()
+    ));
     db.execute_batch(
         "UPDATE checkin_providers SET enabled=1;
         CREATE TRIGGER refuse_claim BEFORE UPDATE OF plan ON checkin_balance_schedule
         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
     )
     .unwrap();
-    clock(5);
+    clock(7);
     assert_eq!(tick(), Err(OperationError::Storage));
-    assert_eq!(latest(&services).balance_plan.due(), Some(now + hours(5)));
+    assert_eq!(latest(&services).balance_plan.due(), Some(now + hours(7)));
+    assert_eq!(observer.borrow().result, Some(Ok(Outcome::Extended)));
     assert!(matches!(listener.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
     runtime.shutdown();
 }
@@ -224,7 +267,10 @@ fn checkin_balance_timer_uses_saved_consent_pauses_and_coordinates_with_manual_j
                 .unwrap();
         }
     });
-    assert_eq!(watch.borrow().last_job.as_ref().unwrap().items.len(), 1);
+    assert_eq!(
+        watch.borrow().background_job.as_ref().unwrap().items.len(),
+        1
+    );
     assert_eq!(latest(&services).balances.groups["USD"].remaining, 0.);
     assert_eq!(tick(), Ok(Some(Duration::from_secs(7200))));
     *services.checkin_operations.balance_at.lock().unwrap() = None;

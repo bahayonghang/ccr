@@ -275,7 +275,9 @@ fn checkin_batch_timer_reuses_the_post_checkin_sample_and_keeps_one_alert() {
             }
             _ = calls.recv() => panic!("periodic refresh repeated the post-check-in query"),
         }
-        let report = terminal(&services).await;
+        let state = services.checkin_operation_state();
+        assert!(Arc::ptr_eq(state.last_job.as_ref().unwrap(), &checkin));
+        let report = state.background_job.as_ref().unwrap();
         assert_eq!(report.items[0].status, JobStatus::Recent);
         assert_eq!(report.counts().recent, 1);
         assert_eq!(report.counts().completed, 1);

@@ -294,11 +294,11 @@ pub(super) async fn run_job(
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.last_job = Some(Arc::new(JobReport {
+        state.store_job(JobReport {
             action: job.action,
             items: items.borrow().clone(),
             stop: stop.clone(),
-        }));
+        });
         owner.updates.send_replace(Arc::new(state.clone()));
     };
     let mark_stopped = || {

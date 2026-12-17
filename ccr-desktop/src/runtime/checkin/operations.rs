@@ -147,7 +147,10 @@ pub struct ManagementSnapshot {
 pub struct OperationState {
     observations: std::collections::HashMap<String, (EnrollmentTarget, ProviderCapabilities)>,
     pub busy: bool,
+    background: bool,
+    pub foreground_revision: u64,
     pub last_job: Option<Arc<JobReport>>,
+    pub background_job: Option<Arc<JobReport>>,
     pub environment: Option<EnvironmentId>,
     pub result: Option<Result<Outcome, OperationError>>,
     pub created_account: Option<String>,
@@ -156,6 +159,15 @@ pub struct OperationState {
     pub extended: Option<Arc<ExtendedReport>>,
 }
 impl OperationState {
+    fn store_job(&mut self, report: JobReport) {
+        let slot = if self.background {
+            &mut self.background_job
+        } else {
+            &mut self.last_job
+        };
+        *slot = Some(Arc::new(report));
+    }
+
     /// Observations only apply to the exact provider revision used for the request.
     pub fn provider_status(&self, target: &EnrollmentTarget) -> ProviderCapabilities {
         self.observations
@@ -449,10 +461,14 @@ impl CheckinOperations {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.busy = false;
-        state.result = Some(result);
-        if snapshot.is_some() {
-            state.snapshot = snapshot;
+        if !state.background {
+            state.foreground_revision += 1;
+            state.result = Some(result);
+            if snapshot.is_some() {
+                state.snapshot = snapshot;
+            }
         }
+        state.background = false;
         self.updates.send_replace(Arc::new(state.clone()));
     }
 }
@@ -487,6 +503,42 @@ impl Services {
         key: RequestKey,
         operation: Operation,
     ) -> Result<(), OperationError> {
+        self.submit_checkin(key, operation, false).map(drop)
+    }
+
+    /// Wait for this background job's own terminal, even if another job starts immediately.
+    pub(crate) async fn run_background_checkin(
+        &self,
+        key: RequestKey,
+        operation: Operation,
+    ) -> Result<Outcome, OperationError> {
+        if !matches!(
+            operation,
+            Operation::Job(_) | Operation::AdvanceBalancePlan(_)
+        ) {
+            return Err(OperationError::Invalid);
+        }
+        let task = self.submit_checkin(key, operation, true)?;
+        sampling::terminal(task).await
+    }
+
+    pub(crate) async fn wait_checkin_idle(&self) -> Result<(), OperationError> {
+        let mut changes = self.observe_checkin();
+        while changes.borrow_and_update().busy {
+            changes
+                .changed()
+                .await
+                .map_err(|_| OperationError::Interrupted)?;
+        }
+        Ok(())
+    }
+
+    fn submit_checkin(
+        &self,
+        key: RequestKey,
+        operation: Operation,
+        background: bool,
+    ) -> Result<TaskSubscription<Outcome, OperationError>, OperationError> {
         if EnvironmentPolicy::Independent
             .admit(&key.environment)
             .is_err()
@@ -511,11 +563,18 @@ impl Services {
                 state.snapshot = None;
             }
             state.busy = true;
-            state.result = None;
-            state.created_account = None;
-            state.created_identity = None;
-            state.extended = None;
-            state.environment = Some(key.environment.clone());
+            state.background = background;
+            // 定时任务只占用执行权，不清除尚未被前台消费的开户、签到或导入回执。
+            if !background {
+                if matches!(operation, Operation::Job(_)) {
+                    state.background_job = None;
+                }
+                state.result = None;
+                state.created_account = None;
+                state.created_identity = None;
+                state.extended = None;
+                state.environment = Some(key.environment.clone());
+            }
             owner.updates.send_replace(Arc::new(state.clone()));
         }
         let pending = Pending {
@@ -549,7 +608,6 @@ impl Services {
                     Err(error) => Completion::Failed(error),
                 }
             })
-            .map(|_| ())
             .map_err(|_| OperationError::Interrupted)
     }
 }
@@ -815,7 +873,7 @@ async fn execute(
                 .state
                 .lock()
                 .map_err(|_| OperationError::Storage)?
-                .last_job = Some(Arc::new(report));
+                .store_job(report);
             Outcome::JobFinished
         }
         Operation::Extended(command) => {
