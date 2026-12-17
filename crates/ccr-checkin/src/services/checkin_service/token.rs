@@ -1,0 +1,283 @@
+//! Fixed New API routes for scoped personal access tokens (v1.0.0-rc.52).
+use super::*;
+use crate::{CheckinAccount, access};
+use ccr_core::Secret;
+use serde_json::Value;
+
+pub(super) enum ExecutionAuth {
+    Cookies(CookieCredentials),
+    Token(Session),
+}
+
+impl ExecutionAuth {
+    pub(super) fn has_api_user(&self) -> bool {
+        match self {
+            Self::Cookies(c) => c.has_api_user(),
+            Self::Token(_) => true,
+        }
+    }
+
+    pub(super) async fn probe(
+        &self,
+        service: &CheckinService,
+        account: &CheckinAccount,
+        site: &CheckinProvider,
+    ) -> Result<Option<UserInfoProbe>> {
+        match self {
+            Self::Cookies(c) => service.fetch_user_info_probe(site, c).await,
+            Self::Token(session) => {
+                session.profile().await?;
+                service.request_target(&account.id)?;
+                // 等待身份响应时，账户、站点或密钥都可能已经变化。
+                let current = service.token_session(account, site)?;
+                let checked = current.checked().await?;
+                Ok(Some(UserInfoProbe {
+                    checked_in_today: Some(checked),
+                    ..Default::default()
+                }))
+            }
+        }
+    }
+}
+
+impl CheckinService {
+    pub(super) fn execution_auth(
+        &self,
+        account: &CheckinAccount,
+        site: &CheckinProvider,
+    ) -> Result<ExecutionAuth> {
+        if access::uses_token(account) {
+            self.token_session(account, site).map(ExecutionAuth::Token)
+        } else {
+            credentials_for(&self.checkin_dir, account).map(ExecutionAuth::Cookies)
+        }
+    }
+
+    pub(super) fn token_session(
+        &self,
+        account: &CheckinAccount,
+        site: &CheckinProvider,
+    ) -> Result<Session> {
+        if !self
+            .pinned_account
+            .as_ref()
+            .is_some_and(|i| i.matches(account, site))
+            || self.pinned_provider.is_none()
+        {
+            return Err(CheckinServiceError::Account(
+                "Review this account before using its token".into(),
+            ));
+        }
+        let key = CryptoManager::load_existing(&self.checkin_dir).map_err(|_| key_error())?;
+        let token = access::open(&key, account, site).map_err(|e| match e {
+            crate::account_manager::AccountError::CryptoError(_) => key_error(),
+            _ => CheckinServiceError::Account("Token binding changed".into()),
+        })?;
+        self.new_api(token, &account.api_user)
+    }
+
+    /// Test an unsaved personal token against the selected profile endpoint only.
+    pub async fn test_token_enrollment(&self, token: &Secret, user: &str) -> Result<u64> {
+        self.new_api(token.clone(), user)?.profile().await?;
+        user.parse().map_err(|_| invalid())
+    }
+
+    fn new_api(&self, token: Secret, user: &str) -> Result<Session> {
+        let site = self
+            .pinned_provider
+            .as_deref()
+            .filter(|p| p.enabled && access::supported(p))
+            .ok_or_else(|| CheckinServiceError::Provider("Unsupported New API site".into()))?;
+        if !access::valid_pair(&token, user) {
+            return Err(invalid());
+        }
+        // 独立无 Cookie 客户端。只沿用显式代理，禁止重定向、自动重试和浏览器挑战处理。
+        let mut builder = provider_client_builder()
+            .no_proxy()
+            .retry(reqwest::retry::never());
+        if let Some(proxy) = self.proxy_url.as_deref() {
+            builder = builder.proxy(Proxy::all(proxy).map_err(|_| transport())?);
+        }
+        Ok(Session {
+            client: builder.build().map_err(|_| transport())?,
+            site: site.clone(),
+            token,
+            user: user.to_owned(),
+        })
+    }
+}
+
+fn key_error() -> CheckinServiceError {
+    CheckinServiceError::Crypto("Check the original device key".into())
+}
+fn transport() -> CheckinServiceError {
+    CheckinServiceError::Network("New API connection failed".into())
+}
+fn invalid() -> CheckinServiceError {
+    denied("token_invalid", "Check the personal token and site user.")
+}
+fn denied(code: &'static str, message: &str) -> CheckinServiceError {
+    CheckinServiceError::ProviderResponse {
+        code,
+        message: message.into(),
+    }
+}
+
+pub(super) struct Session {
+    client: Client,
+    site: CheckinProvider,
+    token: Secret,
+    user: String,
+}
+
+#[derive(Clone, Copy)]
+enum Route {
+    Profile,
+    Status,
+    Submit,
+}
+
+impl Route {
+    fn refused(self) -> CheckinServiceError {
+        match self {
+            Self::Profile => denied("profile_denied", "Identity denied. Check profile:read."),
+            Self::Status => denied(
+                "wallet_read_denied",
+                "Check-in status denied. Check wallet:read.",
+            ),
+            Self::Submit => denied(
+                "wallet_write_denied",
+                "Check-in denied. Check wallet:write.",
+            ),
+        }
+    }
+    fn unknown(self) -> CheckinServiceError {
+        match self {
+            Self::Submit => denied("result_unknown", "Verify the check-in before retrying."),
+            _ => denied("api_error", "No reliable site response."),
+        }
+    }
+}
+
+impl Session {
+    async fn request(
+        &self,
+        route: Route,
+        before_send: impl FnOnce() -> Result<()>,
+    ) -> Result<Value> {
+        let request = match route {
+            Route::Profile => self.client.get(self.site.user_info_url()),
+            _ if self.site.checkin_path.is_empty() => {
+                return Err(CheckinServiceError::Provider("Check-in unavailable".into()));
+            }
+            Route::Status => self.client.get(self.site.checkin_url()),
+            Route::Submit => self.client.post(self.site.checkin_url()),
+        }
+        .bearer_auth(self.token.expose())
+        .header("New-Api-User", &self.user)
+        .build()
+        .map_err(|_| invalid())?;
+        before_send()?;
+        let response = self
+            .client
+            .execute(request)
+            .await
+            .map_err(|_| transport())?;
+        let status = response.status();
+        let body = response.text().await.map_err(|_| transport())?;
+        if is_cf_challenge(status, &body) || body.to_ascii_lowercase().contains("turnstile") {
+            return Err(denied("cf_blocked", "Complete verification on the site."));
+        }
+        if is_waf_challenge(&body) {
+            return Err(denied("waf_blocked", "Complete verification on the site."));
+        }
+        if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+            return Err(if matches!(route, Route::Submit) {
+                route.unknown()
+            } else {
+                denied("temporary", "Site temporarily unavailable.")
+            });
+        }
+        if status.as_u16() == 401 {
+            return Err(invalid());
+        }
+        if status.as_u16() == 403 {
+            return Err(route.refused());
+        }
+        let json: Value = serde_json::from_str(&body).map_err(|_| route.unknown())?;
+        let signals = evidence(status, &json, false);
+        if signals == Evidence::Credentials {
+            return Err(invalid());
+        }
+        if signals == Evidence::Denied {
+            return Err(route.refused());
+        }
+        if !status.is_success()
+            || json["success"] != true
+            || signals != Evidence::Accepted
+            || !json["data"].is_object()
+        {
+            return Err(route.unknown());
+        }
+        if matches!(route, Route::Profile)
+            && (json["data"]["id"].as_u64().is_none()
+                || json["data"].get("status").is_some_and(|v| v != 1)
+                || response_user(&json).ok().flatten().as_ref() != Some(&self.user))
+        {
+            return Err(invalid());
+        }
+        Ok(json)
+    }
+
+    pub(super) async fn profile(&self) -> Result<Value> {
+        self.request(Route::Profile, || Ok(())).await
+    }
+
+    pub(super) async fn balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
+        let profile = self.profile().await?;
+        let data = &profile["data"];
+        let remaining = data["quota"]
+            .as_i64()
+            .ok_or_else(|| Route::Profile.unknown())? as f64;
+        let used = data["used_quota"]
+            .as_u64()
+            .ok_or_else(|| Route::Profile.unknown())? as f64;
+        // 上游允许自定义换算率，仅使用原始额度单位。
+        Ok(BalanceSnapshot::new(
+            account_id.into(),
+            remaining + used,
+            used,
+            remaining,
+            "quota".into(),
+        ))
+    }
+
+    async fn checked(&self) -> Result<bool> {
+        let json = self.request(Route::Status, || Ok(())).await?;
+        if json["data"]["enabled"] != true {
+            return Err(denied("api_error", "Check-in is unavailable on this site."));
+        }
+        json["data"]["stats"]["checked_in_today"]
+            .as_bool()
+            .ok_or_else(|| Route::Status.unknown())
+    }
+
+    pub(super) async fn submit(
+        &self,
+        before_post: impl FnOnce() -> Result<()>,
+    ) -> Result<CheckinSuccessOutcome> {
+        let response = self.request(Route::Submit, before_post).await?;
+        let amount = response["data"]["quota_awarded"]
+            .as_u64()
+            .ok_or_else(|| Route::Submit.unknown())?;
+        let date = response["data"]["checkin_date"]
+            .as_str()
+            .ok_or_else(|| Route::Submit.unknown())?;
+        NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| Route::Submit.unknown())?;
+        Ok(CheckinSuccessOutcome {
+            status: CheckinStatus::Success,
+            message: "Check-in confirmed.".into(),
+            reward: Some(format!("{amount} quota")),
+        })
+    }
+}

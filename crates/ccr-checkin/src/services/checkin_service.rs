@@ -23,6 +23,7 @@ use std::time::Duration;
 
 mod evidence;
 mod execution;
+mod token;
 use evidence::{Evidence, evidence, response_message, response_messages, response_user};
 #[cfg(test)]
 mod execution_tests;
@@ -1186,16 +1187,20 @@ impl CheckinService {
             ));
         }
 
-        let credentials = credentials_for(&self.checkin_dir, &account)?;
-
-        let snapshot = self
-            .do_query_balance(
+        let snapshot = if crate::access::uses_token(&account) {
+            self.token_session(&account, &provider)?
+                .balance(account_id)
+                .await?
+        } else {
+            let credentials = credentials_for(&self.checkin_dir, &account)?;
+            self.do_query_balance(
                 &provider,
                 &credentials,
                 account_id,
                 &redact_provider_feedback(&account.name),
             )
-            .await?;
+            .await?
+        };
 
         balance_manager
             .save_refresh(&snapshot, self.pinned_account.as_ref())
@@ -1647,6 +1652,11 @@ impl CheckinService {
             ));
         }
 
+        if crate::access::uses_token(&account) {
+            self.token_session(&account, &provider)?.profile().await?;
+            self.request_target(account_id)?;
+            return Ok(true);
+        }
         let credentials = credentials_for(&self.checkin_dir, &account)?;
 
         let url = provider.user_info_url();

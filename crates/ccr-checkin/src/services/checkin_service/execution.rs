@@ -165,8 +165,8 @@ impl CheckinService {
         } else {
             false
         };
-        let credentials = credentials_for(&self.checkin_dir, &account)?;
-        let probe = self.fetch_user_info_probe(&provider, &credentials).await;
+        let credentials = self.execution_auth(&account, &provider)?;
+        let probe = credentials.probe(self, &account, &provider).await;
         let submitted = self.clock.now();
         if start_at(submitted)? != start {
             return Ok(receipt(CheckinRecord::skipped(
@@ -226,32 +226,35 @@ impl CheckinService {
             .and_then(|p| p.site_user.as_deref())
             .filter(|_| !credentials.has_api_user());
         // HTTP 请求构建成功才获取写锁，事务内重验身份并持久化占位。网络等待期间不占用数据库。
-        let outcome = self
-            .do_checkin(
-                &provider,
-                &credentials,
-                site_user,
-                account_id,
-                &account.name,
-                || {
-                    accounts
-                        .begin_submission(&identity, site_user, &mut pending, start, || {
-                            let at = self.clock.now();
-                            (start_at(at).ok() == Some(start)).then_some(at.to_utc())
-                        })
-                        .map_err(|err| {
-                            match err {
-                        crate::managers::checkin::account_manager::AccountError::CryptoError(
-                            message,
-                        ) => CheckinServiceError::Crypto(message),
-                        _ => CheckinServiceError::Record(
-                            "Check-in state changed or unavailable".into(),
-                        ),
+        let mut before_post = || {
+            accounts
+                .begin_submission(&identity, site_user, &mut pending, start, || {
+                    let at = self.clock.now();
+                    (start_at(at).ok() == Some(start)).then_some(at.to_utc())
+                })
+                .map_err(|err| match err {
+                    crate::managers::checkin::account_manager::AccountError::CryptoError(
+                        message,
+                    ) => CheckinServiceError::Crypto(message),
+                    _ => {
+                        CheckinServiceError::Record("Check-in state changed or unavailable".into())
                     }
-                        })
-                },
-            )
-            .await;
+                })
+        };
+        let outcome = match &credentials {
+            token::ExecutionAuth::Cookies(cookies) => {
+                self.do_checkin(
+                    &provider,
+                    cookies,
+                    site_user,
+                    account_id,
+                    &account.name,
+                    before_post,
+                )
+                .await
+            }
+            token::ExecutionAuth::Token(session) => session.submit(&mut before_post).await,
+        };
         let mut record = match outcome {
             Ok(outcome) if outcome.status == CheckinStatus::AlreadyCheckedIn => already(),
             Ok(outcome) => {
@@ -268,9 +271,9 @@ impl CheckinService {
                 if probe.as_ref().is_some_and(|p| p.checked_in_today.is_some())
                     && start_at(self.clock.now()).ok() == Some(start)
                     && accounts.admitted_account(account_id, &identity).is_ok()
-                    && credentials_for(&self.checkin_dir, &account).is_ok()
-                    && self
-                        .fetch_user_info_probe(&provider, &credentials)
+                    && self.execution_auth(&account, &provider).is_ok()
+                    && credentials
+                        .probe(self, &account, &provider)
                         .await
                         .ok()
                         .flatten()

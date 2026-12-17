@@ -13,6 +13,7 @@ pub enum AccountChange {
 /// An opaque comparison token. Legacy clients may replace credentials without changing updated_at.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AccountVersion {
+    pub uses_token: bool,
     stored: Option<String>,
     name: String,
     profile: Option<String>,
@@ -102,6 +103,7 @@ impl std::fmt::Debug for AccountVersion {
 impl AccountVersion {
     pub fn capture(account: &CheckinAccount, provider: Option<&CheckinProvider>) -> Self {
         Self {
+            uses_token: crate::access::uses_token(account),
             stored: serde_json::to_vec(&(account, provider))
                 .ok()
                 .map(|v| content_version_token(&v)),

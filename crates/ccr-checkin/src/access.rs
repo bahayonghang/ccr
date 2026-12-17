@@ -114,3 +114,25 @@ pub(crate) fn seal(
         .map_err(|_| AccountError::CryptoError("Cannot encrypt access token".into()))?;
     Ok(format!("{TAG}{encrypted}"))
 }
+
+pub(crate) fn open(
+    key: &CryptoManager,
+    account: &CheckinAccount,
+    site: &CheckinProvider,
+) -> Result<Secret> {
+    let sealed = account
+        .cookies_json_encrypted
+        .strip_prefix(TAG)
+        .ok_or(AccountError::InvalidConfig)?;
+    let payload = key
+        .open(sealed, TAG.as_bytes())
+        .map_err(|_| AccountError::CryptoError("Device key mismatch".into()))?;
+    let (saved, token) = payload
+        .expose()
+        .split_once(':')
+        .ok_or(AccountError::InvalidConfig)?;
+    if saved != binding(account, site)? {
+        return Err(AccountError::Changed);
+    }
+    Ok(Secret::from(token))
+}
