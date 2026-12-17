@@ -1,4 +1,5 @@
 //! State-free owner for the existing explicit CDK recharge command.
+use crate::account_manager::AccountError;
 use crate::managers::checkin::builtin_providers::resolve_builtin_for_provider;
 use crate::services::cdk_service::{CdkExtraConfig, CdkService};
 use crate::{AccountManager, CheckinServiceError, ProviderManager};
@@ -118,42 +119,50 @@ pub fn update_credentials(
     account_id: &str,
     patch: &Secret,
 ) -> Result<(), String> {
+    update_credentials_checked(checkin_dir, db, account_id, patch)
+        .map_err(|error| error.to_string())
+}
+
+/// Preserve a schema change detected under the account write lock for native callers.
+pub fn update_credentials_checked(
+    checkin_dir: &Path,
+    db: DbAccess,
+    account_id: &str,
+    patch: &Secret,
+) -> Result<(), AccountError> {
     let patch: Value = serde_json::from_str(patch.expose())
-        .map_err(|_| "Invalid CDK credential object".to_string())?;
-    let fields = patch
-        .as_object()
-        .ok_or_else(|| "Expected a CDK credential object".to_string())?;
+        .map_err(|_| AccountError::InvalidPatch("Invalid CDK credential object"))?;
+    let fields = patch.as_object().ok_or(AccountError::InvalidPatch(
+        "Expected a CDK credential object",
+    ))?;
     if fields.keys().any(|key| {
         !matches!(
             key.as_str(),
             "fuli_cookies" | "b4u_cdk_cookies" | "x666_access_token"
         )
     }) {
-        return Err("Unknown CDK credential field".into());
+        return Err(AccountError::InvalidPatch("Unknown CDK credential field"));
     }
     serde_json::from_value::<CdkExtraConfig>(patch.clone())
-        .map_err(|_| "Invalid CDK credential value".to_string())?;
+        .map_err(|_| AccountError::InvalidPatch("Invalid CDK credential value"))?;
     let manager = AccountManager::with_db(checkin_dir, db);
-    use crate::account_manager::AccountError;
-    manager
-        .patch_extra_config(account_id, |existing| {
-            let mut current: Value =
-                serde_json::from_str(existing).map_err(|_| AccountError::InvalidConfig)?;
-            let current = current.as_object_mut().ok_or(AccountError::InvalidConfig)?;
-            for (key, value) in fields {
-                if value.is_null() {
-                    current.remove(key);
-                } else if let (Some(Value::Object(existing)), Value::Object(incoming)) =
-                    (current.get_mut(key), value)
-                {
-                    for (name, value) in incoming {
-                        existing.insert(name.clone(), value.clone());
-                    }
-                } else {
-                    current.insert(key.clone(), value.clone());
+    manager.patch_extra_config(account_id, |existing| {
+        let mut current: Value =
+            serde_json::from_str(existing).map_err(|_| AccountError::InvalidConfig)?;
+        let current = current.as_object_mut().ok_or(AccountError::InvalidConfig)?;
+        for (key, value) in fields {
+            if value.is_null() {
+                current.remove(key);
+            } else if let (Some(Value::Object(existing)), Value::Object(incoming)) =
+                (current.get_mut(key), value)
+            {
+                for (name, value) in incoming {
+                    existing.insert(name.clone(), value.clone());
                 }
+            } else {
+                current.insert(key.clone(), value.clone());
             }
-            serde_json::to_string(current).map_err(|_| AccountError::InvalidConfig)
-        })
-        .map_err(|e| e.to_string())
+        }
+        serde_json::to_string(current).map_err(|_| AccountError::InvalidConfig)
+    })
 }

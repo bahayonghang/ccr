@@ -22,12 +22,16 @@ pub enum AccountError {
     Changed,
     #[error("Invalid stored account configuration")]
     InvalidConfig,
+    #[error("{0}")]
+    InvalidPatch(&'static str),
     #[error("Provider not found: {0}")]
     ProviderNotFound(String),
     #[error("The selected provider has changed")]
     ProviderChanged,
     #[error("Database error: {0}")]
     Database(#[from] DbError),
+    #[error(transparent)]
+    Compatibility(#[from] database::checkin_compat::CompatibilityError),
     #[error("Encryption error: {0}")]
     CryptoError(String),
     #[error("Cannot save device key. Check free space and directory permissions.")]
@@ -74,24 +78,6 @@ impl AccountManager {
             checkin_dir: checkin_dir.to_path_buf(),
             db,
         }
-    }
-
-    // 先取得 SQLite 写锁，再检查当前行和密钥。失败时丢弃事务，禁止在闭包里再次借池。
-    fn with_writer<T>(
-        &self,
-        write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
-    ) -> Result<T> {
-        self.db.with_connection(|conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            let result = write(&tx);
-            if result.is_ok() {
-                tx.commit()?;
-            }
-            Ok(result)
-        })?
     }
 
     /// 获取所有账号 (列表路径不解密 Cookies，掩码为占位符)
@@ -222,7 +208,7 @@ impl AccountManager {
         request: CreateAccountRequest,
         matches: impl FnOnce(&CheckinProvider) -> bool,
     ) -> Result<CheckinAccount> {
-        self.with_writer(|tx| {
+        super::with_writer(&self.db, |tx| {
             let provider = checkin_repo::get_provider_by_id(tx, &request.provider_id)?
                 .ok_or_else(|| AccountError::ProviderNotFound(request.provider_id.clone()))?;
             if !matches(&provider) {
@@ -326,7 +312,7 @@ impl AccountManager {
         id: &str,
         change: impl FnOnce(&rusqlite::Transaction<'_>, &mut CheckinAccount) -> Result<()>,
     ) -> Result<CheckinAccount> {
-        self.with_writer(|tx| {
+        super::with_writer(&self.db, |tx| {
             let mut account = checkin_repo::get_account_by_id(tx, id)?
                 .ok_or_else(|| AccountError::NotFound(id.to_owned()))?;
             change(tx, &mut account)?;
@@ -370,18 +356,14 @@ impl AccountManager {
 
     /// 删除账号
     pub fn delete(&self, id: &str) -> Result<()> {
-        let deleted = self.db.transaction(|transaction| {
-            let deleted = checkin_repo::delete_account(transaction, id)?;
-            if deleted {
-                checkin_repo::delete_records_by_account(transaction, id)?;
-                checkin_repo::delete_balances_by_account(transaction, id)?;
+        super::with_writer(&self.db, |transaction| {
+            if !checkin_repo::delete_account(transaction, id)? {
+                return Err(AccountError::NotFound(id.to_string()));
             }
-            Ok(deleted)
+            checkin_repo::delete_records_by_account(transaction, id)?;
+            checkin_repo::delete_balances_by_account(transaction, id)?;
+            Ok(())
         })?;
-
-        if !deleted {
-            return Err(AccountError::NotFound(id.to_string()));
-        }
 
         tracing::info!("Deleted account: {}", id);
         Ok(())
@@ -421,7 +403,7 @@ impl AccountManager {
         skipped: &mut usize,
     ) -> Result<()> {
         for account in accounts_to_import {
-            if self.with_writer(|tx| Self::import_one(tx, account, overwrite))? {
+            if super::with_writer(&self.db, |tx| Self::import_one(tx, account, overwrite))? {
                 *imported += 1;
             } else {
                 *skipped += 1;

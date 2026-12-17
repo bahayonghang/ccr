@@ -13,7 +13,9 @@ pub use jobs::{
 #[path = "extended.rs"]
 mod extended;
 use ccr_app::runtime::Completion;
+use ccr_checkin::account_manager::AccountError;
 use ccr_checkin::builtin_providers::get_builtin_provider_by_id;
+use ccr_checkin::provider_manager::ProviderError;
 use ccr_checkin::{AccountManager, CheckinService, ProviderManager};
 use ccr_db::{
     database::{self, DbAccess},
@@ -563,7 +565,6 @@ fn update_account(
     request: UpdateAccountRequest,
     expected_revision: Option<String>,
 ) -> Result<Outcome, OperationError> {
-    use ccr_checkin::account_manager::AccountError;
     if request.name.as_deref().is_some_and(|s| s.trim().is_empty()) {
         return Err(OperationError::Invalid);
     }
@@ -583,6 +584,7 @@ fn update_account(
             None => manager.update(id, request),
         }
         .map_err(|error| match error {
+            AccountError::Compatibility(error) => error.into(),
             AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
             AccountError::NotFound(_) | AccountError::Changed => OperationError::TargetsChanged,
             _ => OperationError::Storage,
@@ -591,11 +593,10 @@ fn update_account(
     Ok(Outcome::Saved)
 }
 
-fn provider_add_error(error: ccr_checkin::provider_manager::ProviderError) -> OperationError {
+fn provider_add_error(error: ProviderError) -> OperationError {
     match error {
-        ccr_checkin::provider_manager::ProviderError::AlreadyExists(_) => {
-            OperationError::DuplicateProvider
-        }
+        ProviderError::Compatibility(error) => error.into(),
+        ProviderError::AlreadyExists(_) => OperationError::DuplicateProvider,
         _ => OperationError::Storage,
     }
 }
@@ -646,12 +647,15 @@ async fn execute(
             )?;
             providers
                 .update(&id, request)
-                .map_err(|_| OperationError::Invalid)?;
+                .map_err(|error| match error {
+                    ProviderError::Compatibility(error) => error.into(),
+                    _ => OperationError::Invalid,
+                })?;
             Outcome::Saved
         }
         Operation::DeleteProvider(id) => {
-            use ccr_checkin::provider_manager::ProviderError;
             providers.delete(&id, false).map_err(|error| match error {
+                ProviderError::Compatibility(error) => error.into(),
                 ProviderError::HasAccounts(_) => OperationError::ProviderInUse,
                 _ => OperationError::Storage,
             })?;
@@ -659,10 +663,10 @@ async fn execute(
         }
         Operation::AddAccount(request, target) => {
             let account = storage.scoped(|| {
-                use ccr_checkin::account_manager::AccountError;
                 accounts
                     .create_checked(request, |p| EnrollmentTarget::capture(p) == target)
                     .map_err(|error| match error {
+                        AccountError::Compatibility(error) => error.into(),
                         AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
                         AccountError::ProviderNotFound(_) => OperationError::Invalid,
                         AccountError::ProviderChanged => OperationError::TargetsChanged,
@@ -681,7 +685,10 @@ async fn execute(
             update_account(storage, &id, request, Some(revision))?
         }
         Operation::DeleteAccount(id) => {
-            accounts.delete(&id).map_err(|_| OperationError::Storage)?;
+            accounts.delete(&id).map_err(|error| match error {
+                AccountError::Compatibility(error) => error.into(),
+                _ => OperationError::Storage,
+            })?;
             Outcome::Deleted
         }
         operation @ (Operation::Checkin(_) | Operation::Balance(_)) => {

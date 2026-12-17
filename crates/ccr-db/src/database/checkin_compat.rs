@@ -186,8 +186,8 @@ pub fn publish_initial_schema(path: &Path) -> Result<(), CompatibilityError> {
         })
 }
 
-/// Recheck the current schema after acquiring the import writer, before backup or mutation.
-pub fn validate_import_writer(tx: &rusqlite::Transaction<'_>) -> Result<(), CompatibilityError> {
+/// Recheck the current schema under the write lock, before key creation, backup or mutation.
+pub fn validate_writer(tx: &rusqlite::Transaction<'_>) -> Result<(), CompatibilityError> {
     if !missing_columns(tx, false)?.is_empty() {
         return Err(CompatibilityError::Incompatible);
     }

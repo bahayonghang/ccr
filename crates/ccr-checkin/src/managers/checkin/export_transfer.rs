@@ -519,7 +519,7 @@ impl ExportManager {
         {
             return Err(ExportError::Conflict);
         }
-        database::checkin_compat::validate_import_writer(&tx)?;
+        database::checkin_compat::validate_writer(&tx)?;
         let providers = checkin_repo::get_all_providers(&tx)?;
         let accounts = checkin_repo::get_all_accounts(&tx)?;
         if row_version(&providers, &accounts)? != expected {

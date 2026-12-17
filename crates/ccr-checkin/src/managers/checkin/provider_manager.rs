@@ -17,11 +17,19 @@ pub enum ProviderError {
     AlreadyExists(String),
     #[error("Database error: {0}")]
     Database(#[from] DbError),
+    #[error(transparent)]
+    Compatibility(#[from] database::checkin_compat::CompatibilityError),
     #[error("Cannot delete provider with associated accounts: {0}")]
     HasAccounts(String),
 }
 
 pub type Result<T> = std::result::Result<T, ProviderError>;
+
+impl From<rusqlite::Error> for ProviderError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(error.into())
+    }
+}
 
 /// 提供商管理器
 /// 使用 SQLite 统一存储
@@ -75,36 +83,32 @@ impl ProviderManager {
         use super::builtin_providers::{CatalogBinding, normalized_base_url};
         let binding = CatalogBinding::inspect(provider);
         let address = normalized_base_url(&provider.base_url);
-        self.db.with_connection(|conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            if checkin_repo::get_all_providers(&tx)?.iter().any(|row| {
+        super::with_writer(&self.db, |tx| {
+            if checkin_repo::get_all_providers(tx)?.iter().any(|row| {
                 row.id == provider.id
                     || row.name == provider.name
                     || (address.is_some() && normalized_base_url(&row.base_url) == address)
                     || binding.overlaps(&CatalogBinding::inspect(row))
             }) {
-                return Ok(Err(ProviderError::AlreadyExists(provider.id.clone())));
+                return Err(ProviderError::AlreadyExists(provider.id.clone()));
             }
-            checkin_repo::insert_provider(&tx, provider)?;
-            tx.commit()?;
-            Ok(Ok(()))
-        })?
+            checkin_repo::insert_provider(tx, provider)?;
+            Ok(())
+        })
     }
 
     /// 创建提供商
     pub fn create(&self, request: CreateProviderRequest) -> Result<CheckinProvider> {
-        // 检查名称是否已存在
-        let existing = self.db.with_connection(checkin_repo::get_all_providers)?;
-        if existing.iter().any(|p| p.name == request.name) {
-            return Err(ProviderError::AlreadyExists(request.name));
-        }
-
-        let provider = request.into_provider();
-        self.db
-            .with_connection(|conn| checkin_repo::insert_provider(conn, &provider))?;
+        let provider = super::with_writer(&self.db, |tx| {
+            // 保持旧客户端仅按名称判重的创建规则。
+            let existing = checkin_repo::get_all_providers(tx)?;
+            if existing.iter().any(|p| p.name == request.name) {
+                return Err(ProviderError::AlreadyExists(request.name));
+            }
+            let provider = request.into_provider();
+            checkin_repo::insert_provider(tx, &provider)?;
+            Ok(provider)
+        })?;
 
         tracing::info!("Created provider: {} ({})", provider.name, provider.id);
         Ok(provider)
@@ -113,20 +117,16 @@ impl ProviderManager {
     /// 更新提供商
     pub fn update(&self, id: &str, request: UpdateProviderRequest) -> Result<CheckinProvider> {
         // 取得写锁后再读整行，保留其他客户端刚提交的地址和启停状态。
-        let provider = self.db.with_connection(|conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            let Some(mut provider) = checkin_repo::get_provider_by_id(&tx, id)? else {
-                return Ok(Err(ProviderError::NotFound(id.to_owned())));
+        let provider = super::with_writer(&self.db, |tx| {
+            let Some(mut provider) = checkin_repo::get_provider_by_id(tx, id)? else {
+                return Err(ProviderError::NotFound(id.to_owned()));
             };
 
             // 检查新名称是否与其他提供商冲突
             if let Some(ref new_name) = request.name {
-                let existing = checkin_repo::get_all_providers(&tx)?;
+                let existing = checkin_repo::get_all_providers(tx)?;
                 if existing.iter().any(|p| p.id != id && &p.name == new_name) {
-                    return Ok(Err(ProviderError::AlreadyExists(new_name.clone())));
+                    return Err(ProviderError::AlreadyExists(new_name.clone()));
                 }
             }
 
@@ -157,12 +157,11 @@ impl ProviderManager {
             }
             provider.updated_at = Some(Utc::now());
 
-            if !checkin_repo::update_provider(&tx, &provider)? {
-                return Ok(Err(ProviderError::NotFound(id.to_owned())));
+            if !checkin_repo::update_provider(tx, &provider)? {
+                return Err(ProviderError::NotFound(id.to_owned()));
             }
-            tx.commit()?;
-            Ok(Ok(provider))
-        })??;
+            Ok(provider)
+        })?;
 
         tracing::info!("Updated provider: {} ({})", provider.name, provider.id);
         Ok(provider)
@@ -174,24 +173,15 @@ impl ProviderManager {
             return Err(ProviderError::HasAccounts(id.to_string()));
         }
 
-        let deleted = self.db.with_connection(|conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            if checkin_repo::provider_has_accounts(&tx, id)? {
-                return Ok(None);
+        super::with_writer(&self.db, |tx| {
+            if checkin_repo::provider_has_accounts(tx, id)? {
+                return Err(ProviderError::HasAccounts(id.to_owned()));
             }
-            let deleted = checkin_repo::delete_provider(&tx, id)?;
-            tx.commit()?;
-            Ok(Some(deleted))
+            if !checkin_repo::delete_provider(tx, id)? {
+                return Err(ProviderError::NotFound(id.to_string()));
+            }
+            Ok(())
         })?;
-        let Some(deleted) = deleted else {
-            return Err(ProviderError::HasAccounts(id.to_owned()));
-        };
-        if !deleted {
-            return Err(ProviderError::NotFound(id.to_string()));
-        }
 
         tracing::info!("Deleted provider: {}", id);
         Ok(())

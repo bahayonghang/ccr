@@ -249,6 +249,80 @@ fn first_account_key_directory_failure_is_storage_not_a_request_to_restore() {
     assert!(storage.accounts().load_all().unwrap().is_empty());
 }
 
+fn advance_schema(root: &Path) -> Connection {
+    let other = Connection::open(root.join("checkin.db")).unwrap();
+    other
+        .execute_batch(
+            "INSERT INTO migrations(version,name,applied_at) VALUES(999,'future','2026-01-01')",
+        )
+        .unwrap();
+    other
+}
+
+#[tokio::test]
+async fn future_marker_after_admission_blocks_first_enrollment_before_key_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let storage = owner.storage(&source).unwrap();
+    let site = storage
+        .providers()
+        .create(provider("https://fixture.invalid"))
+        .unwrap();
+    let enrollment =
+        Operation::AddAccount(account(site.id.clone()), EnrollmentTarget::capture(&site));
+    let _other = advance_schema(root.path());
+    let result = execute(&storage, &source, &owner, enrollment).await;
+    assert_eq!(result, Err(OperationError::Incompatible));
+    assert!(!storage.crypto.join("crypto.key").exists());
+    assert!(storage.accounts().load_all().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn future_marker_after_admission_rejects_management_changes_without_writes() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let storage = owner.storage(&source).unwrap();
+    let other = advance_schema(root.path());
+    let version = || {
+        other
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    let commands = [
+        Operation::AddProvider(provider("https://another.invalid")),
+        Operation::AddBuiltin("builtin-anyrouter".into()),
+        Operation::UpdateProvider(
+            "p".into(),
+            serde_json::from_str(r#"{"name":"changed"}"#).unwrap(),
+        ),
+        Operation::DeleteProvider("p".into()),
+        rename("changed"),
+        Operation::Extended(ExtendedCommand::CdkCredentials {
+            account: "a".into(),
+            patch: Secret::from(r#"{"x666_access_token":"fixture"}"#),
+        }),
+        Operation::Extended(ExtendedCommand::WafSave {
+            provider: "p".into(),
+            cookies: Secret::from(r#"{"cookie":"fixture"}"#),
+        }),
+        Operation::Extended(ExtendedCommand::WafDelete("p".into())),
+        Operation::Extended(ExtendedCommand::Delete(vec!["a".into()])),
+        Operation::DeleteAccount("a".into()),
+    ];
+    for (index, command) in commands.into_iter().enumerate() {
+        assert_eq!(
+            execute(&storage, &source, &owner, command).await,
+            Err(OperationError::Incompatible),
+            "management command {index}",
+        );
+    }
+    assert_eq!(version(), before);
+}
+
 #[test]
 fn key_failure_after_import_backup_preserves_receipt_and_recovery_action() {
     let root = tempfile::tempdir().unwrap();

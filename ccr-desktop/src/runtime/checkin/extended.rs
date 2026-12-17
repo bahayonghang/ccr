@@ -7,6 +7,13 @@ use ccr_checkin::{ExportManager, WafCookieManager};
 use ccr_core::Secret;
 pub use inspection::{InspectionCommand, InspectionReport};
 
+fn waf_write_error(error: ccr_checkin::waf_cookie_manager::WafCookieError) -> OperationError {
+    match error {
+        ccr_checkin::waf_cookie_manager::WafCookieError::Compatibility(error) => error.into(),
+        _ => OperationError::Storage,
+    }
+}
+
 pub enum ExtendedCommand {
     Inspect(InspectionCommand),
     Checkin(Vec<String>),
@@ -109,6 +116,7 @@ pub(super) async fn execute_extended(
                     .unwrap_or_else(|| redact_log_text(&id));
                 match accounts.delete(&id) {
                     Ok(()) => completed.push(label),
+                    Err(AccountError::Compatibility(error)) => return Err(error.into()),
                     Err(_) => failed.push(label),
                 }
             }
@@ -137,14 +145,14 @@ pub(super) async fn execute_extended(
             };
             WafCookieManager::with_db(storage.db.clone())
                 .save(&provider, values)
-                .map_err(|_| OperationError::Storage)?;
+                .map_err(waf_write_error)?;
             Ok(ExtendedReport::WafSaved)
         }
         ExtendedCommand::WafDelete(id) => {
             providers.get(&id).map_err(|_| OperationError::Invalid)?;
             WafCookieManager::with_db(storage.db.clone())
                 .delete(&id)
-                .map_err(|_| OperationError::Storage)?;
+                .map_err(waf_write_error)?;
             Ok(ExtendedReport::WafSaved)
         }
         ExtendedCommand::Export(path) => {
@@ -168,13 +176,16 @@ pub(super) async fn execute_extended(
         }
         ExtendedCommand::CdkCredentials { account, patch } => {
             storage.scoped(|| {
-                ccr_checkin::services::cdk_recharge::update_credentials(
+                ccr_checkin::services::cdk_recharge::update_credentials_checked(
                     &storage.crypto,
                     storage.db.clone(),
                     &account,
                     &patch,
                 )
-                .map_err(|_| OperationError::Invalid)
+                .map_err(|error| match error {
+                    AccountError::Compatibility(error) => error.into(),
+                    _ => OperationError::Invalid,
+                })
             })?;
             Ok(ExtendedReport::CdkSaved { account })
         }
