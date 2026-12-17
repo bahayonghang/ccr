@@ -255,6 +255,11 @@ impl CheckinView {
                 item.skip_reason.as_deref(),
                 item.message.as_deref(),
                 item.admission_error
+                    .or_else(|| {
+                        (item.error_code.as_deref() == Some("crypto_error")).then_some(
+                            crate::runtime::checkin::OperationError::CryptoKeyUnavailable,
+                        )
+                    })
                     .map(|error| operations::error(cx, error)),
             ]
             .into_iter()

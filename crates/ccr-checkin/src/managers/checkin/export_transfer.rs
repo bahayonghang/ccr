@@ -1,8 +1,36 @@
 //! Native file transfer keeps the legacy schema and captured database/crypto owner.
 use super::*;
 use ccr_core::core::guarded_write;
+use ccr_db::{core::error::DbError, database::checkin_compat::CompatibilityError};
 use std::io::Write;
 use std::sync::Arc;
+
+impl From<rusqlite::Error> for ExportError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Target(error.into())
+    }
+}
+
+// 同一写锁覆盖备份和全部写入。每行单独保存点，失败时只提交此前已成功的行。
+fn import_rows<T>(
+    tx: &mut rusqlite::Transaction<'_>,
+    rows: Vec<T>,
+    imported: &mut usize,
+    skipped: &mut usize,
+    mut write: impl FnMut(&rusqlite::Connection, T) -> Result<bool>,
+) -> Result<()> {
+    for row in rows {
+        let savepoint = tx.savepoint()?;
+        let changed = write(&savepoint, row)?;
+        savepoint.commit()?;
+        if changed {
+            *imported += 1;
+        } else {
+            *skipped += 1;
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug)]
 pub struct ImportReceipt {
@@ -45,16 +73,21 @@ impl ImportSession {
         })
     }
 
-    fn validated_source(
-        &self,
-        root: &Path,
-        existing_accounts: &[CheckinAccount],
-    ) -> Result<(ExportData, Option<CryptoManager>)> {
+    fn reviewed_bytes(&self) -> Result<Vec<u8>> {
         safe_file(&self.path)?;
         let bytes = read_source(&self.path).map_err(|_| ExportError::Conflict)?;
         if guarded_write::content_version_token(&bytes) != self.version {
             return Err(ExportError::Conflict);
         }
+        Ok(bytes)
+    }
+
+    fn validated_source(
+        &self,
+        root: &Path,
+        existing_accounts: &[CheckinAccount],
+    ) -> Result<(ExportData, Option<CryptoManager>)> {
+        let bytes = self.reviewed_bytes()?;
         let data = serde_json::from_slice(&bytes)
             .map_err(|_| ExportError::ImportFailed("Invalid configuration document".into()))?;
         ExportManager::validated_native_data(root, &data, existing_accounts)
@@ -70,13 +103,26 @@ impl ImportSession {
 }
 fn read_rows(
     conn: &rusqlite::Connection,
-) -> rusqlite::Result<(Vec<CheckinProvider>, Vec<CheckinAccount>)> {
+) -> std::result::Result<
+    (Vec<CheckinProvider>, Vec<CheckinAccount>),
+    database::checkin_compat::CompatibilityError,
+> {
     use ccr_db::database::repositories::checkin_repo;
     let tx = conn.unchecked_transaction()?;
+    if tx.is_readonly("main")? {
+        database::checkin_compat::prepare_reader(&tx)?;
+    }
     let providers = checkin_repo::get_all_providers(&tx)?;
     let accounts = checkin_repo::get_all_accounts(&tx)?;
     tx.commit()?;
     Ok((providers, accounts))
+}
+
+fn read_target(path: &Path) -> Result<(Vec<CheckinProvider>, Vec<CheckinAccount>)> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(database::checkin_compat::CompatibilityError::from)?;
+    Ok(read_rows(&conn)?)
 }
 
 /// Map foreign IDs to the reviewed local provider before importing associated accounts.
@@ -125,33 +171,25 @@ fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result
 }
 
 fn publish_initial_schema(database: &Path) -> Result<()> {
-    let parent = database.parent().ok_or(ExportError::Conflict)?;
-    std::fs::create_dir_all(parent).map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-    // Publish a readable first schema atomically. A failed later pool initialization
-    // can be reviewed and retried without deleting another client's database.
-    let staged = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|e| ExportError::ImportFailed(e.to_string()))?
-        .into_temp_path();
-    {
-        let conn = rusqlite::Connection::open(&staged)
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-        database::migrations::run_initial_migration(&conn)
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-    }
-    staged.persist_noclobber(database).map_err(|e| {
-        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
-            ExportError::Conflict
-        } else {
-            ExportError::ImportFailed(e.to_string())
-        }
+    database::checkin_compat::publish_initial_schema(database).map_err(|error| match error {
+        database::checkin_compat::CompatibilityError::Conflict => ExportError::Conflict,
+        error => error.into(),
     })?;
     Ok(())
 }
 
 fn row_version(providers: &[CheckinProvider], accounts: &[CheckinAccount]) -> Result<String> {
     let value = serde_json::to_vec(&(providers, accounts))
-        .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+        .map_err(|error| CompatibilityError::Storage(error.into()))?;
     Ok(guarded_write::content_version_token(&value))
+}
+
+fn safe_target(path: &Path) -> std::result::Result<(), DbError> {
+    safe_file(path).map_err(|_| DbError::Io("Unsupported destination path".into()))
+}
+
+fn target_io(error: std::io::Error) -> CompatibilityError {
+    CompatibilityError::Storage(error.into())
 }
 
 fn safe_file(path: &Path) -> Result<()> {
@@ -232,21 +270,15 @@ fn reject_unknown(raw: &serde_json::Value, known: &serde_json::Value) -> Result<
     Ok(())
 }
 impl ExportManager {
-    // Native admission validates every credential before the first database mutation.
-    // Pass plaintext Secret values to legacy import only after validation, so its
-    // historical foreign-key fallback can never replace a valid account with {}.
+    // 原生导入逐个验证凭据，不走旧端异机导入的重授权回退。
     fn validated_native_data(
         root: &Path,
         source: &ExportData,
         existing_accounts: &[CheckinAccount],
     ) -> Result<(ExportData, Option<CryptoManager>)> {
         let crypto = if !existing_accounts.is_empty() {
-            let key = CryptoManager::load_existing(root)
+            let key = crate::account_manager::verified_key(root, existing_accounts)
                 .map_err(|_| ExportError::ExistingKeyUnavailable)?;
-            for account in existing_accounts {
-                key.decrypt(&account.cookies_json_encrypted)
-                    .map_err(|_| ExportError::ExistingKeyUnavailable)?;
-            }
             Some(key)
         } else if source
             .accounts
@@ -286,21 +318,25 @@ impl ExportManager {
         Ok((data, crypto))
     }
 
-    pub fn export_file(&self, path: &Path) -> Result<()> {
-        let (providers, accounts) = self
+    fn current_rows(&self) -> Result<(Vec<CheckinProvider>, Vec<CheckinAccount>)> {
+        Ok(self
             .db
-            .with_connection(read_rows)
-            .map_err(|e| ExportError::ExportFailed(e.to_string()))?;
+            .with_connection(|conn| Ok(read_rows(conn)))
+            .map_err(CompatibilityError::from)??)
+    }
+
+    pub fn export_file(&self, path: &Path) -> Result<()> {
+        let (providers, accounts) = self.current_rows()?;
         let crypto = if accounts.is_empty() {
             CryptoManager::new(&self.checkin_dir)
                 .map_err(|e| ExportError::CryptoError(e.to_string()))?
         } else {
-            CryptoManager::load_existing(&self.checkin_dir)
+            crate::account_manager::verified_key(&self.checkin_dir, &accounts)
                 .map_err(|_| ExportError::ExistingKeyUnavailable)?
         };
         let data = ExportData::new(
             providers,
-            Self::encode_accounts(&accounts, &ExportOptions::default(), &crypto)?,
+            Self::encode_accounts(&accounts, &ExportOptions::default(), Some(&crypto))?,
         );
         let bytes = serde_json::to_vec_pretty(&data)
             .map_err(|e| ExportError::ExportFailed(e.to_string()))?;
@@ -351,27 +387,22 @@ impl ExportManager {
 
     /// Preview against the captured destination without acquiring a write pool or migrating.
     pub fn preview_file_at(path: &Path, database: &Path, root: &Path) -> Result<ImportSession> {
-        safe_file(database)?;
-        safe_file(root)?;
+        safe_target(database).map_err(CompatibilityError::from)?;
+        safe_target(root).map_err(CompatibilityError::from)?;
         let (mut data, version) = Self::read_import(path)?;
         let (providers, accounts, database_version) = match std::fs::metadata(database) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (vec![], vec![], None),
             Ok(meta) if meta.is_file() => {
-                let conn = rusqlite::Connection::open_with_flags(
-                    database,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )
-                .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-                let (providers, accounts) =
-                    read_rows(&conn).map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+                let (providers, accounts) = read_target(database)?;
                 let version = row_version(&providers, &accounts)?;
                 (providers, accounts, Some(version))
             }
-            _ => {
-                return Err(ExportError::ImportFailed(
-                    "Cannot read target database".into(),
-                ));
+            Ok(_) => {
+                return Err(
+                    CompatibilityError::Storage(DbError::Io("Not a database file".into())).into(),
+                );
             }
+            Err(error) => return Err(target_io(error).into()),
         };
         Self::validated_native_data(root, &data, &accounts)?;
         bind_providers(&mut data, &providers)?;
@@ -388,10 +419,7 @@ impl ExportManager {
 
     pub fn preview_file(&self, path: &Path) -> Result<ImportSession> {
         let (mut data, version) = Self::read_import(path)?;
-        let (providers, accounts) = self
-            .db
-            .with_connection(read_rows)
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+        let (providers, accounts) = self.current_rows()?;
         Self::validated_native_data(&self.checkin_dir, &data, &accounts)?;
         bind_providers(&mut data, &providers)?;
         let preview = Self::preview_against(&data, &providers, &accounts);
@@ -415,11 +443,9 @@ impl ExportManager {
         if session.database_path.as_deref() != Some(database) || session.root != root {
             return Err(ExportError::Conflict);
         }
-        safe_file(database)?;
-        safe_file(root)?;
-        let missing = !database
-            .try_exists()
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+        safe_target(database).map_err(CompatibilityError::from)?;
+        safe_target(root).map_err(CompatibilityError::from)?;
+        let missing = !database.try_exists().map_err(target_io)?;
         if missing != session.target_missing() {
             return Err(ExportError::Conflict);
         }
@@ -428,13 +454,7 @@ impl ExportManager {
             publish_initial_schema(database)?;
             row_version(&[], &[])?
         } else {
-            let conn = rusqlite::Connection::open_with_flags(
-                database,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-            let (providers, accounts) =
-                read_rows(&conn).map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+            let (providers, accounts) = read_target(database)?;
             session.validated_source(root, &accounts)?;
             let revision = row_version(&providers, &accounts)?;
             if Some(&revision) != session.database_version.as_ref() {
@@ -442,19 +462,7 @@ impl ExportManager {
             }
             revision
         };
-        let manager = Self::with_db(root, open()?);
-        let (opened, (providers, accounts)) = manager
-            .db
-            .with_connection(|conn| Ok((conn.path().map(PathBuf::from), read_rows(conn)?)))
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-        if opened.and_then(|p| p.canonicalize().ok())
-            != Some(database.canonicalize().map_err(|_| ExportError::Conflict)?)
-            || row_version(&providers, &accounts)? != expected
-        {
-            return Err(ExportError::Conflict);
-        }
-        let (validated, key) = session.validated_source(root, &accounts)?;
-        manager.apply_validated(validated, key.as_ref(), overwrite)
+        Self::with_db(root, open()?).apply_reviewed(session, &expected, overwrite)
     }
 
     pub fn import_preview(
@@ -465,64 +473,131 @@ impl ExportManager {
         if session.database_path.is_some() || session.root != self.checkin_dir {
             return Err(ExportError::Conflict);
         }
-        let (providers, accounts) = self
-            .db
-            .with_connection(read_rows)
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-        if Some(row_version(&providers, &accounts)?) != session.database_version {
-            return Err(ExportError::Conflict);
-        }
-        let (validated, key) = session.validated_source(&self.checkin_dir, &accounts)?;
-        Ok(self
-            .apply_validated(validated, key.as_ref(), overwrite)?
-            .counts)
+        let expected = session
+            .database_version
+            .as_deref()
+            .ok_or(ExportError::Conflict)?;
+        Ok(self.apply_reviewed(session, expected, overwrite)?.counts)
     }
 
-    fn apply_validated(
+    fn apply_reviewed(
         &self,
-        mut validated: ExportData,
-        key: Option<&CryptoManager>,
+        session: &ImportSession,
+        expected: &str,
         overwrite: bool,
     ) -> Result<ImportReceipt> {
-        let providers = ProviderManager::with_db(self.db.clone())
-            .load_all()
-            .map_err(|e| ExportError::ProviderError(e.to_string()))?;
-        bind_providers(&mut validated, &providers)?;
-        let backups = self.checkin_dir.join("backups");
-        safe_file(&backups)?;
-        std::fs::create_dir_all(&backups).map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-        let backup_file = format!("pre-import-{}.db", uuid::Uuid::new_v4());
-        let backup = backups.join(&backup_file);
         self.db
             .with_connection(|conn| {
-                Ok(ccr_db::database::backup::create_verified_backup(
-                    conn, &backup,
+                let tx = rusqlite::Transaction::new_unchecked(
+                    conn,
+                    rusqlite::TransactionBehavior::Immediate,
+                )?;
+                Ok(self.apply_locked(
+                    tx,
+                    session,
+                    expected,
+                    overwrite,
+                    database::backup::create_verified_backup,
                 ))
             })
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+            .map_err(CompatibilityError::from)?
+    }
+
+    fn apply_locked(
+        &self,
+        mut tx: rusqlite::Transaction<'_>,
+        session: &ImportSession,
+        expected: &str,
+        overwrite: bool,
+        create_backup: impl FnOnce(&rusqlite::Connection, &Path) -> std::result::Result<(), DbError>,
+    ) -> Result<ImportReceipt> {
+        use ccr_db::database::repositories::checkin_repo;
+        let path = PathBuf::from(tx.path().ok_or(ExportError::Conflict)?);
+        if let Some(database) = &session.database_path
+            && path.canonicalize().map_err(target_io)?
+                != database.canonicalize().map_err(target_io)?
+        {
+            return Err(ExportError::Conflict);
+        }
+        database::checkin_compat::validate_writer(&tx)?;
+        let providers = checkin_repo::get_all_providers(&tx)?;
+        let accounts = checkin_repo::get_all_accounts(&tx)?;
+        if row_version(&providers, &accounts)? != expected {
+            return Err(ExportError::Conflict);
+        }
+        let (mut validated, key) = session.validated_source(&self.checkin_dir, &accounts)?;
+        bind_providers(&mut validated, &providers)?;
+        let backups = self.checkin_dir.join("backups");
+        safe_target(&backups).map_err(CompatibilityError::BackupFailed)?;
+        std::fs::create_dir_all(&backups)
+            .map_err(|error| CompatibilityError::BackupFailed(error.into()))?;
+        let backup_file = format!("pre-import-{}.db", uuid::Uuid::new_v4());
+        let backup = backups.join(&backup_file);
+        // VACUUM INTO 需要独立读连接，写事务尚未改动目标库。
+        let reader =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| CompatibilityError::BackupFailed(error.into()))?;
+        create_backup(&reader, &backup).map_err(CompatibilityError::BackupFailed)?;
+        drop(reader);
+        // 没有成功提交的事务一律报告零行，保留已验证的备份和具体失败原因。
+        let uncommitted = |source| ExportError::PartialImport {
+            receipt: Box::new(ImportReceipt {
+                counts: ImportResult::failure("Import stopped"),
+                backup_file: backup_file.clone(),
+            }),
+            source: Box::new(source),
+        };
+        session.reviewed_bytes().map_err(&uncommitted)?;
+        let key = match key {
+            Some(key) => key,
+            None => CryptoManager::new(&self.checkin_dir)
+                .map_err(|error| match error {
+                    crate::CryptoError::DirectoryError(_)
+                    | crate::CryptoError::KeyWriteError(_) => ExportError::Target(
+                        CompatibilityError::Storage(DbError::Io("Cannot save device key".into())),
+                    ),
+                    _ => ExportError::ExistingKeyUnavailable,
+                })
+                .map_err(&uncommitted)?,
+        };
         let mut counts = ImportResult::success("导入完成");
-        let result = self.import_counted(
-            validated,
-            &ImportOptions {
-                conflict_strategy: if overwrite {
-                    ImportConflictStrategy::Overwrite
-                } else {
-                    ImportConflictStrategy::Skip
-                },
-                ..Default::default()
+        let result = import_rows(
+            &mut tx,
+            validated.providers,
+            &mut counts.providers_imported,
+            &mut counts.providers_skipped,
+            |conn, row| {
+                ProviderManager::import_one(conn, &providers, row, overwrite)
+                    .map_err(|error| ExportError::ProviderError(error.to_string()))
             },
-            &mut counts,
-            key,
-        );
+        )
+        .and_then(|_| {
+            import_rows(
+                &mut tx,
+                validated.accounts,
+                &mut counts.accounts_imported,
+                &mut counts.accounts_skipped,
+                |conn, row| {
+                    let encrypted = key
+                        .encrypt(row.cookies_json.expose())
+                        .map_err(|error| ExportError::CryptoError(error.to_string()))?;
+                    AccountManager::import_one(conn, Self::import_row(row, encrypted), overwrite)
+                        .map_err(|error| ExportError::AccountError(error.to_string()))
+                },
+            )
+        });
+        tx.commit().map_err(|error| uncommitted(error.into()))?;
         let mut receipt = ImportReceipt {
             counts,
             backup_file,
         };
-        if result.is_err() {
+        if let Err(source) = result {
             receipt.counts.success = false;
             receipt.counts.message = "Import stopped".into();
-            return Err(ExportError::PartialImport(Box::new(receipt)));
+            return Err(ExportError::PartialImport {
+                receipt: Box::new(receipt),
+                source: Box::new(source),
+            });
         }
         Ok(receipt)
     }

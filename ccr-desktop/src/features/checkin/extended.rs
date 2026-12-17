@@ -759,9 +759,9 @@ impl CheckinView {
             children.push(text(cx, "Reading configuration…", "正在读取配置…").into_any_element());
         }
         if let Some(error) = editor.preview.error {
-            children.push(transfer_status(
+            children.push(super::operations::warning(
                 "checkin-import-error",
-                super::operations::error(cx, error).into(),
+                super::operations::error(cx, error),
             ));
         }
         if let Some(session) = &editor.preview.session {

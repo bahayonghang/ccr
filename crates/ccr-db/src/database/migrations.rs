@@ -956,7 +956,7 @@ pub fn run_migration_v6(conn: &Connection) -> MigrationResult<()> {
     Ok(())
 }
 
-fn table_has_column(
+pub(super) fn table_has_column(
     conn: &Connection,
     table_name: &str,
     column_name: &str,
@@ -1089,6 +1089,12 @@ pub fn run_migration_v9(conn: &Connection) -> MigrationResult<()> {
 
 /// Run migration v10: remove raw_response column from checkin_balances
 pub fn run_migration_v10(conn: &Connection) -> MigrationResult<()> {
+    if conn.is_autocommit() {
+        let tx = conn.unchecked_transaction()?;
+        run_migration_v10(&tx)?;
+        tx.commit()?;
+        return Ok(());
+    }
     if is_migration_applied(conn, 10)? {
         debug!("Migration v10 already applied, skipping");
         return Ok(());
@@ -1098,8 +1104,7 @@ pub fn run_migration_v10(conn: &Connection) -> MigrationResult<()> {
 
     if table_has_column(conn, "checkin_balances", "raw_response")? {
         conn.execute_batch(
-            "BEGIN;
-             CREATE TABLE checkin_balances_new (
+            "CREATE TABLE checkin_balances_new (
                  id TEXT PRIMARY KEY,
                  account_id TEXT NOT NULL,
                  total_quota REAL NOT NULL,
@@ -1122,8 +1127,7 @@ pub fn run_migration_v10(conn: &Connection) -> MigrationResult<()> {
              CREATE INDEX IF NOT EXISTS idx_checkin_balances_account_id
                  ON checkin_balances (account_id);
              CREATE INDEX IF NOT EXISTS idx_checkin_balances_recorded_at
-                 ON checkin_balances (recorded_at DESC);
-             COMMIT;",
+                  ON checkin_balances (recorded_at DESC);",
         )
         .map_err(|e| MigrationError::Database(e.to_string()))?;
     }
@@ -1792,12 +1796,35 @@ fn table_exists(conn: &Connection, table_name: &str) -> MigrationResult<bool> {
 /// Run all migrations (schema + legacy data import)
 /// This is the main entry point called during initialization
 pub fn run_all_migrations(conn: &Connection, home_dir: &Path) -> MigrationResult<()> {
-    // Step 1: Run schema migration (v1 - initial tables)
-    run_initial_migration(conn)?;
+    run_app_migrations(conn, home_dir, |_| false)
+}
 
-    // Step 1.5: Run v2 migration (extra_config column)
-    run_migration_v2(conn)?;
+pub(super) fn run_app_migrations(
+    conn: &Connection,
+    home_dir: &Path,
+    can_decrypt: impl FnMut(&str) -> bool,
+) -> MigrationResult<()> {
+    super::checkin_compat::upgrade_connection(
+        conn,
+        super::checkin_compat::Upgrade::Application,
+        can_decrypt,
+    )
+    .map_err(|e| MigrationError::Database(e.to_string()))?;
+    run_remaining_migrations(conn, home_dir)
+}
 
+// 独立用量库含 v1001/1002 导入标记，不能借用主库密钥。
+pub(super) fn run_archive_migrations(conn: &Connection, home_dir: &Path) -> MigrationResult<()> {
+    super::checkin_compat::upgrade_connection(
+        conn,
+        super::checkin_compat::Upgrade::UsageArchive,
+        |_| false,
+    )
+    .map_err(|e| MigrationError::Database(e.to_string()))?;
+    run_remaining_migrations(conn, home_dir)
+}
+
+fn run_remaining_migrations(conn: &Connection, home_dir: &Path) -> MigrationResult<()> {
     // Step 1.6: Run v3 migration (usage extracted columns + model_pricing)
     run_migration_v3(conn)?;
 
@@ -1813,23 +1840,14 @@ pub fn run_all_migrations(conn: &Connection, home_dir: &Path) -> MigrationResult
     // Step 1.10: Run v7 migration (monitoring log columns)
     run_migration_v7(conn)?;
 
-    // Step 1.11: Run v8 migration (checkin_records error_code column)
-    run_migration_v8(conn)?;
-
     // Step 1.12: Run v9 migration (claude_profiles table)
     run_migration_v9(conn)?;
-
-    // Step 1.13: Run v10 migration (drop raw_response from checkin_balances)
-    run_migration_v10(conn)?;
 
     // Step 1.14: Run v11 migration (usage archive durability tables)
     run_migration_v11(conn)?;
 
     // Step 1.15: Run v14 migration (claude_observer tables: user_settings, claude_tool_calls)
     run_migration_v14(conn)?;
-
-    // Step 1.16: Run v15 migration (checkin_providers builtin_id column)
-    run_migration_v15(conn)?;
 
     // Step 2: Import legacy data if not done and files exist
     if !is_legacy_migration_done(conn)? {

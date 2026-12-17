@@ -25,6 +25,17 @@ mod fixture;
 
 pub type Result<T> = std::result::Result<T, CheckinServiceError>;
 
+pub(super) fn credentials_for(
+    checkin_dir: &std::path::Path,
+    account: &crate::CheckinAccount,
+) -> Result<CookieCredentials> {
+    let cookies = CryptoManager::load_existing(checkin_dir)
+        .and_then(|crypto| crypto.decrypt(&account.cookies_json_encrypted))
+        .map_err(|_| CheckinServiceError::Crypto("Check the original device key".into()))?;
+    CookieCredentials::from_json(cookies.expose(), account.api_user.clone())
+        .map_err(|_| CheckinServiceError::InvalidCredentials)
+}
+
 /// new-api 标准签到响应（保留用于参考，实际使用 serde_json::Value 解析）
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
@@ -913,8 +924,6 @@ impl CheckinService {
     pub async fn checkin(&self, account_id: &str) -> Result<CheckinExecutionResult> {
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let record_manager = RecordManager::with_db(self.db.clone());
-        let crypto = CryptoManager::new(&self.checkin_dir)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         // 获取账号信息
         let account = account_manager
@@ -996,13 +1005,7 @@ impl CheckinService {
         }
 
         // 解密 Cookies JSON 并创建凭证
-        let cookies_json = crypto
-            .decrypt(&account.cookies_json_encrypted)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
-
-        let credentials =
-            CookieCredentials::from_json(cookies_json.expose(), account.api_user.clone())
-                .map_err(|e| CheckinServiceError::Crypto(format!("Invalid cookies JSON: {}", e)))?;
+        let credentials = credentials_for(&self.checkin_dir, &account)?;
 
         // 签到前远程预查：检查是否已签到，同时取一次余额样本（供奖励兜底）
         let probe_before = self
@@ -1040,8 +1043,7 @@ impl CheckinService {
             };
 
             // 即使已签到，仍尝试 CDK 充值
-            self.try_cdk_topup(&provider, &account, cookies_json.expose())
-                .await;
+            self.try_cdk_topup(&provider, &account).await;
 
             return Ok(result);
         }
@@ -1153,8 +1155,7 @@ impl CheckinService {
         if result.status == CheckinStatus::Success
             || result.status == CheckinStatus::AlreadyCheckedIn
         {
-            self.try_cdk_topup(&provider, &account, cookies_json.expose())
-                .await;
+            self.try_cdk_topup(&provider, &account).await;
         }
 
         Ok(result)
@@ -1227,7 +1228,6 @@ impl CheckinService {
         &self,
         _provider: &CheckinProvider,
         _account: &crate::models::checkin::CheckinAccount,
-        _cookies_json: &str,
     ) {
         // CDK 充值功能尚未在 Tauri WebView 中实现，暂时跳过
         tracing::debug!("CDK topup skipped: not yet implemented in Tauri WebView");
@@ -1372,8 +1372,6 @@ impl CheckinService {
     pub async fn query_balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let balance_manager = BalanceManager::with_db(self.db.clone());
-        let crypto = CryptoManager::new(&self.checkin_dir)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         let account = account_manager
             .get(account_id)
@@ -1390,13 +1388,7 @@ impl CheckinService {
             ));
         }
 
-        let cookies_json = crypto
-            .decrypt(&account.cookies_json_encrypted)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
-
-        let credentials =
-            CookieCredentials::from_json(cookies_json.expose(), account.api_user.clone())
-                .map_err(|e| CheckinServiceError::Crypto(format!("Invalid cookies JSON: {}", e)))?;
+        let credentials = credentials_for(&self.checkin_dir, &account)?;
 
         let snapshot = self
             .do_query_balance(&provider, &credentials, account_id, &account.name)
@@ -1786,8 +1778,6 @@ impl CheckinService {
     /// 测试账号连接
     pub async fn test_connection(&self, account_id: &str) -> Result<bool> {
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
-        let crypto = CryptoManager::new(&self.checkin_dir)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         let account = account_manager
             .get(account_id)
@@ -1804,13 +1794,7 @@ impl CheckinService {
             ));
         }
 
-        let cookies_json = crypto
-            .decrypt(&account.cookies_json_encrypted)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
-
-        let credentials =
-            CookieCredentials::from_json(cookies_json.expose(), account.api_user.clone())
-                .map_err(|e| CheckinServiceError::Crypto(format!("Invalid cookies JSON: {}", e)))?;
+        let credentials = credentials_for(&self.checkin_dir, &account)?;
 
         let url = format!(
             "{}{}",
@@ -1856,8 +1840,6 @@ impl CheckinService {
         account_id: &str,
     ) -> Result<WafCookieValidationResult> {
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
-        let crypto = CryptoManager::new(&self.checkin_dir)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
 
         let account = account_manager
             .get(account_id)
@@ -1891,13 +1873,7 @@ impl CheckinService {
             });
         }
 
-        let cookies_json = crypto
-            .decrypt(&account.cookies_json_encrypted)
-            .map_err(|e| CheckinServiceError::Crypto(e.to_string()))?;
-
-        let credentials =
-            CookieCredentials::from_json(cookies_json.expose(), account.api_user.clone())
-                .map_err(|e| CheckinServiceError::Crypto(format!("Invalid cookies JSON: {}", e)))?;
+        let credentials = credentials_for(&self.checkin_dir, &account)?;
 
         let validation_path = WafCookieManager::policy_for_provider(&provider)
             .and_then(|policy| policy.validation_path)

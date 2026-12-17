@@ -111,10 +111,9 @@ impl UiStateRequests {
             ConfigSource::Benchmark(layout) => {
                 layout.main_pool().map_err(|_| UiStateError::Storage)?
             }
-            ConfigSource::Local => match database::get_pool() {
-                Some(pool) => pool.clone(),
-                None => database::initialize_app_pool().map_err(|_| UiStateError::Storage)?,
-            },
+            ConfigSource::Local => {
+                database::local_metadata_pool().map_err(|_| UiStateError::Storage)?
+            }
             ConfigSource::Fixture { registry, .. } => {
                 let root = registry.parent().ok_or(UiStateError::Storage)?;
                 let home = root.join("ui-state-migration-home");

@@ -492,9 +492,7 @@ pub async fn add_account(_state: State<'_, AppState>, data: Value) -> Result<Val
         let account = account_manager
             .create(req)
             .map_err(|e| format!("Failed to create account: {}", e))?;
-        let info = account_manager
-            .get_info(&account.id)
-            .map_err(|e| format!("Failed to get account info: {}", e))?;
+        let info = account_manager.saved_info(&account);
         serde_json::to_value(info).map_err(|e| format!("Serialization error: {}", e))
     })
     .await
@@ -514,9 +512,7 @@ pub async fn update_account(
         let account = account_manager
             .update(&id, req)
             .map_err(|e| format!("Failed to update account: {}", e))?;
-        let info = account_manager
-            .get_info(&account.id)
-            .map_err(|e| format!("Failed to get account info: {}", e))?;
+        let info = account_manager.saved_info(&account);
         serde_json::to_value(info).map_err(|e| format!("Serialization error: {}", e))
     })
     .await
@@ -1018,22 +1014,17 @@ pub async fn get_checkin_account_cookies(
     run_blocking(move || {
         let account_manager = AccountManager::new(&checkin_dir);
 
-        let account = account_manager
-            .get(&account_id)
-            .map_err(|e| format!("Account not found: {}", e))?;
-
-        use ccr_checkin::core::crypto::CryptoManager;
-        let crypto = CryptoManager::new(&checkin_dir)
-            .map_err(|e| format!("Crypto initialization error: {}", e))?;
-        let cookies_json = crypto
-            .decrypt(&account.cookies_json_encrypted)
-            .map_err(|e| format!("Failed to decrypt cookies: {}", e))?;
+        let (cookies_json, api_user) =
+            account_manager.get_cookies_json(&account_id).map_err(|_| {
+                "Could not read account cookies. Check the account and original device key."
+                    .to_owned()
+            })?;
 
         Ok(serde_json::json!({
             "account_id": account_id,
             // 编辑表单回填需要原文：显式 expose（掩码化改造属 typed-ipc 任务）
             "cookies_json": cookies_json.expose(),
-            "api_user": account.api_user,
+            "api_user": api_user,
         }))
     })
     .await

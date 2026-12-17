@@ -16,6 +16,8 @@ pub use transfer::{ImportReceipt, ImportSession};
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
 pub enum ExportError {
+    #[error("Cannot access the local check-in database")]
+    Target(#[from] database::checkin_compat::CompatibilityError),
     #[error("Import source or local data changed; preview again")]
     Conflict,
     #[error("The original local credential key is missing or unreadable")]
@@ -23,7 +25,10 @@ pub enum ExportError {
     #[error("Export requires a new destination file")]
     DestinationExists,
     #[error("Import stopped after saving the verified backup")]
-    PartialImport(Box<ImportReceipt>),
+    PartialImport {
+        receipt: Box<ImportReceipt>,
+        source: Box<ExportError>,
+    },
     #[error("Failed to export: {0}")]
     ExportFailed(String),
     #[error("Failed to import: {0}")]
@@ -92,16 +97,17 @@ impl ExportManager {
         accounts: &[CheckinAccount],
         options: &ExportOptions,
     ) -> Result<Vec<ExportAccount>> {
-        let crypto = CryptoManager::new(&self.checkin_dir)
-            .map_err(|e| ExportError::CryptoError(e.to_string()))?;
-
-        Self::encode_accounts(accounts, options, &crypto)
+        let key = (options.include_plaintext_keys && !accounts.is_empty())
+            .then(|| CryptoManager::load_existing(&self.checkin_dir))
+            .transpose()
+            .map_err(|_| ExportError::ExistingKeyUnavailable)?;
+        Self::encode_accounts(accounts, options, key.as_ref())
     }
 
     fn encode_accounts(
         accounts: &[CheckinAccount],
         options: &ExportOptions,
-        crypto: &CryptoManager,
+        crypto: Option<&CryptoManager>,
     ) -> Result<Vec<ExportAccount>> {
         let mut export_accounts = Vec::with_capacity(accounts.len());
 
@@ -110,6 +116,7 @@ impl ExportManager {
                 // 导出明文 Cookies JSON（用户显式选择 include_plaintext_keys，
                 // 明文导出是合法消费点）
                 let plaintext = crypto
+                    .ok_or(ExportError::ExistingKeyUnavailable)?
                     .decrypt(&account.cookies_json_encrypted)
                     .map_err(|e| ExportError::CryptoError(e.to_string()))?;
                 (plaintext, false)
@@ -254,23 +261,25 @@ impl ExportManager {
     /// 执行导入
     pub fn import(&self, data: ExportData, options: &ImportOptions) -> Result<ImportResult> {
         let mut result = ImportResult::success("导入完成");
-        self.import_counted(data, options, &mut result, None)?;
-        Ok(result)
-    }
-
-    fn import_counted(
-        &self,
-        data: ExportData,
-        options: &ImportOptions,
-        result: &mut ImportResult,
-        validated_key: Option<&CryptoManager>,
-    ) -> Result<()> {
         let provider_manager = ProviderManager::with_db(self.db.clone());
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
 
         let existing_accounts = account_manager
             .load_all()
             .map_err(|error| ExportError::AccountError(error.to_string()))?;
+
+        // 旧客户端也必须先验证本地密文，避免写入提供商后才发现密钥已丢失。
+        let existing_key = if !options.providers_only
+            && !data.accounts.is_empty()
+            && !existing_accounts.is_empty()
+        {
+            Some(
+                crate::account_manager::verified_key(&self.checkin_dir, &existing_accounts)
+                    .map_err(|_| ExportError::ExistingKeyUnavailable)?,
+            )
+        } else {
+            None
+        };
 
         // 导入提供商
         if !options.accounts_only {
@@ -286,9 +295,9 @@ impl ExportManager {
         }
 
         // 导入账号
-        if !options.providers_only {
+        if !options.providers_only && (!data.accounts.is_empty() || existing_accounts.is_empty()) {
             let first_use;
-            let crypto = match validated_key {
+            let crypto = match existing_key.as_ref() {
                 Some(key) => key,
                 None => {
                     first_use = CryptoManager::new(&self.checkin_dir)
@@ -322,25 +331,7 @@ impl ExportManager {
                         .map_err(|e| ExportError::CryptoError(e.to_string()))?
                 };
 
-                let existing = existing_accounts
-                    .iter()
-                    .find(|account| account.id == export_account.id);
-                accounts_to_import.push(CheckinAccount {
-                    id: export_account.id,
-                    provider_id: export_account.provider_id,
-                    name: export_account.name,
-                    cookies_json_encrypted,
-                    api_user: export_account.api_user,
-                    enabled: export_account.enabled,
-                    created_at: export_account.created_at,
-                    updated_at: existing.and_then(|account| account.updated_at),
-                    last_checkin_at: existing.and_then(|account| account.last_checkin_at),
-                    last_balance_check_at: existing
-                        .and_then(|account| account.last_balance_check_at),
-                    extra_config: existing
-                        .map(|account| account.extra_config.clone())
-                        .unwrap_or_else(|| "{}".to_string()),
-                });
+                accounts_to_import.push(Self::import_row(export_account, cookies_json_encrypted));
             }
 
             let overwrite = options.conflict_strategy == ImportConflictStrategy::Overwrite;
@@ -363,6 +354,22 @@ impl ExportManager {
             }
         }
 
-        Ok(())
+        Ok(result)
+    }
+
+    fn import_row(account: ExportAccount, cookies_json_encrypted: String) -> CheckinAccount {
+        CheckinAccount {
+            id: account.id,
+            provider_id: account.provider_id,
+            name: account.name,
+            cookies_json_encrypted,
+            api_user: account.api_user,
+            enabled: account.enabled,
+            created_at: account.created_at,
+            updated_at: None,
+            last_checkin_at: None,
+            last_balance_check_at: None,
+            extra_config: "{}".into(),
+        }
     }
 }

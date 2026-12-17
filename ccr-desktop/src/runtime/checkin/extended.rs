@@ -7,6 +7,13 @@ use ccr_checkin::{ExportManager, WafCookieManager};
 use ccr_core::Secret;
 pub use inspection::{InspectionCommand, InspectionReport};
 
+fn waf_write_error(error: ccr_checkin::waf_cookie_manager::WafCookieError) -> OperationError {
+    match error {
+        ccr_checkin::waf_cookie_manager::WafCookieError::Compatibility(error) => error.into(),
+        _ => OperationError::Storage,
+    }
+}
+
 pub enum ExtendedCommand {
     Inspect(InspectionCommand),
     Checkin(Vec<String>),
@@ -44,6 +51,7 @@ pub enum ExtendedReport {
     Deleted {
         completed: Vec<String>,
         failed: Vec<String>,
+        skipped: Vec<String>,
     },
     WafSaved,
     Exported {
@@ -66,7 +74,6 @@ pub(super) async fn execute_extended(
     command: ExtendedCommand,
 ) -> Result<ExtendedReport, OperationError> {
     let accounts = storage.accounts();
-    let providers = storage.providers();
     match command {
         ExtendedCommand::Inspect(command) => inspection::inspect(storage, source, owner, command)
             .await
@@ -102,7 +109,8 @@ pub(super) async fn execute_extended(
             }
             let mut completed = Vec::new();
             let mut failed = Vec::new();
-            for id in ids {
+            let mut remaining = ids.into_iter();
+            while let Some(id) = remaining.next() {
                 let label = accounts
                     .get(&id)
                     .ok()
@@ -110,15 +118,27 @@ pub(super) async fn execute_extended(
                     .unwrap_or_else(|| redact_log_text(&id));
                 match accounts.delete(&id) {
                     Ok(()) => completed.push(label),
+                    Err(AccountError::Compatibility(error)) => {
+                        // 前面的账户已逐条提交。余下条目使用已选 ID，避免继续查询新版账户字段。
+                        failed.push(label);
+                        owner.retain_extended(ExtendedReport::Deleted {
+                            completed,
+                            failed,
+                            skipped: remaining.map(|id| redact_log_text(&id)).collect(),
+                        })?;
+                        return Err(error.into());
+                    }
                     Err(_) => failed.push(label),
                 }
             }
-            Ok(ExtendedReport::Deleted { completed, failed })
+            Ok(ExtendedReport::Deleted {
+                completed,
+                failed,
+                skipped: Vec::new(),
+            })
         }
         ExtendedCommand::WafSave { provider, cookies } => {
-            let entry = providers
-                .get(&provider.id)
-                .map_err(|_| OperationError::Invalid)?;
+            let entry = storage.provider_for_write(&provider.id)?;
             if !provider.available() || EnrollmentTarget::capture(&entry) != provider {
                 return Err(OperationError::TargetsChanged);
             }
@@ -143,7 +163,7 @@ pub(super) async fn execute_extended(
                 .save_checked(&provider.id, values, |row| {
                     EnrollmentTarget::capture(row) == provider
                 })
-                .map_err(|_| OperationError::Storage)?
+                .map_err(waf_write_error)?
             {
                 return Err(OperationError::TargetsChanged);
             }
@@ -151,10 +171,10 @@ pub(super) async fn execute_extended(
             Ok(ExtendedReport::WafSaved)
         }
         ExtendedCommand::WafDelete(id) => {
-            providers.get(&id).map_err(|_| OperationError::Invalid)?;
+            storage.provider_for_write(&id)?;
             WafCookieManager::with_db(storage.db.clone())
                 .delete(&id)
-                .map_err(|_| OperationError::Storage)?;
+                .map_err(waf_write_error)?;
             owner.invalidate_verification(&id);
             Ok(ExtendedReport::WafSaved)
         }
@@ -179,13 +199,16 @@ pub(super) async fn execute_extended(
         }
         ExtendedCommand::CdkCredentials { account, patch } => {
             storage.scoped(|| {
-                ccr_checkin::services::cdk_recharge::update_credentials(
+                ccr_checkin::services::cdk_recharge::update_credentials_checked(
                     &storage.crypto,
                     storage.db.clone(),
                     &account,
                     &patch,
                 )
-                .map_err(|_| OperationError::Invalid)
+                .map_err(|error| match error {
+                    AccountError::Compatibility(error) => error.into(),
+                    _ => OperationError::Invalid,
+                })
             })?;
             Ok(ExtendedReport::CdkSaved { account })
         }
@@ -215,7 +238,7 @@ pub(super) async fn execute_extended(
                 move |site| EnrollmentTarget::capture(site) == expected,
             )
             .await
-            .map_err(|_| OperationError::Network)?;
+            .map_err(service_error)?;
             let success = ccr_checkin::services::cdk_recharge::confirmed_redemption(&result);
             owner.observe_provider(&target, ProviderAction::Cdk, success);
             Ok(ExtendedReport::Recharged { account, success })
@@ -228,6 +251,7 @@ pub(super) fn import_error(
 ) -> OperationError {
     use ccr_checkin::managers::checkin::export_manager::ExportError;
     match error {
+        ExportError::Target(error) => error.into(),
         ExportError::DestinationExists => OperationError::ExportDestinationExists,
         ExportError::ExistingKeyUnavailable => OperationError::CryptoKeyUnavailable,
         ExportError::CryptoError(_) => OperationError::ImportCredentials,

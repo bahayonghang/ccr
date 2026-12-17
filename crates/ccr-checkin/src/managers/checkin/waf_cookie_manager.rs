@@ -37,6 +37,8 @@ impl WafCookieSelection {
 pub enum WafCookieError {
     #[error("Database error: {0}")]
     Database(#[from] DbError),
+    #[error(transparent)]
+    Compatibility(#[from] database::checkin_compat::CompatibilityError),
     #[error("Failed to parse WAF cookies: {0}")]
     ParseError(String),
 }
@@ -174,18 +176,14 @@ impl WafCookieManager {
 
     /// 保存 WAF cookies（默认缓存 24 小时）
     pub fn save(&self, provider_id: &str, cookies: HashMap<String, String>) -> Result<()> {
-        // 清理过期的 cookies
-        let _ = self
-            .db
-            .with_connection(checkin_repo::delete_expired_waf_cookies);
-
         let cookies_json = serde_json::to_string(&cookies)
             .map_err(|e| WafCookieError::ParseError(e.to_string()))?;
 
         let fetched_at = Utc::now();
         let expires_at = fetched_at + Duration::hours(DEFAULT_CACHE_HOURS);
 
-        self.db.with_connection(|conn| {
+        super::with_writer(&self.db, |conn| -> Result<()> {
+            checkin_repo::delete_expired_waf_cookies(conn).map_err(DbError::from)?;
             checkin_repo::upsert_waf_cookies(
                 conn,
                 provider_id,
@@ -193,6 +191,8 @@ impl WafCookieManager {
                 fetched_at,
                 expires_at,
             )
+            .map_err(DbError::from)?;
+            Ok(())
         })?;
 
         tracing::debug!("Saved WAF cookies for provider: {}", provider_id);
@@ -208,35 +208,34 @@ impl WafCookieManager {
     ) -> Result<bool> {
         let json = serde_json::to_string(&cookies)
             .map_err(|e| WafCookieError::ParseError(e.to_string()))?;
-        Ok(self.db.with_connection(|conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            let site = checkin_repo::get_provider_by_id(&tx, provider_id)?;
+        super::with_writer(&self.db, |tx| {
+            let site = checkin_repo::get_provider_by_id(tx, provider_id).map_err(DbError::from)?;
             if !site.as_ref().is_some_and(reviewed) {
                 return Ok(false);
             }
             let now = Utc::now();
+            checkin_repo::delete_expired_waf_cookies(tx).map_err(DbError::from)?;
             checkin_repo::upsert_waf_cookies(
-                &tx,
+                tx,
                 provider_id,
                 &json,
                 now,
                 now + Duration::hours(DEFAULT_CACHE_HOURS),
-            )?;
-            tx.commit()?;
+            )
+            .map_err(DbError::from)?;
             Ok(true)
-        })?)
+        })
     }
 
     /// 删除某个 provider 的缓存
     #[allow(dead_code)]
     pub fn delete(&self, provider_id: &str) -> Result<bool> {
-        let deleted = self.db.with_connection(|conn| {
-            checkin_repo::delete_waf_cookies_by_provider(conn, provider_id)
-        })?;
-        Ok(deleted)
+        super::with_writer(&self.db, |conn| {
+            Ok(
+                checkin_repo::delete_waf_cookies_by_provider(conn, provider_id)
+                    .map_err(DbError::from)?,
+            )
+        })
     }
 
     /// 通过浏览器自动获取 WAF bypass cookies

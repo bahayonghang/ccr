@@ -319,14 +319,18 @@ impl CheckinView {
                 .message
                 .map(|m| service_error(cx, m))
                 .unwrap_or_else(|| text(cx, "Reading saved accounts…", "正在读取签到账户…"));
-            body = body.child(
-                div()
-                    .id("checkin-status")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(status)
-                    .child(status),
-            );
+            body = if self.message.is_some() {
+                body.child(super::operations::warning("checkin-status", status))
+            } else {
+                body.child(
+                    div()
+                        .id("checkin-status")
+                        .test_support()
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(status)
+                        .child(status),
+                )
+            };
         }
         if self.tab != CheckinTab::Providers
             && let Some(data) = self.data().filter(|d| !d.accounts.is_empty())
@@ -401,6 +405,12 @@ impl CheckinView {
                 }
                 CheckinTab::Transfer => {}
             }
+        } else if matches!(
+            self.operation.extended.as_deref(),
+            Some(crate::runtime::checkin::ExtendedReport::Deleted { .. })
+        ) {
+            // 重读失败时，关闭工具或返回页面仍能核对已经提交的删除。
+            body = body.child(self.render_operation_result(cx));
         }
         self.restore_control(window, cx);
         page = page.child(body);

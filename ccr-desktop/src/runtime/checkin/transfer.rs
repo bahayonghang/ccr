@@ -3,14 +3,14 @@ use super::*;
 use ccr_checkin::ExportManager;
 use ccr_checkin::managers::checkin::export_manager::{ExportError, ImportSession};
 
-struct TransferPaths {
-    database: PathBuf,
-    crypto: PathBuf,
-    locks: Option<PathBuf>,
+pub(super) struct TransferPaths {
+    pub(super) database: PathBuf,
+    pub(super) crypto: PathBuf,
+    pub(super) locks: Option<PathBuf>,
 }
 
 impl TransferPaths {
-    fn capture(source: &ConfigSource) -> Result<Self, OperationError> {
+    pub(super) fn capture(source: &ConfigSource) -> Result<Self, OperationError> {
         Ok(match source {
             ConfigSource::Local => Self {
                 database: database::ui_database_path().map_err(|_| OperationError::Storage)?,
@@ -55,6 +55,10 @@ pub(super) fn existing_export_storage(source: &ConfigSource) -> Result<Storage, 
     }
     let pool = ccr_core::core::sqlite::open_read_only_sqlite_pool(&paths.database)
         .map_err(|_| OperationError::Storage)?;
+    {
+        let conn = pool.get().map_err(|_| OperationError::Storage)?;
+        database::checkin_compat::prepare_reader(&conn).map_err(OperationError::from)?;
+    }
     Ok(Storage {
         db: DbAccess::Pool(pool),
         crypto: paths.crypto,
@@ -97,14 +101,16 @@ impl CheckinOperations {
     ) -> Result<ExtendedReport, OperationError> {
         extended::validate_transfer_path(source, session.path())?;
         let target = TransferPaths::capture(source)?;
-        let apply = || {
+        let mut admission_error = None;
+        let mut apply = || {
             ExportManager::apply_file_at(
                 session,
                 &target.database,
                 &target.crypto,
                 overwrite,
                 || {
-                    self.storage(source).map(|s| s.db).map_err(|_| {
+                    self.storage(source).map(|s| s.db).map_err(|error| {
+                        admission_error = Some(error);
                         ExportError::ImportFailed("Cannot open captured storage".into())
                     })
                 },
@@ -119,14 +125,14 @@ impl CheckinOperations {
         };
         match result {
             Ok(receipt) => Ok(ExtendedReport::Imported(receipt)),
-            Err(ExportError::PartialImport(receipt)) => {
+            Err(ExportError::PartialImport { receipt, source }) => {
                 self.state
                     .lock()
                     .map_err(|_| OperationError::Storage)?
                     .extended = Some(Arc::new(ExtendedReport::Imported(*receipt)));
-                Err(OperationError::Storage)
+                Err(extended::import_error(*source))
             }
-            Err(error) => Err(extended::import_error(error)),
+            Err(error) => Err(admission_error.unwrap_or_else(|| extended::import_error(error))),
         }
     }
 }

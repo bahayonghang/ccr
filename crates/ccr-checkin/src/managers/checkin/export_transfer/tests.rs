@@ -20,6 +20,47 @@ fn apply(
 }
 
 #[test]
+fn preview_and_apply_report_target_and_backup_failures_separately() {
+    use database::checkin_compat::CompatibilityError;
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("checkin.db");
+    let crypto = root.path().join("crypto");
+    let source = root.path().join("source.json");
+    let data = ExportData::new(
+        vec![CheckinProvider::new(
+            "Test".into(),
+            "https://site.invalid".into(),
+        )],
+        vec![],
+    );
+    std::fs::write(&source, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert!(matches!(
+        ExportManager::preview_file_at(&source, root.path(), &crypto),
+        Err(ExportError::Target(CompatibilityError::Storage(_)))
+    ));
+    let pool = database::create_pool(&db, None).unwrap();
+    let conn = pool.get().unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    let session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
+    std::fs::create_dir(&crypto).unwrap();
+    std::fs::write(crypto.join("backups"), b"occupied").unwrap();
+    assert!(matches!(
+        apply(&session, &db, &crypto, false, || Ok(DbAccess::Pool(
+            pool.clone()
+        ))),
+        Err(ExportError::Target(CompatibilityError::BackupFailed(_)))
+    ));
+    assert!(
+        database::repositories::checkin_repo::get_all_providers(&conn)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(std::fs::read(crypto.join("backups")).unwrap(), b"occupied");
+    assert!(!crypto.join("crypto.key").exists());
+}
+
+#[test]
 fn preview_without_database_leaves_target_absent_and_binds_its_identity() {
     let root = tempfile::tempdir().unwrap();
     let target = root.path().join("destination");
@@ -141,39 +182,120 @@ fn first_import_open_failure_can_be_previewed_and_retried() {
     );
 }
 
-#[test]
-fn failed_import_reports_exact_committed_counts_and_verified_recovery_file() {
-    let root = tempfile::tempdir().unwrap();
-    let db = root.path().join("checkin.db");
-    let crypto = root.path().join("crypto");
+fn two_provider_import(root: &Path) -> (database::DbPool, ImportSession) {
+    let db = root.join("checkin.db");
+    let crypto = root.join("crypto");
     let pool = database::create_pool(&db, None).unwrap();
     let conn = pool.get().unwrap();
     conn.execute_batch(database::schema::CREATE_TABLES_SQL)
         .unwrap();
-    conn.execute_batch("CREATE TRIGGER reject_second BEFORE INSERT ON checkin_providers WHEN NEW.name = 'Second' BEGIN SELECT RAISE(FAIL, 'fixture failure'); END;").unwrap();
     let providers = ["First", "Second"]
         .map(|name| CheckinProvider::new(name.into(), "https://example.invalid".into()));
-    let source = root.path().join("source.json");
+    let source = root.join("source.json");
     std::fs::write(
         &source,
         serde_json::to_vec(&ExportData::new(providers.into(), vec![])).unwrap(),
     )
     .unwrap();
     let session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
-    let Err(ExportError::PartialImport(receipt)) = apply(&session, &db, &crypto, false, || {
-        Ok(DbAccess::Pool(pool.clone()))
-    }) else {
-        panic!("partial receipt required");
+    (pool, session)
+}
+
+#[test]
+fn source_changed_during_backup_reports_conflict_with_the_verified_file() {
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let mut conn = pool.get().unwrap();
+    let crypto = &session.root;
+    let manager = ExportManager::with_db(crypto, DbAccess::Pool(pool.clone()));
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let result = manager.apply_locked(
+        tx,
+        &session,
+        session.database_version.as_deref().unwrap(),
+        false,
+        |reader, backup| {
+            database::backup::create_verified_backup(reader, backup)?;
+            std::fs::write(session.path(), b"changed")?;
+            Ok(())
+        },
+    );
+    let Err(ExportError::PartialImport { receipt, source }) = result else {
+        panic!("missing conflict receipt");
     };
-    assert_eq!(receipt.counts.providers_imported, 1);
-    let backup = rusqlite::Connection::open_with_flags(
-        crypto.join("backups").join(receipt.backup_file),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let rows = ccr_db::database::repositories::checkin_repo::get_all_providers;
-    assert_eq!(rows(&conn).unwrap().len(), 1);
-    assert!(rows(&backup).unwrap().is_empty());
+    assert!(matches!(*source, ExportError::Conflict));
+    assert!(crypto.join("backups").join(receipt.backup_file).is_file());
+    assert!(!receipt.counts.success);
+    assert_eq!(receipt.counts.accounts_imported, 0);
+    assert_eq!(receipt.counts.providers_imported, 0);
+    assert!(!crypto.join("crypto.key").exists());
+}
+
+#[test]
+fn import_rechecks_schema_after_writer_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(root.path());
+    let db = session.database_path.as_deref().unwrap();
+    let crypto = &session.root;
+    let conn = pool.get().unwrap();
+    let result = apply(&session, db, crypto, false, || {
+        conn.execute_batch(
+            "INSERT INTO migrations(version,name,applied_at) VALUES(999,'future','2026-01-01')",
+        )?;
+        Ok(DbAccess::Pool(pool.clone()))
+    });
+    assert!(matches!(
+        result,
+        Err(ExportError::Target(CompatibilityError::Incompatible))
+    ));
+    assert!(!crypto.join("backups").exists());
+    assert!(!crypto.join("crypto.key").exists());
+    assert!(
+        database::repositories::checkin_repo::get_all_providers(&conn)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn failed_import_reports_exact_committed_counts_and_verified_recovery_file() {
+    for (trigger, expected) in [("FAIL", 1), ("ROLLBACK", 0)] {
+        let root = tempfile::tempdir().unwrap();
+        let (pool, session) = two_provider_import(root.path());
+        let db = session.database_path.as_deref().unwrap();
+        let crypto = &session.root;
+        let conn = pool.get().unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER reject_second BEFORE INSERT ON checkin_providers WHEN NEW.name='Second'
+             BEGIN SELECT RAISE({trigger}, 'fixture rejection'); END;"
+        ))
+        .unwrap();
+        let Err(ExportError::PartialImport { receipt, source }) =
+            apply(&session, db, crypto, false, || {
+                Ok(DbAccess::Pool(pool.clone()))
+            })
+        else {
+            panic!("missing backup receipt");
+        };
+        if expected == 0 {
+            assert!(matches!(
+                *source,
+                ExportError::Target(CompatibilityError::Storage(_))
+            ));
+        }
+        assert!(!receipt.counts.success);
+        assert_eq!(receipt.counts.providers_imported, expected);
+        let backup = rusqlite::Connection::open_with_flags(
+            crypto.join("backups").join(receipt.backup_file),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let rows = ccr_db::database::repositories::checkin_repo::get_all_providers;
+        assert_eq!(rows(&conn).unwrap().len(), expected);
+        assert!(rows(&backup).unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -206,6 +328,14 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
     )
     .unwrap();
     for overwrite in [false, true] {
+        if overwrite {
+            conn.execute_batch(
+                r#"CREATE TRIGGER preserve_local AFTER UPDATE ON checkin_providers
+                BEGIN UPDATE checkin_accounts SET extra_config='{"concurrent":true}',
+                last_checkin_at='2026-01-01T05:00:00Z' WHERE id='a'; END;"#,
+            )
+            .unwrap();
+        }
         let session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
         let result = apply(&session, &db, &crypto, overwrite, || {
             Ok(DbAccess::Pool(pool.clone()))
@@ -215,6 +345,13 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
         assert_eq!(result.providers_imported, usize::from(overwrite));
         assert_eq!(result.providers_skipped, usize::from(!overwrite));
         assert_eq!(result.accounts_imported, 1);
+        if overwrite {
+            let saved = AccountManager::with_db(&crypto, DbAccess::Pool(pool.clone()))
+                .get("a")
+                .unwrap();
+            assert!(saved.extra_config.contains("concurrent"));
+            assert!(saved.last_checkin_at.is_some());
+        }
         assert_eq!(
             repo.get(&local.id).unwrap().base_url,
             if overwrite {
@@ -407,11 +544,11 @@ fn deleted_provider_blocks_manual_enrollment() {
     concurrent_provider_deletion(ConcurrentWrite::Manual);
 }
 #[test]
-fn deleted_provider_blocks_import_insert_with_accurate_counts() {
+fn concurrent_provider_removal_rejects_insert_before_any_import_write() {
     concurrent_provider_deletion(ConcurrentWrite::ImportNew);
 }
 #[test]
-fn deleted_provider_blocks_import_move_with_accurate_counts() {
+fn concurrent_provider_removal_rejects_move_before_any_import_write() {
     concurrent_provider_deletion(ConcurrentWrite::ImportMove);
 }
 
@@ -460,7 +597,11 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
         api_user: "7".into(),
         extra_config: "{}".into(),
     };
-    let prior = accounts.create(req(&retained.id)).unwrap();
+    let prior =
+        ccr_core::core::LockManager::with_scoped_directory(&crypto.join("test-locks"), || {
+            Ok(accounts.create(req(&retained.id)).unwrap())
+        })
+        .unwrap();
     let moved_id = if write == ConcurrentWrite::ImportMove {
         prior.id.as_str()
     } else {
@@ -497,20 +638,12 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
                     Err(crate::account_manager::AccountError::ProviderNotFound(_))
                 ));
             } else {
-                let Err(ExportError::PartialImport(receipt)) =
+                let Err(ExportError::Conflict) =
                     apply(&session, &db, &crypto, true, || Ok(db_access.clone()))
                 else {
-                    panic!("must report the actual partial import")
+                    panic!("a changed target must be rejected before the first import write")
                 };
-                assert!(!receipt.counts.success);
-                assert_eq!(
-                    (
-                        receipt.counts.accounts_imported,
-                        receipt.counts.accounts_skipped
-                    ),
-                    (1, 0)
-                );
-                assert!(crypto.join("backups").join(receipt.backup_file).is_file());
+                assert!(!crypto.join("backups").exists());
             }
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -525,18 +658,11 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
         job.join().unwrap();
     });
     let saved = accounts.load_all().unwrap();
-    assert_eq!(
-        saved.len(),
-        if write == ConcurrentWrite::Manual {
-            1
-        } else {
-            2
-        }
-    );
+    assert_eq!(saved.len(), 1);
     assert!(saved.iter().all(|a| a.provider_id == retained.id));
     assert_eq!(accounts.get(&prior.id).unwrap().name, prior.name);
     if write != ConcurrentWrite::Manual {
-        assert!(accounts.get("first-row").is_ok());
+        assert!(accounts.get("first-row").is_err());
         checkin_repo::insert_provider(&other, &target).unwrap();
         let retry = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
         let receipt = apply(&retry, &db, &crypto, true, || Ok(db_access.clone())).unwrap();

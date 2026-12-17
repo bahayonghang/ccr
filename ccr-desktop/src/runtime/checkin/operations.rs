@@ -13,8 +13,10 @@ pub use jobs::{
 #[path = "extended.rs"]
 mod extended;
 use ccr_app::runtime::Completion;
+use ccr_checkin::account_manager::AccountError;
 use ccr_checkin::builtin_providers::get_builtin_provider_by_id;
 use ccr_checkin::protocol::{ProviderAction, ProviderCapabilities};
+use ccr_checkin::provider_manager::ProviderError;
 use ccr_checkin::{AccountManager, CheckinService, ProviderManager};
 use ccr_db::{
     database::{self, DbAccess},
@@ -34,6 +36,7 @@ pub enum Operation {
     DeleteProvider(EnrollmentTarget),
     AddAccount(CreateAccountRequest, EnrollmentTarget),
     UpdateAccount(String, UpdateAccountRequest),
+    EditCredentials(String, UpdateAccountRequest, String),
     DeleteAccount(String),
     Checkin(String),
     Balance(String),
@@ -42,6 +45,9 @@ pub enum Operation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationError {
     Storage,
+    Incompatible,
+    BackupFailed,
+    MigrationFailed,
     Invalid,
     Busy,
     Unsupported,
@@ -59,6 +65,30 @@ pub enum OperationError {
     ImportInvalid,
     ExportDestinationExists,
     TargetsChanged,
+}
+
+impl From<CheckinError> for OperationError {
+    fn from(error: CheckinError) -> Self {
+        match error {
+            CheckinError::Incompatible => Self::Incompatible,
+            CheckinError::Unsupported => Self::Unsupported,
+            CheckinError::Storage => Self::Storage,
+        }
+    }
+}
+
+impl From<database::checkin_compat::CompatibilityError> for OperationError {
+    fn from(error: database::checkin_compat::CompatibilityError) -> Self {
+        use database::checkin_compat::CompatibilityError as Error;
+        match error {
+            Error::Storage(_) => Self::Storage,
+            Error::Conflict => Self::TargetsChanged,
+            Error::Incompatible => Self::Incompatible,
+            Error::BackupFailed(_) => Self::BackupFailed,
+            Error::MigrationFailed(_) => Self::MigrationFailed,
+            Error::KeyUnavailable => Self::CryptoKeyUnavailable,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +176,17 @@ impl Storage {
     fn providers(&self) -> ProviderManager {
         ProviderManager::with_db(self.db.clone())
     }
+    fn provider_for_write(&self, id: &str) -> Result<CheckinProvider, OperationError> {
+        // 在同一读快照检查版本和提供商，防止新版改列被误报为输入错误。实际写入仍在写锁内复核。
+        self.db
+            .transaction(|tx| {
+                if let Err(error) = database::checkin_compat::validate_writer(tx) {
+                    return Ok(Err(error.into()));
+                }
+                Ok(checkin_repo::get_provider_by_id(tx, id)?.ok_or(OperationError::Invalid))
+            })
+            .map_err(|_| OperationError::Storage)?
+    }
     fn snapshot(&self) -> Result<ManagementSnapshot, OperationError> {
         Ok(ManagementSnapshot {
             providers: self
@@ -220,62 +261,48 @@ impl CheckinOperations {
     }
     fn storage(&self, source: &ConfigSource) -> Result<Storage, OperationError> {
         let mut cache = self.storage.lock().map_err(|_| OperationError::Storage)?;
+        let paths = transfer::TransferPaths::capture(source)?;
+        if existing_file(paths.database.clone())
+            .map_err(|_| OperationError::Storage)?
+            .is_none()
+        {
+            if cache.is_some() || source.is_benchmark() {
+                return Err(OperationError::TargetsChanged);
+            }
+            database::checkin_compat::publish_initial_schema(&paths.database)?;
+        }
+        ccr_checkin::prepare_native_write(&paths.database, &paths.crypto)?;
         if let Some(storage) = cache.as_ref() {
             return Ok(storage.clone());
         }
-        let storage = match source {
-            ConfigSource::Benchmark(layout) => Storage {
-                db: DbAccess::Pool(layout.main_pool().map_err(|_| OperationError::Storage)?),
-                crypto: layout.path("crypto/checkin"),
-                locks: Some(layout.path("locks")),
-            },
-            ConfigSource::Local => Storage {
-                db: DbAccess::Pool(match database::get_pool() {
-                    Some(pool) => pool.clone(),
-                    None => database::initialize_app_pool().map_err(|_| OperationError::Storage)?,
-                }),
-                crypto: CheckinService::default_checkin_dir()
-                    .map_err(|_| OperationError::Storage)?,
-                locks: None,
-            },
-            ConfigSource::Fixture { registry, .. } => {
-                if !registry.is_absolute() {
-                    return Err(OperationError::Storage);
-                }
-                let root = registry.parent().ok_or(OperationError::Storage)?;
-                let canonical = root.canonicalize().map_err(|_| OperationError::Storage)?;
-                let database_path = canonical.join("checkin.db");
-                let crypto = canonical.join("checkin-crypto");
-                let home = canonical.join("checkin-migration-home");
-                let locks = canonical.join("checkin-locks");
-                for path in [&database_path, &crypto, &home, &locks] {
-                    reject_links(path)?;
-                }
-                std::fs::create_dir_all(&home).map_err(|_| OperationError::Storage)?;
-                if std::fs::read_dir(&home)
-                    .map_err(|_| OperationError::Storage)?
-                    .next()
-                    .is_some()
-                {
-                    return Err(OperationError::Storage);
-                }
-                let pool = database::create_pool(&database_path, None)
-                    .map_err(|_| OperationError::Storage)?;
-                {
-                    let conn = pool.get().map_err(|_| OperationError::Storage)?;
-                    database::migrations::run_all_migrations(&conn, &home)
-                        .map_err(|_| OperationError::Storage)?;
-                }
-                Storage {
-                    db: DbAccess::Pool(pool),
-                    crypto,
-                    locks: Some(locks),
-                }
+        // 不把仅补齐签到列的数据库登记为已完成所有领域迁移的全局池。
+        let pool = match source {
+            ConfigSource::Benchmark(layout) => {
+                layout.main_pool().map_err(|_| OperationError::Storage)?
             }
+            ConfigSource::Local => {
+                database::local_checkin_pool().map_err(|_| OperationError::Storage)?
+            }
+            ConfigSource::Fixture { .. } => {
+                database::create_pool(&paths.database, None).map_err(|_| OperationError::Storage)?
+            }
+        };
+        let storage = Storage {
+            db: DbAccess::Pool(pool),
+            crypto: paths.crypto,
+            locks: paths.locks,
         };
         *cache = Some(storage.clone());
         Ok(storage)
     }
+    fn retain_extended(&self, report: ExtendedReport) -> Result<(), OperationError> {
+        self.state
+            .lock()
+            .map_err(|_| OperationError::Storage)?
+            .extended = Some(Arc::new(report));
+        Ok(())
+    }
+
     fn run_operation(
         &self,
         source: &ConfigSource,
@@ -285,13 +312,20 @@ impl CheckinOperations {
             let outcome = self
                 .commit_transfer(source, &session, overwrite)
                 .and_then(|report| {
-                    self.state
-                        .lock()
-                        .map_err(|_| OperationError::Storage)?
-                        .extended = Some(Arc::new(report));
+                    self.retain_extended(report)?;
                     Ok(Outcome::Extended)
                 });
             return (outcome, None);
+        }
+        if matches!(operation, Operation::Manage) {
+            let read = || match database_path(source).map_err(|_| OperationError::Storage)? {
+                None => Ok(ManagementSnapshot::default()),
+                Some(_) => transfer::existing_export_storage(source)?.snapshot(),
+            };
+            return match read() {
+                Ok(snapshot) => (Ok(Outcome::Loaded), Some(snapshot)),
+                Err(error) => (Err(error), None),
+            };
         }
         let account_job = matches!(operation, Operation::Job(_));
         let exporting = matches!(
@@ -427,6 +461,11 @@ impl Services {
 /// Check creation against the existing local database before opening a writer.
 fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(), OperationError> {
     match operation {
+        Operation::UpdateAccount(_, request)
+            if request.cookies_json.is_some() || request.api_user.is_some() =>
+        {
+            Err(OperationError::TargetsChanged)
+        }
         Operation::Job(job) => job.revalidate(source),
         Operation::AddBuiltin(id) => {
             get_builtin_provider_by_id(id).ok_or(OperationError::Invalid)?;
@@ -442,7 +481,7 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
             let path = database_path(source)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
-            let conn = open_reader(&path).map_err(|_| OperationError::Storage)?;
+            let conn = open_reader(&path)?;
             let provider = checkin_repo::get_provider_by_id(&conn, &request.provider_id)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
@@ -480,6 +519,7 @@ fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
     match error.error_code() {
         "waf_blocked" | "cf_blocked" => OperationError::Challenge,
         "cookie_expired" => OperationError::Credentials,
+        "crypto_error" => OperationError::CryptoKeyUnavailable,
         _ => OperationError::Network,
     }
 }
@@ -544,9 +584,43 @@ fn service_for_provider(
     ))
 }
 
-fn provider_add_error(error: ccr_checkin::provider_manager::ProviderError) -> OperationError {
-    use ccr_checkin::provider_manager::ProviderError;
+fn update_account(
+    storage: &Storage,
+    id: &str,
+    request: UpdateAccountRequest,
+    expected_revision: Option<String>,
+) -> Result<Outcome, OperationError> {
+    if request.name.as_deref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(OperationError::Invalid);
+    }
+    if let Some(secret) = &request.cookies_json {
+        valid_cookies(secret)?;
+    }
+    if expected_revision.is_none() && (request.cookies_json.is_some() || request.api_user.is_some())
+    {
+        return Err(OperationError::TargetsChanged);
+    }
+    storage.scoped(|| {
+        let manager = storage.accounts();
+        match expected_revision {
+            Some(expected) => manager.update_checked(id, request, |account, provider| {
+                credentials::revision(account, provider) == expected
+            }),
+            None => manager.update(id, request),
+        }
+        .map_err(|error| match error {
+            AccountError::Compatibility(error) => error.into(),
+            AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
+            AccountError::NotFound(_) | AccountError::Changed => OperationError::TargetsChanged,
+            _ => OperationError::Storage,
+        })
+    })?;
+    Ok(Outcome::Saved)
+}
+
+fn provider_add_error(error: ProviderError) -> OperationError {
     match error {
+        ProviderError::Compatibility(error) => error.into(),
         ProviderError::Invalid => OperationError::Invalid,
         ProviderError::Changed | ProviderError::NotFound(_) => OperationError::TargetsChanged,
         ProviderError::HasAccounts(_) => OperationError::ProviderInUse,
@@ -576,11 +650,7 @@ async fn execute(
         }
         Operation::Extended(command) => {
             let result = extended::execute_extended(storage, source, owner, command).await?;
-            owner
-                .state
-                .lock()
-                .map_err(|_| OperationError::Storage)?
-                .extended = Some(Arc::new(result));
+            owner.retain_extended(result)?;
             Outcome::Extended
         }
         Operation::AddBuiltin(id) => {
@@ -609,11 +679,11 @@ async fn execute(
         }
         Operation::AddAccount(request, target) => {
             let account = storage.scoped(|| {
-                storage.guard_crypto_initialization()?;
-                use ccr_checkin::account_manager::AccountError;
                 accounts
                     .create_checked(request, |p| EnrollmentTarget::capture(p) == target)
                     .map_err(|error| match error {
+                        AccountError::Compatibility(error) => error.into(),
+                        AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
                         AccountError::ProviderNotFound(_) => OperationError::Invalid,
                         AccountError::ProviderChanged => OperationError::TargetsChanged,
                         _ => OperationError::Storage,
@@ -626,25 +696,15 @@ async fn execute(
                 .created_account = Some(account.id);
             Outcome::Saved
         }
-        Operation::UpdateAccount(id, request) => {
-            if request.name.as_deref().is_some_and(|s| s.trim().is_empty()) {
-                return Err(OperationError::Invalid);
-            }
-            if let Some(secret) = &request.cookies_json {
-                valid_cookies(secret)?;
-            }
-            storage.scoped(|| {
-                if request.cookies_json.is_some() {
-                    storage.require_existing_crypto()?;
-                }
-                accounts
-                    .update(&id, request)
-                    .map_err(|_| OperationError::Storage)
-            })?;
-            Outcome::Saved
+        Operation::UpdateAccount(id, request) => update_account(storage, &id, request, None)?,
+        Operation::EditCredentials(id, request, revision) => {
+            update_account(storage, &id, request, Some(revision))?
         }
         Operation::DeleteAccount(id) => {
-            accounts.delete(&id).map_err(|_| OperationError::Storage)?;
+            accounts.delete(&id).map_err(|error| match error {
+                AccountError::Compatibility(error) => error.into(),
+                _ => OperationError::Storage,
+            })?;
             Outcome::Deleted
         }
         operation @ (Operation::Checkin(_) | Operation::Balance(_)) => {

@@ -110,9 +110,7 @@ impl AccountJob {
     }
 
     pub(super) fn revalidate(&self, source: &ConfigSource) -> Result<(), OperationError> {
-        let CheckinSnapshot::Accounts(data) =
-            read_source(source).map_err(|_| OperationError::Storage)?
-        else {
+        let CheckinSnapshot::Accounts(data) = read_source(source)? else {
             return Err(OperationError::TargetsChanged);
         };
         if !self.current_targets_match(&data).unwrap_or(false) {

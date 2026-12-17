@@ -4,6 +4,8 @@ use ccr_app::runtime::{Platform, RuntimeOwner};
 use ccr_checkin::BalanceManager;
 use ccr_core::Secret;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[path = "compat_tests.rs"]
+mod compat_tests;
 #[path = "job_tests.rs"]
 mod job_tests;
 async fn read_headers(socket: &mut tokio::net::TcpStream) -> String {
@@ -719,11 +721,17 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
         Operation::Extended(ExtendedCommand::Delete(vec![id, "missing".into()])),
         10,
     );
-    let ExtendedReport::Deleted { completed, failed } = result.extended.as_deref().unwrap() else {
+    let ExtendedReport::Deleted {
+        completed,
+        failed,
+        skipped,
+    } = result.extended.as_deref().unwrap()
+    else {
         panic!("expected partial delete results")
     };
     assert_eq!(completed.len(), 1);
     assert_eq!(failed, &["missing"]);
+    assert!(skipped.is_empty());
     runtime.shutdown();
 }
 

@@ -11,6 +11,21 @@ pub struct AccountCredentials {
     pub name: String,
     pub cookies: Secret,
     pub api_user: Secret,
+    pub revision: String,
+}
+
+pub(super) fn revision(account: &CheckinAccount, provider: &CheckinProvider) -> String {
+    use ccr_core::core::guarded_write::content_version_token;
+    let site = EnrollmentTarget::capture(provider);
+    [
+        account.provider_id.as_bytes(),
+        site.id.as_bytes(),
+        &site.fingerprint,
+        account.cookies_json_encrypted.as_bytes(),
+        account.api_user.as_bytes(),
+    ]
+    .map(content_version_token)
+    .join(":")
 }
 
 impl Services {
@@ -18,6 +33,7 @@ impl Services {
         &self,
         key: RequestKey,
         account_id: String,
+        reviewed_site: Option<EnrollmentTarget>,
     ) -> Result<TaskSubscription<AccountCredentials, OperationError>, AdmissionError> {
         let local = EnvironmentPolicy::Independent
             .admit(&key.environment)
@@ -42,10 +58,21 @@ impl Services {
             let path = database_path(&source)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
-            let conn = open_reader(&path).map_err(|_| OperationError::Storage)?;
-            let account = checkin_repo::get_account_by_id(&conn, &account_id)
+            let conn = open_reader(&path)?;
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|_| OperationError::Storage)?;
+            let account = checkin_repo::get_account_by_id(&tx, &account_id)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
+            let provider = checkin_repo::get_provider_by_id(&tx, &account.provider_id)
+                .map_err(|_| OperationError::Storage)?
+                .ok_or(OperationError::TargetsChanged)?;
+            let site = EnrollmentTarget::capture(&provider);
+            if !site.available() || reviewed_site.as_ref() != Some(&site) {
+                return Err(OperationError::TargetsChanged);
+            }
+            tx.commit().map_err(|_| OperationError::Storage)?;
             let crypto_dir = match &source {
                 ConfigSource::Local => {
                     CheckinService::default_checkin_dir().map_err(|_| OperationError::Storage)?
@@ -64,7 +91,8 @@ impl Services {
                 .map_err(|_| OperationError::CryptoKeyUnavailable)?;
             let cookies = crypto
                 .decrypt(&account.cookies_json_encrypted)
-                .map_err(|_| OperationError::Credentials)?;
+                .map_err(|_| OperationError::CryptoKeyUnavailable)?;
+            let revision = revision(&account, &provider);
             let api_user = account.api_user;
             if cancel.is_cancelled() {
                 return Err(OperationError::Interrupted);
@@ -74,6 +102,7 @@ impl Services {
                 name: account.name,
                 cookies,
                 api_user: api_user.into(),
+                revision,
             })
         })
     }
@@ -106,6 +135,7 @@ mod tests {
                     request_id: 1,
                 },
                 "vanished".into(),
+                None,
             )
             .unwrap();
         tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -261,7 +291,7 @@ mod tests {
                 storage
                     .accounts()
                     .create(CreateAccountRequest {
-                        provider_id: provider.id,
+                        provider_id: provider.id.clone(),
                         name: "selected".into(),
                         cookies_json: r#"{"session":"editor-only-secret"}"#.into(),
                         api_user: "editor-only-user".into(),
@@ -297,6 +327,7 @@ mod tests {
                         request_id: 1,
                     },
                     id,
+                    Some(EnrollmentTarget::capture(&provider)),
                 )
                 .unwrap();
             loop {
@@ -343,6 +374,7 @@ mod tests {
                     request_id: 2,
                 },
                 account.id.clone(),
+                Some(EnrollmentTarget::capture(&provider)),
             )
             .unwrap();
         loop {

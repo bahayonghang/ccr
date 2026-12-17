@@ -19,7 +19,6 @@ fn captured_empty_storage_allows_first_key_but_existing_rows_require_original_ke
         .checkin_operations
         .storage(&services.source)
         .unwrap();
-    assert_eq!(storage.guard_crypto_initialization(), Ok(()));
     assert!(!storage.crypto.join("crypto.key").exists());
     let provider = storage
         .providers()
@@ -36,7 +35,6 @@ fn captured_empty_storage_allows_first_key_but_existing_rows_require_original_ke
         .unwrap();
     let account = storage
         .scoped(|| {
-            storage.guard_crypto_initialization()?;
             storage
                 .accounts()
                 .create(CreateAccountRequest {
@@ -55,7 +53,7 @@ fn captured_empty_storage_allows_first_key_but_existing_rows_require_original_ke
     let original = std::fs::read(&key).unwrap();
     std::fs::remove_file(&key).unwrap();
     assert_eq!(
-        storage.guard_crypto_initialization(),
+        storage.require_existing_crypto(),
         Err(OperationError::CryptoKeyUnavailable)
     );
     assert!(storage.accounts().get_cookies_json(&account.id).is_err());
@@ -63,7 +61,7 @@ fn captured_empty_storage_allows_first_key_but_existing_rows_require_original_ke
     assert!(!key.exists());
     std::fs::write(&key, b"malformed-owned-fixture-key").unwrap();
     assert_eq!(
-        storage.guard_crypto_initialization(),
+        storage.require_existing_crypto(),
         Err(OperationError::CryptoKeyUnavailable)
     );
     assert_eq!(std::fs::read(&key).unwrap(), b"malformed-owned-fixture-key");
@@ -122,6 +120,12 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
         })
         .unwrap();
     let encrypted = account.cookies_json_encrypted.clone();
+    ccr_checkin::WafCookieManager::with_db(storage.db.clone())
+        .save(
+            &provider.id,
+            std::collections::HashMap::from([("cf_clearance".into(), "fixture".into())]),
+        )
+        .unwrap();
     let key = storage.crypto.join("crypto.key");
     let original_key = std::fs::read(&key).unwrap();
     let manager = ccr_checkin::ExportManager::with_db(&storage.crypto, storage.db.clone());
@@ -143,12 +147,26 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
         .enable_all()
         .build()
         .unwrap();
-    for malformed in [false, true] {
-        if malformed {
+    for (malformed, wrong) in [(false, false), (true, false), (true, true)] {
+        if wrong {
+            std::fs::write(&key, b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+        } else if malformed {
             std::fs::write(&key, b"damaged-controlled-key").unwrap();
         } else {
             std::fs::remove_file(&key).unwrap();
         }
+        let assert_key_unchanged = || {
+            if wrong {
+                assert_eq!(
+                    std::fs::read(&key).unwrap(),
+                    b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                );
+            } else if malformed {
+                assert_eq!(std::fs::read(&key).unwrap(), b"damaged-controlled-key");
+            } else {
+                assert!(!key.exists());
+            }
+        };
         let export = root.path().join(if malformed {
             "malformed-export.json"
         } else {
@@ -156,7 +174,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
         });
         let operations = vec![
             Operation::AddAccount(account_request(), EnrollmentTarget::capture(&provider)),
-            Operation::UpdateAccount(
+            Operation::EditCredentials(
                 account.id.clone(),
                 UpdateAccountRequest {
                     name: Some("must-not-update".into()),
@@ -165,6 +183,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                     enabled: None,
                     extra_config: None,
                 },
+                credentials::revision(&account, &provider),
             ),
             Operation::Extended(ExtendedCommand::Export(export.clone())),
             Operation::Extended(ExtendedCommand::Import {
@@ -197,11 +216,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                 encrypted
             );
             assert_eq!(storage.accounts().load_all().unwrap().len(), 1);
-            if malformed {
-                assert_eq!(std::fs::read(&key).unwrap(), b"damaged-controlled-key");
-            } else {
-                assert!(!key.exists());
-            }
+            assert_key_unchanged();
             assert!(!export.exists());
             assert!(!storage.crypto.join("backups").exists());
         }
@@ -269,11 +284,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                 .cookies_json_encrypted,
             encrypted
         );
-        if malformed {
-            assert_eq!(std::fs::read(&key).unwrap(), b"damaged-controlled-key");
-        } else {
-            assert!(!key.exists());
-        }
+        assert_key_unchanged();
         std::fs::write(&key, &original_key).unwrap();
     }
     // The native key guard must not bypass the original reviewed DB revision.
