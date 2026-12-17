@@ -604,6 +604,107 @@ async fn balance_limit_rejects_trigger_changes_after_save_and_delete() {
 }
 
 #[tokio::test]
+async fn explicit_refusal_overrides_a_successful_balance_sample() {
+    let site = Site::new().await;
+    let client = site.client();
+    let db = site.connection();
+    let saved = BalanceSnapshot::new(site.id.clone(), 12., 2., 10., "USD".into());
+    checkin_repo::insert_balance(&db, &saved).unwrap();
+    for (body, code) in [
+        (
+            r#"{"code":200,"message":"Turnstile verification required","data":{"id":7,"balance":0}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"data":{"id":7,"balance":0,"stats":{"msg":"权限不足"}}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"status":"success","data":{"id":7,"balance":0,"error":{"code":"ACCESS_TOKEN_SCOPE_DENIED"}}}"#,
+            "api_error",
+        ),
+        (
+            r#"{"ret":1,"data":{"id":7,"balance":0,"stats":{"code":"ACCESS_TOKEN_EXPIRED"}}}"#,
+            "cookie_expired",
+        ),
+    ] {
+        let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+            let (method, stream) = site.receive().await;
+            assert_eq!(method, "GET");
+            reply(stream, body).await;
+        });
+        assert_eq!(result.unwrap_err().error_code(), code);
+        assert_eq!(
+            checkin_repo::get_latest_balance(&db, &site.id)
+                .unwrap()
+                .unwrap()
+                .id,
+            saved.id
+        );
+        assert!(
+            checkin_repo::get_account_by_id(&db, &site.id)
+                .unwrap()
+                .unwrap()
+                .last_balance_check_at
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
+    let site = Site::new().await;
+    let client = site.client();
+    let cookie = ccr_core::Secret::from(r#"{"session":"synthetic"}"#);
+    for (body, expected) in [
+        (
+            r#"{"success":true,"message":"Turnstile verification required","data":{"id":7}}"#,
+            None,
+        ),
+        (r#"{"success":true,"data":{"id":7,"msg":"权限不足"}}"#, None),
+        (
+            r#"{"success":true,"data":{"id":7,"stats":{"msg":"ACCESS_TOKEN_SCOPE_DENIED"}}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"Verification passed","data":{"id":7,"display_name":"权限不足","nickname":"Turnstile verification required"}}"#,
+            Some(7),
+        ),
+    ] {
+        let respond = || async {
+            let (method, stream) = site.receive().await;
+            assert_eq!(method, "GET");
+            reply(stream, body).await;
+        };
+        let (identity, ()) = tokio::join!(client.test_enrollment(&cookie, "7"), respond());
+        assert_eq!(identity.unwrap(), expected);
+        let (confirmed, ()) = tokio::join!(client.test_connection(&site.id), respond());
+        assert_eq!(confirmed.unwrap(), expected.is_some());
+    }
+}
+
+#[tokio::test]
+async fn explicit_refusal_conflicting_with_submission_stays_pending() {
+    for body in [
+        r#"{"code":200,"message":"Turnstile verification required"}"#,
+        r#"{"code":"200","message":"权限不足"}"#,
+        r#"{"code":"200","message":"permission denied"}"#,
+        r#"{"code":0,"data":"access denied: verification required"}"#,
+        r#"{"success":true,"data":{"msg":"请先完成人机验证","reward":1}}"#,
+        r#"{"status":"success","data":{"stats":{"error":{"code":"ACCESS_TOKEN_SCOPE_DENIED"}}}}"#,
+        r#"{"ret":1,"data":{"stats":{"msg":"ACCESS_TOKEN_EXPIRED"}}}"#,
+        r#"{"success":false,"message":"今日已签到","data":{"stats":{"msg":"权限不足"}}}"#,
+    ] {
+        assert_unknown_after_restart(body).await;
+    }
+    let site = Site::new().await;
+    let body = r#"{"code":200,"message":"Turnstile verification passed","data":{"id":7,"nickname":"权限不足","display_name":"Turnstile verification required","reward":"1 USD"}}"#;
+    let (result, requests) = site.execute(&site.client(), READY, body).await;
+    assert_eq!(requests, ["GET", "POST"]);
+    assert_eq!(result.reward.as_deref(), Some("1 USD"));
+}
+
+#[tokio::test]
 async fn invalid_balance_units_preserve_the_api_error_code_and_last_sample() {
     let site = Site::new().await;
     let client = site.client();

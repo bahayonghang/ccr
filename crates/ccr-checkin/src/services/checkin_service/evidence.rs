@@ -126,13 +126,14 @@ fn requires_verification(text: &str) -> bool {
         .any(|key| text.contains(key))
 }
 
-// 预查还没提交，HTTP 状态与成功信号都不能盖过明确拒绝。提交后的同类响应仍待确认。
-pub(super) fn preflight_denial(
-    status: reqwest::StatusCode,
-    json: &Value,
-    body: &str,
-    cookies: &super::HashMap<String, String>,
-) -> Option<super::CheckinServiceError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refusal {
+    Verification,
+    Credentials,
+    Denied,
+}
+
+pub(super) fn refusal(json: &Value) -> Option<Refusal> {
     // 只读响应控制字段，不把账户名、余额单位等用户数据当作错误。
     let fields = [json, &json["data"], &json["data"]["stats"]]
         .into_iter()
@@ -152,17 +153,10 @@ pub(super) fn preflight_denial(
             .chain(["code", "status"])
             .filter_map(move |key| object.get(key)?.as_str())
     });
-    for message in json
-        .as_str()
-        .or_else(|| json.is_null().then_some(body))
-        .into_iter()
-        .chain(messages)
-    {
+    for message in json.as_str().into_iter().chain(messages) {
         let text = message.trim().to_ascii_lowercase();
         if requires_verification(&text) {
-            return Some(super::CheckinServiceError::Api(
-                "Cloudflare verification required".into(),
-            ));
+            return Some(Refusal::Verification);
         }
         let rejection = rejection(&text);
         credentials |= matches!(
@@ -181,14 +175,29 @@ pub(super) fn preflight_denial(
             || text.starts_with("access denied:")
             || rejection == Some(Evidence::Denied);
     }
-    if !denied && !credentials {
-        return None;
-    }
-    // 沿用统一脱敏路径，保留 HTTP 状态和明确的拒绝提示。不把整段响应写入流水。
-    let decision = if credentials || matches!(status.as_u16(), 401 | 403) {
-        Evidence::Credentials
+    if credentials {
+        Some(Refusal::Credentials)
     } else {
-        Evidence::Denied
+        denied.then_some(Refusal::Denied)
+    }
+}
+
+// 预查和余额读取均未提交签到，直接报告拒绝原因。
+pub(super) fn read_denial(
+    status: reqwest::StatusCode,
+    json: &Value,
+    cookies: &super::HashMap<String, String>,
+) -> Option<super::CheckinServiceError> {
+    // 沿用统一脱敏路径，保留 HTTP 状态和明确的拒绝提示。不把整段响应写入流水。
+    let decision = match refusal(json)? {
+        Refusal::Verification => {
+            return Some(super::CheckinServiceError::Api(
+                "Cloudflare verification required".into(),
+            ));
+        }
+        Refusal::Credentials => Evidence::Credentials,
+        Refusal::Denied if matches!(status.as_u16(), 401 | 403) => Evidence::Credentials,
+        Refusal::Denied => Evidence::Denied,
     };
     let message = response_messages(json)
         .find(|m| matches!(rejection(m), Some(Evidence::Denied | Evidence::Credentials)))
@@ -268,6 +277,23 @@ pub(super) fn evidence(status: reqwest::StatusCode, json: &Value, duplicate: boo
         }
         if refused {
             denied.get_or_insert(Evidence::Denied);
+        }
+    }
+    // 正常包络可能夹带验证要求或权限拒绝。即使其他字段肯定，也不能据此确认身份或记成功。
+    // 仅 code=200 和明确的凭据失效同时出现时，仍给出凭据修复提示。
+    if let Some(refusal) = refusal(json) {
+        if affirmative || nested_success {
+            return Evidence::Unknown;
+        }
+        if refusal == Refusal::Credentials || denied == Some(Evidence::Credentials) {
+            return Evidence::Credentials;
+        }
+        if status.is_success()
+            && matches!(number(&json["code"]), Some(0 | 200))
+            && !super::explicitly_denied(json)
+            && number(&json["ret"]) != Some(0)
+        {
+            return Evidence::Unknown;
         }
     }
     if let Some(reason) = denied {

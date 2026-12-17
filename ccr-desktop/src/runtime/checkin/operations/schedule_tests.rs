@@ -307,6 +307,47 @@ fn a_rejected_attempt_write_does_not_replay_or_delay_another_due_account() {
 }
 
 #[test]
+fn scheduled_post_with_a_challenge_keeps_the_gate_without_a_balance_request() {
+    use ccr_checkin::record_manager::AccountDay;
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let services =
+        Services::new(owner.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let mut calls = queued_sites(&services, &network, 1, 1);
+    schedule(&services, eight());
+    services.set_checkin_at(day());
+    network.block_on(async {
+        let cycle = services.checkin_tick(key(791));
+        tokio::pin!(cycle);
+        for (method, body) in [
+            ("GET ", r#"{"success":true,"data":{"id":1}}"#),
+            ("POST ", r#"{"code":200,"message":"Turnstile verification required","data":{"reward":"9 USD"}}"#),
+        ] {
+            let (_, headers, stream) = tokio::select! {
+                result = &mut cycle => panic!("expected {method} before {result:?}"),
+                request = request(&mut calls) => request,
+            };
+            assert!(headers.starts_with(method));
+            reply(stream, body).await;
+        }
+        tokio::select! {
+            result = &mut cycle => assert_eq!(result, Ok(Some(Duration::from_secs(16 * 3600)))),
+            _ = calls.recv() => panic!("ambiguous check-in must not start a balance query"),
+        }
+        let state = services.checkin_operation_state();
+        let report = state.background_job.as_ref().unwrap();
+        assert_eq!(report.counts().pending, 1);
+        assert!(report.items[0].balance.is_none() && report.items[0].reward.is_none());
+        let plan = snapshot(&services).await.schedule.unwrap();
+        assert_eq!(plan.recent[0].result, AccountDay::PendingConfirmation);
+        assert!(plan.permit(&report.items[0].target.id, ccr_checkin::schedule::Trigger::RunNow).is_none());
+        assert!(calls.try_recv().is_err());
+    });
+    owner.shutdown();
+}
+
+#[test]
 fn scheduled_shutdown_preserves_ambiguity_without_verification_or_further_dispatch() {
     let root = tempfile::tempdir().unwrap();
     let owner = RuntimeOwner::new().unwrap();
