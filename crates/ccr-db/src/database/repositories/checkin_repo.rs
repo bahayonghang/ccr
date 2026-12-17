@@ -3,6 +3,7 @@
 
 pub mod balance_policy;
 pub mod overview;
+pub mod schedule;
 
 use super::checkin_history::AttemptStatus;
 use chrono::{DateTime, NaiveTime, Utc};

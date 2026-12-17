@@ -13,6 +13,7 @@ mod operations;
 mod overview;
 mod providers;
 mod sampling;
+mod schedule;
 mod status;
 mod workbench;
 use crate::runtime::checkin::OperationState;
@@ -45,6 +46,20 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use gpui_kit::{AppContext, Entity, Pixels, Point, ScrollHandle, Subscription};
+
+// 字母、数字、连字符和下划线也能组成密钥。仅保留无需脱敏的普通标识符，并预留摘要前缀。
+fn account_control_id(id: &str) -> std::borrow::Cow<'_, str> {
+    if !id.starts_with("legacy-")
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        && ccr_checkin::services::checkin_service::redact_provider_feedback(id) == id
+    {
+        return id.into();
+    }
+    let digest = ccr_core::core::guarded_write::content_version_token(id.as_bytes());
+    format!("legacy-{digest}").into()
+}
 
 #[derive(PartialEq, Eq)]
 struct PriorAccount {
@@ -101,6 +116,8 @@ pub struct CheckinView {
     interval_options: bool,
     threshold: Option<sampling::Draft>,
     editor: Option<Editor>,
+    schedule_draft: Option<schedule::Draft>,
+    schedule_focus: Vec<FocusHandle>,
     enrollment_receipt: Option<enrollment::Receipt>,
     confirmation: Option<Confirmation>,
     cdk: Option<CdkDraft>,
@@ -139,6 +156,8 @@ impl CheckinView {
             interval_options: false,
             threshold: None,
             editor: None,
+            schedule_draft: None,
+            schedule_focus: Vec::new(),
             enrollment_receipt: None,
             confirmation: None,
             cdk: None,
@@ -175,6 +194,7 @@ impl CheckinView {
         self.interval_options = false;
         self.task = None;
         self.observation = None;
+        self.schedule_draft = None;
         self.editor = None;
         self.enrollment_receipt = None;
         self.extended = None;
@@ -320,6 +340,7 @@ impl CheckinView {
             self.close_detail();
         }
         self.snapshot = Some(snapshot);
+        self.refresh_draft_preview();
         self.reconcile_account_actions();
         self.show_overview = self.rows().is_empty();
         if self.tab == CheckinTab::Overview && self.show_overview {
@@ -491,6 +512,11 @@ impl Render for CheckinView {
         self.finish_catalog_add(window, cx);
         self.fill_account_credentials(window, cx);
         self.read_visible_history(cx);
+        if self.tab == CheckinTab::Schedule || self.schedule_draft.is_some() {
+            let count = self.rows().len();
+            self.schedule_focus
+                .resize_with(count, || cx.focus_handle().tab_stop(true));
+        }
         self.render_workbench(window, cx)
     }
 }

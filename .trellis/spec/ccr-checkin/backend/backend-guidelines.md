@@ -73,6 +73,33 @@ can open the editor only while the same identity is still current.
 
 The optional `test-support` loopback service pins one custom provider after checking the base and all composed endpoint origins. It rejects explicit and legacy built-in identities, uses a proxy-free client with redirects disabled, and has no automatic challenge handling. Native startup owns feature, switch and marked catalog admission.
 
+## Local scheduling policy and preview (#372)
+
+`schedule::Book::read` and `schedule::Preview::read` share the caller's account snapshot.
+An absent document means global scheduling is off. Keep a broken document or
+unreadable history unavailable without disabling unrelated account management.
+An override binds both account and provider IDs and creation times. Save only
+after checking the complete reviewed rows and previous document under the
+admitted immediate transaction. Never put provider messages or credentials in
+the preference document.
+
+Apply `redact_provider_feedback` to legacy account IDs in plan labels and
+confirmations. Even IDs containing only letters, digits, hyphens and underscores
+can be tokens. When redaction changes an ID, give each control a separate key
+derived from the original ID or its position in the frozen batch. Keep the
+original identity for target checks.
+
+Use `Preview::slot` with the captured local clock and only verified UTC site
+resets. The deterministic draw uses local wall minutes in [start, end), the
+business day, the stable identity and the effective policy. A due slot remains
+unchanged for catch-up. With catch-up disabled, skip a missed initial slot or
+retry and draw only for the next business day. Completion and pending confirmation
+take precedence. Only an explicit temporary failure qualifies for a bounded
+same-day retry. Evaluate account and site availability from the current snapshot.
+A preflight skip for a disabled account or disabled/unsupported site preserves
+prior attempt evidence and the remaining retry budget.
+The preview performs no dispatch. See `crates/ccr-checkin/tests/schedule.rs`.
+
 ## Native attempt history (#367)
 
 - Use `record_manager::history_page` for GPUI record browsing. Apply the same provider redaction before keyword matching and display, including account and provider names in the detail and repair editor. Use `AttemptStatus` for filters, rows and the daily summary of enabled accounts on enabled sites supporting check-in. Unknown persisted states and uncertain failure codes remain unconfirmed. Keep the existing four-state Tauri wire model unchanged.

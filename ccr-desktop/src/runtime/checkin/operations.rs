@@ -33,6 +33,10 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 pub enum Operation {
+    Schedule(
+        Arc<ccr_checkin::schedule::Preview>,
+        ccr_checkin::schedule::Edit,
+    ),
     Manage,
     Job(AccountJob),
     BalancePolicy(ccr_checkin::balance_policy::ThresholdEdit),
@@ -552,6 +556,15 @@ impl Services {
 /// Check creation against the existing local database before opening a writer.
 fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(), OperationError> {
     match operation {
+        Operation::Schedule(plan, edit) => {
+            plan.book
+                .edited(edit)
+                .map_err(|_| OperationError::Invalid)?;
+            if database_path(source)?.is_none() && plan.book != Default::default() {
+                return Err(OperationError::TargetsChanged);
+            }
+            Ok(())
+        }
         Operation::EditAccount(request, review)
             if request.extra_config.is_some()
                 || (review.revision.is_none()
@@ -768,6 +781,17 @@ async fn execute(
     let providers = storage.providers();
     let accounts = storage.accounts();
     let outcome = match operation {
+        Operation::Schedule(plan, edit) => {
+            plan.book
+                .save(&storage.db, &edit)
+                .map_err(|error| match error {
+                    AccountError::Changed => OperationError::TargetsChanged,
+                    AccountError::Compatibility(error) => error.into(),
+                    AccountError::InvalidConfig => OperationError::Invalid,
+                    _ => OperationError::Storage,
+                })?;
+            Outcome::Saved
+        }
         Operation::Manage => Outcome::Loaded,
         Operation::BalancePolicy(edit) => {
             edit.save(&storage.db)?;

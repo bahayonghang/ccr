@@ -4,12 +4,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[gpui_kit::test]
 fn checkin_batch_preview_and_receipts_hide_legacy_cookie_assignments(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
+    check_legacy_receipt(cx, "session=legacy-cookie-value");
+    for id in legacy_secret_ids() {
+        check_legacy_receipt(cx, &id);
+    }
+}
+
+fn check_legacy_receipt(cx: &mut TestAppContext, id: &str) {
     let root = tempfile::tempdir().unwrap();
     seed(root.path());
     let owner = RuntimeOwner::new().unwrap();
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     db.execute("PRAGMA foreign_keys = OFF", []).unwrap();
-    let id = "session=legacy-cookie-value";
     db.execute("UPDATE checkin_accounts SET id=?1,provider_id='cf_clearance=legacy-site-value' WHERE id='unmeasured'", [id]).unwrap();
     let service = services(&owner, root.path());
     let handle = open_services(cx, service.clone(), 1280., 800.);
@@ -22,6 +28,7 @@ fn checkin_batch_preview_and_receipts_hide_legacy_cookie_assignments(cx: &mut Te
     let safe = |label: &str| {
         assert!(label.contains("Unmeasured account"));
         assert!(!label.contains("legacy-cookie-value"));
+        assert!(!label.contains("sentinel"));
         assert!(!label.contains("legacy-site-value"));
     };
     cx.update_window(handle, |_, w, cx| {

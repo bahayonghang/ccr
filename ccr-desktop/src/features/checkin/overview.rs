@@ -210,9 +210,9 @@ impl CheckinView {
             };
             let repair = *status == Outcome::Credentials;
             let key = if repair {
-                format!("overview-fix-{id}")
+                format!("overview-fix-{}", account_control_id(id))
             } else {
-                format!("overview-open-{id}")
+                format!("overview-open-{}", account_control_id(id))
             };
             let source = key.clone();
             let id = id.clone();
@@ -435,7 +435,7 @@ impl CheckinView {
             let mut next = filter.clone();
             next.account = (!selected).then(|| a.id.clone());
             scopes = scopes.child(self.filter_option(
-                format!("overview-account-{}", a.id),
+                format!("overview-account-{}", account_control_id(&a.id)),
                 account_label(i, a),
                 selected,
                 next,

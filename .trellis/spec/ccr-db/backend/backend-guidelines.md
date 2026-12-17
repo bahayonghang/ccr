@@ -34,6 +34,15 @@ Use the existing record ID as the attempt ID. Before sending a check-in, persist
 
 Before deleting an account, compare all its threshold rows with the verified backup under the same lock as the deletion. Treat a missing optional table as an empty set. This protects thresholds added or updated after the backup from cascade deletion.
 
+## Local check-in policy (#372)
+
+`checkin_repo::schedule` reads a single optional document from
+`main.checkin_schedule`. A missing table is valid for old clients. Only an
+explicit save may add the table inside the caller's admitted check-in write
+transaction. Reject malformed rows, triggers and ignored writes. Verify the
+document before commit. The policy belongs only to this local database and
+is separate from exported credentials, account extensions and attempt history.
+
 ## Database Patterns
 
 Use `rusqlite` and `r2d2_sqlite` through `DbPool`. Pool construction and PRAGMAs (`WAL`, `busy_timeout`, `foreign_keys`, ...) are owned by `ccr_core::core::sqlite` — the single SQLite seam for the whole workspace; `ccr_db::database` re-exports `DbPool`/`DbConnection`/`PoolConfig` from it and adds the `DbError` boundary. Do not add another pool factory or a forwarding `pool` submodule.

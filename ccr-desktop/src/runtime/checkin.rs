@@ -154,6 +154,7 @@ pub struct CheckinProviderRow {
 pub struct CheckinData {
     pub balance_policy: ccr_checkin::balance_policy::Policy,
     pub balance_plan: ccr_checkin::balance_policy::Plan,
+    pub schedule: Option<std::sync::Arc<ccr_checkin::schedule::Preview>>,
     pub accounts: Vec<CheckinAccountRow>,
     pub providers: Vec<CheckinProviderRow>,
     pub balances: SavedBalances,
@@ -272,6 +273,7 @@ fn project_data(
     CheckinData {
         balance_policy: Default::default(),
         balance_plan: Default::default(),
+        schedule: None,
         accounts,
         providers,
         balances: summary,
@@ -300,12 +302,17 @@ fn read_connection(
         &balances,
     )
     .map_err(|_| CheckinError::Storage)?;
+    // 策略或流水损坏时关闭预览和保存，保留账户管理和其他修复入口。
+    let schedule = ccr_checkin::schedule::Preview::read(&tx, now, &accounts, &providers, |_| None)
+        .ok()
+        .map(std::sync::Arc::new);
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
     tx.commit().map_err(|_| CheckinError::Storage)?;
     let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
     data.overview = std::sync::Arc::new(overview);
     data.balance_policy = policy;
     data.balance_plan = plan;
+    data.schedule = schedule;
     let providers: HashMap<_, _> = data.providers.iter().map(|site| (&site.id, site)).collect();
     for account in &mut data.accounts {
         use ccr_checkin::record_manager::AccountDay;

@@ -128,6 +128,16 @@ mod enrollment_tests;
 mod job_controls;
 #[path = "overview_tests.rs"]
 mod overview_tests;
+#[path = "schedule_tests.rs"]
+mod schedule_tests;
+
+fn legacy_secret_ids() -> [String; 3] {
+    [
+        "session=legacy-sentinel; cf_clearance=challenge-sentinel".into(),
+        format!("sk-sentinel-{}", "x".repeat(12)),
+        format!("nap_sentinel-{}", "z".repeat(34)),
+    ]
+}
 
 fn labels(window: &gpui_kit::Window) -> String {
     gpui_kit::base::test_support::snapshots(window)
