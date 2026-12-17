@@ -42,6 +42,12 @@ use gpui_kit::{
 };
 use gpui_kit::{AppContext, Entity, Pixels, Point, ScrollHandle, Subscription};
 
+struct PriorAccount {
+    created: chrono::DateTime<chrono::Utc>,
+    provider_id: String,
+    provider_created: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 pub struct CheckinView {
     services: Services,
     snapshot: Option<CheckinSnapshot>,
@@ -50,7 +56,7 @@ pub struct CheckinView {
     selected: Option<String>,
     checked_ids: std::collections::BTreeSet<String>,
     // 重读时快照会被释放；仅保留有交互的账户身份，防止其他客户端复用旧 ID。
-    prior_accounts: std::collections::HashMap<String, (String, chrono::DateTime<chrono::Utc>)>,
+    prior_accounts: std::collections::HashMap<String, PriorAccount>,
     tab: CheckinTab,
     job_tab: CheckinTab,
     search: Entity<InputState>,
@@ -152,22 +158,7 @@ impl CheckinView {
         cx.notify();
     }
 
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.observe(cx);
-        if self.busy {
-            return;
-        }
-        self.generation += 1;
-        let key = RequestKey {
-            environment: EnvironmentId::Local("application".into()),
-            platform: Platform::Claude,
-            generation: self.generation,
-            request_id: self.generation,
-        };
-        self.gate.replace(key.clone());
-        self.busy = true;
-        self.message = None;
-        self.history.invalidate();
+    fn remember_active_accounts(&mut self) {
         if self.snapshot.is_some() {
             let editing = match self.editor.as_ref().map(|editor| &editor.kind) {
                 Some(operations::EditorKind::Account(id)) => Some(id),
@@ -185,9 +176,37 @@ impl CheckinView {
                             .as_ref()
                             .is_some_and(|ui| ui.accounts.contains(&row.id))
                 })
-                .map(|row| (row.id.clone(), (row.provider_id.clone(), row.created)))
+                .map(|row| {
+                    (
+                        row.id.clone(),
+                        PriorAccount {
+                            created: row.created,
+                            provider_id: row.provider_id.clone(),
+                            provider_created: row.provider_created,
+                        },
+                    )
+                })
                 .collect();
         }
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.observe(cx);
+        if self.busy {
+            return;
+        }
+        self.generation += 1;
+        let key = RequestKey {
+            environment: EnvironmentId::Local("application".into()),
+            platform: Platform::Claude,
+            generation: self.generation,
+            request_id: self.generation,
+        };
+        self.gate.replace(key.clone());
+        self.busy = true;
+        self.message = None;
+        self.history.invalidate();
+        self.remember_active_accounts();
         self.snapshot = None;
         match self.services.checkin_request(key.clone()) {
             Ok(mut subscription) => {
@@ -239,8 +258,10 @@ impl CheckinView {
         let current: std::collections::HashSet<_> = rows
             .iter()
             .filter(|row| {
-                prior.get(&row.id).is_none_or(|(site, created)| {
-                    site == &row.provider_id && *created == row.created
+                prior.get(&row.id).is_none_or(|previous| {
+                    previous.provider_id == row.provider_id
+                        && previous.created == row.created
+                        && previous.provider_created == row.provider_created
                 })
             })
             .map(|row| &row.id)
@@ -354,7 +375,7 @@ fn detail_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
     let mut lines = vec![account.name.clone()];
     lines.push(format!(
         "ID · {}",
-        ccr_core::core::log_redact::redact_log_text(&account.id)
+        ccr_checkin::services::checkin_service::redact_provider_feedback(&account.id)
     ));
     for (label, value) in [
         (text(cx, "Note", "备注"), account.profile.note.clone()),

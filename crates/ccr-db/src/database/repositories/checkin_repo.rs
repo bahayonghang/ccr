@@ -1115,9 +1115,7 @@ fn row_to_balance(row: &rusqlite::Row) -> Result<BalanceSnapshot, rusqlite::Erro
     let currency: String = row.get(5)?;
     let recorded_at_str: String = row.get(6)?;
 
-    let recorded_at = DateTime::parse_from_rfc3339(&recorded_at_str)
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
+    let recorded_at = saved_time(&recorded_at_str, 6)?;
 
     Ok(BalanceSnapshot {
         id,

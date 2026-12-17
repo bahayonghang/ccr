@@ -2,7 +2,7 @@
 //! policies for counting, searching and displaying a page.
 use super::checkin_repo::saved_time;
 use chrono::{DateTime, Local, NaiveDate, Utc};
-use rusqlite::{Connection, Result, functions::FunctionFlags, params};
+use rusqlite::{Connection, OptionalExtension, Result, functions::FunctionFlags, params};
 
 pub const RECORDS_PER_PAGE: usize = 20;
 
@@ -37,6 +37,26 @@ pub struct RecordTarget {
     pub created: DateTime<Utc>,
     pub provider: String,
     pub provider_created: DateTime<Utc>,
+}
+
+impl RecordTarget {
+    /// Resolve both identities in the same read transaction as the history.
+    pub fn read(conn: &Connection, account: &str) -> Result<Option<Self>> {
+        conn.query_row(
+            "SELECT a.created_at, p.id, p.created_at FROM checkin_accounts a
+             JOIN checkin_providers p ON p.id=a.provider_id WHERE a.id=?1",
+            [account],
+            |row| {
+                Ok(Self {
+                    account: account.to_owned(),
+                    created: saved_time(&row.get::<_, String>(0)?, 0)?,
+                    provider: row.get(1)?,
+                    provider_created: saved_time(&row.get::<_, String>(2)?, 2)?,
+                })
+            },
+        )
+        .optional()
+    }
 }
 
 pub struct Attempt {

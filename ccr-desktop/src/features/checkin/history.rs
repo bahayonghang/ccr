@@ -171,8 +171,14 @@ impl CheckinView {
     }
 
     fn current_detail_query(&self) -> Option<HistoryQuery> {
-        self.selected.as_ref().map(|account| HistoryQuery::Account {
-            account: account.clone(),
+        let id = self.selected.as_ref()?;
+        let target = self
+            .rows()
+            .iter()
+            .find(|row| &row.id == id)?
+            .record_target()?;
+        Some(HistoryQuery::Account {
+            target,
             month: self.history.month,
             trend_days: self.history.trend_days,
         })

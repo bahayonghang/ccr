@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ccr_checkin::services::checkin_service::redact_provider_feedback;
 use ccr_core::core::log_redact::redact_log_text;
 use ccr_db::{database::repositories::checkin_repo, models::checkin::BalanceSnapshot};
 use rusqlite::OpenFlags;
@@ -68,6 +69,7 @@ pub struct CheckinAccountRow {
     pub version: ccr_checkin::account_manager::AccountVersion,
     pub profile: ccr_checkin::AccountProfile,
     pub created: chrono::DateTime<chrono::Utc>,
+    pub provider_created: Option<chrono::DateTime<chrono::Utc>>,
     pub name: String,
     pub provider_id: String,
     pub provider_name: Option<String>,
@@ -234,7 +236,7 @@ fn project_data(
                     .clone()
                     .or_else(|| builtin.map(|p| p.id)),
                 id: provider.id.clone(),
-                name: redact_log_text(&provider.name),
+                name: redact_provider_feedback(&provider.name),
                 enabled: provider.enabled,
             }
         })
@@ -244,7 +246,11 @@ fn project_data(
     let accounts = accounts
         .into_iter()
         .map(|account| {
-            let latest = balances.get(&account.id);
+            let provider_created = sites.get(&account.provider_id).map(|site| site.created_at);
+            let since = account
+                .created_at
+                .max(provider_created.unwrap_or(account.created_at));
+            let latest = balances.get(&account.id).filter(|b| b.recorded_at >= since);
             let balance = latest.map(stored_balance).unwrap_or(StoredBalance::Missing);
             match (&balance, latest) {
                 (StoredBalance::Missing, _) => summary.missing += 1,
@@ -279,13 +285,20 @@ fn project_data(
                 ),
                 profile: ccr_checkin::AccountProfile::read(&account.extra_config),
                 created: account.created_at,
+                provider_created,
                 id: account.id,
-                name: redact_log_text(&account.name),
+                name: redact_provider_feedback(&account.name),
                 provider_name: names.get(&account.provider_id).map(|name| (*name).clone()),
                 provider_id: account.provider_id,
                 enabled: account.enabled,
-                last_checkin_at: account.last_checkin_at.map(|time| time.to_rfc3339()),
-                last_balance_check_at: account.last_balance_check_at.map(|time| time.to_rfc3339()),
+                last_checkin_at: account
+                    .last_checkin_at
+                    .filter(|t| *t >= since)
+                    .map(|time| time.to_rfc3339()),
+                last_balance_check_at: account
+                    .last_balance_check_at
+                    .filter(|t| *t >= since)
+                    .map(|time| time.to_rfc3339()),
                 balance,
             }
         })
@@ -463,6 +476,8 @@ mod tests {
         account.id = "account-1".into();
         account.extra_config = r#"{"token":"checkin-secret-sentinel"}"#.into();
         let mut snapshot = balance(7.5, 10.0, 2.5, "USD");
+        account.created_at = snapshot.recorded_at;
+        provider.created_at = snapshot.recorded_at;
         snapshot.account_id = account.id.clone();
         let rows = project_data(
             vec![account],
@@ -532,12 +547,14 @@ mod tests {
         let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
         database::migrations::run_all_migrations(&conn, root.path()).unwrap();
         let mut provider = CheckinProvider::new("Example".into(), "https://example.invalid".into());
+        provider.created_at = balance(0., 0., 0., "").recorded_at;
         provider.builtin_id = Some("example".into());
         checkin_repo::insert_provider(&conn, &provider).unwrap();
         for id in ["a", "b", "zero", "missing", "invalid", "unknown"] {
             let mut account =
                 CheckinAccount::new(provider.id.clone(), id.into(), "secret".into(), "7".into());
             account.id = id.into();
+            account.created_at = provider.created_at;
             account.enabled = id != "b";
             account.last_balance_check_at = Some(balance(0., 0., 0., "").recorded_at);
             checkin_repo::insert_account(&conn, &account).unwrap();

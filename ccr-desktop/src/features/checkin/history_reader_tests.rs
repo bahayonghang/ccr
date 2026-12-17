@@ -33,7 +33,7 @@ fn sqlite_utc_dates_preserve_the_ledger_target_order_and_local_day() {
     assert_eq!(target.created, at("2024-01-01T00:00:00.125Z"));
     assert_eq!(target.provider_created, at("2023-12-01T00:00:00Z"));
     let history = services(&owner, root.path())
-        .checkin_account_history(&target.account, day, 0)
+        .checkin_account_history(target, day, 0)
         .unwrap()
         .unwrap();
     assert!(history.days.iter().any(|d| d.date == day && d.checked));
@@ -229,8 +229,11 @@ fn account_history_preserves_evidence_across_units_and_gaps() {
     let owner = RuntimeOwner::new().unwrap();
     let s = services(&owner, root.path());
     let april = NaiveDate::from_ymd_opt(2024, 4, 1).unwrap();
+    let target = crate::runtime::checkin::RecordTarget::read(&conn, "unmeasured")
+        .unwrap()
+        .unwrap();
     let history = s
-        .checkin_account_history("unmeasured", april, 30)
+        .checkin_account_history(&target, april, 30)
         .unwrap()
         .unwrap();
     assert_eq!(history.days.len(), 30);
@@ -256,10 +259,7 @@ fn account_history_preserves_evidence_across_units_and_gaps() {
     ));
     assert!(matches!(history.days[9].balance, DayBalance::Missing));
     let may = NaiveDate::from_ymd_opt(2024, 5, 1).unwrap();
-    let next = s
-        .checkin_account_history("unmeasured", may, 7)
-        .unwrap()
-        .unwrap();
+    let next = s.checkin_account_history(&target, may, 7).unwrap().unwrap();
     assert!(
         matches!(&next.days[0].balance, DayBalance::CarriedForward(n) if n.unit=="USD" && n.source==april+chrono::Duration::days(10))
     );

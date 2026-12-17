@@ -513,6 +513,7 @@ fn selected_balance_limit_counts_only_eligible_existing_accounts() {
             ),
             profile: Default::default(),
             created: Default::default(),
+            provider_created: None,
             id: id.clone(),
             name: id,
             provider_id: "p".into(),

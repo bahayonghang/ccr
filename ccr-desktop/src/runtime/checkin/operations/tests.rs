@@ -642,7 +642,11 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
     assert_eq!(records.total, 1);
     assert_eq!(records.rows[0].account_id, id);
     let dashboard = services
-        .checkin_account_history(&id, chrono::Local::now().date_naive(), 30)
+        .checkin_account_history(
+            records.rows[0].target.as_ref().unwrap(),
+            chrono::Local::now().date_naive(),
+            30,
+        )
         .unwrap()
         .unwrap();
     assert!(dashboard.days.iter().any(|day| day.checked));

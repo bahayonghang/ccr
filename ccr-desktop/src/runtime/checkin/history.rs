@@ -7,6 +7,17 @@ pub use ccr_db::database::repositories::checkin_history::{
 use ccr_db::{database::repositories::checkin_history::Attempt, models::checkin::CheckinStatus};
 pub use days::*;
 
+impl CheckinAccountRow {
+    pub fn record_target(&self) -> Option<RecordTarget> {
+        Some(RecordTarget {
+            account: self.id.clone(),
+            created: self.created,
+            provider: self.provider_id.clone(),
+            provider_created: self.provider_created?,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HistoryRecord {
     pub target: Option<RecordTarget>,
@@ -116,7 +127,7 @@ impl Services {
 pub enum HistoryQuery {
     Records(RecordQuery),
     Account {
-        account: String,
+        target: RecordTarget,
         month: chrono::NaiveDate,
         trend_days: u32,
     },
@@ -145,11 +156,11 @@ impl Services {
                     services.checkin_records(&q).map(HistoryResult::Records)
                 }
                 HistoryQuery::Account {
-                    account,
+                    target,
                     month,
                     trend_days,
                 } => services
-                    .checkin_account_history(&account, month, trend_days)
+                    .checkin_account_history(&target, month, trend_days)
                     .map(HistoryResult::Account),
             }
         })

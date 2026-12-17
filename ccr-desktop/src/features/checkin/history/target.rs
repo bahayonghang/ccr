@@ -44,10 +44,8 @@ impl CheckinView {
                             return;
                         };
                         let current = matches!(snapshot, CheckinSnapshot::Accounts(data)
-                            if data.accounts.iter().any(|a| a.id == target.account
-                                && a.created == target.created && a.provider_id == target.provider)
-                            && data.providers.iter().any(|p| p.id == target.provider
-                                && p.target.created == target.provider_created));
+                            if data.accounts.iter().find(|a| a.id == target.account)
+                                .and_then(CheckinAccountRow::record_target).as_ref() == Some(&target));
                         // 保留原来的分页、滚动位置和按钮。账户已被删除或 ID 复用时只使该行失效。
                         if !current {
                             if let Some((_, Ok(Some(page)))) = &mut this.history.records
@@ -58,6 +56,7 @@ impl CheckinView {
                             this.focus_control(&format!("checkin-record-unavailable-{record}"));
                             return;
                         }
+                        this.remember_active_accounts();
                         this.accept(snapshot.clone());
                         let kind = if repair { "repair" } else { "detail" };
                         let origin = format!("checkin-record-{kind}-{record}");

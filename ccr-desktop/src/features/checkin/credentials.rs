@@ -420,6 +420,12 @@ mod tests {
             seeded_editor(cx, FixtureKey::Original).await;
         let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
         let previous = accounts.get(&id).unwrap().cookies_json_encrypted;
+        let name = "Desk session=hidden-name";
+        db.execute(
+            "UPDATE checkin_accounts SET name=?1 WHERE id=?2",
+            (name, &id),
+        )
+        .unwrap();
         let now = chrono::Utc::now();
         for i in 0..21 {
             db.execute(
@@ -454,6 +460,8 @@ mod tests {
         })
         .await;
         cx.update_window(handle, |_, window, cx| {
+            let fields = &view.read(cx).editor.as_ref().unwrap().fields;
+            assert!(!fields[0].read(cx).value().contains("hidden-name"));
             let session = view.read(cx).editor.as_ref().unwrap().fields[3].clone();
             session.update(cx, |state, cx| state.set_value("repaired", window, cx));
         })
@@ -462,6 +470,7 @@ mod tests {
         cx.wait_for(handle, timeout, |w, _| w.try_find(source).is_some())
             .await;
         assert_ne!(accounts.get(&id).unwrap().cookies_json_encrypted, previous);
+        assert_eq!(accounts.get(&id).unwrap().name, name);
         cx.update_window(handle, |_, w, cx| {
             w.simulate_next_frame(cx);
             w.render_frame(cx);

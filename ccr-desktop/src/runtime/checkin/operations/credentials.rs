@@ -105,7 +105,7 @@ impl Services {
             }
             Ok(AccountCredentials {
                 account_id,
-                name: account.name,
+                name: redact_provider_feedback(&account.name),
                 cookies,
                 api_user: api_user.into(),
                 revision,
