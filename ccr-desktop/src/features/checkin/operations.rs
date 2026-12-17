@@ -34,7 +34,7 @@ pub(super) struct Editor {
 pub(super) fn status(cx: &App, value: CheckinStatus) -> &'static str {
     match value {
         CheckinStatus::Success => text(cx, "Check-in succeeded.", "签到成功。"),
-        CheckinStatus::AlreadyCheckedIn => text(cx, "Already checked in today.", "今日已签到。"),
+        CheckinStatus::AlreadyCheckedIn => text(cx, "Already checked in.", "已签到。"),
         CheckinStatus::Failed => text(
             cx,
             "Check-in failed. Check the account credentials and provider access.",

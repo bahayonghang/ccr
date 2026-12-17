@@ -322,7 +322,10 @@ impl CheckinView {
             for detail in [
                 item.error_code.as_deref(),
                 item.skip_reason.as_deref(),
-                item.message.as_deref(),
+                // 已签到的原始回执可能包含“今日”，跨日留存时只展示历史状态。
+                item.message
+                    .as_deref()
+                    .filter(|_| item.status != JobStatus::Checked(CheckinStatus::AlreadyCheckedIn)),
                 item.admission_error
                     .or_else(|| {
                         (item.error_code.as_deref() == Some("crypto_error")).then_some(

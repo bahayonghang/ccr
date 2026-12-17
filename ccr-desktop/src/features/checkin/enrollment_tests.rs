@@ -34,10 +34,60 @@ fn reply(mut socket: TcpStream, body: &str) {
 }
 
 #[gpui_kit::test]
+fn existing_accounts_can_start_and_cancel_enrollment_from_the_default_overview(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "UPDATE checkin_providers SET base_url='https://example.invalid'",
+        [],
+    )
+    .unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("overview-open-measured").is_some());
+    enter_accounts(cx, h);
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-new-account", cx);
+        w.render_frame(cx);
+        w.click(("checkin-provider-choice", 0usize), cx);
+        w.render_frame(cx);
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("checkin-enrollment-target")
+                .label()
+                .unwrap()
+                .contains("https://example.invalid")
+        );
+        w.input("Another account", cx);
+        w.press("tab", cx);
+        w.input("fixture-session", cx);
+        w.click("checkin-cancel-edit", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-new-account").is_some());
+        assert!(w.try_find("checkin-editor").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+    assert_eq!(checkin_repo::get_all_accounts(&db).unwrap().len(), 2);
+    assert!(!root.path().join("checkin-crypto").exists());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn first_checkin_requires_separate_confirmation_and_records_success(cx: &mut TestAppContext) {
     first_checkin(
         cx,
-        r#"{"success":true,"data":{"reward":"+3"}}"#,
+        Some(r#"{"success":true,"data":{"reward":"+3"}}"#),
         CheckinStatus::Success,
         "enroll-checked",
         "Account saved. First check-in succeeded.",
@@ -48,10 +98,21 @@ fn first_checkin_requires_separate_confirmation_and_records_success(cx: &mut Tes
 fn failed_first_checkin_retains_one_saved_account(cx: &mut TestAppContext) {
     first_checkin(
         cx,
-        r#"{"success":false,"message":"Unauthorized"}"#,
+        Some(r#"{"success":false,"message":"Unauthorized"}"#),
         CheckinStatus::Failed,
         "enroll-checkin-failed",
         "Account saved. First check-in failed.",
+    );
+}
+
+#[gpui_kit::test]
+fn first_precheck_needs_no_post_and_keeps_the_result_historical(cx: &mut TestAppContext) {
+    first_checkin(
+        cx,
+        None,
+        CheckinStatus::AlreadyCheckedIn,
+        "enroll-checked",
+        "Account saved. Already checked in at the time of the first request.",
     );
 }
 
@@ -107,7 +168,7 @@ fn unknown_first_checkin_is_pending_and_does_not_offer_a_retry(cx: &mut TestAppC
 
 fn first_checkin(
     cx: &mut TestAppContext,
-    response: &str,
+    post_response: Option<&str>,
     status: CheckinStatus,
     control: &'static str,
     message: &str,
@@ -182,14 +243,22 @@ fn first_checkin(
         w.click("checkin-entry-confirm", cx);
     })
     .unwrap();
-    reply(
-        expect_request(&listener, "GET /api/user/self "),
-        r#"{"success":true,"data":{"id":123456,"is_checked_in":false}}"#,
-    );
-    reply(
-        expect_request(&listener, "POST /api/user/checkin "),
-        response,
-    );
+    let probe = expect_request(&listener, "GET /api/user/self ");
+    if let Some(response) = post_response {
+        reply(
+            probe,
+            r#"{"success":true,"data":{"id":123456,"is_checked_in":false}}"#,
+        );
+        reply(
+            expect_request(&listener, "POST /api/user/checkin "),
+            response,
+        );
+    } else {
+        reply(
+            probe,
+            r#"{"success":true,"data":{"id":123456,"is_checked_in":true}}"#,
+        );
+    }
     wait(cx, h, |w| w.try_find(control).is_some());
     let accounts = checkin_repo::get_all_accounts(&db).unwrap();
     assert_eq!(accounts.len(), 1);
@@ -199,6 +268,15 @@ fn first_checkin(
     assert!(listener.accept().is_err());
     cx.update_window(h, |_, w, _| {
         assert!(labels(w).contains(message));
+        if status == CheckinStatus::AlreadyCheckedIn {
+            let item = w.find(format!("checkin-result-{}", accounts[0].id));
+            let label = item.label().unwrap();
+            assert!(label.contains("Already checked in"));
+            assert!(
+                !label.contains("today") && !label.contains("今日"),
+                "{label}"
+            );
+        }
         assert!(w.try_find("enroll-first-checkin").is_none());
         assert!(w.try_find("checkin-save").is_none());
         assert!(!labels(w).contains("fixture-session"));
