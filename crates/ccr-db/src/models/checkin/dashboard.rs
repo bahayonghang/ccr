@@ -53,7 +53,7 @@ pub struct CheckinDashboardDay {
     pub is_checked_in: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub income_increment: Option<f64>,
-    /// 当日从签到记录解析出的奖励金额（优先 balance_after-before，否则解析 reward 字串）
+    /// Explicit compatible check-in reward, excluding inferred balance changes and site quotas.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reward_amount: Option<f64>,
     pub current_balance: f64,

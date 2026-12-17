@@ -475,6 +475,52 @@ async fn new_api_credentials_scope_and_business_failures_are_distinct() {
 }
 
 #[tokio::test]
+async fn new_api_dashboard_keeps_quota_units_out_of_unitless_rewards() {
+    use chrono::TimeZone;
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let conn = site.connection();
+    let unit = format!("quota · {}", site.provider.base_url);
+    let amount = format!("50 {unit}");
+    for (day, currency, reward) in [
+        (1, "USD", Some("2 USD")),
+        (2, unit.as_str(), None),
+        (3, unit.as_str(), Some(amount.as_str())),
+        (4, unit.as_str(), None),
+    ] {
+        let total = f64::from(day) * 100.;
+        let mut balance = BalanceSnapshot::new(id.clone(), total, 0., total, currency.into());
+        balance.recorded_at = chrono::Utc
+            .with_ymd_and_hms(2026, 2, day, 12, 0, 0)
+            .unwrap();
+        checkin_repo::insert_balance(&conn, &balance).unwrap();
+        let mut record = CheckinRecord::success(id.clone(), None, reward.map(String::from));
+        record.checked_in_at = Local
+            .with_ymd_and_hms(2026, 2, day, 12, 0, 0)
+            .unwrap()
+            .to_utc();
+        checkin_repo::insert_record(&conn, &record).unwrap();
+    }
+    let view = client.get_account_dashboard(&id, 2026, 2, 7).unwrap();
+    assert_eq!(
+        view.account.balance_currency.as_deref(),
+        Some(unit.as_str())
+    );
+    assert_eq!(view.account.latest_balance, Some(400.));
+    assert_eq!(view.calendar.days[0].reward_amount, Some(2.));
+    for day in &view.calendar.days[1..4] {
+        assert!(day.is_checked_in);
+        assert_eq!(day.reward_amount, None);
+        assert_eq!(day.income_increment, None);
+    }
+    assert_eq!(view.calendar.month_stats.total_quota_increment, 2.);
+    let records = RecordManager::with_db(client.db)
+        .get_by_account(&id, None)
+        .unwrap();
+    assert_eq!(records.records[1].reward.as_deref(), Some(amount.as_str()));
+}
+
+#[tokio::test]
 async fn new_api_separates_profile_status_and_submission_and_retains_the_gate() {
     let site = Site::new().await;
     let (client, ref id) = token_client(&site);

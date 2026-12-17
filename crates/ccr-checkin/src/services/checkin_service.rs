@@ -1636,7 +1636,7 @@ impl CheckinService {
             .list_by_account(account_id)
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))?;
 
-        // 先取签到记录作为「是否签到 / 奖励金额」的主源；没有记录的账号则全部依赖余额差兜底。
+        // 签到和奖励只看回执，不能把充值或额度单位变更计作奖励。
         let record_manager = RecordManager::with_db(self.db.clone());
         let record_resp = record_manager
             .get_by_account(account_id, None)
@@ -1904,7 +1904,7 @@ fn build_daily_summaries(snapshots: &[BalanceSnapshot]) -> Vec<DailySummary> {
 struct DailyCheckin {
     /// 该日至少存在一条 success / already_checked_in 记录
     checked_in: bool,
-    /// 当日可识别的奖励金额（货币单位遵循 balance 字段）；无法解析时为 None
+    /// 旧版日历和趋势没有单位字段，站点原始额度只在带单位的历史记录里显示。
     reward_amount: Option<f64>,
 }
 
@@ -1929,7 +1929,9 @@ fn build_daily_checkins(records: &[CheckinRecordInfo]) -> BTreeMap<NaiveDate, Da
             .reward
             .as_deref()
             .filter(|reward| {
-                record.status == CheckinStatus::Success && !reward.contains("余额差推断")
+                record.status == CheckinStatus::Success
+                    && !reward.contains("余额差推断")
+                    && !reward.contains("quota · ")
             })
             .and_then(parse_reward_amount);
         let entry = result.entry(date).or_insert(DailyCheckin {
@@ -2063,7 +2065,6 @@ fn build_calendar(
     let mut checked_in_days = 0u32;
     let mut total_quota_increment = 0.0;
     let mut days_up_to_today = 0u32;
-    let mut prev_total: Option<f64> = None;
 
     for day in 1..=total_days {
         let date = NaiveDate::from_ymd_opt(year, month, day)
@@ -2076,22 +2077,12 @@ fn build_calendar(
         let is_checked_in = daily_checkin.map(|d| d.checked_in).unwrap_or(false);
         let reward_amount = daily_checkin.and_then(|d| d.reward_amount);
 
-        // income_increment 优先来自签到记录的 reward_amount，否则回落到相邻余额差
-        let income_increment =
-            reward_amount.or_else(|| match (prev_total, summary.map(|s| s.total_quota)) {
-                (Some(prev), Some(curr)) => {
-                    let diff = curr - prev;
-                    if diff > 0.0 { Some(diff) } else { None }
-                }
-                _ => None,
-            });
-
         if date <= today {
             days_up_to_today += 1;
         }
         if is_checked_in {
             checked_in_days += 1;
-            if let Some(inc) = income_increment {
+            if let Some(inc) = reward_amount {
                 total_quota_increment += inc;
             }
         }
@@ -2103,16 +2094,12 @@ fn build_calendar(
         days.push(CheckinDashboardDay {
             date: date_str,
             is_checked_in,
-            income_increment,
+            income_increment: reward_amount,
             reward_amount,
             current_balance,
             total_consumed,
             total_quota,
         });
-
-        if let Some(s) = summary {
-            prev_total = Some(s.total_quota);
-        }
     }
 
     // 签到率：当前月以 "本月已到今天为止的天数" 作分母，避免月底前未来日拉低分母；
