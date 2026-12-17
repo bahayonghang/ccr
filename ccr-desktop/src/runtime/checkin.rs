@@ -74,6 +74,7 @@ pub struct CheckinProviderRow {
     pub id: String,
     pub name: String,
     pub builtin_id: Option<String>,
+    pub catalog_address_matches: bool,
     pub waf_cookie_names: Vec<String>,
     pub waf_cached: bool,
     pub cf_cached: bool,
@@ -151,22 +152,25 @@ fn project_data(
 ) -> CheckinData {
     let providers: Vec<_> = providers
         .into_iter()
-        .map(|provider| CheckinProviderRow {
-            waf_cookie_names: ccr_checkin::WafCookieManager::policy_for_provider(&provider)
-                .map(|p| p.required_cookie_names)
-                .unwrap_or_default(),
-            waf_cached: cached.contains(&provider.id),
-            cf_cached: cached.contains(&ccr_checkin::CheckinService::cf_cache_key(&provider.id)),
-            updated_at: provider.updated_at.map(|t| t.to_rfc3339()),
-            builtin_id: provider.builtin_id.clone().or_else(|| {
-                ccr_checkin::managers::checkin::builtin_providers::resolve_builtin_for_provider(
-                    &provider,
-                )
-                .map(|builtin| builtin.id)
-            }),
-            id: provider.id,
-            name: redact_log_text(&provider.name),
-            enabled: provider.enabled,
+        .map(|provider| {
+            let builtin = ccr_checkin::builtin_providers::resolve_builtin_for_provider(&provider);
+            CheckinProviderRow {
+                waf_cookie_names: ccr_checkin::WafCookieManager::policy_for_provider(&provider)
+                    .map(|p| p.required_cookie_names)
+                    .unwrap_or_default(),
+                waf_cached: cached.contains(&provider.id),
+                cf_cached: cached
+                    .contains(&ccr_checkin::CheckinService::cf_cache_key(&provider.id)),
+                updated_at: provider.updated_at.map(|t| t.to_rfc3339()),
+                // 旧记录的名称匹配不能证明地址可信，视图也不应拿到原始 URL。
+                catalog_address_matches: builtin.as_ref().is_some_and(|p| {
+                    p.base_url.trim_end_matches('/') == provider.base_url.trim_end_matches('/')
+                }),
+                builtin_id: provider.builtin_id.or_else(|| builtin.map(|p| p.id)),
+                id: provider.id,
+                name: redact_log_text(&provider.name),
+                enabled: provider.enabled,
+            }
         })
         .collect();
     let names: HashMap<_, _> = providers.iter().map(|p| (&p.id, &p.name)).collect();

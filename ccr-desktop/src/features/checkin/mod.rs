@@ -1,6 +1,7 @@
 //! Saved check-in accounts. Balances appear only when a local row stores them.
 mod account_actions;
 mod balances;
+mod catalog;
 mod credentials;
 mod extended;
 mod history;
@@ -66,7 +67,7 @@ pub struct CheckinView {
     editor: Option<Editor>,
     confirmation: Option<Confirmation>,
     cdk: Option<CdkDraft>,
-    catalog: bool,
+    directory: catalog::Directory,
     provider_detail: Option<String>,
     extended: Option<extended::ExtendedUi>,
 }
@@ -97,7 +98,7 @@ impl CheckinView {
             editor: None,
             confirmation: None,
             cdk: None,
-            catalog: false,
+            directory: catalog::Directory::new(window, cx),
             provider_detail: None,
             extended: None,
             services,
@@ -125,7 +126,7 @@ impl CheckinView {
         self.observation = None;
         self.editor = None;
         self.extended = None;
-        self.catalog = false;
+        self.directory.pending = None;
         self.provider_detail = None;
         self.tab = CheckinTab::Accounts;
         self.checked_ids.clear();
@@ -346,6 +347,7 @@ impl Render for CheckinView {
         if chinese != self.placeholder_chinese {
             self.placeholder_chinese = chinese;
             self.history.update_language(window, cx);
+            self.directory.update_language(window, cx);
             let placeholder = search_placeholder(cx);
             self.search.update(cx, |state, cx| {
                 state.set_placeholder(placeholder, window, cx)
@@ -356,6 +358,7 @@ impl Render for CheckinView {
             self.query = query;
             self.reconcile_selection();
         }
+        self.finish_catalog_add(window, cx);
         self.fill_account_credentials(window, cx);
         self.read_visible_history(cx);
         self.render_workbench(window, cx)

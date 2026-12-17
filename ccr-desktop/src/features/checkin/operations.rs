@@ -21,7 +21,7 @@ pub(super) enum EditorKind {
 pub(super) struct Editor {
     pub(super) kind: EditorKind,
     pub(super) fields: Vec<Entity<InputState>>,
-    provider: Option<String>,
+    pub(super) provider: Option<String>,
     pub(super) initial_name: Option<String>,
     enabled: bool,
     pub(super) credentials: super::credentials::CredentialRead,
@@ -157,10 +157,9 @@ impl CheckinView {
                             && matches!(state.result, Some(Ok(Outcome::Saved)))
                         {
                             this.show_created_account(id);
-                        } else if matches!(
-                            state.result,
-                            Some(Ok(Outcome::Saved | Outcome::Deleted))
-                        ) {
+                        } else if this.directory.pending.is_none()
+                            && matches!(state.result, Some(Ok(Outcome::Saved | Outcome::Deleted)))
+                        {
                             this.close_editor();
                         }
                         this.operation = state;
@@ -587,23 +586,6 @@ impl CheckinView {
                 .rounded(px(theme::INPUT_RADIUS))
                 .p(px(theme::CONTROL_GAP))
                 .child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
-            if matches!(editor.kind, EditorKind::Provider(None)) {
-                form = form.child(semantics::ghost_button(
-                    Button::new("checkin-catalog")
-                        .self_start()
-                        .label(text(cx, "Choose a built-in provider", "选择内置提供商"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.catalog = !this.catalog;
-                            cx.notify();
-                        })),
-                    locked,
-                    false,
-                    cx,
-                ));
-                if self.catalog {
-                    form = form.child(self.builtin_catalog(cx));
-                }
-            }
             if editor.credentials.loading {
                 let status = text(
                     cx,

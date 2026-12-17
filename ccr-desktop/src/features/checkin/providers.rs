@@ -1,44 +1,10 @@
 //! Configured providers and the bundled catalog share the read-only local projection.
 use super::*;
 use crate::runtime::checkin::Operation;
-use ccr_checkin::managers::checkin::builtin_providers::{
-    get_builtin_provider_by_id, get_builtin_providers,
-};
+use ccr_checkin::managers::checkin::builtin_providers::get_builtin_provider_by_id;
 use operations::EditorKind;
 
 impl CheckinView {
-    pub(super) fn builtin_catalog(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut catalog = div().flex().flex_wrap().gap(px(theme::CONTROL_GAP));
-        for (index, item) in get_builtin_providers().into_iter().enumerate() {
-            let id = item.id;
-            let configured = self.data().is_some_and(|data| {
-                data.providers
-                    .iter()
-                    .any(|p| p.builtin_id.as_ref() == Some(&id))
-            });
-            let label = format!(
-                "{} {}",
-                if configured {
-                    text(cx, "Configured", "已配置")
-                } else {
-                    text(cx, "Add", "添加")
-                },
-                item.name
-            );
-            catalog = catalog.child(semantics::button(
-                Button::new(("checkin-builtin", index))
-                    .label(label)
-                    .ghost()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.start(Operation::AddBuiltin(id.clone()), cx)
-                    })),
-                self.operation.busy || configured,
-                false,
-                cx,
-            ));
-        }
-        catalog
-    }
     pub(super) fn render_provider_rows(
         &self,
         snapshot: &CheckinData,

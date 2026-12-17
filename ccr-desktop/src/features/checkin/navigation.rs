@@ -145,7 +145,6 @@ impl CheckinView {
 
     pub(super) fn close_editor(&mut self) {
         self.editor = None;
-        self.catalog = false;
         if let Some(origin) = self.navigation.editor.take() {
             self.scroll.set_offset(origin.offset);
             self.focus_control(&origin.control);
