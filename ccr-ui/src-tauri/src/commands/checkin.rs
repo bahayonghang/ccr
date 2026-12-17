@@ -13,13 +13,15 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use ccr_checkin::access::{contains_token, display_label};
 use ccr_checkin::managers::checkin::{
     AccountManager, BalanceManager, ExportManager, ProviderManager, RecordManager,
     WafCookieManager, get_checkin_dir,
 };
 use ccr_checkin::models::checkin::{
-    CheckinRecordsResponse, CheckinStatus, CreateAccountRequest, CreateProviderRequest,
-    ExportOptions, UpdateAccountRequest, UpdateProviderRequest,
+    BalanceSnapshot, CheckinAccountDashboardResponse, CheckinProvider, CheckinRecordsResponse,
+    CheckinStatus, CreateAccountRequest, CreateProviderRequest, ExportOptions,
+    UpdateAccountRequest, UpdateProviderRequest,
 };
 use ccr_checkin::services::checkin_service::{CheckinExecutionResult, CheckinService};
 
@@ -67,6 +69,35 @@ where
     tokio::task::spawn_blocking(task)
         .await
         .map_err(|e| format!("Blocking task failed: {e}"))?
+        .map_err(|error| display_label(&error))
+}
+
+// 标识仍是查询或操作的目标。不能把令牌形态的标识改成另一个可操作的键。
+fn check_display_id(id: &str) -> Result<(), String> {
+    if contains_token(id) {
+        return Err("Invalid check-in ID".into());
+    }
+    Ok(())
+}
+
+fn mask_fields<'a>(fields: impl IntoIterator<Item = &'a mut Option<String>>) {
+    for field in fields.into_iter().flatten() {
+        if contains_token(field) {
+            *field = "****".into();
+        }
+    }
+}
+
+fn result_for_display(mut result: CheckinExecutionResult) -> CheckinExecutionResult {
+    result.account_name = display_label(&result.account_name);
+    result.provider_name = display_label(&result.provider_name);
+    mask_fields([
+        &mut result.message,
+        &mut result.error_code,
+        &mut result.skip_reason,
+        &mut result.reward,
+    ]);
+    result
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +131,14 @@ fn build_failed_checkin_result_with_code(
     }
 }
 
+fn provider_display_names(providers: Vec<CheckinProvider>) -> HashMap<String, String> {
+    providers
+        .into_iter()
+        .filter(|provider| !contains_token(&provider.id))
+        .map(|provider| (provider.id, display_label(&provider.name)))
+        .collect()
+}
+
 async fn load_checkin_job_accounts(
     account_ids: Vec<String>,
 ) -> Result<Vec<CheckinJobAccountMeta>, String> {
@@ -111,6 +150,7 @@ async fn load_checkin_job_accounts(
         let mut deduped_ids = Vec::new();
         let mut seen = HashSet::new();
         for account_id in account_ids {
+            check_display_id(&account_id)?;
             if seen.insert(account_id.clone()) {
                 deduped_ids.push(account_id);
             }
@@ -127,10 +167,7 @@ async fn load_checkin_job_accounts(
         let providers = provider_manager
             .load_all()
             .map_err(|e| format!("Failed to load providers: {}", e))?;
-        let provider_map: HashMap<String, String> = providers
-            .into_iter()
-            .map(|provider| (provider.id, provider.name))
-            .collect();
+        let provider_map = provider_display_names(providers);
 
         let mut metas = Vec::with_capacity(deduped_ids.len());
         let mut missing = Vec::new();
@@ -140,10 +177,10 @@ async fn load_checkin_job_accounts(
                 let provider_name = provider_map
                     .get(&account.provider_id)
                     .cloned()
-                    .unwrap_or_else(|| account.provider_id.clone());
+                    .unwrap_or_else(|| display_label(&account.provider_id));
                 metas.push(CheckinJobAccountMeta {
                     account_id: account.id.clone(),
-                    account_name: account.name.clone(),
+                    account_name: display_label(&account.name),
                     provider_name,
                 });
             } else {
@@ -237,7 +274,9 @@ async fn execute_checkin_job_accounts(
 
             let state = app_handle.state::<AppState>();
             if let Some((snapshot, delta)) = state
-                .update_checkin_job_and_delta(&job_id, |job| job.apply_result(result))
+                .update_checkin_job_and_delta(&job_id, |job| {
+                    job.apply_result(result_for_display(result))
+                })
                 .await
             {
                 emit_checkin_job_delta(&app_handle, &snapshot, &delta).await;
@@ -404,7 +443,7 @@ pub async fn delete_provider(_state: State<'_, AppState>, id: String) -> Result<
             .delete(&id, has_accounts)
             .map_err(|e| format!("Failed to delete provider: {}", e))?;
 
-        Ok(format!("Provider {} deleted", id))
+        Ok(format!("Provider {} deleted", display_label(&id)))
     })
     .await
 }
@@ -416,6 +455,7 @@ pub async fn test_provider_connection(
 ) -> Result<Value, String> {
     run_blocking(move || {
         // Validate the provider exists and return its configuration as a test result
+        check_display_id(&id)?;
         let provider_manager = ProviderManager::new();
         let provider = provider_manager
             .get(&id)
@@ -424,8 +464,8 @@ pub async fn test_provider_connection(
         Ok(serde_json::json!({
             "success": true,
             "provider_id": provider.id,
-            "provider_name": provider.name,
-            "base_url": provider.base_url,
+            "provider_name": display_label(&provider.name),
+            "base_url": display_label(&provider.base_url),
             "message": "Provider configuration is valid"
         }))
     })
@@ -459,8 +499,7 @@ pub async fn list_accounts(
 
         // Enrich with provider names and balance data
         let providers = provider_manager.load_all().unwrap_or_default();
-        let provider_map: std::collections::HashMap<String, String> =
-            providers.into_iter().map(|p| (p.id, p.name)).collect();
+        let provider_map = provider_display_names(providers);
 
         let balance_map = balance_manager.get_latest_map().unwrap_or_default();
 
@@ -470,7 +509,7 @@ pub async fn list_accounts(
             }
             if let Some(balance) = balance_map.get(&account.id) {
                 account.latest_balance = Some(balance.remaining_quota);
-                account.balance_currency = Some(balance.currency.clone());
+                account.balance_currency = Some(display_label(&balance.currency));
                 account.total_quota = Some(balance.total_quota);
                 account.total_consumed = Some(balance.used_quota);
             }
@@ -528,7 +567,7 @@ pub async fn delete_account(_state: State<'_, AppState>, id: String) -> Result<S
             .delete(&id)
             .map_err(|e| format!("Failed to delete account: {}", e))?;
 
-        Ok(format!("Account {} deleted", id))
+        Ok(format!("Account {} deleted", display_label(&id)))
     })
     .await
 }
@@ -574,15 +613,17 @@ pub async fn execute_checkin(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<Value, String> {
+    check_display_id(&account_id)?;
     let checkin_dir = checkin_dir_str()?;
     let service = CheckinService::with_client(checkin_dir, state.http_client.clone());
 
     let result = service
         .checkin(&account_id)
         .await
-        .map_err(|e| format!("Checkin failed: {}", e))?;
+        .map_err(|e| display_label(&format!("Checkin failed: {}", e)))?;
 
-    serde_json::to_value(result).map_err(|e| format!("Serialization error: {}", e))
+    serde_json::to_value(result_for_display(result))
+        .map_err(|e| format!("Serialization error: {}", e))
 }
 
 #[ccr_tauri_command_macros::command]
@@ -590,10 +631,18 @@ pub async fn batch_checkin(
     state: State<'_, AppState>,
     account_ids: Vec<String>,
 ) -> Result<Value, String> {
+    for id in &account_ids {
+        check_display_id(id)?;
+    }
     let checkin_dir = checkin_dir_str()?;
     let service = CheckinService::with_client(checkin_dir, state.http_client.clone());
 
-    let results = service.batch_checkin(&account_ids).await;
+    let results: Vec<_> = service
+        .batch_checkin(&account_ids)
+        .await
+        .into_iter()
+        .map(result_for_display)
+        .collect();
 
     let mut success = 0usize;
     let mut already_checked_in = 0usize;
@@ -676,9 +725,31 @@ pub async fn get_checkin_job_status(
     let snapshot = state
         .get_checkin_job(&job_id)
         .await
-        .ok_or_else(|| format!("Checkin job '{}' not found", job_id))?;
+        .ok_or_else(|| format!("Checkin job '{}' not found", display_label(&job_id)))?;
 
     serde_json::to_value(snapshot).map_err(|e| format!("Serialization error: {}", e))
+}
+
+fn records_for_display(mut response: CheckinRecordsResponse) -> Result<Value, String> {
+    let before = response.records.len();
+    response.records.retain_mut(|record| {
+        if contains_token(&record.account_id) || contains_token(&record.id) {
+            return false;
+        }
+        mask_fields([
+            &mut record.account_name,
+            &mut record.provider_name,
+            &mut record.message,
+            &mut record.error_code,
+            &mut record.reward,
+        ]);
+        true
+    });
+    // 高级查询返回的是整个结果集的计数，不是本页行数。
+    response.total = response
+        .total
+        .saturating_sub(before - response.records.len());
+    serde_json::to_value(response).map_err(|e| format!("Serialization error: {}", e))
 }
 
 #[ccr_tauri_command_macros::command]
@@ -730,7 +801,7 @@ pub async fn get_checkin_records(
                 .map_err(|e| format!("Failed to get records: {}", e))?
         };
 
-        serde_json::to_value(response).map_err(|e| format!("Serialization error: {}", e))
+        records_for_display(response)
     })
     .await
 }
@@ -739,14 +810,16 @@ pub async fn get_checkin_records(
 
 #[ccr_tauri_command_macros::command]
 pub async fn get_balance(state: State<'_, AppState>, account_id: String) -> Result<Value, String> {
+    check_display_id(&account_id)?;
     let checkin_dir = checkin_dir_str()?;
     let service = CheckinService::with_client(checkin_dir, state.http_client.clone());
 
-    let snapshot = service
+    let mut snapshot = service
         .query_balance(&account_id)
         .await
-        .map_err(|e| format!("Failed to query balance: {}", e))?;
+        .map_err(|e| display_label(&format!("Failed to query balance: {}", e)))?;
 
+    snapshot.currency = display_label(&snapshot.currency);
     serde_json::to_value(snapshot).map_err(|e| format!("Serialization error: {}", e))
 }
 
@@ -761,9 +834,25 @@ pub async fn get_balance_history(
         let history = balance_manager
             .get_history(&account_id, days)
             .map_err(|e| format!("Failed to get balance history: {}", e))?;
-        serde_json::to_value(history).map_err(|e| format!("Serialization error: {}", e))
+        history_for_display(history)
     })
     .await
+}
+
+fn history_for_display(mut response: ccr_checkin::BalanceHistoryResponse) -> Result<Value, String> {
+    check_display_id(&response.account_id)?;
+    let mut previous = None;
+    for row in response.history.iter_mut().rev() {
+        row.currency = display_label(&row.currency);
+        if row.currency == "****"
+            || row.currency.trim().is_empty()
+            || previous != Some(&row.currency)
+        {
+            row.change = None;
+        }
+        previous = Some(&row.currency);
+    }
+    serde_json::to_value(response).map_err(|e| format!("Serialization error: {}", e))
 }
 
 #[ccr_tauri_command_macros::command]
@@ -774,20 +863,34 @@ pub async fn get_balance_stats(_state: State<'_, AppState>) -> Result<Value, Str
             .get_latest_map()
             .map_err(|e| format!("Failed to get balances: {}", e))?;
 
-        let total_accounts = balance_map.len();
-        let total_remaining: f64 = balance_map.values().map(|b| b.remaining_quota).sum();
-        let total_quota: f64 = balance_map.values().map(|b| b.total_quota).sum();
-        let total_used: f64 = balance_map.values().map(|b| b.used_quota).sum();
-
-        Ok(serde_json::json!({
-            "total_accounts": total_accounts,
-            "total_remaining_quota": total_remaining,
-            "total_quota": total_quota,
-            "total_used_quota": total_used,
-            "balances": balance_map.values().collect::<Vec<_>>()
-        }))
+        Ok(balance_stats_for_display(balance_map))
     })
     .await
+}
+
+fn balance_stats_for_display(balance_map: HashMap<String, BalanceSnapshot>) -> Value {
+    let mut balances: Vec<_> = balance_map
+        .into_values()
+        .filter(|row| !contains_token(&row.account_id) && !contains_token(&row.id))
+        .collect();
+    // 旧端三个汇总字段只表示美元。保留各站原单位，缺少美元时不伪造零余额。
+    let mut dollars = None;
+    for row in &mut balances {
+        row.currency = display_label(&row.currency);
+        if ccr_checkin::overview::known_unit(&row.currency) == Some("USD") {
+            let (remaining, quota, used) = dollars.get_or_insert((0., 0., 0.));
+            *remaining += row.remaining_quota;
+            *quota += row.total_quota;
+            *used += row.used_quota;
+        }
+    }
+    serde_json::json!({
+        "total_accounts": balances.len(),
+        "total_remaining_quota": dollars.map(|v| v.0),
+        "total_quota": dollars.map(|v| v.1),
+        "total_used_quota": dollars.map(|v| v.2),
+        "balances": balances
+    })
 }
 
 // —— Export 导出 ——
@@ -827,13 +930,26 @@ pub async fn export_checkin_stats(_state: State<'_, AppState>) -> Result<Value, 
 
 // —— CDK 充值 ——
 
+// CDK 回执允许嵌套站点响应。仅处理返回副本，保留实际充值状态和普通字段。
+fn mask_cdk_receipt(value: &mut Value) {
+    match value {
+        Value::String(text) if contains_token(text) => *text = "****".into(),
+        Value::Object(fields) => {
+            fields.retain(|name, _| !contains_token(name));
+            fields.values_mut().for_each(mask_cdk_receipt);
+        }
+        Value::Array(items) => items.iter_mut().for_each(mask_cdk_receipt),
+        _ => {}
+    }
+}
+
 #[ccr_tauri_command_macros::command]
 pub async fn execute_cdk_recharge(
     state: State<'_, AppState>,
     account_id: String,
     cdk_code: String,
 ) -> Result<Value, String> {
-    ccr_checkin::services::cdk_recharge::execute(
+    let mut result = ccr_checkin::services::cdk_recharge::execute(
         &checkin_dir_str()?,
         ccr_db::database::DbAccess::Global,
         state.http_client.clone(),
@@ -841,6 +957,9 @@ pub async fn execute_cdk_recharge(
         &ccr_core::Secret::new(cdk_code),
     )
     .await
+    .map_err(|error| display_label(&error))?;
+    mask_cdk_receipt(&mut result);
+    Ok(result)
 }
 
 #[ccr_tauri_command_macros::command]
@@ -862,7 +981,7 @@ pub async fn get_cdk_history(
                 .map_err(|e| format!("Failed to get CDK history: {}", e))?
         };
 
-        serde_json::to_value(response).map_err(|e| format!("Serialization error: {}", e))
+        records_for_display(response)
     })
     .await
 }
@@ -879,11 +998,14 @@ pub async fn list_waf_cookies(_state: State<'_, AppState>) -> Result<Value, Stri
         let waf_manager = WafCookieManager::new();
         let mut waf_entries: Vec<Value> = Vec::new();
 
-        for provider in &providers {
+        for provider in providers
+            .iter()
+            .filter(|provider| !contains_token(&provider.id))
+        {
             if let Ok(Some(cookies)) = waf_manager.get_valid(&provider.id) {
                 waf_entries.push(serde_json::json!({
                     "provider_id": provider.id,
-                    "provider_name": provider.name,
+                    "provider_name": display_label(&provider.name),
                     "cookies": cookies
                 }));
             }
@@ -903,25 +1025,8 @@ pub async fn add_waf_cookie(
     provider_id: String,
     cookie: String,
 ) -> Result<Value, String> {
-    // Parse cookie string into a HashMap
-    let mut cookies: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-
-    // Try JSON first
-    if let Ok(parsed) = serde_json::from_str::<std::collections::HashMap<String, String>>(&cookie) {
-        cookies = parsed;
-    } else {
-        // Parse as key=value; pairs
-        for pair in cookie.split(';') {
-            let pair = pair.trim();
-            if let Some((k, v)) = pair.split_once('=') {
-                cookies.insert(k.trim().to_string(), v.trim().to_string());
-            }
-        }
-    }
-
-    if cookies.is_empty() {
-        return Err("No valid cookies provided".to_string());
-    }
+    check_display_id(&provider_id)?;
+    let cookies = parse_waf_cookies(&cookie)?;
 
     run_blocking(move || {
         let waf_manager = WafCookieManager::new();
@@ -938,6 +1043,18 @@ pub async fn add_waf_cookie(
     .await
 }
 
+fn parse_waf_cookies(cookie: &str) -> Result<HashMap<String, String>, String> {
+    if contains_token(cookie) {
+        return Err("No valid cookies provided".into());
+    }
+    let cookies: HashMap<String, String> = serde_json::from_str(cookie)
+        .unwrap_or_else(|_| WafCookieManager::parse_cookie_pairs(cookie));
+    if cookies.is_empty() {
+        return Err("No valid cookies provided".into());
+    }
+    Ok(cookies)
+}
+
 #[ccr_tauri_command_macros::command]
 pub async fn delete_waf_cookie(_state: State<'_, AppState>, id: String) -> Result<String, String> {
     run_blocking(move || {
@@ -948,9 +1065,15 @@ pub async fn delete_waf_cookie(_state: State<'_, AppState>, id: String) -> Resul
             .map_err(|e| format!("Failed to delete WAF cookie: {}", e))?;
 
         if deleted {
-            Ok(format!("WAF cookies for provider {} deleted", id))
+            Ok(format!(
+                "WAF cookies for provider {} deleted",
+                display_label(&id)
+            ))
         } else {
-            Ok(format!("No WAF cookies found for provider {}", id))
+            Ok(format!(
+                "No WAF cookies found for provider {}",
+                display_label(&id)
+            ))
         }
     })
     .await
@@ -1106,15 +1229,251 @@ pub async fn get_account_dashboard(
             .get_account_dashboard(&account_id, y, m, d)
             .map_err(|e| format!("Failed to get dashboard: {}", e))?;
 
-        serde_json::to_value(dashboard).map_err(|e| format!("Serialization error: {}", e))
+        dashboard_for_display(dashboard)
     })
     .await
+}
+
+fn dashboard_for_display(mut dashboard: CheckinAccountDashboardResponse) -> Result<Value, String> {
+    let account = &mut dashboard.account;
+    for id in [
+        &account.id,
+        &account.provider_id,
+        &dashboard.calendar.account_id,
+        &dashboard.trend.account_id,
+    ] {
+        check_display_id(id)?;
+    }
+    account.name = display_label(&account.name);
+    account.provider_name = display_label(&account.provider_name);
+    mask_fields([&mut account.balance_currency]);
+    serde_json::to_value(dashboard).map_err(|e| format!("Serialization error: {}", e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ccr_checkin::core::error::CheckinServiceError;
+
+    #[test]
+    fn waf_input_cannot_hide_a_token_behind_a_duplicate_key() {
+        let suffix = "x".repeat(43);
+        for raw in [
+            format!(r#"{{"cf_clearance":"nap\u005f{suffix}","cf_clearance":"ordinary"}}"#),
+            format!("cf_clearance=nap_{suffix}; cf_clearance=ordinary"),
+        ] {
+            assert!(!parse_waf_cookies(&raw).unwrap_err().contains(&suffix));
+        }
+        for raw in [r#"{"cf_clearance":"ordinary"}"#, "cf_clearance=ordinary"] {
+            assert_eq!(parse_waf_cookies(raw).unwrap()["cf_clearance"], "ordinary");
+        }
+    }
+
+    #[test]
+    fn balance_stats_only_total_dollars_and_distinguish_zero_from_no_dollars() {
+        let row = |id: &str, unit: &str, n: f64| {
+            (
+                id.to_owned(),
+                BalanceSnapshot::new(id.into(), n + 1., 1., n, unit.into()),
+            )
+        };
+        let quota = row("site", "quota · https://fixture.invalid", 100.);
+        let dollars = row("usd", "USD", 2.);
+        let stats = balance_stats_for_display(HashMap::from([
+            quota.clone(),
+            dollars,
+            row("cny", "CNY", 7.),
+        ]));
+        assert_eq!(stats["total_remaining_quota"], 2.);
+        assert_eq!(stats["total_quota"], 3.);
+        assert_eq!(stats["total_used_quota"], 1.);
+        assert_eq!(stats["total_accounts"], 3);
+        assert_eq!(stats["balances"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            balance_stats_for_display(HashMap::from([row("zero", "USD", 0.)]))["total_remaining_quota"],
+            0.
+        );
+        let unknown = balance_stats_for_display(HashMap::from([quota, row("unknown", "", 42.)]));
+        for key in ["total_remaining_quota", "total_quota", "total_used_quota"] {
+            assert!(unknown[key].is_null());
+        }
+    }
+
+    #[test]
+    fn records_hide_unsafe_ids_before_counting_and_paging_the_same_matching_rows() {
+        use ccr_db::database::{self, DbAccess};
+        let pool = database::create_memory_pool().unwrap();
+        pool.get()
+            .unwrap()
+            .execute_batch(database::schema::CREATE_TABLES_SQL)
+            .unwrap();
+        let manager = RecordManager::with_db(DbAccess::Pool(pool));
+        let token = format!("nap_{}", "t".repeat(43));
+        for index in 0..7 {
+            let mut record =
+                ccr_checkin::CheckinRecord::failed("account".into(), "page fixture".into(), None);
+            record.id = format!("r-{index}");
+            record.checked_in_at = chrono::DateTime::from_timestamp(index, 0).unwrap();
+            if index == 6 {
+                record.id = token.clone();
+            } else if index == 0 {
+                record.account_id = token.clone();
+            }
+            manager.add(record).unwrap();
+        }
+        let read = |page, size| {
+            let (records, total) = manager
+                .get_paginated_advanced(Some("failed"), None, None, Some("fixture"), page, size)
+                .unwrap();
+            records_for_display(CheckinRecordsResponse {
+                records: records.into_iter().map(Into::into).collect(),
+                total,
+            })
+            .unwrap()
+        };
+        let first = read(1, 5);
+        assert_eq!(first["total"], 5);
+        assert_eq!(first["records"].as_array().unwrap().len(), 5);
+        assert_eq!(first["records"][0]["id"], "r-5");
+        assert_eq!(first["records"][4]["id"], "r-1");
+        for page in [2, usize::MAX] {
+            let empty = read(page, 5);
+            assert_eq!(empty["total"], 5);
+            assert_eq!(empty["records"], serde_json::json!([]));
+        }
+        let last = read(2, 3);
+        assert_eq!(last["records"].as_array().unwrap().len(), 2);
+        assert_eq!(last["records"][0]["id"], "r-2");
+        assert_eq!(last["total"], 5);
+        assert_eq!(manager.get_all_raw().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn checkin_and_cdk_records_exclude_unsafe_ids_and_mask_old_values() {
+        let token = format!("nap_{}", "h".repeat(43));
+        let mut row: ccr_checkin::CheckinRecordInfo = ccr_checkin::CheckinRecord::success(
+            "ordinary-id".into(),
+            Some(token.clone()),
+            Some(token.clone()),
+        )
+        .into();
+        row.account_name = Some(token.clone());
+        row.provider_name = Some("Known".into());
+        row.error_code = Some(token.clone());
+        let mut bad_id = row.clone();
+        bad_id.id = token.clone();
+        let mut bad_account = row.clone();
+        bad_account.account_id = token.clone();
+        let view = records_for_display(CheckinRecordsResponse {
+            records: vec![row.clone(), bad_id, bad_account],
+            total: 12,
+        })
+        .unwrap();
+        assert!(!view.to_string().contains(&token));
+        assert_eq!(view["records"].as_array().unwrap().len(), 1);
+        assert_eq!(view["records"][0]["id"], row.id);
+        assert_eq!(view["records"][0]["provider_name"], "Known");
+        assert_eq!(view["records"][0]["account_id"], "ordinary-id");
+        assert_eq!(view["total"], 10);
+        assert_eq!(row.message.as_deref(), Some(token.as_str()));
+    }
+
+    #[test]
+    fn balance_history_and_receipts_hide_old_tokens_without_changing_normal_identifiers() {
+        let token = format!("nap_{}", "b".repeat(43));
+        let mut snapshot = BalanceSnapshot::new("normal".into(), 3., 1., 2., "USD".into());
+        let mut recent = ccr_checkin::BalanceHistoryItem::from(&snapshot);
+        recent.change = Some(1.);
+        let mut old = recent.clone();
+        old.currency = token.clone();
+        let history = history_for_display(ccr_checkin::BalanceHistoryResponse {
+            account_id: "normal".into(),
+            history: vec![recent.clone(), recent, old],
+            total: 3,
+        })
+        .unwrap();
+        assert_eq!(history["history"][0]["change"], 1.);
+        assert!(history["history"][1]["change"].is_null());
+        assert!(!history.to_string().contains(&token));
+        snapshot.currency = token.clone();
+        let mut unsafe_row = snapshot.clone();
+        unsafe_row.account_id = token.clone();
+        let stats = balance_stats_for_display(HashMap::from([
+            ("normal".into(), snapshot),
+            (token.clone(), unsafe_row),
+        ]));
+        assert_eq!(stats["total_accounts"], 1);
+        assert!(!stats.to_string().contains(&token));
+        let result = result_for_display(build_failed_checkin_result_with_code(
+            &test_meta(),
+            token.clone(),
+            "crypto_error",
+        ));
+        assert_eq!(result.account_id, "acc-1");
+        assert_eq!(result.error_code.as_deref(), Some("crypto_error"));
+        assert_eq!(result.message.as_deref(), Some("****"));
+        assert!(check_display_id(&token).is_err());
+    }
+
+    #[test]
+    fn cdk_display_keeps_outcome_without_echoing_nested_token_keys_or_values() {
+        let token = format!("nap_{}", "k".repeat(43));
+        let mut receipt = serde_json::json!({
+            "success":true,"response":token,
+            "history":[{"label":"ordinary", "message":token, (token.clone()):true}]
+        });
+        mask_cdk_receipt(&mut receipt);
+        assert_eq!(receipt["success"], true);
+        assert_eq!(receipt["history"][0]["label"], "ordinary");
+        assert!(!receipt.to_string().contains(&token));
+    }
+
+    #[test]
+    fn dashboard_hides_old_names_and_rejects_unsafe_account_links() {
+        let token = format!("nap_{}", "d".repeat(43));
+        let fixture = serde_json::json!({
+            "account": {
+                "id":"account", "provider_id":"site", "enabled":true,
+                "name":token, "provider_name":token, "balance_currency":token
+            },
+            "streak":{"current_streak":0, "longest_streak":0, "total_check_in_days":0},
+            "calendar":{
+                "account_id":"account", "year":2026, "month":2, "days":[],
+                "month_stats":{
+                    "total_days":28, "checked_in_days":0, "check_in_rate":0, "total_quota_increment":0
+                }
+            },
+            "trend":{
+                "account_id":"account", "start_date":"2026-02-01",
+                "end_date":"2026-02-28", "data_points":[]
+            }
+        });
+        let mut dashboard: CheckinAccountDashboardResponse =
+            serde_json::from_value(fixture).unwrap();
+        let view = dashboard_for_display(dashboard.clone()).unwrap();
+        assert!(!view.to_string().contains(&token));
+        assert_eq!(view["account"]["id"], "account");
+        assert_eq!(view["account"]["provider_id"], "site");
+        dashboard.account.provider_id = token.clone();
+        assert!(
+            !dashboard_for_display(dashboard)
+                .unwrap_err()
+                .contains(&token)
+        );
+    }
+
+    #[test]
+    fn checkin_provider_display_preserves_lookup_ids_and_hides_misplaced_tokens() {
+        let token = format!("nap_{}", "t".repeat(43));
+        let unsafe_name = CheckinProvider::new(token.clone(), "https://fixture.invalid".into());
+        let ordinary = CheckinProvider::new("Local".into(), "https://local.invalid".into());
+        let mut unsafe_id = ordinary.clone();
+        unsafe_id.id = token.clone();
+        let labels = provider_display_names(vec![unsafe_name.clone(), ordinary.clone(), unsafe_id]);
+        assert_eq!(labels[&ordinary.id], "Local");
+        assert_eq!(labels[&unsafe_name.id], "****");
+        assert!(!labels.contains_key(&token));
+    }
 
     fn test_meta() -> CheckinJobAccountMeta {
         CheckinJobAccountMeta {

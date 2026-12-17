@@ -70,6 +70,13 @@ impl Site {
     }
 
     async fn receive(&self) -> (String, TcpStream) {
+        let (headers, stream) = self.headers().await;
+        (
+            headers.split_whitespace().next().unwrap().to_owned(),
+            stream,
+        )
+    }
+    async fn headers(&self) -> (String, TcpStream) {
         let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), self.listener.accept())
             .await
             .unwrap()
@@ -78,15 +85,35 @@ impl Site {
         while !headers.ends_with(b"\r\n\r\n") {
             headers.push(stream.read_u8().await.unwrap());
         }
-        (
-            String::from_utf8(headers)
-                .unwrap()
-                .split_whitespace()
-                .next()
-                .unwrap()
-                .into(),
-            stream,
-        )
+        (String::from_utf8(headers).unwrap(), stream)
+    }
+
+    async fn exchange<T>(&self, call: impl Future<Output = T>, responses: &[(&str, &str)]) -> T {
+        let mut replies = responses.iter();
+        let mut call = Box::pin(call);
+        loop {
+            tokio::select! {
+                (headers,stream) = self.headers() => {
+                    let (route,body) = replies.next().expect("unexpected request");
+                    assert!(headers.starts_with(route));
+                    let lower = headers.to_ascii_lowercase();
+                    assert!(lower.contains(&format!("\r\nauthorization: bearer nap_{}\r\n", "a".repeat(43))));
+                    assert!(lower.contains("\r\nnew-api-user: 7\r\n"));
+                    assert!(!lower.contains("\r\ncookie:"));
+                    for header in ["user-agent", "accept-language", "referer", "origin", "sec-fetch-site", "x-requested-with"] {
+                        assert!(lower.contains(&format!("\r\n{header}: ")), "missing {header}");
+                    }
+                    if route == &SUBMIT {
+                        assert!(lower.contains("\r\ncontent-type: application/json\r\n"));
+                    }
+                    reply(stream,body).await;
+                }
+                result = &mut call => {
+                    assert!(replies.next().is_none(), "expected a scoped token request");
+                    return result;
+                },
+            }
+        }
     }
 
     async fn execute(
@@ -121,7 +148,1071 @@ impl Site {
 }
 
 const READY: &str = r#"{"success":true,"data":{"id":7,"check_in_today":false}}"#;
+
+#[tokio::test]
+async fn new_api_token_cannot_enter_verification_caches_or_reach_cookie_requests() {
+    let site = Site::new().await;
+    let client = site.client();
+    let manager = WafCookieManager::with_db(client.db.clone());
+    let escaped = format!(r#"{{"cf_clearance":"nap\u005f{}"}}"#, "k".repeat(43));
+    let cookies: HashMap<String, String> = serde_json::from_str(&escaped).unwrap();
+    let provider = &site.provider.id;
+    assert!(
+        manager
+            .save_checked(provider, cookies.clone(), |_| true)
+            .is_err()
+    );
+    assert!(manager.save(provider, cookies).is_err());
+    let now = chrono::Utc::now();
+    for key in [provider.clone(), CheckinService::cf_cache_key(provider)] {
+        assert!(manager.get_valid(&key).unwrap().is_none());
+        checkin_repo::upsert_waf_cookies(
+            &site.connection(),
+            &key,
+            &escaped,
+            now,
+            now + chrono::Duration::hours(1),
+        )
+        .unwrap();
+        assert!(manager.get_valid(&key).unwrap().is_none());
+    }
+    let (result, _) = tokio::join!(client.test_connection(&site.id), async {
+        let (headers, stream) = site.headers().await;
+        assert!(headers.contains("session=synthetic-credential"));
+        assert!(!headers.contains("nap_"));
+        reply(stream, READY).await;
+    });
+    assert!(result.is_ok());
+}
 const SIGNED: &str = r#"{"success":true,"data":{"reward":"1 USD"}}"#;
+const ME: (&str, &str) = (
+    "GET /api/user/self ",
+    "200 OK\r\nSet-Cookie: session=ignored\n{\"success\":true,\"data\":{\"id\":7,\"quota\":100,\"used_quota\":22}}",
+);
+const WALLET: (&str, &str) = (
+    "GET /api/user/checkin ",
+    r#"{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":false}}}"#,
+);
+const SUBMIT: &str = "POST /api/user/checkin ";
+const SIGNED_TOKEN: &str =
+    r#"{"success":true,"data":{"checkin_date":"2099-12-17","quota_awarded":50}}"#;
+const WRONG_USER: &str =
+    r#"{"id":7,"success":true,"data":{"id":8,"enabled":true,"stats":{"checked_in_today":true}}}"#;
+
+fn token_client(site: &Site) -> (CheckinService, String) {
+    let account = AccountManager::with_db(site.root.path(), site.client().db)
+        .create_token_checked(token_request(site), |_| true)
+        .unwrap();
+    let client = site
+        .client()
+        .with_account_identity(AccountIdentity::capture(&account, Some(&site.provider)))
+        .with_fixture_day(
+            || "2099-12-17T10:00:00Z".parse().unwrap(),
+            Some(chrono::NaiveTime::MIN),
+        );
+    (client, account.id)
+}
+
+fn conflicting_replies(body: &str) -> Vec<String> {
+    ["", "data", "stats"]
+        .into_iter()
+        .map(|layer| {
+            let mut json: serde_json::Value = serde_json::from_str(body).unwrap();
+            match layer {
+                "" => json["message"] = "权限不足".into(),
+                "data" => json["data"]["msg"] = "Permission denied".into(),
+                _ => json["data"]["stats"]["message"] = "权限不足".into(),
+            }
+            json.to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn new_api_preflight_refusals_are_not_retryable_or_waived_by_other_fields() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    for (body, code) in [
+        (
+            "503 Unavailable\n{\"data\":{\"stats\":{\"message\":\"Turnstile令牌为空\"}}}",
+            "cf_blocked",
+        ),
+        ("503 Unavailable\nTurnstile check failed", "cf_blocked"),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile challenge passed. Permission denied.\"}",
+            "api_error",
+        ),
+        (
+            "503 Unavailable\n{\"code\":\"ACCESS_TOKEN_EXPIRED\"}",
+            "token_invalid",
+        ),
+        ("503 Unavailable\n{}", "temporary"),
+    ] {
+        for responses in [vec![(ME.0, body)], vec![ME, (WALLET.0, body)]] {
+            let result = site
+                .exchange(client.checkin(&id), &responses)
+                .await
+                .unwrap();
+            assert_eq!(result.error_code.as_deref(), Some(code));
+            assert_eq!(result.retryable(), code == "temporary");
+        }
+    }
+    let profile = r#"{"success":true,"message":"Turnstile challenge passed. No further action required.","data":{"id":7,"nickname":"权限不足"}}"#;
+    let status = r#"{"success":true,"data":{"enabled":true,"stats":{"message":"不需要人机验证","checked_in_today":false}}}"#;
+    let receipt = r#"{"success":true,"data":{"checkin_date":"2099-12-17","quota_awarded":50,"stats":{"message":"No Turnstile challenge required"}}}"#;
+    let result = site
+        .exchange(
+            client.checkin(&id),
+            &[(ME.0, profile), (WALLET.0, status), (SUBMIT, receipt)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status, CheckinStatus::Success);
+    assert!(result.reward.is_some());
+}
+
+#[tokio::test]
+async fn new_api_challenge_blocks_reads_and_cannot_confirm_a_conflicting_post() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let draft = token_request(&site);
+    let profile = r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7,"quota":100,"used_quota":22}}"#;
+    let status = r#"{"success":true,"data":{"enabled":true,"stats":{"msg":"Turnstile token is empty","checked_in_today":false}}}"#;
+    let replies = [(ME.0, profile)];
+    for error in [
+        site.exchange(client.test_token_enrollment(&draft.token, "7"), &replies)
+            .await
+            .unwrap_err(),
+        site.exchange(client.test_connection(&id), &replies)
+            .await
+            .unwrap_err(),
+        site.exchange(client.query_balance(&id), &replies)
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.error_code(), "cf_blocked");
+    }
+    assert!(client.get_latest_balance(&id).unwrap().is_none());
+    for responses in [vec![(ME.0, profile)], vec![ME, (WALLET.0, status)]] {
+        let result = site
+            .exchange(client.checkin(&id), &responses)
+            .await
+            .unwrap();
+        assert_eq!(result.error_code.as_deref(), Some("cf_blocked"));
+        assert!(!result.retryable());
+    }
+    let receipt = r#"{"success":true,"message":"Turnstile token is empty","data":{"checkin_date":"2099-12-17","quota_awarded":50}}"#;
+    for responses in [
+        vec![ME, WALLET, (SUBMIT, receipt), ME, WALLET],
+        vec![ME, WALLET],
+    ] {
+        let pending = site
+            .exchange(client.checkin(&id), &responses)
+            .await
+            .unwrap();
+        assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
+        assert!(pending.reward.is_none());
+        assert!(!pending.retryable());
+    }
+}
+
+#[tokio::test]
+async fn new_api_contradictions_cannot_verify_a_profile_or_save_a_balance() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let draft = token_request(&site);
+    for profile in
+        conflicting_replies(r#"{"success":true,"data":{"id":7,"quota":100,"used_quota":22}}"#)
+    {
+        let replies = [(ME.0, profile.as_str())];
+        let verified = site
+            .exchange(client.test_token_enrollment(&draft.token, "7"), &replies)
+            .await;
+        let balance = site.exchange(client.query_balance(&id), &replies).await;
+        assert!(verified.is_err());
+        assert!(balance.is_err());
+        assert!(client.get_latest_balance(&id).unwrap().is_none());
+        let result = site.exchange(client.checkin(&id), &replies).await.unwrap();
+        assert_eq!(result.status, CheckinStatus::Failed);
+    }
+}
+
+#[tokio::test]
+async fn new_api_contradictions_cannot_authorize_submission() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    for status in conflicting_replies(WALLET.1) {
+        let result = site
+            .exchange(client.checkin(&id), &[ME, (WALLET.0, &status)])
+            .await
+            .unwrap();
+        assert_eq!(result.status, CheckinStatus::Failed);
+        assert!(result.reward.is_none());
+    }
+}
+
+#[tokio::test]
+async fn new_api_contradictions_cannot_award_or_clear_a_pending_submission() {
+    for receipt in conflicting_replies(SIGNED_TOKEN) {
+        let site = Site::new().await;
+        let (client, id) = token_client(&site);
+        let pending = site
+            .exchange(
+                client.checkin(&id),
+                &[ME, WALLET, (SUBMIT, &receipt), ME, WALLET],
+            )
+            .await
+            .unwrap();
+        assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
+        assert!(pending.reward.is_none());
+        for status in conflicting_replies(&WALLET.1.replace("false", "true")) {
+            let result = site
+                .exchange(client.checkin(&id), &[ME, (WALLET.0, &status)])
+                .await
+                .unwrap();
+            assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+            assert!(result.reward.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn new_api_mismatched_status_does_not_authorize_submission() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let profile = r#"{"success":true,"data":{"id":7,"check_in_today":true}}"#;
+    let conflict = site
+        .exchange(client.checkin(&id), &[(ME.0, profile), WALLET])
+        .await
+        .unwrap();
+    assert_eq!(conflict.status, CheckinStatus::Failed);
+    assert!(conflict.reward.is_none());
+    for body in [
+        r#"{"success":true,"data":{"enabled":true,"check_in_today":true,"stats":{"checked_in_today":false}}}"#,
+        r#"{"success":true,"checkin_status":"not_checked","data":{"enabled":true,"stats":{"checked_in_today":true}}}"#,
+        r#"{"success":true,"data":{"enabled":true,"stats":{"is_checked_in":"bad","checked_in_today":false}}}"#,
+        WRONG_USER,
+        r#"{"success":true,"data":{"enabled":true,"stats":{"user_id":8,"checked_in_today":false}}}"#,
+    ] {
+        let result = site
+            .exchange(client.checkin(&id), &[ME, (WALLET.0, body)])
+            .await
+            .unwrap();
+        assert_eq!(result.status, CheckinStatus::Failed);
+        assert!(result.reward.is_none());
+    }
+}
+
+#[tokio::test]
+async fn new_api_cookie_conflicting_stats_cannot_clear_pending_or_record_a_duplicate() {
+    for body in [
+        r#"{"success":false,"data":{"stats":{"id":8,"is_checked_in":false,"message":"今日已签到"}}}"#,
+        r#"{"success":false,"message":"今日已签到","data":{"stats":{"id":8}}}"#,
+        r#"{"success":false,"message":"今日已签到","data":{"stats":{"user_id":8}}}"#,
+        r#"{"success":false,"message":"今日已签到","data":{"stats":{"checked_in_today":false}}}"#,
+        r#"{"success":false,"message":"今日已签到","data":{"stats":{"is_checked_in":false}}}"#,
+    ] {
+        let site = Site::new().await;
+        let client = site.client();
+        let (pending, requests) = site.execute(&client, READY, body).await;
+        assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
+        assert!(pending.reward.is_none());
+        assert_eq!(requests, ["GET", "POST", "GET"]);
+        for probe in [
+            r#"{"success":true,"data":{"id":7,"check_in_today":true,"stats":{"id":8}}}"#,
+            r#"{"success":true,"data":{"id":7,"check_in_today":true,"stats":{"checked_in_today":false}}}"#,
+            READY,
+        ] {
+            let (result, requests) = site.execute(&client, probe, SIGNED).await;
+            assert_eq!(requests, ["GET"]);
+            assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn new_api_stats_denials_cannot_submit_or_confirm_pending_attempts() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let status = |fields: &str, checked| {
+        format!(
+            r#"{{"success":true,"data":{{"enabled":true,"stats":{{{fields},"checked_in_today":{checked}}}}}}}"#
+        )
+    };
+    let denials = [
+        r#""success":false,"status":"denied""#,
+        r#""code":403"#,
+        r#""ret":0"#,
+        r#""status":false"#,
+        r#""status":0"#,
+        r#""error":"Unauthorized request""#,
+        r#""msg":"gateway timeout""#,
+        r#""message":"Turnstile token is empty""#,
+        r#""enabled":false"#,
+        r#""checkin_date":"2099-12-16""#,
+    ];
+    for fields in denials.into_iter().chain([r#""msg":"今日已签到""#]) {
+        let body = status(fields, false);
+        let result = site
+            .exchange(client.checkin(&id), &[ME, (WALLET.0, &body)])
+            .await
+            .unwrap();
+        assert_eq!(result.status, CheckinStatus::Failed, "{fields}");
+        assert!(result.reward.is_none());
+    }
+    let result = site
+        .exchange(
+            client.checkin(&id),
+            &[ME, WALLET, (SUBMIT, "{}"), ME, WALLET],
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+    for fields in denials {
+        let body = status(fields, true);
+        let result = site
+            .exchange(client.checkin(&id), &[ME, (WALLET.0, &body)])
+            .await
+            .unwrap();
+        assert_eq!(
+            result.error_code.as_deref(),
+            Some("result_unknown"),
+            "{fields}"
+        );
+        assert!(result.reward.is_none());
+    }
+    let verified = status(
+        r#""success":true,"user_id":7,"checkin_date":"2099-12-17""#,
+        true,
+    );
+    let result = site
+        .exchange(client.checkin(&id), &[ME, (WALLET.0, &verified)])
+        .await
+        .unwrap();
+    assert_eq!(result.status, CheckinStatus::AlreadyCheckedIn);
+    assert!(result.reward.is_none());
+}
+
+#[tokio::test]
+async fn new_api_conflicting_receipt_layers_do_not_grant_a_reward_or_allow_a_retry() {
+    for body in [
+        r#"{"success":true,"data":{"quota_awarded":50,"checkin_date":"2099-12-17","stats":{"enabled":false}}}"#,
+        r#"{"success":true,"data":{"quota_awarded":50,"checkin_date":"2099-12-17","stats":{"success":false}}}"#,
+        r#"{"success":true,"data":{"quota_awarded":50,"checkin_date":"2099-12-17","stats":{"msg":"今日已签到"}}}"#,
+        r#"{"success":true,"data":{"quota_awarded":50,"checkin_date":"2099-12-17","stats":{"checkin_date":"2099-12-16"}}}"#,
+        r#"{"success":true,"checkin_date":"2099-12-16","data":{"quota_awarded":50,"checkin_date":"2099-12-17"}}"#,
+        r#"{"success":true,"data":{"quota_awarded":50,"checkin_date":"2099-12-17","stats":{"quota_awarded":60}}}"#,
+        r#"{"success":false,"data":{"stats":{"ret":1}}}"#,
+        r#"{"success":false,"data":{"stats":{"quota_awarded":50}}}"#,
+        r#"{"success":false,"checkin_date":"2099-12-17"}"#,
+        r#"{"success":false,"data":{"stats":{"user_id":8}}}"#,
+    ] {
+        let site = Site::new().await;
+        let (client, id) = token_client(&site);
+        for replies in [
+            vec![ME, WALLET, (SUBMIT, body), ME, WALLET],
+            vec![ME, WALLET],
+        ] {
+            let result = site.exchange(client.checkin(&id), &replies).await.unwrap();
+            assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+            assert!(result.reward.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn new_api_uncertain_receipts_retain_the_gate_across_wrong_user_verification() {
+    for body in [
+        SIGNED_TOKEN.replace(
+            "\"quota_awarded\"",
+            "\"is_checked_in\":false,\"quota_awarded\"",
+        ),
+        r#"{"success":false,"data":{"check_in_today":true}}"#.into(),
+        r#"{"success":false,"data":{"stats":{"checked_in_today":true}}}"#.into(),
+        r#"{"success":false,"message":"今日已签到"}"#.into(),
+        SIGNED_TOKEN.replace("2099-12-17", "2099-12-16"),
+        SIGNED_TOKEN.replace("2099-12-17", "2099-12-18"),
+        SIGNED_TOKEN.replace("\"quota_awarded\"", "\"id\":8,\"quota_awarded\""),
+        format!("403 Forbidden\n{SIGNED_TOKEN}"),
+        format!("401 Unauthorized\n{SIGNED_TOKEN}"),
+        "403 Forbidden\n<html>unknown gateway</html>".into(),
+        "500 Server Error\n{\"success\":false,\"message\":\"Turnstile verification required\"}"
+            .into(),
+        SIGNED_TOKEN.replace(
+            "\"quota_awarded\"",
+            "\"message\":\"Turnstile verification required\",\"quota_awarded\"",
+        ),
+    ] {
+        let site = Site::new().await;
+        let (client, id) = token_client(&site);
+        for replies in [
+            vec![
+                ME,
+                WALLET,
+                (SUBMIT, body.as_str()),
+                ME,
+                (WALLET.0, WRONG_USER),
+            ],
+            vec![
+                ME,
+                (
+                    WALLET.0,
+                    r#"{"success":true,"data":{"enabled":true,"check_in_today":false,"stats":{"checked_in_today":true}}}"#,
+                ),
+            ],
+            vec![ME, WALLET],
+        ] {
+            let result = site.exchange(client.checkin(&id), &replies).await.unwrap();
+            assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+            assert!(result.reward.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn new_api_credentials_scope_and_business_failures_are_distinct() {
+    use crate::record_manager::AccountDay;
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    for (body, expected, day) in [
+        (
+            r#"{"success":false,"message":"not enabled"}"#,
+            "api_error",
+            AccountDay::Failed,
+        ),
+        (
+            "403 Forbidden\n{\"success\":false,\"message\":\"forbidden\"}",
+            "api_error",
+            AccountDay::Failed,
+        ),
+        (
+            "403 Forbidden\n{\"success\":false,\"code\":\"ACCESS_TOKEN_SCOPE_DENIED\"}",
+            "wallet_write_denied",
+            AccountDay::Failed,
+        ),
+        (
+            "401 Unauthorized\n{\"success\":false,\"message\":\"unauthorized\"}",
+            "token_invalid",
+            AccountDay::Credentials,
+        ),
+        (
+            "401 Unauthorized\n{\"success\":false,\"code\":\"ACCESS_TOKEN_EXPIRED\"}",
+            "token_invalid",
+            AccountDay::Credentials,
+        ),
+        (
+            r#"{"success":false,"message":"Turnstile token is empty"}"#,
+            "cf_blocked",
+            AccountDay::Verification,
+        ),
+    ] {
+        let result = site
+            .exchange(client.checkin(&id), &[ME, WALLET, (SUBMIT, body)])
+            .await
+            .unwrap();
+        assert_eq!(result.error_code.as_deref(), Some(expected));
+        assert_eq!(
+            AccountDay::classify(result.status, result.error_code.as_deref()),
+            day
+        );
+    }
+    let me = (
+        ME.0,
+        r#"{"success":true,"data":{"id":7,"name":"turnstile"}}"#,
+    );
+    let mut submitted = false;
+    let result = site
+        .exchange(
+            client.checkin_controlled(
+                &id,
+                || false,
+                || submitted = true,
+                &mut BalanceIdentity::default(),
+            ),
+            &[me, WALLET],
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.skip_reason.as_deref(), Some("stopped"));
+    assert!(!submitted);
+}
+
+#[tokio::test]
+async fn legacy_reward_tokens_never_supply_digits_to_the_dashboard() {
+    let site = Site::new().await;
+    let client = site.client();
+    let suffix = format!("123{}", "x".repeat(40));
+    let escaped = format!(r#"nap\u005f{suffix}"#);
+    let at = Local::now() - ChronoDuration::days(1);
+    for reward in [
+        format!("nap_{suffix}"),
+        format!(r#"{{"reward":"{escaped}","reward":"ok"}}"#),
+        escaped,
+    ] {
+        let mut record = CheckinRecord::success(site.id.clone(), None, Some(reward.clone()));
+        record.checked_in_at = at.to_utc();
+        checkin_repo::insert_record(&site.connection(), &record).unwrap();
+        let view = client
+            .get_account_dashboard(&site.id, at.year(), at.month(), 3)
+            .unwrap();
+        let day = &view.calendar.days[at.day0() as usize];
+        assert!(day.is_checked_in);
+        assert_eq!(day.reward_amount, None);
+        assert_eq!(day.income_increment, None);
+        assert_eq!(view.calendar.month_stats.total_quota_increment, 0.);
+        let point = view
+            .trend
+            .data_points
+            .iter()
+            .find(|point| point.date == day.date)
+            .unwrap();
+        assert!(point.is_checked_in);
+        assert_eq!((point.reward_amount, point.income_increment), (0., 0.));
+        assert_eq!(redact_provider_feedback(&reward), "****");
+        assert_eq!(crate::access::display_label(&reward), "****");
+    }
+}
+
+#[tokio::test]
+async fn new_api_dashboard_keeps_quota_units_out_of_unitless_rewards() {
+    use chrono::TimeZone;
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let conn = site.connection();
+    let unit = format!("quota · {}", site.provider.base_url);
+    let amount = format!("50 {unit}");
+    for (day, currency, reward) in [
+        (1, "USD", Some("2 USD")),
+        (2, unit.as_str(), None),
+        (3, unit.as_str(), Some(amount.as_str())),
+        (4, unit.as_str(), None),
+    ] {
+        let total = f64::from(day) * 100.;
+        let mut balance = BalanceSnapshot::new(id.clone(), total, 0., total, currency.into());
+        balance.recorded_at = chrono::Utc
+            .with_ymd_and_hms(2026, 2, day, 12, 0, 0)
+            .unwrap();
+        checkin_repo::insert_balance(&conn, &balance).unwrap();
+        let mut record = CheckinRecord::success(id.clone(), None, reward.map(String::from));
+        record.checked_in_at = Local
+            .with_ymd_and_hms(2026, 2, day, 12, 0, 0)
+            .unwrap()
+            .to_utc();
+        checkin_repo::insert_record(&conn, &record).unwrap();
+    }
+    let view = client.get_account_dashboard(&id, 2026, 2, 7).unwrap();
+    assert_eq!(
+        view.account.balance_currency.as_deref(),
+        Some(unit.as_str())
+    );
+    assert_eq!(view.account.latest_balance, Some(400.));
+    assert_eq!(view.calendar.days[0].reward_amount, Some(2.));
+    for day in &view.calendar.days[1..4] {
+        assert!(day.is_checked_in);
+        assert_eq!(day.reward_amount, None);
+        assert_eq!(day.income_increment, None);
+    }
+    assert_eq!(view.calendar.month_stats.total_quota_increment, 2.);
+    let records = RecordManager::with_db(client.db)
+        .get_by_account(&id, None)
+        .unwrap();
+    assert_eq!(records.records[1].reward.as_deref(), Some(amount.as_str()));
+}
+
+#[tokio::test]
+async fn new_api_separates_profile_status_and_submission_and_retains_the_gate() {
+    let site = Site::new().await;
+    let (client, ref id) = token_client(&site);
+    let balance = site
+        .exchange(client.query_balance(id), &[ME])
+        .await
+        .unwrap();
+    let unit = format!("quota · {}", site.provider.base_url);
+    assert_eq!(balance.currency, unit);
+    let denied = "403 Forbidden\n{\"success\":false,\"code\":\"ACCESS_TOKEN_SCOPE_DENIED\",\"message\":\"do-not-show\"}";
+    for (expected, responses) in [
+        ("profile_denied", vec![(ME.0, denied)]),
+        ("wallet_read_denied", vec![ME, (WALLET.0, denied)]),
+        ("wallet_write_denied", vec![ME, WALLET, (SUBMIT, denied)]),
+        (
+            "cf_blocked",
+            vec![
+                ME,
+                WALLET,
+                (
+                    SUBMIT,
+                    r#"{"success":false,"message":"Turnstile verification required"}"#,
+                ),
+            ],
+        ),
+    ] {
+        let result = site.exchange(client.checkin(id), &responses).await.unwrap();
+        assert_eq!(result.error_code.as_deref(), Some(expected));
+        assert!(!format!("{result:?}").contains("do-not-show"));
+    }
+    let result = site
+        .exchange(client.checkin(id), &[ME, WALLET, (SUBMIT, SIGNED_TOKEN)])
+        .await
+        .unwrap();
+    assert_eq!(result.status, CheckinStatus::Success);
+    assert_eq!(result.reward, Some(format!("50 {unit}")));
+    assert_eq!(
+        site.exchange(client.checkin(id), &[]).await.unwrap().status,
+        CheckinStatus::AlreadyCheckedIn
+    );
+}
+
+fn token_request(site: &Site) -> crate::access::TokenEnrollment {
+    crate::access::TokenEnrollment {
+        provider_id: site.provider.id.clone(),
+        name: "Token user".into(),
+        token: format!("nap_{}", "a".repeat(43)).into(),
+        user: "7".into(),
+        profile: "{}".into(),
+    }
+}
+
+#[tokio::test]
+async fn new_api_tokens_are_redacted_after_decode_and_before_saving_cookie_receipts() {
+    let site = Site::new().await;
+    let draft = token_request(&site);
+    let raw = draft.token.expose();
+    let escaped = format!(r#"{{"x":"{}"}}"#, raw.replace('_', r#"\u005f"#));
+    assert!(!redact_provider_feedback(&escaped).contains(raw));
+    let body =
+        serde_json::json!({"success":true,"message":raw,"data":{"reward":escaped}}).to_string();
+    let (result, _) = site.execute(&site.client(), READY, &body).await;
+    assert_eq!(result.status, CheckinStatus::Success);
+    let records = checkin_repo::get_records_by_account(&site.connection(), &site.id, 1).unwrap();
+    for value in [
+        &records[0].message,
+        &records[0].reward,
+        &result.message,
+        &result.reward,
+    ] {
+        assert!(!value.as_deref().unwrap_or_default().contains(raw));
+    }
+}
+
+#[tokio::test]
+async fn new_api_personal_tokens_do_not_enter_cookie_fields_or_visible_feedback() {
+    let site = Site::new().await;
+    let request = token_request(&site);
+    let raw = request.token.expose();
+    let misplaced = format!(r#"{{"session":"{raw}"}}"#);
+    assert!(CheckinService::validate_enrollment(&misplaced.into(), "7").is_err());
+    assert!(CheckinService::validate_enrollment(&r#"{"session":"any"}"#.into(), raw).is_err());
+    assert!(!redact_provider_feedback(&format!("denied {raw}")).contains(raw));
+    for misplaced in [
+        format!(r#"{{"session":"{raw}"}}"#),
+        format!(r#"{{"{raw}":"value"}}"#),
+    ] {
+        let escaped = misplaced.replace('_', r#"\u005f"#);
+        assert!(CheckinService::validate_enrollment(&escaped.clone().into(), "7").is_err());
+        let mut account = checkin_repo::get_account_by_id(&site.connection(), &site.id)
+            .unwrap()
+            .unwrap();
+        account.cookies_json_encrypted = CryptoManager::load_existing(site.root.path())
+            .unwrap()
+            .encrypt(&escaped)
+            .unwrap();
+        checkin_repo::update_account(&site.connection(), &account).unwrap();
+        assert!(
+            site.exchange(site.client().test_connection(&site.id), &[])
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn new_api_does_not_forward_a_token_or_confirm_the_wrong_user() {
+    let mut site = Site::new().await;
+    let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", sink.local_addr().unwrap());
+    let redirect = format!("302 Found\r\nLocation: {url}/leak\n{{}}");
+    let mut request = token_request(&site);
+    for response in [
+        redirect.as_str(),
+        r#"{"success":true,"data":{"id":8}}"#,
+        r#"{"success":true,"data":{"quota":1}}"#,
+        r#"{"success":true,"data":{"id":7,"status":2}}"#,
+    ] {
+        let client = site.client();
+        assert!(
+            site.exchange(
+                client.test_token_enrollment(&request.token, "7"),
+                &[(ME.0, response)]
+            )
+            .await
+            .is_err()
+        );
+    }
+    let accounts = AccountManager::with_db(site.root.path(), site.client().db);
+    let token = accounts
+        .create_token_checked(request.clone(), |_| true)
+        .unwrap();
+    request.user = "8".into();
+    let mut other = accounts.create_token_checked(request, |_| true).unwrap();
+    other.cookies_json_encrypted = token.cookies_json_encrypted.clone();
+    checkin_repo::update_account(&site.connection(), &other).unwrap();
+    let client = site
+        .client()
+        .with_account_identity(AccountIdentity::capture(&other, Some(&site.provider)));
+    assert!(
+        site.exchange(client.test_connection(&other.id), &[])
+            .await
+            .is_err()
+    );
+    site.provider.base_url = url;
+    checkin_repo::update_provider(&site.connection(), &site.provider).unwrap();
+    let current = checkin_repo::get_provider_by_id(&site.connection(), &site.provider.id)
+        .unwrap()
+        .unwrap();
+    site.provider = current;
+    let client = site
+        .client()
+        .with_account_identity(AccountIdentity::capture(&token, Some(&site.provider)));
+    assert!(client.query_balance(&token.id).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), sink.accept())
+            .await
+            .is_err()
+    );
+    let mut request = token_request(&site);
+    request.token = "sk-invalid".into();
+    assert!(accounts.create_token_checked(request, |_| true).is_err());
+    assert!(accounts.get_cookies_json(&site.id).is_ok());
+}
+
+#[tokio::test]
+async fn new_api_token_is_never_a_cookie_and_replacement_preserves_other_accounts() {
+    let site = Site::new().await;
+    let db = site.client().db;
+    let accounts = AccountManager::with_db(site.root.path(), db);
+    let original = accounts.get(&site.id).unwrap();
+    let token = accounts
+        .create_token_checked(token_request(&site), |_| true)
+        .unwrap();
+    assert!(!token.cookies_json_encrypted.contains("nap_"));
+    assert!(accounts.get_cookies_json(&token.id).is_err());
+    let key = CryptoManager::load_existing(site.root.path()).unwrap();
+    assert!(key.decrypt(&token.cookies_json_encrypted).is_err());
+    assert!(
+        key.decrypt(token.cookies_json_encrypted.split_once(':').unwrap().1)
+            .is_err()
+    );
+    let exported = crate::ExportManager::with_db(site.root.path(), site.client().db)
+        .export(&crate::ExportOptions::default())
+        .unwrap();
+    assert_eq!(exported.accounts.len(), 1);
+    assert_eq!(exported.accounts[0].id, site.id);
+    let legacy = CheckinService::with_db_and_client(
+        site.root.path().into(),
+        site.client().db,
+        provider_client_builder().no_proxy().build().unwrap(),
+    );
+    assert!(legacy.query_balance(&token.id).await.is_err());
+    assert!(legacy.test_connection(&token.id).await.is_err());
+    assert!(legacy.checkin(&token.id).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), site.listener.accept())
+            .await
+            .is_err()
+    );
+    assert!(crate::device_key_verifier(site.root.path())(
+        &token.cookies_json_encrypted
+    ));
+    let identity = AccountIdentity::capture(&token, Some(&site.provider));
+    let replace = |value| accounts.change_token(&token.id, &identity, value);
+    assert!(replace(Some("sk-not-a-personal-token".into())).is_err());
+    let next = replace(Some(format!("nap_{}", "b".repeat(43)).into())).unwrap();
+    assert_ne!(next.cookies_json_encrypted, token.cookies_json_encrypted);
+    let backup = std::fs::read_dir(site.root.path().join("backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let restored = site.root.path().join("restored.db");
+    std::fs::copy(backup, &restored).unwrap();
+    let pool = database::create_pool(&restored, None).unwrap();
+    let restored_accounts = AccountManager::with_db(site.root.path(), DbAccess::Pool(pool));
+    assert_eq!(
+        restored_accounts
+            .get(&token.id)
+            .unwrap()
+            .cookies_json_encrypted,
+        token.cookies_json_encrypted
+    );
+    assert_eq!(
+        restored_accounts
+            .get_cookies_json(&site.id)
+            .unwrap()
+            .0
+            .expose(),
+        r#"{"session":"synthetic-credential"}"#
+    );
+    assert!(
+        restored_accounts
+            .change_token(&token.id, &identity, None)
+            .is_ok()
+    );
+    assert!(replace(None).is_err());
+    let next_identity = AccountIdentity::capture(&next, Some(&site.provider));
+    let forgotten = accounts
+        .change_token(&next.id, &next_identity, None)
+        .unwrap();
+    assert!(!forgotten.enabled);
+    assert!(accounts.get_cookies_json(&next.id).is_err());
+    assert_eq!(
+        std::fs::read_dir(site.root.path().join("backups"))
+            .unwrap()
+            .count(),
+        3
+    );
+    let old_key = std::fs::read(key.key_path()).unwrap();
+    std::fs::write(
+        key.key_path(),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    .unwrap();
+    assert!(!crate::device_key_verifier(site.root.path())(
+        &token.cookies_json_encrypted
+    ));
+    assert!(
+        accounts
+            .create_token_checked(token_request(&site), |_| true)
+            .is_err()
+    );
+    std::fs::write(key.key_path(), old_key).unwrap();
+    assert_eq!(
+        accounts.get(&site.id).unwrap().cookies_json_encrypted,
+        original.cookies_json_encrypted
+    );
+}
+
+#[tokio::test]
+async fn scheduled_token_only_retries_timeouts_before_submission() {
+    assert_scheduled_timeouts(
+        token_client,
+        &[ME, WALLET],
+        &[
+            (ME.0, None, "network_error"),
+            (SUBMIT, None, "result_unknown"),
+            (SUBMIT, Some("403 Forbidden"), "result_unknown"),
+            (ME.0, None, "temporary"),
+            (WALLET.0, Some("200 OK"), "temporary"),
+            (ME.0, Some("401 Unauthorized"), "api_error"),
+            (WALLET.0, Some("403 Forbidden"), "api_error"),
+            (ME.0, Some("404 Not Found"), "api_error"),
+            (ME.0, Some("408 Request Timeout"), "temporary"),
+            (WALLET.0, Some("429 Too Many Requests"), "temporary"),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn scheduled_cookie_preserves_denials_when_reading_the_body_times_out() {
+    assert_scheduled_timeouts(
+        |site| {
+            let client = site.client().with_fixture_day(
+                || "2099-12-17T10:00:00Z".parse().unwrap(),
+                Some(chrono::NaiveTime::MIN),
+            );
+            (client, site.id.clone())
+        },
+        &[(ME.0, READY)],
+        &[
+            (ME.0, Some("403 Forbidden"), "cookie_expired"),
+            (ME.0, Some("401 Unauthorized"), "cookie_expired"),
+            (ME.0, Some("404 Not Found"), "api_error"),
+            (ME.0, None, "temporary"),
+            (ME.0, Some("200 OK"), "temporary"),
+            (ME.0, Some("408 Request Timeout"), "temporary"),
+            (ME.0, Some("429 Too Many Requests"), "temporary"),
+            (SUBMIT, Some("403 Forbidden"), "result_unknown"),
+        ],
+    )
+    .await;
+}
+
+async fn assert_scheduled_timeouts(
+    setup: fn(&Site) -> (CheckinService, String),
+    reads: &[(&str, &str)],
+    cases: &[(&str, Option<&str>, &str)],
+) {
+    use crate::schedule::{Edit, Preview, Schedule, Trigger};
+    for &(route, headers, code) in cases {
+        let site = Site::new().await;
+        let (client, id) = setup(&site);
+        let db = site.connection();
+        let now = client.clock.now();
+        let plan = |minutes| {
+            Preview::read(
+                &db,
+                now + chrono::Duration::minutes(minutes),
+                &checkin_repo::get_all_accounts(&db).unwrap(),
+                std::slice::from_ref(&site.provider),
+                |_| Some(chrono::NaiveTime::MIN),
+            )
+            .unwrap()
+        };
+        plan(0)
+            .book
+            .save(
+                &client.db,
+                &Edit::Global(Schedule {
+                    enabled: true,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let permit = plan(0).permit(&id, Trigger::RunNow).unwrap();
+        let scheduled = client.with_schedule(permit, || true);
+        let serve = async {
+            let receive = async |expected: &str| {
+                let (headers, stream) = site.headers().await;
+                assert!(headers.starts_with(expected));
+                stream
+            };
+            for (path, body) in reads.iter().copied().take_while(|(path, _)| *path != route) {
+                reply(receive(path).await, body).await;
+            }
+            let mut stream = receive(route).await;
+            if code == "network_error" {
+                return None;
+            }
+            if let Some(status) = headers {
+                stream
+                    .write_all(
+                        format!("HTTP/1.1 {status}\r\nContent-Length: 99\r\n\r\n{{").as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // 请求已到达回环站点，保持连接并越过两种客户端的超时期限。
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(31)).await;
+            tokio::time::resume();
+            if route == SUBMIT {
+                for &(path, body) in reads {
+                    reply(receive(path).await, body).await;
+                }
+            }
+            Some(stream)
+        };
+        let (result, _) = tokio::join!(scheduled.checkin(&id), serve);
+        let result = result.unwrap();
+        assert!(plan(4).permit(&id, Trigger::RunNow).is_none());
+        let after = plan(5);
+        assert_eq!(
+            after.permit(&id, Trigger::RunNow).is_some(),
+            code == "temporary",
+            "{route} {headers:?} recorded {:?}",
+            result.error_code
+        );
+        if code != "temporary" {
+            assert!(after.permit(&id, Trigger::Due).is_none());
+            // 即使旧任务携带之前的许可再次醒来，也不得重发请求。
+            let stale = scheduled
+                .with_fixture_day(move || after.now.to_utc(), Some(chrono::NaiveTime::MIN));
+            let skipped = stale.checkin(&id).await.unwrap();
+            assert_eq!(skipped.skip_reason.as_deref(), Some("policy_changed"));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), site.listener.accept())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            result.error_code.as_deref(),
+            Some(code),
+            "{route} {headers:?}"
+        );
+        assert_eq!(result.retryable(), code == "temporary");
+        if matches!(code, "api_error" | "cookie_expired") {
+            let status = headers.unwrap().split_whitespace().next().unwrap();
+            assert!(
+                result
+                    .message
+                    .as_deref()
+                    .unwrap()
+                    .contains(&format!("HTTP {status}"))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn scheduled_token_cancellation_during_identity_stops_the_next_status_request() {
+    use crate::schedule::{Edit, Preview, Schedule, Trigger};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    for submitted in [false, true] {
+        let site = Site::new().await;
+        let (client, id) = token_client(&site);
+        let db = site.connection();
+        let now = client.clock.now();
+        let plan = || {
+            Preview::read(
+                &db,
+                now,
+                &checkin_repo::get_all_accounts(&db).unwrap(),
+                std::slice::from_ref(&site.provider),
+                |_| Some(chrono::NaiveTime::MIN),
+            )
+            .unwrap()
+        };
+        plan()
+            .book
+            .save(
+                &client.db,
+                &Edit::Global(Schedule {
+                    enabled: true,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let permit = plan().permit(&id, Trigger::RunNow).unwrap();
+        let active = Arc::new(AtomicBool::new(true));
+        let running = Arc::clone(&active);
+        let scheduled = client.with_schedule(permit, move || running.load(Ordering::SeqCst));
+        let mut expected = if submitted {
+            vec![ME, WALLET, (SUBMIT, "{}"), ME]
+        } else {
+            vec![ME]
+        }
+        .into_iter();
+        let mut operation = Box::pin(scheduled.checkin(&id));
+        let result = loop {
+            tokio::select! {
+                (headers, stream) = site.headers() => {
+                    let (route, body) = expected.next().expect("request after cancellation");
+                    assert!(headers.starts_with(route));
+                    if expected.len() == 0 {
+                        active.store(false, Ordering::SeqCst);
+                    }
+                    reply(stream, body).await;
+                }
+                result = &mut operation => break result.unwrap(),
+            }
+        };
+        assert_eq!(expected.len(), 0);
+        if submitted {
+            assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+            assert!(plan().permit(&id, Trigger::RunNow).is_none());
+        } else {
+            assert_eq!(result.status, CheckinStatus::Skipped);
+            assert!(scheduled.get_all_records(None).unwrap().records.is_empty());
+        }
+    }
+}
 
 #[tokio::test]
 async fn scheduled_restart_uses_the_same_attempts_for_budget_and_history() {
@@ -471,6 +1562,76 @@ async fn unpinned_balance_rejects_an_account_replaced_while_the_request_was_in_f
 }
 
 #[tokio::test]
+async fn new_api_threshold_uses_the_bound_site_and_the_unrounded_sample() {
+    use crate::balance_policy::Policy;
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let db = site.connection();
+    let accounts = checkin_repo::get_all_accounts(&db).unwrap();
+    let token = accounts.iter().find(|a| a.id == id).unwrap();
+    let cookie = accounts.iter().find(|a| a.id == site.id).unwrap();
+    let policy = Policy::read(
+        &db,
+        chrono::Utc::now(),
+        &accounts,
+        std::slice::from_ref(&site.provider),
+        &HashMap::new(),
+    )
+    .unwrap();
+    let identity = AccountIdentity::capture(token, Some(&site.provider));
+    let unit = format!("quota · {}", site.provider.base_url);
+    for invalid in [
+        "quota · https://foreign.invalid",
+        "quota · https://name:pass@site.invalid",
+        "quota · https://site.invalid/page",
+    ] {
+        assert!(
+            policy
+                .threshold(&id, &identity, invalid, Some(1.))
+                .is_none()
+        );
+    }
+    let cookie_identity = AccountIdentity::capture(cookie, Some(&site.provider));
+    assert!(
+        policy
+            .threshold(&site.id, &cookie_identity, &unit, Some(1.))
+            .is_none()
+    );
+    policy
+        .threshold(&id, &identity, &unit, Some(100.001))
+        .unwrap()
+        .save(&client.db)
+        .unwrap();
+    let sample = site
+        .exchange(client.query_balance(&id), &[ME])
+        .await
+        .unwrap();
+    assert_eq!((sample.remaining_quota, sample.used_quota), (100., 22.));
+    let now = sample.recorded_at;
+    let samples = HashMap::from([(id.clone(), Some(sample.clone()))]);
+    let read = |provider: &CheckinProvider| {
+        Policy::read(
+            &db,
+            now,
+            &accounts,
+            std::slice::from_ref(provider),
+            &samples,
+        )
+        .unwrap()
+    };
+    let armed = read(&site.provider);
+    assert_eq!(armed.low_since(&id), Some(now));
+    assert_eq!(armed.limits(&id).next(), Some((&unit, &100.001)));
+    let mut moved = site.provider.clone();
+    moved.base_url = "https://foreign.invalid".into();
+    assert!(read(&moved).limits(&id).next().is_none());
+    assert!(read(&moved).low_since(&id).is_none());
+    let remove = armed.threshold(&id, &identity, &unit, None).unwrap();
+    checkin_repo::update_provider(&db, &moved).unwrap();
+    assert!(remove.save(&client.db).is_err());
+}
+
+#[tokio::test]
 async fn balance_limits_compare_unrounded_quota_on_both_sides_of_a_cent() {
     for (quota, threshold, expected, low) in [
         (499_999, 1., 0.999_998, true),
@@ -722,44 +1883,47 @@ async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
     for (body, expected) in [
         (
             r#"{"success":true,"message":"Turnstile check failed","data":{"id":7}}"#,
-            None,
+            Err("cf_blocked"),
         ),
         (
             r#"{"success":true,"message":"Turnstile令牌为空","data":{"id":7}}"#,
-            None,
+            Err("cf_blocked"),
         ),
         (
             r#"{"success":true,"message":"Turnstile challenge passed. Permission denied.","data":{"id":7}}"#,
-            None,
+            Ok(None),
         ),
         (
             r#"{"success":true,"message":"No Turnstile challenge required.","data":{"id":7}}"#,
-            Some(7),
+            Ok(Some(7)),
         ),
         (
             r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
-            None,
+            Err("cf_blocked"),
         ),
         (
             r#"{"success":true,"message":"Turnstile 令牌为空","data":{"id":7}}"#,
-            None,
+            Err("cf_blocked"),
         ),
         (
             r#"{"success":true,"message":"Turnstile challenge passed","data":{"id":7,"msg":"不需要人机验证"}}"#,
-            Some(7),
+            Ok(Some(7)),
         ),
         (
             r#"{"success":true,"message":"Turnstile verification required","data":{"id":7}}"#,
-            None,
+            Err("cf_blocked"),
         ),
-        (r#"{"success":true,"data":{"id":7,"msg":"权限不足"}}"#, None),
+        (
+            r#"{"success":true,"data":{"id":7,"msg":"权限不足"}}"#,
+            Ok(None),
+        ),
         (
             r#"{"success":true,"data":{"id":7,"stats":{"msg":"ACCESS_TOKEN_SCOPE_DENIED"}}}"#,
-            None,
+            Ok(None),
         ),
         (
             r#"{"success":true,"message":"Verification passed","data":{"id":7,"display_name":"权限不足","nickname":"Turnstile verification required"}}"#,
-            Some(7),
+            Ok(Some(7)),
         ),
     ] {
         let respond = || async {
@@ -768,9 +1932,12 @@ async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
             reply(stream, body).await;
         };
         let (identity, ()) = tokio::join!(client.test_enrollment(&cookie, "7"), respond());
-        assert_eq!(identity.unwrap(), expected);
+        assert_eq!(identity.map_err(|e| e.error_code()), expected);
         let (confirmed, ()) = tokio::join!(client.test_connection(&site.id), respond());
-        assert_eq!(confirmed.unwrap(), expected.is_some());
+        assert_eq!(
+            confirmed.map_err(|e| e.error_code()),
+            expected.map(|id| id.is_some())
+        );
     }
 }
 
@@ -1422,7 +2589,7 @@ async fn second_client_never_submits_or_records_another_reward() {
 }
 
 async fn reply(mut stream: TcpStream, body: &str) {
-    let (status, body) = body.split_once('\n').unwrap_or(("200 OK", body));
+    let (status, body) = body.rsplit_once('\n').unwrap_or(("200 OK", body));
     stream
         .write_all(
             format!(

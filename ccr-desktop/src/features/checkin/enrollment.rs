@@ -1,7 +1,7 @@
-//! Cookie enrollment is scoped to one editor. Only explicit confirmation enters the writer.
+//! Enrollment is scoped to one editor. Only explicit confirmation enters the writer.
 use super::*;
 use crate::runtime::checkin::{
-    AccountIdentity, EnrollmentTarget, Operation, OperationError, Outcome,
+    AccountIdentity, Enrollment, EnrollmentTarget, Operation, OperationError, Outcome,
 };
 use crate::runtime::checkin::{JobAction, JobItem, JobScope, JobStatus};
 use ccr_checkin::record_manager::AccountDay;
@@ -15,14 +15,18 @@ pub(super) enum Step {
     Method,
     Credentials,
     Failed(OperationError),
-    Testing { generation: u64, _task: Task<()> },
+    Testing {
+        generation: u64,
+        _task: Task<()>,
+        deadline: Option<human::ReviewWindow>,
+    },
     Review(Review),
     Saving(Review),
 }
 
 #[derive(Clone)]
 pub(super) struct Review {
-    request: CreateAccountRequest,
+    request: Enrollment,
     verified: Option<String>,
 }
 
@@ -39,7 +43,7 @@ pub(super) struct Receipt {
 }
 
 impl Editor {
-    fn enrollment_request(&self, cx: &App) -> Option<CreateAccountRequest> {
+    fn enrollment_request(&self, cx: &App) -> Option<Enrollment> {
         let EditorKind::AddAccount(target, step) = &self.kind else {
             return None;
         };
@@ -48,24 +52,57 @@ impl Editor {
         }
         let value = |index: usize| self.fields[index].read(cx).value().to_string();
         let name = value(0);
-        let cookies_json = self.cookie_patch(cx).ok()??;
         let api_user = value(2);
-        if name.trim().is_empty() || name.chars().any(char::is_control) {
+        let profile = ccr_checkin::AccountProfile::from_fields(&value(4), &value(5), &value(6))
+            .initial_config();
+        if self.token {
+            let draft = ccr_checkin::access::TokenEnrollment {
+                name,
+                user: api_user,
+                token: value(3).into(),
+                provider_id: target.id.clone(),
+                profile,
+            };
+            return (target.token_supported && draft.valid()).then_some(Enrollment::Token(draft));
+        }
+        let cookies_json = self.cookie_patch(cx).ok()??;
+        if name.trim().is_empty()
+            || name.chars().any(char::is_control)
+            || ccr_checkin::access::contains_token(&name)
+            || ccr_checkin::access::contains_token(&profile)
+        {
             return None;
         }
         ccr_checkin::CheckinService::validate_enrollment(&cookies_json, &api_user).ok()?;
-        Some(CreateAccountRequest {
+        Some(Enrollment::Cookie(CreateAccountRequest {
             name,
             cookies_json,
             api_user,
             provider_id: target.id.clone(),
-            extra_config: ccr_checkin::AccountProfile::from_fields(&value(4), &value(5), &value(6))
-                .initial_config(),
-        })
+            extra_config: profile,
+        }))
     }
 }
 
 impl CheckinView {
+    fn choose_auth(&mut self, token: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        if !matches!(&editor.kind, EditorKind::AddAccount(site,Step::Method) if !token || site.token_supported && site.enabled)
+        {
+            return;
+        }
+        if token != editor.token {
+            editor.token = token;
+            editor.credentials.advanced = false;
+            for field in &mut editor.fields[1..=3] {
+                *field = cx.new(|cx| InputState::new(window, cx).masked(true));
+            }
+        }
+        self.enrollment_step(Step::Credentials, window, cx);
+    }
+
     pub(super) fn invalidate_enrollment(&mut self, snapshot: &CheckinSnapshot) {
         let Some(EditorKind::AddAccount(target, step)) =
             self.editor.as_mut().map(|editor| &mut editor.kind)
@@ -115,7 +152,30 @@ impl CheckinView {
         cx.notify();
     }
 
-    fn review_enrollment(&mut self, test: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn expire_enrollment_recheck(
+        &mut self,
+        start: std::time::Instant,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(EditorKind::AddAccount(_, step)) =
+            self.editor.as_mut().map(|editor| &mut editor.kind)
+        else {
+            return;
+        };
+        if matches!(step, Step::Testing { deadline: Some((opened, _)), .. } if *opened == start) {
+            *step = Step::Failed(OperationError::Interrupted);
+            self.focus_control("enroll-step");
+            cx.notify();
+        }
+    }
+
+    pub(super) fn review_enrollment(
+        &mut self,
+        test: bool,
+        deadline: Option<human::ReviewWindow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(editor) = &self.editor else { return };
         let EditorKind::AddAccount(target, step) = &editor.kind else {
             return;
@@ -144,12 +204,10 @@ impl CheckinView {
             generation,
             request_id: generation,
         };
-        let Ok(mut subscription) = self.services.test_checkin_enrollment(
-            key,
-            target.clone(),
-            request.cookies_json.clone(),
-            request.api_user.clone().into(),
-        ) else {
+        let Ok(mut subscription) =
+            self.services
+                .test_checkin_enrollment(key, target.clone(), request.clone())
+        else {
             return self.enrollment_step(Step::Failed(OperationError::Interrupted), window, cx);
         };
         // 结果只属于本次测试的不可编辑草稿。上一步、换站和取消会释放订阅。
@@ -157,14 +215,38 @@ impl CheckinView {
             while let Some(event) = subscription.next().await {
                 if let TaskEvent::Terminal(result) = event {
                     let _ = weak.update(cx, |this, cx| {
-                        let Some(EditorKind::AddAccount(_, step)) = this.editor.as_mut().map(|editor| &mut editor.kind) else { return };
-                        if !matches!(step, Step::Testing { generation: current, .. } if *current == generation) {
+                        let Some(EditorKind::AddAccount(_, step)) =
+                            this.editor.as_mut().map(|editor| &mut editor.kind)
+                        else {
+                            return;
+                        };
+                        let Step::Testing {
+                            generation: current,
+                            deadline,
+                            ..
+                        } = step
+                        else {
+                            return;
+                        };
+                        if *current != generation {
                             return;
                         }
-                        *step = match result.as_ref() {
-                            Completion::Success(id) => Step::Review(Review { request, verified: Some(id.clone()) }),
-                            Completion::Failed(error) | Completion::CleanupFailed(error) => Step::Failed(*error),
-                            _ => Step::Failed(OperationError::Interrupted),
+                        *step = if deadline
+                            .as_ref()
+                            .is_some_and(|(start, _)| start.elapsed() >= human::REVIEW_LIMIT)
+                        {
+                            Step::Failed(OperationError::Interrupted)
+                        } else {
+                            match result.as_ref() {
+                                Completion::Success(id) => Step::Review(Review {
+                                    request,
+                                    verified: Some(id.clone()),
+                                }),
+                                Completion::Failed(error) | Completion::CleanupFailed(error) => {
+                                    Step::Failed(*error)
+                                }
+                                _ => Step::Failed(OperationError::Interrupted),
+                            }
                         };
                         this.focus_control("enroll-step");
                         cx.notify();
@@ -177,6 +259,7 @@ impl CheckinView {
             Step::Testing {
                 generation,
                 _task: task,
+                deadline,
             },
             window,
             cx,
@@ -192,7 +275,10 @@ impl CheckinView {
             return;
         };
         let Step::Review(review) = step else { return };
-        let operation = Operation::AddAccount(review.request.clone(), target.clone());
+        let operation = match review.request.clone() {
+            Enrollment::Cookie(request) => Operation::AddAccount(request, target.clone()),
+            Enrollment::Token(request) => Operation::AddToken(request, target.clone()),
+        };
         if self.start(operation, cx)
             && let Some(EditorKind::AddAccount(_, step)) = self.editor.as_mut().map(|e| &mut e.kind)
             && let Step::Review(review) = step
@@ -377,6 +463,15 @@ impl CheckinView {
     ) -> gpui_kit::Div {
         let mut body = div().flex().flex_col().gap(px(theme::CONTROL_GAP));
         let mut actions = div().flex().flex_wrap().gap(px(theme::CONTROL_GAP));
+        let token = self.editor.as_ref().is_some_and(|e| e.token);
+        let token_available = target.enabled && target.token_supported;
+        if matches!(step, Step::Method) || token && !matches!(step, Step::Site) {
+            body=body.child(if !token_available {
+                warning("enroll-no-token",text(cx,"No documented token protocol for this site. Choose an enabled custom New API site with standard routes.","此站点缺少令牌协议依据。请选择已启用、使用标准路径的自定义 New API 站点。"))
+            } else {
+                feedback("enroll-token-info",text(cx,"Only choose this for a trusted New API v1.0.0-rc.52 site. Identity and quota need profile:read. Status needs wallet:read. Check-in needs wallet:write and may require verification.","仅限你信任的 New API v1.0.0-rc.52 站点。身份与额度需 profile:read，查询签到状态需 wallet:read，提交需 wallet:write，可能另需人工验证。"),true)
+            });
+        }
         match step {
             Step::Site => {
                 body = body.child(text(cx, "Choose a provider", "选择提供商"));
@@ -417,10 +512,24 @@ impl CheckinView {
                     Button::new("enroll-cookie")
                         .primary()
                         .label(text(cx, "Use cookies", "使用 Cookie"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.enrollment_step(Step::Credentials, window, cx)
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.choose_auth(false, window, cx)),
+                        ),
                     locked,
+                    false,
+                    cx,
+                ));
+                actions = actions.child(semantics::ghost_button(
+                    Button::new("enroll-token")
+                        .label(text(
+                            cx,
+                            "Use New API personal token",
+                            "使用 New API 用户令牌",
+                        ))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.choose_auth(true, window, cx)),
+                        ),
+                    locked || !token_available,
                     false,
                     cx,
                 ));
@@ -428,6 +537,9 @@ impl CheckinView {
             Step::Credentials | Step::Failed(_) => {
                 if let Step::Failed(error) = step {
                     let message = match error {
+                        OperationError::Invalid if token => {
+                            operations::error(cx, OperationError::TokenInvalid)
+                        }
                         OperationError::Invalid => text(
                             cx,
                             "Enter the required fields. Use a session value or a JSON object of cookie strings. The optional API user must not contain spaces.",
@@ -443,6 +555,11 @@ impl CheckinView {
                             "The provider is rate limiting requests or temporarily unavailable. Try again later.",
                             "站点正在限流或暂时不可用，请稍后再试。",
                         ),
+                        OperationError::Interrupted => text(
+                            cx,
+                            "Identity verification timed out or was interrupted. Test again.",
+                            "身份验证超时或中断，请重新测试。",
+                        ),
                         OperationError::Network => text(
                             cx,
                             "Identity test failed or timed out. Check the connection and retry.",
@@ -451,6 +568,19 @@ impl CheckinView {
                         value => operations::error(cx, *value),
                     };
                     body = body.child(warning("enroll-failed", message));
+                    if *error == OperationError::Challenge {
+                        let site = target.clone();
+                        actions = actions.child(semantics::ghost_button(
+                            Button::new("human-enroll")
+                                .label(text(cx, "Manual verification", "人工验证"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.begin_human(site.clone(), None, cx)
+                                })),
+                            locked,
+                            false,
+                            cx,
+                        ));
+                    }
                 }
                 if target.enabled && target.capabilities.identity.available() {
                     actions = actions.child(semantics::button(
@@ -458,7 +588,7 @@ impl CheckinView {
                             .primary()
                             .label(text(cx, "Test identity", "测试身份"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.review_enrollment(true, window, cx)
+                                this.review_enrollment(true, None, window, cx)
                             })),
                         locked,
                         false,
@@ -474,7 +604,7 @@ impl CheckinView {
                     Button::new("enroll-skip")
                         .label(text(cx, "Skip test", "跳过测试"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.review_enrollment(false, window, cx);
+                            this.review_enrollment(false, None, window, cx);
                         })),
                     locked,
                     false,
@@ -516,11 +646,11 @@ impl CheckinView {
                         text(cx, "Not verified.", "尚未验证。"),
                     ));
                 }
-                body = body.child(text(
+                body = body.child(if token {text(cx,"Saving encrypts the token. Identity alone does not confirm check-in access.","保存时加密令牌。身份核对不代表已获签到权限。")}else{text(
                     cx,
                     "Saving encrypts the cookies and does not check in.",
                     "保存时将加密 Cookie，不会自动签到。",
-                ));
+                )});
                 actions = actions.child(semantics::button(
                     Button::new("checkin-save")
                         .primary()

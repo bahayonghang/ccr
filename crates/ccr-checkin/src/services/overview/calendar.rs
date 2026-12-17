@@ -24,6 +24,7 @@ fn attempts<T: TimeZone>(
     conn: &Connection,
     target: &RecordTarget,
     through: &DateTime<T>,
+    quota: Option<&str>,
 ) -> Result<BTreeMap<NaiveDate, DayAttempts>> {
     let since = target.created.max(target.provider_created);
     let mut days = BTreeMap::new();
@@ -38,7 +39,10 @@ fn attempts<T: TimeZone>(
         let day = days.entry(date).or_insert_with(DayAttempts::default);
         let status = AttemptStatus::from_storage(&row.status, row.error.as_deref());
         if day.reward.is_none() && status == AttemptStatus::Success {
-            day.reward = row.reward.as_deref().and_then(explicit_reward);
+            day.reward = row
+                .reward
+                .as_deref()
+                .and_then(|s| explicit_reward(s, quota));
         }
         day.statuses.push(status);
     }
@@ -101,10 +105,11 @@ fn measurement(
     value: Option<crate::BalanceSnapshot>,
     source: NaiveDate,
     through: DateTime<Utc>,
+    quota: Option<&str>,
 ) -> DayBalance {
     let unit = value
         .as_ref()
-        .and_then(|sample| super::known_unit(&sample.currency))
+        .and_then(|sample| super::verified_unit(&sample.currency, quota))
         .map(str::to_owned);
     if let (Some(b), Some(unit)) = (value.filter(super::usable), unit.as_ref()) {
         DayBalance::Measured(DayNumbers {
@@ -151,7 +156,11 @@ pub fn read<T: TimeZone>(
     };
 
     let first = start.min(trend_from);
-    let mut attempts = attempts(conn, target, &through)?;
+    use ccr_db::database::repositories::checkin_repo;
+    let quota = checkin_repo::get_account_by_id(conn, &target.account)?
+        .zip(checkin_repo::get_provider_by_id(conn, &target.provider)?)
+        .and_then(|(account, site)| super::quota_unit(&account, &site));
+    let mut attempts = attempts(conn, target, &through, quota.as_deref())?;
     // 覆盖本机时区偏移及夏令时变化，跨月时额外保留窗口前的末次采样。
     let lower = first.and_time(chrono::NaiveTime::MIN).and_utc() - Duration::days(2);
     let rows = repo::samples_for(conn, lower, Some(&target.account))?
@@ -169,7 +178,7 @@ pub fn read<T: TimeZone>(
         if date >= until {
             continue;
         }
-        let balance = measurement(row.value, date, through.to_utc());
+        let balance = measurement(row.value, date, through.to_utc(), quota.as_deref());
         if date < first {
             last_known = balance.numbers().cloned();
         } else {

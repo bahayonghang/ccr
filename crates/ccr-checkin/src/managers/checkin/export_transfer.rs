@@ -162,15 +162,26 @@ fn check_links(
     accounts: &[CheckinAccount],
 ) -> Result<()> {
     for site in &data.providers {
-        if !providers.iter().any(|p| p.id == site.id) && recovery::provider_linked(conn, &site.id)?
-        {
+        if let Some(saved) = providers.iter().find(|p| p.id == site.id) {
+            if accounts
+                .iter()
+                .any(|a| a.provider_id == site.id && crate::access::uses_token(a))
+                && !crate::access::preserves_token_site(saved, site)
+            {
+                return Err(ExportError::AssociationRisk);
+            }
+        } else if recovery::provider_linked(conn, &site.id)? {
             return Err(ExportError::AssociationRisk);
         }
     }
     for row in &data.accounts {
         // 冲突覆盖只能更新原账户，不能借用旧 ID 更换站点或用户身份。
         let unsafe_link = match accounts.iter().find(|a| a.id == row.id) {
-            Some(saved) => saved.provider_id != row.provider_id || saved.api_user != row.api_user,
+            Some(saved) => {
+                crate::access::uses_token(saved)
+                    || saved.provider_id != row.provider_id
+                    || saved.api_user != row.api_user
+            }
             None => recovery::account_linked(conn, &row.id)?,
         };
         if unsafe_link {
@@ -375,6 +386,7 @@ impl ExportManager {
         source: &ExportData,
         existing_accounts: &[CheckinAccount],
     ) -> Result<(ExportData, Option<CryptoManager>)> {
+        Self::check_provider_fields(&source.providers)?;
         let crypto = if !existing_accounts.is_empty() {
             Some(transfer_key(root, existing_accounts)?)
         } else if source
@@ -412,6 +424,7 @@ impl ExportManager {
                 ExportError::ImportFailed("Each account requires a valid cookie JSON object".into())
             })?;
         }
+        Self::check_account_fields(&data.accounts, None)?;
         Ok((data, crypto))
     }
 
@@ -426,12 +439,13 @@ impl ExportManager {
 
     pub fn export_file(&self, path: &Path) -> Result<()> {
         let (providers, accounts) = self.current_rows(None)?;
-        if !accounts.is_empty() {
-            transfer_key(&self.checkin_dir, &accounts)?;
-        }
+        Self::check_provider_fields(&providers)?;
+        let key = (!accounts.is_empty())
+            .then(|| transfer_key(&self.checkin_dir, &accounts))
+            .transpose()?;
         let data = ExportData::new(
             providers,
-            Self::encode_accounts(&accounts, &ExportOptions::default(), None)?,
+            Self::encode_accounts(&accounts, &ExportOptions::default(), key.as_ref())?,
         );
         let bytes = serde_json::to_vec_pretty(&data)
             .map_err(|e| ExportError::ExportFailed(e.to_string()))?;

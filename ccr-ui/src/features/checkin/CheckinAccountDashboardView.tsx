@@ -8,16 +8,11 @@ import { PageHeader, PageShell, PillToggleGroup, SIcon, StatTile, buttonClass } 
 import { AccountDashboardCalendar } from './components/AccountDashboardCalendar'
 import { AccountDashboardTrend } from './components/AccountDashboardTrend'
 import { checkinNotify } from './lib/checkinNotify'
+import { formatCheckinAmount } from './lib/checkinFormat'
 import { useCheckinLocale, useTt } from './hooks/useCheckinT'
 import './styles/dashboard.css'
 
 const TREND_OPTIONS = [7, 30, 90]
-
-const formatCurrency = (value?: number, currency?: string) => {
-  if (value === undefined || value === null) return '-'
-  const symbol = currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : currency ? `${currency} ` : '$'
-  return `${symbol}${value.toFixed(2)}`
-}
 
 export function CheckinAccountDashboardView() {
   const params = useParams()
@@ -91,12 +86,14 @@ export function CheckinAccountDashboardView() {
     setBalanceLoading(true)
     try {
       const result = await queryCheckinBalance<BalanceSnapshot>(accountId)
-      checkinNotify.success(
-        tt(
-          `余额：${result.currency}${result.remaining_quota.toFixed(2)}（已用 ${result.usage_percentage.toFixed(1)}%）`,
-          `Balance: ${result.currency}${result.remaining_quota.toFixed(2)} (${result.usage_percentage.toFixed(1)}% used)`,
-        ),
-      )
+      const amount = formatCheckinAmount(result.remaining_quota, result.currency) ?? '-'
+      const usage = Number.isFinite(result.usage_percentage)
+        ? result.usage_percentage
+        : result.total_quota > 0
+          ? (result.used_quota / result.total_quota) * 100
+          : null
+      const suffix = usage == null ? '' : tt(`（已用 ${usage.toFixed(1)}%）`, ` (${usage.toFixed(1)}% used)`)
+      checkinNotify.success(tt(`余额：${amount}`, `Balance: ${amount}`) + suffix)
       await loadDashboard()
     } catch (currentError: unknown) {
       checkinNotify.error(
@@ -278,15 +275,15 @@ function DashboardBody({
           <h2>{tt('账号统计', 'Account stats')}</h2>
           <StatTile
             label={tt('当前余额', 'Current balance')}
-            value={formatCurrency(dashboard.account.latest_balance, dashboard.account.balance_currency)}
+            value={formatCheckinAmount(dashboard.account.latest_balance, dashboard.account.balance_currency) ?? '-'}
           />
           <StatTile
             label={tt('总额度', 'Total quota')}
-            value={formatCurrency(dashboard.account.total_quota, dashboard.account.balance_currency)}
+            value={formatCheckinAmount(dashboard.account.total_quota, dashboard.account.balance_currency) ?? '-'}
           />
           <StatTile
             label={tt('历史消耗', 'Usage to date')}
-            value={formatCurrency(dashboard.account.used_quota, dashboard.account.balance_currency)}
+            value={formatCheckinAmount(dashboard.account.used_quota, dashboard.account.balance_currency) ?? '-'}
           />
         </section>
         <section className="stats-card-vertical checkin-surface-card">

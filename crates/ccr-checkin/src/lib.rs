@@ -2,6 +2,7 @@
 //!
 //! Checkin 业务域。
 
+pub mod access;
 pub mod core;
 pub mod managers;
 pub mod protocol;
@@ -32,7 +33,7 @@ pub fn device_key_verifier(crypto: &std::path::Path) -> impl FnMut(&str) -> bool
     move |ciphertext| {
         key.get_or_init(|| CryptoManager::load_existing(crypto).ok())
             .as_ref()
-            .is_some_and(|key| key.decrypt(ciphertext).is_ok())
+            .is_some_and(|key| access::verify(key, ciphertext).is_ok())
     }
 }
 pub use core::error::*;

@@ -4,6 +4,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
 pub(super) fn expect_request(listener: &TcpListener, expected: &str) -> TcpStream {
+    request(listener, expected, "cookie: session=fixture-session")
+}
+pub(super) fn request(listener: &TcpListener, expected: &str, header: &str) -> TcpStream {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let stream = loop {
         match listener.accept() {
@@ -24,9 +27,449 @@ pub(super) fn expect_request(listener: &TcpListener, expected: &str) -> TcpStrea
     assert!(
         lines
             .take_while(|line| !line.is_empty())
-            .any(|line| line.eq_ignore_ascii_case("cookie: session=fixture-session"))
+            .any(|line| line.eq_ignore_ascii_case(header))
     );
     stream
+}
+
+#[gpui_kit::test]
+fn human_review_never_submits_and_discards_a_late_response(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let site = CheckinProvider::new("Review".into(), origin.clone());
+    let db = catalog_tests::configured(root.path(), &site);
+    let key =
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(ccr_checkin::CryptoManager::new(&root.path().join("checkin-crypto")).unwrap())
+        })
+        .unwrap();
+    let encrypted = key.encrypt(r#"{"session":"fixture-session"}"#).unwrap();
+    let account = CheckinAccount::new(site.id.clone(), "Account".into(), encrypted, "7".into());
+    checkin_repo::insert_account(&db, &account).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls = seen.clone();
+    let services = services(&owner, root.path()).with_checkin_browser(move |url| {
+        let mut calls = calls.lock().unwrap();
+        calls.push(url.to_owned());
+        calls.len() != 1
+    });
+    let h = open_services(cx, services, 1280., 1000.);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap()
+    };
+    click(cx, "nav-checkin");
+    enter_accounts(cx, h);
+    wait(cx, h, |w| w.try_find("checkin-account-0").is_some());
+    click(cx, "checkin-account-0");
+    click(cx, "human-review");
+    assert!(
+        cx.update_window(h, |_, w, _| labels(w).contains(&origin))
+            .unwrap()
+    );
+    click(cx, "human-cancel");
+    assert!(seen.lock().unwrap().is_empty());
+    click(cx, "human-review");
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-launch-failed").is_some());
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-recheck").is_some());
+    assert_eq!(*seen.lock().unwrap(), [origin.clone(), origin]);
+    assert!(listener.accept().is_err());
+    cx.executor().advance_clock(Duration::from_secs(600));
+    wait(cx, h, |w| w.try_find("human-expired").is_some());
+    cx.update_window(h, |_, w, _| assert!(w.try_find("human-recheck").is_none()))
+        .unwrap();
+    assert!(listener.accept().is_err());
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-recheck").is_some());
+    for (response, notice) in [
+        ("<!DOCTYPE html> Just a moment", "human-challenge"),
+        (
+            r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
+            "human-challenge",
+        ),
+        (
+            r#"{"success":false,"message":"Turnstile verification failed, please refresh and try again!"}"#,
+            "human-challenge",
+        ),
+        (r#"{"success":false,"message":"expired"}"#, "human-expired"),
+        (
+            r#"{"success":true,"data":{"id":7,"nickname":"turnstile"}}"#,
+            "human-identity",
+        ),
+    ] {
+        click(cx, "human-recheck");
+        reply(expect_request(&listener, "GET /api/user/self "), response);
+        wait(cx, h, |w| w.try_find(notice).is_some());
+    }
+    click(cx, "human-recheck");
+    let late = expect_request(&listener, "GET /api/user/self ");
+    db.execute("UPDATE checkin_accounts SET api_user='9'", [])
+        .unwrap();
+    reply(late, r#"{"success":true,"data":{"id":7}}"#);
+    wait(cx, h, |w| w.try_find("human-stale").is_some());
+    click(cx, "human-cancel");
+    cx.update_window(h, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("human-review").focused(), Some(true));
+    })
+    .unwrap();
+    assert!(listener.accept().is_err());
+    assert!(
+        checkin_repo::get_records_by_account(&db, &account.id, 5)
+            .unwrap()
+            .is_empty()
+    );
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn saved_identity_checks_the_deadline_even_before_the_timer_runs(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let site = CheckinProvider::new("Review".into(), origin.clone());
+    let db = catalog_tests::configured(root.path(), &site);
+    let key =
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(ccr_checkin::CryptoManager::new(&root.path().join("checkin-crypto")).unwrap())
+        })
+        .unwrap();
+    let encrypted = key.encrypt(r#"{"session":"fixture-session"}"#).unwrap();
+    let account = CheckinAccount::new(site.id.clone(), "Account".into(), encrypted, "7".into());
+    checkin_repo::insert_account(&db, &account).unwrap();
+    let services = services(&owner, root.path()).with_checkin_browser(move |url| url == origin);
+    let (h, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::init(cx);
+        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            cx.new(|cx| {
+                let mut view = CheckinView::new(services, w, cx);
+                view.refresh(cx);
+                view
+            })
+        })
+        .unwrap()
+    });
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap()
+    };
+    enter_accounts(cx, h);
+    wait(cx, h, |w| w.try_find("checkin-account-0").is_some());
+    click(cx, "checkin-account-0");
+    click(cx, "human-review");
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-recheck").is_some());
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    for late in [false, true] {
+        click(cx, "human-recheck");
+        let stream = expect_request(&listener, "GET /api/user/self ");
+        // 只推进回执所见的单调时间，模拟界面尚未调度超时回调。
+        if late {
+            assert!(cx.update(|cx| {
+                view.update(cx, |view, _| view.set_review_elapsed(human::REVIEW_LIMIT))
+            }));
+        }
+        reply(stream, r#"{"success":true,"data":{"id":7}}"#);
+        wait(cx, h, |w| w.try_find("human-wait").is_none());
+        cx.update_window(h, |_, w, _| {
+            assert_eq!(w.try_find("human-identity").is_some(), !late);
+            assert_eq!(w.try_find("human-expired").is_some(), late);
+            assert_eq!(w.try_find("human-recheck").is_some(), !late);
+        })
+        .unwrap();
+        assert_eq!(version(), before);
+        assert!(listener.accept().is_err());
+    }
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn new_api_enrollment_drops_a_recheck_started_at_nine_minutes_fifty_nine_seconds(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let site = CheckinProvider::new("Fixture".into(), origin.clone());
+    let db = catalog_tests::configured(root.path(), &site);
+    let services = services(&owner, root.path()).with_checkin_browser(move |url| url == origin);
+    let h = open_services(cx, services, 1280., 1000.);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap()
+    };
+    click(cx, "nav-checkin");
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+    click(cx, "checkin-tab-providers");
+    click(cx, "checkin-provider-add-0");
+    click(cx, "enroll-token");
+    let token = format!("nap_{}", "a".repeat(43));
+    cx.update_window(h, |_, w, cx| {
+        w.input("Fixture account", cx);
+        w.press("tab", cx);
+        w.input(&token, cx);
+        w.press("tab", cx);
+        w.input("123456", cx);
+    })
+    .unwrap();
+    let profile = || {
+        request(
+            &listener,
+            "GET /api/user/self ",
+            &format!("authorization: Bearer {token}"),
+        )
+    };
+    for body in [
+        r#"{"success":false,"message":"Turnstile verification required"}"#,
+        r#"{"success":true,"message":"Turnstile token is empty","data":{"id":123456}}"#,
+    ] {
+        click(cx, "enroll-test");
+        reply(profile(), body);
+        wait(cx, h, |w| {
+            w.try_find("enroll-failed").is_some() || w.try_find("enroll-verified").is_some()
+        });
+        cx.update_window(h, |_, w, _| {
+            assert!(w.try_find("human-enroll").is_some());
+            assert!(w.try_find("checkin-save").is_none());
+        })
+        .unwrap();
+    }
+    click(cx, "human-enroll");
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-recheck").is_some());
+    cx.executor().advance_clock(Duration::from_secs(599));
+    click(cx, "human-recheck");
+    let mut late = profile();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    let body = r#"{"success":true,"data":{"id":123456}}"#;
+    let _ = write!(
+        late,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    wait(cx, h, |w| {
+        w.try_find("enroll-failed").is_some() || w.try_find("enroll-verified").is_some()
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("enroll-verified").is_none());
+        assert!(w.try_find("checkin-save").is_none());
+        assert!(labels(w).contains("timed out"));
+    })
+    .unwrap();
+    assert!(checkin_repo::get_all_accounts(&db).unwrap().is_empty());
+    click(cx, "enroll-test");
+    reply(profile(), body);
+    wait(cx, h, |w| w.try_find("enroll-verified").is_some());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let site = CheckinProvider::new(
+        "Fixture".into(),
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let db = catalog_tests::configured(root.path(), &site);
+    let services = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let h = open_services(cx, services.clone(), 1280., 1000.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+    let token = format!("nap_{}", "z".repeat(43));
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-tab-providers", cx);
+        w.render_frame(cx);
+        w.click("checkin-provider-add-0", cx);
+        w.render_frame(cx);
+        w.click("enroll-token", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-advanced-cookies").is_none());
+        w.input("Fixture account", cx);
+        w.press("tab", cx);
+        w.input(&token, cx);
+        w.press("tab", cx);
+        w.input("123456", cx);
+        assert!(listener.accept().is_err());
+        w.click("enroll-test", cx);
+    })
+    .unwrap();
+    reply(
+        request(
+            &listener,
+            "GET /api/user/self ",
+            &format!("authorization: Bearer {token}"),
+        ),
+        r#"{"success":false,"message":"private-reply"}"#,
+    );
+    wait(cx, h, |w| w.try_find("enroll-failed").is_some());
+    cx.update_window(h, |_, w, cx| {
+        let visible = labels(w);
+        assert!(visible.contains("Check the provider's response"));
+        assert!(!visible.contains("private-reply"));
+        w.click("enroll-test", cx)
+    })
+    .unwrap();
+    reply(
+        request(
+            &listener,
+            "GET /api/user/self ",
+            &format!("authorization: Bearer {token}"),
+        ),
+        r#"{"success":true,"data":{"id":123456}}"#,
+    );
+    wait(cx, h, |w| w.try_find("enroll-verified").is_some());
+    assert!(!root.path().join("checkin-crypto").exists());
+    cx.update_window(h, |_, w, cx| {
+        let visible = labels(w);
+        assert!(visible.contains("••56"));
+        assert!(!visible.contains(&token));
+        assert!(visible.contains("wallet:write"));
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-detail").is_some());
+    let account = || checkin_repo::get_all_accounts(&db).unwrap().pop().unwrap();
+    let saved = account();
+    assert!(ccr_checkin::access::uses_token(&saved));
+    assert!(listener.accept().is_err());
+    cx.update_window(h, |_, w, cx| {
+        w.click("enroll-first-checkin", cx);
+        w.render_frame(cx);
+        w.click("checkin-entry-confirm", cx);
+    })
+    .unwrap();
+    let header = format!("authorization: Bearer {token}");
+    reply(
+        request(&listener, "GET /api/user/self ", &header),
+        r#"{"success":true,"data":{"id":123456}}"#,
+    );
+    let mut wallet = request(&listener, "GET /api/user/checkin ", &header);
+    let body = r#"{"success":false,"code":"ACCESS_TOKEN_SCOPE_DENIED","message":"private-reply"}"#;
+    write!(wallet,"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+    // 任务结果先于后台刷新返回，等待账户详情重新挂载后才能编辑。
+    wait(cx, h, |w| {
+        labels(w).contains("wallet:read") && w.try_find(("checkin-edit-account", 0usize)).is_some()
+    });
+    cx.update_window(h, |_, w, _| {
+        let visible = labels(w);
+        assert!(!visible.contains("Credentials expired"));
+        for value in ["123456", "private-reply", token.as_str()] {
+            assert!(!visible.contains(value));
+        }
+    })
+    .unwrap();
+    assert!(listener.accept().is_err());
+    let records = checkin_repo::get_records_by_account(&db, &saved.id, 2).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].error_code.as_deref(), Some("wallet_read_denied"));
+    cx.update_window(h, |_, w, cx| w.click(("checkin-edit-account", 0usize), cx))
+        .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-save").is_some() && w.try_find("checkin-credential-loading").is_none()
+    });
+    cx.update_window(h, |_, w, cx| {
+        assert!(!labels(w).contains(&token));
+        assert!(w.try_find("checkin-advanced-cookies").is_none());
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-detail").is_some());
+    assert_eq!(
+        account().cookies_json_encrypted,
+        saved.cookies_json_encrypted
+    );
+    let replacement = format!("nap_{}", "b".repeat(43));
+    wait(cx, h, |w| {
+        w.try_find(("checkin-edit-account", 0usize)).is_some()
+    });
+    cx.update_window(h, |_, w, cx| w.click(("checkin-edit-account", 0usize), cx))
+        .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-save").is_some() && w.try_find("checkin-credential-loading").is_none()
+    });
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.press("tab", cx);
+        w.input(&replacement, cx);
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    let replace = || {
+        request(
+            &listener,
+            "GET /api/user/self ",
+            &format!("authorization: Bearer {replacement}"),
+        )
+    };
+    reply(replace(), r#"{"success":true,"data":{"id":999}}"#);
+    wait(cx, h, |w| labels(w).contains("nap_ personal token"));
+    assert_eq!(
+        account().cookies_json_encrypted,
+        saved.cookies_json_encrypted
+    );
+    cx.update_window(h, |_, w, cx| w.click("checkin-save", cx))
+        .unwrap();
+    reply(replace(), r#"{"success":true,"data":{"id":123456}}"#);
+    wait(cx, h, |w| w.try_find("checkin-detail").is_some());
+    assert_ne!(
+        account().cookies_json_encrypted,
+        saved.cookies_json_encrypted
+    );
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-forget-token", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-confirmation").is_some());
+        w.click("checkin-entry-confirm", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-detail").is_some() && !account().enabled
+    });
+    assert_ne!(
+        account().cookies_json_encrypted,
+        saved.cookies_json_encrypted
+    );
+    assert!(listener.accept().is_err());
+    owner.shutdown();
 }
 
 pub(super) fn reply(mut socket: TcpStream, body: &str) {
@@ -580,6 +1023,20 @@ fn enrollment_auth_failure_timeout_correction_and_concurrent_deletion_keep_the_d
         w.press("tab", cx);
         w.input("fixture-session", cx);
         w.click("enroll-test", cx);
+    })
+    .unwrap();
+    reply(
+        expect_request(&listener, "GET /api/user/self "),
+        r#"{"success":true,"message":"Turnstile token is empty","data":{"id":123456}}"#,
+    );
+    wait(cx, h, |w| {
+        w.try_find("enroll-failed").is_some() || w.try_find("enroll-verified").is_some()
+    });
+    cx.update_window(h, |_, w, cx| {
+        assert!(w.try_find("human-enroll").is_some());
+        assert!(w.try_find("checkin-save").is_none());
+        w.click("enroll-test", cx);
+        w.render_frame(cx);
     })
     .unwrap();
     for status in ["429 Too Many Requests", "503 Service Unavailable"] {

@@ -80,6 +80,7 @@ pub(super) fn reviewed_edit(
     Operation::EditAccount(
         request,
         Box::new(AccountReview {
+            token: None,
             initial,
             revision,
             profile: None,
@@ -258,7 +259,17 @@ fn provider_form_validates_before_initialization_and_normalizes_the_saved_site()
     invalid.balance_path = Some(".other.invalid/quota".into());
     let mut injected = provider("https://safe.invalid");
     injected.auth_header = Some("Header\r\nX-Injection".into());
-    for candidate in [invalid, injected, provider("http://untrusted.invalid")] {
+    let mut token_name = provider("https://safe.invalid");
+    token_name.name = format!("nap_{}", "k".repeat(43));
+    let mut token_prefix = provider("https://safe.invalid");
+    token_prefix.auth_prefix = Some(token_name.name.clone());
+    for candidate in [
+        invalid,
+        injected,
+        token_name,
+        token_prefix,
+        provider("http://untrusted.invalid"),
+    ] {
         assert_eq!(
             run(&services, Operation::AddProvider(candidate), 1).result,
             Some(Err(OperationError::Invalid))
@@ -868,6 +879,32 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
         .checkin_operations
         .storage(&services.source)
         .unwrap();
+    let misplaced = format!(r#"nap\u005f{}"#, "k".repeat(43));
+    let original = storage.accounts().get(&id).unwrap().extra_config;
+    let site = storage.providers().get(&provider_id).unwrap();
+    for command in [
+        ExtendedCommand::WafSave {
+            provider: EnrollmentTarget::capture(&site),
+            cookies: Secret::new(format!(r#"{{"cf_clearance":"{misplaced}"}}"#)),
+        },
+        ExtendedCommand::WafSave {
+            provider: EnrollmentTarget::capture(&site),
+            cookies: Secret::new(format!(
+                r#"{{"cf_clearance":"{misplaced}","cf_clearance":"safe"}}"#
+            )),
+        },
+        ExtendedCommand::CdkCredentials {
+            target: EnrollmentTarget::capture(&site),
+            account: credential_target(&services, &id),
+            patch: Secret::new(format!(r#"{{"fuli_cookies":{{"session":"{misplaced}"}}}}"#)),
+        },
+    ] {
+        assert!(matches!(
+            run(&services, Operation::Extended(command), 3).result,
+            Some(Err(_))
+        ));
+        assert_eq!(storage.accounts().get(&id).unwrap().extra_config, original);
+    }
     let result = run(
         &services,
         Operation::Extended(ExtendedCommand::CdkCredentials {

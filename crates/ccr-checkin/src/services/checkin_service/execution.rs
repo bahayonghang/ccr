@@ -232,8 +232,15 @@ impl CheckinService {
         } else {
             false
         };
-        let credentials = credentials_for(&self.checkin_dir, &account)?;
-        let probe = self.fetch_user_info_probe(&provider, &credentials).await;
+        let credentials = self.execution_auth(&account, &provider)?;
+        let date = if self.clock.reset(&provider.id).is_some() {
+            start.date_naive()
+        } else {
+            now.date_naive()
+        };
+        let probe = credentials
+            .probe(self, &account, &provider, date, false)
+            .await;
         let submitted = self.clock.now();
         if start_at(submitted)? != start {
             return Ok(receipt(CheckinRecord::skipped(
@@ -246,7 +253,14 @@ impl CheckinService {
             pending.checked_in_at = submitted.to_utc();
         }
         let probe = match probe {
-            Ok(probe) => probe,
+            Ok(token::Probe::Read(probe)) => probe,
+            Ok(token::Probe::PolicyChanged) => {
+                return Ok(receipt(CheckinRecord::skipped(
+                    account.id.clone(),
+                    None,
+                    "policy_changed".into(),
+                )));
+            }
             Err(_) if resolving => return Ok(receipt(pending)),
             Err(e @ CheckinServiceError::Balance(_)) => return Err(e),
             Err(error) => {
@@ -299,49 +313,51 @@ impl CheckinService {
             .filter(|_| !credentials.has_api_user());
         // HTTP 请求构建成功才获取写锁，事务内重验身份并持久化占位。网络等待期间不占用数据库。
         let mut stopped = None;
-        let outcome = self
-            .do_checkin(
-                &provider,
-                &credentials,
-                site_user,
-                account_id,
-                &account.name,
-                || {
-                    accounts
-                        .begin_submission(&identity, site_user, &mut pending, start, |tx| {
-                            let at = self.clock.now();
-                            if self.schedule.as_ref().is_some_and(|gate| {
-                                !gate
-                                    .permit
-                                    .current(tx, account_id, at, false)
-                                    .unwrap_or(false)
-                            }) {
-                                stopped = Some("policy_changed");
-                                return None;
-                            }
-                            if self.schedule.as_ref().is_some_and(|gate| !(gate.active)())
-                                || !may_submit()
-                            {
-                                stopped = Some("stopped");
-                                return None;
-                            }
-                            (start_at(at).ok() == Some(start)).then_some(at.to_utc())
-                        })
-                        .map_err(|err| {
-                            match err {
-                        crate::managers::checkin::account_manager::AccountError::CryptoError(
-                            message,
-                        ) => CheckinServiceError::Crypto(message),
-                        _ => CheckinServiceError::Record(
-                            "Check-in state changed or unavailable".into(),
-                        ),
+        let before_post = || {
+            accounts
+                .begin_submission(&identity, site_user, &mut pending, start, |tx| {
+                    let at = self.clock.now();
+                    if self.schedule.as_ref().is_some_and(|gate| {
+                        !gate
+                            .permit
+                            .current(tx, account_id, at, false)
+                            .unwrap_or(false)
+                    }) {
+                        stopped = Some("policy_changed");
+                        return None;
                     }
-                        })?;
-                    on_submission();
-                    Ok(())
-                },
-            )
-            .await;
+                    if self.schedule.as_ref().is_some_and(|gate| !(gate.active)()) || !may_submit()
+                    {
+                        stopped = Some("stopped");
+                        return None;
+                    }
+                    (start_at(at).ok() == Some(start)).then_some(at.to_utc())
+                })
+                .map_err(|err| match err {
+                    crate::managers::checkin::account_manager::AccountError::CryptoError(
+                        message,
+                    ) => CheckinServiceError::Crypto(message),
+                    _ => {
+                        CheckinServiceError::Record("Check-in state changed or unavailable".into())
+                    }
+                })?;
+            on_submission();
+            Ok(())
+        };
+        let outcome = match &credentials {
+            token::ExecutionAuth::Cookies(cookies) => {
+                self.do_checkin(
+                    &provider,
+                    cookies,
+                    site_user,
+                    account_id,
+                    &account.name,
+                    before_post,
+                )
+                .await
+            }
+            token::ExecutionAuth::Token(session) => session.submit(date, before_post).await,
+        };
         if let Some(reason) = stopped {
             return Ok(receipt(CheckinRecord::skipped(
                 account.id.clone(),
@@ -366,13 +382,11 @@ impl CheckinService {
                     && start_at(self.clock.now()).ok() == Some(start)
                     && accounts.admitted_account(account_id, &identity).is_ok()
                     && self.authorized(account_id, true).unwrap_or(false)
-                    && credentials_for(&self.checkin_dir, &account).is_ok()
-                    && self
-                        .fetch_user_info_probe(&provider, &credentials)
+                    && self.execution_auth(&account, &provider).is_ok()
+                    && let Ok(token::Probe::Read(Some(p))) = credentials
+                        .probe(self, &account, &provider, date, true)
                         .await
-                        .ok()
-                        .flatten()
-                        .is_some_and(|p| confirms(&p, &pending))
+                    && confirms(&p, &pending)
                     && start_at(self.clock.now()).ok() == Some(start)
                 {
                     already()

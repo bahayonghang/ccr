@@ -311,6 +311,15 @@ impl CheckinView {
             .flex_wrap()
             .gap(px(theme::CONTROL_GAP))
             .child(self.diagnostic_control(&id, "checkin-detail-connection", false, cx));
+        if account.version.uses_token {
+            let target = CredentialTarget::from(account);
+            actions=actions.child(self.origin_control("forget-token",semantics::ghost_button(
+                Button::new("checkin-forget-token").label(text(cx,"Forget personal token","移除本机用户令牌"))
+                .on_click(cx.listener(move |this,_,_,cx| this.confirm_account(&target.id,
+                    Operation::ForgetToken(target.clone()),
+                    text(cx,"Back up the database, forget this token and disable this account? Revoke access separately on the site. Backups retain the encrypted token.","确认备份数据库、移除本机令牌并停用此账户？备份仍保留加密令牌，远程权限请另到站点撤销。"),"forget-token",cx))),
+                self.operation.busy,false,cx)));
+        }
         if let Some(target) = cdk_target.clone() {
             let reviewed = CredentialTarget::from(account);
             actions = actions.child(

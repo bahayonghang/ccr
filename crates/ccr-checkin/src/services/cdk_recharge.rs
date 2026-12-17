@@ -46,6 +46,9 @@ pub(crate) fn verify_sealed_credentials(
 }
 
 fn can_redeem(kind: &str, extra: &CdkExtraConfig, has_code: bool, topup: bool) -> bool {
+    if extra.contains_personal_token() {
+        return false;
+    }
     if has_code {
         return topup;
     }
@@ -107,6 +110,11 @@ pub async fn execute_for_account(
     code: &Secret,
     reviewed: impl FnOnce(&crate::CheckinAccount, &crate::CheckinProvider) -> bool + Send + 'static,
 ) -> Result<Value, CheckinServiceError> {
+    if crate::access::contains_token(code.expose()) {
+        return Err(CheckinServiceError::Provider(
+            "Check redemption method and CDK credentials".into(),
+        ));
+    }
     let has_code = !code.expose().is_empty();
     let directory = checkin_dir.to_path_buf();
     let account_id = account_id.to_owned();
@@ -309,8 +317,11 @@ pub fn update_account_credentials(
     {
         return Err(AccountError::InvalidPatch("Unknown CDK credential field"));
     }
-    serde_json::from_value::<CdkExtraConfig>(patch.clone())
+    let submitted = serde_json::from_value::<CdkExtraConfig>(patch.clone())
         .map_err(|_| AccountError::InvalidPatch("Invalid CDK credential value"))?;
+    if submitted.contains_personal_token() {
+        return Err(AccountError::InvalidPatch("Invalid CDK credential value"));
+    }
     let manager = AccountManager::with_db(checkin_dir, db);
     manager.patch_extra_config(account_id, reviewed, |existing, key| {
         let mut current: Value =
@@ -334,6 +345,9 @@ pub fn update_account_credentials(
             let clear = Secret::new(
                 serde_json::to_string(&current).map_err(|_| AccountError::InvalidConfig)?,
             );
+            if crate::access::contains_token(clear.expose()) {
+                return Err(AccountError::InvalidPatch("Invalid CDK credential value"));
+            }
             let sealed = key.encrypt(clear.expose()).map_err(|_| {
                 AccountError::CryptoError("Could not encrypt CDK credentials".into())
             })?;
@@ -347,6 +361,25 @@ pub fn update_account_credentials(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn new_api_token_cannot_be_used_as_a_redemption_credential() {
+        let token = format!(r#"nap\u005f{}"#, "k".repeat(43));
+        for (kind, json) in [
+            (
+                "runawaytime",
+                format!(r#"{{"fuli_cookies":{{"{token}":"value"}}}}"#),
+            ),
+            (
+                "b4u",
+                format!(r#"{{"b4u_cdk_cookies":{{"cookie":"{token}"}}}}"#),
+            ),
+            ("x666", format!(r#"{{"x666_access_token":"{token}"}}"#)),
+        ] {
+            let extra = serde_json::from_str(&json).expect("fixture credentials");
+            assert!(!can_redeem(kind, &extra, false, true));
+        }
+    }
 
     #[test]
     fn redemption_requires_an_applicable_code_or_valid_source_credentials() {

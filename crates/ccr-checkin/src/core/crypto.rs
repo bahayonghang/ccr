@@ -3,7 +3,7 @@
 
 use aes_gcm::{
     Aes256Gcm, Key, Nonce,
-    aead::{Aead, Generate, KeyInit},
+    aead::{Aead, Generate, KeyInit, Payload},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use ccr_core::core::guarded_write::{VersionedWriteOutcome, write_guarded_versioned};
@@ -163,6 +163,10 @@ impl CryptoManager {
     /// # Arguments
     /// * `plaintext` - 要加密的明文（如 API Key）
     pub fn encrypt(&self, plaintext: &str) -> Result<String, CryptoError> {
+        self.seal(plaintext, &[])
+    }
+
+    pub(crate) fn seal(&self, plaintext: &str, aad: &[u8]) -> Result<String, CryptoError> {
         let cipher = Aes256Gcm::new(&self.key);
 
         // 生成随机 nonce
@@ -170,7 +174,13 @@ impl CryptoManager {
 
         // 加密
         let ciphertext = cipher
-            .encrypt(&nonce, plaintext.as_bytes())
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: plaintext.as_bytes(),
+                    aad,
+                },
+            )
             .map_err(|e| CryptoError::EncryptionError(format!("{}", e)))?;
 
         // 组合 nonce + ciphertext 并 base64 编码
@@ -190,6 +200,10 @@ impl CryptoManager {
     /// # Arguments
     /// * `encrypted` - base64 编码的加密数据 (nonce || ciphertext)
     pub fn decrypt(&self, encrypted: &str) -> Result<Secret, CryptoError> {
+        self.open(encrypted, &[])
+    }
+
+    pub(crate) fn open(&self, encrypted: &str, aad: &[u8]) -> Result<Secret, CryptoError> {
         // Base64 解码
         let combined = BASE64
             .decode(encrypted.trim())
@@ -214,11 +228,19 @@ impl CryptoManager {
 
         // 解密
         let cipher = Aes256Gcm::new(&self.key);
-        let plaintext = cipher.decrypt(&nonce, ciphertext).map_err(|_| {
-            CryptoError::DecryptionError(
-                "Decryption failed - invalid key or corrupted data".to_string(),
+        let plaintext = cipher
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: ciphertext,
+                    aad,
+                },
             )
-        })?;
+            .map_err(|_| {
+                CryptoError::DecryptionError(
+                    "Decryption failed - invalid key or corrupted data".to_string(),
+                )
+            })?;
 
         String::from_utf8(plaintext)
             .map(Secret::new)

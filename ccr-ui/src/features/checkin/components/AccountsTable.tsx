@@ -8,6 +8,7 @@ import {
 } from '@/ui'
 import type { AccountInfo, CheckinProvider } from '@/types/checkin'
 import { useCheckinLocale, useCheckinT } from '../hooks/useCheckinT'
+import { formatCheckinAmount } from '../lib/checkinFormat'
 import '../styles/accounts.css'
 
 interface AccountsTableProps {
@@ -37,9 +38,6 @@ interface AccountRowProps {
   onEdit: (account: AccountInfo) => void
   onDelete: (accountId: string) => void
 }
-
-const formatMoney = (value?: number | null) =>
-  value !== undefined && value !== null ? `$${value.toFixed(2)}` : null
 
 const AccountRow = memo(function AccountRow({
   account,
@@ -76,9 +74,9 @@ const AccountRow = memo(function AccountRow({
     event.stopPropagation()
   }, [])
 
-  const balance = formatMoney(account.latest_balance)
-  const quota = formatMoney(account.total_quota)
-  const consumed = formatMoney(account.total_consumed)
+  const balance = formatCheckinAmount(account.latest_balance, account.balance_currency)
+  const quota = formatCheckinAmount(account.total_quota, account.balance_currency)
+  const consumed = formatCheckinAmount(account.total_consumed, account.balance_currency)
   const checkinText = checkinLoading ? checkingLabel : checkinLabel
 
   return (

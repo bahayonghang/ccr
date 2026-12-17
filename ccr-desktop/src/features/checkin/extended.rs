@@ -268,8 +268,8 @@ impl CheckinView {
             ),
             Some(ExtendedCommand::Export(_)) => text(
                 cx,
-                "Export sites, account names, user IDs and encrypted cookies? Keep this file private. Another device cannot decrypt it without the original key. No history, balances, cache or credentials from extensions.",
-                "导出站点、账户名、用户 ID 和加密 Cookies？请妥善保管文件。其他设备没有原密钥无法解密。不含流水、余额、缓存或扩展凭据。",
+                "Export sites, account names, user IDs and encrypted cookies? Keep this file private. Another device cannot decrypt it without the original key. Excludes token accounts, history, balances, cache and credentials from extensions.",
+                "导出站点、账户名、用户 ID 和加密 Cookies？请妥善保管文件。其他设备没有原密钥无法解密。不含令牌账户、流水、余额、缓存或扩展凭据。",
             ),
             Some(ExtendedCommand::Restore(_)) => text(
                 cx,

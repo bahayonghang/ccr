@@ -1,6 +1,6 @@
 //! Non-credential account fields stored alongside existing provider extensions.
 use super::account_manager::{AccountError, Result};
-use ccr_core::core::log_redact::redact_log_text;
+use crate::services::checkin_service::redact_provider_feedback;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -57,7 +57,7 @@ impl AccountProfile {
             .into_iter()
             .chain(&mut profile.tags)
         {
-            *field = redact_log_text(field);
+            *field = redact_provider_feedback(field);
         }
         profile
     }
@@ -73,6 +73,9 @@ impl AccountProfile {
 
 impl ProfileEdit {
     pub(super) fn apply(self, extra: &str) -> Result<String> {
+        if crate::access::contains_token(&self.next.initial_config()) {
+            return Err(AccountError::InvalidConfig);
+        }
         let mut value: Value =
             serde_json::from_str(extra).map_err(|_| AccountError::InvalidConfig)?;
         let object = value.as_object_mut().ok_or(AccountError::InvalidConfig)?;

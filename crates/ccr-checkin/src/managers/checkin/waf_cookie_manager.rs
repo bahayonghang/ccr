@@ -75,10 +75,13 @@ impl WafCookieManager {
             .with_connection(|conn| checkin_repo::get_valid_waf_cookies(conn, provider_id))?;
 
         match cookies_json {
+            // 先检查原串，避免同名键覆盖误填的凭据。
+            Some(json) if crate::access::contains_token(&json) => Ok(None),
             Some(json) => {
                 let cookies: HashMap<String, String> = serde_json::from_str(&json)
                     .map_err(|e| WafCookieError::ParseError(e.to_string()))?;
-                Ok(Some(cookies))
+                // 旧版本可能写入了误填的凭据，视为未命中，不能合并到其他账号。
+                Ok((!crate::access::cookies_contain_token(&cookies)).then_some(cookies))
             }
             None => Ok(None),
         }
@@ -179,6 +182,11 @@ impl WafCookieManager {
         key: &str,
         cookies: &HashMap<String, String>,
     ) -> Result<()> {
+        if crate::access::cookies_contain_token(cookies) {
+            return Err(WafCookieError::ParseError(
+                "Invalid verification cookies for this site".into(),
+            ));
+        }
         let json = serde_json::to_string(cookies)
             .map_err(|e| WafCookieError::ParseError(e.to_string()))?;
         let now = Utc::now();
@@ -202,6 +210,7 @@ impl WafCookieManager {
     // 只允许挑战 Cookie，拒绝拼接其他 Cookie、控制字符和空值。
     pub(crate) fn safe_challenge(name: &str, value: &str) -> bool {
         !value.is_empty()
+            && !crate::access::contains_token(value)
             && value
                 .bytes()
                 .all(|b| b.is_ascii_graphic() && !matches!(b, b';' | b',' | b'"' | b'\\'))
@@ -377,6 +386,26 @@ mod tests {
             cache.get_valid(&cf).unwrap().unwrap()["cf_clearance"],
             "test"
         );
+    }
+
+    #[test]
+    fn legacy_cache_ignores_an_escaped_token_before_a_duplicate_clearance() {
+        let pool = database::create_memory_pool().unwrap();
+        let cache = WafCookieManager::with_db(database::DbAccess::Pool(pool.clone()));
+        let json = format!(
+            r#"{{"cf_clearance":"\u006eap_{}","cf_clearance":"ordinary"}}"#,
+            "x".repeat(43)
+        );
+        for key in ["site", "cf-site"] {
+            {
+                let conn = pool.get().unwrap();
+                conn.execute_batch(CREATE_TABLES_SQL).unwrap();
+                let now = Utc::now();
+                checkin_repo::upsert_waf_cookies(&conn, key, &json, now, now + Duration::hours(1))
+                    .unwrap();
+            }
+            assert!(cache.get_valid(key).unwrap().is_none());
+        }
     }
 
     #[test]

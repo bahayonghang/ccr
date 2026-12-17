@@ -13,6 +13,7 @@ fn request_address(raw: &str) -> Option<String> {
     // 请求层在原值后拼接端点。不能先 trim，否则尾部空格会变成部署路径中的 %20。
     let (_, authority) = raw.split_once("://")?;
     if authority.starts_with('/')
+        || crate::access::contains_token(raw)
         || authority.split('/').next()?.contains('@')
         || raw.contains('\\')
         || raw.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -45,6 +46,9 @@ pub(crate) fn same_request_config(left: &CheckinProvider, right: &CheckinProvide
 
 /// Validate the exact concatenated targets used by the request layer.
 pub fn validated_origin(provider: &CheckinProvider) -> Option<String> {
+    if crate::access::provider_contains_token(provider) {
+        return None;
+    }
     reqwest::header::HeaderName::from_bytes(provider.auth_header.as_bytes()).ok()?;
     if !provider.auth_prefix.is_empty() {
         reqwest::header::HeaderName::from_bytes(provider.auth_prefix.as_bytes()).ok()?;
@@ -224,6 +228,13 @@ mod tests {
     use super::*;
     use crate::builtin_providers::get_builtin_provider_by_id;
 
+    fn catalog(id: &str) -> CheckinProvider {
+        let Some(entry) = get_builtin_provider_by_id(id) else {
+            panic!("missing catalog fixture {id}");
+        };
+        entry.to_checkin_provider()
+    }
+
     #[test]
     fn every_request_must_reach_the_full_normalized_endpoint() {
         for suffix in ["//.", "//%2e"] {
@@ -235,12 +246,8 @@ mod tests {
                 ProviderAction::Cdk,
             ] {
                 let mut site = match action {
-                    ProviderAction::Verification => get_builtin_provider_by_id("builtin-anyrouter")
-                        .unwrap()
-                        .to_checkin_provider(),
-                    ProviderAction::Cdk => get_builtin_provider_by_id("builtin-b4u")
-                        .unwrap()
-                        .to_checkin_provider(),
+                    ProviderAction::Verification => catalog("builtin-anyrouter"),
+                    ProviderAction::Cdk => catalog("builtin-b4u"),
                     _ => {
                         CheckinProvider::new("Custom".into(), "https://site.invalid/tenant".into())
                     }
@@ -254,7 +261,9 @@ mod tests {
                     ProviderAction::Balance => site.balance_path = "/api/balance".into(),
                     _ => {}
                 }
-                let base = request_address(&site.base_url).unwrap();
+                let Some(base) = request_address(&site.base_url) else {
+                    panic!("invalid fixture address");
+                };
                 site.base_url = format!("{base}///");
                 assert!(validated_origin(&site).is_some());
                 site.base_url = format!("{base}{suffix}");
@@ -268,7 +277,10 @@ mod tests {
     fn trim_form_input_before_saving_but_never_trim_a_stored_request_path() {
         let mut site = CheckinProvider::new("Custom".into(), "https://site.invalid/tenant ".into());
         let raw = site.clone();
-        site.base_url = normalized_address(&raw.base_url).unwrap();
+        let Some(address) = normalized_address(&raw.base_url) else {
+            panic!("form address should normalize");
+        };
+        site.base_url = address;
         assert_eq!(site.base_url, "https://site.invalid/tenant");
         assert!(validated_origin(&site).is_some());
         assert!(validated_origin(&raw).is_none());
@@ -319,11 +331,6 @@ mod tests {
 
     #[test]
     fn protocol_distinguishes_each_operation_and_never_promises_a_success() {
-        let catalog = |id| {
-            get_builtin_provider_by_id(id)
-                .unwrap()
-                .to_checkin_provider()
-        };
         let inspect = |id| ProviderCapabilities::inspect(&catalog(id));
         let standard = inspect("builtin-hotaru");
         assert_eq!(standard.identity, Capability::Declared);

@@ -308,10 +308,11 @@ fn queued_sites(
 }
 
 async fn request(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Request>) -> Request {
-    tokio::time::timeout(Duration::from_secs(4), rx.recv())
-        .await
-        .expect("expected a provider request")
-        .unwrap()
+    match tokio::time::timeout(Duration::from_secs(4), rx.recv()).await {
+        Ok(Some(request)) => request,
+        Ok(None) => panic!("provider request channel closed"),
+        Err(_) => panic!("expected a provider request"),
+    }
 }
 
 async fn reply(mut stream: tokio::net::TcpStream, body: &str) {

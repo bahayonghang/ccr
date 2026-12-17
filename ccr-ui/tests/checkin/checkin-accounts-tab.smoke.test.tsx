@@ -79,7 +79,7 @@ const mountTab = async (locale: 'en-US' | 'zh-CN' = 'en-US', accountList: Accoun
   )
 }
 
-const openAccountEditor = async (editLabel = 'Edit') => {
+const openAccountEditor = async () => {
   const trigger = document.body.querySelector<HTMLButtonElement>('.checkin-accounts-tab__menu-trigger')
   expect(trigger).not.toBeNull()
   fireEvent.pointerDown(trigger!, { button: 0, ctrlKey: false })
@@ -103,6 +103,21 @@ afterEach(() => {
 })
 
 describe('CheckinAccountsTab smoke', () => {
+  it('keeps each balance in its own unit and leaves a missing unit unknown', async () => {
+    const unit = 'quota · https://fixture.invalid'
+    const { container } = await mountTab('en-US', [
+      { ...accounts[0], id: 'site', balance_currency: unit },
+      { ...accounts[0], id: 'dollars', balance_currency: 'USD', latest_balance: 2 },
+      { ...accounts[0], id: 'none', latest_balance: 88 },
+    ])
+    expect(container.textContent).toContain(`${unit} 12.34`)
+    expect(container.textContent).toContain(`${unit} 56.78`)
+    expect(container.textContent).toContain(`${unit} 44.44`)
+    expect(container.textContent).toContain('$2.00')
+    expect(container.textContent).not.toContain('$12.34')
+    expect(container.textContent).not.toContain('$88.00')
+  })
+
   it('renders account actions in English with no-wrap single account button', async () => {
     const { container } = await mountTab('en-US')
     expect(container.textContent).toContain('Account Management')

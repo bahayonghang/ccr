@@ -23,6 +23,7 @@ use std::time::Duration;
 
 mod evidence;
 mod execution;
+mod token;
 use evidence::{Evidence, evidence, response_message, response_messages, response_user};
 #[cfg(test)]
 mod execution_tests;
@@ -41,9 +42,11 @@ pub(super) fn credentials_for(
     let credentials = CookieCredentials::from_json(cookies.expose(), account.api_user.clone())
         .map_err(|_| CheckinServiceError::InvalidCredentials)?;
     // 独立奖励服务会先取码，必须在此之前排除本地账号请求头错误。
-    if reqwest::header::HeaderValue::from_str(&credentials.api_user).is_err()
-        || reqwest::header::HeaderValue::from_str(&cookie_header_string(&credentials.cookies))
-            .is_err()
+    let header = cookie_header_string(&credentials.cookies);
+    if crate::access::contains_token(&credentials.api_user)
+        || crate::access::cookies_contain_token(&credentials.cookies)
+        || reqwest::header::HeaderValue::from_str(&credentials.api_user).is_err()
+        || reqwest::header::HeaderValue::from_str(&header).is_err()
     {
         return Err(CheckinServiceError::InvalidCredentials);
     }
@@ -366,6 +369,26 @@ fn is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool {
     !status.is_success() && has_cf_markers
 }
 
+// 身份请求只采信明确挑战信号，昵称或设置中的同名字段不是验证要求。
+fn identity_challenge(status: reqwest::StatusCode, body: &str) -> Result<()> {
+    let cf = match serde_json::from_str::<serde_json::Value>(body) {
+        // 即使带成功标志，明确的验证要求也只能提示人工处理，不能确认身份。
+        Ok(json) => evidence::refusal(&json) == Some(evidence::Refusal::Verification),
+        Err(_) if is_waf_challenge(body) => {
+            return Err(CheckinServiceError::Api("WAF challenge".into()));
+        }
+        Err(_) => {
+            is_cf_challenge(status, body)
+                || evidence::refusal(&serde_json::Value::String(body.into()))
+                    == Some(evidence::Refusal::Verification)
+        }
+    };
+    if cf {
+        return Err(CheckinServiceError::Api("Cloudflare challenge".into()));
+    }
+    Ok(())
+}
+
 // 仅识别完整的肯定短语，不能把「尚未签到过」或条件句中的片段当作已签证据。
 fn is_already_checked_in_message(message: &str) -> bool {
     let lower = message
@@ -512,25 +535,24 @@ const CHECKIN_COOKIE_KEYS: &[&str] = &[
 
 /// Project current or historical provider feedback without consulting stored credentials.
 pub fn redact_provider_feedback(message: &str) -> String {
+    redact_feedback(message, CHECKIN_COOKIE_KEYS)
+}
+
+fn redact_feedback(message: &str, keys: &[&str]) -> String {
     // 旧库账户 ID 也可能包含个人令牌。完整遮蔽，避免前后缀进入控件和回执。
-    if message.match_indices("nap_").any(|(index, prefix)| {
-        let start = index + prefix.len();
-        message
-            .as_bytes()
-            .get(start..start + 43)
-            .is_some_and(|suffix| {
-                suffix
-                    .iter()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            })
-    }) {
+    if crate::access::contains_token(message) {
         return "****".into();
     }
-    ccr_core::core::log_redact::redact_log_text_with_keys(message, CHECKIN_COOKIE_KEYS)
+    let safe = ccr_core::core::log_redact::redact_log_text_with_keys(message, keys);
+    if crate::access::contains_token(&safe) {
+        "****".into()
+    } else {
+        safe
+    }
 }
 
 fn safe_response_text(message: &str, cookies: &HashMap<String, String>) -> String {
-    use ccr_core::core::log_redact::{normalize_log_key, redact_log_text_with_keys};
+    use ccr_core::core::log_redact::normalize_log_key;
 
     let normalized: Vec<_> = cookies.keys().map(|key| normalize_log_key(key)).collect();
     let keys: Vec<_> = CHECKIN_COOKIE_KEYS
@@ -539,7 +561,7 @@ fn safe_response_text(message: &str, cookies: &HashMap<String, String>) -> Strin
         .chain(normalized.iter().map(String::as_str))
         .collect();
     // Always redact named assignments, including ordinary preferences such as consent=1.
-    let mut safe = redact_log_text_with_keys(message, &keys);
+    let mut safe = redact_feedback(message, &keys);
     let mut values: Vec<_> = cookies
         .iter()
         .filter_map(|(name, value)| {
@@ -616,6 +638,12 @@ fn safe_reward(reward: String, cookies: &HashMap<String, String>) -> String {
     }
 }
 
+// 只读请求已经收到非临时的 4xx，正文中断不能覆盖拒绝状态或用来推断具体权限。
+fn interrupted_read_denial(status: reqwest::StatusCode) -> Option<String> {
+    (status.is_client_error() && !matches!(status.as_u16(), 408 | 429))
+        .then(|| format!("HTTP {}: Incomplete response.", status.as_u16()))
+}
+
 fn provider_response_error(
     status: reqwest::StatusCode,
     message: &str,
@@ -657,13 +685,17 @@ struct UserInfoProbe {
     quota: Option<f64>,
 }
 
-/// 解析用户信息响应为预查样本（兼容 check_in_today / is_checked_in / checkin_status 三种字段）
-fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
+fn checked_status(json: &serde_json::Value) -> Result<Option<bool>> {
     let mut checked_in_today = None;
     let invalid = || CheckinServiceError::Api("Inconsistent check-in status".into());
-    // 同时检查外层和 data，互相矛盾或无法识别的状态不能证明已签或授权写入。
-    for object in std::iter::once(json).chain(json.get("data")) {
-        for key in ["check_in_today", "is_checked_in", "checkin_status"] {
+    // 与拒绝、重复和身份信号检查同一组对象，矛盾或无效的状态不能确认签到。
+    for object in evidence::response_levels(json) {
+        for key in [
+            "check_in_today",
+            "is_checked_in",
+            "checkin_status",
+            "checked_in_today",
+        ] {
             let Some(value) = object.get(key) else {
                 continue;
             };
@@ -680,6 +712,11 @@ fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
             }
         }
     }
+    Ok(checked_in_today)
+}
+
+fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
+    let checked_in_today = checked_status(json)?;
     Ok(UserInfoProbe {
         site_user: response_user(json)?,
         checked_in_today,
@@ -989,10 +1026,11 @@ impl CheckinService {
             .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
 
         let status = response.status();
-        let body_bytes = response
-            .bytes()
-            .await
-            .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
+        let body_bytes = response.bytes().await.map_err(|error| {
+            interrupted_read_denial(status)
+                .map(CheckinServiceError::Api)
+                .unwrap_or_else(|| CheckinServiceError::Network(error.to_string()))
+        })?;
         let body = String::from_utf8_lossy(&body_bytes).to_string();
 
         Ok((status, body))
@@ -1244,17 +1282,21 @@ impl CheckinService {
                 identity
             }
         };
-        let credentials = credentials_for(&self.checkin_dir, &account)?;
-
-        let snapshot = self
-            .do_query_balance(
+        let snapshot = if crate::access::uses_token(&account) {
+            self.token_session(&account, &provider)?
+                .balance(account_id)
+                .await?
+        } else {
+            let credentials = credentials_for(&self.checkin_dir, &account)?;
+            self.do_query_balance(
                 &provider,
                 &credentials,
                 identity,
                 account_id,
                 &redact_provider_feedback(&account.name),
             )
-            .await?;
+            .await?
+        };
 
         balance_manager
             .save_refresh(&snapshot, &admitted)
@@ -1606,7 +1648,7 @@ impl CheckinService {
             .list_by_account(account_id)
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))?;
 
-        // 先取签到记录作为「是否签到 / 奖励金额」的主源；没有记录的账号则全部依赖余额差兜底。
+        // 签到和奖励只看回执，不能把充值或额度单位变更计作奖励。
         let record_manager = RecordManager::with_db(self.db.clone());
         let record_resp = record_manager
             .get_by_account(account_id, None)
@@ -1650,7 +1692,9 @@ impl CheckinService {
             .map_err(|_| CheckinServiceError::InvalidCredentials)?;
         // 保留站点用户标识的可选字符串格式，每个字段只能组成一个请求头值。
         if !api_user.bytes().all(|b| b.is_ascii_graphic())
+            || crate::access::contains_token(api_user)
             || values.cookies.is_empty()
+            || crate::access::cookies_contain_token(&values.cookies)
             || values.cookies.iter().any(|(name, value)| {
                 reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err()
                     || value.is_empty()
@@ -1693,12 +1737,7 @@ impl CheckinService {
                 &cookie_header_string(&credentials.cookies),
             )
             .await?;
-        if is_cf_challenge(status, &body) {
-            return Err(CheckinServiceError::Api("Cloudflare challenge".into()));
-        }
-        if is_waf_challenge(&body) {
-            return Err(CheckinServiceError::Api("WAF challenge".into()));
-        }
+        identity_challenge(status, &body)?;
         if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
             return Err(CheckinServiceError::ProviderResponse {
                 code: "temporary",
@@ -1721,6 +1760,11 @@ impl CheckinService {
             ));
         }
 
+        if crate::access::uses_token(&account) {
+            self.token_session(&account, &provider)?.profile().await?;
+            self.request_target(account_id)?;
+            return Ok(true);
+        }
         let credentials = credentials_for(&self.checkin_dir, &account)?;
 
         let url = provider.user_info_url();
@@ -1740,6 +1784,7 @@ impl CheckinService {
             .send_balance_request(&url, domain, &credentials, &cookie_string)
             .await?;
 
+        identity_challenge(status, &body)?;
         Ok(Self::confirmed_user(status, &body, &credentials).is_some())
     }
 
@@ -1871,7 +1916,7 @@ fn build_daily_summaries(snapshots: &[BalanceSnapshot]) -> Vec<DailySummary> {
 struct DailyCheckin {
     /// 该日至少存在一条 success / already_checked_in 记录
     checked_in: bool,
-    /// 当日可识别的奖励金额（货币单位遵循 balance 字段）；无法解析时为 None
+    /// 旧版日历和趋势没有单位字段，站点原始额度只在带单位的历史记录里显示。
     reward_amount: Option<f64>,
 }
 
@@ -1896,7 +1941,9 @@ fn build_daily_checkins(records: &[CheckinRecordInfo]) -> BTreeMap<NaiveDate, Da
             .reward
             .as_deref()
             .filter(|reward| {
-                record.status == CheckinStatus::Success && !reward.contains("余额差推断")
+                record.status == CheckinStatus::Success
+                    && !reward.contains("余额差推断")
+                    && !reward.contains("quota · ")
             })
             .and_then(parse_reward_amount);
         let entry = result.entry(date).or_insert(DailyCheckin {
@@ -1918,7 +1965,8 @@ fn build_daily_checkins(records: &[CheckinRecordInfo]) -> BTreeMap<NaiveDate, Da
 /// 例如 `"+10 积分" → 10.0`、`"+$2.50" → 2.50`、`"+2美元" → 2.0`、`"+1天" → 1.0`。
 fn parse_reward_amount(reward: &str) -> Option<f64> {
     let trimmed = reward.trim();
-    if trimmed.is_empty() {
+    // 旧库可能把令牌存进奖励。先排除整条，不能把其中数字提取到日历和趋势。
+    if trimmed.is_empty() || crate::access::contains_token(trimmed) {
         return None;
     }
 
@@ -2030,7 +2078,6 @@ fn build_calendar(
     let mut checked_in_days = 0u32;
     let mut total_quota_increment = 0.0;
     let mut days_up_to_today = 0u32;
-    let mut prev_total: Option<f64> = None;
 
     for day in 1..=total_days {
         let date = NaiveDate::from_ymd_opt(year, month, day)
@@ -2043,22 +2090,12 @@ fn build_calendar(
         let is_checked_in = daily_checkin.map(|d| d.checked_in).unwrap_or(false);
         let reward_amount = daily_checkin.and_then(|d| d.reward_amount);
 
-        // income_increment 优先来自签到记录的 reward_amount，否则回落到相邻余额差
-        let income_increment =
-            reward_amount.or_else(|| match (prev_total, summary.map(|s| s.total_quota)) {
-                (Some(prev), Some(curr)) => {
-                    let diff = curr - prev;
-                    if diff > 0.0 { Some(diff) } else { None }
-                }
-                _ => None,
-            });
-
         if date <= today {
             days_up_to_today += 1;
         }
         if is_checked_in {
             checked_in_days += 1;
-            if let Some(inc) = income_increment {
+            if let Some(inc) = reward_amount {
                 total_quota_increment += inc;
             }
         }
@@ -2070,16 +2107,12 @@ fn build_calendar(
         days.push(CheckinDashboardDay {
             date: date_str,
             is_checked_in,
-            income_increment,
+            income_increment: reward_amount,
             reward_amount,
             current_balance,
             total_consumed,
             total_quota,
         });
-
-        if let Some(s) = summary {
-            prev_total = Some(s.total_quota);
-        }
     }
 
     // 签到率：当前月以 "本月已到今天为止的天数" 作分母，避免月底前未来日拉低分母；

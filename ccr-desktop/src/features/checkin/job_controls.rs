@@ -308,6 +308,11 @@ fn balance_tick_keeps_enrollment_review_until_admitted(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn balance_tick_keeps_token_review_and_later_refresh_uses_its_own_quota(cx: &mut TestAppContext) {
+    balance_tick_during_confirmation(cx, Confirm::Token);
+}
+
+#[gpui_kit::test]
 fn balance_tick_keeps_schedule_preview_until_admitted(cx: &mut TestAppContext) {
     balance_tick_during_confirmation(cx, Confirm::Schedule);
 }
@@ -328,6 +333,7 @@ enum Confirm {
     Export,
     Threshold,
     Enrollment,
+    Token,
     Schedule,
     Catalog,
     UpdatedSchedule,
@@ -339,6 +345,7 @@ impl Confirm {
         cx: &mut TestAppContext,
         h: gpui_kit::AnyWindowHandle,
         exported: &std::path::Path,
+        listener: &std::net::TcpListener,
     ) -> &'static str {
         use history_tests::click_control;
         wait(cx, h, |w| w.try_find("checkin-all").is_some());
@@ -378,6 +385,32 @@ impl Confirm {
                 })
                 .unwrap();
                 click_control(cx, h, "enroll-skip");
+                "checkin-save"
+            }
+            Confirm::Token => {
+                click_control(cx, h, "checkin-tab-providers");
+                click_control(cx, h, "checkin-provider-add-0");
+                click_control(cx, h, "enroll-token");
+                let token = format!("nap_{}", "i".repeat(43));
+                cx.update_window(h, |_, w, cx| {
+                    w.input("New token account", cx);
+                    w.press("tab", cx);
+                    w.input(&token, cx);
+                    w.press("tab", cx);
+                    w.input("123456", cx);
+                    w.render_frame(cx);
+                })
+                .unwrap();
+                click_control(cx, h, "enroll-test");
+                enrollment_tests::reply(
+                    enrollment_tests::request(
+                        listener,
+                        "GET /api/user/self ",
+                        &format!("authorization: Bearer {token}"),
+                    ),
+                    r#"{"success":true,"data":{"id":123456}}"#,
+                );
+                wait(cx, h, |w| w.try_find("enroll-verified").is_some());
                 "checkin-save"
             }
             Confirm::Threshold => {
@@ -452,6 +485,46 @@ impl Confirm {
             Confirm::Enrollment => {
                 wait(cx, h, |w| w.try_find("enroll-first-checkin").is_some());
             }
+            Confirm::Token => {
+                use history_tests::click_control;
+                let token = format!("nap_{}", "i".repeat(43));
+                wait(cx, h, |w| w.try_find("enroll-first-checkin").is_some());
+                click_control(cx, h, "checkin-balance");
+                click_control(cx, h, "checkin-entry-confirm");
+                reply(
+                    enrollment_tests::request(
+                        listener,
+                        "GET /api/user/self ",
+                        &format!("authorization: Bearer {token}"),
+                    ),
+                    r#"{"success":true,"data":{"id":123456,"quota":100,"used_quota":22}}"#,
+                );
+                let unit = format!("quota · http://{}", listener.local_addr().unwrap());
+                wait(cx, h, |w| {
+                    w.try_find("balance-rule-add")
+                        .is_some_and(|b| b.disabled() != Some(true))
+                        && labels(w).contains(&unit)
+                });
+                click_control(cx, h, "balance-rule-add");
+                click_control(cx, h, "balance-limit-input");
+                cx.update_window(h, |_, w, cx| {
+                    w.input("100.001", cx);
+                    w.render_frame(cx);
+                })
+                .unwrap();
+                click_control(cx, h, "balance-limit-save");
+                wait(cx, h, |w| {
+                    w.try_find("balance-rule-site-quota").is_some_and(|b| {
+                        b.label()
+                            .is_some_and(|l| l.contains(&format!("100.001 {unit}")))
+                    })
+                });
+                cx.update_window(h, |_, w, _| {
+                    let visible = labels(w);
+                    assert!(!visible.contains(&token) && !visible.contains("123456"));
+                })
+                .unwrap();
+            }
             Confirm::Threshold => {
                 wait(cx, h, |w| {
                     w.try_find("balance-rule-USD")
@@ -522,7 +595,7 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
     })
     .unwrap();
     let exported = root.path().join("fixture-export.json");
-    let confirm = case.prepare(cx, h, &exported);
+    let confirm = case.prepare(cx, h, &exported, &listener);
     // 让采样先领取执行权，停在 HTTP 响应之前。当前帧尚未消费运行时状态。
     let executor = tokio::runtime::Runtime::new().unwrap();
     let key = due_balance_request(root.path(), &db);
@@ -544,7 +617,7 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
                 .unwrap()
                 .contains("Try again")
         );
-        if matches!(case, Confirm::Enrollment) {
+        if matches!(case, Confirm::Enrollment | Confirm::Token) {
             // 运行时忙碌尚未渲染，拒绝受理时不能切成保存中。
             assert_ne!(w.find(confirm).disabled(), Some(true));
         }
@@ -553,7 +626,7 @@ fn balance_tick_during_confirmation(cx: &mut TestAppContext, case: Confirm) {
     wait(cx, h, |w| w.find(confirm).disabled() == Some(true));
     let cancel = match case {
         Confirm::Threshold => Some("balance-limit-cancel"),
-        Confirm::Enrollment => Some("checkin-cancel-edit"),
+        Confirm::Enrollment | Confirm::Token => Some("checkin-cancel-edit"),
         Confirm::Schedule | Confirm::UpdatedSchedule => Some("schedule-cancel"),
         Confirm::Job | Confirm::Cdk => Some("checkin-cancel-delete"),
         Confirm::Export => Some("checkin-tools-cancel"),

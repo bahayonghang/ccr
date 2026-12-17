@@ -60,6 +60,39 @@ pub struct ExportManager {
 }
 
 impl ExportManager {
+    fn check_provider_fields(providers: &[CheckinProvider]) -> Result<()> {
+        if providers.iter().any(crate::access::provider_contains_token) {
+            return Err(ExportError::AssociationRisk);
+        }
+        Ok(())
+    }
+
+    fn check_account_fields(accounts: &[ExportAccount], key: Option<&CryptoManager>) -> Result<()> {
+        for account in accounts {
+            if [
+                &account.id,
+                &account.provider_id,
+                &account.name,
+                &account.api_user,
+            ]
+            .into_iter()
+            .any(|s| crate::access::contains_token(s))
+                || crate::access::contains_token(account.cookies_json.expose())
+            {
+                return Err(ExportError::AssociationRisk);
+            }
+            // 旧端无原密钥时仍可备份密文或提示重新授权，能解密时必须核对明文。
+            if account.cookies_json_encrypted
+                && let Some(key) = key
+                && let Ok(clear) = key.decrypt(account.cookies_json.expose())
+                && crate::access::contains_token(clear.expose())
+            {
+                return Err(ExportError::AssociationRisk);
+            }
+        }
+        Ok(())
+    }
+
     /// 创建新的导入/导出管理器
     pub fn new(checkin_dir: &Path) -> Self {
         Self::with_db(checkin_dir, database::DbAccess::Global)
@@ -82,6 +115,7 @@ impl ExportManager {
         let providers = provider_manager
             .load_all()
             .map_err(|e| ExportError::ProviderError(e.to_string()))?;
+        Self::check_provider_fields(&providers)?;
 
         // 获取所有账号
         let accounts = if options.providers_only {
@@ -104,10 +138,11 @@ impl ExportManager {
         accounts: &[CheckinAccount],
         options: &ExportOptions,
     ) -> Result<Vec<ExportAccount>> {
-        let key = (options.include_plaintext_keys && !accounts.is_empty())
-            .then(|| CryptoManager::load_existing(&self.checkin_dir))
-            .transpose()
-            .map_err(|_| ExportError::ExistingKeyUnavailable)?;
+        let key = if accounts.is_empty() {
+            None
+        } else {
+            CryptoManager::load_existing(&self.checkin_dir).ok()
+        };
         Self::encode_accounts(accounts, options, key.as_ref())
     }
 
@@ -119,6 +154,10 @@ impl ExportManager {
         let mut export_accounts = Vec::with_capacity(accounts.len());
 
         for account in accounts {
+            // 旧配置格式只支持 Cookie，令牌仅保留在本机和已验证的完整库备份中。
+            if crate::access::uses_token(account) {
+                continue;
+            }
             let (cookies_json, encrypted) = if options.include_plaintext_keys {
                 // 导出明文 Cookies JSON（用户显式选择 include_plaintext_keys，
                 // 明文导出是合法消费点）
@@ -147,11 +186,15 @@ impl ExportManager {
             });
         }
 
+        Self::check_account_fields(&export_accounts, crypto)?;
         Ok(export_accounts)
     }
 
     /// 预览导入
     pub fn preview_import(&self, data: &ExportData) -> Result<ImportPreviewResponse> {
+        Self::check_provider_fields(&data.providers)?;
+        let key = CryptoManager::load_existing(&self.checkin_dir).ok();
+        Self::check_account_fields(&data.accounts, key.as_ref())?;
         let provider_manager = ProviderManager::with_db(self.db.clone());
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
 
@@ -176,6 +219,7 @@ impl ExportManager {
         existing_accounts: &[CheckinAccount],
     ) -> ImportPreviewResponse {
         let version_compatible = data.version == EXPORT_VERSION;
+        let export_version = crate::access::display_label(&data.version);
         let mut items = Vec::new();
         let mut new_providers = 0;
         let mut conflicting_providers = 0;
@@ -196,7 +240,7 @@ impl ExportManager {
                     name: provider.name.clone(),
                     id: provider.id.clone(),
                     has_conflict: true,
-                    conflict_with: conflict.map(|c| c.name.clone()),
+                    conflict_with: conflict.map(|c| crate::access::display_label(&c.name)),
                 });
             } else {
                 new_providers += 1;
@@ -223,7 +267,7 @@ impl ExportManager {
                     name: account.name.clone(),
                     id: account.id.clone(),
                     has_conflict: true,
-                    conflict_with: conflict.map(|c| c.name.clone()),
+                    conflict_with: conflict.map(|c| crate::access::display_label(&c.name)),
                 });
             } else {
                 new_accounts += 1;
@@ -248,13 +292,13 @@ impl ExportManager {
         if !version_compatible {
             warnings.push(format!(
                 "导出版本 ({}) 与当前版本 ({}) 不匹配，可能存在兼容性问题。",
-                data.version, EXPORT_VERSION
+                export_version, EXPORT_VERSION
             ));
         }
 
         ImportPreviewResponse {
             version_compatible,
-            export_version: data.version.clone(),
+            export_version,
             items,
             new_providers,
             conflicting_providers,
@@ -267,6 +311,7 @@ impl ExportManager {
 
     /// 执行导入
     pub fn import(&self, data: ExportData, options: &ImportOptions) -> Result<ImportResult> {
+        Self::check_provider_fields(&data.providers)?;
         let mut result = ImportResult::success("导入完成");
         let provider_manager = ProviderManager::with_db(self.db.clone());
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
@@ -274,6 +319,22 @@ impl ExportManager {
         let existing_accounts = account_manager
             .load_all()
             .map_err(|error| ExportError::AccountError(error.to_string()))?;
+
+        let overwrite = options.conflict_strategy == ImportConflictStrategy::Overwrite;
+        if overwrite && !options.providers_only {
+            let token_accounts: std::collections::HashSet<_> = existing_accounts
+                .iter()
+                .filter(|account| crate::access::uses_token(account))
+                .map(|account| &account.id)
+                .collect();
+            if data
+                .accounts
+                .iter()
+                .any(|account| token_accounts.contains(&account.id))
+            {
+                return Err(ExportError::AssociationRisk);
+            }
+        }
 
         // 旧客户端也必须先验证本地密文，避免写入提供商后才发现密钥已丢失。
         let existing_key = if !options.providers_only
@@ -285,41 +346,31 @@ impl ExportManager {
                     .map_err(|_| ExportError::ExistingKeyUnavailable)?,
             )
         } else {
-            None
+            CryptoManager::load_existing(&self.checkin_dir).ok()
         };
+        // 导入账户时在下方转换循环中核对明文，不重复解密。
+        Self::check_account_fields(
+            &data.accounts,
+            existing_key.as_ref().filter(|_| options.providers_only),
+        )?;
 
-        // 导入提供商
-        if !options.accounts_only {
-            let overwrite = options.conflict_strategy == ImportConflictStrategy::Overwrite;
-            provider_manager
-                .import_batch_counted(
-                    data.providers,
-                    overwrite,
-                    &mut result.providers_imported,
-                    &mut result.providers_skipped,
-                )
-                .map_err(|e| ExportError::ProviderError(e.to_string()))?;
-        }
-
-        // 导入账号
+        // 在首笔站点写入前完成全部凭据核对和转换。空库确认完整导入时保留原初始化行为。
+        let mut accounts_to_import = Vec::new();
+        let mut need_reauth = 0;
         if !options.providers_only && (!data.accounts.is_empty() || existing_accounts.is_empty()) {
-            let first_use;
-            let crypto = match existing_key.as_ref() {
+            let crypto = match existing_key {
                 Some(key) => key,
-                None => {
-                    first_use = CryptoManager::new(&self.checkin_dir)
-                        .map_err(|e| ExportError::CryptoError(e.to_string()))?;
-                    &first_use
-                }
+                None => CryptoManager::new(&self.checkin_dir)
+                    .map_err(|e| ExportError::CryptoError(e.to_string()))?,
             };
-
-            let mut accounts_to_import = Vec::new();
-            let mut need_reauth = 0;
 
             for export_account in data.accounts {
                 let cookies_json_encrypted = if export_account.cookies_json_encrypted {
                     // 尝试解密并重新加密（验证密钥是否匹配）
                     match crypto.decrypt(export_account.cookies_json.expose()) {
+                        Ok(plaintext) if crate::access::contains_token(plaintext.expose()) => {
+                            return Err(ExportError::AssociationRisk);
+                        }
                         Ok(plaintext) => crypto
                             .encrypt(plaintext.expose())
                             .map_err(|e| ExportError::CryptoError(e.to_string()))?,
@@ -340,8 +391,21 @@ impl ExportManager {
 
                 accounts_to_import.push(Self::import_row(export_account, cookies_json_encrypted));
             }
-
-            let overwrite = options.conflict_strategy == ImportConflictStrategy::Overwrite;
+            if !crypto.still_current() {
+                return Err(ExportError::ExistingKeyUnavailable);
+            }
+        }
+        if !options.accounts_only {
+            provider_manager
+                .import_batch_counted(
+                    data.providers,
+                    overwrite,
+                    &mut result.providers_imported,
+                    &mut result.providers_skipped,
+                )
+                .map_err(|e| ExportError::ProviderError(e.to_string()))?;
+        }
+        if !accounts_to_import.is_empty() {
             account_manager
                 .import_batch_counted(
                     accounts_to_import,

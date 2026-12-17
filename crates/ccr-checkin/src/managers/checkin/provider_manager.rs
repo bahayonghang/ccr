@@ -69,7 +69,9 @@ impl ProviderManager {
 
     /// 获取所有提供商
     pub fn list(&self) -> Result<ProvidersResponse> {
-        let providers = self.db.with_connection(checkin_repo::get_all_providers)?;
+        let mut providers = self.load_all()?;
+        // 编辑入口会复用这些字段，不能用占位符替换请求配置。
+        providers.retain(|site| !crate::access::provider_contains_token(site));
         let total = providers.len();
         Ok(ProvidersResponse { providers, total })
     }
@@ -98,6 +100,9 @@ impl ProviderManager {
 
     /// Add a site only if its identity and full base URL are both unclaimed.
     pub fn add_distinct(&self, provider: &CheckinProvider) -> Result<()> {
+        if crate::access::provider_contains_token(provider) {
+            return Err(ProviderError::Invalid);
+        }
         super::with_writer(&self.db, |tx| {
             if checkin_repo::get_all_providers(tx)?
                 .iter()
@@ -112,13 +117,16 @@ impl ProviderManager {
 
     /// 创建提供商
     pub fn create(&self, request: CreateProviderRequest) -> Result<CheckinProvider> {
+        let provider = request.into_provider();
+        if crate::access::provider_contains_token(&provider) {
+            return Err(ProviderError::Invalid);
+        }
         let provider = super::with_writer(&self.db, |tx| {
             // 保持旧客户端仅按名称判重的创建规则。
             let existing = checkin_repo::get_all_providers(tx)?;
-            if existing.iter().any(|p| p.name == request.name) {
-                return Err(ProviderError::AlreadyExists(request.name));
+            if existing.iter().any(|p| p.name == provider.name) {
+                return Err(ProviderError::AlreadyExists(provider.name));
             }
-            let provider = request.into_provider();
             checkin_repo::insert_provider(tx, &provider)?;
             Ok(provider)
         })?;
@@ -211,10 +219,11 @@ impl ProviderManager {
                 }
             }
 
-            let changed = !crate::protocol::same_request_config(&provider, &before);
-            if changed && checkin_repo::provider_has_accounts(tx, id)? {
-                return Err(ProviderError::HasAccounts(id.to_owned()));
+            if crate::access::provider_contains_token(&provider) {
+                return Err(ProviderError::Invalid);
             }
+            let changed = !crate::protocol::same_request_config(&provider, &before);
+            Self::check_linked_site(tx, &before, &provider)?;
             if changed || provider.name != before.name {
                 if provider.name.is_empty()
                     || validated_origin(&provider).is_none()
@@ -292,18 +301,54 @@ impl ProviderManager {
         imported: &mut usize,
         skipped: &mut usize,
     ) -> Result<()> {
-        let existing = self.db.with_connection(checkin_repo::get_all_providers)?;
-
-        for new_provider in providers_to_import {
-            if self.db.with_connection(|conn| {
-                Ok(Self::import_one(conn, &existing, new_provider, overwrite))
-            })?? {
-                *imported += 1;
-            } else {
-                *skipped += 1;
-            }
+        // 旧端不经过原生导入预览。在同一写锁内先核对全批关联，再写第一条站点。
+        if providers_to_import.is_empty() {
+            return Ok(());
         }
+        let total = providers_to_import.len();
+        let count = super::with_writer(&self.db, |tx| -> Result<usize> {
+            let existing = checkin_repo::get_all_providers(tx)?;
+            if overwrite {
+                for next in &providers_to_import {
+                    if let Some(saved) = existing.iter().find(|site| site.id == next.id) {
+                        Self::check_linked_site(tx, saved, next)?;
+                    }
+                }
+            }
+            let mut count = 0;
+            for next in providers_to_import {
+                count += usize::from(Self::import_one(tx, &existing, next, overwrite)?);
+            }
+            Ok(count)
+        })?;
+        *imported += count;
+        *skipped += total - count;
+        Ok(())
+    }
 
+    fn check_linked_site(
+        conn: &rusqlite::Connection,
+        saved: &CheckinProvider,
+        next: &CheckinProvider,
+    ) -> Result<()> {
+        if crate::access::provider_contains_token(next) {
+            return Err(ProviderError::Invalid);
+        }
+        if !crate::protocol::same_request_config(saved, next)
+            && checkin_repo::provider_has_accounts(conn, &saved.id)?
+        {
+            return Err(ProviderError::HasAccounts(saved.id.clone()));
+        }
+        if (saved.name != next.name
+            || saved.base_url != next.base_url
+            || saved.builtin_id != next.builtin_id)
+            && !crate::access::preserves_token_site(saved, next)
+            && checkin_repo::get_accounts_by_provider(conn, &saved.id)?
+                .iter()
+                .any(crate::access::uses_token)
+        {
+            return Err(ProviderError::Invalid);
+        }
         Ok(())
     }
 
@@ -313,6 +358,9 @@ impl ProviderManager {
         provider: CheckinProvider,
         overwrite: bool,
     ) -> Result<bool> {
+        if crate::access::provider_contains_token(&provider) {
+            return Err(ProviderError::Invalid);
+        }
         if existing
             .iter()
             .any(|p| p.id == provider.id || p.name == provider.name)
@@ -394,6 +442,64 @@ mod tests {
         let conn = TEST_DB.lock().unwrap();
         conn.execute("DELETE FROM checkin_providers", []).unwrap();
         f(&conn)
+    }
+
+    #[test]
+    fn new_api_token_stays_out_of_provider_configuration_and_transfers() {
+        let root = tempfile::tempdir().unwrap();
+        let pool = database::create_memory_pool().unwrap();
+        pool.get()
+            .unwrap()
+            .execute_batch(CREATE_TABLES_SQL)
+            .unwrap();
+        let db = database::DbAccess::Pool(pool.clone());
+        let manager = ProviderManager::with_db(db.clone());
+        let transfer = crate::ExportManager::with_db(root.path(), db);
+        let token = format!("nap_{}", "k".repeat(43));
+        let site = CheckinProvider::new("Site".into(), "https://first.invalid".into());
+        let mut unsafe_site = site.clone();
+        unsafe_site.auth_prefix = token.clone();
+        assert!(crate::protocol::validated_origin(&unsafe_site).is_none());
+        assert!(matches!(
+            manager.add_distinct(&unsafe_site),
+            Err(ProviderError::Invalid)
+        ));
+        let request = serde_json::from_value(
+            serde_json::json!({"name":token,"base_url":"https://other.invalid"}),
+        )
+        .unwrap();
+        assert!(matches!(
+            manager.create(request),
+            Err(ProviderError::Invalid)
+        ));
+        let data = crate::ExportData::new(vec![unsafe_site.clone()], vec![]);
+        assert!(transfer.preview_import(&data).is_err());
+        let source = root.path().join("incoming.json");
+        std::fs::write(&source, serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(transfer.preview_file(&source).is_err());
+        assert!(
+            transfer
+                .import(data, &crate::ImportOptions::default())
+                .is_err()
+        );
+        assert!(manager.load_all().unwrap().is_empty());
+        manager.add_distinct(&site).unwrap();
+        for patch in [
+            serde_json::json!({"name":format!(r#"{{"x":"nap\u005f{}"}}"#, "k".repeat(43))}),
+            serde_json::json!({"auth_prefix":token}),
+            serde_json::json!({"checkin_path":format!("/{token}")}),
+        ] {
+            assert!(matches!(
+                manager.update(&site.id, serde_json::from_value(patch).unwrap()),
+                Err(ProviderError::Invalid)
+            ));
+        }
+        assert_eq!(manager.get(&site.id).unwrap().name, site.name);
+        checkin_repo::update_provider(&pool.get().unwrap(), &unsafe_site).unwrap();
+        assert!(transfer.export(&crate::ExportOptions::default()).is_err());
+        let target = root.path().join("outgoing.json");
+        assert!(transfer.export_file(&target).is_err());
+        assert!(!target.exists());
     }
 
     #[test]

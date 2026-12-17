@@ -53,7 +53,7 @@ pub(super) fn verified_key(root: &Path, accounts: &[CheckinAccount]) -> Result<C
     let key = CryptoManager::load_existing(root)
         .map_err(|_| AccountError::CryptoError("Device key unavailable".into()))?;
     for account in accounts {
-        key.decrypt(&account.cookies_json_encrypted)
+        crate::access::verify(&key, &account.cookies_json_encrypted)
             .map_err(|_| AccountError::CryptoError("Device key mismatch".into()))?;
     }
     Ok(key)
@@ -87,7 +87,7 @@ impl AccountManager {
     pub fn list(&self) -> Result<AccountsResponse> {
         let accounts = self.db.with_connection(checkin_repo::get_all_accounts)?;
 
-        let account_infos: Vec<AccountInfo> = accounts.iter().map(Self::to_account_info).collect();
+        let account_infos = Self::list_entries(&accounts);
 
         let total = account_infos.len();
         Ok(AccountsResponse {
@@ -102,7 +102,19 @@ impl AccountManager {
             .db
             .with_connection(|conn| checkin_repo::get_accounts_by_provider(conn, provider_id))?;
 
-        Ok(accounts.iter().map(Self::to_account_info).collect())
+        Ok(Self::list_entries(&accounts))
+    }
+
+    fn list_entries(accounts: &[CheckinAccount]) -> Vec<AccountInfo> {
+        // 列表中的 ID 仍用于后续操作，不能把掩码当另一个账户的查找键。
+        accounts
+            .iter()
+            .filter(|account| {
+                !crate::access::contains_token(&account.id)
+                    && !crate::access::contains_token(&account.provider_id)
+            })
+            .map(Self::to_account_info)
+            .collect()
     }
 
     /// 检查提供商是否有关联账号
@@ -121,13 +133,14 @@ impl AccountManager {
 
     /// 用给定掩码组装账号信息
     fn build_account_info(account: &CheckinAccount, cookies_masked: String) -> AccountInfo {
+        use crate::access::display_label as visible;
         AccountInfo {
-            id: account.id.clone(),
-            provider_id: account.provider_id.clone(),
+            id: visible(&account.id),
+            provider_id: visible(&account.provider_id),
             provider_name: None, // 由 Service 层填充
-            name: account.name.clone(),
+            name: visible(&account.name),
             cookies_masked,
-            api_user: account.api_user.clone(),
+            api_user: visible(&account.api_user),
             enabled: account.enabled,
             created_at: account.created_at,
             last_checkin_at: account.last_checkin_at,
@@ -136,7 +149,11 @@ impl AccountManager {
             balance_currency: None,
             total_quota: None,    // 由 Service 层填充
             total_consumed: None, // 由 Service 层填充
-            extra_config: account.extra_config.clone(),
+            extra_config: if crate::access::contains_token(&account.extra_config) {
+                "{}".into()
+            } else {
+                account.extra_config.clone()
+            },
         }
     }
 
@@ -177,6 +194,9 @@ impl AccountManager {
     /// 仅做 JSON map 迭代 + 格式化；掩码算法本身由 [`Secret`] 的 Display
     /// 提供（全仓唯一实现 ccr_core::mask_sensitive），此处不携带第二套规则
     fn masked_cookies_display(plaintext: &Secret) -> String {
+        if crate::access::contains_token(plaintext.expose()) {
+            return "****".into();
+        }
         match serde_json::from_str::<std::collections::HashMap<String, String>>(plaintext.expose())
         {
             Ok(cookies) => cookies
@@ -196,7 +216,13 @@ impl AccountManager {
         let cookies_json = crypto
             .decrypt(&account.cookies_json_encrypted)
             .map_err(|e| AccountError::CryptoError(e.to_string()))?;
-        Ok((cookies_json, account.api_user.clone()))
+        if crate::access::contains_token(cookies_json.expose())
+            || crate::access::contains_token(&account.api_user)
+            || crate::access::contains_token(&account.id)
+        {
+            return Err(AccountError::InvalidConfig);
+        }
+        Ok((cookies_json, account.api_user))
     }
 
     /// 创建账号
@@ -211,9 +237,60 @@ impl AccountManager {
         request: CreateAccountRequest,
         matches: impl FnOnce(&CheckinProvider) -> bool,
     ) -> Result<CheckinAccount> {
+        if crate::access::contains_token(&request.name)
+            || crate::access::contains_token(&request.api_user)
+            || crate::access::contains_token(&request.extra_config)
+            || crate::access::contains_token(request.cookies_json.expose())
+        {
+            return Err(AccountError::InvalidConfig);
+        }
+        let mut account = CheckinAccount::new(
+            request.provider_id,
+            request.name,
+            String::new(),
+            request.api_user,
+        );
+        account.extra_config = request.extra_config;
+        self.insert_reviewed(account, matches, |key, _, _| {
+            key.encrypt(request.cookies_json.expose())
+                .map_err(|e| AccountError::CryptoError(e.to_string()))
+        })
+    }
+
+    /// Store an explicitly selected New API user token under a locked deployment identity.
+    pub fn create_token_checked(
+        &self,
+        request: crate::access::TokenEnrollment,
+        matches: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<CheckinAccount> {
+        if !request.valid() {
+            return Err(AccountError::InvalidConfig);
+        }
+        let mut account = CheckinAccount::new(
+            request.provider_id,
+            request.name,
+            String::new(),
+            request.user,
+        );
+        account.extra_config = request.profile;
+        self.insert_reviewed(
+            account,
+            |p| matches(p) && crate::access::supported(p),
+            |key, account, provider| {
+                crate::access::seal(key, account, provider, Some(&request.token))
+            },
+        )
+    }
+
+    fn insert_reviewed(
+        &self,
+        mut account: CheckinAccount,
+        matches: impl FnOnce(&CheckinProvider) -> bool,
+        seal: impl FnOnce(&CryptoManager, &CheckinAccount, &CheckinProvider) -> Result<String>,
+    ) -> Result<CheckinAccount> {
         super::with_writer(&self.db, |tx| {
-            let provider = checkin_repo::get_provider_by_id(tx, &request.provider_id)?
-                .ok_or_else(|| AccountError::ProviderNotFound(request.provider_id.clone()))?;
+            let provider = checkin_repo::get_provider_by_id(tx, &account.provider_id)?
+                .ok_or_else(|| AccountError::ProviderNotFound(account.provider_id.clone()))?;
             if !matches(&provider) {
                 return Err(AccountError::ProviderChanged);
             }
@@ -228,24 +305,53 @@ impl AccountManager {
                 verified_key(&self.checkin_dir, &existing)?
             };
 
-            // 加密 Cookies JSON（加密是明文的合法消费点）
-            let cookies_json_encrypted = crypto
-                .encrypt(request.cookies_json.expose())
-                .map_err(|e| AccountError::CryptoError(e.to_string()))?;
-
-            let mut account = CheckinAccount::new(
-                request.provider_id,
-                request.name,
-                cookies_json_encrypted,
-                request.api_user,
-            );
-
-            // 设置扩展配置 (CDK 凭证等)
-            account.extra_config = request.extra_config;
-
+            account.cookies_json_encrypted = seal(&crypto, &account, &provider)?;
+            if !crypto.still_current() {
+                return Err(AccountError::CryptoError("Device key changed".into()));
+            }
             checkin_repo::insert_account(tx, &account)?;
             Ok(account)
         })
+    }
+
+    /// Replace the reviewed token or forget it locally and disable this account.
+    pub fn change_token(
+        &self,
+        id: &str,
+        expected: &AccountIdentity,
+        replacement: Option<Secret>,
+    ) -> Result<CheckinAccount> {
+        self.edit(id, |tx, account| {
+            let site = checkin_repo::get_provider_by_id(tx, &account.provider_id)?
+                .ok_or(AccountError::Changed)?;
+            if !expected.matches(account, &site) || !crate::access::uses_token(account) {
+                return Err(AccountError::Changed);
+            }
+            self.replace_locked(tx, account, &site, replacement.as_ref())
+        })
+    }
+
+    fn replace_locked(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        account: &mut CheckinAccount,
+        site: &CheckinProvider,
+        replacement: Option<&Secret>,
+    ) -> Result<()> {
+        if !crate::access::uses_token(account) {
+            return Err(AccountError::Changed);
+        }
+        let key = verified_key(&self.checkin_dir, std::slice::from_ref(account))?;
+        let sealed = crate::access::seal(&key, account, site, replacement)?;
+        batch::backup_locked(tx, &self.checkin_dir, "token")
+            .map_err(database::checkin_compat::CompatibilityError::BackupFailed)?;
+        if !key.still_current() {
+            return Err(AccountError::CryptoError("Device key changed".into()));
+        }
+        account.cookies_json_encrypted = sealed;
+        account.enabled &= replacement.is_some();
+        account.updated_at = Some(Utc::now());
+        Ok(())
     }
 
     /// 更新账号
@@ -271,6 +377,18 @@ impl AccountManager {
         profile: Option<super::ProfileEdit>,
         is_current: impl FnOnce(&CheckinAccount, &crate::CheckinProvider) -> bool,
     ) -> Result<CheckinAccount> {
+        self.update_with_token(id, request, profile, None, is_current)
+    }
+
+    /// Commit a verified replacement and metadata in the same transaction.
+    pub fn update_with_token(
+        &self,
+        id: &str,
+        request: UpdateAccountRequest,
+        profile: Option<super::ProfileEdit>,
+        token: Option<Secret>,
+        is_current: impl FnOnce(&CheckinAccount, &crate::CheckinProvider) -> bool,
+    ) -> Result<CheckinAccount> {
         if profile.is_some() && request.extra_config.is_some() {
             return Err(AccountError::InvalidConfig);
         }
@@ -283,6 +401,9 @@ impl AccountManager {
             }
             if let Some(patch) = profile {
                 account.extra_config = patch.apply(&account.extra_config)?;
+            }
+            if let Some(token) = &token {
+                self.replace_locked(tx, account, &provider, Some(token))?;
             }
             if api_only {
                 verified_key(&self.checkin_dir, std::slice::from_ref(account))?;
@@ -297,8 +418,32 @@ impl AccountManager {
         request: UpdateAccountRequest,
         validate: impl FnOnce(&rusqlite::Transaction<'_>, &mut CheckinAccount) -> Result<()>,
     ) -> Result<CheckinAccount> {
+        if request
+            .name
+            .as_deref()
+            .is_some_and(crate::access::contains_token)
+            || request
+                .api_user
+                .as_deref()
+                .is_some_and(crate::access::contains_token)
+            || request
+                .extra_config
+                .as_deref()
+                .is_some_and(crate::access::contains_token)
+            || request
+                .cookies_json
+                .as_ref()
+                .is_some_and(|v| crate::access::contains_token(v.expose()))
+        {
+            return Err(AccountError::InvalidConfig);
+        }
         self.edit(id, |tx, account| {
             validate(tx, account)?;
+            if crate::access::uses_token(account)
+                && (request.cookies_json.is_some() || request.api_user.is_some())
+            {
+                return Err(AccountError::InvalidConfig);
+            }
             if let Some(name) = request.name {
                 account.name = name;
             }
@@ -447,6 +592,13 @@ impl AccountManager {
         mut account: CheckinAccount,
         overwrite: bool,
     ) -> Result<bool> {
+        if crate::access::uses_token(&account)
+            || crate::access::contains_token(&account.name)
+            || crate::access::contains_token(&account.api_user)
+            || crate::access::contains_token(&account.extra_config)
+        {
+            return Err(AccountError::InvalidConfig);
+        }
         let existing = checkin_repo::get_account_by_id(tx, &account.id)?;
         if existing.is_some() && !overwrite {
             return Ok(false);
@@ -455,6 +607,9 @@ impl AccountManager {
             return Err(AccountError::ProviderNotFound(account.provider_id.clone()));
         }
         if let Some(existing) = existing {
+            if crate::access::uses_token(&existing) {
+                return Err(AccountError::InvalidConfig);
+            }
             // 导出格式不包含本机扩展字段和历史时间，必须从锁内的当前行合并。
             account.extra_config = existing.extra_config;
             account.last_checkin_at = existing.last_checkin_at;
@@ -557,6 +712,88 @@ mod tests {
                 .is_err()
         );
         assert!(!key.exists());
+    }
+
+    fn scoped_cookie_account(root: &TempDir, manager: &AccountManager) -> CheckinAccount {
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(manager.create(create_request("Fixture", "{}")).unwrap())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn new_api_tokens_cannot_enter_cookie_accounts_or_editable_fields() {
+        let (dir, manager) = manager_with_memory_db();
+        let raw = format!("nap_{}", "b".repeat(43));
+        let escaped = format!(r#"{{"session":"{}"}}"#, raw.replace('_', r#"\u005f"#));
+        assert!(manager.create(create_request(&raw, "{}")).is_err());
+        assert!(manager.create(create_request("Fixture", &escaped)).is_err());
+        let account = scoped_cookie_account(&dir, &manager);
+        let update = || UpdateAccountRequest {
+            name: None,
+            cookies_json: None,
+            api_user: None,
+            enabled: None,
+            extra_config: None,
+        };
+        for patch in [
+            UpdateAccountRequest {
+                name: Some(raw.clone()),
+                ..update()
+            },
+            UpdateAccountRequest {
+                api_user: Some(raw.clone()),
+                ..update()
+            },
+            UpdateAccountRequest {
+                cookies_json: Some(escaped.clone().into()),
+                ..update()
+            },
+            UpdateAccountRequest {
+                extra_config: Some(escaped),
+                ..update()
+            },
+        ] {
+            assert!(manager.update(&account.id, patch).is_err());
+        }
+        let next = crate::AccountProfile::from_fields(&raw, &raw, &raw);
+        let previous = AccountVersion::capture(&account, None);
+        assert!(
+            manager
+                .update_with_profile(
+                    &account.id,
+                    update(),
+                    Some(crate::ProfileEdit { previous, next }),
+                    |_, _| true
+                )
+                .is_err()
+        );
+        assert_eq!(manager.get(&account.id).unwrap().extra_config, "{}");
+    }
+
+    #[test]
+    fn new_api_legacy_metadata_is_masked_and_kept_out_of_configuration_exports() {
+        let (dir, manager) = manager_with_memory_db();
+        let raw = format!("nap_{}", "b".repeat(43));
+        let mut account = scoped_cookie_account(&dir, &manager);
+        account.name = raw.clone();
+        account.api_user = raw.clone();
+        account.extra_config =
+            crate::AccountProfile::from_fields(&raw, &raw, &raw).initial_config();
+        manager
+            .db
+            .with_connection(|conn| checkin_repo::update_account(conn, &account))
+            .unwrap();
+        let shown = crate::AccountProfile::read(&account.extra_config);
+        assert!(!shown.initial_config().contains(&raw));
+        let info = manager.get_info(&account.id).unwrap();
+        assert!(
+            ![info.name, info.api_user, info.extra_config]
+                .join(" ")
+                .contains(&raw)
+        );
+        let transfer = crate::ExportManager::with_db(dir.path(), manager.db.clone());
+        assert!(transfer.export(&crate::ExportOptions::default()).is_err());
     }
 
     #[test]

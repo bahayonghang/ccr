@@ -13,6 +13,7 @@ pub enum AccountChange {
 /// An opaque comparison token. Legacy clients may replace credentials without changing updated_at.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AccountVersion {
+    pub uses_token: bool,
     stored: Option<String>,
     name: String,
     profile: Option<String>,
@@ -108,6 +109,7 @@ impl std::fmt::Debug for AccountVersion {
 impl AccountVersion {
     pub fn capture(account: &CheckinAccount, provider: Option<&CheckinProvider>) -> Self {
         Self {
+            uses_token: crate::access::uses_token(account),
             stored: serde_json::to_vec(&(account, provider))
                 .ok()
                 .map(|v| content_version_token(&v)),
@@ -281,7 +283,7 @@ impl AccountBatch<'_> {
                         }
                     } else {
                         self.backup = Some(
-                            backup_locked(tx, &self.manager.checkin_dir)
+                            backup_locked(tx, &self.manager.checkin_dir, "delete")
                                 .map_err(CompatibilityError::BackupFailed)?,
                         );
                     }
@@ -292,9 +294,10 @@ impl AccountBatch<'_> {
     }
 }
 
-fn backup_locked(
+pub(super) fn backup_locked(
     tx: &rusqlite::Transaction<'_>,
     root: &Path,
+    reason: &str,
 ) -> std::result::Result<(String, rusqlite::Connection), DbError> {
     let path = tx
         .path()
@@ -303,7 +306,7 @@ fn backup_locked(
     let backups = root.join("backups");
     safe_target(&backups)?;
     std::fs::create_dir_all(&backups)?;
-    let name = format!("pre-delete-{}.db", uuid::Uuid::new_v4());
+    let name = format!("pre-{reason}-{}.db", uuid::Uuid::new_v4());
     // 在写锁内另开只读连接，包含已提交 WAL；验证通过后才能删除第一项。
     let reader =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;

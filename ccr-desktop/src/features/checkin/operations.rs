@@ -19,6 +19,7 @@ pub(super) enum EditorKind {
     AddAccount(EnrollmentTarget, enrollment::Step),
 }
 pub(super) struct Editor {
+    pub(super) token: bool,
     pub(super) kind: EditorKind,
     pub(super) fields: Vec<Entity<InputState>>,
     pub(super) initial_name: Option<String>,
@@ -246,10 +247,30 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             "Provider request failed. Check connectivity and credentials.",
             "提供商请求失败，请检查连接和凭据。",
         ),
+        OperationError::ProviderResponse => text(
+            cx,
+            "Check the provider's response before trying again.",
+            "请先核对站点返回的原因。",
+        ),
         OperationError::Challenge => text(
             cx,
-            "Provider requires a browser challenge. Browser login is not supported here; update cookies from a trusted browser.",
-            "提供商需要浏览器验证。此处尚不支持浏览器登录，请从可信浏览器更新 Cookies。",
+            "Use manual verification on the site, then recheck the account.",
+            "请到站点完成人工验证，再返回复查账户。",
+        ),
+        OperationError::Browser => text(
+            cx,
+            "Could not open the system browser. Check its settings and retry.",
+            "无法打开系统浏览器，请检查默认浏览器设置后重试。",
+        ),
+        OperationError::ProfileDenied => text(
+            cx,
+            "Identity denied. Check profile:read on the site.",
+            "身份查询被拒，请在站点核对 profile:read 权限。",
+        ),
+        OperationError::TokenInvalid => text(
+            cx,
+            "Check the name, numeric user ID and nap_ personal token. Model keys are unsupported.",
+            "请核对账户名、数字用户 ID 和 nap_ 用户令牌。不能使用模型调用密钥。",
         ),
         OperationError::Credentials => text(
             cx,
@@ -395,6 +416,9 @@ impl CheckinView {
             _ => {}
         }
         self.editor = Some(Editor {
+            token: initial_account
+                .as_ref()
+                .is_some_and(|a| a.version.uses_token),
             kind,
             reviewed_site,
             enabled,
@@ -447,7 +471,7 @@ impl CheckinView {
         if editor.credentials.loading || self.provider_review_pending(editor) {
             return;
         }
-        let cookies = if !matches!(editor.kind, EditorKind::Provider(_)) {
+        let cookies = if !editor.token && !matches!(editor.kind, EditorKind::Provider(_)) {
             match editor.cookie_patch(cx) {
                 Ok(value) => value,
                 Err(error) => {
@@ -504,6 +528,11 @@ impl CheckinView {
             }
             EditorKind::AddAccount(..) => return,
             EditorKind::Account(_) => {
+                let token = editor
+                    .token
+                    .then(|| optional(3))
+                    .flatten()
+                    .map(ccr_core::Secret::from);
                 let request = UpdateAccountRequest {
                     name: optional(0).filter(|name| Some(name) != editor.initial_name.as_ref()),
                     cookies_json: cookies,
@@ -526,6 +555,7 @@ impl CheckinView {
                     next.tags.clone_from(&initial.profile.tags);
                 }
                 let revision = if self.tab == CheckinTab::Records
+                    || token.is_some()
                     || request.cookies_json.is_some()
                     || request.api_user.is_some()
                 {
@@ -539,6 +569,7 @@ impl CheckinView {
                 Operation::EditAccount(
                     request,
                     Box::new(crate::runtime::checkin::AccountReview {
+                        token,
                         initial: initial.clone(),
                         revision,
                         profile: (next != initial.profile).then_some(next),
@@ -886,7 +917,11 @@ impl CheckinView {
                     ("Account name", "账户名称"),
                     ("Cookies JSON", "Cookies JSON"),
                     ("API user", "API 用户标识"),
-                    ("Session cookie", "Session Cookie"),
+                    if editor.token {
+                        ("Personal token", "用户访问令牌")
+                    } else {
+                        ("Session cookie", "Session Cookie")
+                    },
                     ("Note", "备注"),
                     ("Group", "分组"),
                     ("Tags (comma separated)", "标签（逗号分隔）"),
@@ -908,7 +943,9 @@ impl CheckinView {
                 .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
                 .rounded(px(theme::INPUT_RADIUS))
                 .p(px(12.));
-            if !provider && !adding_account {
+            if editor.token && !adding_account {
+                form=form.child(text(cx,"Leave blank to keep the token. Saving a replacement checks the same site user online first and backs up the database.","留空保留令牌。保存新令牌前将联网核对此站点的原用户，并备份数据库。"));
+            } else if !provider && !adding_account {
                 form = form.child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
             }
             if !provider && self.snapshot.is_some() {
@@ -955,6 +992,8 @@ impl CheckinView {
                 &[0, 1, 3, 4, 5, 6]
             } else if provider {
                 &[0, 1, 2, 3, 4, 5, 6]
+            } else if editor.token && !adding_account {
+                &[0, 3, 4, 5, 6]
             } else if editor.credentials.advanced {
                 &[0, 1, 2, 4, 5, 6]
             } else {
@@ -1021,7 +1060,7 @@ impl CheckinView {
                     form = form.child(self.provider_settings(editor, locked, cx));
                 }
             }
-            if order.contains(&3) && !provider && !editor.credentials.advanced {
+            if order.contains(&3) && !editor.token && !provider && !editor.credentials.advanced {
                 form = form.child(semantics::button(
                     Button::new("checkin-advanced-cookies")
                         .self_start()

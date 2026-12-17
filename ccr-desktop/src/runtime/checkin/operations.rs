@@ -3,13 +3,14 @@ use super::*;
 use ccr_app::environments::EnvironmentPolicy;
 mod credentials;
 mod crypto_guard;
+mod human;
 mod jobs;
 mod notifications;
 mod sampling;
 mod scheduler;
 #[path = "transfer.rs"]
 mod transfer;
-pub use credentials::AccountCredentials;
+pub use credentials::{AccountCredentials, Enrollment};
 pub use jobs::{
     AccountJob, BalanceRefresh, JobAction, JobCounts, JobItem, JobReport, JobScope, JobStatus,
     JobTarget, MAX_JOB_TARGETS,
@@ -55,12 +56,15 @@ pub enum Operation {
     UpdateProvider(EnrollmentTarget, Box<UpdateProviderRequest>, usize),
     DeleteProvider(EnrollmentTarget),
     AddAccount(CreateAccountRequest, EnrollmentTarget),
+    AddToken(ccr_checkin::access::TokenEnrollment, EnrollmentTarget),
+    ForgetToken(CredentialTarget),
     EditAccount(UpdateAccountRequest, Box<AccountReview>),
     Checkin(String),
     Balance(String),
 }
 
 pub struct AccountReview {
+    pub token: Option<ccr_core::Secret>,
     pub initial: CheckinAccountRow,
     pub revision: Option<String>,
     pub profile: Option<ccr_checkin::AccountProfile>,
@@ -86,10 +90,14 @@ pub enum OperationError {
     DuplicateProvider,
     BalanceUnit(ccr_checkin::BalanceUnitError),
     Network,
+    ProviderResponse,
     Challenge,
     PendingConfirmation,
     Temporary,
     Credentials,
+    TokenInvalid,
+    ProfileDenied,
+    Browser,
     CryptoKeyUnavailable,
     ImportCredentials,
     ImportConflict,
@@ -231,6 +239,8 @@ pub struct CheckinOperations {
     balance_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     #[cfg(any(test, feature = "native-checkin-fixture"))]
     loopback_fixture: bool,
+    #[cfg(test)]
+    browser: Option<human::Browser>,
 }
 impl Default for CheckinOperations {
     fn default() -> Self {
@@ -246,6 +256,8 @@ impl Default for CheckinOperations {
             balance_at: Mutex::new(None),
             #[cfg(any(test, feature = "native-checkin-fixture"))]
             loopback_fixture: false,
+            #[cfg(test)]
+            browser: None,
         }
     }
 }
@@ -706,7 +718,9 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
         Operation::EditAccount(request, review)
             if request.extra_config.is_some()
                 || (review.revision.is_none()
-                    && (request.cookies_json.is_some() || request.api_user.is_some())) =>
+                    && (review.token.is_some()
+                        || request.cookies_json.is_some()
+                        || request.api_user.is_some())) =>
         {
             Err(OperationError::TargetsChanged)
         }
@@ -717,17 +731,29 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
             Ok(())
         }
         Operation::AddProvider(request) => custom_provider(request.clone()).map(|_| ()),
-        Operation::AddAccount(request, target) => {
-            if request.name.trim().is_empty() {
-                return Err(OperationError::Invalid);
-            }
-            CheckinService::validate_enrollment(&request.cookies_json, &request.api_user)
-                .map_err(|_| OperationError::Invalid)?;
+        Operation::AddAccount(_, target) | Operation::AddToken(_, target) => {
+            let provider_id = match operation {
+                Operation::AddAccount(request, _)
+                    if !request.name.trim().is_empty()
+                        && !ccr_checkin::access::contains_token(&request.name)
+                        && !ccr_checkin::access::contains_token(&request.extra_config) =>
+                {
+                    CheckinService::validate_enrollment(&request.cookies_json, &request.api_user)
+                        .map_err(|_| OperationError::Invalid)?;
+                    &request.provider_id
+                }
+                Operation::AddToken(request, _)
+                    if request.valid() && target.token_supported && target.enabled =>
+                {
+                    &request.provider_id
+                }
+                _ => return Err(OperationError::Invalid),
+            };
             let path = database_path(source)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
             let conn = open_reader(&path)?;
-            let provider = checkin_repo::get_provider_by_id(&conn, &request.provider_id)
+            let provider = checkin_repo::get_provider_by_id(&conn, provider_id)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
             if !target.available() || EnrollmentTarget::capture(&provider) != *target {
@@ -756,6 +782,9 @@ fn custom_provider(request: CreateProviderRequest) -> Result<CheckinProvider, Op
 }
 
 fn valid_cookies(secret: &ccr_core::Secret) -> Result<(), OperationError> {
+    if ccr_checkin::access::contains_token(secret.expose()) {
+        return Err(OperationError::TokenInvalid);
+    }
     CookieCredentials::from_json(secret.expose(), String::new())
         .map_err(|_| OperationError::Invalid)?;
     Ok(())
@@ -767,6 +796,9 @@ fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
         Account(_) => return OperationError::TargetsChanged,
         Record(_) | Balance(_) | Database(_) => return OperationError::Storage,
         InvalidCredentials => return OperationError::Credentials,
+        ProviderResponse {
+            code: "api_error", ..
+        } => return OperationError::ProviderResponse,
         BalanceUnit(issue) => return OperationError::BalanceUnit(*issue),
         _ => {}
     }
@@ -774,6 +806,8 @@ fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
         "waf_blocked" | "cf_blocked" => OperationError::Challenge,
         "temporary" => OperationError::Temporary,
         "cookie_expired" => OperationError::Credentials,
+        "token_invalid" => OperationError::TokenInvalid,
+        "profile_denied" => OperationError::ProfileDenied,
         "crypto_error" => OperationError::CryptoKeyUnavailable,
         _ => OperationError::Network,
     }
@@ -858,10 +892,25 @@ fn update_account(
     review: AccountReview,
 ) -> Result<Outcome, OperationError> {
     let AccountReview {
+        token,
         initial,
         revision,
         profile,
     } = review;
+    if request
+        .name
+        .as_deref()
+        .is_some_and(ccr_checkin::access::contains_token)
+        || profile
+            .as_ref()
+            .is_some_and(|p| ccr_checkin::access::contains_token(&p.initial_config()))
+        || request
+            .api_user
+            .as_deref()
+            .is_some_and(ccr_checkin::access::contains_token)
+    {
+        return Err(OperationError::TokenInvalid);
+    }
     if request.name.as_deref().is_some_and(|s| s.trim().is_empty()) {
         return Err(OperationError::Invalid);
     }
@@ -869,7 +918,8 @@ fn update_account(
         valid_cookies(secret)?;
     }
     if request.extra_config.is_some()
-        || revision.is_none() && (request.cookies_json.is_some() || request.api_user.is_some())
+        || revision.is_none()
+            && (token.is_some() || request.cookies_json.is_some() || request.api_user.is_some())
     {
         return Err(OperationError::TargetsChanged);
     }
@@ -882,8 +932,10 @@ fn update_account(
         let changed_name = request.name.is_some();
         let changed_enabled = request.enabled.is_some();
         manager
-            .update_with_profile(&initial.id, request, patch, |account, provider| {
+            .update_with_token(&initial.id, request, patch, token, |account, provider| {
                 account.created_at == initial.created
+                    && (!initial.version.uses_token
+                        || initial.version.identity.matches(account, provider))
                     && provider.id == initial.provider_id
                     && (!changed_name || initial.version.matches_name(&account.name))
                     && (!changed_enabled || account.enabled == initial.enabled)
@@ -898,6 +950,18 @@ fn update_account(
             })
     })?;
     Ok(Outcome::Saved)
+}
+
+fn account_write_error(error: AccountError) -> OperationError {
+    match error {
+        AccountError::Compatibility(error) => error.into(),
+        AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
+        AccountError::ProviderNotFound(_) | AccountError::InvalidConfig => OperationError::Invalid,
+        AccountError::ProviderChanged | AccountError::Changed | AccountError::NotFound(_) => {
+            OperationError::TargetsChanged
+        }
+        _ => OperationError::Storage,
+    }
 }
 
 fn provider_add_error(error: ProviderError) -> OperationError {
@@ -1018,28 +1082,53 @@ async fn execute(
                 .map_err(provider_add_error)?;
             Outcome::Deleted
         }
-        Operation::AddAccount(request, target) => {
+        Operation::ForgetToken(target) => {
+            storage.scoped(|| {
+                accounts
+                    .change_token(&target.id, &target.identity, None)
+                    .map_err(account_write_error)
+            })?;
+            Outcome::Saved
+        }
+        operation @ (Operation::AddAccount(..) | Operation::AddToken(..)) => {
             let mut provider = None;
             let account = storage.scoped(|| {
-                accounts
-                    .create_checked(request, |p| {
-                        provider = Some(p.clone());
-                        EnrollmentTarget::capture(p) == target
-                    })
-                    .map_err(|error| match error {
-                        AccountError::Compatibility(error) => error.into(),
-                        AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
-                        AccountError::ProviderNotFound(_) => OperationError::Invalid,
-                        AccountError::ProviderChanged => OperationError::TargetsChanged,
-                        _ => OperationError::Storage,
-                    })
+                let mut reviewed = |p: &CheckinProvider, target| {
+                    provider = Some(p.clone());
+                    EnrollmentTarget::capture(p) == target
+                };
+                match operation {
+                    Operation::AddToken(request, target) => {
+                        accounts.create_token_checked(request, |p| reviewed(p, target))
+                    }
+                    Operation::AddAccount(request, target) => {
+                        accounts.create_checked(request, |p| reviewed(p, target))
+                    }
+                    _ => return Err(OperationError::Invalid),
+                }
+                .map_err(account_write_error)
             })?;
             let mut state = owner.state.lock().map_err(|_| OperationError::Storage)?;
             state.created_identity = Some(AccountIdentity::capture(&account, provider.as_ref()));
             state.created_account = Some(account.id);
             Outcome::Saved
         }
-        Operation::EditAccount(request, review) => update_account(storage, request, *review)?,
+        Operation::EditAccount(request, review) => {
+            if let Some(token) = &review.token {
+                let (account, site) = network_target(storage, source, &review.initial.id)?;
+                if !review.initial.version.identity.matches(&account, &site)
+                    || !ccr_checkin::access::uses_token(&account)
+                    || review.revision.as_ref() != Some(&credentials::revision(&account, &site))
+                {
+                    return Err(OperationError::TargetsChanged);
+                }
+                service_for_provider(storage, source, owner, site)?
+                    .test_token_enrollment(token, &account.api_user)
+                    .await
+                    .map_err(service_error)?;
+            }
+            update_account(storage, request, *review)?
+        }
         operation @ (Operation::Checkin(_) | Operation::Balance(_)) => {
             let (id, checkin) = match operation {
                 Operation::Checkin(id) => (id, true),
@@ -1047,6 +1136,10 @@ async fn execute(
                 _ => return Err(OperationError::Invalid),
             };
             let (account, provider) = network_target(storage, source, &id)?;
+            // 仅传 ID 的旧调用没有绑定已核对的身份，不允许其发送令牌。
+            if ccr_checkin::access::uses_token(&account) {
+                return Err(OperationError::TargetsChanged);
+            }
             if !checkin && owner.balance_recent(&account, &provider)? {
                 return Ok(Outcome::BalanceRecent);
             }

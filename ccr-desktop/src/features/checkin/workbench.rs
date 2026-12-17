@@ -23,6 +23,7 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) {
         self.tab = tab;
+        self.human = None;
         if tab != CheckinTab::Schedule {
             self.schedule_calendar = None;
         }
@@ -307,6 +308,7 @@ impl CheckinView {
             self.tab,
             CheckinTab::Providers | CheckinTab::Transfer | CheckinTab::Schedule
         ) && !self.enrolling()
+            && self.human.is_none()
             && self.schedule_draft.is_none();
         let header = div()
             .flex()
@@ -346,7 +348,7 @@ impl CheckinView {
                         text(cx, "Reload", "重新读取")
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                self.busy,
+                self.busy || self.human.is_some(),
                 self.busy,
                 cx,
             ))
@@ -447,7 +449,8 @@ impl CheckinView {
         {
             body = body.child(self.balance_sampling(data, cx));
         }
-        if self.confirmation.is_none()
+        if self.human.is_none()
+            && self.confirmation.is_none()
             && self.schedule_draft.is_none()
             && self.editor.is_none()
             && (matches!(
@@ -457,7 +460,9 @@ impl CheckinView {
         {
             body = body.children(self.job_report(cx));
         }
-        if let Some(draft) = &self.schedule_draft {
+        if let Some(review) = &self.human {
+            body = body.child(self.human_panel(review, cx));
+        } else if let Some(draft) = &self.schedule_draft {
             body = body.child(self.schedule_editor(draft, window, cx));
         } else if self.confirmation.is_some() {
             body = body.child(self.entry_confirmation(cx));
@@ -731,6 +736,7 @@ impl CheckinView {
                 ))
                 .child(self.account_controls(index, account, cx))
                 .child(self.account_diagnostics(account, cx))
+                .child(self.human_control(account, cx))
                 .child(privacy)
                 .child(badge::section_heading(
                     text(cx, "Account information", "基本信息"),

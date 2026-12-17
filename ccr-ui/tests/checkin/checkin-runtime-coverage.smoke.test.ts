@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { sumAccountStats } from '@/features/checkin/lib/checkinFormat'
 import type {
   AccountInfo,
   CheckinDisplayResponse,
@@ -132,6 +133,29 @@ beforeEach(() => {
 })
 
 describe('check-in data state coverage', () => {
+  it('excludes site quota, unknown and other units from every dollar total on load and refresh', () => {
+    const box = createEmptyCheckinDataBox()
+    const state = createCheckinDataState(box, (_, fallback) => fallback, noop)
+    const amounts = { latest_balance: 100, total_quota: 120, total_consumed: 20 }
+    box.accounts = [
+      { ...account('quota'), ...amounts, balance_currency: 'quota · https://a.invalid' },
+      { ...account('unknown'), ...amounts },
+      { ...account('cny'), ...amounts, balance_currency: 'CNY' },
+    ]
+    const unavailable = { currentBalance: null, totalQuota: null, totalConsumed: null }
+    expect(sumAccountStats(box.accounts)).toEqual(unavailable)
+    box.accounts.push({ ...account('changed'), balance_currency: 'USD', latest_balance: 0 })
+    expect(sumAccountStats(box.accounts)).toEqual({ ...unavailable, currentBalance: 0 })
+    const snapshot = {
+      account_id: 'changed', remaining_quota: 2, total_quota: 5, used_quota: 3,
+      recorded_at: '2026-07-26T01:00:00Z',
+    }
+    state.applyBalanceSnapshot({ ...snapshot, currency: 'USD' })
+    expect(sumAccountStats(box.accounts)).toEqual({ currentBalance: 2, totalQuota: 5, totalConsumed: 3 })
+    state.applyBalanceSnapshot({ ...snapshot, currency: 'quota · https://b.invalid' })
+    expect(sumAccountStats(box.accounts)).toEqual(unavailable)
+  })
+
   it('loads, refreshes, and applies balance snapshots across every selected surface', async () => {
     const box = createEmptyCheckinDataBox()
     const state = createCheckinDataState(box, (error, fallback) =>

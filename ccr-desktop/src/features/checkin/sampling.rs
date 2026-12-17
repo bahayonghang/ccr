@@ -289,7 +289,7 @@ impl CheckinView {
             self.data()?.balance_policy.as_ref()?.threshold(
                 id,
                 &draft.identity,
-                ccr_checkin::overview::known_unit(&unit)?,
+                ccr_checkin::overview::projected_unit(unit.trim())?,
                 Some(amount.trim().parse().ok()?),
             )
         });
@@ -338,6 +338,7 @@ impl CheckinView {
             let id = account.id.clone();
             let identity = account.version.identity.clone();
             let unit = unit.clone();
+            let control = ccr_checkin::overview::known_unit(&unit).unwrap_or("site-quota");
             panel = panel.child(
                 div()
                     .flex()
@@ -346,13 +347,13 @@ impl CheckinView {
                     .gap(px(theme::CONTROL_GAP))
                     .child(
                         div()
-                            .id(format!("balance-rule-{unit}"))
+                            .id(format!("balance-rule-{control}"))
                             .test_support()
                             .aria_label(label.clone())
                             .child(label),
                     )
                     .child(semantics::ghost_button(
-                        Button::new(format!("balance-disable-{unit}"))
+                        Button::new(format!("balance-disable-{control}"))
                             .label(text(cx, "Disable", "关闭"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(edit) = this.data().and_then(|data| {

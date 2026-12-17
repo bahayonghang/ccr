@@ -164,6 +164,78 @@ mod tests {
     }
 
     #[test]
+    fn new_api_grant_errors_keep_the_operation_even_when_messages_mention_tokens() {
+        for (error, code) in [
+            (
+                CheckinServiceError::Account("Review this account before using its token".into()),
+                "account_error",
+            ),
+            (
+                CheckinServiceError::Account("Token binding changed".into()),
+                "account_error",
+            ),
+            (
+                CheckinServiceError::Provider("Unsupported New API site".into()),
+                "provider_error",
+            ),
+            (
+                CheckinServiceError::Provider("Check redemption method and CDK credentials".into()),
+                "provider_error",
+            ),
+            (
+                CheckinServiceError::Crypto("Check the original device key".into()),
+                "crypto_error",
+            ),
+            (
+                CheckinServiceError::Network("New API connection failed".into()),
+                "network_error",
+            ),
+            (
+                CheckinServiceError::Api("Inconsistent check-in status".into()),
+                "api_error",
+            ),
+        ] {
+            assert_eq!(error.error_code(), code);
+        }
+        for (code, message) in [
+            ("token_invalid", "Check the personal token and site user."),
+            ("profile_denied", "Identity denied. Check profile:read."),
+            (
+                "wallet_read_denied",
+                "Check-in status denied. Check wallet:read.",
+            ),
+            (
+                "wallet_write_denied",
+                "Check-in denied. Check wallet:write.",
+            ),
+            ("cf_blocked", "Complete verification on the site."),
+            ("waf_blocked", "Complete verification on the site."),
+            ("result_unknown", "Verify the check-in before retrying."),
+            ("api_error", "No reliable site response."),
+            ("api_error", "The site declined this operation."),
+            ("api_error", "HTTP 401: Incomplete response."),
+            ("api_error", "HTTP 403: Incomplete response."),
+            ("api_error", "HTTP 404: Incomplete response."),
+            ("api_error", "Check-in is unavailable on this site."),
+            ("temporary", "Site temporarily unavailable."),
+        ] {
+            let error = CheckinServiceError::ProviderResponse {
+                code,
+                message: message.into(),
+            };
+            assert_eq!(error.error_code(), code);
+        }
+        assert_eq!(
+            CheckinServiceError::Api("WAF challenge".into()).error_code(),
+            "waf_blocked"
+        );
+        assert_eq!(
+            CheckinServiceError::Api("Cloudflare challenge".into()).error_code(),
+            "cf_blocked"
+        );
+    }
+
+    #[test]
     fn balance_unit_messages_map_to_api_error() {
         use super::BalanceUnitError::*;
         for issue in [Unrecognized, Conflicting, Conversion] {
@@ -192,6 +264,7 @@ mod tests {
     #[test]
     fn api_waf_keywords_map_to_waf_blocked() {
         for msg in [
+            "WAF challenge",
             "检测到 WAF 挑战页面（响应为 HTML）",
             "waf challenge detected",
         ] {
@@ -206,6 +279,7 @@ mod tests {
     #[test]
     fn api_cloudflare_keywords_map_to_cf_blocked() {
         for msg in [
+            "Cloudflare challenge",
             "Cloudflare challenge page",
             "missing cf_clearance cookie value",
             "cloudflare blocked the request",
@@ -223,6 +297,8 @@ mod tests {
         for msg in [
             "HTTP 401: 签到失败",
             "HTTP 403 Forbidden",
+            "HTTP 401: Incomplete response.",
+            "HTTP 403: Incomplete response.",
             "Unauthorized request",
             "unauthorized",
             "cookie missing in request",
@@ -240,6 +316,10 @@ mod tests {
 
     #[test]
     fn api_without_keywords_maps_to_api_error() {
+        assert_eq!(
+            CheckinServiceError::Api("HTTP 404: Incomplete response.".into()).error_code(),
+            "api_error"
+        );
         assert_eq!(
             CheckinServiceError::Api("签到接口返回异常".into()).error_code(),
             "api_error"

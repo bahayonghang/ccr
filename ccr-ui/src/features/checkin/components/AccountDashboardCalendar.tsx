@@ -8,7 +8,7 @@ interface AccountDashboardCalendarProps {
 }
 
 const dayReward = (cell: CheckinDashboardDay): number | null => {
-  const amount = cell.reward_amount ?? cell.income_increment
+  const amount = cell.reward_amount
   if (amount === undefined || amount === null || amount <= 0) return null
   return amount
 }

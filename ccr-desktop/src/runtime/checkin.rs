@@ -82,6 +82,7 @@ pub struct CheckinAccountRow {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct EnrollmentTarget {
+    pub token_supported: bool,
     pub created: chrono::DateTime<chrono::Utc>,
     pub id: String,
     pub catalog: ccr_checkin::builtin_providers::CatalogBinding,
@@ -126,10 +127,12 @@ impl EnrollmentTarget {
             digest.update(value.as_bytes());
         }
         Self {
+            token_supported: ccr_checkin::access::supported(provider),
             created: provider.created_at,
             id: provider.id.clone(),
             catalog: ccr_checkin::builtin_providers::CatalogBinding::inspect(provider),
-            origin: ccr_checkin::protocol::validated_origin(provider),
+            origin: ccr_checkin::protocol::validated_origin(provider)
+                .filter(|origin| redact_provider_feedback(origin) == *origin),
             capabilities: ccr_checkin::protocol::ProviderCapabilities::inspect(provider),
             enabled: provider.enabled,
             fingerprint: digest.finalize().into(),
@@ -182,7 +185,7 @@ fn stored_balance(balance: &BalanceSnapshot) -> StoredBalance {
     let Some(used) = finite_number(balance.used_quota) else {
         return StoredBalance::Unusable;
     };
-    let currency = ccr_checkin::overview::known_unit(&balance.currency).map(str::to_owned);
+    let currency = ccr_checkin::overview::projected_unit(&balance.currency).map(str::to_owned);
     StoredBalance::Numbers(StoredNumbers {
         remaining,
         total,
@@ -460,6 +463,32 @@ mod tests {
             stored_balance(&balance(1.0, f64::INFINITY, 0.0, "USD")),
             StoredBalance::Unusable
         );
+    }
+
+    #[test]
+    fn new_api_review_and_quota_only_show_the_checked_origin() {
+        let unit = "quota · https://example.invalid";
+        let StoredBalance::Numbers(value) = stored_balance(&balance(1., 2., 1., unit)) else {
+            panic!()
+        };
+        assert_eq!(value.currency.as_deref(), Some(unit));
+        let secret = format!("nap_{}", "x".repeat(43));
+        for origin in [
+            "https://user:pass@example.invalid".into(),
+            "https://example.invalid?private=1".into(),
+            "https://example.invalid#private".into(),
+            format!("https://{secret}.invalid"),
+        ] {
+            let site =
+                ccr_db::models::checkin::CheckinProvider::new("Fixture".into(), origin.clone());
+            assert!(EnrollmentTarget::capture(&site).origin.is_none());
+            assert!(ccr_checkin::overview::projected_unit(&format!("quota · {origin}")).is_none());
+        }
+        assert!(
+            ccr_checkin::overview::projected_unit("quota · https://example.invalid/private")
+                .is_none()
+        );
+        assert!(ccr_checkin::overview::known_unit(unit).is_none());
     }
 
     #[test]
