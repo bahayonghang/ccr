@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod evidence;
 #[cfg(any(test, feature = "test-support"))]
 mod fixture;
 
@@ -1888,6 +1889,12 @@ impl CheckinService {
         if is_waf_challenge(&body) {
             return Err(CheckinServiceError::Api("WAF challenge".into()));
         }
+        if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+            return Err(CheckinServiceError::ProviderResponse {
+                code: "temporary",
+                message: "Identity test temporarily unavailable.".into(),
+            });
+        }
         Ok(Self::confirmed_user(status, &body, &credentials))
     }
 
@@ -1929,30 +1936,7 @@ impl CheckinService {
             .send_balance_request(&url, domain, &credentials, &cookie_string)
             .await?;
 
-        Ok(!is_waf_challenge(&body)
-            && !is_cf_challenge(status, &body)
-            && Self::confirmed_user(status, &body, &credentials).is_some())
-    }
-
-    fn confirmed_user(
-        status: reqwest::StatusCode,
-        body: &str,
-        credentials: &CookieCredentials,
-    ) -> Option<u64> {
-        // 登录页、仅余额响应和其他用户的成功响应均不能确认此身份。
-        if !status.is_success() {
-            return None;
-        }
-        let json = serde_json::from_str::<serde_json::Value>(body).ok()?;
-        let user = &json["data"]["id"];
-        let id = user
-            .as_u64()
-            .or_else(|| user.as_str()?.parse::<u64>().ok())?;
-        (!explicitly_denied(&json)
-            && json["success"] == true
-            && id > 0
-            && (!credentials.has_api_user() || credentials.api_user == id.to_string()))
-        .then_some(id)
+        Ok(Self::confirmed_user(status, &body, &credentials).is_some())
     }
 
     /// 使用已缓存的 WAF cookies 访问用户信息接口，验证 cookie 是否真实可用。
@@ -2613,6 +2597,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn enrollment_rate_limit_and_service_outage_are_not_invalid_credentials() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (dir, listener, site, _, db) = user_fixture().await;
+        let service =
+            CheckinService::with_loopback_fixture(dir.path().to_owned(), db, site).unwrap();
+        let cookie = ccr_core::Secret::from(r#"{"session":"synthetic"}"#);
+        for status in ["429 Too Many Requests", "503 Service Unavailable"] {
+            let response = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = [0; 4096];
+                let size = stream.read(&mut bytes).await.unwrap();
+                assert!(bytes[..size].starts_with(b"GET /api/user/self "));
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            };
+            let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(response, service.test_enrollment(&cookie, "7"))
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.unwrap_err().error_code(), "temporary");
+        }
+    }
+
+    #[tokio::test]
     async fn enrollment_confirms_only_the_requested_cookie_identity_without_a_saved_account() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let dir = TempDir::new().unwrap();
@@ -2636,6 +2653,28 @@ mod tests {
             (r#"{"success":false,"data":{"id":7}}"#, None),
             (r#"{"success":true,"data":{"id":8}}"#, None),
             (r#"{"success":true,"data":{"quota":10}}"#, None),
+            (r#"{"success":true,"ret":0,"data":{"id":7}}"#, None),
+            (r#"{"success":true,"code":"401","data":{"id":7}}"#, None),
+            (
+                r#"{"success":true,"error":"unauthorized","data":{"id":7}}"#,
+                None,
+            ),
+            (r#"{"success":true,"id":8,"data":{"id":7}}"#, None),
+            (r#"{"success":true,"data":{"id":7,"success":false}}"#, None),
+            (
+                r#"{"success":true,"data":{"id":7,"status":"DENIED"}}"#,
+                None,
+            ),
+            (r#"{"success":true,"data":{"id":7,"code":503}}"#, None),
+            (r#"{"success":true,"data":{"id":7,"ret":"0"}}"#, None),
+            (
+                r#"{"success":true,"data":{"id":7,"error":"Unauthorized"}}"#,
+                None,
+            ),
+            (
+                r#"{"success":true,"id":7,"ret":"1","data":{"id":"7","code":"200"}}"#,
+                Some(7),
+            ),
         ] {
             let respond = async {
                 let (mut stream, _) = listener.accept().await.unwrap();
