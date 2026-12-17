@@ -217,6 +217,13 @@ fn token_client(site: &Site) -> (CheckinService, String) {
 async fn new_api_mismatched_status_does_not_authorize_submission() {
     let site = Site::new().await;
     let (client, id) = token_client(&site);
+    let profile = r#"{"success":true,"data":{"id":7,"check_in_today":true}}"#;
+    let conflict = site
+        .exchange(client.checkin(&id), &[(ME.0, profile), WALLET])
+        .await
+        .unwrap();
+    assert_eq!(conflict.status, CheckinStatus::Failed);
+    assert!(conflict.reward.is_none());
     for body in [
         r#"{"success":true,"data":{"enabled":true,"check_in_today":true,"stats":{"checked_in_today":false}}}"#,
         r#"{"success":true,"checkin_status":"not_checked","data":{"enabled":true,"stats":{"checked_in_today":true}}}"#,

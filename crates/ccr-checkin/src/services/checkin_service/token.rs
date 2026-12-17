@@ -26,11 +26,18 @@ impl ExecutionAuth {
         match self {
             Self::Cookies(c) => service.fetch_user_info_probe(site, c).await,
             Self::Token(session) => {
-                session.profile().await?;
+                let profile = session.profile().await?;
                 service.request_target(&account.id)?;
                 // 等待身份响应时，账户、站点或密钥都可能已经变化。
                 let current = service.token_session(account, site)?;
                 let checked = current.checked().await?;
+                // 身份响应不能代替状态接口，但相互矛盾的两次读取不能授权签到或解除待确认。
+                if Route::Profile
+                    .verify_status(&profile)?
+                    .is_some_and(|flag| flag != checked)
+                {
+                    return Err(Route::Status.unknown());
+                }
                 Ok(Some(UserInfoProbe {
                     checked_in_today: Some(checked),
                     ..Default::default()
@@ -140,7 +147,7 @@ enum Route {
 }
 
 impl Route {
-    fn verify_status(self, json: &Value) -> Result<()> {
+    fn verify_status(self, json: &Value) -> Result<Option<bool>> {
         let objects = [json, &json["data"], &json["data"]["stats"]];
         let legacy = checked_status(objects, CHECKIN_FLAGS).map_err(|_| self.unknown())?;
         let current = checked_status(objects, &["checked_in_today"]).map_err(|_| self.unknown())?;
@@ -155,7 +162,7 @@ impl Route {
         {
             return Err(self.unknown());
         }
-        Ok(())
+        Ok(checked.or(duplicate.then_some(true)))
     }
 
     fn refused(self) -> CheckinServiceError {
