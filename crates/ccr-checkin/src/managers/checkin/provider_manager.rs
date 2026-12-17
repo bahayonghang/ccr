@@ -132,11 +132,32 @@ impl ProviderManager {
         self.update_checked(id, request, |_| true)
     }
 
+    /// Update a deployment after reviewing its linked account count.
+    pub fn update_reviewed(
+        &self,
+        id: &str,
+        request: UpdateProviderRequest,
+        linked: usize,
+        reviewed: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<CheckinProvider> {
+        self.update_inner(id, request, Some(linked), reviewed)
+    }
+
     /// Reject stale edits and attempts to move saved credentials to another endpoint.
     pub fn update_checked(
         &self,
         id: &str,
         request: UpdateProviderRequest,
+        reviewed: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<CheckinProvider> {
+        self.update_inner(id, request, None, reviewed)
+    }
+
+    fn update_inner(
+        &self,
+        id: &str,
+        request: UpdateProviderRequest,
+        linked: Option<usize>,
         reviewed: impl FnOnce(&CheckinProvider) -> bool,
     ) -> Result<CheckinProvider> {
         use crate::protocol::{normalized_address, validated_origin};
@@ -175,6 +196,19 @@ impl ProviderManager {
             }
             if let Some(enabled) = request.enabled {
                 provider.enabled = enabled;
+            }
+
+            if provider.enabled != before.enabled
+                && let Some(expected) = linked
+            {
+                let current: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM checkin_accounts WHERE provider_id=?1",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                if usize::try_from(current) != Ok(expected) {
+                    return Err(ProviderError::Changed);
+                }
             }
 
             let changed = normalized_address(&provider.base_url)
@@ -433,6 +467,18 @@ mod tests {
         );
         db.with_connection(|conn| checkin_repo::insert_account(conn, &account))
             .unwrap();
+        let toggle = || serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(matches!(
+            manager.update_reviewed(&site.id, toggle(), 0, |_| true),
+            Err(ProviderError::Changed)
+        ));
+        assert!(manager.get(&site.id).unwrap().enabled);
+        assert!(
+            !manager
+                .update_reviewed(&site.id, toggle(), 1, |_| true)
+                .unwrap()
+                .enabled
+        );
         let change = || serde_json::from_str(r#"{"base_url":"https://NEW.invalid:443/"}"#).unwrap();
         assert!(matches!(
             manager.update(&site.id, change()),

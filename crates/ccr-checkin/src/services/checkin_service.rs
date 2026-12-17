@@ -867,16 +867,17 @@ impl CheckinService {
         Ok(home.join(".ccr").join("checkin"))
     }
 
-    fn get_cached_waf_cookies(&self, provider_id: &str) -> Result<Option<HashMap<String, String>>> {
-        let manager = WafCookieManager::with_db(self.db.clone());
-        manager
-            .get_valid(provider_id)
+    fn get_cached_waf_cookies(
+        &self,
+        provider: &CheckinProvider,
+    ) -> Result<Option<HashMap<String, String>>> {
+        WafCookieManager::with_db(self.db.clone())
+            .get_valid(&provider.id)
+            // 旧版本将独立的 CF 凭据存入普通键。专用 CF 键在后续合并时优先。
             .map(|cache| {
                 cache.filter(|values| {
-                    !values.is_empty()
-                        && values.iter().all(|(k, v)| {
-                            k != "cf_clearance" && WafCookieManager::safe_challenge(k, v)
-                        })
+                    WafCookieManager::matches_challenge(provider, values)
+                        || WafCookieManager::is_clearance(values)
                 })
             })
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
@@ -892,14 +893,7 @@ impl CheckinService {
         let manager = WafCookieManager::with_db(self.db.clone());
         manager
             .get_valid(&Self::cf_cache_key(provider_id))
-            .map(|cache| {
-                cache.filter(|values| {
-                    values.len() == 1
-                        && values
-                            .get("cf_clearance")
-                            .is_some_and(|v| WafCookieManager::safe_challenge("cf_clearance", v))
-                })
-            })
+            .map(|cache| cache.filter(WafCookieManager::is_clearance))
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
     }
 
@@ -912,8 +906,12 @@ impl CheckinService {
     ) -> Result<(reqwest::StatusCode, String)> {
         let request = build_balance_request(&self.client, url, domain, credentials, cookie_string);
 
-        let response = request
-            .send()
+        let request = request
+            .build()
+            .map_err(|_| CheckinServiceError::InvalidCredentials)?;
+        let response = self
+            .client
+            .execute(request)
             .await
             .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
 
@@ -936,8 +934,12 @@ impl CheckinService {
     ) -> Result<(reqwest::StatusCode, String)> {
         let request = build_checkin_request(&self.client, url, domain, credentials, cookie_string);
 
-        let response = request
-            .send()
+        let request = request
+            .build()
+            .map_err(|_| CheckinServiceError::InvalidCredentials)?;
+        let response = self
+            .client
+            .execute(request)
             .await
             .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
 
@@ -1141,7 +1143,9 @@ impl CheckinService {
                 (record, result)
             }
             // 请求前读取本地验证缓存失败，不写入站点拒绝记录。
-            Err(e @ CheckinServiceError::Balance(_)) => return Err(e),
+            Err(
+                e @ (CheckinServiceError::Balance(_) | CheckinServiceError::InvalidCredentials),
+            ) => return Err(e),
             Err(e) => {
                 let error_code = e.error_code().to_string();
                 let error_msg = e.to_string();
@@ -1219,7 +1223,7 @@ impl CheckinService {
         let domain = provider.base_url.trim_end_matches('/');
 
         let mut cookies = credentials.cookies.clone();
-        if let Ok(Some(waf_cookies)) = self.get_cached_waf_cookies(&provider.id) {
+        if let Ok(Some(waf_cookies)) = self.get_cached_waf_cookies(provider) {
             cookies = merge_cookies(&cookies, &waf_cookies);
         }
         if let Ok(Some(cf_cookies)) = self.get_cached_cf_cookies(&provider.id) {
@@ -1286,7 +1290,7 @@ impl CheckinService {
         let domain = provider.base_url.trim_end_matches('/');
 
         let mut cookies = credentials.cookies.clone();
-        if let Some(waf_cookies) = self.get_cached_waf_cookies(&provider.id)? {
+        if let Some(waf_cookies) = self.get_cached_waf_cookies(provider)? {
             cookies = merge_cookies(&cookies, &waf_cookies);
         }
         if let Some(cf_cookies) = self.get_cached_cf_cookies(&provider.id)? {
@@ -1457,7 +1461,7 @@ impl CheckinService {
         tracing::debug!("Querying balance for account {}: {}", account_id, url);
 
         let mut cookies = credentials.cookies.clone();
-        if let Some(waf_cookies) = self.get_cached_waf_cookies(&provider.id)? {
+        if let Some(waf_cookies) = self.get_cached_waf_cookies(provider)? {
             cookies = merge_cookies(&cookies, &waf_cookies);
         }
         if let Some(cf_cookies) = self.get_cached_cf_cookies(&provider.id)? {
@@ -1842,7 +1846,7 @@ impl CheckinService {
         let domain = provider.base_url.trim_end_matches('/');
 
         let mut cookies = credentials.cookies.clone();
-        if let Some(waf_cookies) = self.get_cached_waf_cookies(&provider.id)? {
+        if let Some(waf_cookies) = self.get_cached_waf_cookies(&provider)? {
             cookies = merge_cookies(&cookies, &waf_cookies);
         }
         if let Some(cf_cookies) = self.get_cached_cf_cookies(&provider.id)? {
@@ -1894,7 +1898,7 @@ impl CheckinService {
                 "Verification unavailable".into(),
             ));
         }
-        let cached_waf_cookies = self.get_cached_waf_cookies(&provider.id)?;
+        let cached_waf_cookies = self.get_cached_waf_cookies(&provider)?;
         let cached_cf_cookies = self.get_cached_cf_cookies(&provider.id)?;
         if cached_waf_cookies.as_ref().is_none_or(HashMap::is_empty)
             && cached_cf_cookies.as_ref().is_none_or(HashMap::is_empty)
@@ -2349,10 +2353,14 @@ mod tests {
         (temp_dir, service)
     }
 
-    #[tokio::test]
-    async fn denied_responses_are_never_confirmed() {
+    async fn user_fixture() -> (
+        TempDir,
+        tokio::net::TcpListener,
+        CheckinProvider,
+        crate::CheckinAccount,
+        database::DbAccess,
+    ) {
         use ccr_db::database::repositories::checkin_repo;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let dir = TempDir::new().unwrap();
         let path = dir.path().to_path_buf();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2374,8 +2382,62 @@ mod tests {
             checkin_repo::insert_provider(&conn, &site).unwrap();
             checkin_repo::insert_account(&conn, &account).unwrap();
         }
+        (dir, listener, site, account, database::DbAccess::Pool(pool))
+    }
+
+    #[tokio::test]
+    async fn malformed_local_headers_are_not_network_failures() {
+        let (dir, _listener, site, account, db) = user_fixture().await;
+        let credentials = credentials_for(dir.path(), &account).unwrap();
+        let service =
+            CheckinService::with_loopback_fixture(dir.path().to_path_buf(), db, site.clone())
+                .unwrap();
+        let url = &site.base_url;
+        let cookie = "session=bad\nvalue";
+        assert!(matches!(
+            service
+                .send_balance_request(url, url, &credentials, cookie)
+                .await,
+            Err(CheckinServiceError::InvalidCredentials)
+        ));
+        assert!(matches!(
+            service
+                .send_checkin_request(url, url, &credentials, cookie)
+                .await,
+            Err(CheckinServiceError::InvalidCredentials)
+        ));
+    }
+
+    #[tokio::test]
+    async fn cached_challenges_require_the_site_policy_and_preserve_legacy_clearance() {
+        let (dir, _listener, mut site, _, db) = user_fixture().await;
+        let manager = WafCookieManager::with_db(db.clone());
+        let service =
+            CheckinService::with_loopback_fixture(dir.path().to_path_buf(), db, site.clone())
+                .unwrap();
+        let full: HashMap<String, String> = ["acw_tc", "cdn_sec_tc", "acw_sc__v2"]
+            .into_iter()
+            .map(|k| (k.into(), "fixture".into()))
+            .collect();
+        manager.save(&site.id, full.clone()).unwrap();
+        assert_eq!(service.get_cached_waf_cookies(&site).unwrap(), None);
+        site.base_url = "https://anyrouter.top".into();
+        assert_eq!(service.get_cached_waf_cookies(&site).unwrap(), Some(full));
+        manager
+            .save(&site.id, [("acw_tc".into(), "partial".into())].into())
+            .unwrap();
+        assert_eq!(service.get_cached_waf_cookies(&site).unwrap(), None);
+        let legacy: HashMap<String, String> = [("cf_clearance".into(), "fixture".into())].into();
+        manager.save(&site.id, legacy.clone()).unwrap();
+        assert_eq!(service.get_cached_waf_cookies(&site).unwrap(), Some(legacy));
+    }
+
+    #[tokio::test]
+    async fn denied_responses_are_never_confirmed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (dir, listener, site, account, db) = user_fixture().await;
+        let path = dir.path().to_path_buf();
         let credentials = credentials_for(&path, &account).unwrap();
-        let db = database::DbAccess::Pool(pool);
         WafCookieManager::with_db(db.clone())
             .save(
                 &CheckinService::cf_cache_key(&site.id),
@@ -2434,32 +2496,10 @@ mod tests {
 
     #[tokio::test]
     async fn identity_confirmation_requires_a_matching_user_not_just_http_success() {
-        use ccr_db::database::repositories::checkin_repo;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().to_path_buf();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let site = CheckinProvider::new(
-            "Fixture".into(),
-            format!("http://{}", listener.local_addr().unwrap()),
-        );
-        let encrypted = CryptoManager::new(&path)
-            .unwrap()
-            .encrypt(r#"{"session":"synthetic"}"#)
-            .unwrap();
-        let account =
-            crate::CheckinAccount::new(site.id.clone(), "A".into(), encrypted, "7".into());
-        let pool = database::create_memory_pool().unwrap();
-        {
-            let conn = pool.get().unwrap();
-            conn.execute_batch(database::schema::CREATE_TABLES_SQL)
-                .unwrap();
-            checkin_repo::insert_provider(&conn, &site).unwrap();
-            checkin_repo::insert_account(&conn, &account).unwrap();
-        }
+        let (dir, listener, site, account, db) = user_fixture().await;
         let service =
-            CheckinService::with_loopback_fixture(path, database::DbAccess::Pool(pool), site)
-                .unwrap();
+            CheckinService::with_loopback_fixture(dir.path().to_path_buf(), db, site).unwrap();
         for (body, expected) in [
             ("<html>Login</html>", false),
             (r#"{"success":false,"data":{"id":7}}"#, false),

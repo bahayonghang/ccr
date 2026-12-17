@@ -214,6 +214,27 @@ impl WafCookieManager {
                     .any(|n| n == name))
     }
 
+    pub(crate) fn matches_challenge(
+        provider: &CheckinProvider,
+        cookies: &HashMap<String, String>,
+    ) -> bool {
+        Self::policy_for_provider(provider).is_some_and(|policy| {
+            policy.required_cookie_names.len() == cookies.len()
+                && policy.required_cookie_names.iter().all(|key| {
+                    cookies
+                        .get(key)
+                        .is_some_and(|value| Self::safe_challenge(key, value))
+                })
+        })
+    }
+
+    pub(crate) fn is_clearance(cookies: &HashMap<String, String>) -> bool {
+        cookies.len() == 1
+            && cookies
+                .get("cf_clearance")
+                .is_some_and(|value| Self::safe_challenge("cf_clearance", value))
+    }
+
     /// Accept only complete challenge cookies for the reviewed site, never account sessions.
     pub fn save_checked(
         &self,
@@ -230,28 +251,15 @@ impl WafCookieManager {
             if !reviewed(&site) {
                 return Ok(false);
             }
-            let key = if let Some(policy) = Self::policy_for_provider(&site) {
-                if policy.required_cookie_names.len() != cookies.len()
-                    || !Self::select_required_cookies(&cookies, &policy.required_cookie_names)
-                        .is_complete()
-                {
-                    return Err(WafCookieError::ParseError(
-                        "Expected catalog challenge cookies only".into(),
-                    ));
-                }
+            let key = if Self::matches_challenge(&site, &cookies) {
                 site.id
-            } else if cookies.len() == 1 && cookies.contains_key("cf_clearance") {
+            } else if Self::policy_for_provider(&site).is_none() && Self::is_clearance(&cookies) {
                 crate::CheckinService::cf_cache_key(provider_id)
             } else {
                 return Err(WafCookieError::ParseError(
-                    "Expected cf_clearance only".into(),
+                    "Invalid verification cookies for this site".into(),
                 ));
             };
-            if !cookies.iter().all(|(k, v)| Self::safe_challenge(k, v)) {
-                return Err(WafCookieError::ParseError(
-                    "Invalid verification cookies".into(),
-                ));
-            }
             Self::persist(tx, &key, &cookies)?;
             Ok(true)
         })
