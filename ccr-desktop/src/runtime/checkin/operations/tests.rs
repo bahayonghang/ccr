@@ -427,10 +427,13 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     let late = services.observe_checkin();
     assert_eq!(late.borrow().result, Some(Ok(Outcome::Deleted)));
     runtime.shutdown();
+    let mut reviewed = Some(Operation::Manage);
     assert_eq!(
-        services.start_checkin(key(10), Operation::Manage),
+        services.try_start_checkin(key(10), &mut reviewed),
         Err(OperationError::Interrupted)
     );
+    assert!(matches!(reviewed, Some(Operation::Manage)));
+    assert_eq!(late.borrow().result, Some(Ok(Outcome::Deleted)));
 }
 #[test]
 fn ignored_catalog_insert_is_not_reported_as_saved() {

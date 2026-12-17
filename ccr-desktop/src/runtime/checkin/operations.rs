@@ -512,6 +512,15 @@ impl Services {
         key: RequestKey,
         operation: Operation,
     ) -> Result<(), OperationError> {
+        self.try_start_checkin(key, &mut Some(operation))
+    }
+
+    /// Take the reviewed operation only once the worker accepts it.
+    pub(crate) fn try_start_checkin(
+        &self,
+        key: RequestKey,
+        operation: &mut Option<Operation>,
+    ) -> Result<(), OperationError> {
         self.submit_checkin(key, operation, false).map(drop)
     }
 
@@ -527,7 +536,7 @@ impl Services {
         ) {
             return Err(OperationError::Invalid);
         }
-        let task = self.submit_checkin(key, operation, true)?;
+        let task = self.submit_checkin(key, &mut Some(operation), true)?;
         sampling::terminal(task).await
     }
 
@@ -545,7 +554,7 @@ impl Services {
     fn submit_checkin(
         &self,
         key: RequestKey,
-        operation: Operation,
+        operation: &mut Option<Operation>,
         background: bool,
     ) -> Result<TaskSubscription<Outcome, OperationError>, OperationError> {
         if EnvironmentPolicy::Independent
@@ -554,45 +563,23 @@ impl Services {
         {
             return Err(OperationError::Unsupported);
         }
-        let owner = self.checkin_operations.clone();
-        {
-            let mut state = owner.state.lock().map_err(|_| OperationError::Storage)?;
-            if state.busy {
-                return Err(OperationError::Busy);
-            }
-            if matches!(
-                operation,
-                Operation::Extended(
-                    ExtendedCommand::Import { .. }
-                        | ExtendedCommand::Restore(_)
-                        | ExtendedCommand::Export(_)
-                        | ExtendedCommand::ExportStats(_)
-                )
-            ) {
-                state.snapshot = None;
-            }
-            state.busy = true;
-            state.background = background;
-            // 定时任务只占用执行权，不清除尚未被前台消费的开户、签到或导入回执。
-            if !background {
-                state.result = None;
-                state.created_account = None;
-                state.created_identity = None;
-                state.extended = None;
-                state.environment = Some(key.environment.clone());
-            }
-            owner.updates.send_replace(Arc::new(state.clone()));
+        let owner = &self.checkin_operations;
+        let mut state = owner.state.lock().map_err(|_| OperationError::Storage)?;
+        if state.busy {
+            return Err(OperationError::Busy);
         }
-        let pending = Pending {
-            owner: owner.clone(),
-            finished: false,
-        };
+        // 界面收到的忙碌状态可能落后。执行器接纳前不移交确认内容，也不复制其中的凭据。
+        let (send, receive) = std::sync::mpsc::sync_channel::<(Pending, Operation)>(1);
+        let environment = key.environment.clone();
         let source = self.source.clone();
         let monitoring = self.monitoring.clone();
-        self.executor
+        let task = self
+            .executor
             .job(key, move |cancel, _| {
-                let mut pending = pending;
-                let mut operation = operation;
+                let Ok((mut pending, mut operation)) = receive.recv() else {
+                    return Completion::Cancelled;
+                };
+                let owner = &pending.owner;
                 if let Operation::Job(job) = &mut operation {
                     job.stop = cancel;
                 }
@@ -614,7 +601,44 @@ impl Services {
                     Err(error) => Completion::Failed(error),
                 }
             })
-            .map_err(|_| OperationError::Interrupted)
+            .map_err(|_| OperationError::Interrupted)?;
+        let accepted = operation.take().ok_or(OperationError::Invalid)?;
+        let invalidate = matches!(
+            accepted,
+            Operation::Extended(
+                ExtendedCommand::Import { .. }
+                    | ExtendedCommand::Restore(_)
+                    | ExtendedCommand::Export(_)
+                    | ExtendedCommand::ExportStats(_)
+            )
+        );
+        let pending = Pending {
+            owner: owner.clone(),
+            finished: false,
+        };
+        // 单次有缓冲投递不等待工作线程。投递失败时尚未发布忙碌，无需生成中断回执。
+        if let Err(std::sync::mpsc::SendError((mut pending, rejected))) =
+            send.send((pending, accepted))
+        {
+            pending.finished = true;
+            *operation = Some(rejected);
+            return Err(OperationError::Interrupted);
+        }
+        if invalidate {
+            state.snapshot = None;
+        }
+        state.busy = true;
+        state.background = background;
+        // 定时任务只占用执行权，不清除尚未被前台消费的开户、签到或导入回执。
+        if !background {
+            state.result = None;
+            state.created_account = None;
+            state.created_identity = None;
+            state.extended = None;
+            state.environment = Some(environment);
+        }
+        owner.updates.send_replace(Arc::new(state.clone()));
+        Ok(task)
     }
 }
 /// Check creation against the existing local database before opening a writer.
