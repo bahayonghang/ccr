@@ -292,7 +292,7 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 | 查询签到 | `GET /api/user/checkin` · `wallet:read` | 身份通过，功能已启用，返回 [stats.checked_in_today](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/model/checkin.go#L175) 布尔值 |
 | 提交签到 | `POST /api/user/checkin` · `wallet:write` | 当天未签并通过防重检查，响应成功且有 [checkin_date 与 quota_awarded](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/controller/checkin.go#L43-L62)。读权限不能证明有写权限 |
 
-编辑时留空保留令牌。替换会先联网核对原用户，再核验完整备份并保存。本机移除会停用账户，旧备份仍包含密文。请另到站点撤销远程权限。站点改址或关联变化后，原令牌无法继续使用。配置导出不包含令牌账户，旧格式导入也不能覆盖它们。
+编辑时留空保留令牌。替换会先联网核对原用户，再核验完整备份并保存。本机移除会停用账户，旧备份仍包含密文。请另到站点撤销远程权限。站点改址或关联变化后，原令牌无法继续使用。配置导出不包含令牌账户。旧格式导入若会覆盖令牌账户或改变绑定站点，应用会在写入首个站点前拒绝导入。
 
 只在用户令牌栏填写令牌。站点设置、账户资料、Cookie、验证缓存和兑换凭据中发现误填的个人令牌时，应用会拒绝保存。旧验证缓存中含令牌的记录会被跳过。配置导入和导出也会检查站点设置和解密后的 Cookie。如果旧库恢复后出现这类提示，请重新填写该账户的 Cookie，再导出配置。预览和导出不会创建密钥。确认向空库导入完整配置后，应用会在目标目录初始化密钥。
 
