@@ -403,10 +403,9 @@ impl CheckinView {
         {
             if self.operation.busy
                 || (!self.detail_replaced()
-                    && self
-                        .detail_operation
-                        .as_ref()
-                        .is_some_and(|target| self.record_target_for(id).as_ref() == Some(target)))
+                    && self.detail_operation.as_ref().is_some_and(|(target, _)| {
+                        self.record_target_for(id).as_ref() == Some(target)
+                    }))
             {
                 body = body.child(self.render_operation_result(cx));
             }

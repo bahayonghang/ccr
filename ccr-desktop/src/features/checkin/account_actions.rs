@@ -8,6 +8,7 @@ use gpui_kit::component::input::Input;
 
 pub(super) struct CdkDraft {
     target: crate::runtime::checkin::EnrollmentTarget,
+    account: CredentialTarget,
     code: Entity<InputState>,
     patch: Entity<InputState>,
 }
@@ -20,6 +21,35 @@ pub(super) struct Confirmation {
 }
 
 impl CheckinView {
+    pub(super) fn reconcile_account_actions(&mut self) {
+        if let Some(draft) = &self.cdk
+            && (self.selected.as_ref() != Some(&draft.account.id)
+                || !self.report_matches(&draft.account, &draft.target))
+        {
+            self.cdk = None;
+            if self.confirmation.as_ref().is_some_and(|pending| {
+                matches!(
+                    pending.operation,
+                    Operation::Extended(
+                        ExtendedCommand::Recharge { .. } | ExtendedCommand::CdkCredentials { .. }
+                    )
+                )
+            }) {
+                self.confirmation = None;
+            }
+        }
+        // 编辑和启停成功后身份可能已更新。失败反馈只属于发起请求的原身份。
+        if let Some((_, account)) = &self.detail_operation
+            && !matches!(self.operation.result, Some(Ok(_)))
+            && !self
+                .rows()
+                .iter()
+                .any(|row| row.id == account.id && row.version.identity == account.identity)
+        {
+            self.detail_operation = None;
+        }
+    }
+
     pub(super) fn confirm_entry(
         &mut self,
         operation: Operation,
@@ -240,6 +270,7 @@ impl CheckinView {
             .gap(px(theme::CONTROL_GAP))
             .child(self.diagnostic_control(&id, "checkin-detail-connection", false, cx));
         if let Some(target) = cdk_target.clone() {
+            let reviewed = CredentialTarget::from(account);
             actions = actions.child(
                 self.origin_control(
                     "cdk",
@@ -252,6 +283,7 @@ impl CheckinView {
                                 } else {
                                     Some(CdkDraft {
                                         target: target.clone(),
+                                        account: reviewed.clone(),
                                         code: cx.new(|cx| InputState::new(window, cx).masked(true)),
                                         patch: cx
                                             .new(|cx| InputState::new(window, cx).masked(true)),
@@ -271,11 +303,11 @@ impl CheckinView {
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
             .child(actions);
-        if let Some(draft) = self
-            .cdk
-            .as_ref()
-            .filter(|draft| Some(&draft.target) == cdk_target.as_ref())
-            && let Some(config) = config
+        if let Some(draft) = self.cdk.as_ref().filter(|draft| {
+            Some(&draft.target) == cdk_target.as_ref()
+                && draft.account.id == account.id
+                && draft.account.identity == account.version.identity
+        }) && let Some(config) = config
         {
             let accepts_code = config.topup_path.is_some();
             let source = config.cdk_source_url;
@@ -283,7 +315,7 @@ impl CheckinView {
             let save_target = target.clone();
             let code = draft.code.clone();
             let patch = draft.patch.clone();
-            let charge_account = CredentialTarget::from(account);
+            let charge_account = draft.account.clone();
             let save_account = charge_account.clone();
             let recharge = Button::new("checkin-cdk-recharge")
                 .label(text(cx, "Recharge", "充值"))

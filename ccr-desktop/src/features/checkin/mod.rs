@@ -89,7 +89,10 @@ pub struct CheckinView {
     message: Option<&'static str>,
     focus: FocusHandle,
     operation: Arc<OperationState>,
-    detail_operation: Option<crate::runtime::checkin::RecordTarget>,
+    detail_operation: Option<(
+        crate::runtime::checkin::RecordTarget,
+        crate::runtime::checkin::CredentialTarget,
+    )>,
     observation: Option<Task<()>>,
     editor: Option<Editor>,
     confirmation: Option<Confirmation>,
@@ -299,6 +302,7 @@ impl CheckinView {
             self.close_detail();
         }
         self.snapshot = Some(snapshot);
+        self.reconcile_account_actions();
         self.show_overview = self.rows().is_empty();
         if self.tab == CheckinTab::Overview && self.show_overview {
             self.tab = CheckinTab::Accounts;

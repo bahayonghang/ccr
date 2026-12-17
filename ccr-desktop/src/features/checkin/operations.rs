@@ -301,7 +301,8 @@ impl CheckinView {
         self.detail_operation = self
             .selected
             .as_deref()
-            .and_then(|id| self.record_target_for(id));
+            .and_then(|id| self.rows().iter().find(|row| row.id == id))
+            .and_then(|row| Some((row.record_target()?, row.into())));
         if let Err(value) = self.services.start_checkin(key, operation) {
             let mut state = (*self.operation).clone();
             state.result = Some(Err(value));

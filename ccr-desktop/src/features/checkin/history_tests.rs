@@ -1,6 +1,88 @@
 use super::*;
 
 #[gpui_kit::test]
+fn detail_identity_change_discards_the_open_cdk_draft(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute("UPDATE checkin_providers SET builtin_id='builtin-x666', base_url='https://x666.me' WHERE id='provider-1'",[]).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 1000.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    click_control(cx, h, "checkin-account-1");
+    click_control(cx, h, "checkin-detail-cdk");
+    click_control(cx, h, "checkin-cdk-credentials");
+    cx.update_window(h, |_, w, cx| {
+        w.input("old-draft-sentinel", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-cdk-save").is_some());
+    })
+    .unwrap();
+    for user in ["other-user", "checkin-secret-sentinel"] {
+        db.execute(
+            "UPDATE checkin_accounts SET api_user=?1 WHERE id='measured'",
+            [user],
+        )
+        .unwrap();
+        click_control(cx, h, "checkin-read");
+        wait_ui(cx, h, |w| w.try_find("checkin-calendar-summary").is_some());
+        cx.update_window(h, |_, w, _| {
+            assert!(w.try_find("checkin-detail-cdk").is_some());
+            assert!(w.try_find("checkin-cdk-save").is_none());
+            assert!(w.try_find("checkin-cdk-recharge").is_none());
+        })
+        .unwrap();
+    }
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn detail_identity_change_discards_the_previous_action_error(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 800.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    click_control(cx, h, "checkin-account-1");
+    click_control(cx, h, "checkin-detail-connection");
+    click_control(cx, h, "checkin-entry-confirm");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-operation-status").is_some()
+            && w.try_find("checkin-calendar-summary").is_some()
+    });
+    for cookies in ["other-cookies", "checkin-secret-sentinel"] {
+        db.execute(
+            "UPDATE checkin_accounts SET cookies_json_encrypted=?1 WHERE id='measured'",
+            [cookies],
+        )
+        .unwrap();
+        click_control(cx, h, "checkin-read");
+        wait_ui(cx, h, |w| w.try_find("checkin-calendar-summary").is_some());
+        cx.update_window(h, |_, w, _| {
+            assert!(w.try_find("checkin-detail").is_some());
+            assert!(w.try_find("checkin-operation-status").is_none());
+        })
+        .unwrap();
+    }
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn detail_switch_clears_the_previous_accounts_action_error(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
