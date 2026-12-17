@@ -870,7 +870,7 @@ mod tests {
             )
         };
         let first = sample(6.);
-        balances.save_refresh(&first, Some(&identity)).unwrap();
+        balances.save_refresh(&first, &identity).unwrap();
         manager
             .db
             .with_connection(|conn| {
@@ -881,7 +881,7 @@ mod tests {
             })
             .unwrap();
         assert!(matches!(
-            balances.save_refresh(&sample(5.), Some(&identity)),
+            balances.save_refresh(&sample(5.), &identity),
             Err(database::checkin_compat::CompatibilityError::Incompatible)
         ));
         assert_eq!(

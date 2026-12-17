@@ -7,7 +7,7 @@ use ccr_db::database::repositories::{
 };
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
-const FRESH_FOR: Duration = Duration::hours(24);
+pub(crate) const FRESH_FOR: Duration = Duration::hours(24);
 
 use crate::{
     BalanceSnapshot, CheckinAccount, CheckinProvider,
@@ -155,7 +155,7 @@ pub struct SavedBalances {
     pub stale: usize,
 }
 
-fn usable(b: &BalanceSnapshot) -> bool {
+pub(crate) fn usable(b: &BalanceSnapshot) -> bool {
     [b.remaining_quota, b.total_quota, b.used_quota]
         .into_iter()
         .all(f64::is_finite)

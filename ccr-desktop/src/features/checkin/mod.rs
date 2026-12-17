@@ -13,6 +13,7 @@ mod navigation;
 mod operations;
 mod overview;
 mod providers;
+mod sampling;
 mod schedule;
 mod status;
 mod workbench;
@@ -105,6 +106,7 @@ pub struct CheckinView {
     task: Option<Task<()>>,
     busy: bool,
     message: Option<&'static str>,
+    admission_error: Option<crate::runtime::checkin::OperationError>,
     focus: FocusHandle,
     operation: Arc<OperationState>,
     detail_operation: Option<(
@@ -112,6 +114,9 @@ pub struct CheckinView {
         crate::runtime::checkin::CredentialTarget,
     )>,
     observation: Option<Task<()>>,
+    _balance_timer: Option<Task<()>>,
+    interval_options: bool,
+    threshold: Option<sampling::Draft>,
     editor: Option<Editor>,
     schedule_draft: Option<schedule::Draft>,
     schedule_focus: Vec<FocusHandle>,
@@ -148,6 +153,11 @@ impl CheckinView {
             _search_changed: search_changed,
             operation: services.checkin_operation_state(),
             observation: None,
+            _balance_timer: services
+                .balance_timer_available()
+                .then(|| sampling::timer(services.clone(), cx)),
+            interval_options: false,
+            threshold: None,
             editor: None,
             schedule_draft: None,
             schedule_focus: Vec::new(),
@@ -174,6 +184,7 @@ impl CheckinView {
             task: None,
             busy: false,
             message: None,
+            admission_error: None,
             focus: cx.focus_handle().tab_stop(false),
         }
     }
@@ -185,6 +196,9 @@ impl CheckinView {
 
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
         self.human = None;
+        self.admission_error = None;
+        self.threshold = None;
+        self.interval_options = false;
         self.task = None;
         self.observation = None;
         self.schedule_draft = None;

@@ -31,6 +31,12 @@ impl std::fmt::Debug for AccountIdentity {
 }
 
 impl AccountIdentity {
+    pub(crate) fn balance_binding(&self) -> Option<String> {
+        self.0
+            .as_ref()
+            .map(|token| content_version_token(format!("balance-v1:{token}").as_bytes()))
+    }
+
     // 仅 Cookie 登录时，把预查所得用户绑定到本次随机数；不保存站点用户明文。
     fn bind_user(&self, nonce: &str, user: &str) -> Option<String> {
         let bytes = serde_json::to_vec(&("site-user-v1", nonce, self.0.as_ref()?, user)).ok()?;

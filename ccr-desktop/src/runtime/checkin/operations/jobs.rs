@@ -74,6 +74,8 @@ pub struct JobTarget {
 
 #[derive(Clone)]
 pub struct AccountJob {
+    pub(super) periodic: Option<ccr_checkin::balance_policy::Plan>,
+    pub(super) stop: tokio_util::sync::CancellationToken,
     pub action: JobAction,
     scope: JobScope,
     pub targets: Vec<JobTarget>,
@@ -108,6 +110,8 @@ impl AccountJob {
         }
         targets.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(Self {
+            periodic: None,
+            stop: tokio_util::sync::CancellationToken::new(),
             action,
             scope,
             targets,
@@ -190,6 +194,7 @@ pub struct JobCounts {
     pub disabled: usize,
     pub pending: usize,
     pub failed: usize,
+    pub recent: usize,
     pub not_run: usize,
 }
 
@@ -226,9 +231,10 @@ impl JobReport {
                     counts.pending += 1
                 }
                 JobStatus::Checked(CheckinStatus::Failed) | JobStatus::Failed => counts.failed += 1,
-                JobStatus::NotRun
-                | JobStatus::Recent
-                | JobStatus::Checked(CheckinStatus::Skipped) => counts.not_run += 1,
+                JobStatus::Recent => counts.recent += 1,
+                JobStatus::NotRun | JobStatus::Checked(CheckinStatus::Skipped) => {
+                    counts.not_run += 1
+                }
             }
             counts.completed += 1;
         }
@@ -253,7 +259,7 @@ pub(super) async fn run_job(
     owner: &CheckinOperations,
     job: AccountJob,
 ) -> JobReport {
-    let throttle = job.action == JobAction::Balance && !matches!(job.scope, JobScope::Single(_));
+    let throttle = job.action == JobAction::Balance;
     // 每个来源对应一条队列。释放当前请求和余额查询后，才允许下一个同站账户进入。
     let mut sites = BTreeMap::<_, VecDeque<_>>::new();
     for (index, target) in job.targets.iter().enumerate() {
@@ -264,7 +270,7 @@ pub(super) async fn run_job(
         sites.entry(origin).or_default().push_back(index);
     }
     let queues = RefCell::new(sites.into_values().collect::<VecDeque<_>>());
-    let stop = CancellationToken::new();
+    let stop = job.stop.child_token();
     let items = RefCell::new(
         job.targets
             .into_iter()
@@ -288,11 +294,11 @@ pub(super) async fn run_job(
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.last_job = Some(Arc::new(JobReport {
+        state.store_job(JobReport {
             action: job.action,
             items: items.borrow().clone(),
             stop: stop.clone(),
-        }));
+        });
         owner.updates.send_replace(Arc::new(state.clone()));
     };
     let mark_stopped = || {
@@ -306,6 +312,7 @@ pub(super) async fn run_job(
         }
     };
     let runner = JobRunner {
+        periodic: job.periodic.as_ref(),
         storage,
         source,
         owner,
@@ -385,6 +392,7 @@ pub(super) async fn run_job(
 }
 
 struct JobRunner<'a> {
+    periodic: Option<&'a ccr_checkin::balance_policy::Plan>,
     storage: &'a Storage,
     source: &'a ConfigSource,
     owner: &'a CheckinOperations,
@@ -426,6 +434,7 @@ impl JobRunner<'_> {
         identity: &mut BalanceIdentity,
     ) {
         let Self {
+            periodic,
             storage,
             source,
             owner,
@@ -434,7 +443,9 @@ impl JobRunner<'_> {
             stop,
         } = *self;
         item.status = JobStatus::Failed;
-        match service_for_item(storage, source, owner, &item.target, throttle) {
+        let service = sampling::check_plan(storage, periodic, &item.target)
+            .and_then(|()| service_for_item(storage, source, owner, &item.target, throttle));
+        match service {
             Err(error) => {
                 item.admission_error = Some(error);
                 if action == JobAction::Checkin {
@@ -527,12 +538,7 @@ fn service_for_item(
     {
         return Err(OperationError::TargetsChanged);
     }
-    if throttle
-        && account.last_balance_check_at.is_some_and(|at| {
-            (chrono::Duration::zero()..chrono::Duration::seconds(30))
-                .contains(&chrono::Utc::now().signed_duration_since(at))
-        })
-    {
+    if throttle && owner.balance_recent(&account, &provider)? {
         return Ok(None);
     }
     service_for_provider(storage, source, owner, provider)

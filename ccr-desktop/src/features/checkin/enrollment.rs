@@ -137,9 +137,10 @@ impl CheckinView {
         let EditorKind::AddAccount(_, step) = &mut editor.kind else {
             return;
         };
-        if self.operation.busy || matches!(step, Step::Saving(_)) {
+        if self.operation.foreground_busy() || matches!(step, Step::Saving(_)) {
             return;
         }
+        self.admission_error = None;
         self.scroll.set_offset(Default::default());
         *step = next;
         if step.entering() {
@@ -269,7 +270,7 @@ impl CheckinView {
         if self.operation.busy || self.busy {
             return;
         }
-        let Some(EditorKind::AddAccount(target, step)) = self.editor.as_mut().map(|e| &mut e.kind)
+        let Some(EditorKind::AddAccount(target, step)) = self.editor.as_ref().map(|e| &e.kind)
         else {
             return;
         };
@@ -278,10 +279,11 @@ impl CheckinView {
             Enrollment::Cookie(request) => Operation::AddAccount(request, target.clone()),
             Enrollment::Token(request) => Operation::AddToken(request, target.clone()),
         };
-        *step = Step::Saving(review.clone());
-        self.start(operation, cx);
-        if !self.operation.busy && matches!(self.operation.result, Some(Err(_))) {
-            self.finish_enrollment(&self.operation.clone());
+        if self.start(operation, cx)
+            && let Some(EditorKind::AddAccount(_, step)) = self.editor.as_mut().map(|e| &mut e.kind)
+            && let Step::Review(review) = step
+        {
+            *step = Step::Saving(review.clone());
         }
     }
 
@@ -674,7 +676,7 @@ impl CheckinView {
                         };
                         this.enrollment_step(next, window, cx);
                     })),
-                self.operation.busy,
+                self.operation.foreground_busy(),
                 false,
                 cx,
             ));
@@ -687,7 +689,7 @@ impl CheckinView {
                         this.close_editor();
                         cx.notify();
                     })),
-                self.operation.busy,
+                self.operation.foreground_busy(),
                 false,
                 cx,
             )),

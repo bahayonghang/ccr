@@ -3,7 +3,7 @@ use ccr_db::models::checkin::CheckinStatus;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
-fn expect_request(listener: &TcpListener, expected: &str) -> TcpStream {
+pub(super) fn expect_request(listener: &TcpListener, expected: &str) -> TcpStream {
     request(listener, expected, "cookie: session=fixture-session")
 }
 fn request(listener: &TcpListener, expected: &str, header: &str) -> TcpStream {
@@ -386,7 +386,7 @@ fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut Test
     owner.shutdown();
 }
 
-fn reply(mut socket: TcpStream, body: &str) {
+pub(super) fn reply(mut socket: TcpStream, body: &str) {
     write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
 }
 

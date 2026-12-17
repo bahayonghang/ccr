@@ -200,6 +200,38 @@ impl CheckinView {
         root.into_any_element()
     }
 
+    fn submit_extended_confirmation(&mut self, cx: &mut Context<Self>) {
+        if self.operation.busy || self.busy {
+            return;
+        }
+        let Some(command) = self
+            .extended
+            .as_mut()
+            .and_then(|editor| editor.pending.take())
+        else {
+            return;
+        };
+        let clear_after = matches!(command, ExtendedCommand::WafSave { .. });
+        let mut reviewed = Some(Operation::Extended(command));
+        self.try_start(&mut reviewed, cx);
+        let Some(editor) = &mut self.extended else {
+            return;
+        };
+        if let Some(Operation::Extended(command)) = reviewed {
+            editor.pending = Some(command);
+            return;
+        }
+        editor.hide_previous = false;
+        editor.clear_after = clear_after;
+        if self.tab == CheckinTab::Transfer {
+            editor.preview = PreviewRead {
+                source: Some(editor.path.read(cx).value().as_str().into()),
+                ..Default::default()
+            };
+            editor.refocus_path = true;
+        }
+    }
+
     fn render_extended_confirmation(
         &mut self,
         window: &mut Window,
@@ -314,30 +346,10 @@ impl CheckinView {
                             },
                         )
                         .primary()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(command) = this
-                                .extended
-                                .as_mut()
-                                .and_then(|editor| editor.pending.take())
-                            {
-                                if let Some(editor) = &mut this.extended {
-                                    editor.hide_previous = false;
-                                    if this.tab == CheckinTab::Transfer {
-                                        editor.preview = PreviewRead {
-                                            source: Some(
-                                                editor.path.read(cx).value().as_str().into(),
-                                            ),
-                                            ..Default::default()
-                                        };
-                                        editor.refocus_path = true;
-                                    }
-                                    editor.clear_after =
-                                        matches!(&command, ExtendedCommand::WafSave { .. });
-                                }
-                                this.start(Operation::Extended(command), cx);
-                            }
-                        })),
-                    false,
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.submit_extended_confirmation(cx)),
+                        ),
+                    self.operation.busy || self.busy,
                     false,
                     cx,
                 ))

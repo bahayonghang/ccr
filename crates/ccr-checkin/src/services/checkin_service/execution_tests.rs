@@ -849,6 +849,211 @@ async fn checkin_and_balance_exchange() {
 }
 
 #[tokio::test]
+async fn unpinned_balance_rejects_an_account_replaced_while_the_request_was_in_flight() {
+    let site = Site::new().await;
+    let client = site.client();
+    let db = site.connection();
+    let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+        let (method, stream) = site.receive().await;
+        assert_eq!(method, "GET");
+        db.execute(
+            "UPDATE checkin_accounts SET api_user='8' WHERE id=?1",
+            [&site.id],
+        )
+        .unwrap();
+        let replacement = checkin_repo::get_account_by_id(&db, &site.id)
+            .unwrap()
+            .unwrap();
+        let identity = AccountIdentity::capture(&replacement, Some(&site.provider));
+        crate::balance_policy::Policy::default()
+            .threshold(&site.id, &identity, "USD", Some(10.))
+            .unwrap()
+            .save(&client.db)
+            .unwrap();
+        reply(stream, r#"{"success":true,"data":{"id":7,"balance":0}}"#).await;
+    });
+    assert!(
+        result.is_err(),
+        "old request must not save a new user's balance"
+    );
+    assert!(
+        checkin_repo::get_latest_balance(&db, &site.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        checkin_repo::get_account_by_id(&db, &site.id)
+            .unwrap()
+            .unwrap()
+            .last_balance_check_at
+            .is_none()
+    );
+    let limits = checkin_repo::balance_policy::limits(&db, Some(&site.id)).unwrap();
+    assert_eq!(limits.len(), 1);
+    assert!(limits[0].since.is_none());
+}
+
+#[tokio::test]
+async fn balance_limits_compare_unrounded_quota_on_both_sides_of_a_cent() {
+    for (quota, threshold, expected, low) in [
+        (499_999, 1., 0.999_998, true),
+        (500_000, 1., 1., false),
+        (1_000, 0.001, 0.002, false),
+        (0, 0.001, 0., true),
+    ] {
+        let site = Site::new().await;
+        let client = site.client();
+        let db = site.connection();
+        let account = checkin_repo::get_account_by_id(&db, &site.id)
+            .unwrap()
+            .unwrap();
+        let identity = AccountIdentity::capture(&account, Some(&site.provider));
+        crate::balance_policy::Policy::default()
+            .threshold(&site.id, &identity, "USD", Some(threshold))
+            .unwrap()
+            .save(&client.db)
+            .unwrap();
+        let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+            let (_, stream) = site.receive().await;
+            let body =
+                serde_json::json!({"success":true,"data":{"id":7,"quota":quota,"used_quota":1}});
+            reply(stream, &body.to_string()).await;
+        });
+        let sample = result.unwrap();
+        let limits = checkin_repo::balance_policy::limits(&db, Some(&site.id)).unwrap();
+        assert_eq!(limits[0].since.is_some(), low, "quota {quota}");
+        assert_eq!(sample.remaining_quota, expected);
+        assert_eq!(sample.used_quota, 0.000_002);
+        assert_eq!(
+            checkin_repo::get_latest_balance(&db, &site.id).unwrap(),
+            Some(sample)
+        );
+    }
+}
+
+#[tokio::test]
+async fn balance_refresh_rolls_back_ignored_or_modified_writes() {
+    let site = Site::new().await;
+    let client = site.client();
+    let db = site.connection();
+    let account = checkin_repo::get_account_by_id(&db, &site.id)
+        .unwrap()
+        .unwrap();
+    let identity = AccountIdentity::capture(&account, Some(&site.provider));
+    crate::balance_policy::Policy::default()
+        .threshold(&site.id, &identity, "USD", Some(10.))
+        .unwrap()
+        .save(&client.db)
+        .unwrap();
+    let previous = BalanceSnapshot::new(site.id.clone(), 12., 1., 11., "USD".into());
+    checkin_repo::insert_balance(&db, &previous).unwrap();
+    let limits = || checkin_repo::balance_policy::limits(&db, Some(&site.id)).unwrap();
+    let expected = limits();
+    for trigger in [
+        "BEFORE INSERT ON checkin_balances BEGIN SELECT RAISE(IGNORE); END",
+        "AFTER INSERT ON checkin_balances BEGIN UPDATE checkin_balances SET remaining_quota=11 WHERE id=NEW.id; END",
+        "AFTER UPDATE ON checkin_accounts BEGIN UPDATE checkin_accounts SET last_balance_check_at=NULL; END",
+        "AFTER UPDATE ON checkin_accounts BEGIN UPDATE checkin_balance_limits SET sample=NULL; END",
+        "AFTER UPDATE ON checkin_accounts BEGIN DELETE FROM checkin_balances; END",
+    ] {
+        db.execute_batch(&format!("CREATE TRIGGER interfere {trigger};"))
+            .unwrap();
+        let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+            let (_, stream) = site.receive().await;
+            reply(stream, r#"{"success":true,"data":{"id":7,"balance":0}}"#).await;
+        });
+        assert!(result.is_err(), "{trigger}");
+        assert_eq!(
+            checkin_repo::get_latest_balance(&db, &site.id)
+                .unwrap()
+                .as_ref(),
+            Some(&previous)
+        );
+        assert_eq!(
+            checkin_repo::get_account_by_id(&db, &site.id)
+                .unwrap()
+                .unwrap()
+                .last_balance_check_at,
+            None
+        );
+        assert!(limits() == expected);
+        db.execute_batch("DROP TRIGGER interfere;").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn balance_limit_rejects_trigger_changes_after_save_and_delete() {
+    let site = Site::new().await;
+    let client = site.client();
+    let db = site.connection();
+    let account = checkin_repo::get_account_by_id(&db, &site.id)
+        .unwrap()
+        .unwrap();
+    let identity = AccountIdentity::capture(&account, Some(&site.provider));
+    let policy = crate::balance_policy::Policy::default();
+    let edit = |unit| {
+        policy
+            .threshold(&site.id, &identity, unit, Some(1.))
+            .unwrap()
+    };
+    edit("USD").save(&client.db).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER tamper AFTER INSERT ON checkin_balance_limits
+        BEGIN UPDATE checkin_balance_limits SET amount=3 WHERE unit=NEW.unit; END;",
+    )
+    .unwrap();
+    assert!(edit("CNY").save(&client.db).is_err());
+    db.execute_batch("DROP TRIGGER tamper;
+        CREATE TRIGGER restore_limit AFTER DELETE ON checkin_balance_limits
+        BEGIN INSERT INTO checkin_balance_limits VALUES(OLD.account_id,OLD.identity,OLD.unit,OLD.amount,NULL,NULL); END;").unwrap();
+    let policy = crate::balance_policy::Policy::read(
+        &db,
+        chrono::Utc::now(),
+        &[account],
+        std::slice::from_ref(&site.provider),
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(
+        policy
+            .threshold(&site.id, &identity, "USD", None)
+            .unwrap()
+            .save(&client.db)
+            .is_err()
+    );
+    let saved = checkin_repo::balance_policy::limits(&db, Some(&site.id)).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].amount, 1.);
+}
+
+#[tokio::test]
+async fn invalid_balance_units_preserve_the_api_error_code_and_last_sample() {
+    let site = Site::new().await;
+    let client = site.client();
+    let db = site.connection();
+    let saved = BalanceSnapshot::new(site.id.clone(), 12., 2., 10., "USD".into());
+    checkin_repo::insert_balance(&db, &saved).unwrap();
+    for body in [
+        r#"{"success":true,"data":{"id":7,"balance":0,"currency":"WAF"}}"#,
+        r#"{"success":true,"currency":"USD","data":{"id":7,"balance":0,"currency":"CNY"}}"#,
+        r#"{"success":true,"data":{"id":7,"quota":0,"used_quota":1,"currency":"CNY"}}"#,
+    ] {
+        let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+            let (_, stream) = site.receive().await;
+            reply(stream, body).await;
+        });
+        assert_eq!(result.unwrap_err().error_code(), "api_error");
+        assert_eq!(
+            checkin_repo::get_latest_balance(&db, &site.id)
+                .unwrap()
+                .unwrap()
+                .id,
+            saved.id
+        );
+    }
+}
+
+#[tokio::test]
 async fn missing_balance_error_never_echoes_provider_field_names() {
     let site = Site::new().await;
     let client = site.client();

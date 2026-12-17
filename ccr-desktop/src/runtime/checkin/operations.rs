@@ -5,6 +5,7 @@ mod credentials;
 mod crypto_guard;
 mod human;
 mod jobs;
+mod sampling;
 #[path = "transfer.rs"]
 mod transfer;
 pub use credentials::{AccountCredentials, Enrollment};
@@ -39,6 +40,9 @@ pub enum Operation {
     ),
     Manage,
     Job(AccountJob),
+    BalancePolicy(ccr_checkin::balance_policy::ThresholdEdit),
+    BalancePlan(ccr_checkin::balance_policy::ScheduleEdit),
+    AdvanceBalancePlan(ccr_checkin::balance_policy::Plan),
     Extended(ExtendedCommand),
     AddBuiltin(String),
     AddProvider(CreateProviderRequest),
@@ -76,6 +80,7 @@ pub enum OperationError {
     VerificationCookies,
     CdkConfiguration,
     DuplicateProvider,
+    BalanceUnit(ccr_checkin::BalanceUnitError),
     Network,
     ProviderResponse,
     Challenge,
@@ -131,6 +136,8 @@ pub enum Outcome {
     Deleted,
     Checked(CheckinStatus),
     BalanceUpdated,
+    BalanceRecent,
+    NoBalanceTargets,
 }
 
 #[derive(Clone)]
@@ -149,7 +156,10 @@ pub struct ManagementSnapshot {
 pub struct OperationState {
     observations: std::collections::HashMap<String, (EnrollmentTarget, ProviderCapabilities)>,
     pub busy: bool,
+    background: bool,
+    pub foreground_revision: u64,
     pub last_job: Option<Arc<JobReport>>,
+    pub background_job: Option<Arc<JobReport>>,
     pub environment: Option<EnvironmentId>,
     pub result: Option<Result<Outcome, OperationError>>,
     pub created_account: Option<String>,
@@ -158,6 +168,27 @@ pub struct OperationState {
     pub extended: Option<Arc<ExtendedReport>>,
 }
 impl OperationState {
+    fn store_job(&mut self, report: JobReport) {
+        let slot = if self.background {
+            &mut self.background_job
+        } else {
+            &mut self.last_job
+        };
+        *slot = Some(Arc::new(report));
+    }
+
+    pub(crate) fn foreground_busy(&self) -> bool {
+        self.busy && !self.background
+    }
+
+    pub(crate) fn background_job_running(&self) -> bool {
+        self.background
+            && self
+                .background_job
+                .as_ref()
+                .is_some_and(|report| report.counts().completed < report.items.len())
+    }
+
     /// Observations only apply to the exact provider revision used for the request.
     pub fn provider_status(&self, target: &EnrollmentTarget) -> ProviderCapabilities {
         self.observations
@@ -167,9 +198,12 @@ impl OperationState {
     }
 }
 pub struct CheckinOperations {
+    plan_changes: watch::Sender<()>,
     state: Mutex<OperationState>,
     updates: watch::Sender<Arc<OperationState>>,
     storage: Mutex<Option<Storage>>,
+    #[cfg(test)]
+    balance_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     #[cfg(any(test, feature = "native-checkin-fixture"))]
     loopback_fixture: bool,
     #[cfg(test)]
@@ -178,9 +212,12 @@ pub struct CheckinOperations {
 impl Default for CheckinOperations {
     fn default() -> Self {
         Self {
+            plan_changes: watch::channel(()).0,
             state: Mutex::new(OperationState::default()),
             updates: watch::channel(Arc::new(OperationState::default())).0,
             storage: Mutex::new(None),
+            #[cfg(test)]
+            balance_at: Mutex::new(None),
             #[cfg(any(test, feature = "native-checkin-fixture"))]
             loopback_fixture: false,
             #[cfg(test)]
@@ -267,6 +304,32 @@ fn reject_links(path: &Path) -> Result<(), OperationError> {
     Ok(())
 }
 impl CheckinOperations {
+    fn balance_now(&self) -> chrono::DateTime<chrono::Utc> {
+        #[cfg(test)]
+        if let Some(at) = *self
+            .balance_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return at;
+        }
+        chrono::Utc::now()
+    }
+
+    fn balance_recent(
+        &self,
+        account: &CheckinAccount,
+        provider: &CheckinProvider,
+    ) -> Result<bool, OperationError> {
+        if !account.enabled || !provider.enabled {
+            return Err(OperationError::ProviderUnavailable);
+        }
+        Ok(ccr_checkin::balance_policy::recent(
+            account.last_balance_check_at,
+            self.balance_now(),
+        ))
+    }
+
     fn invalidate_verification(&self, id: &str) {
         if let Ok(mut state) = self.state.lock()
             && let Some((target, caps)) = state.observations.get_mut(id)
@@ -302,10 +365,10 @@ impl CheckinOperations {
         action: ProviderAction,
         result: Result<bool, &ccr_checkin::CheckinServiceError>,
     ) {
-        use ccr_checkin::CheckinServiceError::{Api, Network, ProviderResponse};
+        use ccr_checkin::CheckinServiceError::{Api, BalanceUnit, Network, ProviderResponse};
         match result {
             Ok(verified) => self.observe_provider(target, action, verified),
-            Err(Network(_) | Api(_) | ProviderResponse { .. }) => {
+            Err(Network(_) | Api(_) | BalanceUnit(_) | ProviderResponse { .. }) => {
                 self.observe_provider(target, action, false)
             }
             // 密钥、数据库和本地配置均不能证明站点是否可用。
@@ -387,7 +450,10 @@ impl CheckinOperations {
                 Err(error) => (Err(error), None),
             };
         }
-        let account_job = matches!(operation, Operation::Job(_));
+        let account_job = matches!(
+            operation,
+            Operation::Job(_) | Operation::AdvanceBalancePlan(_)
+        );
         let exporting = matches!(
             operation,
             Operation::Extended(ExtendedCommand::Export(_) | ExtendedCommand::ExportStats(_))
@@ -420,10 +486,14 @@ impl CheckinOperations {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.busy = false;
-        state.result = Some(result);
-        if snapshot.is_some() {
-            state.snapshot = snapshot;
+        if !state.background {
+            state.foreground_revision += 1;
+            state.result = Some(result);
+            if snapshot.is_some() {
+                state.snapshot = snapshot;
+            }
         }
+        state.background = false;
         self.updates.send_replace(Arc::new(state.clone()));
     }
 }
@@ -458,46 +528,77 @@ impl Services {
         key: RequestKey,
         operation: Operation,
     ) -> Result<(), OperationError> {
+        self.try_start_checkin(key, &mut Some(operation))
+    }
+
+    /// Take the reviewed operation only once the worker accepts it.
+    pub(crate) fn try_start_checkin(
+        &self,
+        key: RequestKey,
+        operation: &mut Option<Operation>,
+    ) -> Result<(), OperationError> {
+        self.submit_checkin(key, operation, false).map(drop)
+    }
+
+    /// Wait for this background job's own terminal, even if another job starts immediately.
+    pub(crate) async fn run_background_checkin(
+        &self,
+        key: RequestKey,
+        operation: Operation,
+    ) -> Result<Outcome, OperationError> {
+        if !matches!(
+            operation,
+            Operation::Job(_) | Operation::AdvanceBalancePlan(_)
+        ) {
+            return Err(OperationError::Invalid);
+        }
+        let task = self.submit_checkin(key, &mut Some(operation), true)?;
+        sampling::terminal(task).await
+    }
+
+    pub(crate) async fn wait_checkin_idle(&self) -> Result<(), OperationError> {
+        let mut changes = self.observe_checkin();
+        while changes.borrow_and_update().busy {
+            changes
+                .changed()
+                .await
+                .map_err(|_| OperationError::Interrupted)?;
+        }
+        Ok(())
+    }
+
+    fn submit_checkin(
+        &self,
+        key: RequestKey,
+        operation: &mut Option<Operation>,
+        background: bool,
+    ) -> Result<TaskSubscription<Outcome, OperationError>, OperationError> {
         if EnvironmentPolicy::Independent
             .admit(&key.environment)
             .is_err()
         {
             return Err(OperationError::Unsupported);
         }
-        let owner = self.checkin_operations.clone();
-        {
-            let mut state = owner.state.lock().map_err(|_| OperationError::Storage)?;
-            if state.busy {
-                return Err(OperationError::Busy);
-            }
-            if matches!(
-                operation,
-                Operation::Extended(
-                    ExtendedCommand::Import { .. }
-                        | ExtendedCommand::Restore(_)
-                        | ExtendedCommand::Export(_)
-                        | ExtendedCommand::ExportStats(_)
-                )
-            ) {
-                state.snapshot = None;
-            }
-            state.busy = true;
-            state.result = None;
-            state.created_account = None;
-            state.created_identity = None;
-            state.extended = None;
-            state.environment = Some(key.environment.clone());
-            owner.updates.send_replace(Arc::new(state.clone()));
+        let owner = &self.checkin_operations;
+        let mut state = owner.state.lock().map_err(|_| OperationError::Storage)?;
+        if state.busy {
+            return Err(OperationError::Busy);
         }
-        let pending = Pending {
-            owner: owner.clone(),
-            finished: false,
-        };
+        // 界面收到的忙碌状态可能落后。执行器接纳前不移交确认内容，也不复制其中的凭据。
+        let (send, receive) = std::sync::mpsc::sync_channel::<(Pending, Operation)>(1);
+        let environment = key.environment.clone();
         let source = self.source.clone();
         let monitoring = self.monitoring.clone();
-        self.executor
-            .job(key, move |_, _| {
-                let mut pending = pending;
+        let task = self
+            .executor
+            .job(key, move |cancel, _| {
+                let Ok((mut pending, mut operation)) = receive.recv() else {
+                    return Completion::Cancelled;
+                };
+                let owner = &pending.owner;
+                if let Operation::Job(job) = &mut operation {
+                    job.stop = cancel;
+                }
                 let (outcome, snapshot) = owner.run_operation(&source, operation);
                 monitoring.terminal(
                     &source,
@@ -516,8 +617,44 @@ impl Services {
                     Err(error) => Completion::Failed(error),
                 }
             })
-            .map(|_| ())
-            .map_err(|_| OperationError::Interrupted)
+            .map_err(|_| OperationError::Interrupted)?;
+        let accepted = operation.take().ok_or(OperationError::Invalid)?;
+        let invalidate = matches!(
+            accepted,
+            Operation::Extended(
+                ExtendedCommand::Import { .. }
+                    | ExtendedCommand::Restore(_)
+                    | ExtendedCommand::Export(_)
+                    | ExtendedCommand::ExportStats(_)
+            )
+        );
+        let pending = Pending {
+            owner: owner.clone(),
+            finished: false,
+        };
+        // 单次有缓冲投递不等待工作线程。投递失败时尚未发布忙碌，无需生成中断回执。
+        if let Err(std::sync::mpsc::SendError((mut pending, rejected))) =
+            send.send((pending, accepted))
+        {
+            pending.finished = true;
+            *operation = Some(rejected);
+            return Err(OperationError::Interrupted);
+        }
+        if invalidate {
+            state.snapshot = None;
+        }
+        state.busy = true;
+        state.background = background;
+        // 定时任务只占用执行权，不清除尚未被前台消费的开户、签到或导入回执。
+        if !background {
+            state.result = None;
+            state.created_account = None;
+            state.created_identity = None;
+            state.extended = None;
+            state.environment = Some(environment);
+        }
+        owner.updates.send_replace(Arc::new(state.clone()));
+        Ok(task)
     }
 }
 /// Check creation against the existing local database before opening a writer.
@@ -616,6 +753,7 @@ fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
         ProviderResponse {
             code: "api_error", ..
         } => return OperationError::ProviderResponse,
+        BalanceUnit(issue) => return OperationError::BalanceUnit(*issue),
         _ => {}
     }
     match error.error_code() {
@@ -632,14 +770,10 @@ fn service_for_account(
     storage: &Storage,
     source: &ConfigSource,
     owner: &CheckinOperations,
-    id: &str,
+    account: &CheckinAccount,
+    provider: CheckinProvider,
 ) -> Result<(CheckinService, EnrollmentTarget), OperationError> {
-    let (account, provider) = network_target(storage, source, id)?;
-    // 仅传 ID 的旧调用没有绑定已核对的身份，不允许其发送令牌。
-    if ccr_checkin::access::uses_token(&account) {
-        return Err(OperationError::TargetsChanged);
-    }
-    let identity = AccountIdentity::capture(&account, Some(&provider));
+    let identity = AccountIdentity::capture(account, Some(&provider));
     let target = EnrollmentTarget::capture(&provider);
     Ok((
         service_for_provider(storage, source, owner, provider)?.with_account_identity(identity),
@@ -816,13 +950,29 @@ async fn execute(
             Outcome::Saved
         }
         Operation::Manage => Outcome::Loaded,
-        Operation::Job(job) => {
+        Operation::BalancePolicy(edit) => {
+            edit.save(&storage.db)?;
+            Outcome::Saved
+        }
+        Operation::BalancePlan(edit) => {
+            edit.save(&storage.db, owner.balance_now())?;
+            owner.plan_changes.send_replace(());
+            Outcome::Saved
+        }
+        Operation::AdvanceBalancePlan(due) => {
+            due.claim(&storage.db, owner.balance_now())?;
+            Outcome::NoBalanceTargets
+        }
+        Operation::Job(mut job) => {
+            if let Some(due) = &job.periodic {
+                job.periodic = Some(due.claim(&storage.db, owner.balance_now())?);
+            }
             let report = jobs::run_job(storage, source, owner, job).await;
             owner
                 .state
                 .lock()
                 .map_err(|_| OperationError::Storage)?
-                .last_job = Some(Arc::new(report));
+                .store_job(report);
             Outcome::JobFinished
         }
         Operation::Extended(command) => {
@@ -907,7 +1057,16 @@ async fn execute(
                 Operation::Balance(id) => (id, false),
                 _ => return Err(OperationError::Invalid),
             };
-            let (service, target) = service_for_account(storage, source, owner, &id)?;
+            let (account, provider) = network_target(storage, source, &id)?;
+            // 仅传 ID 的旧调用没有绑定已核对的身份，不允许其发送令牌。
+            if ccr_checkin::access::uses_token(&account) {
+                return Err(OperationError::TargetsChanged);
+            }
+            if !checkin && owner.balance_recent(&account, &provider)? {
+                return Ok(Outcome::BalanceRecent);
+            }
+            let (service, target) =
+                service_for_account(storage, source, owner, &account, provider)?;
             if checkin {
                 let result = service.checkin(&id).await.map_err(service_error)?;
                 match result.error_code.as_deref() {

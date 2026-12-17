@@ -29,6 +29,59 @@ fn legacy(root: &Path) -> String {
 }
 
 #[test]
+fn deleting_next_account_protects_balance_limits_added_or_changed_after_backup() {
+    for existing in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        legacy(root.path());
+        let source = source(root.path());
+        let storage = CheckinOperations::default().storage(&source).unwrap();
+        let manager = storage.accounts();
+        let other = Connection::open(root.path().join("checkin.db")).unwrap();
+        for id in ["b", "c"] {
+            let mut row = manager.get("a").unwrap();
+            row.id = id.into();
+            checkin_repo::insert_account(&other, &row).unwrap();
+        }
+        let change = |amount| {
+            let CheckinSnapshot::Accounts(data) = read_source(&source).unwrap() else {
+                panic!()
+            };
+            let row = data.accounts.iter().find(|a| a.id == "b").unwrap();
+            data.balance_policy
+                .as_ref()
+                .unwrap()
+                .threshold("b", &row.version.identity, "USD", Some(amount))
+                .unwrap()
+                .save(&storage.db)
+                .unwrap();
+        };
+        if existing {
+            change(1.);
+        }
+        let CheckinSnapshot::Accounts(data) = read_source(&source).unwrap() else {
+            panic!()
+        };
+        let mut batch = manager.reviewed_batch(AccountChange::Delete);
+        let mut delete = |id: &str| {
+            let target = data.accounts.iter().find(|r| r.id == id).unwrap();
+            batch.apply(id, &target.version)
+        };
+        delete("a").unwrap();
+        change(2.);
+        assert!(
+            matches!(delete("b"), Err(AccountError::Changed)),
+            "existing = {existing}"
+        );
+        assert!(manager.get("b").is_ok());
+        assert_eq!(
+            checkin_repo::balance_policy::limits(&other, Some("b")).unwrap()[0].amount,
+            2.
+        );
+        delete("c").unwrap();
+    }
+}
+
+#[test]
 fn deleting_next_account_refuses_history_not_in_the_verified_backup() {
     let root = tempfile::tempdir().unwrap();
     legacy(root.path());

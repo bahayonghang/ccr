@@ -167,8 +167,8 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
         ),
         OperationError::Busy => text(
             cx,
-            "A check-in operation is already running.",
-            "签到操作正在运行。",
+            "Another check-in task was running. This action was not submitted. Try again when it finishes.",
+            "其他签到任务正在运行，本次操作未提交。请在任务结束后重试。",
         ),
         OperationError::Unsupported => text(
             cx,
@@ -220,6 +220,23 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             "No check-in was submitted. Try again later.",
             "暂时无法查询，尚未提交签到，请稍后重试。",
         ),
+        OperationError::BalanceUnit(issue) => match issue {
+            ccr_checkin::BalanceUnitError::Unrecognized => text(
+                cx,
+                "Unknown balance unit. Balance unchanged.",
+                "无法识别余额单位，余额未更新。",
+            ),
+            ccr_checkin::BalanceUnitError::Conflicting => text(
+                cx,
+                "Conflicting balance units. Balance unchanged.",
+                "响应中的余额单位不一致，余额未更新。",
+            ),
+            ccr_checkin::BalanceUnitError::Conversion => text(
+                cx,
+                "Unsupported quota conversion. Balance unchanged.",
+                "不支持该额度单位的换算，余额未更新。",
+            ),
+        },
         OperationError::Network => text(
             cx,
             "Provider request failed. Check connectivity and credentials.",
@@ -269,19 +286,36 @@ impl CheckinView {
         }
         let mut updates = self.services.observe_checkin();
         self.operation = updates.borrow_and_update().clone();
+        if self.operation.background_job_running() {
+            self.job_panel.select_report(true);
+        }
+        let mut consumed = self.operation.foreground_revision;
         self.observation = Some(cx.spawn(async move |weak, cx| {
             while updates.changed().await.is_ok() {
                 let state = updates.borrow_and_update().clone();
                 if weak
                     .update(cx, |this, cx| {
-                        let refresh = !state.busy && state.result.is_some();
-                        this.record_first_checkin(&state);
-                        if this.enrolling() {
-                            this.finish_enrollment(&state);
-                        } else if this.directory.pending.is_none()
-                            && matches!(state.result, Some(Ok(Outcome::Saved | Outcome::Deleted)))
+                        let refresh = !state.busy;
+                        // 每轮只自动切换一次，后续进度不能打断用户查阅另一份回执。
+                        if state.background_job_running()
+                            && !this.operation.background_job_running()
                         {
-                            this.close_editor();
+                            this.job_panel.select_report(true);
+                        }
+                        // watch 可合并多次更新。只消费一次前台回执，后台进度不能重复关闭编辑器。
+                        if consumed != state.foreground_revision {
+                            consumed = state.foreground_revision;
+                            this.record_first_checkin(&state);
+                            if this.enrolling() {
+                                this.finish_enrollment(&state);
+                            } else if this.directory.pending.is_none()
+                                && matches!(
+                                    state.result,
+                                    Some(Ok(Outcome::Saved | Outcome::Deleted))
+                                )
+                            {
+                                this.close_editor();
+                            }
                         }
                         this.operation = state;
                         if refresh {
@@ -298,40 +332,52 @@ impl CheckinView {
             }
         }));
     }
-    pub(super) fn start(&mut self, operation: Operation, cx: &mut Context<Self>) {
-        if self.operation.busy {
-            return;
-        }
+    pub(super) fn start(&mut self, operation: Operation, cx: &mut Context<Self>) -> bool {
+        self.try_start(&mut Some(operation), cx)
+    }
+
+    pub(super) fn try_start(
+        &mut self,
+        operation: &mut Option<Operation>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.observe(cx);
-        self.confirmation = None;
-        self.generation += 1;
+        let generation = self.generation + 1;
         let key = RequestKey {
             environment: EnvironmentId::Local("application".into()),
             platform: Platform::Claude,
-            generation: self.generation,
-            request_id: self.generation,
+            generation,
+            request_id: generation,
         };
-        let is_job = matches!(operation, Operation::Job(_));
+        let is_job = matches!(operation, Some(Operation::Job(_)));
+        let admission = if self.operation.busy {
+            Err(OperationError::Busy)
+        } else {
+            self.services.try_start_checkin(key, operation)
+        };
+        // 未受理的点击没有前台回执，提示须独立于后台完成后的自动重读。
+        if let Err(error) = admission {
+            self.admission_error = Some(error);
+            cx.notify();
+            return false;
+        }
+        self.admission_error = None;
+        self.generation = generation;
+        self.confirmation = None;
         self.detail_operation = self
             .selected
             .as_deref()
             .and_then(|id| self.rows().iter().find(|row| row.id == id))
             .and_then(|row| Some((row.record_target()?, row.into())));
-        if let Err(value) = self.services.start_checkin(key, operation) {
-            let mut state = (*self.operation).clone();
-            state.result = Some(Err(value));
-            state.extended = None;
-            self.operation = Arc::new(state);
-        } else {
-            if is_job {
-                self.job_tab = self.tab;
-                self.job_panel = Default::default();
-                self.scroll.set_offset(Default::default());
-                self.focus_control("job-toggle");
-            }
-            self.operation = self.services.checkin_operation_state();
+        if is_job {
+            self.job_tab = self.tab;
+            self.job_panel = Default::default();
+            self.scroll.set_offset(Default::default());
+            self.focus_control("job-toggle");
         }
+        self.operation = self.services.checkin_operation_state();
         cx.notify();
+        true
     }
     pub(super) fn edit(&mut self, kind: EditorKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.operation.busy {
@@ -630,6 +676,16 @@ impl CheckinView {
                 Ok(Outcome::Saved) => text(cx, "Check-in settings saved.", "签到设置已保存。"),
                 Ok(Outcome::Deleted) => text(cx, "Deleted.", "已删除。"),
                 Ok(Outcome::Checked(value)) => status(cx, value),
+                Ok(Outcome::NoBalanceTargets) => text(
+                    cx,
+                    "No eligible accounts for this cycle. Review your balance refresh settings.",
+                    "本轮无可刷新的账户，请核对定期刷新范围。",
+                ),
+                Ok(Outcome::BalanceRecent) => text(
+                    cx,
+                    "Refreshed in the last 30 seconds. Skipped.",
+                    "30 秒内已刷新，已跳过。",
+                ),
                 Ok(Outcome::BalanceUpdated) => {
                     text(cx, "Balance refreshed and stored.", "余额已刷新并保存。")
                 }
@@ -866,7 +922,7 @@ impl CheckinView {
                 .id("checkin-editor")
                 .test_support()
                 .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" && !this.operation.busy {
+                    if event.keystroke.key == "escape" && !this.operation.foreground_busy() {
                         this.close_editor();
                         cx.stop_propagation();
                         cx.notify();
@@ -1068,7 +1124,7 @@ impl CheckinView {
                                     this.close_editor();
                                     cx.notify();
                                 })),
-                            self.operation.busy,
+                            self.operation.foreground_busy(),
                             false,
                             cx,
                         )),
