@@ -1,5 +1,7 @@
 //! Native dialogs select paths only. Confirmation is separate from selection and preview.
 use super::*;
+use ccr_app::runtime::{AdmissionError, TaskSubscription};
+use std::path::PathBuf;
 
 impl CheckinView {
     pub(super) fn cancel_tools(&mut self) {
@@ -87,16 +89,42 @@ impl CheckinView {
         cx.notify();
     }
 
+    pub(super) fn preview_import(&mut self, cx: &mut Context<Self>) {
+        self.read_transfer(cx, Services::checkin_import_preview, |this, session, _| {
+            if let Some(editor) = &mut this.extended {
+                editor.preview.session = Some(session);
+            }
+        });
+    }
+
     pub(super) fn review_backup(&mut self, cx: &mut Context<Self>) {
+        self.read_transfer(
+            cx,
+            |services, key, _| services.checkin_backup_preview(key),
+            |this, point, cx| this.propose_extended(ExtendedCommand::Restore(point), cx),
+        );
+    }
+
+    fn read_transfer<T: 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        read: impl FnOnce(
+            &Services,
+            RequestKey,
+            PathBuf,
+        ) -> Result<TaskSubscription<Arc<T>, OperationError>, AdmissionError>,
+        accept: impl FnOnce(&mut Self, Arc<T>, &mut Context<Self>) + 'static,
+    ) {
         let Some(editor) = &mut self.extended else {
             return;
         };
         self.generation += 1;
         let request = self.generation;
         editor.hide_previous = true;
+        let path = PathBuf::from(editor.path.read(cx).value().as_str());
         editor.preview = PreviewRead {
             request: Some(request),
-            source: Some(editor.path.read(cx).value().as_str().into()),
+            source: Some(path.clone()),
             ..Default::default()
         };
         let key = RequestKey {
@@ -105,7 +133,7 @@ impl CheckinView {
             generation: request,
             request_id: request,
         };
-        match self.services.checkin_backup_preview(key) {
+        match read(&self.services, key, path) {
             Ok(mut subscription) => {
                 editor.preview.task = Some(cx.spawn(async move |weak, cx| {
                     while let Some(event) = subscription.next().await {
@@ -119,12 +147,7 @@ impl CheckinView {
                                 }
                                 editor.preview.request = None;
                                 match result.as_ref() {
-                                    Completion::Success(point) => {
-                                        this.propose_extended(
-                                            ExtendedCommand::Restore(point.clone()),
-                                            cx,
-                                        );
-                                    }
+                                    Completion::Success(value) => accept(this, value.clone(), cx),
                                     Completion::Failed(error)
                                     | Completion::CleanupFailed(error) => {
                                         editor.preview.error = Some(*error)

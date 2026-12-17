@@ -753,63 +753,6 @@ impl CheckinView {
         children
     }
 
-    fn preview_import(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.extended else {
-            return;
-        };
-        self.generation += 1;
-        let request = self.generation;
-        let key = RequestKey {
-            environment: EnvironmentId::Local("application".into()),
-            platform: Platform::Claude,
-            generation: request,
-            request_id: request,
-        };
-        let path = std::path::PathBuf::from(editor.path.read(cx).value().as_str());
-        editor.hide_previous = true;
-        editor.preview = PreviewRead {
-            request: Some(request),
-            source: Some(path.clone()),
-            ..Default::default()
-        };
-        match self.services.checkin_import_preview(key, path) {
-            Ok(mut subscription) => {
-                editor.preview.task = Some(cx.spawn(async move |weak, cx| {
-                    while let Some(event) = subscription.next().await {
-                        if let TaskEvent::Terminal(result) = event {
-                            let _ = weak.update(cx, |this, cx| {
-                                let Some(editor) = &mut this.extended else {
-                                    return;
-                                };
-                                if editor.preview.request != Some(request) {
-                                    return;
-                                }
-                                editor.preview.request = None;
-                                match result.as_ref() {
-                                    Completion::Success(session) => {
-                                        editor.preview.session = Some(session.clone())
-                                    }
-                                    Completion::Failed(error)
-                                    | Completion::CleanupFailed(error) => {
-                                        editor.preview.error = Some(*error)
-                                    }
-                                    _ => editor.preview.error = Some(OperationError::Interrupted),
-                                }
-                                cx.notify();
-                            });
-                            break;
-                        }
-                    }
-                }));
-            }
-            Err(_) => {
-                editor.preview.request = None;
-                editor.preview.error = Some(OperationError::Interrupted);
-            }
-        }
-        cx.notify();
-    }
-
     fn render_transfer_controls(&self, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
         let Some(editor) = &self.extended else {
