@@ -213,6 +213,124 @@ fn token_client(site: &Site) -> (CheckinService, String) {
     (client, account.id)
 }
 
+fn conflicting_replies(body: &str) -> Vec<String> {
+    ["", "data", "stats"]
+        .into_iter()
+        .map(|layer| {
+            let mut json: serde_json::Value = serde_json::from_str(body).unwrap();
+            match layer {
+                "" => json["message"] = "权限不足".into(),
+                "data" => json["data"]["msg"] = "Permission denied".into(),
+                _ => json["data"]["stats"]["message"] = "权限不足".into(),
+            }
+            json.to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn new_api_preflight_refusals_are_not_retryable_or_waived_by_other_fields() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    for (body, code) in [
+        (
+            "503 Unavailable\n{\"data\":{\"stats\":{\"message\":\"Turnstile令牌为空\"}}}",
+            "cf_blocked",
+        ),
+        ("503 Unavailable\nTurnstile check failed", "cf_blocked"),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile challenge passed. Permission denied.\"}",
+            "api_error",
+        ),
+        (
+            "503 Unavailable\n{\"code\":\"ACCESS_TOKEN_EXPIRED\"}",
+            "token_invalid",
+        ),
+        ("503 Unavailable\n{}", "temporary"),
+    ] {
+        for responses in [vec![(ME.0, body)], vec![ME, (WALLET.0, body)]] {
+            let result = site
+                .exchange(client.checkin(&id), &responses)
+                .await
+                .unwrap();
+            assert_eq!(result.error_code.as_deref(), Some(code));
+            assert_eq!(result.retryable(), code == "temporary");
+        }
+    }
+    let profile = r#"{"success":true,"message":"Turnstile challenge passed. No further action required.","data":{"id":7,"nickname":"权限不足"}}"#;
+    let status = r#"{"success":true,"data":{"enabled":true,"stats":{"message":"不需要人机验证","checked_in_today":false}}}"#;
+    let receipt = r#"{"success":true,"data":{"checkin_date":"2099-12-17","quota_awarded":50,"stats":{"message":"No Turnstile challenge required"}}}"#;
+    let result = site
+        .exchange(
+            client.checkin(&id),
+            &[(ME.0, profile), (WALLET.0, status), (SUBMIT, receipt)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status, CheckinStatus::Success);
+    assert!(result.reward.is_some());
+}
+
+#[tokio::test]
+async fn new_api_contradictions_cannot_verify_a_profile_or_save_a_balance() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let draft = token_request(&site);
+    for profile in
+        conflicting_replies(r#"{"success":true,"data":{"id":7,"quota":100,"used_quota":22}}"#)
+    {
+        let replies = [(ME.0, profile.as_str())];
+        let verified = site
+            .exchange(client.test_token_enrollment(&draft.token, "7"), &replies)
+            .await;
+        let balance = site.exchange(client.query_balance(&id), &replies).await;
+        assert!(verified.is_err());
+        assert!(balance.is_err());
+        assert!(client.get_latest_balance(&id).unwrap().is_none());
+        let result = site.exchange(client.checkin(&id), &replies).await.unwrap();
+        assert_eq!(result.status, CheckinStatus::Failed);
+    }
+}
+
+#[tokio::test]
+async fn new_api_contradictions_cannot_authorize_submission() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    for status in conflicting_replies(WALLET.1) {
+        let result = site
+            .exchange(client.checkin(&id), &[ME, (WALLET.0, &status)])
+            .await
+            .unwrap();
+        assert_eq!(result.status, CheckinStatus::Failed);
+        assert!(result.reward.is_none());
+    }
+}
+
+#[tokio::test]
+async fn new_api_contradictions_cannot_award_or_clear_a_pending_submission() {
+    for receipt in conflicting_replies(SIGNED_TOKEN) {
+        let site = Site::new().await;
+        let (client, id) = token_client(&site);
+        let pending = site
+            .exchange(
+                client.checkin(&id),
+                &[ME, WALLET, (SUBMIT, &receipt), ME, WALLET],
+            )
+            .await
+            .unwrap();
+        assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
+        assert!(pending.reward.is_none());
+        for status in conflicting_replies(&WALLET.1.replace("false", "true")) {
+            let result = site
+                .exchange(client.checkin(&id), &[ME, (WALLET.0, &status)])
+                .await
+                .unwrap();
+            assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+            assert!(result.reward.is_none());
+        }
+    }
+}
+
 #[tokio::test]
 async fn new_api_mismatched_status_does_not_authorize_submission() {
     let site = Site::new().await;
