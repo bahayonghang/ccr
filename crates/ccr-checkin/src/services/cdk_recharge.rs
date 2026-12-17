@@ -61,9 +61,13 @@ pub async fn execute(
     account_id: &str,
     code: &Secret,
 ) -> Result<Value, String> {
-    execute_checked(checkin_dir, db, client, account_id, code, |_| true)
+    let mut result = execute_checked(checkin_dir, db, client, account_id, code, |_| true)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if let Some(fields) = result.as_object_mut() {
+        fields.remove("spin_attempted");
+    }
+    Ok(result)
 }
 
 /// Retain local key and credential errors for the native recovery UI.
@@ -177,7 +181,7 @@ pub async fn execute_checked(
         );
     }
     let result = CdkService::new(None)
-        .fetch_and_topup(
+        .fetch_observed(
             &config.cdk_type,
             &extra,
             topup.as_deref(),
@@ -194,6 +198,7 @@ pub fn redemption_observation(result: &Value) -> Option<bool> {
     if confirmed_redemption(result) {
         Some(true)
     } else if result["response"].is_string()
+        || result["spin_attempted"] == true
         || result["failed_codes"]
             .as_array()
             .is_some_and(|failed| !failed.is_empty())
