@@ -155,6 +155,18 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
         } else {
             std::fs::remove_file(&key).unwrap();
         }
+        let assert_key_unchanged = || {
+            if wrong {
+                assert_eq!(
+                    std::fs::read(&key).unwrap(),
+                    b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                );
+            } else if malformed {
+                assert_eq!(std::fs::read(&key).unwrap(), b"damaged-controlled-key");
+            } else {
+                assert!(!key.exists());
+            }
+        };
         let export = root.path().join(if malformed {
             "malformed-export.json"
         } else {
@@ -202,16 +214,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                 encrypted
             );
             assert_eq!(storage.accounts().load_all().unwrap().len(), 1);
-            if wrong {
-                assert_eq!(
-                    std::fs::read(&key).unwrap(),
-                    b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-                );
-            } else if malformed {
-                assert_eq!(std::fs::read(&key).unwrap(), b"damaged-controlled-key");
-            } else {
-                assert!(!key.exists());
-            }
+            assert_key_unchanged();
             assert!(!export.exists());
             assert!(!storage.crypto.join("backups").exists());
         }
@@ -278,16 +281,7 @@ fn missing_or_malformed_existing_keys_block_native_mutation_transfer_and_request
                 .cookies_json_encrypted,
             encrypted
         );
-        if wrong {
-            assert_eq!(
-                std::fs::read(&key).unwrap(),
-                b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-            );
-        } else if malformed {
-            assert_eq!(std::fs::read(&key).unwrap(), b"damaged-controlled-key");
-        } else {
-            assert!(!key.exists());
-        }
+        assert_key_unchanged();
         std::fs::write(&key, &original_key).unwrap();
     }
     // The native key guard must not bypass the original reviewed DB revision.

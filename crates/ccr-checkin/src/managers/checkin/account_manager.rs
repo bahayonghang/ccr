@@ -30,6 +30,8 @@ pub enum AccountError {
     Database(#[from] DbError),
     #[error("Encryption error: {0}")]
     CryptoError(String),
+    #[error("Cannot save device key. Check free space and directory permissions.")]
+    KeyStorage,
 }
 
 pub type Result<T> = std::result::Result<T, AccountError>;
@@ -172,10 +174,13 @@ impl AccountManager {
         Ok(Self::build_account_info(account, cookies_masked))
     }
 
-    /// Build the saved response from the committed row even if the device key is offline.
+    /// Build a masked save receipt without returning CDK or OAuth configuration.
     pub fn saved_info(&self, account: &CheckinAccount) -> AccountInfo {
-        self.masked_info(account)
-            .unwrap_or_else(|_| Self::to_account_info(account))
+        let mut receipt = self
+            .masked_info(account)
+            .unwrap_or_else(|_| Self::to_account_info(account));
+        receipt.extra_config = "{}".into();
+        receipt
     }
 
     /// 生成 Cookies 的掩码展示串（如 "session=sess...alue; token=****"）
@@ -225,8 +230,11 @@ impl AccountManager {
             }
             let existing = checkin_repo::get_all_accounts(tx)?;
             let crypto = if existing.is_empty() {
-                CryptoManager::new(&self.checkin_dir)
-                    .map_err(|e| AccountError::CryptoError(e.to_string()))?
+                CryptoManager::new(&self.checkin_dir).map_err(|error| match error {
+                    crate::CryptoError::DirectoryError(_)
+                    | crate::CryptoError::KeyWriteError(_) => AccountError::KeyStorage,
+                    _ => AccountError::CryptoError(error.to_string()),
+                })?
             } else {
                 verified_key(&self.checkin_dir, &existing)?
             };
@@ -786,11 +794,15 @@ mod tests {
     #[test]
     fn metadata_receipt_does_not_depend_on_a_readable_device_key() {
         let (directory, manager) = manager_with_memory_db();
+        let mut request = create_request("Before", "{}");
+        let extra = r#"{"x666_access_token":"cdk-sentinel","oauth":{"secret":"oauth-sentinel"}}"#;
+        request.extra_config = extra.into();
         let created = ccr_core::core::LockManager::with_scoped_directory(
             &directory.path().join("locks"),
-            || Ok(manager.create(create_request("Before", "{}")).unwrap()),
+            || Ok(manager.create(request).unwrap()),
         )
         .unwrap();
+        let created_receipt = manager.saved_info(&created);
         std::fs::remove_file(directory.path().join("crypto.key")).unwrap();
         let saved = manager
             .update(
@@ -807,6 +819,12 @@ mod tests {
         let receipt = manager.saved_info(&saved);
         assert_eq!(receipt.name, "After");
         assert_eq!(receipt.cookies_masked, "****");
+        for value in [receipt, created_receipt] {
+            let serialized = serde_json::to_string(&value).unwrap();
+            assert!(!serialized.contains("sentinel"));
+            assert_eq!(value.extra_config, "{}");
+        }
+        assert!(manager.get(&created.id).unwrap().extra_config == extra);
         assert!(!directory.path().join("crypto.key").exists());
     }
 

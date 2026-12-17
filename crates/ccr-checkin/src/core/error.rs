@@ -94,6 +94,7 @@ mod tests {
                 CheckinServiceError::Crypto("decrypt failed".into()),
                 "crypto_error",
             ),
+            (CheckinServiceError::InvalidCredentials, "cookie_expired"),
             (
                 CheckinServiceError::Network("connection refused".into()),
                 "network_error",

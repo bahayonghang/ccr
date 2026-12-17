@@ -226,6 +226,69 @@ fn concurrent_clients_upgrade_once_and_leave_unrelated_tables_alone() {
 }
 
 #[test]
+fn first_account_key_directory_failure_is_storage_not_a_request_to_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let mut storage = owner.storage(&source).unwrap();
+    let provider = storage
+        .providers()
+        .create(provider("https://fixture.invalid"))
+        .unwrap();
+    let occupied = root.path().join("occupied");
+    std::fs::write(&occupied, "fixture").unwrap();
+    storage.crypto = occupied.join("directory");
+    let operation = Operation::AddAccount(
+        account(provider.id.clone()),
+        EnrollmentTarget::capture(&provider),
+    );
+    let result = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(execute(&storage, &source, &owner, operation));
+    assert_eq!(result, Err(OperationError::Storage));
+    assert!(storage.accounts().load_all().unwrap().is_empty());
+}
+
+#[test]
+fn key_failure_after_import_backup_preserves_receipt_and_recovery_action() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let path = root.path().join("source.json");
+    let paths = transfer::TransferPaths::capture(&services.source).unwrap();
+    let db = paths.database;
+    let crypto = paths.crypto;
+    std::fs::create_dir(&crypto).unwrap();
+    std::fs::write(crypto.join("crypto.key"), b"invalid-fixture").unwrap();
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&ExportData::new(vec![], vec![])).unwrap(),
+    )
+    .unwrap();
+    let session = ccr_checkin::ExportManager::preview_file_at(&path, &db, &crypto).unwrap();
+    let state = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Import {
+            session: Arc::new(session),
+            overwrite: false,
+        }),
+        1,
+    );
+    assert_eq!(
+        state.result,
+        Some(Err(OperationError::CryptoKeyUnavailable))
+    );
+    let Some(ExtendedReport::Imported(receipt)) = state.extended.as_deref() else {
+        panic!("missing backup receipt");
+    };
+    assert!(crypto.join("backups").join(&receipt.backup_file).is_file());
+    assert!(!receipt.counts.success);
+    assert_eq!(receipt.counts.providers_imported, 0);
+    assert_eq!(receipt.counts.accounts_imported, 0);
+    runtime.shutdown();
+}
+
+#[test]
 fn future_database_cannot_be_mistaken_for_an_empty_or_writable_catalog() {
     let root = tempfile::tempdir().unwrap();
     legacy(root.path());
