@@ -83,6 +83,16 @@ Evidence: `.trellis/tasks/archive/2026-07/07-03-arch-sqlite-seam/research/veto-r
 - **No cross-stack seam crate.** CLI-side crates (ccr/ccr-cli → ccr-store) do not depend on ccr-db; a shared seam inside ccr-db would drag migrations + check-in models into every CLI build. The seam is `ccr_core::core::sqlite`, which both stacks already consume.
 - Error direction follows the CcrError Freeze ADR: the seam speaks primitives, ccr-db wraps into `DbError`, ccr-store wraps into `CcrError` at its own boundary; no `impl From<DbError> for CcrError`.
 
+## Native check-in record queries (#367)
+
+`repositories::checkin_history::read_page` runs inside one short-lived read-only transaction. Count and page use identical filters, including inclusive local calendar days and literal search over redacted fields. Use `checkin_repo::saved_time` for RFC 3339 values and the UTC timestamps written by SQLite. Sort by instant and record ID, retaining every attempt and returning up to 20 rows. Never join a record to a newer account or provider reusing the same ID. Unresolved targets remain visible in the unfiltered ledger.
+
+Include both IDs and both creation times in the account history cache key. Resolve `RecordTarget::read` inside the transaction that reads the detail. Reject a changed target and omit attempts and balance samples predating the current account or provider.
+
+Bind account filters to `RecordTarget` and provider filters to `RecordProvider`. Recheck both in the read transaction before counting and paging. Allow renames. Return an explicit stale selection and zero matches if an ID was reused.
+
+`checkin_repo::latest_balance_states` compares mixed-format samples by instant, resolving ties by full timestamp precision and ID. An unreadable timestamp makes only the affected account's latest balance unavailable. Never substitute the read time. Keep all other account and record reads usable.
+
 ## Error Handling
 
 Use `DbError` and `MigrationError`. Convert `rusqlite`, IO, and serialization errors at the database boundary and include operation context. (`ExecutorError` and `core/executor.rs` were deleted in 07-03-arch-sqlite-seam: zero callers workspace-wide, a leftover from the pre-Tauri web backend.)

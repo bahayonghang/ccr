@@ -126,7 +126,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
     assert!(!message.contains("private-echo") && !message.contains("fixture-secret"));
     let stored = services
         .checkin_records(&RecordQuery {
-            account: Some(ids["good"].clone()),
+            account: Some(record_target(&services, &ids["good"])),
             ..Default::default()
         })
         .unwrap()
@@ -522,6 +522,7 @@ fn selected_balance_limit_counts_only_eligible_existing_accounts() {
             ),
             profile: Default::default(),
             created: Default::default(),
+            provider_created: None,
             id: id.clone(),
             name: id,
             provider_id: "p".into(),

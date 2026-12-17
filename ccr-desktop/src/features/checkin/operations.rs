@@ -474,7 +474,10 @@ impl CheckinView {
                 if value(6) == initial.profile.tags.join(", ") {
                     next.tags.clone_from(&initial.profile.tags);
                 }
-                let revision = if request.cookies_json.is_some() || request.api_user.is_some() {
+                let revision = if self.tab == CheckinTab::Records
+                    || request.cookies_json.is_some()
+                    || request.api_user.is_some()
+                {
                     let Some(revision) = &editor.credentials.revision else {
                         return;
                     };
@@ -634,7 +637,8 @@ impl CheckinView {
         let mut children = Vec::new();
         let locked = self.operation.busy;
         if let Some(id) = self.selected.clone() {
-            let records = id.clone();
+            let records = self.record_target_for(&id);
+            let records_locked = locked || records.is_none();
             children.push(
                 (div()
                     .flex()
@@ -660,9 +664,9 @@ impl CheckinView {
                         Button::new("checkin-records")
                             .label(text(cx, "Read records", "读取记录"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_records(Some(records.clone()), window, cx)
+                                this.open_records(records.clone(), window, cx)
                             })),
-                        locked,
+                        records_locked,
                         false,
                         cx,
                     )))
@@ -784,6 +788,7 @@ impl CheckinView {
             let adding_account = matches!(editor.kind, EditorKind::AddAccount(_));
             let locked = self.operation.busy
                 || editor.credentials.loading
+                || (self.tab == CheckinTab::Records && editor.credentials_locked())
                 || self.provider_review_pending(editor)
                 || (adding_account && enrollment.is_none());
             let provider = matches!(editor.kind, EditorKind::Provider(_));

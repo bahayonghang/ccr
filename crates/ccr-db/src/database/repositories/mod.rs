@@ -1,5 +1,6 @@
 //! Repository 数据访问层。
 
+pub mod checkin_history;
 pub mod checkin_repo;
 pub mod claude_profile_repo;
 pub mod claude_tool_calls_repo;

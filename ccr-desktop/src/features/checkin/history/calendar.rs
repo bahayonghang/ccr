@@ -178,24 +178,28 @@ impl CheckinView {
                 ));
             }
         }
-        let active = self.history.active.as_ref();
+        let unavailable = || {
+            operations::warning(
+                "checkin-history-unavailable",
+                text(
+                    cx,
+                    "This account or provider is no longer available. Refresh the account list.",
+                    "原账户或提供商已不可用，请刷新账户列表。",
+                ),
+            )
+        };
+        let Some(detail) = self.current_detail_query() else {
+            return panel.child(unavailable()).into_any_element();
+        };
         let history = match self
             .history
             .detail
             .as_ref()
-            .filter(|(q, _)| Some(q) == active)
+            .filter(|(q, _)| q == &detail)
             .map(|(_, v)| v)
         {
             Some(Ok(Some(h))) => h,
-            Some(Ok(None)) => {
-                return panel
-                    .child(text(
-                        cx,
-                        "No local check-in database.",
-                        "尚无本机签到数据库。",
-                    ))
-                    .into_any_element();
-            }
+            Some(Ok(None)) => return panel.child(unavailable()).into_any_element(),
             Some(Err(_)) => return panel.child(self.history_error(cx)).into_any_element(),
             None => {
                 return panel
@@ -383,9 +387,9 @@ impl CheckinView {
         div()
             .flex()
             .flex_wrap()
-            .gap(px(6.))
+            .gap(px(8.))
             .items_center()
-            .child(note(
+            .child(operations::warning(
                 "checkin-history-error",
                 text(cx, "Could not read local history.", "无法读取本机历史。"),
             ))

@@ -18,6 +18,8 @@ pub(super) fn revision(account: &CheckinAccount, provider: &CheckinProvider) -> 
     use ccr_core::core::guarded_write::content_version_token;
     let site = EnrollmentTarget::capture(provider);
     [
+        account.created_at.to_rfc3339().as_bytes(),
+        provider.created_at.to_rfc3339().as_bytes(),
         account.provider_id.as_bytes(),
         site.id.as_bytes(),
         &site.fingerprint,
@@ -103,7 +105,7 @@ impl Services {
             }
             Ok(AccountCredentials {
                 account_id,
-                name: account.name,
+                name: redact_provider_feedback(&account.name),
                 cookies,
                 api_user: api_user.into(),
                 revision,
