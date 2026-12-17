@@ -8,10 +8,12 @@ pub enum InspectionCommand {
 #[derive(Clone)]
 pub enum InspectionReport {
     Connection {
+        target: EnrollmentTarget,
         account: String,
         success: bool,
     },
     Waf {
+        target: EnrollmentTarget,
         account: String,
         success: bool,
         status: Option<u16>,
@@ -36,23 +38,28 @@ pub(super) async fn inspect(
     match command {
         InspectionCommand::Connection(account, _) => {
             let result = service.test_connection(&account).await;
-            owner.observe_provider(
-                &target,
-                ProviderAction::Identity,
-                matches!(result, Ok(true)),
-            );
+            owner.observe_result(&target, ProviderAction::Identity, result.as_ref().copied());
             let success = result.map_err(service_error)?;
-            Ok(InspectionReport::Connection { account, success })
+            Ok(InspectionReport::Connection {
+                target,
+                account,
+                success,
+            })
         }
         InspectionCommand::Waf(account, _) => {
-            let result = service
-                .validate_cached_waf_access(&account)
-                .await
-                .map_err(service_error)?;
-            if result.status_code.is_some() {
-                owner.observe_provider(&target, ProviderAction::Verification, result.success);
+            let result = service.validate_cached_waf_access(&account).await;
+            if result.as_ref().is_ok_and(|r| r.status_code.is_none()) {
+                owner.invalidate_verification(&target.id);
+            } else {
+                owner.observe_result(
+                    &target,
+                    ProviderAction::Verification,
+                    result.as_ref().map(|r| r.success),
+                );
             }
+            let result = result.map_err(service_error)?;
             Ok(InspectionReport::Waf {
+                target,
                 account,
                 success: result.success,
                 status: result.status_code,

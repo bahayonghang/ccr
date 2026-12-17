@@ -310,7 +310,7 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
             provider: target.clone(),
             cookies: Secret::from(r#"{"cookie":"fixture"}"#),
         }),
-        Operation::Extended(ExtendedCommand::WafDelete("p".into())),
+        Operation::Extended(ExtendedCommand::WafDelete(target.clone())),
         Operation::Extended(ExtendedCommand::Delete(vec!["a".into()])),
         Operation::DeleteAccount("a".into()),
     ];
@@ -341,7 +341,7 @@ async fn management_waf_cleanup_rollback_cannot_autocommit_a_new_cookie() {
     .unwrap();
     let command = Operation::Extended(ExtendedCommand::WafSave {
         provider: EnrollmentTarget::capture(&storage.providers().get("p").unwrap()),
-        cookies: Secret::from(r#"{"cookie":"fixture"}"#),
+        cookies: Secret::from(r#"{"cf_clearance":"fixture"}"#),
     });
     assert_eq!(
         execute(&storage, &source, &owner, command).await,
@@ -379,7 +379,7 @@ async fn management_provider_reads_recognize_an_incompatible_renamed_column() {
             provider: target.clone(),
             cookies: Secret::from(r#"{"cookie":"fixture"}"#),
         }),
-        Operation::Extended(ExtendedCommand::WafDelete("p".into())),
+        Operation::Extended(ExtendedCommand::WafDelete(target.clone())),
     ] {
         errors.push(execute(&storage, &source, &owner, command).await);
     }

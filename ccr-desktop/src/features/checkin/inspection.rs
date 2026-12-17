@@ -2,11 +2,49 @@
 use super::*;
 use crate::runtime::checkin::InspectionReport;
 impl CheckinView {
+    pub(in crate::features::checkin) fn report_matches(
+        &self,
+        account: &str,
+        target: &crate::runtime::checkin::EnrollmentTarget,
+    ) -> bool {
+        self.data().is_some_and(|data| {
+            data.providers.iter().any(|p| &p.target == target)
+                && data
+                    .accounts
+                    .iter()
+                    .any(|row| row.id == account && row.provider_id == target.id)
+        })
+    }
+
+    pub(in crate::features::checkin) fn redemption_feedback(
+        success: bool,
+        cx: &App,
+    ) -> gpui_kit::AnyElement {
+        crate::features::checkin::operations::feedback(
+            "checkin-cdk-outcome",
+            if success {
+                text(cx, "Recharge succeeded.", "充值成功。")
+            } else {
+                text(
+                    cx,
+                    "Redemption not confirmed. Check the account before retrying.",
+                    "尚未确认兑换结果，请先核对账户再决定是否重试。",
+                )
+            },
+            success,
+        )
+    }
+
     pub(super) fn render_inspection(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let mut row = div().flex().flex_wrap().gap(px(theme::CONTROL_GAP));
         if let Some(editor) = &self.extended
             && editor.accounts.len() == 1
             && let Some(account) = editor.accounts.first()
+            && (self.tab != CheckinTab::Providers
+                || editor
+                    .provider
+                    .as_ref()
+                    .is_some_and(|target| self.report_matches(account, target)))
         {
             row = row
                 .child(self.diagnostic_control(account, "checkin-test-connection", false, cx))
@@ -19,6 +57,17 @@ impl CheckinView {
         report: &InspectionReport,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        let (account, target) = match report {
+            InspectionReport::Connection {
+                account, target, ..
+            }
+            | InspectionReport::Waf {
+                account, target, ..
+            } => (account, target),
+        };
+        if !self.report_matches(account, target) {
+            return div().into_any_element();
+        }
         let mut root = div()
             .id("checkin-inspection-result")
             .test_support()
@@ -27,7 +76,9 @@ impl CheckinView {
             .gap(px(theme::CONTROL_GAP))
             .flex_shrink_0();
         match report {
-            InspectionReport::Connection { account, success } => {
+            InspectionReport::Connection {
+                account, success, ..
+            } => {
                 let label = format!(
                     "{} · {}",
                     account,
@@ -51,6 +102,7 @@ impl CheckinView {
                 success,
                 status,
                 challenge,
+                ..
             } => {
                 let label = format!(
                     "{} · {} · {} · {}",

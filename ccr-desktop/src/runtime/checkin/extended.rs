@@ -10,6 +10,9 @@ pub use inspection::{InspectionCommand, InspectionReport};
 fn waf_write_error(error: ccr_checkin::waf_cookie_manager::WafCookieError) -> OperationError {
     match error {
         ccr_checkin::waf_cookie_manager::WafCookieError::Compatibility(error) => error.into(),
+        ccr_checkin::waf_cookie_manager::WafCookieError::ParseError(_) => {
+            OperationError::VerificationCookies
+        }
         _ => OperationError::Storage,
     }
 }
@@ -22,7 +25,7 @@ pub enum ExtendedCommand {
         provider: EnrollmentTarget,
         cookies: Secret,
     },
-    WafDelete(String),
+    WafDelete(EnrollmentTarget),
     Export(PathBuf),
     ExportStats(PathBuf),
     Import {
@@ -62,6 +65,7 @@ pub enum ExtendedReport {
         account: String,
     },
     Recharged {
+        target: EnrollmentTarget,
         account: String,
         success: bool,
     },
@@ -147,18 +151,6 @@ pub(super) async fn execute_extended(
             if values.is_empty() {
                 return Err(OperationError::Invalid);
             }
-            let values = if let Some(policy) = WafCookieManager::policy_for_provider(&entry) {
-                let selected = WafCookieManager::select_required_cookies(
-                    &values,
-                    &policy.required_cookie_names,
-                );
-                if !selected.is_complete() {
-                    return Err(OperationError::Invalid);
-                }
-                selected.cookies
-            } else {
-                values
-            };
             if !WafCookieManager::with_db(storage.db.clone())
                 .save_checked(&provider.id, values, |row| {
                     EnrollmentTarget::capture(row) == provider
@@ -170,12 +162,14 @@ pub(super) async fn execute_extended(
             owner.invalidate_verification(&provider.id);
             Ok(ExtendedReport::WafSaved)
         }
-        ExtendedCommand::WafDelete(id) => {
-            storage.provider_for_write(&id)?;
-            WafCookieManager::with_db(storage.db.clone())
-                .delete(&id)
-                .map_err(waf_write_error)?;
-            owner.invalidate_verification(&id);
+        ExtendedCommand::WafDelete(target) => {
+            if !WafCookieManager::with_db(storage.db.clone())
+                .delete_checked(&target.id, |row| EnrollmentTarget::capture(row) == target)
+                .map_err(waf_write_error)?
+            {
+                return Err(OperationError::TargetsChanged);
+            }
+            owner.invalidate_verification(&target.id);
             Ok(ExtendedReport::WafSaved)
         }
         ExtendedCommand::Export(path) => {
@@ -237,11 +231,19 @@ pub(super) async fn execute_extended(
                 &code,
                 move |site| EnrollmentTarget::capture(site) == expected,
             )
-            .await
-            .map_err(service_error)?;
-            let success = ccr_checkin::services::cdk_recharge::confirmed_redemption(&result);
-            owner.observe_provider(&target, ProviderAction::Cdk, success);
-            Ok(ExtendedReport::Recharged { account, success })
+            .await;
+            let confirmed = result
+                .map(|result| ccr_checkin::services::cdk_recharge::confirmed_redemption(&result));
+            owner.observe_result(&target, ProviderAction::Cdk, confirmed.as_ref().copied());
+            let success = confirmed.map_err(|err| match err {
+                ccr_checkin::CheckinServiceError::Provider(_) => OperationError::CdkConfiguration,
+                e => service_error(e),
+            })?;
+            Ok(ExtendedReport::Recharged {
+                account,
+                target,
+                success,
+            })
         }
     }
 }

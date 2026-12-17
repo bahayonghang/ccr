@@ -55,6 +55,9 @@ pub enum OperationError {
     FixturePath,
     Interrupted,
     ProviderInUse,
+    ProviderUnavailable,
+    VerificationCookies,
+    CdkConfiguration,
     DuplicateProvider,
     Network,
     Challenge,
@@ -257,6 +260,23 @@ impl CheckinOperations {
                 ProviderAction::Checkin,
                 status == CheckinStatus::Success,
             );
+        }
+    }
+
+    fn observe_result(
+        &self,
+        target: &EnrollmentTarget,
+        action: ProviderAction,
+        result: Result<bool, &ccr_checkin::CheckinServiceError>,
+    ) {
+        use ccr_checkin::CheckinServiceError::{Api, Network, ProviderResponse};
+        match result {
+            Ok(verified) => self.observe_provider(target, action, verified),
+            Err(Network(_) | Api(_) | ProviderResponse { .. }) => {
+                self.observe_provider(target, action, false)
+            }
+            // 密钥、数据库和本地配置均不能证明站点是否可用。
+            Err(_) => {}
         }
     }
     fn storage(&self, source: &ConfigSource) -> Result<Storage, OperationError> {
@@ -516,6 +536,13 @@ fn valid_cookies(secret: &ccr_core::Secret) -> Result<(), OperationError> {
     Ok(())
 }
 fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
+    use ccr_checkin::CheckinServiceError::*;
+    match &error {
+        Provider(_) => return OperationError::ProviderUnavailable,
+        Record(_) | Balance(_) | Database(_) => return OperationError::Storage,
+        InvalidCredentials => return OperationError::Credentials,
+        _ => {}
+    }
     match error.error_code() {
         "waf_blocked" | "cf_blocked" => OperationError::Challenge,
         "cookie_expired" => OperationError::Credentials,
@@ -729,7 +756,11 @@ async fn execute(
                 Outcome::Checked(result.status)
             } else {
                 let result = service.query_balance(&id).await;
-                owner.observe_provider(&target, ProviderAction::Balance, result.is_ok());
+                owner.observe_result(
+                    &target,
+                    ProviderAction::Balance,
+                    result.as_ref().map(|_| true),
+                );
                 result.map_err(service_error)?;
                 Outcome::BalanceUpdated
             }

@@ -61,7 +61,7 @@ pub struct JobTarget {
     pub name: String,
     pub provider: String,
     provider_id: String,
-    provider_revision: Option<EnrollmentTarget>,
+    pub provider_revision: Option<EnrollmentTarget>,
     enabled: bool,
     provider_enabled: Option<bool>,
 }
@@ -192,10 +192,10 @@ pub(super) async fn run_job(
                 if let Some(provider) = &item.target.provider_revision {
                     match item.status {
                         JobStatus::Checked(status) => owner.observe_checkin(provider, status),
-                        _ if job.action == JobAction::Balance => owner.observe_provider(
+                        _ if job.action == JobAction::Balance => owner.observe_result(
                             provider,
                             ProviderAction::Balance,
-                            result.is_ok(),
+                            result.as_ref().map(|_| true),
                         ),
                         _ => {}
                     }

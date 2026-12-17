@@ -124,6 +124,64 @@ fn linked_provider_risk_and_verification_stay_reachable_at_large_type(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn provider_actions_disclose_impact_and_direct_reward_destination(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute("UPDATE checkin_providers SET builtin_id='builtin-x666', base_url='https://x666.me' WHERE id='provider-1'",[]).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 1000.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-account-1", cx);
+        w.render_frame(cx);
+        w.click("checkin-detail-cdk", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-cdk-code").is_none());
+        w.click("checkin-cdk-recharge", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("checkin-confirmation")
+                .label()
+                .unwrap()
+                .contains("https://up.x666.me")
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 1000.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-tab-providers", cx);
+        w.render_frame(cx);
+        w.click("checkin-provider-toggle-0", cx);
+        w.render_frame(cx);
+        let notice = w.find("checkin-confirmation").label().unwrap().to_owned();
+        assert!(notice.contains("2 accounts") && notice.contains("x666.me"));
+        assert!(
+            checkin_repo::get_provider_by_id(&db, "provider-1")
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn provider_editor_applies_templates_and_restores_the_selected_row(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap();
@@ -595,8 +653,20 @@ async fn provider_detail_reads_cf_cache_for_its_own_provider(cx: &mut TestAppCon
             .and_then(|n| n.label().map(|s| s.contains("cache available")))
             == Some(true)
     });
-    cx.update_window(handle, |_, w, _| {
+    cx.update_window(handle, |_, w, cx| {
         assert!(!labels(w).contains("unparsed-private-value"));
+        w.click("checkin-provider-waf-0", cx);
+        w.render_frame(cx);
+        w.click("checkin-verification-account-0", cx);
+        w.render_frame(cx);
+        w.click("checkin-validate-waf", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("checkin-confirmation")
+                .label()
+                .unwrap()
+                .contains("https://runanytime.hxi.me")
+        );
         w.remove_window();
     })
     .unwrap();

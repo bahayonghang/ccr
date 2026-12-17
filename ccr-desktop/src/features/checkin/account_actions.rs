@@ -220,11 +220,15 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let id = account.id.clone();
-        let cdk_target = self
+        let cdk_site = self
             .data()
             .and_then(|data| data.providers.iter().find(|p| p.id == account.provider_id))
-            .filter(|p| p.enabled && p.target.capabilities.cdk.available())
-            .map(|p| p.target.clone());
+            .filter(|p| p.enabled && p.target.capabilities.cdk.available());
+        let config = cdk_site
+            .and_then(|p| p.builtin_id.as_deref())
+            .and_then(ccr_checkin::builtin_providers::get_builtin_provider_by_id)
+            .and_then(|p| p.cdk_config);
+        let cdk_target = cdk_site.map(|p| p.target.clone());
         let mut actions = div()
             .flex()
             .flex_wrap()
@@ -266,7 +270,10 @@ impl CheckinView {
             .cdk
             .as_ref()
             .filter(|draft| Some(&draft.target) == cdk_target.as_ref())
+            && let Some(config) = config
         {
+            let accepts_code = config.topup_path.is_some();
+            let source = config.cdk_source_url;
             let target = draft.target.clone();
             let code = draft.code.clone();
             let patch = draft.patch.clone();
@@ -277,17 +284,17 @@ impl CheckinView {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let value = code.read(cx).value();
                     let message = if value.is_empty() {
-                        text(
+                        format!("{source} · {}", text(
                             cx,
-                            "Request and redeem available rewards now? This cannot be cancelled.",
-                            "立即领取并兑换可用奖励？提交后无法取消。",
-                        )
+                            "Send separate CDK credentials to this service and redeem available rewards? This cannot be cancelled.",
+                            "向此独立服务发送已保存的 CDK 凭据并兑换可用奖励？提交后无法取消。",
+                        ))
                     } else {
                         text(
                             cx,
                             "Send a recharge request? Redemption cannot be cancelled once sent.",
                             "发送兑换请求？提交后无法取消。",
-                        )
+                        ).to_owned()
                     };
                     let command = ExtendedCommand::Recharge {
                         target: target.clone(),
@@ -297,7 +304,7 @@ impl CheckinView {
                     this.confirm_account(
                         &charge_account,
                         Operation::Extended(command),
-                        message,
+                        &message,
                         "recharge",
                         cx,
                     );
@@ -324,21 +331,28 @@ impl CheckinView {
                 }));
             let code_label = text(
                 cx,
-                "Recharge code (blank to request a code from the provider)",
-                "充值码（留空将向提供商获取充值码）",
+                "Recharge code (leave blank to use the external reward service)",
+                "充值码（留空将使用独立奖励服务）",
             );
             let patch_label = text(
                 cx,
                 "CDK credential patch (JSON). Supported fields: fuli_cookies, b4u_cdk_cookies, x666_access_token. Omitted fields retain saved values.",
                 "CDK 凭据补丁（JSON）。支持 fuli_cookies、b4u_cdk_cookies、x666_access_token，省略字段保留已有值。",
             );
-            panel = panel
-                .child(code_label)
-                .child(
+            if accepts_code {
+                panel = panel.child(code_label).child(
                     Input::new(&draft.code)
                         .id("checkin-cdk-code")
                         .aria_label(code_label),
-                )
+                );
+            } else {
+                panel = panel.child(text(
+                    cx,
+                    "Direct rewards only. This site cannot redeem a code.",
+                    "该站点仅支持直接领取奖励，不支持输入兑换码。",
+                ));
+            }
+            panel = panel
                 .child(self.origin_control(
                     "recharge",
                     semantics::button(recharge, self.operation.busy, false, cx),
@@ -366,15 +380,15 @@ impl CheckinView {
             Some(ExtendedReport::Recharged {
                 account: id,
                 success,
-            }) if id == &account.id => Some(if *success {
-                text(cx, "Recharge succeeded.", "充值成功。")
-            } else {
-                text(cx, "Redemption not confirmed.", "尚未确认兑换结果。")
-            }),
+                target,
+            }) if id == &account.id && self.report_matches(id, target) => {
+                panel = panel.child(Self::redemption_feedback(*success, cx));
+                None
+            }
             _ => None,
         };
         if let Some(message) = message {
-            panel = panel.child(message);
+            panel = panel.child(operations::feedback("checkin-cdk-saved", message, true));
         }
         panel
     }

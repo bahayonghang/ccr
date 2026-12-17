@@ -110,7 +110,12 @@ fn stale_provider_selection_refuses_diagnostics_or_cookie_replay_to_another_addr
     let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     conn.execute("UPDATE checkin_providers SET base_url=?1", [changed])
         .unwrap();
+    let cache = ccr_checkin::WafCookieManager::with_db(storage.db.clone());
+    cache
+        .save(&target.id, [("acw_tc".into(), "new".into())].into())
+        .unwrap();
     for command in [
+        ExtendedCommand::WafDelete(target.clone()),
         ExtendedCommand::WafSave {
             provider: target.clone(),
             cookies: Secret::new(r#"{"session":"test-only"}"#),
@@ -123,11 +128,9 @@ fn stale_provider_selection_refuses_diagnostics_or_cookie_replay_to_another_addr
             Some(Err(OperationError::TargetsChanged))
         );
     }
-    assert!(
-        ccr_checkin::WafCookieManager::with_db(storage.db.clone())
-            .get_valid(&target.id)
-            .unwrap()
-            .is_none()
+    assert_eq!(
+        cache.get_valid(&target.id).unwrap().unwrap()["acw_tc"],
+        "new"
     );
     assert!(matches!(destination.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
     runtime.shutdown();
@@ -546,7 +549,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
         &services,
         Operation::Extended(ExtendedCommand::WafSave {
             provider: reviewed.clone(),
-            cookies: Secret::new(r#"{"waf":"fixture"}"#),
+            cookies: Secret::new(r#"{"cf_clearance":"fixture"}"#),
         }),
         6,
     );
@@ -554,7 +557,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
         &services,
         Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Waf(
             id.clone(),
-            reviewed,
+            reviewed.clone(),
         ))),
         7,
     );
@@ -604,6 +607,41 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
             .unwrap()
             .unwrap()
     });
+    let failed = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Waf(
+            id.clone(),
+            reviewed.clone(),
+        ))),
+        8,
+    );
+    assert_eq!(
+        failed.provider_status(&reviewed).verification,
+        Capability::Failed
+    );
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    conn.execute(
+        "UPDATE checkin_accounts SET cookies_json_encrypted='not-encrypted'",
+        [],
+    )
+    .unwrap();
+    let local = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Inspect(InspectionCommand::Connection(
+            id.clone(),
+            reviewed.clone(),
+        ))),
+        9,
+    );
+    assert_eq!(
+        local.provider_status(&reviewed).identity,
+        Capability::Verified
+    );
+    let local = run(&services, Operation::Balance(id.clone()), 10);
+    assert_eq!(
+        local.provider_status(&reviewed).balance,
+        Capability::Verified
+    );
     let storage = services
         .checkin_operations
         .storage(&services.source)
@@ -675,7 +713,7 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
         &services,
         Operation::Extended(ExtendedCommand::WafSave {
             provider: EnrollmentTarget::capture(&storage.providers().get(&provider_id).unwrap()),
-            cookies: Secret::new(r#"{"fixture":"waf-private"}"#),
+            cookies: Secret::new(r#"{"cf_clearance":"waf-private"}"#),
         }),
         4,
     );

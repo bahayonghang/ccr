@@ -48,6 +48,14 @@ pub(super) fn status(cx: &App, value: CheckinStatus) -> &'static str {
     }
 }
 pub(super) fn warning(id: &'static str, message: &'static str) -> gpui_kit::AnyElement {
+    feedback(id, message, false)
+}
+
+pub(super) fn feedback(
+    id: &'static str,
+    message: &'static str,
+    success: bool,
+) -> gpui_kit::AnyElement {
     use gpui_kit::component::{Icon, IconName};
     div()
         .id(id)
@@ -61,7 +69,14 @@ pub(super) fn warning(id: &'static str, message: &'static str) -> gpui_kit::AnyE
                 .id(format!("{id}-icon"))
                 .test_support()
                 .flex_shrink_0()
-                .child(Icon::new(IconName::TriangleAlert).size(px(theme::NAV_ICON_SIZE))),
+                .child(
+                    Icon::new(if success {
+                        IconName::Info
+                    } else {
+                        IconName::TriangleAlert
+                    })
+                    .size(px(theme::NAV_ICON_SIZE)),
+                ),
         )
         .child(div().min_w_0().child(message))
         .into_any_element()
@@ -151,8 +166,23 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
         ),
         OperationError::ProviderInUse => text(
             cx,
-            "Delete the provider's accounts first.",
-            "请先删除此提供商关联的账户。",
+            "Linked accounts block deletion and endpoint changes. Add a separate site to change destinations.",
+            "关联账户阻止删除或更改请求目标。更换地址请另建站点。",
+        ),
+        OperationError::ProviderUnavailable => text(
+            cx,
+            "This operation is unavailable for the selected provider. Check the protocol and enabled state.",
+            "此站点暂不支持该操作，请核对协议和启停状态。",
+        ),
+        OperationError::CdkConfiguration => text(
+            cx,
+            "Check the CDK credentials and redemption method for this provider.",
+            "请检查该提供商的 CDK 凭据和兑换方式。",
+        ),
+        OperationError::VerificationCookies => text(
+            cx,
+            "Use only the listed challenge cookies. Do not include session credentials.",
+            "请只填写列出的验证 Cookie，不要包含会话凭据。",
         ),
         OperationError::Network => text(
             cx,
@@ -303,7 +333,7 @@ impl CheckinView {
     }
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
-        if editor.credentials.loading {
+        if editor.credentials.loading || self.provider_review_pending(editor) {
             return;
         }
         let cookies = if !matches!(editor.kind, EditorKind::Provider(_)) {
@@ -477,14 +507,11 @@ impl CheckinView {
                     return section.child(warning("checkin-operation-status", error(cx, value)));
                 }
             };
-            section = section.child(
-                div()
-                    .id("checkin-operation-status")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(message)
-                    .child(message),
-            );
+            section = section.child(feedback(
+                "checkin-operation-status",
+                message,
+                !matches!(result, Ok(Outcome::Checked(CheckinStatus::Failed))),
+            ));
         }
         section
     }
@@ -640,6 +667,7 @@ impl CheckinView {
             let adding_account = matches!(editor.kind, EditorKind::AddAccount(_));
             let locked = self.operation.busy
                 || editor.credentials.loading
+                || self.provider_review_pending(editor)
                 || (adding_account && enrollment.is_none());
             let provider = matches!(editor.kind, EditorKind::Provider(_));
             let labels = if provider {

@@ -26,6 +26,10 @@ impl Editor {
 }
 
 impl CheckinView {
+    pub(super) fn provider_review_pending(&self, editor: &Editor) -> bool {
+        matches!(&editor.kind, EditorKind::Provider(Some(target)) if !self.data().is_some_and(|data|data.providers.iter().any(|row| &row.target == target)))
+    }
+
     pub(super) fn linked_accounts(&self, editor: &Editor) -> usize {
         if let EditorKind::Provider(Some(target)) = &editor.kind {
             return self
@@ -45,6 +49,9 @@ impl CheckinView {
         let linked = self.linked_accounts(editor);
         let current = editor.provider_template();
         let mut group = div().flex().flex_col().gap(px(8.));
+        if self.provider_review_pending(editor) {
+            return group.child(operations::warning("checkin-provider-impact",text(cx,"Confirm the latest site and linked accounts before saving. Reopen the editor if the site changed.","请先核对最新站点和关联账户。站点变化后请重新打开编辑器。")));
+        }
         if let EditorKind::Provider(Some(target)) = &editor.kind {
             let local = self
                 .data()
@@ -199,10 +206,29 @@ impl CheckinView {
             } else {
                 text(cx, "Disabled", "已停用")
             };
-            let summary = format!(
-                "{enabled} · {linked} {} · {} · {status}",
-                text(cx, "accounts", "个关联账户"),
-                connection
+            let count = format!("{linked} {}", text(cx, "accounts", "个关联账户"));
+            let summary = format!("{enabled} · {count} · {connection} · {status}");
+            let action = if p.enabled {
+                text(cx, "Disable", "停用")
+            } else {
+                text(cx, "Enable", "启用")
+            };
+            let impact = format!(
+                "{} · {count} · {action} · {}",
+                p.address_label(cx),
+                if p.enabled {
+                    text(
+                        cx,
+                        "Pause requests for all linked accounts?",
+                        "暂停所有关联账户的站点请求？",
+                    )
+                } else {
+                    text(
+                        cx,
+                        "Allow requests for all linked accounts?",
+                        "允许所有关联账户向此站点发送请求？",
+                    )
+                }
             );
             let mut row = div()
                 .flex()
@@ -240,7 +266,18 @@ impl CheckinView {
                             })
                             .size(px(16.)),
                         )
-                        .child(div().min_w_0().flex_1().child(summary)),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .child(format!("{enabled} · {connection} · {status}")),
+                        )
+                        .child(
+                            div()
+                                .font_features(theme::tabular_figures())
+                                .text_right()
+                                .child(count),
+                        ),
                 );
             let add = p.target.clone();
             let edit = p.target.clone();
@@ -306,33 +343,48 @@ impl CheckinView {
                         ),
                     ),
                 )
-                .child(semantics::ghost_button(
-                    Button::new(format!("checkin-provider-toggle-{index}"))
-                        .label(if p.enabled {
-                            text(cx, "Disable", "停用")
-                        } else {
-                            text(cx, "Enable", "启用")
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let request = ccr_db::models::checkin::UpdateProviderRequest {
-                                enabled: Some(!toggle.enabled),
-                                name: None,
-                                base_url: None,
-                                checkin_path: None,
-                                balance_path: None,
-                                user_info_path: None,
-                                auth_header: None,
-                                auth_prefix: None,
-                            };
-                            this.start(
-                                Operation::UpdateProvider(toggle.clone(), Box::new(request)),
-                                cx,
-                            );
-                        })),
-                    locked,
-                    false,
-                    cx,
-                ))
+                .child(
+                    self.origin_control(
+                        &format!("provider-toggle-{}", p.id),
+                        semantics::ghost_button(
+                            Button::new(format!("checkin-provider-toggle-{index}"))
+                                .label(if p.enabled {
+                                    text(cx, "Disable", "停用")
+                                } else {
+                                    text(cx, "Enable", "启用")
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let request = ccr_db::models::checkin::UpdateProviderRequest {
+                                        enabled: Some(!toggle.enabled),
+                                        name: None,
+                                        base_url: None,
+                                        checkin_path: None,
+                                        balance_path: None,
+                                        user_info_path: None,
+                                        auth_header: None,
+                                        auth_prefix: None,
+                                    };
+                                    let operation = Operation::UpdateProvider(
+                                        toggle.clone(),
+                                        Box::new(request),
+                                    );
+                                    if linked == 0 {
+                                        this.start(operation, cx);
+                                    } else {
+                                        this.confirm_entry(
+                                            operation,
+                                            impact.clone(),
+                                            &format!("provider-toggle-{}", toggle.id),
+                                            cx,
+                                        );
+                                    }
+                                })),
+                            locked,
+                            false,
+                            cx,
+                        ),
+                    ),
+                )
                 .child(semantics::ghost_button(
                     semantics::disclosure(
                         Button::new(format!("checkin-provider-info-{index}"))
@@ -401,7 +453,17 @@ impl CheckinView {
                         .test_support()
                         .role(gpui_kit::Role::Status)
                         .aria_label(details.clone())
-                        .child(details),
+                        .flex()
+                        .gap(px(4.))
+                        .child(
+                            Icon::new(if p.target.available() {
+                                IconName::Info
+                            } else {
+                                IconName::TriangleAlert
+                            })
+                            .size(px(16.)),
+                        )
+                        .child(div().min_w_0().child(details)),
                 );
                 let target = p.target.clone();
                 row = row.child(
