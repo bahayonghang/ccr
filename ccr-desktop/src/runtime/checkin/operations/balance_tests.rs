@@ -8,6 +8,71 @@ fn latest(services: &Services) -> CheckinData {
 }
 
 #[test]
+fn checkin_balance_threshold_survives_disabling_the_account_and_site() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let added = run(
+        &services,
+        Operation::AddProvider(provider("https://example.invalid")),
+        1,
+    );
+    let site = &added.snapshot.as_ref().unwrap().providers[0].id;
+    let id = run(&services, enroll(&services, account(site.clone())), 2)
+        .created_account
+        .clone()
+        .unwrap();
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let limit = |value| {
+        let data = latest(&services);
+        Operation::BalancePolicy(
+            data.balance_policy
+                .threshold(&id, &data.accounts[0].version.identity, "USD", Some(value))
+                .unwrap(),
+        )
+    };
+    let current = || {
+        latest(&services)
+            .balance_policy
+            .limits(&id)
+            .next()
+            .map(|(_, n)| *n)
+    };
+    assert_eq!(
+        run(&services, limit(5.), 3).result,
+        Some(Ok(Outcome::Saved))
+    );
+    let stale = limit(7.);
+    db.execute("UPDATE checkin_accounts SET enabled=0", [])
+        .unwrap();
+    assert_eq!(current(), Some(5.));
+    assert_eq!(
+        run(&services, stale, 4).result,
+        Some(Err(OperationError::TargetsChanged))
+    );
+    assert_eq!(
+        run(&services, limit(9.), 5).result,
+        Some(Ok(Outcome::Saved))
+    );
+    db.execute("UPDATE checkin_accounts SET enabled=1", [])
+        .unwrap();
+    assert_eq!(current(), Some(9.));
+    db.execute(
+        "UPDATE checkin_providers SET enabled=0,updated_at=?1",
+        [chrono::Utc::now().to_rfc3339()],
+    )
+    .unwrap();
+    assert_eq!(current(), Some(9.));
+    db.execute("UPDATE checkin_providers SET enabled=1", [])
+        .unwrap();
+    assert_eq!(current(), Some(9.));
+    db.execute("UPDATE checkin_accounts SET api_user='42'", [])
+        .unwrap();
+    assert_eq!(current(), None);
+    runtime.shutdown();
+}
+
+#[test]
 fn checkin_balance_threshold_follows_new_samples_in_one_unit_and_recovers() {
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();

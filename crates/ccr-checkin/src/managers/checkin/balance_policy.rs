@@ -33,6 +33,26 @@ pub struct ThresholdEdit {
     amount: Option<f64>,
 }
 
+// 阈值归属不随启停或改名变化。发送请求和确认编辑仍须校验完整的 AccountIdentity。
+fn threshold_owner(account: &CheckinAccount, site: &CheckinProvider) -> Option<String> {
+    let bytes = serde_json::to_vec(&(
+        "balance-limit-v1",
+        &account.id,
+        account.created_at,
+        &account.cookies_json_encrypted,
+        &account.api_user,
+        &site.id,
+        site.created_at,
+        &site.builtin_id,
+        &site.base_url,
+        &site.balance_path,
+        &site.auth_header,
+        &site.auth_prefix,
+    ))
+    .ok()?;
+    Some(ccr_core::core::guarded_write::content_version_token(&bytes))
+}
+
 impl Policy {
     /// Project only alerts attached to this identity and its latest valid sample.
     pub fn read(
@@ -53,10 +73,7 @@ impl Policy {
                 continue;
             };
             if !valid(&limit.unit, limit.amount)
-                || AccountIdentity::capture(account, Some(site))
-                    .balance_binding()
-                    .as_ref()
-                    != Some(&limit.identity)
+                || threshold_owner(account, site).as_ref() != Some(&limit.identity)
             {
                 continue;
             }
@@ -122,13 +139,16 @@ impl ThresholdEdit {
     /// Compare the reviewed account and unit after acquiring the write lock.
     pub fn save(self, db: &DbAccess) -> Result<(), Error> {
         with_writer(db, |tx| {
-            self.identity
+            let account = self
+                .identity
                 .checked(tx, &self.account)
                 .map_err(|e| match e {
                     rusqlite::Error::QueryReturnedNoRows => Error::Conflict,
                     other => other.into(),
                 })?;
-            let identity = self.identity.balance_binding().ok_or(Error::Conflict)?;
+            let site = checkin_repo::get_provider_by_id(tx, &account.provider_id)?
+                .ok_or(Error::Conflict)?;
+            let identity = threshold_owner(&account, &site).ok_or(Error::Conflict)?;
             let prior = store::limits(tx, Some(&self.account))?
                 .into_iter()
                 .find(|row| row.unit == self.unit && row.identity == identity)
@@ -148,6 +168,7 @@ impl ThresholdEdit {
                 sample: None,
             };
             store::set_limit(tx, &row, self.amount.is_none())?;
+            self.identity.checked(tx, &row.account)?;
             Ok(())
         })
     }
@@ -169,8 +190,9 @@ pub(super) fn observe(
     let site = checkin_repo::get_provider_by_id(tx, &account.provider_id)?;
     if !usable(sample)
         || !valid(unit, limit.amount)
-        || AccountIdentity::capture(account, site.as_ref())
-            .balance_binding()
+        || site
+            .as_ref()
+            .and_then(|site| threshold_owner(account, site))
             .as_ref()
             != Some(&limit.identity)
     {
