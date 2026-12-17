@@ -277,9 +277,9 @@ For check-in changes, run:
 
 Manual enrollment in either desktop client and each imported account insert or overwrite verify the target provider in the same SQLite write transaction as the account write. Skipped conflicts do not move the existing account. Import receipts count each committed account individually. A stale account update cannot reassign an account to a provider deleted after an import moved it. Legacy rows already present remain readable.
 
-GPUI catalog enrollment checks the saved ID, legacy aliases and normalized address independently. Conflicting claims require review. `ProviderManager::add_builtin` repeats the duplicate check under an immediate write transaction. Keep protocol resolution and legacy backfill separate from this read-only identity check.
+GPUI catalog enrollment checks the saved ID, legacy aliases and normalized address independently. Conflicting claims require review. Both built-in and custom additions use `ProviderManager::add_distinct` under an immediate write transaction. Compare the entire normalized base URL, preserving distinct deployment paths on the same host. Provider inserts must affect one row. Keep protocol resolution and legacy backfill separate from this read-only identity check.
 
-The GPUI editor shows the validated origin and captures a fingerprint of the selected provider's address, identity and protocol fields. Check the selection before opening a writer and again through `AccountManager::create_checked` inside the account insert transaction. The in-transaction predicate must not perform I/O. An unchanged ID or timestamp alone cannot establish that the destination is unchanged.
+The GPUI editor shows the validated origin and captures a fingerprint of the selected provider's address, identity and protocol fields. Validate actual concatenated endpoints for check-in, balance, user info, WAF validation and CDK top-up against that origin. Switching provider discards all credential fields and their undo history. Check the selection before opening a writer and again through `AccountManager::create_checked` inside the account insert transaction. The in-transaction predicate must not perform I/O. An unchanged ID or timestamp alone cannot establish that the destination is unchanged.
 
 ### Existing encrypted accounts and missing keys
 
