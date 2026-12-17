@@ -48,6 +48,8 @@ fn deleting_next_account_protects_balance_limits_added_or_changed_after_backup()
             };
             let row = data.accounts.iter().find(|a| a.id == "b").unwrap();
             data.balance_policy
+                .as_ref()
+                .unwrap()
                 .threshold("b", &row.version.identity, "USD", Some(amount))
                 .unwrap()
                 .save(&storage.db)

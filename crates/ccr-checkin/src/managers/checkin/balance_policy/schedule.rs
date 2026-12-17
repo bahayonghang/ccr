@@ -51,12 +51,15 @@ impl Plan {
 
     /// Malformed consent fails closed. A later explicit enable replaces it.
     pub fn read(conn: &rusqlite::Connection) -> rusqlite::Result<Self> {
-        Ok(store::schedule(conn)?
-            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+        let Some(raw) = store::schedule(conn)? else {
+            return Ok(Self::default());
+        };
+        serde_json::from_str::<Self>(&raw)
+            .ok()
             .filter(|plan| {
                 (1..=168).contains(&plan.hours) && plan.due.is_none() == plan.bindings.is_empty()
             })
-            .unwrap_or_default())
+            .ok_or(rusqlite::Error::InvalidQuery)
     }
 
     /// A pause retains the interval but clears all authorized targets.

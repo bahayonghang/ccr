@@ -61,13 +61,13 @@ fn low_warning(
     account: &CheckinAccountRow,
     cx: &App,
 ) -> Option<gpui_kit::AnyElement> {
-    let since = data.balance_policy.low_since(&account.id)?;
+    let policy = data.balance_policy.as_ref()?;
+    let since = policy.low_since(&account.id)?;
     let StoredBalance::Numbers(sample) = &account.balance else {
         return None;
     };
     let unit = sample.currency.as_deref()?;
-    let (_, limit) = data
-        .balance_policy
+    let (_, limit) = policy
         .limits(&account.id)
         .find(|(u, _)| u.as_str() == unit)?;
     let note = format!(
@@ -135,7 +135,16 @@ impl CheckinView {
         data: &CheckinData,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let plan = &data.balance_plan;
+        let Some(plan) = &data.balance_plan else {
+            return super::operations::warning(
+                "balance-plan-unavailable",
+                text(
+                    cx,
+                    "Cannot read the balance refresh plan. Check local data.",
+                    "无法读取余额刷新计划，请检查本机数据。",
+                ),
+            );
+        };
         let hours = plan.hours();
         let count = data.sampling_rows().count();
         let armed = data
@@ -264,7 +273,7 @@ impl CheckinView {
         let unit = draft.unit.read(cx).value();
         let amount = draft.amount.read(cx).value();
         let edit = self.selected.as_deref().and_then(|id| {
-            self.data()?.balance_policy.threshold(
+            self.data()?.balance_policy.as_ref()?.threshold(
                 id,
                 &draft.identity,
                 ccr_checkin::overview::known_unit(&unit)?,
@@ -295,9 +304,19 @@ impl CheckinView {
         let Some(data) = self.data() else {
             return panel.into_any_element();
         };
+        let Some(policy) = &data.balance_policy else {
+            return super::operations::warning(
+                "balance-rules-unavailable",
+                text(
+                    cx,
+                    "Cannot read balance alerts. Check local data.",
+                    "无法读取余额提醒，请检查本机数据。",
+                ),
+            );
+        };
         let blocked = self.operation.busy;
         panel = panel.children(low_warning(data, index, account, cx));
-        for (unit, limit) in data.balance_policy.limits(&account.id) {
+        for (unit, limit) in policy.limits(&account.id) {
             let label = format!(
                 "{} {limit} {unit}",
                 text(cx, "Alert below", "余额低于此值时提醒")
@@ -323,7 +342,9 @@ impl CheckinView {
                             .label(text(cx, "Disable", "关闭"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(edit) = this.data().and_then(|data| {
-                                    data.balance_policy.threshold(&id, &identity, &unit, None)
+                                    data.balance_policy
+                                        .as_ref()?
+                                        .threshold(&id, &identity, &unit, None)
                                 }) {
                                     this.start(Operation::BalancePolicy(edit), cx);
                                 }

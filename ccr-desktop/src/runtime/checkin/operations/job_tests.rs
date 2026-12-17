@@ -238,6 +238,8 @@ fn checkin_batch_timer_reuses_the_post_checkin_sample_and_keeps_one_alert() {
     let row = &initial.accounts[0];
     let limit = initial
         .balance_policy
+        .as_ref()
+        .unwrap()
         .threshold(&row.id, &row.version.identity, "USD", Some(5.))
         .unwrap();
     assert_eq!(
@@ -266,7 +268,11 @@ fn checkin_batch_timer_reuses_the_post_checkin_sample_and_keeps_one_alert() {
         }
         let checkin = terminal(&services).await;
         assert_eq!(checkin.items[0].balance, Some(BalanceRefresh::Updated));
-        let since = data(&services).balance_policy.low_since(&row.id).unwrap();
+        let since = data(&services)
+            .balance_policy
+            .unwrap()
+            .low_since(&row.id)
+            .unwrap();
         *services.checkin_operations.balance_at.lock().unwrap() =
             Some(since + chrono::Duration::seconds(1));
         tokio::select! {
@@ -283,7 +289,7 @@ fn checkin_batch_timer_reuses_the_post_checkin_sample_and_keeps_one_alert() {
         assert_eq!(report.counts().completed, 1);
         assert_eq!(report.counts().not_run, 0);
         assert_eq!(
-            data(&services).balance_policy.low_since(&row.id),
+            data(&services).balance_policy.unwrap().low_since(&row.id),
             Some(since)
         );
         assert!(calls.try_recv().is_err());
@@ -353,6 +359,7 @@ fn rejected_balance(response: &str, cookie_only: bool) -> OperationError {
     let target = &job.targets[0];
     let limit = data(&services)
         .balance_policy
+        .unwrap()
         .threshold(&target.id, &target.identity, "USD", Some(5.))
         .unwrap();
     assert_eq!(
@@ -397,7 +404,10 @@ fn rejected_balance(response: &str, cookie_only: bool) -> OperationError {
         assert_eq!(stored.id, old.id);
         assert_eq!(stored.remaining_quota, 8.);
         assert_eq!(
-            data(&services).balance_policy.low_since(&old.account_id),
+            data(&services)
+                .balance_policy
+                .unwrap()
+                .low_since(&old.account_id),
             None
         );
         assert!(data(&services).accounts[0].last_balance_check_at.is_none());

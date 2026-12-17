@@ -152,8 +152,8 @@ pub struct CheckinProviderRow {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckinData {
-    pub balance_policy: ccr_checkin::balance_policy::Policy,
-    pub balance_plan: ccr_checkin::balance_policy::Plan,
+    pub balance_policy: Option<ccr_checkin::balance_policy::Policy>,
+    pub balance_plan: Option<ccr_checkin::balance_policy::Plan>,
     pub schedule: Option<std::sync::Arc<ccr_checkin::schedule::Preview>>,
     pub accounts: Vec<CheckinAccountRow>,
     pub providers: Vec<CheckinProviderRow>,
@@ -293,7 +293,8 @@ fn read_connection(
     let overview =
         Overview::read(&tx, now, &accounts, &providers).map_err(|_| CheckinError::Storage)?;
     let balances = overview.latest_balance_states();
-    let plan = ccr_checkin::balance_policy::Plan::read(&tx).map_err(|_| CheckinError::Storage)?;
+    // 缺表可使用默认值。无法读取时只禁用对应的设置，保留账户、历史和其他策略。
+    let plan = ccr_checkin::balance_policy::Plan::read(&tx).ok();
     let policy = ccr_checkin::balance_policy::Policy::read(
         &tx,
         now.to_utc(),
@@ -301,7 +302,7 @@ fn read_connection(
         &providers,
         &balances,
     )
-    .map_err(|_| CheckinError::Storage)?;
+    .ok();
     // 策略或流水损坏时关闭预览和保存，保留账户管理和其他修复入口。
     let schedule = ccr_checkin::schedule::Preview::read(&tx, now, &accounts, &providers, |_| None)
         .ok()

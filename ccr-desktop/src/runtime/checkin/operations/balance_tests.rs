@@ -8,6 +8,46 @@ fn latest(services: &Services) -> CheckinData {
 }
 
 #[test]
+fn checkin_balance_broken_preferences_leave_accounts_and_schedule_readable() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let added = run(
+        &services,
+        Operation::AddProvider(provider("https://example.invalid")),
+        1,
+    );
+    let site = &added.snapshot.as_ref().unwrap().providers[0].id;
+    run(&services, enroll(&services, account(site.clone())), 2);
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch("CREATE TABLE checkin_balance_schedule(other TEXT);")
+        .unwrap();
+    let data = latest(&services);
+    assert_eq!(data.accounts.len(), 1);
+    assert!(data.schedule.is_some());
+    assert!(data.balance_schedule(Some(6)).is_none());
+    assert!(data.balance_plan.is_none() && data.balance_policy.is_some());
+    db.execute_batch(
+        "DROP TABLE checkin_balance_schedule;
+        CREATE TABLE checkin_balance_schedule(id INTEGER, plan TEXT);
+        INSERT INTO checkin_balance_schedule VALUES(1,'bad plan');",
+    )
+    .unwrap();
+    assert!(latest(&services).balance_plan.is_none());
+    db.execute_batch(
+        "DROP TABLE checkin_balance_schedule;
+        CREATE TABLE checkin_balance_limits(other TEXT);",
+    )
+    .unwrap();
+    let data = latest(&services);
+    assert_eq!(data.accounts.len(), 1);
+    assert!(data.schedule.is_some());
+    assert!(data.balance_schedule(Some(6)).is_some());
+    assert!(data.balance_policy.is_none());
+    runtime.shutdown();
+}
+
+#[test]
 fn checkin_balance_threshold_survives_disabling_the_account_and_site() {
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();
@@ -27,6 +67,7 @@ fn checkin_balance_threshold_survives_disabling_the_account_and_site() {
         let data = latest(&services);
         Operation::BalancePolicy(
             data.balance_policy
+                .unwrap()
                 .threshold(&id, &data.accounts[0].version.identity, "USD", Some(value))
                 .unwrap(),
         )
@@ -34,6 +75,7 @@ fn checkin_balance_threshold_survives_disabling_the_account_and_site() {
     let current = || {
         latest(&services)
             .balance_policy
+            .unwrap()
             .limits(&id)
             .next()
             .map(|(_, n)| *n)
@@ -112,13 +154,14 @@ fn checkin_balance_threshold_follows_new_samples_in_one_unit_and_recovers() {
     assert_eq!(data.balances.groups["USD"].remaining, 0.);
     let edit = data
         .balance_policy
+        .unwrap()
         .threshold(&id, &data.accounts[0].version.identity, "USD", Some(5.))
         .unwrap();
     assert_eq!(
         run(&services, Operation::BalancePolicy(edit), 4).result,
         Some(Ok(Outcome::Saved))
     );
-    let alert = || latest(&services).balance_policy.low_since(&id);
+    let alert = || latest(&services).balance_policy.unwrap().low_since(&id);
     assert_eq!(alert(), None);
     *services.checkin_operations.balance_at.lock().unwrap() =
         Some(chrono::Utc::now() + chrono::Duration::hours(1));
@@ -140,7 +183,7 @@ fn checkin_balance_threshold_follows_new_samples_in_one_unit_and_recovers() {
     let CheckinSnapshot::Accounts(stale) = read_source_at(&services.source, future).unwrap() else {
         panic!()
     };
-    assert_eq!(stale.balance_policy.low_since(&id), None);
+    assert_eq!(stale.balance_policy.unwrap().low_since(&id), None);
     http.block_on(server).unwrap();
     runtime.shutdown();
 }
@@ -180,7 +223,10 @@ fn checkin_balance_timer_advances_an_empty_cycle_and_reports_failed_claims() {
         .unwrap();
     clock(3);
     assert_eq!(tick(), Ok(Some(Duration::from_secs(7200))));
-    assert_eq!(latest(&services).balance_plan.due(), Some(now + hours(5)));
+    assert_eq!(
+        latest(&services).balance_plan.unwrap().due(),
+        Some(now + hours(5))
+    );
     let retained = observer.borrow_and_update().clone();
     assert_eq!(retained.result, Some(Ok(Outcome::Saved)));
     assert_eq!(retained.created_account, saved.created_account);
@@ -224,7 +270,10 @@ fn checkin_balance_timer_advances_an_empty_cycle_and_reports_failed_claims() {
     .unwrap();
     clock(7);
     assert_eq!(tick(), Err(OperationError::Storage));
-    assert_eq!(latest(&services).balance_plan.due(), Some(now + hours(7)));
+    assert_eq!(
+        latest(&services).balance_plan.unwrap().due(),
+        Some(now + hours(7))
+    );
     assert_eq!(observer.borrow().result, Some(Ok(Outcome::Extended)));
     assert!(matches!(listener.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
     runtime.shutdown();
@@ -263,7 +312,7 @@ fn checkin_balance_timer_uses_saved_consent_pauses_and_coordinates_with_manual_j
         run(&services, enroll(&services, row), 2);
     }
     let data = latest(&services);
-    assert_eq!(data.balance_plan.hours(), 6);
+    assert_eq!(data.balance_plan.unwrap().hours(), 6);
     assert_eq!(tick(), Ok(None));
     let now = chrono::Utc::now();
     let set_clock = |hours| {

@@ -27,7 +27,7 @@ impl CheckinData {
         if rows.len() > MAX_JOB_TARGETS {
             return None;
         }
-        self.balance_plan.change(hours, rows)
+        self.balance_plan.as_ref()?.change(hours, rows)
     }
 }
 
@@ -107,7 +107,7 @@ impl Services {
                 else {
                     return Ok(Wake::Wait(None));
                 };
-                if data.balance_plan != plan {
+                if data.balance_plan.as_ref() != Some(&plan) {
                     return Err(OperationError::TargetsChanged);
                 }
                 let eligible = data

@@ -428,9 +428,9 @@ impl CheckinView {
             && self.confirmation.is_none()
             && self.editor.is_none()
             && self.selected.is_none()
-            && let Some(data) = self
-                .data()
-                .filter(|d| !d.accounts.is_empty() || d.balance_plan.due().is_some())
+            && let Some(data) = self.data().filter(|d| {
+                !d.accounts.is_empty() || d.balance_plan.as_ref().is_none_or(|p| p.due().is_some())
+            })
         {
             body = body.child(self.balance_sampling(data, cx));
         }
