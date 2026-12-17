@@ -69,18 +69,33 @@ impl CheckinService {
 
     /// Check one account. An unresolved submission is only eligible for read-only verification.
     pub async fn checkin(&self, account_id: &str) -> Result<CheckinExecutionResult> {
-        self.execute_account(account_id, false).await
+        self.checkin_controlled(account_id, || true, || {}).await
+    }
+
+    /// Check final submission permission under the writer lock, then signal a committed
+    /// provisional receipt before POST. Callbacks must be fast and must not access SQLite.
+    pub async fn checkin_controlled(
+        &self,
+        account_id: &str,
+        may_submit: impl FnOnce() -> bool,
+        submitted: impl FnOnce(),
+    ) -> Result<CheckinExecutionResult> {
+        self.execute_account(account_id, false, may_submit, submitted)
+            .await
     }
 
     /// Verify a previous attempt without ever submitting a check-in on a stale selection.
     pub async fn verify_pending(&self, account_id: &str) -> Result<CheckinExecutionResult> {
-        self.execute_account(account_id, true).await
+        self.execute_account(account_id, true, || false, || {})
+            .await
     }
 
     async fn execute_account(
         &self,
         account_id: &str,
         verify_only: bool,
+        may_submit: impl FnOnce() -> bool,
+        on_submission: impl FnOnce(),
     ) -> Result<CheckinExecutionResult> {
         let (account, provider) = self.request_target(account_id)?;
         let accounts = AccountManager::with_db(&self.checkin_dir, self.db.clone());
@@ -226,6 +241,7 @@ impl CheckinService {
             .and_then(|p| p.site_user.as_deref())
             .filter(|_| !credentials.has_api_user());
         // HTTP 请求构建成功才获取写锁，事务内重验身份并持久化占位。网络等待期间不占用数据库。
+        let mut stopped = false;
         let outcome = self
             .do_checkin(
                 &provider,
@@ -236,6 +252,10 @@ impl CheckinService {
                 || {
                     accounts
                         .begin_submission(&identity, site_user, &mut pending, start, || {
+                            if !may_submit() {
+                                stopped = true;
+                                return None;
+                            }
                             let at = self.clock.now();
                             (start_at(at).ok() == Some(start)).then_some(at.to_utc())
                         })
@@ -248,10 +268,19 @@ impl CheckinService {
                             "Check-in state changed or unavailable".into(),
                         ),
                     }
-                        })
+                        })?;
+                    on_submission();
+                    Ok(())
                 },
             )
             .await;
+        if stopped {
+            return Ok(receipt(CheckinRecord::skipped(
+                account.id.clone(),
+                None,
+                "stopped".into(),
+            )));
+        }
         let mut record = match outcome {
             Ok(outcome) if outcome.status == CheckinStatus::AlreadyCheckedIn => already(),
             Ok(outcome) => {

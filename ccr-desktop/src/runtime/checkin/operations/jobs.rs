@@ -1,6 +1,9 @@
 //! Confirm stable identities against the saved account projection before dispatch.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use ccr_checkin::record_manager::AccountDay;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobAction {
@@ -127,14 +130,28 @@ impl AccountJob {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobStatus {
+    Queued,
+    Checking,
+    Submitted,
+    NotRun,
     Checked(CheckinStatus),
     Updated,
     Recent,
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BalanceRefresh {
+    Refreshing,
+    Recent,
+    Updated,
+    Stopped,
+    Failed(OperationError),
+}
+
 #[derive(Clone, Debug)]
 pub struct JobItem {
+    pub balance: Option<BalanceRefresh>,
     pub reward: Option<String>,
     pub target: JobTarget,
     pub status: JobStatus,
@@ -147,7 +164,74 @@ pub struct JobItem {
 #[derive(Clone, Debug)]
 pub struct JobReport {
     pub action: JobAction,
-    pub items: Vec<JobItem>,
+    pub items: Vec<Arc<JobItem>>,
+    stop: CancellationToken,
+}
+
+#[derive(Default)]
+pub struct JobCounts {
+    pub completed: usize,
+    pub success: usize,
+    pub already: usize,
+    pub disabled: usize,
+    pub pending: usize,
+    pub failed: usize,
+    pub not_run: usize,
+}
+
+impl JobItem {
+    pub fn day(&self) -> Option<AccountDay> {
+        let JobStatus::Checked(status) = self.status else {
+            return None;
+        };
+        Some(AccountDay::classify(
+            status,
+            self.error_code.as_deref().or(self.skip_reason.as_deref()),
+        ))
+    }
+}
+
+impl JobReport {
+    /// This signal belongs only to this batch, including its retained snapshots.
+    pub fn stop(&self) {
+        self.stop.cancel();
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stop.is_cancelled()
+    }
+
+    pub fn counts(&self) -> JobCounts {
+        let mut counts = JobCounts::default();
+        for item in &self.items {
+            if item.balance == Some(BalanceRefresh::Refreshing) {
+                continue;
+            }
+            match item.status {
+                JobStatus::Queued | JobStatus::Checking | JobStatus::Submitted => continue,
+                JobStatus::Checked(CheckinStatus::Success) | JobStatus::Updated => {
+                    counts.success += 1
+                }
+                JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => counts.already += 1,
+                JobStatus::Checked(CheckinStatus::Skipped)
+                    if item.day() == Some(AccountDay::Disabled) =>
+                {
+                    counts.disabled += 1
+                }
+                JobStatus::Checked(CheckinStatus::Failed)
+                    if item.day() == Some(AccountDay::PendingConfirmation) =>
+                {
+                    counts.pending += 1
+                }
+                JobStatus::Checked(CheckinStatus::Failed) | JobStatus::Failed => counts.failed += 1,
+                JobStatus::NotRun
+                | JobStatus::Recent
+                | JobStatus::Checked(CheckinStatus::Skipped) => counts.not_run += 1,
+            }
+            counts.completed += 1;
+        }
+        counts
+    }
 }
 
 fn safe_message(raw: &str) -> Option<String> {
@@ -168,27 +252,196 @@ pub(super) async fn run_job(
     job: AccountJob,
 ) -> JobReport {
     let throttle = job.action == JobAction::Balance && !matches!(job.scope, JobScope::Single(_));
-    let mut items = Vec::with_capacity(job.targets.len());
-    // Sequential dispatch also serializes accounts sharing a provider origin.
-    for target in job.targets {
-        let mut item = JobItem {
-            reward: None,
-            target,
-            status: JobStatus::Failed,
-            error_code: None,
-            skip_reason: None,
-            message: None,
-            admission_error: None,
+    // 每个来源对应一条队列。释放当前请求和余额查询后，才允许下一个同站账户进入。
+    let mut sites = BTreeMap::<_, VecDeque<_>>::new();
+    for (index, target) in job.targets.iter().enumerate() {
+        let origin = target
+            .provider_revision
+            .as_ref()
+            .and_then(|site| site.origin.as_deref());
+        sites.entry(origin).or_default().push_back(index);
+    }
+    let queues = RefCell::new(sites.into_values().collect::<VecDeque<_>>());
+    let stop = CancellationToken::new();
+    let items = RefCell::new(
+        job.targets
+            .into_iter()
+            .map(|target| {
+                Arc::new(JobItem {
+                    balance: None,
+                    reward: None,
+                    target,
+                    status: JobStatus::Queued,
+                    error_code: None,
+                    skip_reason: None,
+                    message: None,
+                    admission_error: None,
+                })
+            })
+            .collect::<Vec<_>>(),
+    );
+    let changed = tokio::sync::Notify::new();
+    let publish = || {
+        let mut state = owner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.last_job = Some(Arc::new(JobReport {
+            action: job.action,
+            items: items.borrow().clone(),
+            stop: stop.clone(),
+        }));
+        owner.updates.send_replace(Arc::new(state.clone()));
+    };
+    let mark_stopped = || {
+        queues.borrow_mut().clear();
+        for item in items.borrow_mut().iter_mut() {
+            if item.status == JobStatus::Queued {
+                let row = Arc::make_mut(item);
+                row.status = JobStatus::NotRun;
+                row.skip_reason = Some("stopped".into());
+            }
+        }
+    };
+    let runner = JobRunner {
+        storage,
+        source,
+        owner,
+        action: job.action,
+        throttle,
+        stop: &stop,
+    };
+    let worker = || async {
+        while !stop.is_cancelled() {
+            let Some(mut site) = queues.borrow_mut().pop_front() else {
+                break;
+            };
+            let Some(index) = site.pop_front() else {
+                continue;
+            };
+            let mut item = (*items.borrow()[index]).clone();
+            let progress = |status| {
+                Arc::make_mut(&mut items.borrow_mut()[index]).status = status;
+                changed.notify_one();
+            };
+            progress(JobStatus::Checking);
+            runner
+                .execute(&mut item, || progress(JobStatus::Submitted))
+                .await;
+            if item.day() == Some(AccountDay::Completed) {
+                item.balance = Some(BalanceRefresh::Refreshing);
+                items.borrow_mut()[index] = Arc::new(item.clone());
+                changed.notify_one();
+                item.balance = Some(runner.refresh_after(&item.target).await);
+            }
+            items.borrow_mut()[index] = Arc::new(item);
+            changed.notify_one();
+            if !site.is_empty() {
+                queues.borrow_mut().push_back(site);
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    publish();
+    let work = async {
+        if job.action == JobAction::Checkin {
+            tokio::join!(worker(), worker(), worker());
+        } else {
+            worker().await;
+        }
+    };
+    tokio::pin!(work);
+    // 有变化才启动合并定时器；慢请求等待期间不轮询。终态由操作完成事件立即发布。
+    let mut stopped = false;
+    let mut dirty = false;
+    let mut next = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            () = &mut work => break,
+            () = stop.cancelled(), if !stopped => {
+                stopped = true;
+                mark_stopped();
+                publish();
+            }
+            () = changed.notified() => dirty = true,
+            () = tokio::time::sleep_until(next), if dirty => {
+                publish();
+                dirty = false;
+                next = tokio::time::Instant::now() + Duration::from_millis(50);
+            }
+        }
+    }
+    if stop.is_cancelled() {
+        mark_stopped();
+    }
+    JobReport {
+        action: job.action,
+        items: items.take(),
+        stop: stop.clone(),
+    }
+}
+
+struct JobRunner<'a> {
+    storage: &'a Storage,
+    source: &'a ConfigSource,
+    owner: &'a CheckinOperations,
+    action: JobAction,
+    throttle: bool,
+    stop: &'a CancellationToken,
+}
+
+impl JobRunner<'_> {
+    async fn refresh_after(&self, target: &JobTarget) -> BalanceRefresh {
+        if self.stop.is_cancelled() {
+            return BalanceRefresh::Stopped;
+        }
+        let service = match service_for_item(self.storage, self.source, self.owner, target, true) {
+            Err(error) => return BalanceRefresh::Failed(error),
+            Ok(None) => return BalanceRefresh::Recent,
+            Ok(Some(_)) if self.stop.is_cancelled() => return BalanceRefresh::Stopped,
+            Ok(Some(service)) => service,
         };
+        let result = service.query_balance(&target.id).await;
+        if let Some(site) = &target.provider_revision {
+            self.owner
+                .observe_result(site, ProviderAction::Balance, result.as_ref().map(|_| true));
+        }
+        match result {
+            Ok(_) => BalanceRefresh::Updated,
+            Err(error) => BalanceRefresh::Failed(service_error(error)),
+        }
+    }
+
+    async fn execute(&self, item: &mut JobItem, submitted: impl FnOnce()) {
+        let Self {
+            storage,
+            source,
+            owner,
+            action,
+            throttle,
+            stop,
+        } = *self;
+        item.status = JobStatus::Failed;
         match service_for_item(storage, source, owner, &item.target, throttle) {
-            Err(error) => item.admission_error = Some(error),
+            Err(error) => {
+                item.admission_error = Some(error);
+                if action == JobAction::Checkin {
+                    item.status = JobStatus::NotRun;
+                }
+            }
             Ok(None) => item.status = JobStatus::Recent,
+            Ok(Some(_)) if stop.is_cancelled() => {
+                item.status = JobStatus::NotRun;
+                item.skip_reason = Some("stopped".into());
+            }
             Ok(Some(service)) => {
-                let result = match job.action {
+                let result = match action {
                     JobAction::Checkin => if item.target.verify_only {
                         service.verify_pending(&item.target.id).await
                     } else {
-                        service.checkin(&item.target.id).await
+                        service
+                            .checkin_controlled(&item.target.id, || !stop.is_cancelled(), submitted)
+                            .await
                     }
                     .map(|r| {
                         item.status = JobStatus::Checked(r.status);
@@ -212,7 +465,7 @@ pub(super) async fn run_job(
                         {
                             owner.observe_checkin(provider, status)
                         }
-                        _ if job.action == JobAction::Balance => owner.observe_result(
+                        _ if action == JobAction::Balance => owner.observe_result(
                             provider,
                             ProviderAction::Balance,
                             result.as_ref().map(|_| true),
@@ -234,11 +487,6 @@ pub(super) async fn run_job(
                 }
             }
         }
-        items.push(item);
-    }
-    JobReport {
-        action: job.action,
-        items,
     }
 }
 

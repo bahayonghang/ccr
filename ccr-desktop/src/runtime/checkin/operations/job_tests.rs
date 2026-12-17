@@ -13,6 +13,266 @@ fn plan(services: &Services, action: JobAction, scope: JobScope) -> AccountJob {
     AccountJob::prepare(&data(services), action, scope).unwrap()
 }
 
+type Request = (usize, String, tokio::net::TcpStream);
+
+fn queued_sites(
+    services: &Services,
+    network: &tokio::runtime::Runtime,
+    site_count: usize,
+    accounts_per_site: usize,
+) -> tokio::sync::mpsc::UnboundedReceiver<Request> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    for index in 0..site_count {
+        let listener = network
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let mut site = provider(&format!("http://{}", listener.local_addr().unwrap()));
+        site.name = format!("Site {index}");
+        let saved = run(services, Operation::AddProvider(site.clone()), index as u64);
+        let id = &saved
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .providers
+            .iter()
+            .find(|p| p.name == site.name)
+            .unwrap()
+            .id;
+        for n in 0..accounts_per_site {
+            let mut row = account(id.clone());
+            row.name = format!("Account {index}-{n}");
+            row.api_user = format!("{}", index * 100 + n + 1);
+            run(
+                services,
+                enroll(services, row),
+                (100 + index * 100 + n) as u64,
+            );
+        }
+        let calls = tx.clone();
+        network.spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let headers = read_headers(&mut stream).await;
+                if calls.send((index, headers, stream)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    rx
+}
+
+async fn request(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Request>) -> Request {
+    tokio::time::timeout(Duration::from_secs(4), rx.recv())
+        .await
+        .expect("expected a provider request")
+        .unwrap()
+}
+
+async fn reply(mut stream: tokio::net::TcpStream, body: &str) {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(response.as_bytes()).await.unwrap();
+}
+
+async fn terminal(services: &Services) -> Arc<JobReport> {
+    let mut watch = services.observe_checkin();
+    while watch.borrow_and_update().busy {
+        tokio::time::timeout(Duration::from_secs(5), watch.changed())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let state = watch.borrow().clone();
+    assert_eq!(state.result, Some(Ok(Outcome::JobFinished)));
+    state.last_job.clone().unwrap()
+}
+
+#[test]
+fn checkin_batch_fills_three_distinct_sites_and_revalidates_the_queue() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let mut calls = queued_sites(&services, &network, 4, 2);
+    let job = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
+    services
+        .start_checkin(key(999), Operation::Job(job))
+        .unwrap();
+    network.block_on(async {
+        let mut held = BTreeMap::new();
+        for _ in 0..3 {
+            let (site, request, stream) = request(&mut calls).await;
+            assert!(request.starts_with("GET "));
+            assert!(held.insert(site, stream).is_none());
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), calls.recv())
+                .await
+                .is_err()
+        );
+        let queued = (0..4).find(|i| !held.contains_key(i)).unwrap();
+        let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+        db.execute(
+            "UPDATE checkin_accounts SET enabled=0 WHERE name=?1",
+            [format!("Account {queued}-0")],
+        )
+        .unwrap();
+        for (_, stream) in held {
+            reply(
+                stream,
+                r#"{"success":false,"message":"Unauthorized request"}"#,
+            )
+            .await;
+        }
+        for _ in 0..4 {
+            let (_, headers, stream) = request(&mut calls).await;
+            assert!(headers.starts_with("GET "));
+            reply(
+                stream,
+                r#"{"success":false,"message":"Unauthorized request"}"#,
+            )
+            .await;
+        }
+        let report = terminal(&services).await;
+        assert_eq!(report.items.len(), 8);
+        assert!(calls.try_recv().is_err());
+        let stale = report
+            .items
+            .iter()
+            .find(|item| item.target.name == format!("Account {queued}-0"))
+            .unwrap();
+        assert_eq!(stale.admission_error, Some(OperationError::TargetsChanged));
+        assert_eq!(
+            report
+                .items
+                .iter()
+                .filter(|i| i.error_code.as_deref() == Some("cookie_expired"))
+                .count(),
+            7
+        );
+    });
+}
+
+#[test]
+fn checkin_batch_stop_prevents_unsubmitted_posts_but_keeps_the_inflight_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let mut calls = queued_sites(&services, &network, 2, 2);
+    let job = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
+    services
+        .start_checkin(key(999), Operation::Job(job))
+        .unwrap();
+    network.block_on(async {
+        let (one, _, first) = request(&mut calls).await;
+        let (two, _, second) = request(&mut calls).await;
+        assert_ne!(one, two);
+        reply(first, r#"{"success":true}"#).await;
+        let (site, headers, post) = request(&mut calls).await;
+        assert_eq!(site, one);
+        assert!(headers.starts_with("POST "));
+        let mut progress = services.observe_checkin();
+        let state = tokio::time::timeout(
+            Duration::from_secs(3),
+            progress.wait_for(|s| {
+                s.last_job.as_ref().is_some_and(|job| {
+                    job.items
+                        .iter()
+                        .any(|item| item.status == JobStatus::Submitted)
+                })
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        let active = state.last_job.as_ref().unwrap();
+        assert_eq!(
+            active
+                .items
+                .iter()
+                .filter(|i| i.status == JobStatus::Queued)
+                .count(),
+            2
+        );
+        assert_eq!(
+            active
+                .items
+                .iter()
+                .filter(|i| i.status == JobStatus::Checking)
+                .count(),
+            1
+        );
+        active.stop();
+        drop(progress);
+        reply(second, r#"{"success":true}"#).await;
+        reply(post, r#"{"unexpected":"unknown result"}"#).await;
+        let report = terminal(&services).await;
+        assert_eq!(report.counts().pending, 1);
+        assert_eq!(report.counts().not_run, 3);
+        assert_eq!(report.counts().failed, 0);
+        assert!(calls.try_recv().is_err());
+        let rows = services
+            .checkin_records(&RecordQuery::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0].error_code.as_deref(), Some("result_unknown"));
+    });
+}
+
+#[test]
+fn checkin_batch_balance_failure_keeps_reward_and_does_not_submit_again() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let mut calls = queued_sites(&services, &network, 1, 1);
+    let job = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
+    services
+        .start_checkin(key(999), Operation::Job(job))
+        .unwrap();
+    network.block_on(async {
+        for (verb, response) in [
+            ("GET ", r#"{"success":true}"#),
+            (
+                "POST ",
+                r#"{"success":true,"message":"done","data":{"reward":"1 USD"}}"#,
+            ),
+            (
+                "GET ",
+                r#"{"success":false,"message":"Unauthorized request"}"#,
+            ),
+        ] {
+            let (_, headers, stream) = request(&mut calls).await;
+            assert!(headers.starts_with(verb));
+            reply(stream, response).await;
+        }
+        let report = terminal(&services).await;
+        let item = &report.items[0];
+        assert_eq!(item.status, JobStatus::Checked(CheckinStatus::Success));
+        assert_eq!(item.reward.as_deref(), Some("1 USD"));
+        assert_eq!(
+            item.balance,
+            Some(BalanceRefresh::Failed(OperationError::Credentials))
+        );
+        assert_eq!(report.counts().success, 1);
+        let rows = services
+            .checkin_records(&RecordQuery::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0].reward.as_deref(), Some("1 USD"));
+        assert!(calls.try_recv().is_err());
+    });
+}
+
 #[test]
 fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_samples() {
     let root = tempfile::tempdir().unwrap();
@@ -148,7 +408,12 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
     );
     assert_eq!(items["bad"].target.id, ids["bad"]);
     let calls = requests.lock().unwrap().clone();
-    assert_eq!(calls.len(), 4);
+    assert_eq!(calls.len(), 6);
+    assert_eq!(items["good"].balance, Some(BalanceRefresh::Updated));
+    assert_eq!(items["today"].balance, Some(BalanceRefresh::Updated));
+    assert_eq!(retained.counts().disabled, 1);
+    assert_eq!(retained.counts().already, 1);
+    assert_eq!(retained.counts().failed, 1);
     assert_eq!(
         calls
             .iter()
@@ -167,7 +432,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
     assert_eq!(
         all.items
             .iter()
-            .filter(|i| i.status == JobStatus::Updated)
+            .filter(|i| i.status == JobStatus::Recent)
             .count(),
         2
     );
@@ -342,14 +607,14 @@ fn documented_fixture_imports_via_preview_and_runs_the_marked_custom_provider() 
     }
     drop(server);
     let journal: Vec<_> = output.lines().collect::<Result<_, _>>().unwrap();
-    assert_eq!(journal.len(), 5);
+    assert_eq!(journal.len(), 7);
     assert_eq!(
         journal.iter().filter(|line| line.contains("Ready")).count(),
-        2
+        3
     );
     assert_eq!(
         journal.iter().filter(|line| line.contains("Today")).count(),
-        1
+        2
     );
     assert_eq!(
         journal

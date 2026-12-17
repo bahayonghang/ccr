@@ -309,6 +309,12 @@ impl CheckinView {
                 _ => None,
             };
             let status = match item.status {
+                JobStatus::Queued => text(cx, "Queued", "排队中"),
+                JobStatus::Checking => text(cx, "Checking", "核对中"),
+                JobStatus::Submitted => {
+                    text(cx, "Submitted · awaiting result", "已提交 · 等待结果")
+                }
+                JobStatus::NotRun => text(cx, "Not run", "未执行"),
                 JobStatus::Checked(CheckinStatus::Success) => text(cx, "Success", "成功"),
                 JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => {
                     text(cx, "Already checked in today", "今日已签到")
