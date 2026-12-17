@@ -372,7 +372,7 @@ fn numbers_line(cx: &App, numbers: &StoredNumbers) -> String {
     let currency = numbers
         .currency
         .as_deref()
-        .unwrap_or_else(|| text(cx, "currency not stored", "未保存货币"));
+        .unwrap_or_else(|| text(cx, "unknown unit", "单位未知"));
     if is_chinese(cx) {
         format!(
             "已保存剩余 {} {currency}。已保存总额 {}。已保存已用 {}。记录时间 {}。",

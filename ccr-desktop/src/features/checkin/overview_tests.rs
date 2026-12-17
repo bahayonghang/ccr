@@ -209,6 +209,12 @@ fn unrecognized_balance_unit_is_described_as_unknown_in_chinese(cx: &mut TestApp
         w.click("checkin-tab-accounts", cx);
         w.render_frame(cx);
         assert!(!labels(w).contains("单位未保存"));
+        w.click("checkin-account-1", cx);
+        w.render_frame(cx);
+        let detail = w.find("checkin-detail");
+        let label = detail.label().unwrap();
+        assert!(label.contains("7.5 单位未知"), "{label}");
+        assert!(!label.contains("未保存货币"));
         w.remove_window();
     })
     .unwrap();
