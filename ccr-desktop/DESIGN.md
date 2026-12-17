@@ -439,7 +439,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
   3. **执行环境**：平滑嵌入 `max-w: 980px` 画布，保留 Local / WSL / SSH 主机管理、连接探测、凭据掩码与未保存草稿确认守卫。
   4. **诊断**：保留本机托盘、隐藏恢复与系统通知自检，并新增只读「显示与材质诊断」卡片，实时呈现 OS 能力分层与构建号、当前生效材质计划与原因、高对比度/透明效果/DirectComposition/减弱动态状态及强调色 WCAG 守卫结果。
 
-偏好文件保持 `version: 1` 与坏文件拒绝覆盖保护，扩展 `theme = "black"`、`backdrop`、`solid_cleartype`、`accent_preset`、`accent_follow_os` 并平滑迁移旧版缺失新增字段的文件（含旧版 `transparency = "off" | "on" | "system"`），未来未知枚举值安全降级，跨设备不支持材质名保留读取并在运行时诚实降级。旧文件缺少 `close_to_tray` 时按关闭处理，已有值必须是布尔类型，损坏时拒绝覆盖。
+偏好文件保持 `version: 1` 与坏文件拒绝覆盖保护，扩展 `theme = "black"`、`backdrop`、`solid_cleartype`、`accent_preset`、`accent_follow_os` 并平滑迁移旧版缺失新增字段的文件（含旧版 `transparency = "off" | "on" | "system"`），未来未知枚举值安全降级，跨设备不支持材质名保留读取并在运行时诚实降级。旧文件缺少 `close_to_tray` 时按关闭处理，已有值必须是布尔类型，损坏时拒绝覆盖。多实例保存偏好时持有同目录 `preferences.json.lock` 文件锁。仅用户主动切换或取消重试时更新托盘偏好，其他保存合并磁盘上的最新选择。已打开的窗口维持本次会话的托盘状态。
 
 ### Platform workbench and navigation
 
