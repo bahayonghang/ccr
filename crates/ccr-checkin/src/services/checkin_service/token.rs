@@ -37,7 +37,9 @@ impl ExecutionAuth {
                 .await
                 .map(Probe::Read),
             Self::Token(session) => {
-                let profile = session.profile().await?;
+                let profile = session
+                    .request(Route::Profile, !follow_up, || Ok(()))
+                    .await?;
                 Route::Profile.verify_date(&profile, expected_date)?;
                 service.request_target(&account.id)?;
                 // 等待身份响应时，账户、站点或密钥都可能已经变化。
@@ -46,7 +48,7 @@ impl ExecutionAuth {
                 if !service.authorized(&account.id, follow_up)? {
                     return Ok(Probe::PolicyChanged);
                 }
-                let checked = current.checked(expected_date).await?;
+                let checked = current.checked(expected_date, !follow_up).await?;
                 // 身份响应不能代替状态接口，但相互矛盾的两次读取不能授权签到或解除待确认。
                 if Route::Profile
                     .verify_status(&profile)?
@@ -227,6 +229,7 @@ impl Session {
     async fn request(
         &self,
         route: Route,
+        preflight: bool,
         before_send: impl FnOnce() -> Result<()>,
     ) -> Result<Value> {
         let request = match route {
@@ -247,13 +250,17 @@ impl Session {
             .build()
             .map_err(|_| invalid())?;
         before_send()?;
-        let response = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|_| transport())?;
+        // 只有签到前的只读探测超时能进入定时重试。POST 超时仍须先核对结果。
+        let failed = |error: reqwest::Error| {
+            if preflight && !matches!(route, Route::Submit) && error.is_timeout() {
+                denied("temporary", "Site temporarily unavailable.")
+            } else {
+                transport()
+            }
+        };
+        let response = self.client.execute(request).await.map_err(failed)?;
         let status = response.status();
-        let body = response.text().await.map_err(|_| transport())?;
+        let body = response.text().await.map_err(failed)?;
         self.interpret(route, status, &body)
     }
 
@@ -363,7 +370,7 @@ impl Session {
     }
 
     pub(super) async fn profile(&self) -> Result<Value> {
-        self.request(Route::Profile, || Ok(())).await
+        self.request(Route::Profile, false, || Ok(())).await
     }
 
     pub(super) async fn balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
@@ -385,8 +392,8 @@ impl Session {
         ))
     }
 
-    async fn checked(&self, expected_date: NaiveDate) -> Result<bool> {
-        let json = self.request(Route::Status, || Ok(())).await?;
+    async fn checked(&self, expected_date: NaiveDate, preflight: bool) -> Result<bool> {
+        let json = self.request(Route::Status, preflight, || Ok(())).await?;
         Route::Status.verify_date(&json, expected_date)?;
         if json["data"]["enabled"] != true {
             return Err(denied("api_error", "Check-in is unavailable on this site."));
@@ -401,7 +408,7 @@ impl Session {
         expected_date: NaiveDate,
         before_post: impl FnOnce() -> Result<()>,
     ) -> Result<CheckinSuccessOutcome> {
-        let response = self.request(Route::Submit, before_post).await?;
+        let response = self.request(Route::Submit, false, before_post).await?;
         let amount = response["data"]["quota_awarded"]
             .as_u64()
             .ok_or_else(|| Route::Submit.unknown())?;

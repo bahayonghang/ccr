@@ -993,6 +993,87 @@ async fn new_api_token_is_never_a_cookie_and_replacement_preserves_other_account
 }
 
 #[tokio::test]
+async fn scheduled_token_only_retries_timeouts_before_submission() {
+    use crate::schedule::{Edit, Preview, Schedule, Trigger};
+    for (route, code) in [
+        (ME.0, "network_error"),
+        (SUBMIT, "result_unknown"),
+        (ME.0, "temporary"),
+        (WALLET.0, "temporary"),
+    ] {
+        let site = Site::new().await;
+        let (client, id) = token_client(&site);
+        let db = site.connection();
+        let now = client.clock.now();
+        let plan = |minutes| {
+            Preview::read(
+                &db,
+                now + chrono::Duration::minutes(minutes),
+                &checkin_repo::get_all_accounts(&db).unwrap(),
+                std::slice::from_ref(&site.provider),
+                |_| Some(chrono::NaiveTime::MIN),
+            )
+            .unwrap()
+        };
+        plan(0)
+            .book
+            .save(
+                &client.db,
+                &Edit::Global(Schedule {
+                    enabled: true,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let permit = plan(0).permit(&id, Trigger::RunNow).unwrap();
+        let scheduled = client.with_schedule(permit, || true);
+        let serve = async {
+            let receive = async |expected: &str| {
+                let (headers, stream) = site.headers().await;
+                assert!(headers.starts_with(expected));
+                stream
+            };
+            for (path, body) in [ME, WALLET]
+                .into_iter()
+                .take_while(|(path, _)| *path != route)
+            {
+                reply(receive(path).await, body).await;
+            }
+            let mut stream = receive(route).await;
+            if code == "network_error" {
+                return None;
+            }
+            if route == WALLET.0 {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{")
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // 请求已到达回环站点，保持连接并越过客户端的 30 秒期限。
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(31)).await;
+            tokio::time::resume();
+            if route == SUBMIT {
+                for (path, body) in [ME, WALLET] {
+                    reply(receive(path).await, body).await;
+                }
+            }
+            Some(stream)
+        };
+        let (result, _) = tokio::join!(scheduled.checkin(&id), serve);
+        let result = result.unwrap();
+        assert_eq!(result.error_code.as_deref(), Some(code), "{route}");
+        assert_eq!(result.retryable(), code == "temporary");
+        assert!(plan(4).permit(&id, Trigger::RunNow).is_none());
+        assert_eq!(
+            plan(5).permit(&id, Trigger::RunNow).is_some(),
+            code == "temporary"
+        );
+    }
+}
+
+#[tokio::test]
 async fn scheduled_token_cancellation_during_identity_stops_the_next_status_request() {
     use crate::schedule::{Edit, Preview, Schedule, Trigger};
     use std::sync::{
