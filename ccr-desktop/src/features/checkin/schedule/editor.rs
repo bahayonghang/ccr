@@ -313,18 +313,25 @@ impl CheckinView {
         if plan.book != draft.base.book || self.operation.busy {
             return;
         }
-        draft.changed();
         match draft.edit(cx) {
             Ok(edit) if save => {
-                draft.submitted = true;
-                self.start(Operation::Schedule(plan, edit), cx);
+                if self.start(Operation::Schedule(plan, edit), cx)
+                    && let Some(draft) = &mut self.schedule_draft
+                {
+                    draft.changed();
+                    draft.submitted = true;
+                }
             }
             Ok(edit) => {
                 // 编辑期间可能跨日或被其他客户端完成签到。预览时只重读本机快照。
+                draft.changed();
                 draft.review = Some(edit);
                 self.refresh(cx);
             }
-            Err(error) => draft.error = Some(error),
+            Err(error) => {
+                draft.changed();
+                draft.error = Some(error);
+            }
         }
         cx.notify();
     }
@@ -342,7 +349,7 @@ impl CheckinView {
         let disabled = locked || stale;
         let mut panel = surface(cx).id("schedule-editor").on_key_down(cx.listener(
             |this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !this.operation.busy {
+                if event.keystroke.key == "escape" && !this.operation.foreground_busy() {
                     this.close_editor();
                     cx.stop_propagation();
                     cx.notify();
@@ -573,7 +580,7 @@ impl CheckinView {
                             this.close_editor();
                             cx.notify();
                         })),
-                    locked,
+                    self.operation.foreground_busy(),
                     false,
                     cx,
                 )),

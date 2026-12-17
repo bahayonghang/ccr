@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 impl CheckinView {
     pub(super) fn cancel_tools(&mut self) {
+        self.admission_error = None;
         let Some(editor) = &mut self.extended else {
             return;
         };

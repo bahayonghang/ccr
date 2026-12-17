@@ -28,6 +28,14 @@ Do not add UI command handlers or HTTP response conversion in this crate.
 
 Use the existing record ID as the attempt ID. Before sending a check-in, persist a provisional `failed` row with `error_code=result_unknown` inside the admitted writer transaction. Resolve the same account and record only while the code still indicates an unresolved attempt and no later row has been inserted for that account. Never hold a SQLite writer across a network wait. Keep historical rows when IDs are reused. For the current day, compare full instants against both account and provider creation times and exclude future rows. The service owns the day boundary and the decision to submit. New submission IDs combine a fresh nonce with a digest bound to the timestamp and the captured account and provider identity, including the encrypted credentials. For cookie-only accounts, include the observed preflight user ID in a per-attempt digest and keep its plaintext out of the identifier. Read the placeholder back after triggers run. A later skipped attempt also blocks the conditional update.
 
+### Optional balance preferences (#371)
+
+`checkin_repo::balance_policy` reads missing tables as no consent and no thresholds. Only explicit settings writes create the optional tables in the admitted transaction. `checkin_balance_schedule` holds a single local plan. `checkin_balance_limits` stores one threshold per account and unit, bound to the reviewed identity. Keep the latest triggering sample ID and the original low timestamp together with the balance write. Do not create either table while browsing old databases.
+
+Before deleting an account, compare all its threshold rows with the verified backup under the same lock as the deletion. Treat a missing optional table as an empty set. This protects thresholds added or updated after the backup from cascade deletion.
+
+Reject ignored balance inserts. Verify a threshold save or deletion by reading back the affected unit. After retention cleanup, verify the inserted sample by ID, the exact account refresh time and the account's complete set of limits before committing. Any mismatch rolls back the refresh.
+
 ## Local check-in policy (#372)
 
 `checkin_repo::schedule` reads a single optional document from

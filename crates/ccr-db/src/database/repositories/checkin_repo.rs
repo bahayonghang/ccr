@@ -1,6 +1,7 @@
 // Checkin Repository - SQLite data access layer for checkin module
 // Replaces JSON file storage for providers, accounts, records, and balances
 
+pub mod balance_policy;
 pub mod overview;
 pub mod schedule;
 
@@ -824,7 +825,7 @@ pub fn delete_records_by_account(
 pub fn insert_balance(conn: &Connection, balance: &BalanceSnapshot) -> Result<(), rusqlite::Error> {
     let recorded_at = balance.recorded_at.to_rfc3339();
 
-    conn.execute(
+    let written = conn.execute(
         "INSERT INTO checkin_balances (id, account_id, total_quota, used_quota, remaining_quota,
          currency, recorded_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -839,8 +840,21 @@ pub fn insert_balance(conn: &Connection, balance: &BalanceSnapshot) -> Result<()
         ],
     )?;
 
+    if written != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
     debug!("Inserted balance snapshot");
     Ok(())
+}
+
+/// Read the exact inserted sample after all related writes and triggers have run.
+pub fn balance_by_id(conn: &Connection, id: &str) -> rusqlite::Result<BalanceSnapshot> {
+    conn.query_row(
+        "SELECT id, account_id, total_quota, used_quota, remaining_quota, currency, recorded_at
+         FROM checkin_balances WHERE id=?1",
+        [id],
+        row_to_balance,
+    )
 }
 
 /// Get latest balance for an account
@@ -1079,11 +1093,30 @@ pub fn matches_delete_backup(
     backup: &Connection,
     id: &str,
 ) -> rusqlite::Result<bool> {
+    // 阈值表按需创建。备份后才创建时，仅拒绝已写入新阈值的目标，不影响其他账户。
+    let limits = match (
+        balance_policy::exists(live, "checkin_balance_limits")?,
+        balance_policy::exists(backup, "checkin_balance_limits")?,
+    ) {
+        (true, true) => {
+            Some("SELECT * FROM main.checkin_balance_limits WHERE account_id=?1 ORDER BY unit")
+        }
+        (false, false) => None,
+        _ if balance_policy::limits(live, Some(id))?
+            == balance_policy::limits(backup, Some(id))? =>
+        {
+            None
+        }
+        _ => return Ok(false),
+    };
     for sql in [
         "SELECT * FROM checkin_accounts WHERE id=?1",
         "SELECT * FROM checkin_records WHERE account_id=?1 ORDER BY id",
         "SELECT * FROM checkin_balances WHERE account_id=?1 ORDER BY id",
-    ] {
+    ]
+    .into_iter()
+    .chain(limits)
+    {
         let mut current = live.prepare(sql)?;
         let mut saved = backup.prepare(sql)?;
         if !current.column_names().eq(saved.column_names()) {

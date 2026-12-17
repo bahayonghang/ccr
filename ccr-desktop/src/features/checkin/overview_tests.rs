@@ -100,14 +100,17 @@ fn overview_counts_proven_completion_once_without_balance_inference(cx: &mut Tes
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("checkin-all").is_some());
-    cx.update_window(h, |_, w, cx| {
+    cx.update_window(h, |_, w, _| {
         let summary = w.find("checkin-balance-summary");
         let label = summary.label().unwrap();
         assert!(label.contains("Today 1/2"), "{label}");
         assert!(label.contains("Needs attention 1"));
         assert!(label.contains("USD 2") && !label.contains("899"));
         assert!(!labels(w).contains("private-test"));
-        w.click("overview-fix-unmeasured", cx);
+    })
+    .unwrap();
+    super::history_tests::click_control(cx, h, "overview-fix-unmeasured");
+    cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
         assert!(w.try_find("checkin-editor").is_some());
         w.press("escape", cx);

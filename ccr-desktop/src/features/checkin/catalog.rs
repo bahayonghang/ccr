@@ -121,12 +121,17 @@ impl CheckinView {
         if self.busy || self.operation.busy || self.snapshot.is_none() {
             return;
         }
-        self.remember_editor_source(&format!("catalog-action-{builtin}"));
         match self.catalog_site(builtin) {
-            Site::Configured(id) => self.open_catalog_account(id.to_owned(), window, cx),
+            Site::Configured(id) => {
+                let provider = id.to_owned();
+                self.remember_editor_source(&format!("catalog-action-{builtin}"));
+                self.open_catalog_account(provider, window, cx);
+            }
             Site::New => {
-                self.directory.pending = Some(builtin.to_owned());
-                self.start(Operation::AddBuiltin(builtin.to_owned()), cx);
+                if self.start(Operation::AddBuiltin(builtin.to_owned()), cx) {
+                    self.remember_editor_source(&format!("catalog-action-{builtin}"));
+                    self.directory.pending = Some(builtin.to_owned());
+                }
             }
             Site::Review { id, .. } => {
                 let id = id.to_owned();

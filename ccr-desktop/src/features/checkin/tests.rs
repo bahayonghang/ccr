@@ -790,7 +790,12 @@ fn transfer_picker_cancel_and_recovery_use_only_confirmed_files(cx: &mut TestApp
     wait(cx, handle, |w| w.try_find("checkin-import-skip").is_some());
     click(cx, "checkin-import-skip");
     click(cx, "checkin-tools-confirm");
-    wait(cx, handle, |w| labels(w).contains("backups/pre-import-"));
+    // 导入回执可先于账户快照重读完成，另存为须等快照就绪。
+    wait(cx, handle, |w| {
+        labels(w).contains("backups/pre-import-")
+            && w.try_find("checkin-choose-destination")
+                .is_some_and(|button| button.disabled() != Some(true))
+    });
     assert_eq!(checkin_repo::get_all_providers(&conn).unwrap().len(), 1);
     let exported = root.path().join("fixture-export.json");
     click(cx, "checkin-choose-destination");
@@ -1061,6 +1066,8 @@ mod management;
 #[path = "history_reader_tests.rs"]
 mod history_reader;
 
+#[path = "balance_tests.rs"]
+mod balance_tests;
 #[path = "history_tests.rs"]
 pub(super) mod history_tests;
 

@@ -1,6 +1,5 @@
 //! The owner outlives page navigation. Only a due, admitted batch opens a writer.
 use super::*;
-use ccr_app::runtime::TaskEvent;
 use ccr_checkin::schedule::{Permit, Trigger};
 use chrono::Local;
 use std::collections::BTreeMap;
@@ -92,6 +91,7 @@ impl AccountJob {
     }
 }
 
+#[derive(Clone)]
 enum Wake {
     Sleep(Option<Duration>),
     Dispatch(AccountJob),
@@ -137,7 +137,11 @@ impl Services {
         state.schedule_paused = paused;
         if paused
             && state.busy
-            && let Some(report) = state.background_job.as_ref().or(state.last_job.as_ref())
+            && let Some(report) = (if state.background {
+                state.background_job.as_ref()
+            } else {
+                state.last_job.as_ref()
+            })
             && report.scheduled
         {
             report.stop();
@@ -180,43 +184,13 @@ impl Services {
         Ok(Wake::Sleep((next - now.to_utc()).to_std().ok()))
     }
 
-    fn dispatch_due(&self, cancel: CancellationToken) -> Result<Option<Duration>, OperationError> {
-        let mut job = match self.wake()? {
-            Wake::Sleep(delay) => return Ok(delay),
-            Wake::Dispatch(job) => job,
-        };
-        let owner = &self.checkin_operations;
-        {
-            let mut state = owner.state.lock().map_err(|_| OperationError::Storage)?;
-            if state.busy {
-                return Err(OperationError::Busy);
-            }
-            if state.schedule_paused {
-                return Ok(None);
-            }
-            if cancel.is_cancelled() {
-                return Err(OperationError::Interrupted);
-            }
-            state.busy = true;
-            state.background = true;
-        }
-        let mut pending = Pending {
-            owner: owner.clone(),
-            finished: false,
-        };
-        job.stop = cancel;
-        #[cfg(test)]
-        if let Some(d) = job.schedule.as_mut() {
-            d.clock = Some(self.checkin_now());
-        }
-        let (result, _) = owner.run_operation(&self.source, Operation::Job(job));
-        owner.finish(result, None);
-        pending.finished = true;
-        result?;
-        match self.wake()? {
-            Wake::Sleep(delay) => Ok(delay),
-            Wake::Dispatch(_) => Ok(Some(Duration::ZERO)),
-        }
+    async fn schedule_wake(&self, key: RequestKey) -> Result<Wake, OperationError> {
+        let services = self.clone();
+        let read = self
+            .executor
+            .read(key, move |_, _| services.wake())
+            .map_err(|_| OperationError::Interrupted)?;
+        sampling::terminal(read).await
     }
 
     /// Resolve one wakeup. A disabled schedule has no timer.
@@ -228,23 +202,15 @@ impl Services {
         {
             return Err(OperationError::Unsupported);
         }
-        let services = self.clone();
-        let mut task = self
-            .executor
-            .job(key, move |cancel, _| match services.dispatch_due(cancel) {
-                Ok(wait) => Completion::Success(wait),
-                Err(error) => Completion::Failed(error),
-            })
-            .map_err(|_| OperationError::Interrupted)?;
-        while let Some(event) = task.next().await {
-            if let TaskEvent::Terminal(result) = event {
-                return match result.as_ref() {
-                    Completion::Success(wait) => Ok(*wait),
-                    Completion::Failed(err) => Err(*err),
-                    _ => Err(OperationError::Interrupted),
-                };
-            }
+        let job = match self.schedule_wake(key.clone()).await? {
+            Wake::Sleep(delay) => return Ok(delay),
+            Wake::Dispatch(job) => job,
+        };
+        self.run_background_checkin(key.clone(), Operation::Job(job))
+            .await?;
+        match self.schedule_wake(key).await? {
+            Wake::Sleep(delay) => Ok(delay),
+            Wake::Dispatch(_) => Ok(Some(Duration::ZERO)),
         }
-        Err(OperationError::Interrupted)
     }
 }

@@ -49,16 +49,28 @@ edited in the form to preserve the original text behind redacted display values
 and unrelated provider extensions. A reviewed enable, disable or deletion
 checks both the account and provider version for each target under its own
 write lock. Verify one full database backup before the first deletion. If a
-later account or its associated records or balances differ from that backup,
+later account or its associated records, balances or thresholds differ from that backup,
 reject its deletion and report the failure for that target.
 
 Network services use `reqwest` clients and proxy detection. Preserve explicit WAF/Cloudflare/cookie-expired error classification in `CheckinServiceError::error_code()`.
 
-A successful balance query commits its sample, the account's `last_balance_check_at` (the same instant), and retention cleanup in one transaction. If persistence fails, the previous snapshot and refresh time remain available together. Native batch jobs use that stored time for their 30-second window. A single explicit refresh can query immediately. Before dispatching each queued account, recheck its saved eligibility, provider identity and last successful sample. Pin the admitted provider for that request.
+A successful balance query commits its sample, the account's `last_balance_check_at` (the same instant), the matching low balance episode and retention cleanup in one transaction. If persistence fails, the previous snapshot and refresh time remain available together. Native single and batch queries skip successful refreshes aged at least zero and less than 30 seconds. Before dispatching each queued account, recheck its saved eligibility, provider identity and last successful sample. Pin the admitted provider for that request.
+
+Use `balance_policy` for independent sampling and account thresholds. The default interval is six hours with sampling disabled. Save reviewed identities only after confirmation. Claim a due cycle under the writer lock before dispatch, even when it has no eligible accounts. Wait for the committed deadline or retry after a failed claim. Recheck consent and identity before each request. Pause clears consent. The desktop owns the timer and shared operation admission.
+
+Run scheduled jobs through `Services::run_background_checkin`. Wait for that job's own subscription. A busy scheduler can await `wait_checkin_idle` and re-evaluate its plan. Keep the foreground result, created identity, import receipt and last manual job intact even if the UI has not consumed them. Use the foreground revision to avoid replaying a previous editor action on background updates. Keep the latest manual and scheduled job reports independently and allow switching between them after navigation.
+
+Keep manual confirmations cancellable while background work runs. The displayed busy state can lag behind runtime admission. Only after admission succeeds may the UI transfer a reviewed command, clear an alert draft, advance enrollment to saving, mark a catalog addition pending or consume a schedule preview. Keep a rejection notice through the automatic reload so the user knows to retry or cancel. Recheck reviewed targets on retry. A balance update changes the account row version and requires a fresh schedule review.
+
+Bind thresholds to the account, its credentials and the site independently of enabled state. Recheck the full reviewed identity on edits and network requests. An unreadable optional plan or threshold table disables that setting while account management and check-in preview stay available. An unreadable plan must not hide valid low balance alerts. Store and compare unrounded converted balances. Report unknown units, inconsistent units and unsupported conversions as distinct `BalanceUnitError` values in GPUI. Their shared API error code stays `api_error`. Record these remote responses as a failed balance observation even when check-in succeeded.
+
+Arm a threshold only for future successful samples in its recognized unit. A lower balance starts or continues one episode. A value at or above the threshold clears it. Project the episode only with the latest usable sample for this identity, within the same 24-hour window as the overview. Reject conflicting or unknown explicit currencies and unsupported quota conversions. See `ccr-desktop/src/runtime/checkin/operations/balance_tests.rs`.
 
 Native check-in and balance jobs bind the reviewed account, creation time,
 enabled state, provider, encrypted cookie and API user to one opaque identity.
 Revalidate it before decryption and within the transaction saving the result.
+When a caller such as Tauri supplies only an account ID, the service captures
+the original identity before decryption and checks it again when saving.
 Both check-in and balance writes recheck schema compatibility under the write
 lock. If another client upgraded the catalog while a balance request was in
 flight, preserve the previous sample and last refresh time.

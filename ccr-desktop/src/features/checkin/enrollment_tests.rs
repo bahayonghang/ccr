@@ -3,7 +3,7 @@ use ccr_db::models::checkin::CheckinStatus;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
-fn expect_request(listener: &TcpListener, expected: &str) -> TcpStream {
+pub(super) fn expect_request(listener: &TcpListener, expected: &str) -> TcpStream {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let stream = loop {
         match listener.accept() {
@@ -29,7 +29,7 @@ fn expect_request(listener: &TcpListener, expected: &str) -> TcpStream {
     stream
 }
 
-fn reply(mut socket: TcpStream, body: &str) {
+pub(super) fn reply(mut socket: TcpStream, body: &str) {
     write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
 }
 

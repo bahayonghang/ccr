@@ -26,6 +26,7 @@ impl CheckinView {
         if tab != CheckinTab::Schedule {
             self.schedule_calendar = None;
         }
+        self.admission_error = None;
         self.provider_detail = None;
         self.navigation.clear();
         self.editor = None;
@@ -357,6 +358,12 @@ impl CheckinView {
             .flex_col()
             .gap(px(theme::SECTION_GAP))
             .child(header);
+        if let Some(error) = self.admission_error {
+            body = body.child(super::operations::warning(
+                "checkin-admission-error",
+                super::operations::error(cx, error),
+            ));
+        }
         if self.busy || self.message.is_some() {
             let status = self
                 .message
@@ -428,6 +435,16 @@ impl CheckinView {
                 },
                 true,
             ));
+        } else if (self.tab == CheckinTab::Overview
+            || (self.tab == CheckinTab::Accounts && self.show_overview))
+            && self.confirmation.is_none()
+            && self.editor.is_none()
+            && self.selected.is_none()
+            && let Some(data) = self.data().filter(|d| {
+                !d.accounts.is_empty() || d.balance_plan.as_ref().is_none_or(|p| p.due().is_some())
+            })
+        {
+            body = body.child(self.balance_sampling(data, cx));
         }
         if self.confirmation.is_none()
             && self.schedule_draft.is_none()
@@ -727,6 +744,7 @@ impl CheckinView {
                     cx,
                 ))
                 .child(div().flex().flex_col().text_right().children(balance))
+                .child(self.threshold_controls(index, account, cx))
                 .children(self.render_selected_actions(account.today, cx))
                 .child(self.calendar_panel(cx))
                 .child(self.account_danger(account, cx));

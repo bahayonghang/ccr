@@ -74,6 +74,7 @@ pub struct JobTarget {
 
 #[derive(Clone)]
 pub struct AccountJob {
+    pub(super) periodic: Option<ccr_checkin::balance_policy::Plan>,
     pub(super) schedule: Option<scheduler::Dispatch>,
     pub(super) stop: CancellationToken,
     pub action: JobAction,
@@ -110,6 +111,7 @@ impl AccountJob {
         }
         targets.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(Self {
+            periodic: None,
             schedule: None,
             stop: CancellationToken::new(),
             action,
@@ -195,6 +197,7 @@ pub struct JobCounts {
     pub disabled: usize,
     pub pending: usize,
     pub failed: usize,
+    pub recent: usize,
     pub not_run: usize,
 }
 
@@ -231,9 +234,10 @@ impl JobReport {
                     counts.pending += 1
                 }
                 JobStatus::Checked(CheckinStatus::Failed) | JobStatus::Failed => counts.failed += 1,
-                JobStatus::NotRun
-                | JobStatus::Recent
-                | JobStatus::Checked(CheckinStatus::Skipped) => counts.not_run += 1,
+                JobStatus::Recent => counts.recent += 1,
+                JobStatus::NotRun | JobStatus::Checked(CheckinStatus::Skipped) => {
+                    counts.not_run += 1
+                }
             }
             counts.completed += 1;
         }
@@ -258,7 +262,7 @@ pub(super) async fn run_job(
     owner: &CheckinOperations,
     job: AccountJob,
 ) -> JobReport {
-    let throttle = job.action == JobAction::Balance && !matches!(job.scope, JobScope::Single(_));
+    let throttle = job.action == JobAction::Balance;
     let (parallel, per_site) = match &job.schedule {
         Some(plan) => (plan.parallel, plan.per_site),
         None if job.action == JobAction::Checkin => (3, 1),
@@ -330,6 +334,7 @@ pub(super) async fn run_job(
     };
     let runner = JobRunner {
         schedule: job.schedule.as_ref(),
+        periodic: job.periodic.as_ref(),
         storage,
         source,
         owner,
@@ -431,6 +436,7 @@ pub(super) async fn run_job(
 
 struct JobRunner<'a> {
     schedule: Option<&'a scheduler::Dispatch>,
+    periodic: Option<&'a ccr_checkin::balance_policy::Plan>,
     storage: &'a Storage,
     source: &'a ConfigSource,
     owner: &'a CheckinOperations,
@@ -480,6 +486,7 @@ impl JobRunner<'_> {
     ) {
         let Self {
             schedule,
+            periodic,
             storage,
             source,
             owner,
@@ -488,7 +495,9 @@ impl JobRunner<'_> {
             stop,
         } = *self;
         item.status = JobStatus::Failed;
-        match service_for_item(storage, source, owner, &item.target, throttle) {
+        let service = sampling::check_plan(storage, periodic, &item.target)
+            .and_then(|()| service_for_item(storage, source, owner, &item.target, throttle));
+        match service {
             Err(error) => {
                 item.admission_error = Some(error);
                 if action == JobAction::Checkin {
@@ -592,12 +601,7 @@ fn service_for_item(
     {
         return Err(OperationError::TargetsChanged);
     }
-    if throttle
-        && account.last_balance_check_at.is_some_and(|at| {
-            (chrono::Duration::zero()..chrono::Duration::seconds(30))
-                .contains(&chrono::Utc::now().signed_duration_since(at))
-        })
-    {
+    if throttle && owner.balance_recent(&account, &provider)? {
         return Ok(None);
     }
     service_for_provider(storage, source, owner, provider)

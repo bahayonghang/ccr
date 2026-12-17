@@ -230,19 +230,122 @@ fn checkin_batch_stop_prevents_unsubmitted_posts_but_keeps_the_inflight_receipt(
 }
 
 #[test]
+fn checkin_batch_timer_reuses_the_post_checkin_sample_and_keeps_one_alert() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let mut calls = queued_sites(&services, &network, 1, 1);
+    let initial = data(&services);
+    let row = &initial.accounts[0];
+    let limit = initial
+        .balance_policy
+        .as_ref()
+        .unwrap()
+        .threshold(&row.id, &row.version.identity, "USD", Some(5.))
+        .unwrap();
+    assert_eq!(
+        run(&services, Operation::BalancePolicy(limit), 1).result,
+        Some(Ok(Outcome::Saved))
+    );
+    let schedule = initial.balance_schedule(Some(6)).unwrap();
+    *services.checkin_operations.balance_at.lock().unwrap() =
+        Some(chrono::Utc::now() - chrono::Duration::hours(6));
+    assert_eq!(
+        run(&services, Operation::BalancePlan(schedule), 2).result,
+        Some(Ok(Outcome::Saved))
+    );
+    *services.checkin_operations.balance_at.lock().unwrap() = None;
+    let job = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
+    services.start_checkin(key(3), Operation::Job(job)).unwrap();
+    network.block_on(async {
+        for (method, body) in [
+            ("GET ", r#"{"success":true,"data":{"id":1}}"#),
+            ("POST ", r#"{"success":true,"data":{"reward":"1 USD"}}"#),
+            ("GET ", r#"{"success":true,"data":{"id":1,"balance":0}}"#),
+        ] {
+            let (_, headers, stream) = request(&mut calls).await;
+            assert!(headers.starts_with(method));
+            reply(stream, body).await;
+        }
+        let checkin = terminal(&services).await;
+        assert_eq!(checkin.items[0].balance, Some(BalanceRefresh::Updated));
+        let since = data(&services)
+            .balance_policy
+            .unwrap()
+            .low_since(&row.id)
+            .unwrap();
+        *services.checkin_operations.balance_at.lock().unwrap() =
+            Some(since + chrono::Duration::seconds(1));
+        tokio::select! {
+            result = services.balance_tick(key(4)) => {
+                assert_eq!(result, Ok(Some(Duration::from_secs(6 * 3600))));
+            }
+            _ = calls.recv() => panic!("periodic refresh repeated the post-check-in query"),
+        }
+        let state = services.checkin_operation_state();
+        assert!(Arc::ptr_eq(state.last_job.as_ref().unwrap(), &checkin));
+        let report = state.background_job.as_ref().unwrap();
+        assert_eq!(report.items[0].status, JobStatus::Recent);
+        assert_eq!(report.counts().recent, 1);
+        assert_eq!(report.counts().completed, 1);
+        assert_eq!(report.counts().not_run, 0);
+        assert_eq!(
+            data(&services).balance_policy.unwrap().low_since(&row.id),
+            Some(since)
+        );
+        assert!(calls.try_recv().is_err());
+    });
+    runtime.shutdown();
+}
+
+#[test]
 fn checkin_batch_balance_failure_keeps_reward_and_does_not_submit_again() {
     for response in [
         r#"{"success":false,"message":"Unauthorized request"}"#,
         r#"{"success":true,"data":{"id":8,"balance":999}}"#,
+        r#"{"success":true,"data":{"id":8,"balance":0}}"#,
+        r#"{"success":true,"message":"Unauthorized","data":{"id":1,"balance":0}}"#,
         r#"{"success":true,"message":"Unauthorized","data":{"id":1,"balance":999}}"#,
         r#"{"success":true,"data":{"id":1,"message":"Unauthorized","balance":999}}"#,
     ] {
-        assert_rejected_balance(response, false);
+        assert_eq!(
+            rejected_balance(response, false),
+            OperationError::Credentials
+        );
     }
-    assert_rejected_balance(r#"{"success":true,"data":{"id":8,"balance":999}}"#, true);
+    assert_eq!(
+        rejected_balance(r#"{"success":true,"data":{"id":8,"balance":999}}"#, true),
+        OperationError::Credentials
+    );
 }
 
-fn assert_rejected_balance(response: &str, cookie_only: bool) {
+#[test]
+fn checkin_batch_balance_unit_error_does_not_advise_network_or_credential_repair() {
+    use ccr_checkin::BalanceUnitError::*;
+    for (body, issue) in [
+        (
+            r#"{"success":true,"data":{"id":1,"balance":0,"currency":"?"}}"#,
+            Unrecognized,
+        ),
+        (
+            r#"{"success":true,"currency":"CNY","data":{"id":1,"balance":0,"currency":"USD"}}"#,
+            Conflicting,
+        ),
+        (
+            r#"{"success":true,"data":{"id":1,"quota":6000,"used_quota":700,"currency":"CNY"}}"#,
+            Conversion,
+        ),
+    ] {
+        assert_eq!(
+            rejected_balance(body, false),
+            OperationError::BalanceUnit(issue)
+        );
+    }
+}
+
+fn rejected_balance(response: &str, cookie_only: bool) -> OperationError {
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();
     let services =
@@ -256,6 +359,16 @@ fn assert_rejected_balance(response: &str, cookie_only: bool) {
     }
     let job = plan(&services, JobAction::Checkin, JobScope::AllEnabled);
     let mut old = BalanceSnapshot::new(job.targets[0].id.clone(), 10., 2., 8., "USD".into());
+    let target = &job.targets[0];
+    let limit = data(&services)
+        .balance_policy
+        .unwrap()
+        .threshold(&target.id, &target.identity, "USD", Some(5.))
+        .unwrap();
+    assert_eq!(
+        run(&services, Operation::BalancePolicy(limit), 7).result,
+        Some(Ok(Outcome::Saved))
+    );
     old.recorded_at -= chrono::Duration::minutes(10);
     checkin_repo::insert_balance(&db, &old).unwrap();
     services
@@ -278,10 +391,15 @@ fn assert_rejected_balance(response: &str, cookie_only: bool) {
         let item = &report.items[0];
         assert_eq!(item.status, JobStatus::Checked(CheckinStatus::Success));
         assert_eq!(item.reward.as_deref(), Some("1 USD"));
-        assert_eq!(
-            item.balance,
-            Some(BalanceRefresh::Failed(OperationError::Credentials))
-        );
+        let Some(BalanceRefresh::Failed(error)) = item.balance else {
+            panic!("expected a failed balance refresh");
+        };
+        if matches!(error, OperationError::BalanceUnit(_)) {
+            let site = item.target.provider_revision.as_ref().unwrap();
+            let caps = services.checkin_operation_state().provider_status(site);
+            assert_eq!(caps.balance, ccr_checkin::protocol::Capability::Failed);
+            assert_eq!(caps.checkin, ccr_checkin::protocol::Capability::Verified);
+        }
         assert_eq!(report.counts().success, 1);
         let rows = services
             .checkin_records(&RecordQuery::default())
@@ -294,9 +412,17 @@ fn assert_rejected_balance(response: &str, cookie_only: bool) {
             .unwrap();
         assert_eq!(stored.id, old.id);
         assert_eq!(stored.remaining_quota, 8.);
+        assert_eq!(
+            data(&services)
+                .balance_policy
+                .unwrap()
+                .low_since(&old.account_id),
+            None
+        );
         assert!(data(&services).accounts[0].last_balance_check_at.is_none());
         assert!(calls.try_recv().is_err());
-    });
+        error
+    })
 }
 
 impl Services {
@@ -556,6 +682,26 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
             JobScope::Single(ids["good"].clone()),
         ))
     };
+    let saved =
+        chrono::DateTime::parse_from_rfc3339(prior.last_balance_check_at.as_deref().unwrap())
+            .unwrap()
+            .to_utc();
+    let clock = |delta| {
+        *services.checkin_operations.balance_at.lock().unwrap() =
+            Some(saved + chrono::Duration::milliseconds(delta))
+    };
+    clock(29_999);
+    let skipped = run(&services, single(), 13);
+    assert_eq!(
+        skipped.last_job.as_ref().unwrap().items[0].status,
+        JobStatus::Recent
+    );
+    assert_eq!(
+        run(&services, Operation::Balance(ids["good"].clone()), 13).result,
+        Some(Ok(Outcome::BalanceRecent))
+    );
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    clock(30_000);
     let failed = run(&services, single(), 13);
     let feedback = failed.last_job.as_ref().unwrap().items[0]
         .message
@@ -576,6 +722,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
     );
     assert_eq!(requests.lock().unwrap().len(), 8);
     force_failure.store(false, Ordering::SeqCst);
+    clock(-1);
     let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     conn.execute_batch("CREATE TRIGGER reject_refresh BEFORE UPDATE OF last_balance_check_at ON checkin_accounts BEGIN SELECT RAISE(ABORT, 'fixture persistence failure'); END;").unwrap();
     let failed = run(&services, single(), 14);
@@ -729,7 +876,9 @@ fn credentials_changed_after_service_admission_cannot_be_used_for_either_request
     let id = &pending.targets[0].id;
     let owner = &services.checkin_operations;
     let storage = owner.storage(&services.source).unwrap();
-    let (service, _) = service_for_account(&storage, &services.source, owner, id).unwrap();
+    let (account, provider) = network_target(&storage, &services.source, id).unwrap();
+    let (service, _) =
+        service_for_account(&storage, &services.source, owner, &account, provider).unwrap();
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     db.execute(
         "UPDATE checkin_accounts SET api_user='changed',cookies_json_encrypted='unreadable'",

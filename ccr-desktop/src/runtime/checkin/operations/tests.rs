@@ -4,6 +4,8 @@ use ccr_app::runtime::{Platform, RuntimeOwner};
 use ccr_checkin::BalanceManager;
 use ccr_core::Secret;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[path = "balance_tests.rs"]
+mod balance_tests;
 #[path = "compat_tests.rs"]
 mod compat_tests;
 #[path = "job_tests.rs"]
@@ -334,6 +336,10 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
             .expose(),
         r#"{"session":"fixture-secret"}"#
     );
+    assert_eq!(
+        run(&services, Operation::Balance(account_id.clone()), 3).result,
+        Some(Err(OperationError::FixtureNetwork))
+    );
     let request = UpdateAccountRequest {
         name: Some("Renamed".into()),
         cookies_json: None,
@@ -364,7 +370,7 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     );
     assert_eq!(
         run(&services, Operation::Balance(account_id.clone()), 5).result,
-        Some(Err(OperationError::FixtureNetwork))
+        Some(Err(OperationError::ProviderUnavailable))
     );
     let service = CheckinService::with_db_and_client(
         storage.crypto.clone(),
@@ -421,10 +427,13 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     let late = services.observe_checkin();
     assert_eq!(late.borrow().result, Some(Ok(Outcome::Deleted)));
     runtime.shutdown();
+    let mut reviewed = Some(Operation::Manage);
     assert_eq!(
-        services.start_checkin(key(10), Operation::Manage),
+        services.try_start_checkin(key(10), &mut reviewed),
         Err(OperationError::Interrupted)
     );
+    assert!(matches!(reviewed, Some(Operation::Manage)));
+    assert_eq!(late.borrow().result, Some(Ok(Outcome::Deleted)));
 }
 #[test]
 fn ignored_catalog_insert_is_not_reported_as_saved() {

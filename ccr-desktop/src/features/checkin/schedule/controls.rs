@@ -54,8 +54,7 @@ impl CheckinView {
                 let started = services.checkin_now();
                 let result = services.checkin_tick(key).await;
                 if matches!(result, Err(OperationError::Busy)) {
-                    let mut idle = services.observe_checkin();
-                    if idle.wait_for(|s| !s.busy).await.is_err() {
+                    if services.wait_checkin_idle().await.is_err() {
                         break;
                     }
                     continue;
