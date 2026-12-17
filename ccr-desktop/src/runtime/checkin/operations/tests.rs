@@ -202,9 +202,19 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
             .accounts
             .is_empty()
     );
+    let CheckinSnapshot::Accounts(data) = read_source(&services.source).unwrap() else {
+        panic!()
+    };
+    let target = ChangeTarget::from(&data.accounts[0]);
+    assert_eq!(target.id, account_id);
     assert_eq!(
-        run(&services, Operation::DeleteAccount(account_id), 8).result,
-        Some(Ok(Outcome::Deleted))
+        run(
+            &services,
+            Operation::Extended(ExtendedCommand::Change(AccountChange::Delete, vec![target])),
+            8
+        )
+        .result,
+        Some(Ok(Outcome::Extended))
     );
     assert_eq!(
         run(&services, Operation::DeleteProvider(id), 9).result,
@@ -580,21 +590,32 @@ fn extended_operations_preserve_secrets_and_report_each_batch_item_without_fixtu
     let exported: serde_json::Value =
         serde_json::from_slice(&std::fs::read(stats).unwrap()).unwrap();
     assert_eq!(exported["total_accounts"], 1);
+    let CheckinSnapshot::Accounts(data) = read_source(&services.source).unwrap() else {
+        panic!()
+    };
+    let target = ChangeTarget::from(&data.accounts[0]);
+    assert_eq!(target.id, id);
+    let mut missing = target.clone();
+    missing.id = "missing".into();
     let result = run(
         &services,
-        Operation::Extended(ExtendedCommand::Delete(vec![id, "missing".into()])),
+        Operation::Extended(ExtendedCommand::Change(
+            AccountChange::Delete,
+            vec![target, missing],
+        )),
         10,
     );
-    let ExtendedReport::Deleted {
+    let ExtendedReport::Changed {
         completed,
         failed,
         skipped,
+        ..
     } = result.extended.as_deref().unwrap()
     else {
         panic!("expected partial delete results")
     };
     assert_eq!(completed.len(), 1);
-    assert_eq!(failed, &["missing"]);
+    assert!(matches!(failed.as_slice(),[label] if label.contains("missing")));
     assert!(skipped.is_empty());
     runtime.shutdown();
 }

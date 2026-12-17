@@ -350,20 +350,25 @@ impl CheckinView {
                 && self.extended.is_none();
             let detail = self.detail_panel(cx);
             if wide {
-                body =
-                    body.child(
-                        div()
-                            .flex()
-                            .gap(px(theme::SECTION_GAP))
-                            .child(div().flex_1().min_w_0().child(
-                                if self.tab == CheckinTab::Records {
-                                    self.records_panel(cx)
-                                } else {
-                                    self.accounts_panel(cx)
-                                },
-                            ))
-                            .child(div().flex_1().min_w_0().child(detail)),
-                    );
+                body = body.child(
+                    div()
+                        .flex()
+                        .gap(px(theme::SECTION_GAP))
+                        .child(div().flex_basis(px(0.)).flex_grow(3.).min_w_0().child(
+                            if self.tab == CheckinTab::Records {
+                                self.records_panel(cx)
+                            } else {
+                                self.accounts_panel(true, cx)
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex_basis(px(0.))
+                                .flex_grow(2.)
+                                .min_w_0()
+                                .child(detail),
+                        ),
+                );
             } else {
                 body = body.child(detail);
             }
@@ -380,7 +385,10 @@ impl CheckinView {
                             .child(self.first_use(cx))
                             .child(self.builtin_catalog(cx));
                     } else {
-                        body = body.child(self.accounts_panel(cx));
+                        body = body.child(self.accounts_panel(
+                            window.viewport_size().width < theme::data_row_height(1180., cx),
+                            cx,
+                        ));
                     }
                 }
                 CheckinTab::Providers => {
@@ -400,7 +408,7 @@ impl CheckinView {
             }
         } else if matches!(
             self.operation.extended.as_deref(),
-            Some(crate::runtime::checkin::ExtendedReport::Deleted { .. })
+            Some(crate::runtime::checkin::ExtendedReport::Changed { .. })
         ) {
             // 重读失败时，关闭工具或返回页面仍能核对已经提交的删除。
             body = body.child(self.render_operation_result(cx));
@@ -410,7 +418,7 @@ impl CheckinView {
         page.into_any_element()
     }
 
-    fn accounts_panel(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn accounts_panel(&self, compact: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let mut panel = div().flex().flex_col().gap(px(theme::CONTROL_GAP));
         let search = badge::search_field(
             Input::new(&self.search)
@@ -449,6 +457,7 @@ impl CheckinView {
                 .label(text(cx, "All providers", "全部提供商"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.provider_filter = None;
+                    this.table.rewind();
                     this.reconcile_selection();
                     cx.notify();
                 })),
@@ -469,6 +478,7 @@ impl CheckinView {
                         .label(p.name.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.provider_filter = Some(id.clone());
+                            this.table.rewind();
                             this.reconcile_selection();
                             cx.notify();
                         })),
@@ -478,132 +488,17 @@ impl CheckinView {
                 ));
             }
         }
-        panel = panel.child(filters);
-        let mut shown = 0;
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
-            .rounded(px(theme::INPUT_RADIUS))
-            .overflow_hidden();
-        for (index, account) in self
-            .rows()
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| self.matches_account(a))
-        {
-            shown += 1;
-            let id = account.id.clone();
-            let row_actions = self.row_job_actions(account, cx);
-            let state = if account.enabled {
-                text(cx, "Enabled", "已启用")
-            } else {
-                text(cx, "Disabled", "已停用")
-            };
-            let provider = account
-                .provider_name
-                .as_deref()
-                .unwrap_or(&account.provider_id);
-            let last = account
-                .last_checkin_at
-                .as_deref()
-                .map(|time| {
-                    let display = chrono::DateTime::parse_from_rfc3339(time)
-                        .map(|t| {
-                            t.with_timezone(&chrono::Utc)
-                                .format("%Y-%m-%d %H:%M:%S UTC")
-                                .to_string()
-                        })
-                        .unwrap_or_else(|_| time.into());
-                    format!("{} {display}", text(cx, "Last check-in", "上次签到"))
-                })
-                .unwrap_or_else(|| {
-                    text(
-                        cx,
-                        "No check-in is recorded for this account.",
-                        "尚无签到记录",
-                    )
-                    .to_string()
-                });
-            let balance = match &account.balance {
-                StoredBalance::Missing => text(cx, "No stored balance.", "无余额快照").to_string(),
-                StoredBalance::Unusable => {
-                    text(cx, "Balance unavailable", "余额不可用").to_string()
-                }
-                StoredBalance::Numbers(n) => format!(
-                    "{} {}",
-                    n.remaining,
-                    n.currency
-                        .as_deref()
-                        .unwrap_or(text(cx, "unknown unit", "单位未保存"))
-                ),
-            };
-            let meta = format!("{provider} · {state} · {last}");
-            let label = format!("{} · {meta} · {balance}", account.name);
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(theme::CONTROL_GAP))
-                    .p(px(theme::CONTROL_GAP))
-                    .border_b_1()
-                    .border_color(gpui_kit::rgb(theme::palette(cx.theme().mode).subtle))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .items_start()
-                            .child(
-                                self.origin_control(
-                                    &format!("row-{}", account.id),
-                                    crate::shell::flat_tooltip::button(
-                                        format!("checkin-account-tip-{index}"),
-                                        semantics::ghost_button(
-                                            Button::new(format!("checkin-account-{index}"))
-                                                .label(account.name.clone())
-                                                .max_w_full()
-                                                .accessibility_label(label)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.open_account_detail(
-                                                        &id,
-                                                        &format!("row-{id}"),
-                                                        cx,
-                                                    );
-                                                })),
-                                            false,
-                                            false,
-                                            cx,
-                                        ),
-                                        account.name.clone(),
-                                    ),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme::text_size(theme::META_SIZE))
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(meta),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .font_features(theme::tabular_figures())
-                            .text_right()
-                            .child(balance),
-                    )
-                    .child(row_actions),
-            );
-        }
-        if shown == 0 {
+        panel = panel
+            .child(filters.child(self.filters_toggle(cx)))
+            .children(self.account_filters(cx));
+        let rows = self.visible_accounts();
+        if rows.is_empty() {
             let clear = semantics::ghost_button(
                 Button::new("checkin-clear-filters")
                     .label(text(cx, "Clear filters", "清除筛选"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.provider_filter = None;
+                        this.table.clear_filters();
                         this.search.update(cx, |s, cx| s.set_value("", window, cx));
                         this.query.clear();
                         cx.notify();
@@ -628,7 +523,7 @@ impl CheckinView {
                 .test_support(),
             );
         } else {
-            panel = panel.child(list);
+            panel = panel.child(self.account_table(rows, compact, cx));
         }
         panel.into_any_element()
     }

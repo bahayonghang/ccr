@@ -14,10 +14,43 @@ fn waf_write_error(error: ccr_checkin::waf_cookie_manager::WafCookieError) -> Op
     }
 }
 
+#[derive(Clone)]
+pub struct ChangeTarget {
+    pub id: String,
+    name: String,
+    provider: String,
+    version: AccountVersion,
+}
+
+impl From<&CheckinAccountRow> for ChangeTarget {
+    fn from(row: &CheckinAccountRow) -> Self {
+        Self {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            provider: row
+                .provider_name
+                .clone()
+                .unwrap_or_else(|| redact_log_text(&row.provider_id)),
+            version: row.version.clone(),
+        }
+    }
+}
+
+impl ChangeTarget {
+    pub fn label(&self) -> String {
+        format!(
+            "{} · {} · {}",
+            self.name,
+            redact_log_text(&self.id),
+            self.provider
+        )
+    }
+}
+
 pub enum ExtendedCommand {
     Inspect(InspectionCommand),
     Checkin(Vec<String>),
-    Delete(Vec<String>),
+    Change(AccountChange, Vec<ChangeTarget>),
     WafSave {
         provider: String,
         cookies: Secret,
@@ -47,7 +80,9 @@ pub struct BatchItem {
 pub enum ExtendedReport {
     Inspection(Arc<InspectionReport>),
     Batch(Vec<BatchItem>),
-    Deleted {
+    Changed {
+        action: AccountChange,
+        backup: Option<String>,
         completed: Vec<String>,
         failed: Vec<String>,
         skipped: Vec<String>,
@@ -102,39 +137,40 @@ pub(super) async fn execute_extended(
             }
             Ok(ExtendedReport::Batch(results))
         }
-        ExtendedCommand::Delete(ids) => {
-            if ids.is_empty() || ids.len() > 1000 {
+        ExtendedCommand::Change(action, targets) => {
+            if targets.is_empty() || targets.len() > MAX_JOB_TARGETS {
                 return Err(OperationError::Invalid);
             }
+            let mut batch = accounts.reviewed_batch(action);
             let mut completed = Vec::new();
             let mut failed = Vec::new();
-            let mut remaining = ids.into_iter();
-            while let Some(id) = remaining.next() {
-                let label = accounts
-                    .get(&id)
-                    .ok()
-                    .map(|row| format!("{} · {}", redact_log_text(&row.name), redact_log_text(&id)))
-                    .unwrap_or_else(|| redact_log_text(&id));
-                match accounts.delete(&id) {
+            let mut remaining = targets.into_iter();
+            let mut fatal = None;
+            for target in remaining.by_ref() {
+                let label = target.label();
+                match batch.apply(&target.id, &target.version) {
                     Ok(()) => completed.push(label),
                     Err(AccountError::Compatibility(error)) => {
-                        // 前面的账户已逐条提交。余下条目使用已选 ID，避免继续查询新版账户字段。
                         failed.push(label);
-                        owner.retain_extended(ExtendedReport::Deleted {
-                            completed,
-                            failed,
-                            skipped: remaining.map(|id| redact_log_text(&id)).collect(),
-                        })?;
-                        return Err(error.into());
+                        fatal = Some(error.into());
+                        break;
                     }
+                    Err(AccountError::Changed) => failed.push(label),
                     Err(_) => failed.push(label),
                 }
             }
-            Ok(ExtendedReport::Deleted {
+            let report = ExtendedReport::Changed {
+                action,
                 completed,
                 failed,
-                skipped: Vec::new(),
-            })
+                skipped: remaining.map(|t| redact_log_text(&t.id)).collect(),
+                backup: batch.backup_file().map(str::to_owned),
+            };
+            if let Some(error) = fatal {
+                owner.retain_extended(report)?;
+                return Err(error);
+            }
+            Ok(report)
         }
         ExtendedCommand::WafSave { provider, cookies } => {
             let entry = storage.provider_for_write(&provider)?;

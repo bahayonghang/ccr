@@ -439,6 +439,13 @@ fn selected_balance_limit_counts_only_eligible_existing_accounts() {
     for i in 0..1001 {
         let id = i.to_string();
         data.accounts.push(CheckinAccountRow {
+            today: ccr_checkin::record_manager::AccountDay::Unknown,
+            version: AccountVersion::capture(
+                &CheckinAccount::new("p".into(), id.clone(), String::new(), String::new()),
+                None,
+            ),
+            profile: Default::default(),
+            created: Default::default(),
             id: id.clone(),
             name: id,
             provider_id: "p".into(),

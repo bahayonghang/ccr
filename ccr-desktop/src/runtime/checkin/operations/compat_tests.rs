@@ -285,6 +285,10 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
     let source = source(root.path());
     let owner = CheckinOperations::default();
     let storage = owner.storage(&source).unwrap();
+    let CheckinSnapshot::Accounts(data) = read_source(&source).unwrap() else {
+        panic!()
+    };
+    let target = ChangeTarget::from(&data.accounts[0]);
     let other = advance_schema(root.path());
     let version = || {
         other
@@ -310,8 +314,14 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
             cookies: Secret::from(r#"{"cookie":"fixture"}"#),
         }),
         Operation::Extended(ExtendedCommand::WafDelete("p".into())),
-        Operation::Extended(ExtendedCommand::Delete(vec!["a".into()])),
-        Operation::DeleteAccount("a".into()),
+        Operation::Extended(ExtendedCommand::Change(
+            AccountChange::Delete,
+            vec![target.clone()],
+        )),
+        Operation::Extended(ExtendedCommand::Change(
+            AccountChange::Enabled(false),
+            vec![target],
+        )),
     ];
     for (index, command) in commands.into_iter().enumerate() {
         assert_eq!(

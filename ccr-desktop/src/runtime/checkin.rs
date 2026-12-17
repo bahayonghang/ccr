@@ -64,6 +64,10 @@ pub enum StoredBalance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckinAccountRow {
     pub id: String,
+    pub today: ccr_checkin::record_manager::AccountDay,
+    pub version: ccr_checkin::account_manager::AccountVersion,
+    pub profile: ccr_checkin::AccountProfile,
+    pub created: chrono::DateTime<chrono::Utc>,
     pub name: String,
     pub provider_id: String,
     pub provider_name: Option<String>,
@@ -199,21 +203,25 @@ fn project_data(
     balances: HashMap<String, BalanceSnapshot>,
     cached: &std::collections::BTreeSet<String>,
 ) -> CheckinData {
+    let sites: HashMap<_, _> = providers.iter().map(|p| (&p.id, p)).collect();
     let providers: Vec<_> = providers
-        .into_iter()
+        .iter()
         .map(|provider| {
-            let builtin = ccr_checkin::builtin_providers::resolve_builtin_for_provider(&provider);
+            let builtin = ccr_checkin::builtin_providers::resolve_builtin_for_provider(provider);
             CheckinProviderRow {
-                target: EnrollmentTarget::capture(&provider),
-                waf_cookie_names: ccr_checkin::WafCookieManager::policy_for_provider(&provider)
+                target: EnrollmentTarget::capture(provider),
+                waf_cookie_names: ccr_checkin::WafCookieManager::policy_for_provider(provider)
                     .map(|p| p.required_cookie_names)
                     .unwrap_or_default(),
                 waf_cached: cached.contains(&provider.id),
                 cf_cached: cached
                     .contains(&ccr_checkin::CheckinService::cf_cache_key(&provider.id)),
                 updated_at: provider.updated_at.map(|t| t.to_rfc3339()),
-                builtin_id: provider.builtin_id.or_else(|| builtin.map(|p| p.id)),
-                id: provider.id,
+                builtin_id: provider
+                    .builtin_id
+                    .clone()
+                    .or_else(|| builtin.map(|p| p.id)),
+                id: provider.id.clone(),
                 name: redact_log_text(&provider.name),
                 enabled: provider.enabled,
             }
@@ -252,6 +260,13 @@ fn project_data(
                 _ => {}
             }
             CheckinAccountRow {
+                today: ccr_checkin::record_manager::AccountDay::Unknown,
+                version: ccr_checkin::account_manager::AccountVersion::capture(
+                    &account,
+                    sites.get(&account.provider_id).copied(),
+                ),
+                profile: ccr_checkin::AccountProfile::read(&account.extra_config),
+                created: account.created_at,
                 id: account.id,
                 name: redact_log_text(&account.name),
                 provider_name: names.get(&account.provider_id).map(|name| (*name).clone()),
@@ -294,8 +309,27 @@ fn read_connection(conn: &rusqlite::Connection) -> Result<CheckinSnapshot, Check
         }
     }
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
+    let statuses = ccr_checkin::record_manager::account_day_statuses(&tx, chrono::Local::now());
     tx.commit().map_err(|_| CheckinError::Storage)?;
-    let data = project_data(accounts, providers, balances, &cached.into_iter().collect());
+    let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
+    let providers: HashMap<_, _> = data
+        .providers
+        .iter()
+        .map(|site| (&site.id, site.enabled))
+        .collect();
+    for account in &mut data.accounts {
+        use ccr_checkin::record_manager::AccountDay;
+        account.today = if !account.enabled || providers.get(&account.provider_id) == Some(&false) {
+            AccountDay::Disabled
+        } else if let Ok(statuses) = &statuses {
+            statuses
+                .get(&account.id)
+                .copied()
+                .unwrap_or(AccountDay::NoRecord)
+        } else {
+            AccountDay::Unknown
+        };
+    }
     Ok(CheckinSnapshot::Accounts(data))
 }
 

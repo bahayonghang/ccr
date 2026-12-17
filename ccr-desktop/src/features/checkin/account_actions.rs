@@ -93,13 +93,18 @@ impl CheckinView {
             return div().into_any_element();
         };
         let (id, label) = match pending.operation {
-            Operation::Extended(ExtendedCommand::Delete(_)) if pending.source == "batch-delete" => {
-                (
-                    "checkin-tools-confirm",
-                    text(cx, "Confirm deletion", "确认删除"),
-                )
-            }
-            Operation::Extended(ExtendedCommand::Delete(_)) | Operation::DeleteProvider(_) => (
+            Operation::Extended(ExtendedCommand::Change(
+                crate::runtime::checkin::AccountChange::Delete,
+                _,
+            )) if pending.source == "batch-delete" => (
+                "checkin-tools-confirm",
+                text(cx, "Confirm deletion", "确认删除"),
+            ),
+            Operation::Extended(ExtendedCommand::Change(
+                crate::runtime::checkin::AccountChange::Delete,
+                _,
+            ))
+            | Operation::DeleteProvider(_) => (
                 "checkin-confirm-delete",
                 text(cx, "Confirm deletion", "确认删除"),
             ),
