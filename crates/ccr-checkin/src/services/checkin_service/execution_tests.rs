@@ -270,6 +270,44 @@ async fn unpinned_balance_rejects_an_account_replaced_while_the_request_was_in_f
 }
 
 #[tokio::test]
+async fn balance_limits_compare_unrounded_quota_on_both_sides_of_a_cent() {
+    for (quota, threshold, expected, low) in [
+        (499_999, 1., 0.999_998, true),
+        (500_000, 1., 1., false),
+        (1_000, 0.001, 0.002, false),
+        (0, 0.001, 0., true),
+    ] {
+        let site = Site::new().await;
+        let client = site.client();
+        let db = site.connection();
+        let account = checkin_repo::get_account_by_id(&db, &site.id)
+            .unwrap()
+            .unwrap();
+        let identity = AccountIdentity::capture(&account, Some(&site.provider));
+        crate::balance_policy::Policy::default()
+            .threshold(&site.id, &identity, "USD", Some(threshold))
+            .unwrap()
+            .save(&client.db)
+            .unwrap();
+        let (result, ()) = tokio::join!(client.query_balance(&site.id), async {
+            let (_, stream) = site.receive().await;
+            let body =
+                serde_json::json!({"success":true,"data":{"id":7,"quota":quota,"used_quota":1}});
+            reply(stream, &body.to_string()).await;
+        });
+        let sample = result.unwrap();
+        let limits = checkin_repo::balance_policy::limits(&db, Some(&site.id)).unwrap();
+        assert_eq!(limits[0].since.is_some(), low, "quota {quota}");
+        assert_eq!(sample.remaining_quota, expected);
+        assert_eq!(sample.used_quota, 0.000_002);
+        assert_eq!(
+            checkin_repo::get_latest_balance(&db, &site.id).unwrap(),
+            Some(sample)
+        );
+    }
+}
+
+#[tokio::test]
 async fn balance_refresh_rolls_back_ignored_or_modified_writes() {
     let site = Site::new().await;
     let client = site.client();

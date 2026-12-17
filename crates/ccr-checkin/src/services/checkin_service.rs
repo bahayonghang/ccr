@@ -1391,10 +1391,9 @@ impl CheckinService {
             if currency != "USD" {
                 return Err(BalanceUnitError::Conversion.into());
             }
-            // quota 和 used_quota 是 token 数量，转换为金额 (500000 tokens = $1)
-            let quota_rate = 500000.0;
-            let current_balance = (quota / quota_rate * 100.0).round() / 100.0;
-            let total_consumed = (used_quota / quota_rate * 100.0).round() / 100.0;
+            // 阈值比较和快照保留原始换算精度，仅展示时才按需舍入。
+            let current_balance = quota / QUOTA_TOKENS_PER_USD;
+            let total_consumed = used_quota / QUOTA_TOKENS_PER_USD;
             let total_quota = current_balance + total_consumed;
 
             tracing::debug!(
