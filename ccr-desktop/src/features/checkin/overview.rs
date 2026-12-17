@@ -85,12 +85,19 @@ impl Dashboard {
             .into();
         }
         format!(
-            "{} {}/{} · {} {}",
+            "{} {}/{} · {} {} · {}",
             text(cx, "Today", "今日完成"),
             r.completed,
             r.targets,
             text(cx, "Needs attention", "待处理"),
-            r.attention.len()
+            r.attention.len(),
+            status::breakdown(
+                cx,
+                r.attention.len() - r.pending_confirmation - r.failed - r.skipped,
+                r.pending_confirmation,
+                r.failed,
+                r.skipped
+            )
         )
     }
 

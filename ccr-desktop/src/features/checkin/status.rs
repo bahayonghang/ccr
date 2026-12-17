@@ -94,13 +94,24 @@ pub(super) fn summary(
         .into();
     }
     let pending = eligible - done - failed - uncertain - skipped;
+    let details = breakdown(cx, pending, uncertain, failed, skipped);
     if is_chinese(cx) {
-        format!(
-            "今日 · 可签到 {eligible} · 已签到 {done} · 待签到 {pending} · 待确认 {uncertain} · 失败 {failed} · 跳过 {skipped}"
-        )
+        format!("今日 · 可签到 {eligible} · 已签到 {done} · {details}")
     } else {
-        format!(
-            "Today · {eligible} eligible · {done} checked in · {pending} pending · {uncertain} to verify · {failed} failed · {skipped} skipped"
-        )
+        format!("Today · {eligible} eligible · {done} checked in · {details}")
+    }
+}
+
+pub(super) fn breakdown(
+    cx: &App,
+    pending: usize,
+    uncertain: usize,
+    failed: usize,
+    skipped: usize,
+) -> String {
+    if is_chinese(cx) {
+        format!("待签到 {pending} · 待确认 {uncertain} · 失败 {failed} · 跳过 {skipped}")
+    } else {
+        format!("{pending} pending · {uncertain} to verify · {failed} failed · {skipped} skipped")
     }
 }

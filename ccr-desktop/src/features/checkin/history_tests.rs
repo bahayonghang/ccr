@@ -14,11 +14,25 @@ fn unresolved_attempt_is_consistent_across_accounts_summary_and_records(cx: &mut
     );
     attempt.id = "unresolved".into();
     checkin_repo::insert_record(&db, &attempt).unwrap();
+    let mut skipped = CheckinRecord::skipped("measured".into(), None, "account_disabled".into());
+    skipped.id = "zz-later-skip".into();
+    checkin_repo::insert_record(&db, &skipped).unwrap();
     let owner = RuntimeOwner::new().unwrap();
     let h = open(cx, &owner, root.path());
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
         w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait_ui(cx, h, |w| w.try_find("checkin-all").is_some());
+    cx.update_window(h, |_, w, _| {
+        let summary = w.find("checkin-balance-summary");
+        let line = summary.label().unwrap();
+        assert!(
+            line.contains("1 to verify") && line.contains("0 skipped"),
+            "{line}"
+        );
+        assert!(labels(w).contains("Verify before retrying"));
     })
     .unwrap();
     enter_accounts(cx, h);

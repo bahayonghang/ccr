@@ -342,8 +342,10 @@ fn overview_filters_daily_details_and_returns_by_id_without_changing_batch_scope
         assert!(notice.label().unwrap().contains("2 accounts"));
         w.click("checkin-cancel-delete", cx);
         w.render_frame(cx);
-        w.click("overview-open-unmeasured", cx);
-        w.render_frame(cx);
+    })
+    .unwrap();
+    super::history_tests::click_control(cx, h, "overview-open-unmeasured");
+    cx.update_window(h, |_, w, cx| {
         assert!(
             w.find("checkin-detail")
                 .label()
