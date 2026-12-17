@@ -113,8 +113,8 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
         ),
         OperationError::ImportAssociation => text(
             cx,
-            "Import blocked. Include a site definition for every account. Check site addresses, request paths, authentication and linked credentials.",
-            "导入已阻止。请在文件中为每个账户提供来源站点，并核对站点地址、请求路径、认证方式和关联凭据。",
+            "Import blocked. Include a site for each account. Existing accounts must keep their site and user ID. Check request paths, authentication and cached credentials.",
+            "导入已阻止。每个账户需要来源站点，已有账户不能改绑站点或用户 ID。请核对站点地址、请求路径、认证方式和缓存凭据。",
         ),
         OperationError::NoBackup => text(
             cx,

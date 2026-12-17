@@ -68,10 +68,11 @@ pub(super) fn existing_export_storage(source: &ConfigSource) -> Result<Storage, 
 }
 
 impl Services {
-    pub fn checkin_backup_preview(
+    fn read_transfer<T: Send + Sync + 'static>(
         &self,
         key: RequestKey,
-    ) -> Result<TaskSubscription<Arc<RecoveryPoint>, OperationError>, AdmissionError> {
+        read: impl FnOnce(&ConfigSource, TransferPaths) -> Result<T, OperationError> + Send + 'static,
+    ) -> Result<TaskSubscription<Arc<T>, OperationError>, AdmissionError> {
         let source = self.source.clone();
         let local = EnvironmentPolicy::Independent
             .admit(&key.environment)
@@ -84,8 +85,16 @@ impl Services {
                 return Err(OperationError::Interrupted);
             }
             let target = TransferPaths::capture(&source)?;
+            read(&source, target).map(Arc::new)
+        })
+    }
+
+    pub fn checkin_backup_preview(
+        &self,
+        key: RequestKey,
+    ) -> Result<TaskSubscription<Arc<RecoveryPoint>, OperationError>, AdmissionError> {
+        self.read_transfer(key, |_, target| {
             ExportManager::latest_backup(&target.database, &target.crypto)
-                .map(Arc::new)
                 .map_err(extended::import_error)
         })
     }
@@ -95,21 +104,9 @@ impl Services {
         key: RequestKey,
         path: PathBuf,
     ) -> Result<TaskSubscription<Arc<ImportSession>, OperationError>, AdmissionError> {
-        let source = self.source.clone();
-        let local = EnvironmentPolicy::Independent
-            .admit(&key.environment)
-            .is_ok();
-        self.executor.read(key, move |cancel, _| {
-            if !local {
-                return Err(OperationError::Unsupported);
-            }
-            if cancel.is_cancelled() {
-                return Err(OperationError::Interrupted);
-            }
-            extended::validate_transfer_path(&source, &path)?;
-            let target = TransferPaths::capture(&source)?;
+        self.read_transfer(key, move |source, target| {
+            extended::validate_transfer_path(source, &path)?;
             ExportManager::preview_file_at(&path, &target.database, &target.crypto)
-                .map(Arc::new)
                 .map_err(extended::import_error)
         })
     }
