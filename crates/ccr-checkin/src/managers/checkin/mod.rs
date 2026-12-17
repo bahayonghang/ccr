@@ -4,6 +4,7 @@ pub mod account_manager;
 mod account_profile;
 pub use account_profile::{AccountProfile, ProfileEdit};
 pub mod balance_manager;
+pub mod balance_policy;
 pub mod builtin_providers;
 pub mod export_manager;
 pub mod provider_manager;

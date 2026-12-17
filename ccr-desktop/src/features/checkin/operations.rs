@@ -596,6 +596,11 @@ impl CheckinView {
                 Ok(Outcome::Saved) => text(cx, "Check-in settings saved.", "签到设置已保存。"),
                 Ok(Outcome::Deleted) => text(cx, "Deleted.", "已删除。"),
                 Ok(Outcome::Checked(value)) => status(cx, value),
+                Ok(Outcome::BalanceRecent) => text(
+                    cx,
+                    "Refreshed in the last 30 seconds. Skipped.",
+                    "30 秒内已刷新，已跳过。",
+                ),
                 Ok(Outcome::BalanceUpdated) => {
                     text(cx, "Balance refreshed and stored.", "余额已刷新并保存。")
                 }

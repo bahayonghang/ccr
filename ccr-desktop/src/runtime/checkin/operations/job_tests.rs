@@ -223,6 +223,26 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
             JobScope::Single(ids["good"].clone()),
         ))
     };
+    let saved =
+        chrono::DateTime::parse_from_rfc3339(prior.last_balance_check_at.as_deref().unwrap())
+            .unwrap()
+            .to_utc();
+    let clock = |delta| {
+        *services.checkin_operations.balance_at.lock().unwrap() =
+            Some(saved + chrono::Duration::milliseconds(delta))
+    };
+    clock(29_999);
+    let skipped = run(&services, single(), 13);
+    assert_eq!(
+        skipped.last_job.as_ref().unwrap().items[0].status,
+        JobStatus::Recent
+    );
+    assert_eq!(
+        run(&services, Operation::Balance(ids["good"].clone()), 13).result,
+        Some(Ok(Outcome::BalanceRecent))
+    );
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    clock(30_000);
     let failed = run(&services, single(), 13);
     let feedback = failed.last_job.as_ref().unwrap().items[0]
         .message
@@ -243,6 +263,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
     );
     assert_eq!(requests.lock().unwrap().len(), 8);
     force_failure.store(false, Ordering::SeqCst);
+    clock(-1);
     let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     conn.execute_batch("CREATE TRIGGER reject_refresh BEFORE UPDATE OF last_balance_check_at ON checkin_accounts BEGIN SELECT RAISE(ABORT, 'fixture persistence failure'); END;").unwrap();
     let failed = run(&services, single(), 14);
@@ -400,7 +421,9 @@ fn credentials_changed_after_service_admission_cannot_be_used_for_either_request
     let id = &pending.targets[0].id;
     let owner = &services.checkin_operations;
     let storage = owner.storage(&services.source).unwrap();
-    let (service, _) = service_for_account(&storage, &services.source, owner, id).unwrap();
+    let (account, provider) = network_target(&storage, &services.source, id).unwrap();
+    let (service, _) =
+        service_for_account(&storage, &services.source, owner, &account, provider).unwrap();
     let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     db.execute(
         "UPDATE checkin_accounts SET api_user='changed',cookies_json_encrypted='unreadable'",

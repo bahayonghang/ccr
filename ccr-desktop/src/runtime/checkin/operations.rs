@@ -118,6 +118,7 @@ pub enum Outcome {
     Deleted,
     Checked(CheckinStatus),
     BalanceUpdated,
+    BalanceRecent,
 }
 
 #[derive(Clone)]
@@ -157,6 +158,8 @@ pub struct CheckinOperations {
     state: Mutex<OperationState>,
     updates: watch::Sender<Arc<OperationState>>,
     storage: Mutex<Option<Storage>>,
+    #[cfg(test)]
+    balance_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     #[cfg(any(test, feature = "native-checkin-fixture"))]
     loopback_fixture: bool,
 }
@@ -166,6 +169,8 @@ impl Default for CheckinOperations {
             state: Mutex::new(OperationState::default()),
             updates: watch::channel(Arc::new(OperationState::default())).0,
             storage: Mutex::new(None),
+            #[cfg(test)]
+            balance_at: Mutex::new(None),
             #[cfg(any(test, feature = "native-checkin-fixture"))]
             loopback_fixture: false,
         }
@@ -250,6 +255,18 @@ fn reject_links(path: &Path) -> Result<(), OperationError> {
     Ok(())
 }
 impl CheckinOperations {
+    fn balance_now(&self) -> chrono::DateTime<chrono::Utc> {
+        #[cfg(test)]
+        if let Some(at) = *self
+            .balance_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return at;
+        }
+        chrono::Utc::now()
+    }
+
     fn invalidate_verification(&self, id: &str) {
         if let Ok(mut state) = self.state.lock()
             && let Some((target, caps)) = state.observations.get_mut(id)
@@ -584,10 +601,10 @@ fn service_for_account(
     storage: &Storage,
     source: &ConfigSource,
     owner: &CheckinOperations,
-    id: &str,
+    account: &CheckinAccount,
+    provider: CheckinProvider,
 ) -> Result<(CheckinService, EnrollmentTarget), OperationError> {
-    let (account, provider) = network_target(storage, source, id)?;
-    let identity = AccountIdentity::capture(&account, Some(&provider));
+    let identity = AccountIdentity::capture(account, Some(&provider));
     let target = EnrollmentTarget::capture(&provider);
     Ok((
         service_for_provider(storage, source, owner, provider)?.with_account_identity(identity),
@@ -789,7 +806,20 @@ async fn execute(
                 Operation::Balance(id) => (id, false),
                 _ => return Err(OperationError::Invalid),
             };
-            let (service, target) = service_for_account(storage, source, owner, &id)?;
+            let (account, provider) = network_target(storage, source, &id)?;
+            if !checkin {
+                if !account.enabled || !provider.enabled {
+                    return Err(OperationError::ProviderUnavailable);
+                }
+                if ccr_checkin::balance_policy::recent(
+                    account.last_balance_check_at,
+                    owner.balance_now(),
+                ) {
+                    return Ok(Outcome::BalanceRecent);
+                }
+            }
+            let (service, target) =
+                service_for_account(storage, source, owner, &account, provider)?;
             if checkin {
                 let result = service.checkin(&id).await.map_err(service_error)?;
                 match result.error_code.as_deref() {

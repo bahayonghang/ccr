@@ -180,7 +180,7 @@ pub(super) async fn run_job(
     owner: &CheckinOperations,
     job: AccountJob,
 ) -> JobReport {
-    let throttle = job.action == JobAction::Balance && !matches!(job.scope, JobScope::Single(_));
+    let throttle = job.action == JobAction::Balance;
     let mut items = Vec::with_capacity(job.targets.len());
     // Sequential dispatch also serializes accounts sharing a provider origin.
     for target in job.targets {
@@ -275,10 +275,11 @@ fn service_for_item(
     {
         return Err(OperationError::TargetsChanged);
     }
+    if throttle && (!account.enabled || !provider.enabled) {
+        return Err(OperationError::ProviderUnavailable);
+    }
     if throttle
-        && account.last_balance_check_at.is_some_and(|at| {
-            chrono::Utc::now().signed_duration_since(at) < chrono::Duration::seconds(30)
-        })
+        && ccr_checkin::balance_policy::recent(account.last_balance_check_at, owner.balance_now())
     {
         return Ok(None);
     }
