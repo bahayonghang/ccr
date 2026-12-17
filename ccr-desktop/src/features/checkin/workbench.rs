@@ -7,6 +7,7 @@ use gpui_kit::prelude::FluentBuilder;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CheckinTab {
+    Overview,
     Accounts,
     Providers,
     Records,
@@ -39,6 +40,19 @@ impl CheckinView {
 
     fn tabs(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let mut tabs = page_header::capsule(cx);
+        if !self.show_overview {
+            tabs = tabs.child(semantics::tab(
+                Button::new("checkin-tab-overview")
+                    .ghost()
+                    .label(text(cx, "Check-in overview", "签到总览"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_tab(CheckinTab::Overview, window, cx)
+                    })),
+                self.tab == CheckinTab::Overview,
+                false,
+                cx,
+            ));
+        }
         let (accounts_en, accounts_zh) = if self.show_overview {
             ("Check-in overview", "签到总览")
         } else {
@@ -328,12 +342,14 @@ impl CheckinView {
             };
         }
         if let Some(data) = self.data().filter(|d| !d.accounts.is_empty()) {
-            body = body.child(balances::summary(data, cx));
+            let overview = (self.tab == CheckinTab::Overview).then_some(&self.dashboard);
+            body = body.child(balances::summary(data, overview, cx));
         }
         body = body.child(self.tabs(cx));
         if self.confirmation.is_none()
             && self.editor.is_none()
-            && (self.tab == CheckinTab::Accounts || self.tab == self.job_tab)
+            && (matches!(self.tab, CheckinTab::Overview | CheckinTab::Accounts)
+                || self.tab == self.job_tab)
         {
             body = body.children(self.job_report(cx));
         }
@@ -374,6 +390,7 @@ impl CheckinView {
         } else if self.snapshot.is_some() {
             body = body.child(self.render_operation_result(cx));
             match self.tab {
+                CheckinTab::Overview => body = body.child(self.overview_panel(window, cx)),
                 CheckinTab::Accounts => {
                     if self.show_overview {
                         body = body

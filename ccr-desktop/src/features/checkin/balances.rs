@@ -2,7 +2,7 @@ use super::*;
 use crate::shell::badge;
 use gpui_kit::component::ActiveTheme;
 
-fn amount(value: f64, cx: &App) -> String {
+pub(super) fn amount(value: f64, cx: &App) -> String {
     if !value.is_finite() {
         return text(cx, "Unavailable", "不可用").to_string();
     }
@@ -17,9 +17,15 @@ fn amount(value: f64, cx: &App) -> String {
         .to_owned()
 }
 
-pub(super) fn summary(data: &CheckinData, cx: &App) -> gpui_kit::AnyElement {
-    let balances = &data.balances;
-    let count = data.accounts.len();
+pub(super) fn summary(
+    data: &CheckinData,
+    dashboard: Option<&overview::Dashboard>,
+    cx: &App,
+) -> gpui_kit::AnyElement {
+    let (balances, count) = match dashboard {
+        Some(d) => (&d.report.balances, d.report.targets + d.report.excluded),
+        None => (&data.balances, data.accounts.len()),
+    };
     let mut labels = Vec::new();
     let mut panel = div()
         .id("checkin-balance-summary")
@@ -30,7 +36,53 @@ pub(super) fn summary(data: &CheckinData, cx: &App) -> gpui_kit::AnyElement {
         .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
         .rounded(px(theme::INPUT_RADIUS))
         .p(px(theme::SECTION_GAP));
-    if !balances.groups.is_empty() {
+    if let Some(d) = dashboard {
+        let progress = d.progress(cx);
+        let reward = d.reward_line(cx);
+        labels.extend([progress.clone(), reward.clone()]);
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .justify_between()
+                .gap(px(theme::CONTROL_GAP))
+                .font_features(theme::tabular_figures())
+                .child(
+                    div()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(progress),
+                )
+                .child(div().text_right().child(reward)),
+        );
+        let scope = format!(
+            "{} · {} {} · {}",
+            d.report.today,
+            d.report.excluded,
+            text(
+                cx,
+                "excluded (disabled, unavailable or unsupported)",
+                "个排除项（停用、缺失或不支持）"
+            ),
+            text(
+                cx,
+                "Current balance · last 24 hours",
+                "当前余额 · 最近 24 小时"
+            )
+        );
+        labels.push(scope.clone());
+        panel = panel.child(
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .text_size(theme::text_size(theme::META_SIZE))
+                .child(scope),
+        );
+        if balances.groups.is_empty() {
+            let empty = text(cx, "No matching current balances", "当前范围暂无有效余额");
+            labels.push(empty.into());
+            panel = panel.child(empty);
+        }
+    } else if !balances.groups.is_empty() {
         panel = panel.child(badge::section_heading(
             text(cx, "Saved balances", "已保存余额"),
             None,
@@ -110,6 +162,10 @@ pub(super) fn summary(data: &CheckinData, cx: &App) -> gpui_kit::AnyElement {
             text(cx, "No stored balance", "无余额快照"),
         ),
         (balances.unusable, text(cx, "Unusable values", "读数不可用")),
+        (
+            balances.stale,
+            text(cx, "Stale (>24h)", "已过期（超过 24 小时）"),
+        ),
         (
             balances.unknown_unit,
             text(cx, "Unknown unit", "单位未保存"),

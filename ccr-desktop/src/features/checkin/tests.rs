@@ -52,6 +52,15 @@ fn wait(
     }
 }
 
+fn enter_accounts(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    wait(cx, handle, |w| w.try_find("checkin-all").is_some());
+    cx.update_window(handle, |_, w, cx| {
+        w.click("checkin-tab-accounts", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+}
+
 fn open(
     cx: &mut TestAppContext,
     owner: &RuntimeOwner,
@@ -111,6 +120,8 @@ fn open_preferences(
 mod catalog_tests;
 #[path = "job_controls.rs"]
 mod job_controls;
+#[path = "overview_tests.rs"]
+mod overview_tests;
 
 fn labels(window: &gpui_kit::Window) -> String {
     gpui_kit::base::test_support::snapshots(window)
@@ -249,10 +260,7 @@ async fn checkin_page_shows_stored_rows_and_hides_secrets(cx: &mut TestAppContex
         window.click("nav-checkin", cx);
     })
     .unwrap();
-    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
-        window.try_find("checkin-account-1").is_some()
-    })
-    .await;
+    enter_accounts(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let text = labels(window);
@@ -315,6 +323,7 @@ fn batch_delete_retains_receipts_after_a_database_version_change(cx: &mut TestAp
         window.click("nav-checkin", cx);
     })
     .unwrap();
+    enter_accounts(cx, handle);
     wait(cx, handle, |window| {
         window.try_find("checkin-account-2").is_some()
     });
@@ -385,9 +394,7 @@ fn account_tools_native_selection_cancel_and_batch_delete(cx: &mut TestAppContex
         window.click("nav-checkin", cx);
     })
     .unwrap();
-    wait(cx, handle, |window| {
-        window.try_find("checkin-account-1").is_some()
-    });
+    enter_accounts(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("checkin-tools-open", cx);
@@ -515,10 +522,7 @@ async fn minimum_window_keeps_account_filters_and_unfiltered_balance_totals(
             window.click("nav-checkin", cx);
         })
         .unwrap();
-        cx.wait_for(handle, Duration::from_secs(10), |window, _| {
-            window.try_find("checkin-account-1").is_some()
-        })
-        .await;
+        enter_accounts(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let summary = window
@@ -907,7 +911,7 @@ async fn provider_details_show_only_cache_status_and_locate_associated_accounts(
     })
     .unwrap();
     cx.wait_for(handle, Duration::from_secs(10), |window, _| {
-        window.try_find("checkin-account-0").is_some()
+        window.try_find("checkin-all").is_some()
     })
     .await;
     cx.update_window(handle, |_, window, cx| {
@@ -968,7 +972,7 @@ async fn metadata_only_save_preserves_a_redacted_name_without_key(cx: &mut TestA
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait(cx, handle, |w| w.try_find("checkin-account-1").is_some());
+    enter_accounts(cx, handle);
     cx.update_window(handle, |_, w, cx| {
         w.click("checkin-account-1", cx);
         w.render_frame(cx);

@@ -1,0 +1,447 @@
+//! Local overview. Filtering only reprojects the captured snapshot.
+use super::*;
+use crate::shell::badge;
+use ccr_checkin::overview::{Filter, Outcome, Report};
+use chrono::{Datelike, Duration, NaiveDate};
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
+use gpui_kit::prelude::FluentBuilder;
+
+mod charts;
+
+#[derive(Default)]
+pub(super) struct Dashboard {
+    filter: Filter,
+    pub report: Report,
+    period: i64,
+    day: Option<NaiveDate>,
+    expanded: bool,
+    more: bool,
+}
+
+impl Dashboard {
+    pub fn refresh(&mut self, data: &CheckinData) {
+        if self
+            .filter
+            .provider
+            .as_ref()
+            .is_some_and(|id| !data.providers.iter().any(|p| p.id == *id))
+        {
+            self.filter.provider = None;
+        }
+        if self.filter.account.as_ref().is_some_and(|id| {
+            !data.accounts.iter().any(|a| {
+                a.id == *id
+                    && self
+                        .filter
+                        .provider
+                        .as_ref()
+                        .is_none_or(|p| *p == a.provider_id)
+            })
+        }) {
+            self.filter.account = None;
+        }
+        if self
+            .filter
+            .unit
+            .as_ref()
+            .is_some_and(|u| !data.overview.units.contains(u))
+        {
+            self.filter.unit = None;
+        }
+        self.day = None;
+        self.report = data.overview.report(&self.filter);
+    }
+
+    pub fn progress(&self, cx: &App) -> String {
+        let r = &self.report;
+        if !r.history_available {
+            return text(cx, "Check-in history unavailable", "签到历史不可用").into();
+        }
+        if r.targets == 0 {
+            return text(
+                cx,
+                "No eligible accounts today · 0/0",
+                "今日无签到目标 · 0/0",
+            )
+            .into();
+        }
+        format!(
+            "{} {}/{} · {} {}",
+            text(cx, "Today", "今日完成"),
+            r.completed,
+            r.targets,
+            text(cx, "Needs attention", "待处理"),
+            r.attention.len()
+        )
+    }
+
+    pub fn reward_line(&self, cx: &App) -> String {
+        if !self.report.history_available {
+            return text(cx, "Rewards unavailable", "奖励不可用").into();
+        }
+        let days = self.period.max(1);
+        let amount = reward_text(&self.report.rewards(days), cx);
+        format!(
+            "{} · {days}{} · {amount}",
+            text(cx, "Verified rewards", "已核实奖励"),
+            text(cx, "d", "天")
+        )
+    }
+}
+
+fn reward_text(amounts: &std::collections::BTreeMap<String, f64>, cx: &App) -> String {
+    if amounts.is_empty() {
+        return text(cx, "None verified", "暂无可核实奖励").into();
+    }
+    amounts
+        .iter()
+        .map(|(u, v)| format!("{u} {}", balances::amount(*v, cx)))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn reason(status: Outcome, cx: &App) -> &'static str {
+    match status {
+        Outcome::Completed => text(cx, "Checked in", "签到成功"),
+        Outcome::Already => text(cx, "Already checked in", "今日已签"),
+        Outcome::Pending => text(cx, "Pending · no record", "待签到 · 无记录"),
+        Outcome::Credentials => text(cx, "Credentials expired", "凭据失效"),
+        Outcome::DeviceKey => text(cx, "Restore the original device key", "请恢复原设备密钥"),
+        Outcome::Verification => text(cx, "Site verification required", "需要站点验证"),
+        Outcome::Failed => text(cx, "Check-in failed", "签到失败"),
+        Outcome::Unconfirmed => text(cx, "Verify before retrying", "结果待确认 · 重试前请核实"),
+        Outcome::Skipped => text(cx, "Skipped", "已跳过"),
+        Outcome::Disabled => text(cx, "Account disabled", "账户已停用"),
+        Outcome::SiteDisabled => text(cx, "Provider disabled", "提供商已停用"),
+        Outcome::Unsupported => text(cx, "Check-in unsupported", "不支持签到"),
+        Outcome::MissingSite => text(cx, "Missing provider", "提供商缺失"),
+    }
+}
+
+impl CheckinView {
+    pub(super) fn overview_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let report = &self.dashboard.report;
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP))
+            .child(self.overview_filters(cx));
+        let wide = window.viewport_size().width >= px(1150.);
+        let charts = div()
+            .flex()
+            .when(!wide, |d| d.flex_col())
+            .gap(px(theme::SECTION_GAP))
+            .child(self.dashboard.trend(cx).when(wide, |d| d.flex_1()))
+            .when(report.history_available, |d| {
+                d.child(self.dashboard.calendar(cx).when(wide, |d| d.flex_1()))
+            });
+        panel = panel.child(charts);
+        if !report.history_available {
+            return panel
+                .child(super::operations::warning(
+                    "overview-history-error",
+                    text(
+                        cx,
+                        "Could not read local history. Reload to retry.",
+                        "读取本机历史失败，请重新读取。",
+                    ),
+                ))
+                .into_any_element();
+        }
+        panel = panel.child(badge::section_heading(
+            text(cx, "Needs attention", "待处理"),
+            None,
+            cx,
+        ));
+        if report.attention.is_empty() {
+            panel = panel.child(if report.targets == 0 {
+                text(cx, "No eligible accounts", "暂无签到目标")
+            } else {
+                text(cx, "All targets completed", "今日目标已完成")
+            });
+        }
+        let accounts: std::collections::HashMap<_, _> = self
+            .rows()
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (&a.id, (i, a)))
+            .collect();
+        let limit = if self.dashboard.more { usize::MAX } else { 8 };
+        for (id, status) in report
+            .attention
+            .iter()
+            .chain(&report.exclusions)
+            .take(limit)
+        {
+            let Some((i, account)) = accounts.get(id) else {
+                continue;
+            };
+            let repair = *status == Outcome::Credentials;
+            let key = if repair {
+                format!("overview-fix-{id}")
+            } else {
+                format!("overview-open-{id}")
+            };
+            let source = key.clone();
+            let id = id.clone();
+            let label = format!("{} · {}", reason(*status, cx), account_label(*i, account));
+            let action = if repair {
+                text(cx, "Edit credentials", "编辑凭据")
+            } else {
+                text(cx, "View account", "查看账户")
+            };
+            let button = Button::new(key.clone())
+                .label(action)
+                .accessibility_label(format!("{action} · {label}"))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if repair {
+                        this.open_account_credentials(&id, &source, w, cx);
+                    } else {
+                        this.open_account_detail(&id, &source, cx);
+                    }
+                }));
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(
+                        Icon::new(if *status == Outcome::Pending {
+                            IconName::Info
+                        } else {
+                            IconName::TriangleAlert
+                        })
+                        .size(px(theme::NAV_ICON_SIZE)),
+                    )
+                    .child(label)
+                    .child(self.origin_control(
+                        &key,
+                        semantics::ghost_button(button, self.operation.busy, false, cx),
+                    )),
+            );
+        }
+        if report.attention.len() + report.excluded > 8 {
+            panel = panel.child(semantics::ghost_button(
+                Button::new("overview-more")
+                    .label(if self.dashboard.more {
+                        text(cx, "Show less", "收起")
+                    } else {
+                        text(
+                            cx,
+                            "Show all pending and excluded accounts",
+                            "展开全部待处理和排除项",
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.dashboard.more = !this.dashboard.more;
+                        cx.notify();
+                    })),
+                false,
+                false,
+                cx,
+            ));
+        }
+        let mut recent = div()
+            .id("overview-recent")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP))
+            .child(badge::section_heading(
+                text(cx, "Recent attempts · last 30 days", "最近签到 · 近 30 天"),
+                None,
+                cx,
+            ));
+        if report.recent.is_empty() {
+            recent = recent.child(text(
+                cx,
+                "No check-in records in this period",
+                "此期间暂无签到记录",
+            ));
+        }
+        for row in &report.recent {
+            let Some((i, a)) = accounts.get(&row.account) else {
+                continue;
+            };
+            let icon = if row.outcome.complete() {
+                IconName::Check
+            } else if row.outcome == Outcome::Skipped {
+                IconName::Info
+            } else {
+                IconName::TriangleAlert
+            };
+            let line = format!(
+                "{} · {} · {}",
+                row.at.format("%m-%d %H:%M"),
+                reason(row.outcome, cx),
+                account_label(*i, a)
+            );
+            recent = recent.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(Icon::new(icon).size(px(theme::NAV_ICON_SIZE)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .font_features(theme::tabular_figures())
+                            .child(line),
+                    ),
+            );
+        }
+        panel.child(recent).into_any_element()
+    }
+}
+
+fn account_label(index: usize, a: &CheckinAccountRow) -> String {
+    format!(
+        "{} · {} #{}",
+        a.name,
+        a.provider_name.as_deref().unwrap_or("—"),
+        index + 1
+    )
+}
+
+impl CheckinView {
+    fn overview_filters(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let d = &self.dashboard;
+        let mut tools = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(theme::CONTROL_GAP));
+        for (days, en, zh) in [
+            (1, "Today", "今日"),
+            (7, "7 days", "近 7 天"),
+            (30, "30 days", "近 30 天"),
+        ] {
+            tools = tools.child(badge::filter_chip(
+                Button::new(format!("overview-period-{days}"))
+                    .label(text(cx, en, zh))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dashboard.period = days;
+                        cx.notify();
+                    })),
+                d.period.max(1) == days,
+                !d.report.history_available,
+                cx,
+            ));
+        }
+        let Some(data) = self.data() else {
+            return tools;
+        };
+        let filter = &d.filter;
+        for unit in &data.overview.units {
+            let mut next = filter.clone();
+            let selected = filter.unit.as_ref() == Some(unit);
+            next.unit = (!selected).then(|| unit.clone());
+            tools = tools.child(self.filter_option(
+                format!("overview-unit-{unit}"),
+                unit.clone(),
+                selected,
+                next,
+                cx,
+            ));
+        }
+        tools = tools.child(semantics::ghost_button(
+            Button::new("overview-clear")
+                .label(text(cx, "Clear filters", "清除筛选"))
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.filter_overview(Filter::default(), cx)),
+                ),
+            *filter == Filter::default(),
+            false,
+            cx,
+        ));
+        let mut output = div().flex().flex_col().gap(px(4.)).child(tools);
+        let mut scopes = div().flex().flex_wrap().gap(px(4.)).items_center();
+        if data.accounts.len() > 4 {
+            scopes = scopes.child(badge::filter_chip(
+                Button::new("overview-expand")
+                    .label(text(cx, "Providers and accounts", "站点和账户"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.dashboard.expanded = !this.dashboard.expanded;
+                        cx.notify();
+                    })),
+                d.expanded,
+                false,
+                cx,
+            ));
+        }
+        let show = d.expanded || data.accounts.len() <= 4;
+        for (i, p) in data.providers.iter().enumerate() {
+            let selected = filter.provider.as_ref() == Some(&p.id);
+            if !show && !selected {
+                continue;
+            }
+            let mut next = filter.clone();
+            next.provider = (!selected).then(|| p.id.clone());
+            next.account = None;
+            scopes = scopes.child(self.filter_option(
+                format!("overview-site-{}", p.id),
+                format!("{} #{}", p.name, i + 1),
+                selected,
+                next,
+                cx,
+            ));
+        }
+        for (i, a) in data.accounts.iter().enumerate() {
+            let selected = filter.account.as_ref() == Some(&a.id);
+            if (!show && !selected)
+                || filter
+                    .provider
+                    .as_ref()
+                    .is_some_and(|p| p != &a.provider_id)
+            {
+                continue;
+            }
+            let mut next = filter.clone();
+            next.account = (!selected).then(|| a.id.clone());
+            scopes = scopes.child(self.filter_option(
+                format!("overview-account-{}", a.id),
+                account_label(i, a),
+                selected,
+                next,
+                cx,
+            ));
+        }
+        output = output.child(scopes);
+        output.child(div().text_size(theme::text_size(theme::META_SIZE)).text_color(cx.theme().muted_foreground)
+            .child(text(cx,"Provider and account filter this overview. Unit filters amounts. Period filters rewards. Header actions cover all enabled accounts.",
+                "站点和账户筛选本页，单位仅筛选金额，时间仅筛选奖励。页头操作始终面向全部启用账户。")))
+    }
+
+    fn filter_option(
+        &self,
+        key: String,
+        label: String,
+        selected: bool,
+        next: Filter,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        badge::filter_chip(
+            Button::new(key).label(label).on_click(
+                cx.listener(move |this, _, _, cx| this.filter_overview(next.clone(), cx)),
+            ),
+            selected,
+            false,
+            cx,
+        )
+    }
+
+    fn filter_overview(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        if let Some(data) = self.data() {
+            let report = data.overview.report(&filter);
+            self.dashboard.filter = filter;
+            self.dashboard.report = report;
+            self.dashboard.more = false;
+            cx.notify();
+        }
+    }
+}

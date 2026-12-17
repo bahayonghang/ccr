@@ -11,6 +11,7 @@ pub use history::*;
 mod operations;
 pub use operations::*;
 
+use ccr_checkin::overview::{Overview, SavedBalances};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -131,29 +132,12 @@ pub struct CheckinProviderRow {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct BalanceGroup {
-    pub accounts: usize,
-    pub remaining: f64,
-    pub total: f64,
-    pub used: f64,
-    pub from: chrono::DateTime<chrono::Utc>,
-    pub to: chrono::DateTime<chrono::Utc>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SavedBalances {
-    pub groups: BTreeMap<String, BalanceGroup>,
-    pub missing: usize,
-    pub unusable: usize,
-    pub unknown_unit: usize,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckinData {
     pub accounts: Vec<CheckinAccountRow>,
     pub providers: Vec<CheckinProviderRow>,
     pub balances: SavedBalances,
+    pub overview: std::sync::Arc<Overview>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,31 +210,7 @@ fn project_data(
         .map(|account| {
             let latest = balances.get(&account.id);
             let balance = latest.map(stored_balance).unwrap_or(StoredBalance::Missing);
-            match (&balance, latest) {
-                (StoredBalance::Missing, _) => summary.missing += 1,
-                (StoredBalance::Unusable, _) => summary.unusable += 1,
-                (StoredBalance::Numbers(numbers), Some(row)) => {
-                    if let Some(unit) = &numbers.currency {
-                        let group = summary.groups.entry(unit.clone()).or_insert(BalanceGroup {
-                            accounts: 0,
-                            remaining: 0.,
-                            total: 0.,
-                            used: 0.,
-                            from: row.recorded_at,
-                            to: row.recorded_at,
-                        });
-                        group.accounts += 1;
-                        group.remaining += row.remaining_quota;
-                        group.total += row.total_quota;
-                        group.used += row.used_quota;
-                        group.from = group.from.min(row.recorded_at);
-                        group.to = group.to.max(row.recorded_at);
-                    } else {
-                        summary.unknown_unit += 1;
-                    }
-                }
-                _ => {}
-            }
+            summary.add(latest, None, None);
             CheckinAccountRow {
                 id: account.id,
                 name: redact_log_text(&account.name),
@@ -267,6 +227,7 @@ fn project_data(
         accounts,
         providers,
         balances: summary,
+        overview: Default::default(),
     }
 }
 
@@ -276,26 +237,17 @@ fn read_connection(conn: &rusqlite::Connection) -> Result<CheckinSnapshot, Check
         .map_err(|_| CheckinError::Storage)?;
     let accounts = checkin_repo::get_all_accounts(&tx).map_err(|_| CheckinError::Storage)?;
     let providers = checkin_repo::get_all_providers(&tx).map_err(|_| CheckinError::Storage)?;
-    let mut balances = HashMap::<String, BalanceSnapshot>::new();
-    for balance in
-        checkin_repo::get_latest_balances_for_all(&tx).map_err(|_| CheckinError::Storage)?
-    {
-        // The shared reader can return multiple rows at the latest instant.
-        let entry = balances.entry(balance.account_id.clone());
-        match entry {
-            std::collections::hash_map::Entry::Occupied(mut current) => {
-                if balance.id > current.get().id {
-                    current.insert(balance);
-                }
-            }
-            std::collections::hash_map::Entry::Vacant(current) => {
-                current.insert(balance);
-            }
-        }
-    }
+    let overview = Overview::read(&tx, chrono::Local::now(), &accounts, &providers)
+        .map_err(|_| CheckinError::Storage)?;
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
     tx.commit().map_err(|_| CheckinError::Storage)?;
-    let data = project_data(accounts, providers, balances, &cached.into_iter().collect());
+    let mut data = project_data(
+        accounts,
+        providers,
+        overview.latest(),
+        &cached.into_iter().collect(),
+    );
+    data.overview = std::sync::Arc::new(overview);
     Ok(CheckinSnapshot::Accounts(data))
 }
 

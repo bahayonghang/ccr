@@ -64,6 +64,8 @@ async fn filtered_header_selection_and_row_use_confirmed_ids_and_return_to_crede
     .await;
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
+        w.click("checkin-tab-accounts", cx);
+        w.render_frame(cx);
         w.click("checkin-search", cx);
         w.input("Desk", cx);
         w.render_frame(cx);
@@ -233,9 +235,7 @@ async fn selected_balance_action_explains_an_all_disabled_selection(cx: &mut Tes
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait(cx, handle, |w| {
-        w.try_find("checkin-pick-measured").is_some()
-    });
+    enter_accounts(cx, handle);
     cx.update_window(handle, |_, w, cx| {
         w.click("checkin-read", cx);
         w.render_frame(cx);

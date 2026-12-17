@@ -8,6 +8,7 @@ mod history;
 mod jobs;
 mod navigation;
 mod operations;
+mod overview;
 mod providers;
 mod workbench;
 use crate::runtime::checkin::OperationState;
@@ -46,6 +47,7 @@ pub struct CheckinView {
     snapshot: Option<CheckinSnapshot>,
     // 只在读成功后切换分段，重读期间不从已清空的快照推断账户状态。
     show_overview: bool,
+    dashboard: overview::Dashboard,
     selected: Option<String>,
     checked_ids: std::collections::BTreeSet<String>,
     tab: CheckinTab,
@@ -106,9 +108,10 @@ impl CheckinView {
             services,
             snapshot: None,
             show_overview: false,
+            dashboard: Default::default(),
             selected: None,
             checked_ids: Default::default(),
-            tab: CheckinTab::Accounts,
+            tab: CheckinTab::Overview,
             job_tab: CheckinTab::Accounts,
             generation: 0,
             gate: ResponseGate::default(),
@@ -131,7 +134,11 @@ impl CheckinView {
         self.extended = None;
         self.directory.pending = None;
         self.provider_detail = None;
-        self.tab = CheckinTab::Accounts;
+        self.tab = if self.operation.busy {
+            self.job_tab
+        } else {
+            CheckinTab::Overview
+        };
         self.checked_ids.clear();
         self.selected = None;
         self.history.invalidate();
@@ -204,9 +211,15 @@ impl CheckinView {
     }
 
     fn accept(&mut self, snapshot: CheckinSnapshot) {
+        if let CheckinSnapshot::Accounts(data) = &snapshot {
+            self.dashboard.refresh(data);
+        }
         self.checked_ids.retain(|id| matches!(&snapshot, CheckinSnapshot::Accounts(data) if data.accounts.iter().any(|row| &row.id == id)));
         self.snapshot = Some(snapshot);
         self.show_overview = self.rows().is_empty();
+        if self.tab == CheckinTab::Overview && self.show_overview {
+            self.tab = CheckinTab::Accounts;
+        }
         if self.tab == CheckinTab::Accounts && self.show_overview {
             self.extended = None;
         }

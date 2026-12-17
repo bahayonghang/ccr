@@ -31,7 +31,7 @@ fn sidebar_records_filter_and_return_to_the_failed_account(cx: &mut TestAppConte
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait_ui(cx, handle, |w| w.try_find("checkin-account-1").is_some());
+    wait_ui(cx, handle, |w| w.try_find("checkin-all").is_some());
     cx.update_window(handle, |_, w, cx| {
         w.click("checkin-tab-records", cx);
         w.render_frame(cx);
@@ -211,7 +211,7 @@ fn wide_detail_shares_calendar_observations_with_the_trend_and_rejects_replaced_
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    enter_accounts(cx, h);
     click_control(cx, h, "checkin-account-0");
     click_control(cx, h, "checkin-month-prev");
     wait_ui(cx, h, |w| {
@@ -290,7 +290,7 @@ fn records_read_error_retries_to_an_empty_database_without_initializing_it(
         w.click("nav-checkin", cx);
     })
     .unwrap();
-    wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+    wait_ui(cx, h, |w| w.try_find("overview-history-error").is_some());
     click_control(cx, h, "checkin-tab-records");
     wait_ui(cx, h, |w| w.try_find("checkin-history-error").is_some());
     db.execute_batch("ALTER TABLE unavailable_records RENAME TO checkin_records")
