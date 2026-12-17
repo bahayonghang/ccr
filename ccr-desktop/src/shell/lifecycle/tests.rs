@@ -536,6 +536,65 @@ fn controls_are_independent_and_losing_recovery_keeps_the_window_open(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn stale_window_saves_and_quit_preserve_another_instances_tray_choice(cx: &mut TestAppContext) {
+    let (handle, shell, root, owner) = open_lifecycle_window(cx);
+    let tray = Rc::new(FakeTray::default());
+    tray.ready.set(true);
+    cx.update_window(handle, |_, w, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.lifecycle.tray = Some(Box::new(tray.clone()));
+            shell.apply_tray(false, cx);
+        });
+        w.render_frame(cx);
+        w.click("nav-settings", cx);
+        w.render_frame(cx);
+        w.click("settings-nav-workbench", cx);
+    })
+    .unwrap();
+    await_state(cx, handle, |w| w.try_find("preferences-status").is_none());
+    let path = root.path().join("desktop-gpui/preferences.json");
+    let read =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+    for enabled in [true, false, true] {
+        cx.update_window(handle, |_, w, cx| {
+            w.click("close-to-tray", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        await_state(cx, handle, |w| w.try_find("preferences-status").is_none());
+        assert_eq!(read()["close_to_tray"], enabled);
+        // 同一文件上的另一个手动实例刚刚提交了相反的选择。
+        let mut external = read();
+        external["close_to_tray"] = (!enabled).into();
+        std::fs::write(&path, external.to_string()).unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            w.click("settings-nav-appearance", cx);
+            w.render_frame(cx);
+            w.click("settings-nav-workbench", cx);
+        })
+        .unwrap();
+        await_state(cx, handle, |w| w.try_find("preferences-status").is_none());
+        assert_eq!(read()["close_to_tray"], !enabled);
+    }
+    cx.update_window(handle, |_, w, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.close_guard.confirm.set(false);
+            shell.tray_event(Event::Quit, w, cx);
+        });
+    })
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cx.update_window(handle, |_, _, _| ()).is_ok() {
+        assert!(Instant::now() < deadline);
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(10));
+        std::thread::yield_now();
+    }
+    assert_eq!(read()["close_to_tray"], false);
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn failed_recovery_keeps_the_draft_and_requires_a_visible_quit_decision(cx: &mut TestAppContext) {
     let (handle, shell, _root, owner) = open_lifecycle_window(cx);
     let tray = Rc::new(FakeTray::default());

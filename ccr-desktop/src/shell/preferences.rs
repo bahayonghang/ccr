@@ -26,15 +26,25 @@ impl Shell {
 
     pub(super) fn save_preferences(
         &mut self,
-        value: DesktopPreferences,
+        mut value: DesktopPreferences,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.preferences_loaded || self.preferences_closing {
             return;
         }
+        value.close_to_tray = self.lifecycle.tray_requested;
         self.apply_preferences(value.clone(), window, cx);
         self.persist_preferences(value, window, cx);
+    }
+
+    pub(super) fn choose_tray(&mut self, enabled: bool, window: &Window, cx: &mut Context<Self>) {
+        if !self.preferences_loaded || self.preferences_closing {
+            return;
+        }
+        self.apply_tray(enabled, cx);
+        self.preferences_requests.record_tray_choice();
+        self.persist_preferences(self.preference_snapshot(cx), window, cx);
     }
 
     pub(super) fn persist_preferences(

@@ -8,7 +8,7 @@ use std::{
 use ccr_app::runtime::{
     AdmissionError, Completion, EnvironmentId, Platform, RequestKey, TaskSubscription,
 };
-use ccr_core::core::AtomicWriter;
+use ccr_core::core::{AtomicWriter, FileLock};
 
 use super::{ConfigSource, Services};
 use crate::{
@@ -180,11 +180,18 @@ fn valid_ssh_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+#[derive(Default)]
+struct SavedPreferences {
+    generation: u64,
+    tray_revision: u64,
+}
+
 #[derive(Clone)]
 pub struct PreferencesRequests {
     services: Services,
     path: Option<PathBuf>,
-    written_generation: Arc<Mutex<u64>>,
+    tray_revision: u64,
+    written: Arc<Mutex<SavedPreferences>>,
 }
 
 impl PreferencesRequests {
@@ -200,7 +207,8 @@ impl PreferencesRequests {
         Self {
             services: services.clone(),
             path: root.map(|root| root.join("desktop-gpui/preferences.json")),
-            written_generation: Default::default(),
+            tray_revision: 0,
+            written: Default::default(),
         }
     }
 
@@ -217,28 +225,41 @@ impl PreferencesRequests {
             .read(key(0), move |_, _| read(path.as_deref()))
     }
 
+    pub(crate) fn record_tray_choice(&mut self) {
+        self.tray_revision += 1;
+    }
+
     pub fn save(
         &self,
         preferences: DesktopPreferences,
         generation: u64,
     ) -> Result<TaskSubscription<DesktopPreferences, PreferencesError>, AdmissionError> {
         let path = self.path.clone();
-        let written_generation = self.written_generation.clone();
+        let written = self.written.clone();
+        let tray_revision = self.tray_revision;
         self.services
             .executor
             .job(key(generation), move |cancel, _| {
-                let Ok(mut latest) = written_generation.lock() else {
+                let Ok(mut latest) = written.lock() else {
                     return Completion::Failed(PreferencesError::Storage);
                 };
-                if generation < *latest {
+                if generation < latest.generation {
                     return Completion::Success(preferences);
                 }
-                *latest = generation;
+                latest.generation = generation;
                 if cancel.is_cancelled() {
                     return Completion::Cancelled;
                 }
-                match write(path.as_deref(), &preferences) {
-                    Ok(()) => Completion::Success(preferences),
+                // 窗口快照可能先于开关写入执行。只携带尚未落盘的选择，成功后不再重放。
+                match save_snapshot(
+                    path.as_deref(),
+                    preferences,
+                    tray_revision > latest.tray_revision,
+                ) {
+                    Ok(saved) => {
+                        latest.tray_revision = latest.tray_revision.max(tray_revision);
+                        Completion::Success(saved)
+                    }
                     Err(error) => Completion::Failed(error),
                 }
             })
@@ -407,13 +428,29 @@ fn reject_redirected_path(path: &std::path::Path) -> Result<(), PreferencesError
     Ok(())
 }
 
+#[cfg(test)]
 fn write(
     path: Option<&std::path::Path>,
     preferences: &DesktopPreferences,
 ) -> Result<(), PreferencesError> {
+    save_snapshot(path, preferences.clone(), true).map(|_| ())
+}
+
+fn save_snapshot(
+    path: Option<&std::path::Path>,
+    mut preferences: DesktopPreferences,
+    tray_changed: bool,
+) -> Result<DesktopPreferences, PreferencesError> {
     let path = path.ok_or(PreferencesError::Storage)?;
-    // Do not silently overwrite an unreadable or newer-format preference file.
-    read(Some(path))?;
+    // 锁固定的同目录文件，避免原子替换后不同实例持有不同文件的锁。
+    let lock_path = path.with_extension("json.lock");
+    reject_redirected_path(&lock_path)?;
+    let _lock = FileLock::new(lock_path, std::time::Duration::from_secs(2))
+        .map_err(|_| PreferencesError::Storage)?;
+    let current = read(Some(path))?;
+    if !tray_changed {
+        preferences.close_to_tray = current.close_to_tray;
+    }
     if preferences
         .window
         .is_some_and(|placement| !placement.valid())
@@ -468,7 +505,8 @@ fn write(
     });
     AtomicWriter::new(path)
         .write_string(&value.to_string())
-        .map_err(|_| PreferencesError::Storage)
+        .map_err(|_| PreferencesError::Storage)?;
+    Ok(preferences)
 }
 
 /// 透明效果偏好在偏好文件里的唯一取值映射（读写共用）。
@@ -495,6 +533,31 @@ fn transparency_from_key(key: &str) -> Option<TransparencyPreference> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contended_preferences_lock_preserves_the_existing_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("preferences.json");
+        let saved = DesktopPreferences {
+            close_to_tray: true,
+            ..Default::default()
+        };
+        write(Some(&path), &saved).unwrap();
+        let existing = std::fs::read(&path).unwrap();
+        let lock = FileLock::new(
+            root.path().join("preferences.json.lock"),
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(
+            write(Some(&path), &DesktopPreferences::default()),
+            Err(PreferencesError::Storage)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), existing);
+        drop(lock);
+        write(Some(&path), &DesktopPreferences::default()).unwrap();
+        assert!(!read(Some(&path)).unwrap().close_to_tray);
+    }
 
     #[test]
     fn missing_tray_setting_is_legacy_but_invalid_values_block_overwrite() {

@@ -319,8 +319,7 @@ impl Shell {
             disabled,
             move |window, cx| {
                 shell.update(cx, |this, cx| {
-                    this.apply_tray(!checked, cx);
-                    this.persist_preferences(this.preference_snapshot(cx), window, cx);
+                    this.choose_tray(!checked, window, cx);
                 });
             },
             cx,
@@ -343,8 +342,7 @@ impl Shell {
                 .outline()
                 .shadow_none()
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.apply_tray(false, cx);
-                    this.persist_preferences(this.preference_snapshot(cx), window, cx);
+                    this.choose_tray(false, window, cx);
                     let focus = if status == Status::Unavailable {
                         &this.settings_nav.focus
                     } else {
@@ -605,6 +603,17 @@ mod tests {
         use crate::{locales::Language, theme::Preference};
         let (handle, shell, root, owner) = open_workbench_settings(cx, 960., 640.);
         wait_idle(cx, handle);
+        // 由支持托盘的旧会话保存，演示窗口只允许撤销该选择。
+        let path = root.path().join("desktop-gpui/preferences.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["close_to_tray"] = true.into();
+        std::fs::write(&path, saved.to_string()).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |this, cx| this.load_preferences(window, cx));
+        })
+        .unwrap();
+        wait_idle(cx, handle);
         for (theme, language, unavailable, confirm) in [
             (
                 Preference::Light,
@@ -626,7 +635,6 @@ mod tests {
                     prefs.theme = theme;
                     prefs.language = language;
                     prefs.typography.ui_size = 20;
-                    prefs.close_to_tray = true;
                     shell.save_preferences(prefs, window, cx);
                 });
             })
