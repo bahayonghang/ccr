@@ -1,5 +1,5 @@
 //! Optional local preferences. Readers leave older databases untouched.
-use rusqlite::{Connection, Result, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
 
 fn exists(conn: &Connection, name: &str) -> Result<bool> {
     conn.query_row(
@@ -7,6 +7,37 @@ fn exists(conn: &Connection, name: &str) -> Result<bool> {
         [name],
         |row| row.get(0),
     )
+}
+
+/// Missing or unconfigured sampling has no implicit network permission.
+pub fn schedule(conn: &Connection) -> Result<Option<String>> {
+    if !exists(conn, "checkin_balance_schedule")? {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT plan FROM main.checkin_balance_schedule WHERE id=1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+/// Publish a complete replacement only after the caller has validated its revision.
+pub fn set_schedule(tx: &Transaction<'_>, plan: &str) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS main.checkin_balance_schedule(
+            id INTEGER PRIMARY KEY CHECK(id=1), plan TEXT NOT NULL
+        )",
+    )?;
+    tx.execute(
+        "INSERT INTO main.checkin_balance_schedule(id,plan) VALUES(1,?1)
+                ON CONFLICT(id) DO UPDATE SET plan=excluded.plan",
+        [plan],
+    )?;
+    if schedule(tx)?.as_deref() != Some(plan) {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    Ok(())
 }
 
 #[derive(Clone, PartialEq)]

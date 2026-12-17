@@ -70,6 +70,8 @@ pub struct JobTarget {
 
 #[derive(Clone)]
 pub struct AccountJob {
+    pub(super) periodic: Option<ccr_checkin::balance_policy::Plan>,
+    pub(super) stop: tokio_util::sync::CancellationToken,
     pub action: JobAction,
     scope: JobScope,
     pub targets: Vec<JobTarget>,
@@ -104,6 +106,8 @@ impl AccountJob {
         }
         targets.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(Self {
+            periodic: None,
+            stop: tokio_util::sync::CancellationToken::new(),
             action,
             scope,
             targets,
@@ -184,6 +188,9 @@ pub(super) async fn run_job(
     let mut items = Vec::with_capacity(job.targets.len());
     // Sequential dispatch also serializes accounts sharing a provider origin.
     for target in job.targets {
+        if job.stop.is_cancelled() {
+            break;
+        }
         let mut item = JobItem {
             reward: None,
             target,
@@ -193,9 +200,12 @@ pub(super) async fn run_job(
             message: None,
             admission_error: None,
         };
-        match service_for_item(storage, source, owner, &item.target, throttle) {
+        let service = sampling::check_plan(storage, job.periodic.as_ref(), &item.target)
+            .and_then(|()| service_for_item(storage, source, owner, &item.target, throttle));
+        match service {
             Err(error) => item.admission_error = Some(error),
             Ok(None) => item.status = JobStatus::Recent,
+            Ok(Some(_)) if job.stop.is_cancelled() => break,
             Ok(Some(service)) => {
                 let result = match job.action {
                     JobAction::Checkin => if item.target.verify_only {

@@ -4,6 +4,7 @@ use ccr_app::environments::EnvironmentPolicy;
 mod credentials;
 mod crypto_guard;
 mod jobs;
+mod sampling;
 #[path = "transfer.rs"]
 mod transfer;
 pub use credentials::AccountCredentials;
@@ -34,6 +35,7 @@ pub enum Operation {
     Manage,
     Job(AccountJob),
     BalancePolicy(ccr_checkin::balance_policy::ThresholdEdit),
+    BalancePlan(ccr_checkin::balance_policy::ScheduleEdit),
     Extended(ExtendedCommand),
     AddBuiltin(String),
     AddProvider(CreateProviderRequest),
@@ -156,6 +158,7 @@ impl OperationState {
     }
 }
 pub struct CheckinOperations {
+    plan_changes: watch::Sender<()>,
     state: Mutex<OperationState>,
     updates: watch::Sender<Arc<OperationState>>,
     storage: Mutex<Option<Storage>>,
@@ -167,6 +170,7 @@ pub struct CheckinOperations {
 impl Default for CheckinOperations {
     fn default() -> Self {
         Self {
+            plan_changes: watch::channel(()).0,
             state: Mutex::new(OperationState::default()),
             updates: watch::channel(Arc::new(OperationState::default())).0,
             storage: Mutex::new(None),
@@ -497,8 +501,12 @@ impl Services {
         let source = self.source.clone();
         let monitoring = self.monitoring.clone();
         self.executor
-            .job(key, move |_, _| {
+            .job(key, move |cancel, _| {
                 let mut pending = pending;
+                let mut operation = operation;
+                if let Operation::Job(job) = &mut operation {
+                    job.stop = cancel;
+                }
                 let (outcome, snapshot) = owner.run_operation(&source, operation);
                 monitoring.terminal(
                     &source,
@@ -745,7 +753,15 @@ async fn execute(
             edit.save(&storage.db)?;
             Outcome::Saved
         }
-        Operation::Job(job) => {
+        Operation::BalancePlan(edit) => {
+            edit.save(&storage.db, owner.balance_now())?;
+            owner.plan_changes.send_replace(());
+            Outcome::Saved
+        }
+        Operation::Job(mut job) => {
+            if let Some(due) = &job.periodic {
+                job.periodic = Some(due.claim(&storage.db, owner.balance_now())?);
+            }
             let report = jobs::run_job(storage, source, owner, job).await;
             owner
                 .state

@@ -11,6 +11,8 @@ use ccr_db::database::{
 };
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{BTreeMap, HashMap};
+mod schedule;
+pub use schedule::{Plan, ScheduleEdit};
 
 /// Only a successful refresh in the preceding half-open window suppresses a request.
 pub fn recent(saved: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
