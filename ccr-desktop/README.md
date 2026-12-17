@@ -194,7 +194,7 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 「签到管理 → 导入导出」始终使用本机库。「选择文件」和「另存为」只填入路径，也可直接输入绝对路径。选择、取消、预览均不建库、不生成密钥、不联系站点。演示环境仅接受夹具目录内的路径。
 
 - **导入。** 先核对新增、冲突和默认跳过数。加密 Cookies 需要原设备密钥。已有密钥损坏时，预览会在建库或备份前停止。只使用可信配置，并为每个账户提供来源站点。同名或同 ID 的站点必须指向同一部署，内置协议、请求路径和认证方式都要一致。请检查地址中的空白字符及 WAF、Cloudflare 缓存冲突。覆盖需要单独确认，不能更改已有账户的站点或用户 ID。解密失败或源文件、密钥、目标数据变化时，核对后重新预览。
-- **导出。** 选择新文件，已有文件不会被覆盖。设备配置包含站点、账户名、用户 ID 和加密 Cookies，未包含备注、分组、标签、流水、余额、缓存和扩展凭据。请保管好文件及原密钥，单独拷贝配置无法在其他设备上解密。今日统计按本机日期汇总支持签到的启用账户，导出账户、完成、未完成和失败计数。待确认或跳过的计数非零时另列。每个账户只计一次，当天成功优先。
+- **导出。** 选择新文件，已有文件不会被覆盖。设备配置包含站点及 Cookie 账户的名称、用户 ID 和加密 Cookies，未包含令牌账户、备注、分组、标签、流水、余额、缓存和扩展凭据。请保管好文件及原密钥，单独拷贝配置无法在其他设备上解密。今日统计按本机日期汇总支持签到的启用账户，导出账户、完成、未完成和失败计数。待确认或跳过的计数非零时另列。每个账户只计一次，当天成功优先。
 - **恢复。** 已有库导入前会在签到存储的 `backups/` 下保存经校验的完整共享库快照。首次建库没有旧库备份。「核对上次导入备份」可在重启后查看最近一次有备份且实际写入的导入。核对文件名、UTC 时间及影响后确认。恢复前另存 `pre-restore-*.db`。恢复只还原受影响的站点与账户，撤销新增项，保留流水、余额和其他功能数据。后续配置变更、新关联或快照校验失败会阻止操作。整库备份可能含其他应用数据，请妥善保管。此入口不用于回滚数据库升级。
 
 隔离证据见 [GPUI 替身操作](src/features/checkin/tests.rs) 和 [合成 SQLite 回归](../crates/ccr-checkin/src/managers/checkin/export_transfer/tests.rs)。覆盖选择与取消、改错、跳过与覆盖、保留历史和本机资料、旧库日期、错密钥、损坏快照、并发变化和恢复失败回滚。未实测系统对话框、原生视觉、真实账号或远端服务。
@@ -242,7 +242,7 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 开户前，请核对提供商名称旁的协议、主机和端口。目录会区分地址不符和多个本机记录指向同一站点两种情况。点击「查看提供商」可核对本机记录。内置和自定义入口都检查完整基础地址，同一主机的不同部署路径可以分别添加。若旧配置的请求路径会把凭据发往其他主机，请先修正路径。
 
-从「添加账户」选择站点。从目录或已配置的提供商进入时会带入该站点。选择「使用 Cookie」，填写账户名称和 Session 值，需要时填写 API 用户标识。高级输入接受由字符串键值对组成的 Cookie JSON。切换站点清空 Cookie 和 API 用户标识。添加期间会暂时锁定目录筛选。取消开户后焦点回到原按钮，从首次开户详情返回时焦点落在新账户上。
+从「添加账户」选择站点。从目录或已配置的提供商进入时会带入该站点。选择「使用 Cookie」，填写账户名称和 Session 值，需要时填写 API 用户标识。高级输入接受由字符串键值对组成的 Cookie JSON。切换站点或认证方式会清空凭据和 API 用户标识。添加期间会暂时锁定目录筛选。取消开户后焦点回到原按钮，从首次开户详情返回时焦点落在新账户上。
 
 「测试身份」只向选定站点读取用户信息。核对地址和遮蔽后的用户标识，再点「保存账户」。可返回修改并重新测试，或选择「跳过测试」，按「尚未验证」保存。重新读取站点期间或读取失败时不能保存。若站点已变更，请重新选站。身份结果仅适用于本次开户草稿，不能证明签到可用。
 
@@ -255,6 +255,24 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 回环站点在首次提交后返回待确认时，应用自动补查一次。再点「核实状态」并确认，只多一次 GET，没有第二次 POST。站点确认同一账户当天已签到时，应用更新原记录并撤下核实提示，开户回执仍说明首次请求时未能确认。若站点仍未确认，则保留原待确认记录。两种情况下记录 ID 和时间均不变。
 
 测试还覆盖从默认总览进入账户页后开户和取消。[目录测试](src/features/checkin/catalog_tests.rs) 核对切换站点清空凭据、取消、跳过和重复确认。以上使用无头窗口和隔离数据库，未验证真实站点、原生窗口或系统输入法。
+
+### 用户令牌与人工验证（#362）
+
+请先核对自定义站点确实部署了 New API `v1.0.0-rc.52`，且你信任显示的 HTTPS 域名和端口。选择「使用 New API 用户令牌」，填写站点签发的 `nap_` 用户令牌和数字用户 ID。模型调用密钥不适用。只支持标准根地址、标准路径和认证头，允许关闭签到。目录、其他版本和自定义路径没有本票的协议依据。CCR 不代发令牌，也不执行 OAuth。
+
+[官方管理认证说明](https://docs.newapi.pro/zh/docs/api/management/auth) 与 [个人设置](https://docs.newapi.pro/zh/docs/guide/feature-guide/user/personal-setting) 说明用户身份和凭据来源。具体版本以 [令牌定义](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/model/user_access_token.go#L17)、[签发代码](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/controller/access_token.go#L154-L159)、[鉴权](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/middleware/auth.go#L206-L273)、[路由](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/router/api-router.go#L94-L146) 和 [权限映射](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/middleware/access_token_routes.go#L66-L104) 为准。请求使用 `Authorization: Bearer` 和 `New-Api-User`，不附带 Cookie，不跟随重定向。
+
+| 操作 | 路由与权限 | 确认证据 |
+| --- | --- | --- |
+| 身份核对、余额 | `GET /api/user/self` · `profile:read` | 成功且返回 ID 一致，余额另需 [quota 与 used_quota](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/controller/user.go#L467-L515)，保留原始额度单位 |
+| 查询签到 | `GET /api/user/checkin` · `wallet:read` | 身份通过，功能已启用，返回 [stats.checked_in_today](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/model/checkin.go#L175) 布尔值 |
+| 提交签到 | `POST /api/user/checkin` · `wallet:write` | 当天未签并通过防重检查，响应成功且有 [checkin_date 与 quota_awarded](https://github.com/QuantumNous/new-api/blob/04dfcbb7128982d78b63a2ecb15f6d20c7305f44/controller/checkin.go#L43-L62)。读权限不能证明有写权限 |
+
+编辑时留空保留令牌。替换会先联网核对原用户，再核验完整备份并保存。本机移除会停用账户，旧备份仍包含密文。请另到站点撤销远程权限。站点改址或关联变化后，原令牌无法继续使用。配置导出不包含令牌账户，旧格式导入也不能覆盖它们。
+
+遇到站点安全挑战时，在账户详情或开户失败提示中点「人工验证」。核对域名后主动打开系统浏览器，完成后在 10 分钟内点「返回复查身份」。打开浏览器不代表已通过。复查仅检查当前凭据，无法证明可提交签到。浏览器会话不会复制回应用。验证仍未通过时可再次打开站点、更新凭据或直接在站点处理。原有 WAF 管理和连接诊断继续可用。
+
+[协议测试](../crates/ccr-checkin/src/services/checkin_service/execution_tests.rs) 在回环地址区分三项权限，核对请求头、错配身份、跨域重定向、重复提交拦截、密钥和混合账户备份恢复。[无头窗口](src/features/checkin/enrollment_tests.rs) 用浏览器替身验证取消、唤起失败、仍需验证、凭据过期、复查、迟到响应和返回焦点。未使用真实账户、真实站点、系统浏览器或原生窗口。
 
 在「提供商」查看站点地址、关联账户数、启停、验证缓存和本次运行的连接结果。展开能力说明，分别核对签到、余额、身份、人工验证和 CDK。选择关联账户可测试连接，兑换需要单独确认。保存和浏览都不会试发请求。没有可用兑换码或已经领取奖励时，保留原有兑换测试结论。保存 CDK 凭据需要原设备密钥，同时会加密本账户原有的独立奖励服务凭据。测试结论随本地配置版本变化或重启失效，远端静默升级后需重新测试。
 

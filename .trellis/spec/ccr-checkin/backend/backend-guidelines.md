@@ -317,6 +317,14 @@ For check-in changes, run:
 
 - Retained import previews contain only source/root/version metadata and a non-secret summary. Do not retain `ExportData` in the app-owned job report: an import file may contain plaintext cookies. Apply rereads the same hash-bound bytes and parses credentials into temporary secret values only for validation and writing.
 
+### Scoped New API tokens and manual challenges (#362)
+
+The [desktop protocol matrix](../../../../ccr-desktop/README.md#用户令牌与人工验证362) pins New API v1.0.0-rc.52 and the official routes. Require explicit opt-in for canonical custom deployments. Never infer a grant from a prefix, a profile or a balance. Validate the returned site user before querying status. Use a cookie-free, redirect-free transport and preserve the account lock, pending record and daily submission gate. No browser state or challenge bypass is part of this protocol.
+
+The existing encrypted column stores either legacy cookie ciphertext or a tagged AES-GCM envelope with distinct associated data. The encrypted payload binds the principal and deployment. Legacy cookie decryption must fail even when the prefix is stripped. Verify the key separately from current binding so an address change does not invalidate the entire store. Token replacements and local removal require a verified full backup under the write lock. Cookie-format export excludes token accounts and imports must not overwrite them.
+
+The manual verification action opens only the reviewed HTTPS origin. The native UI captures one target for launch and explicit read-only recheck. Check it before dispatch and after the reply. Drop the subscription on cancellation. A browser launch never counts as identity verification or check-in.
+
 ### Account writes and concurrent provider deletion
 
 For GPUI cookie enrollment (#361), validate a nonempty cookie map and optional API user before both testing and saving. Only an explicit test may call the pinned provider's identity endpoint. Compare the enrollment target before dispatch and again after the response. Use a read-only connection and the provider transport without opening a device key, merging cached sessions or running cleanup. Reject business denials, login pages, missing or mismatched user IDs, and quota-only responses. Retain only a masked ID in the editor. Back, cancellation and provider changes discard the result. A skipped test stays unverified.
