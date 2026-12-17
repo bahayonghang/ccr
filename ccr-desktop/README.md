@@ -174,7 +174,11 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 在 `ccr-desktop` 下运行 `python scripts/desktop.py cargo test --locked --lib checkin -- --skip export_bindings` 可复查 #359 的无库浏览、首次写入失败与重试、旧记录地址冲突、并发改址和重复添加、键盘添加与返回、账户归属、三主题及 960×640 大字号布局。使用 GPUI 测试窗口、临时 SQLite 和回环服务，未覆盖真实站点、Windows 原生像素或 IME。
 
-同一命令可复查 #360 的提供商表单与删除流程。`provider_editor_applies_templates_and_restores_the_selected_row` 在 960×640 验证地址规范化、协议切换、返回焦点、停用、受限操作和删除结果。`linked_provider_risk_and_verification_stay_reachable_at_large_type` 以 20px 在浅色、深色、OLED 测试窗口核对关联保护和验证入口。仓库根目录运行 `cargo test -p ccr-checkin -p ccr-db -- --skip export_bindings` 可复查共享协议、数据库和回环传输。回环服务模拟重定向，第二个监听端断言没有请求。该证据不涵盖原生系统材质、真实凭据或实际兑换。
+在「管理验证 Cookie」选择站点并填写界面列出的验证字段。不要粘贴登录会话。Cloudflare 的 `cf_clearance` 与目录指定的 WAF 字段分开存储。选择关联账户后可校验缓存。清除操作同时移除该站点两类缓存。站点启停会影响所有关联账户，确认前请核对数量和地址。
+
+需要独立奖励服务的兑换会在确认时显示目标网址。仅支持直接领取奖励的站点不显示兑换码输入框。若未确认兑换结果，请先核对账户，以免重复提交。
+
+同一命令可复查 #360 的核心流程。`provider_editor_applies_templates_and_restores_the_selected_row` 验证地址规范化、模板切换和受保护删除。`provider_actions_disclose_impact_and_direct_reward_destination` 验证启停影响和外部服务确认。`provider_detail_reads_cf_cache_for_its_own_provider` 验证所选站点的缓存与人工校验入口。仓库根目录运行 `cargo test -p ccr-checkin -p ccr-db -- --skip export_bindings` 可复查共享协议、数据库和回环传输。回环服务模拟重定向，第二个监听端断言没有请求。该证据不涵盖原生系统材质、真实凭据或实际兑换。
 
 - 清空筛选，先从 Ready 行刷新余额，再立即从页头刷新余额。Ready 的近期刷新应跳过，
   Today 有实测值，Expired 失败；Disabled 没有进入该批。再次手动刷新 Ready 会多一条 GET。
