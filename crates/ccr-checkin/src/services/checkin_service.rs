@@ -1563,6 +1563,7 @@ impl CheckinService {
             not_checked_in: stats.not_checked_in,
             failed: stats.failed,
             pending_confirmation: stats.pending_confirmation,
+            skipped: stats.skipped,
         })
     }
     /// 测试账号连接
@@ -2066,6 +2067,8 @@ fn is_zero(value: &usize) -> bool {
 /// Today's eligible account counts.
 #[derive(Debug, Clone, Serialize)]
 pub struct TodayCheckinStats {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub skipped: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub pending_confirmation: usize,
     /// 总账号数

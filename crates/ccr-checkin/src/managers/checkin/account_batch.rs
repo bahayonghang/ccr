@@ -30,6 +30,17 @@ impl std::fmt::Debug for AccountIdentity {
 }
 
 impl AccountIdentity {
+    // 使用随机记录 ID 和原始时间为本次执行生成独立摘要，避免暴露可跨记录关联的身份指纹。
+    fn attempt_id(&self, nonce: &str, at: chrono::DateTime<Utc>) -> Option<String> {
+        let bytes = serde_json::to_vec(&("checkin-v1", nonce, at, self.0.as_ref()?)).ok()?;
+        Some(format!("{nonce}.{}", content_version_token(&bytes)))
+    }
+
+    pub(crate) fn owns_attempt(&self, id: &str, at: chrono::DateTime<Utc>) -> bool {
+        id.split_once('.')
+            .is_some_and(|(nonce, _)| self.attempt_id(nonce, at).as_deref() == Some(id))
+    }
+
     pub fn capture(account: &CheckinAccount, provider: Option<&CheckinProvider>) -> Self {
         Self(
             serde_json::to_vec(&(
@@ -111,6 +122,33 @@ impl AccountManager {
         })?)
     }
 
+    pub(crate) fn begin_submission(
+        &self,
+        identity: &AccountIdentity,
+        pending: &mut crate::CheckinRecord,
+        start: chrono::DateTime<Utc>,
+        current_in_day: impl FnOnce() -> Option<chrono::DateTime<Utc>>,
+    ) -> Result<()> {
+        with_writer(&self.db, |tx| {
+            let account = identity.checked(tx, &pending.account_id)?;
+            verified_key(&self.checkin_dir, std::slice::from_ref(&account))?;
+            let now = current_in_day().ok_or(AccountError::Changed)?;
+            if crate::record_manager::submission_gate(tx, &account.id, start, now)?
+                != crate::record_manager::SubmissionGate::Ready
+            {
+                return Err(AccountError::Changed);
+            }
+            pending.checked_in_at = now;
+            pending.id = identity
+                .attempt_id(&pending.id, now)
+                .ok_or(AccountError::Changed)?;
+            checkin_repo::insert_record(tx, pending)?;
+            checkin_repo::verify_submission(tx, pending)?;
+            identity.checked(tx, &pending.account_id)?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn save_attempt(
         &self,
         identity: &AccountIdentity,
@@ -121,7 +159,9 @@ impl AccountManager {
         with_writer(&self.db, |tx| {
             let mut current = identity.checked(tx, &record.account_id)?;
             if resolving {
-                if !checkin_repo::resolve_attempt(tx, record)? {
+                if !identity.owns_attempt(&record.id, record.checked_in_at)
+                    || !checkin_repo::resolve_attempt(tx, record)?
+                {
                     return Err(AccountError::Changed);
                 }
             } else {

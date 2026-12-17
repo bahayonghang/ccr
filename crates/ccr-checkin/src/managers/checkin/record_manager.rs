@@ -17,18 +17,16 @@ pub fn history_page(
     conn: &rusqlite::Connection,
     query: &database::repositories::checkin_history::RecordQuery,
 ) -> rusqlite::Result<database::repositories::checkin_history::Attempts> {
+    let stats = TodayStats::read(conn, chrono::Local::now())?;
     let mut page = database::repositories::checkin_history::read_page(
         conn,
         query,
-        |status, code| match (status, code) {
-            ("success", _) => AttemptStatus::Success,
-            ("already_checked_in", _) => AttemptStatus::AlreadyCheckedIn,
-            ("skipped", _) => AttemptStatus::Skipped,
-            ("failed", Some("unknown" | "result_unknown" | "unconfirmed")) => {
-                AttemptStatus::Unconfirmed
-            }
-            ("failed", _) => AttemptStatus::Failed,
-            _ => AttemptStatus::Unconfirmed,
+        database::repositories::checkin_history::DayCounts {
+            enabled: stats.total,
+            checked: stats.checked_in,
+            failed: stats.failed,
+            unknown: stats.pending_confirmation,
+            skipped: stats.skipped,
         },
         crate::services::checkin_service::redact_provider_feedback,
     )?;
@@ -167,18 +165,15 @@ pub(crate) fn statuses_in(
     let attempts = checkin_repo::attempt_states(conn, start, now)?;
     let mut today = std::collections::HashMap::new();
     for attempt in attempts {
-        let day = match attempt.status.as_str() {
-            "success" | "already_checked_in" => AccountDay::Completed,
-            "skipped" => AccountDay::Skipped,
-            "failed" => AccountDay::classify(CheckinStatus::Failed, attempt.error_code.as_deref()),
-            _ => AccountDay::Unknown,
+        let day = match attempt.status {
+            AttemptStatus::Success | AttemptStatus::AlreadyCheckedIn => AccountDay::Completed,
+            AttemptStatus::Skipped => AccountDay::Skipped,
+            AttemptStatus::Failed => {
+                AccountDay::classify(CheckinStatus::Failed, attempt.error_code.as_deref())
+            }
+            AttemptStatus::Unconfirmed => AccountDay::PendingConfirmation,
         };
-        let current = today.entry(attempt.account).or_insert(day);
-        if day == AccountDay::Completed
-            || (day == AccountDay::PendingConfirmation && *current != AccountDay::Completed)
-        {
-            *current = day;
-        }
+        today.insert(attempt.account, day);
     }
     Ok(today)
 }
@@ -245,6 +240,7 @@ impl TodayStats {
             checked_in: 0,
             failed: 0,
             not_checked_in: 0,
+            skipped: 0,
             pending_confirmation: 0,
         };
         for day in days {
@@ -256,6 +252,7 @@ impl TodayStats {
                 | AccountDay::Temporary
                 | AccountDay::Verification => stats.failed += 1,
                 AccountDay::PendingConfirmation => stats.pending_confirmation += 1,
+                AccountDay::Skipped => stats.skipped += 1,
                 _ => stats.not_checked_in += 1,
             }
             stats.total += 1;
@@ -468,6 +465,7 @@ impl RecordManager {
 /// 今日签到统计
 #[derive(Debug, Clone)]
 pub struct TodayStats {
+    pub skipped: usize,
     pub pending_confirmation: usize,
     /// 总账号数
     pub total: usize,

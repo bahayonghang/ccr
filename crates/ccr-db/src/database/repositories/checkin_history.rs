@@ -1,5 +1,5 @@
-//! Read-only attempt ledger. The caller supplies the same status and redaction
-//! policies for counting, searching and displaying a page.
+//! Read-only attempt ledger. The caller supplies eligible daily counts and
+//! the redaction function used when searching and displaying a page.
 use super::checkin_repo::saved_time;
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, Result, functions::FunctionFlags, params};
@@ -16,7 +16,19 @@ pub enum AttemptStatus {
     Unconfirmed,
 }
 
-type Classify = fn(&str, Option<&str>) -> AttemptStatus;
+impl AttemptStatus {
+    /// Decode both legacy status strings and the four-state record format.
+    pub fn from_storage(status: &str, code: Option<&str>) -> Self {
+        match (status, code) {
+            ("success", _) => Self::Success,
+            ("already_checked_in", _) => Self::AlreadyCheckedIn,
+            ("skipped", _) => Self::Skipped,
+            ("failed", Some("unknown" | "result_unknown" | "unconfirmed")) => Self::Unconfirmed,
+            ("failed", _) => Self::Failed,
+            _ => Self::Unconfirmed,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordQuery {
@@ -141,50 +153,11 @@ pub struct DayCounts {
     pub skipped: usize,
 }
 
-// 今日摘要按启用账户去重，成功或已签到优先。未完成的账户按最近一次尝试呈现。
-fn today_counts(conn: &Connection, classify: Classify) -> Result<DayCounts> {
-    let now = Local::now();
-    let mut stmt = conn.prepare(
-        "WITH daily AS (
-           SELECT a.id, r.status, r.error_code,
-                  row_number() OVER (PARTITION BY a.id
-                    ORDER BY (r.status IN ('success','already_checked_in')) DESC,
-                             ccr_instant(r.checked_in_at) DESC, r.id DESC) AS seq
-           FROM checkin_accounts a JOIN checkin_records r ON r.account_id=a.id
-           JOIN checkin_providers p ON p.id=a.provider_id
-             AND ccr_instant(p.created_at)<=ccr_instant(r.checked_in_at)
-           WHERE a.enabled=1 AND ccr_day(r.checked_in_at)=?1
-             AND ccr_instant(r.checked_in_at) BETWEEN ccr_instant(a.created_at) AND ?2
-         )
-         SELECT d.status, d.error_code FROM checkin_accounts a
-         LEFT JOIN daily d ON d.id=a.id AND d.seq=1 WHERE a.enabled=1",
-    )?;
-    let mut rows = stmt.query((
-        now.date_naive().to_string(),
-        now.with_timezone(&Utc)
-            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
-    ))?;
-    let mut counts = DayCounts::default();
-    while let Some(row) = rows.next()? {
-        counts.enabled += 1;
-        let Some(status) = row.get::<_, Option<String>>(0)? else {
-            continue;
-        };
-        match classify(&status, row.get::<_, Option<String>>(1)?.as_deref()) {
-            AttemptStatus::Success | AttemptStatus::AlreadyCheckedIn => counts.checked += 1,
-            AttemptStatus::Failed => counts.failed += 1,
-            AttemptStatus::Skipped => counts.skipped += 1,
-            AttemptStatus::Unconfirmed => counts.unknown += 1,
-        }
-    }
-    Ok(counts)
-}
-
 /// Read a consistent count and bounded page within a short-lived reader transaction.
 pub fn read_page(
     conn: &Connection,
     query: &RecordQuery,
-    classify: Classify,
+    today: DayCounts,
     redact: fn(&str) -> String,
 ) -> Result<Attempts> {
     let flags = FunctionFlags::SQLITE_UTF8
@@ -192,7 +165,7 @@ pub fn read_page(
         | FunctionFlags::SQLITE_DETERMINISTIC;
     // 枚举只在当前查询的 WHERE 中以整数比较，不写入数据库。
     conn.create_scalar_function("ccr_result", 2, flags, move |ctx| {
-        Ok(classify(
+        Ok(AttemptStatus::from_storage(
             &ctx.get::<String>(0)?,
             ctx.get::<Option<String>>(1)?.as_deref(),
         ) as i64)
@@ -269,7 +242,7 @@ pub fn read_page(
                 account_id: r.get(1)?,
                 account: safe(2)?,
                 provider: safe(3)?,
-                status: classify(
+                status: AttemptStatus::from_storage(
                     &r.get::<_, String>(4)?,
                     r.get::<_, Option<String>>(7)?.as_deref(),
                 ),
@@ -292,6 +265,6 @@ pub fn read_page(
         page,
         total,
         has_records,
-        today: today_counts(conn, classify)?,
+        today,
     })
 }

@@ -128,7 +128,6 @@ impl CheckinService {
         accounts
             .admitted_account(account_id, &identity)
             .map_err(|_| CheckinServiceError::Account("Account changed".into()))?;
-        let credentials = credentials_for(&self.checkin_dir, &account)?;
         let Some(_execution) = acquire(&self.checkin_dir, account_id)? else {
             return Ok(receipt(CheckinRecord::skipped(
                 account.id.clone(),
@@ -157,12 +156,16 @@ impl CheckinService {
             Some("result_unknown".into()),
         );
         let resolving = if let SubmissionGate::Pending { id, at } = gate {
+            if !identity.owns_attempt(&id, at) {
+                return Ok(receipt(pending));
+            }
             pending.id = id;
             pending.checked_in_at = at;
             true
         } else {
             false
         };
+        let credentials = credentials_for(&self.checkin_dir, &account)?;
         let probe = self.fetch_user_info_probe(&provider, &credentials).await;
         let submitted = self.clock.now();
         if start_at(submitted)? != start {
@@ -205,8 +208,19 @@ impl CheckinService {
         // HTTP 请求构建成功才获取写锁，事务内重验身份并持久化占位。网络等待期间不占用数据库。
         let outcome = self
             .do_checkin(&provider, &credentials, account_id, &account.name, || {
-                credentials_for(&self.checkin_dir, &account)?;
-                save(&pending, false)
+                accounts
+                    .begin_submission(&identity, &mut pending, start, || {
+                        let at = self.clock.now();
+                        (start_at(at).ok() == Some(start)).then_some(at.to_utc())
+                    })
+                    .map_err(|err| match err {
+                        crate::managers::checkin::account_manager::AccountError::CryptoError(
+                            message,
+                        ) => CheckinServiceError::Crypto(message),
+                        _ => CheckinServiceError::Record(
+                            "Check-in state changed or unavailable".into(),
+                        ),
+                    })
             })
             .await;
         let mut record = match outcome {
@@ -225,6 +239,7 @@ impl CheckinService {
                 if probe.is_some_and(|p| p.checked_in_today.is_some())
                     && start_at(self.clock.now()).ok() == Some(start)
                     && accounts.admitted_account(account_id, &identity).is_ok()
+                    && credentials_for(&self.checkin_dir, &account).is_ok()
                     && self
                         .fetch_user_info_probe(&provider, &credentials)
                         .await

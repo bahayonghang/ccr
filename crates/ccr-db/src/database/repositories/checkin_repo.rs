@@ -1,6 +1,7 @@
 // Checkin Repository - SQLite data access layer for checkin module
 // Replaces JSON file storage for providers, accounts, records, and balances
 
+use super::checkin_history::AttemptStatus;
 use chrono::{DateTime, NaiveTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -342,10 +343,9 @@ pub fn resolve_attempt(conn: &Connection, record: &CheckinRecord) -> rusqlite::R
         "UPDATE checkin_records SET status=?3,message=?4,error_code=?5,reward=?6,
          balance_before=?7,balance_after=?8
          WHERE id=?1 AND account_id=?2 AND status='failed'
-         AND error_code IN ('result_unknown', 'unknown', 'unconfirmed')
+         AND error_code='result_unknown' AND checked_in_at=?9
          AND NOT EXISTS(SELECT 1 FROM checkin_records newer
-                        WHERE newer.account_id=?2 AND newer.rowid>checkin_records.rowid
-                        AND newer.status!='skipped')",
+                        WHERE newer.account_id=?2 AND newer.rowid>checkin_records.rowid)",
         params![
             record.id,
             record.account_id,
@@ -354,7 +354,8 @@ pub fn resolve_attempt(conn: &Connection, record: &CheckinRecord) -> rusqlite::R
             record.error_code,
             record.reward,
             record.balance_before,
-            record.balance_after
+            record.balance_after,
+            record.checked_in_at.to_rfc3339()
         ],
     )? == 1)
 }
@@ -365,7 +366,7 @@ pub fn insert_record(conn: &Connection, record: &CheckinRecord) -> Result<(), ru
     let checked_in_at = record.checked_in_at.to_rfc3339();
     let status_str = status_text(record.status);
 
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT INTO checkin_records (id, account_id, status, message, error_code, reward,
          balance_before, balance_after, checked_in_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -382,11 +383,30 @@ pub fn insert_record(conn: &Connection, record: &CheckinRecord) -> Result<(), ru
         ],
     )?;
 
-    debug!(
-        "Inserted checkin record: {} ({})",
-        record.account_id, record.id
-    );
+    if inserted != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    debug!("Inserted checkin record: {}", record.id);
     Ok(())
+}
+
+/// Verify the original provisional row after all insert triggers have run.
+pub fn verify_submission(conn: &Connection, record: &CheckinRecord) -> rusqlite::Result<()> {
+    conn.query_row(
+        "SELECT 1 FROM checkin_records
+         WHERE id=?1 AND account_id=?2 AND checked_in_at=?3 AND message IS ?4
+         AND status='failed' AND error_code='result_unknown'
+         AND reward IS NULL AND balance_before IS NULL AND balance_after IS NULL
+         AND NOT EXISTS (SELECT 1 FROM checkin_records newer
+                         WHERE newer.account_id=?2 AND newer.rowid>checkin_records.rowid)",
+        params![
+            record.id,
+            record.account_id,
+            record.checked_in_at.to_rfc3339(),
+            record.message
+        ],
+        |_| Ok(()),
+    )
 }
 
 /// Get records by account ID with limit
@@ -495,7 +515,7 @@ pub fn get_records_paginated(
 
 fn advanced_status_filter(parameter: usize) -> String {
     format!(
-        "(CASE WHEN r.status='failed' AND r.error_code IN ('result_unknown','unknown','unconfirmed') THEN 'pending_confirmation' ELSE r.status END) = ?{parameter}"
+        "(CASE WHEN r.status NOT IN ('failed','skipped','success','already_checked_in') OR (r.status='failed' AND r.error_code IN ('result_unknown','unknown','unconfirmed')) THEN 'pending_confirmation' ELSE r.status END) = ?{parameter}"
     )
 }
 
@@ -649,7 +669,7 @@ pub fn get_records_filtered_advanced(
 
 pub struct AttemptState {
     pub account: String,
-    pub status: String,
+    pub status: AttemptStatus,
     pub error_code: Option<String>,
 }
 
@@ -669,7 +689,7 @@ fn belongs_to_current_identity(
     Ok(true)
 }
 
-/// Read attempt classifications in a bounded window without loading provider messages.
+/// Read the prevailing outcome per account in a bounded window without provider messages.
 pub fn attempt_states(
     conn: &Connection,
     since: DateTime<Utc>,
@@ -688,22 +708,36 @@ pub fn attempt_states(
     let mut rows = statement
         .query_map([lower, upper], |r| {
             let at = saved_time(&r.get::<_, String>(3)?, 3)?;
+            let error_code: Option<String> = r.get(2)?;
             Ok((
                 at,
                 belongs_to_current_identity(r, 4, at)?,
                 AttemptState {
                     account: r.get(0)?,
-                    status: r.get(1)?,
-                    error_code: r.get(2)?,
+                    status: AttemptStatus::from_storage(
+                        &r.get::<_, String>(1)?,
+                        error_code.as_deref(),
+                    ),
+                    error_code,
                 },
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    rows.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
+    // 完成优先，其次是待确认。失败和跳过按精确时间及 ID 取最后一次。
+    rows.sort_by_key(|(at, _, row)| {
+        let rank = match row.status {
+            AttemptStatus::Success | AttemptStatus::AlreadyCheckedIn => 2,
+            AttemptStatus::Unconfirmed => 1,
+            _ => 0,
+        };
+        std::cmp::Reverse((rank, *at))
+    });
+    let mut seen = std::collections::HashSet::new();
     Ok(rows
         .into_iter()
         .filter_map(|(at, current, row)| {
-            (current && (since..=through).contains(&at)).then_some(row)
+            (current && (since..=through).contains(&at) && seen.insert(row.account.clone()))
+                .then_some(row)
         })
         .collect())
 }
@@ -720,31 +754,18 @@ pub fn get_today_status_counts(
     }
     let (start, now) = local_window()?;
     let requested: std::collections::HashSet<_> = account_ids.iter().collect();
-    let mut states = std::collections::HashMap::new();
+    let (mut checked_in, mut failed) = (0, 0);
     for row in attempt_states(conn, start, now)? {
         if !requested.contains(&row.account) {
             continue;
         }
-        let rank = match row.status.as_str() {
-            "success" | "already_checked_in" => 3,
-            "failed"
-                if matches!(
-                    row.error_code.as_deref(),
-                    Some("result_unknown" | "unknown" | "unconfirmed")
-                ) =>
-            {
-                2
-            }
-            "failed" => 1,
-            _ => 0,
-        };
-        let current = states.entry(row.account).or_insert(0);
-        *current = rank.max(*current);
+        match row.status {
+            AttemptStatus::Success | AttemptStatus::AlreadyCheckedIn => checked_in += 1,
+            AttemptStatus::Failed => failed += 1,
+            _ => {}
+        }
     }
-    Ok((
-        states.values().filter(|&&rank| rank == 3).count(),
-        states.values().filter(|&&rank| rank == 1).count(),
-    ))
+    Ok((checked_in, failed))
 }
 
 /// Get today's records for an account
@@ -1176,11 +1197,18 @@ fn row_to_record(row: &rusqlite::Row) -> Result<CheckinRecord, rusqlite::Error> 
     let balance_after: Option<f64> = row.get(7)?;
     let checked_in_at_str: String = row.get(8)?;
 
-    let status = match status_str.as_str() {
-        "success" => CheckinStatus::Success,
-        "already_checked_in" => CheckinStatus::AlreadyCheckedIn,
-        "skipped" => CheckinStatus::Skipped,
-        _ => CheckinStatus::Failed,
+    let mut error_code = error_code;
+    let status = match AttemptStatus::from_storage(&status_str, error_code.as_deref()) {
+        AttemptStatus::Success => CheckinStatus::Success,
+        AttemptStatus::AlreadyCheckedIn => CheckinStatus::AlreadyCheckedIn,
+        AttemptStatus::Skipped => CheckinStatus::Skipped,
+        AttemptStatus::Failed => CheckinStatus::Failed,
+        AttemptStatus::Unconfirmed => {
+            if status_str != "failed" {
+                error_code = Some("result_unknown".into());
+            }
+            CheckinStatus::Failed
+        }
     };
 
     let checked_in_at = saved_time(&checked_in_at_str, 8)?;

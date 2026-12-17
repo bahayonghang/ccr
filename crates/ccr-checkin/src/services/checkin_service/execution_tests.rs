@@ -188,7 +188,7 @@ async fn reused_ids_preserve_old_history_without_inheriting_today_or_suppressing
 }
 
 #[tokio::test]
-async fn old_unconfirmed_codes_only_allow_verification() {
+async fn unbound_legacy_attempts_cannot_be_reconciled_as_the_current_user() {
     for code in ["unknown", "unconfirmed"] {
         let site = Site::new().await;
         let db = site.connection();
@@ -197,7 +197,7 @@ async fn old_unconfirmed_codes_only_allow_verification() {
         let client = site.client();
         assert_eq!(client.get_today_stats().unwrap().pending_confirmation, 1);
         let (_, requests) = site.execute(&client, READY, SIGNED).await;
-        assert_eq!(requests, ["GET"]);
+        assert!(requests.is_empty());
         let (result, requests) = site
             .execute(
                 &client,
@@ -205,8 +205,69 @@ async fn old_unconfirmed_codes_only_allow_verification() {
                 SIGNED,
             )
             .await;
-        assert_eq!(requests, ["GET"]);
-        assert_eq!(result.status, CheckinStatus::AlreadyCheckedIn);
+        assert!(requests.is_empty());
+        assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+    }
+}
+
+#[tokio::test]
+async fn unknown_legacy_status_blocks_resubmission() {
+    let site = Site::new().await;
+    let db = site.connection();
+    db.execute("INSERT INTO checkin_records(id,account_id,status,checked_in_at) VALUES ('old',?1,'pending',?2)",
+        (&site.id,chrono::Utc::now().to_rfc3339())).unwrap();
+    let client = site.client();
+    let (result, requests) = site.execute(&client, READY, SIGNED).await;
+    assert!(requests.is_empty(), "{requests:?}");
+    assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+    assert_eq!(client.get_today_stats().unwrap().pending_confirmation, 1);
+    assert_eq!(
+        crate::record_manager::history_page(&db, &Default::default())
+            .unwrap()
+            .today
+            .unknown,
+        1
+    );
+}
+
+#[tokio::test]
+async fn restart_cannot_resolve_another_users_attempt() {
+    for mutate_cookie in [false, true] {
+        let site = Site::new().await;
+        let (pending, _) = site.execute(&site.client(), READY, "{}").await;
+        assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
+        let db = site.connection();
+        if mutate_cookie {
+            let encrypted = CryptoManager::load_existing(site.root.path())
+                .unwrap()
+                .encrypt(r#"{"session":"another-account"}"#)
+                .unwrap();
+            db.execute(
+                "UPDATE checkin_accounts SET cookies_json_encrypted=?1",
+                [encrypted],
+            )
+            .unwrap();
+        } else {
+            db.execute("UPDATE checkin_accounts SET api_user='8'", [])
+                .unwrap();
+        }
+        let client = site.client();
+        let (result, requests) = site
+            .execute(
+                &client,
+                r#"{"success":true,"data":{"is_checked_in":true}}"#,
+                SIGNED,
+            )
+            .await;
+        assert!(requests.is_empty(), "{requests:?}");
+        assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+        assert_eq!(client.get_today_stats().unwrap().checked_in, 0);
+        assert_eq!(
+            client.get_all_records(None).unwrap().records[0]
+                .error_code
+                .as_deref(),
+            Some("result_unknown")
+        );
     }
 }
 
@@ -454,6 +515,9 @@ async fn preflight_changes_prevent_post() {
         "UPDATE checkin_providers SET enabled=0",
         "UPDATE checkin_providers SET checkin_path='/other'",
         "CREATE TRIGGER denied BEFORE INSERT ON checkin_records BEGIN SELECT RAISE(ABORT, 'denied'); END",
+        "CREATE TRIGGER ignored BEFORE INSERT ON checkin_records BEGIN SELECT RAISE(IGNORE); END",
+        "CREATE TRIGGER removed AFTER INSERT ON checkin_records BEGIN DELETE FROM checkin_records; END",
+        "CREATE TRIGGER changed AFTER INSERT ON checkin_records BEGIN UPDATE checkin_records SET error_code=NULL; END",
         "remove-key",
     ] {
         let site = Site::new().await;
@@ -490,5 +554,169 @@ async fn preflight_changes_prevent_post() {
         };
         assert_eq!(posts, 0, "{change}");
         assert!(result.is_err() || result.unwrap().status == CheckinStatus::Skipped);
+    }
+}
+
+#[tokio::test]
+async fn missing_key_after_post_blocks_automatic_probe() {
+    let site = Site::new().await;
+    let client = site.client();
+    let mut task = Box::pin(client.checkin(&site.id));
+    let mut seen = Vec::new();
+    let result = loop {
+        tokio::select! {
+            (method, stream) = site.receive() => {
+                if method == "POST" {
+                    std::fs::rename(site.root.path().join("crypto.key"),site.root.path().join("unavailable")).unwrap();
+                    reply(stream,"{}").await;
+                } else {
+                    reply(stream,READY).await;
+                }
+                seen.push(method);
+            }
+            result = &mut task => break result.unwrap(),
+        }
+    };
+    assert_eq!(seen, ["GET", "POST"]);
+    assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+}
+
+#[tokio::test]
+async fn a_later_skip_cannot_hide_an_unresolved_post_or_be_overwritten_by_its_receipt() {
+    let site = Site::new().await;
+    let client = site.client();
+    let db = site.connection();
+    let mut task = Box::pin(client.checkin(&site.id));
+    let result = loop {
+        tokio::select! {
+            (method, stream) = site.receive() => {
+                if method == "POST" {
+                    let skip = CheckinRecord::skipped(site.id.clone(), None, "provider_disabled".into());
+                    checkin_repo::insert_record(&db, &skip).unwrap();
+                    reply(stream,SIGNED).await;
+                } else {
+                    reply(stream,READY).await;
+                }
+            }
+            result = &mut task => break result.unwrap(),
+        }
+    };
+    assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+    let today = crate::record_manager::history_page(&db, &Default::default())
+        .unwrap()
+        .today;
+    assert_eq!((today.unknown, today.skipped, today.checked), (1, 0, 0));
+    assert_eq!(client.get_today_stats().unwrap().pending_confirmation, 1);
+    let (_, requests) = site.execute(&client, READY, SIGNED).await;
+    assert!(!requests.iter().any(|m| m == "POST"));
+}
+
+#[tokio::test]
+async fn failure_followed_by_skip_counts_only_the_latest_outcome() {
+    let site = Site::new().await;
+    let db = site.connection();
+    let mut failure = CheckinRecord::failed(site.id.clone(), "failed".into(), None);
+    let skipped = CheckinRecord::skipped(site.id.clone(), None, "account_disabled".into());
+    failure.checked_in_at = skipped.checked_in_at - ChronoDuration::microseconds(1);
+    checkin_repo::insert_record(&db, &failure).unwrap();
+    checkin_repo::insert_record(&db, &skipped).unwrap();
+    let today = crate::record_manager::history_page(&db, &Default::default())
+        .unwrap()
+        .today;
+    assert_eq!((today.skipped, today.failed), (1, 0));
+    assert_eq!(site.client().get_today_stats().unwrap().failed, 0);
+    assert_eq!(
+        checkin_repo::get_today_status_counts(&db, std::slice::from_ref(&site.id)).unwrap(),
+        (0, 0)
+    );
+    db.execute("UPDATE checkin_providers SET enabled=0", [])
+        .unwrap();
+    assert_eq!(
+        crate::record_manager::history_page(&db, &Default::default())
+            .unwrap()
+            .today
+            .enabled,
+        0
+    );
+}
+
+#[tokio::test]
+async fn writer_wait_rechecks_the_day_and_the_device_key_before_post() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    // 用单连接池的 busy 回调精确捕获 BEGIN IMMEDIATE 的等待点，避免用休眠猜测。
+    thread_local! {
+        static RELEASE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    }
+    for revoke_key in [true, false] {
+        let site = Site::new().await;
+        let pool = database::create_pool(
+            &site.root.path().join("site.db"),
+            Some(database::PoolConfig {
+                max_size: 1,
+                min_idle: Some(1),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        pool.get()
+            .unwrap()
+            .busy_handler(Some(|_| {
+                RELEASE.with(|slot| {
+                    let Some(release) = slot.take() else {
+                        return false;
+                    };
+                    release();
+                    true
+                })
+            }))
+            .unwrap();
+        let changed = Arc::new(AtomicBool::new(false));
+        let clock = changed.clone();
+        let now = chrono::Utc::now();
+        let client = CheckinService::with_loopback_fixture(
+            site.root.path().to_path_buf(),
+            DbAccess::Pool(pool),
+            site.provider.clone(),
+        )
+        .unwrap()
+        .with_fixture_day(
+            move || {
+                if !revoke_key && clock.load(Ordering::SeqCst) {
+                    now + ChronoDuration::days(1)
+                } else {
+                    now
+                }
+            },
+            None,
+        );
+        let mut task = Box::pin(client.checkin(&site.id));
+        let (method, stream) = tokio::select! {
+            request = site.receive() => request,
+            result = &mut task => panic!("expected preflight before {result:?}"),
+        };
+        assert_eq!(method, "GET");
+        let writer = site.connection();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let root = site.root.path().to_path_buf();
+        let signal = changed.clone();
+        RELEASE.with(|slot| {
+            slot.set(Some(Box::new(move || {
+                if revoke_key {
+                    std::fs::rename(root.join("crypto.key"), root.join("unavailable")).unwrap();
+                }
+                signal.store(true, Ordering::SeqCst);
+                writer.execute_batch("COMMIT").unwrap();
+            })))
+        });
+        reply(stream, READY).await;
+        tokio::select! {
+            _ = site.receive() => panic!("unexpected POST with revoke_key={revoke_key}"),
+            result = &mut task => assert!(result.is_err() || result.unwrap().status==CheckinStatus::Skipped),
+        }
+        assert!(changed.load(Ordering::SeqCst));
+        assert!(client.get_all_records(None).unwrap().records.is_empty());
     }
 }
