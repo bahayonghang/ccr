@@ -1,6 +1,76 @@
 use super::*;
 
 #[gpui_kit::test]
+fn record_filters_reject_reused_ids_when_paging_or_changing_dates(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for (field, option) in [("account", 2), ("provider", 1)] {
+        let root = tempfile::tempdir().unwrap();
+        seed(root.path());
+        let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+        for i in 0..21 {
+            db.execute(
+                "INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+                        VALUES(?1,'measured','success','2025-04-01T00:00:00Z')",
+                [format!("old{i}")],
+            )
+            .unwrap();
+        }
+        let owner = RuntimeOwner::new().unwrap();
+        let h = open(cx, &owner, root.path());
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("nav-checkin", cx);
+        })
+        .unwrap();
+        wait_ui(cx, h, |w| w.try_find("checkin-account-1").is_some());
+        click_control(cx, h, "checkin-tab-records");
+        click_control(cx, h, &format!("checkin-record-choose-{field}"));
+        click_control(cx, h, &format!("checkin-record-option-{option}"));
+        wait_ui(cx, h, |w| {
+            labels(w).contains("Matching records: 21 · Page 1/2")
+        });
+        db.execute_batch(if field == "account" {
+            "UPDATE checkin_accounts SET created_at='2025-05-01 00:00:00', name='New owner' WHERE id='measured'"
+        } else {
+            "UPDATE checkin_providers SET created_at='2025-05-01 00:00:00', name='New site'"
+        }).unwrap();
+        db.execute_batch(
+            "INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+                          VALUES('replacement','measured','success','2025-06-01T00:00:00Z')",
+        )
+        .unwrap();
+        if field == "account" {
+            click_control(cx, h, "checkin-records-next");
+        } else {
+            click_control(cx, h, "checkin-record-from");
+            cx.update_window(h, |_, w, cx| {
+                w.input("2025-01-01", cx);
+                w.render_frame(cx);
+            })
+            .unwrap();
+        }
+        wait_ui(cx, h, |w| {
+            w.try_find("checkin-record-filter-changed").is_some()
+                || w.try_find("checkin-record-row-replacement").is_some()
+        });
+        cx.update_window(h, |_, w, _| {
+            assert!(
+                w.try_find("checkin-record-row-replacement").is_none(),
+                "{field}"
+            );
+            assert!(w.try_find("checkin-record-filter-changed").is_some());
+        })
+        .unwrap();
+        click_control(cx, h, "checkin-record-clear");
+        wait_ui(cx, h, |w| {
+            w.try_find("checkin-record-row-replacement").is_some()
+        });
+        cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+        owner.shutdown();
+    }
+}
+
+#[gpui_kit::test]
 fn broken_balance_time_does_not_hide_other_accounts_or_records(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();

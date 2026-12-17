@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::checkin::history::{AttemptStatus, RecordQuery};
+use crate::runtime::checkin::history::{AttemptStatus, RecordProvider, RecordQuery, RecordTarget};
 
 #[test]
 fn sqlite_utc_dates_preserve_the_ledger_target_order_and_local_day() {
@@ -22,7 +22,7 @@ fn sqlite_utc_dates_preserve_the_ledger_target_order_and_local_day() {
         .checkin_records(&RecordQuery {
             from: Some(day),
             through: Some(day),
-            provider: Some("provider-1".into()),
+            provider: Some(RecordProvider::read(&db, "provider-1").unwrap().unwrap()),
             ..Default::default()
         })
         .unwrap()
@@ -37,6 +37,35 @@ fn sqlite_utc_dates_preserve_the_ledger_target_order_and_local_day() {
         .unwrap()
         .unwrap();
     assert!(history.days.iter().any(|d| d.date == day && d.checked));
+    owner.shutdown();
+}
+
+#[test]
+fn account_filter_accepts_renames_but_rejects_replaced_providers() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path());
+    let q = RecordQuery {
+        account: Some(RecordTarget::read(&db, "measured").unwrap().unwrap()),
+        ..Default::default()
+    };
+    db.execute_batch(
+        "UPDATE checkin_accounts SET name='Renamed';
+        UPDATE checkin_providers SET name='Renamed site';
+        INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+        VALUES('new','measured','success','2025-04-03T06:00:00Z')",
+    )
+    .unwrap();
+    let page = services.checkin_records(&q).unwrap().unwrap();
+    assert!(!page.filter_changed);
+    assert_eq!(page.rows[0].account.as_deref(), Some("Renamed"));
+    assert_eq!(page.rows[0].provider.as_deref(), Some("Renamed site"));
+    db.execute_batch("UPDATE checkin_providers SET created_at='2025-01-01 00:00:00'")
+        .unwrap();
+    let stale = services.checkin_records(&q).unwrap().unwrap();
+    assert!(stale.filter_changed && stale.rows.is_empty() && stale.total == 0);
     owner.shutdown();
 }
 
@@ -59,7 +88,7 @@ fn a_recreated_site_cannot_claim_an_older_attempt_or_offer_repair() {
     assert_eq!(page.total, 2);
     let old = &page.rows[1];
     assert!(old.provider.is_none() && old.target.is_none() && !old.needs_credentials());
-    query.provider = Some("provider-1".into());
+    query.provider = Some(RecordProvider::read(&db, "provider-1").unwrap().unwrap());
     let page = services.checkin_records(&query).unwrap().unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.rows[0].id, "new");
@@ -239,9 +268,7 @@ fn account_history_preserves_evidence_across_units_and_gaps() {
     let owner = RuntimeOwner::new().unwrap();
     let s = services(&owner, root.path());
     let april = NaiveDate::from_ymd_opt(2024, 4, 1).unwrap();
-    let target = crate::runtime::checkin::RecordTarget::read(&conn, "unmeasured")
-        .unwrap()
-        .unwrap();
+    let target = RecordTarget::read(&conn, "unmeasured").unwrap().unwrap();
     let history = s
         .checkin_account_history(&target, april, 30)
         .unwrap()
@@ -309,8 +336,8 @@ fn filtered_records_retain_saved_fields_and_enabled_today_counts() {
     let owner = RuntimeOwner::new().unwrap();
     let s = services(&owner, root.path());
     let mut q = RecordQuery {
-        account: Some("measured".into()),
-        provider: Some("provider-1".into()),
+        account: Some(RecordTarget::read(&db, "measured").unwrap().unwrap()),
+        provider: Some(RecordProvider::read(&db, "provider-1").unwrap().unwrap()),
         status: Some(AttemptStatus::Success),
         keyword: "fixture provider".into(),
         page: 7,

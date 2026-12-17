@@ -2,7 +2,7 @@
 //! account editor or detail restores the record page and its invoking button.
 use super::*;
 use crate::runtime::checkin::{
-    AccountHistory, HistoryQuery, HistoryResult, RecordPage, RecordQuery,
+    AccountHistory, HistoryQuery, HistoryResult, RecordPage, RecordQuery, RecordTarget,
 };
 use chrono::{Datelike, Local, NaiveDate};
 use gpui_kit::component::input::Input;
@@ -145,9 +145,13 @@ impl HistoryUi {
 }
 
 impl CheckinView {
+    pub(super) fn record_target_for(&self, id: &str) -> Option<RecordTarget> {
+        self.rows().iter().find(|row| row.id == id)?.record_target()
+    }
+
     pub(super) fn open_records(
         &mut self,
-        account: Option<String>,
+        account: Option<RecordTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -171,14 +175,8 @@ impl CheckinView {
     }
 
     fn current_detail_query(&self) -> Option<HistoryQuery> {
-        let id = self.selected.as_ref()?;
-        let target = self
-            .rows()
-            .iter()
-            .find(|row| &row.id == id)?
-            .record_target()?;
         Some(HistoryQuery::Account {
-            target,
+            target: self.record_target_for(self.selected.as_ref()?)?,
             month: self.history.month,
             trend_days: self.history.trend_days,
         })

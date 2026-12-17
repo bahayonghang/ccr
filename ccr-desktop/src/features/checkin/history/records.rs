@@ -1,5 +1,7 @@
 use super::*;
-use crate::runtime::checkin::{AttemptStatus, HistoryRecord, RECORDS_PER_PAGE};
+use crate::runtime::checkin::{
+    AttemptStatus, HistoryRecord, RECORDS_PER_PAGE, RecordProvider, RecordTarget,
+};
 use crate::shell::badge;
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 
@@ -7,6 +9,11 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName};
 pub(super) enum Pick {
     Account,
     Provider,
+}
+
+enum Choice {
+    Account(RecordTarget),
+    Provider(RecordProvider),
 }
 
 fn indexed(index: usize, name: &str) -> String {
@@ -85,18 +92,25 @@ impl CheckinView {
             (Pick::Account, "account", "All accounts", "全部账户"),
         ] {
             let name = match kind {
-                Pick::Account => filter.account.as_ref().and_then(|id| {
+                Pick::Account => filter.account.as_ref().and_then(|account| {
                     self.rows()
                         .iter()
                         .enumerate()
-                        .find(|(_, r)| &r.id == id)
+                        .find(|(_, r)| {
+                            r.id == account.account && r.record_target().as_ref() == Some(account)
+                        })
                         .map(|(i, r)| indexed(i, &r.name))
                 }),
                 Pick::Provider => self.data().and_then(|d| {
                     d.providers
                         .iter()
                         .enumerate()
-                        .find(|(_, r)| Some(&r.id) == filter.provider.as_ref())
+                        .find(|(_, r)| {
+                            filter
+                                .provider
+                                .as_ref()
+                                .is_some_and(|p| p.id == r.id && p.created == r.target.created)
+                        })
                         .map(|(i, r)| indexed(i, &r.name))
                 }),
             };
@@ -105,10 +119,10 @@ impl CheckinView {
                     .label(name.unwrap_or_else(|| {
                         match kind {
                             Pick::Account if filter.account.is_some() => {
-                                text(cx, "Missing account", "账户已删除")
+                                text(cx, "Account unavailable", "原账户不可用")
                             }
                             Pick::Provider if filter.provider.is_some() => {
-                                text(cx, "Missing provider", "提供商已删除")
+                                text(cx, "Provider unavailable", "原提供商不可用")
                             }
                             _ => text(cx, en, zh),
                         }
@@ -164,21 +178,29 @@ impl CheckinView {
             let (all, items): (_, Vec<_>) = match kind {
                 Pick::Account => (
                     text(cx, "All accounts", "全部账户"),
-                    data.accounts.iter().map(|r| (&r.id, &r.name)).collect(),
+                    data.accounts
+                        .iter()
+                        .map(|r| (r.record_target().map(Choice::Account), r.name.as_str()))
+                        .collect(),
                 ),
                 Pick::Provider => (
                     text(cx, "All providers", "全部提供商"),
-                    data.providers.iter().map(|r| (&r.id, &r.name)).collect(),
+                    data.providers
+                        .iter()
+                        .map(|r| {
+                            (
+                                Some(Choice::Provider(RecordProvider {
+                                    id: r.id.clone(),
+                                    created: r.target.created,
+                                })),
+                                r.name.as_str(),
+                            )
+                        })
+                        .collect(),
                 ),
             };
-            for (index, (value, label)) in std::iter::once((None, all))
-                .chain(
-                    items
-                        .into_iter()
-                        .map(|(id, name)| (Some(id.clone()), name.as_str())),
-                )
-                .enumerate()
-            {
+            for (index, (value, label)) in std::iter::once((None, all)).chain(items).enumerate() {
+                let unavailable = index > 0 && value.is_none();
                 choices = choices.child(semantics::ghost_button(
                     Button::new(format!("checkin-record-option-{index}"))
                         .label(if index == 0 {
@@ -188,15 +210,23 @@ impl CheckinView {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let filter = &mut this.history.filter;
-                            match kind {
-                                Pick::Account => filter.account = value.clone(),
-                                Pick::Provider => filter.provider = value.clone(),
+                            match &value {
+                                Some(Choice::Account(target)) => {
+                                    filter.account = Some(target.clone())
+                                }
+                                Some(Choice::Provider(site)) => {
+                                    filter.provider = Some(site.clone())
+                                }
+                                None => match kind {
+                                    Pick::Account => filter.account = None,
+                                    Pick::Provider => filter.provider = None,
+                                },
                             }
                             filter.page = 1;
                             this.history.picker = None;
                             cx.notify();
                         })),
-                    false,
+                    unavailable,
                     false,
                     cx,
                 ));
@@ -238,6 +268,15 @@ impl CheckinView {
                     .into_any_element();
             }
         };
+        if page.filter_changed {
+            return panel.child(operations::warning(
+                "checkin-record-filter-changed",
+                text(cx,
+                    "The selected account or provider was deleted or replaced. Clear filters or refresh and select again.",
+                    "筛选中的账户或提供商已删除或被替换。请清除筛选，或刷新后重新选择。",
+                ),
+            )).into_any_element();
+        }
         if self.history.navigation_failed {
             panel = panel.child(self.history_error(cx));
         }

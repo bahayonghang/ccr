@@ -3,7 +3,7 @@ use super::*;
 mod days;
 use ccr_db::database::repositories::checkin_history::Attempt;
 pub use ccr_db::database::repositories::checkin_history::{
-    AttemptStatus, RECORDS_PER_PAGE, RecordQuery, RecordTarget,
+    AttemptStatus, RECORDS_PER_PAGE, RecordProvider, RecordQuery, RecordTarget,
 };
 pub use days::*;
 
@@ -70,6 +70,7 @@ impl HistoryRecord {
 #[derive(Clone, Debug)]
 pub struct RecordPage {
     pub rows: Vec<HistoryRecord>,
+    pub filter_changed: bool,
     pub total: usize,
     pub has_records: bool,
     pub page: usize,
@@ -99,6 +100,7 @@ impl Services {
         self.read_checkin_history(|conn| {
             let page = ccr_checkin::record_manager::history_page(conn, query)?;
             Ok(RecordPage {
+                filter_changed: page.filter_changed,
                 rows: page
                     .rows
                     .into_iter()

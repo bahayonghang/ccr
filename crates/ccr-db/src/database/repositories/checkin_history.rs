@@ -20,8 +20,8 @@ type Classify = fn(&str, Option<&str>) -> AttemptStatus;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordQuery {
-    pub account: Option<String>,
-    pub provider: Option<String>,
+    pub account: Option<RecordTarget>,
+    pub provider: Option<RecordProvider>,
     pub status: Option<AttemptStatus>,
     pub keyword: String,
     /// Inclusive calendar dates in the machine's local time zone.
@@ -32,6 +32,20 @@ pub struct RecordQuery {
 }
 
 impl RecordQuery {
+    fn current(&self, conn: &Connection) -> Result<bool> {
+        if let Some(target) = &self.account
+            && RecordTarget::read(conn, &target.account)?.as_ref() != Some(target)
+        {
+            return Ok(false);
+        }
+        if let Some(provider) = &self.provider
+            && RecordProvider::read(conn, &provider.id)?.as_ref() != Some(provider)
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     pub fn filtered(&self) -> bool {
         self.account.is_some()
             || self.provider.is_some()
@@ -39,6 +53,29 @@ impl RecordQuery {
             || self.from.is_some()
             || self.through.is_some()
             || !self.keyword.trim().is_empty()
+    }
+}
+
+/// Identity captured when choosing a provider filter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordProvider {
+    pub id: String,
+    pub created: DateTime<Utc>,
+}
+
+impl RecordProvider {
+    pub fn read(conn: &Connection, id: &str) -> Result<Option<Self>> {
+        conn.query_row(
+            "SELECT created_at FROM checkin_providers WHERE id=?1",
+            [id],
+            |row| {
+                Ok(Self {
+                    id: id.to_owned(),
+                    created: saved_time(&row.get::<_, String>(0)?, 0)?,
+                })
+            },
+        )
+        .optional()
     }
 }
 
@@ -88,6 +125,7 @@ pub struct Attempt {
 
 pub struct Attempts {
     pub rows: Vec<Attempt>,
+    pub filter_changed: bool,
     pub page: usize,
     pub total: usize,
     pub has_records: bool,
@@ -175,12 +213,14 @@ pub fn read_page(
             .date_naive()
             .to_string())
     })?;
+    // 身份复核与计数、分页在同一快照完成。失效时保留条件，不自动改查新账户。
+    let current = query.current(conn)?;
     let from = "FROM checkin_records r
         LEFT JOIN checkin_accounts a ON a.id=r.account_id
           AND ccr_instant(a.created_at)<=ccr_instant(r.checked_in_at)
         LEFT JOIN checkin_providers p ON p.id=a.provider_id
           AND ccr_instant(p.created_at)<=ccr_instant(r.checked_in_at)
-        WHERE (?1 IS NULL OR a.id=?1)
+        WHERE ?7 AND (?1 IS NULL OR (a.id=?1 AND p.id IS NOT NULL))
           AND (?2 IS NULL OR p.id=?2)
           AND (?3 IS NULL OR ccr_result(r.status,r.error_code)=?3)
           AND (?4='' OR instr(ccr_search(a.name),?4)>0
@@ -190,12 +230,13 @@ pub fn read_page(
           AND (?6 IS NULL OR ccr_day(r.checked_in_at)<=?6)";
     let keyword = query.keyword.trim().to_lowercase();
     let args = params![
-        query.account,
-        query.provider,
+        query.account.as_ref().map(|a| &a.account),
+        query.provider.as_ref().map(|p| &p.id),
         query.status.map(|s| s as i64),
         keyword,
         query.from.map(|d| d.to_string()),
-        query.through.map(|d| d.to_string())
+        query.through.map(|d| d.to_string()),
+        current
     ];
     let count: i64 = conn.query_row(&format!("SELECT count(*) {from}"), args, |r| r.get(0))?;
     let total = usize::try_from(count).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -247,6 +288,7 @@ pub fn read_page(
         })?;
     Ok(Attempts {
         rows,
+        filter_changed: !current,
         page,
         total,
         has_records,

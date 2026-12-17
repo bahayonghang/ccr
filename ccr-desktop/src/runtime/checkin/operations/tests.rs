@@ -8,6 +8,17 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 mod compat_tests;
 #[path = "job_tests.rs"]
 mod job_tests;
+
+fn record_target(services: &Services, id: &str) -> RecordTarget {
+    let CheckinSnapshot::Accounts(data) = read_source(&services.source).unwrap() else {
+        panic!("expected the test account");
+    };
+    data.accounts
+        .iter()
+        .find(|a| a.id == id)
+        .and_then(CheckinAccountRow::record_target)
+        .unwrap()
+}
 async fn read_headers(socket: &mut tokio::net::TcpStream) -> String {
     let mut bytes = Vec::new();
     let mut buffer = [0; 2048];
@@ -306,7 +317,7 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     assert_eq!(
         services
             .checkin_records(&RecordQuery {
-                account: Some(account_id.clone()),
+                account: Some(record_target(&services, &account_id)),
                 ..Default::default()
             })
             .unwrap()
@@ -633,7 +644,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
     ));
     let records = services
         .checkin_records(&RecordQuery {
-            account: Some(id.clone()),
+            account: Some(record_target(&services, &id)),
             status: Some(AttemptStatus::Success),
             ..Default::default()
         })
@@ -710,7 +721,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
     assert_eq!(
         services
             .checkin_records(&RecordQuery {
-                account: Some(id),
+                account: Some(record_target(&services, &id)),
                 ..Default::default()
             })
             .unwrap()

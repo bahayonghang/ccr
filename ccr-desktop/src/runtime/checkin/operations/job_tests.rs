@@ -126,7 +126,7 @@ fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_sampl
     assert!(!message.contains("private-echo") && !message.contains("fixture-secret"));
     let stored = services
         .checkin_records(&RecordQuery {
-            account: Some(ids["good"].clone()),
+            account: Some(record_target(&services, &ids["good"])),
             ..Default::default()
         })
         .unwrap()

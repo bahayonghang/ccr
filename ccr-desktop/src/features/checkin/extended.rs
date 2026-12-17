@@ -455,7 +455,8 @@ impl CheckinView {
         if chosen.len() == 1 {
             let account = chosen.first().cloned().unwrap_or_default();
             let balance = account.clone();
-            let records = account.clone();
+            let records = self.record_target_for(&account);
+            let records_blocked = blocked || records.is_none();
             children.push(
                 (div()
                     .flex()
@@ -481,9 +482,9 @@ impl CheckinView {
                         Button::new("checkin-cdk-records")
                             .label(text(cx, "Check-in records", "签到记录"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_records(Some(records.clone()), window, cx)
+                                this.open_records(records.clone(), window, cx)
                             })),
-                        blocked,
+                        records_blocked,
                         false,
                         cx,
                     )))

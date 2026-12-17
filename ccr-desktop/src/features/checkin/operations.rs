@@ -594,7 +594,8 @@ impl CheckinView {
         let mut children = Vec::new();
         let locked = self.operation.busy;
         if let Some(id) = self.selected.clone() {
-            let records = id.clone();
+            let records = self.record_target_for(&id);
+            let records_locked = locked || records.is_none();
             children.push(
                 (div()
                     .flex()
@@ -620,9 +621,9 @@ impl CheckinView {
                         Button::new("checkin-records")
                             .label(text(cx, "Read records", "读取记录"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_records(Some(records.clone()), window, cx)
+                                this.open_records(records.clone(), window, cx)
                             })),
-                        locked,
+                        records_locked,
                         false,
                         cx,
                     )))
