@@ -387,6 +387,92 @@ fn recovery_overview_retries_only_the_confirmed_transient_failure(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn recovery_cookie_challenge_verifies_the_same_site_user_at_each_read(cx: &mut TestAppContext) {
+    cookie_review(cx, true);
+}
+
+#[gpui_kit::test]
+fn recovery_cookie_first_challenge_pins_the_manually_verified_user(cx: &mut TestAppContext) {
+    cookie_review(cx, false);
+}
+
+fn cookie_review(cx: &mut TestAppContext, post: bool) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let (listener, db) = job_controls::balance_fixture(root.path());
+    db.execute("UPDATE checkin_accounts SET api_user=''", [])
+        .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let svc = services(&owner, root.path()).with_checkin_browser(move |url| url == origin);
+    let h = open_services(cx, svc, 1280., 1100.);
+    let click = |cx: &mut TestAppContext, id: &str| click_control(cx, h, id);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    click(cx, "checkin-all");
+    click(cx, "checkin-entry-confirm");
+    let profile = |body: &str| reply(expect_request(&listener, "GET /api/user/self "), body);
+    let challenge = r#"{"success":false,"message":"Turnstile token is empty"}"#;
+    if post {
+        profile(READY);
+        reply(
+            expect_request(&listener, "POST /api/user/checkin "),
+            challenge,
+        );
+    } else {
+        profile(challenge);
+    }
+    wait(cx, h, |w| w.try_find("overview-human-measured").is_some());
+    click(cx, "overview-human-measured");
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-recheck").is_some());
+    let other = r#"{"success":true,"data":{"id":8,"check_in_today":false}}"#;
+    if post {
+        click(cx, "human-recheck");
+        profile(other);
+        wait(cx, h, |w| {
+            w.try_find("human-retry").is_some() || w.try_find("human-expired").is_some()
+        });
+        cx.update_window(h, |_, w, _| {
+            assert!(w.try_find("human-retry").is_none());
+            assert!(w.try_find("human-expired").is_some());
+        })
+        .unwrap();
+    }
+    click(cx, "human-recheck");
+    profile(READY);
+    wait(cx, h, |w| w.try_find("human-retry").is_some());
+    if !post {
+        click(cx, "human-open");
+        wait(cx, h, |w| w.try_find("human-recheck").is_some());
+        click(cx, "human-recheck");
+        profile(other);
+        wait(cx, h, |w| w.try_find("human-expired").is_some());
+        click(cx, "human-recheck");
+        profile(READY);
+        wait(cx, h, |w| w.try_find("human-retry").is_some());
+    }
+    click(cx, "human-retry");
+    click(cx, "checkin-entry-confirm");
+    profile(other);
+    wait(cx, h, |w| {
+        w.try_find("overview-human-measured").is_some()
+            && w.try_find("checkin-result-measured")
+                .is_some_and(|r| r.label().unwrap().contains("Skipped"))
+    });
+    assert!(listener.accept().is_err());
+    let records = checkin_repo::get_today_records(&db, "measured").unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].error_code.as_deref(), Some("cf_blocked"));
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn recovery_history_requires_fresh_manual_verification_and_restores_the_filtered_row(
     cx: &mut TestAppContext,
 ) {

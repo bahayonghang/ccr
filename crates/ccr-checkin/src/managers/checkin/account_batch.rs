@@ -38,7 +38,7 @@ impl AccountIdentity {
     }
 
     // 仅 Cookie 登录时，把预查所得用户绑定到本次随机数；不保存站点用户明文。
-    fn bind_user(&self, nonce: &str, user: &str) -> Option<String> {
+    pub(crate) fn bind_user(&self, nonce: &str, user: &str) -> Option<String> {
         let bytes = serde_json::to_vec(&("site-user-v1", nonce, self.0.as_ref()?, user)).ok()?;
         Some(format!("{nonce}~{}", content_version_token(&bytes)))
     }
@@ -51,6 +51,12 @@ impl AccountIdentity {
             return false;
         };
         user.and_then(|user| self.bind_user(base, user)).as_deref() == Some(nonce)
+    }
+
+    pub(crate) fn matches_bound_user(&self, id: &str, user: Option<&str>) -> bool {
+        !id.split_once('.')
+            .is_some_and(|(nonce, _)| nonce.contains('~'))
+            || self.owns_user(id, user)
     }
 
     // 使用随机记录 ID 和原始时间为本次执行生成独立摘要，避免暴露可跨记录关联的身份指纹。

@@ -1,5 +1,6 @@
 //! Explicit browser handoff and read-only identity recheck.
 use super::*;
+use ccr_checkin::record_manager::Recovery;
 
 #[cfg(test)]
 pub(super) type Browser = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -65,8 +66,9 @@ impl Services {
         key: RequestKey,
         site: EnrollmentTarget,
         account: Option<CredentialTarget>,
+        mut attempt: Option<Recovery>,
         recheck: bool,
-    ) -> Result<TaskSubscription<(), OperationError>, AdmissionError> {
+    ) -> Result<TaskSubscription<Option<Recovery>, OperationError>, AdmissionError> {
         let local = EnvironmentPolicy::Independent
             .admit(&key.environment)
             .is_ok();
@@ -102,7 +104,7 @@ impl Services {
                     tokio::select!{
                         biased;
                         _=cancel.cancelled()=>Err(OperationError::Interrupted),
-                        result=service.test_connection(&expected.id)=>result.map_err(service_error)?.then_some(()).ok_or(OperationError::Credentials),
+                        result=service.test_connection_for_recovery(&expected.id, attempt.as_mut())=>result.map_err(service_error)?.then_some(()).ok_or(OperationError::Credentials),
                     }
                 })
             }else{
@@ -110,7 +112,7 @@ impl Services {
                 open_browser(&owner,&source,origin)
             };
             current()?;
-            result
+            result.map(|()| attempt)
         })
     }
 }

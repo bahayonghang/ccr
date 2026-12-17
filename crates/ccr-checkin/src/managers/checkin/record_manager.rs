@@ -112,7 +112,8 @@ pub struct Recovery {
     record: String,
     at: chrono::DateTime<Utc>,
     day: AccountDay,
-    repaired: Option<AccountIdentity>,
+    repaired: Option<Box<(AccountIdentity, AccountIdentity)>>,
+    reviewed_user: Option<String>,
 }
 
 impl std::fmt::Debug for Recovery {
@@ -143,6 +144,7 @@ impl Recovery {
             at,
             day,
             repaired: None,
+            reviewed_user: None,
         })
     }
 
@@ -165,7 +167,7 @@ impl Recovery {
             return None;
         }
         Some(Self {
-            repaired: Some(after),
+            repaired: Some(Box::new((before.clone(), after))),
             ..self.clone()
         })
     }
@@ -173,9 +175,48 @@ impl Recovery {
     /// Check the target snapshot, including a reviewed credential replacement if needed.
     pub fn permits(&self, identity: &AccountIdentity) -> bool {
         if self.day == AccountDay::Credentials {
-            self.repaired.as_ref() == Some(identity)
+            self.repaired
+                .as_ref()
+                .is_some_and(|pair| &pair.1 == identity)
         } else {
             self.original(identity)
+        }
+    }
+
+    pub(crate) fn review_cookie_user(&mut self, identity: &AccountIdentity, user: &str) -> bool {
+        if self.day != AccountDay::Verification
+            || !self.original(identity)
+            || !identity.matches_bound_user(&self.record, Some(user))
+        {
+            return false;
+        }
+        // 首次预查就遇到挑战时，复查是首次能确认用户的时刻。只留本次流水专用的摘要。
+        let Some(binding) = identity.bind_user(&self.record, user) else {
+            return false;
+        };
+        if let Some(previous) = &self.reviewed_user {
+            return *previous == binding;
+        }
+        self.reviewed_user = Some(binding);
+        true
+    }
+
+    pub(crate) fn permits_cookie_probe(
+        &self,
+        identity: &AccountIdentity,
+        user: Option<&str>,
+    ) -> bool {
+        let original = self.repaired.as_ref().map_or(identity, |pair| &pair.0);
+        if !original.matches_bound_user(&self.record, user) {
+            return false;
+        }
+        match self.day {
+            AccountDay::Verification => {
+                self.reviewed_user.is_some()
+                    && user.and_then(|u| identity.bind_user(&self.record, u)) == self.reviewed_user
+            }
+            AccountDay::Credentials => user.is_some(),
+            _ => true,
         }
     }
 

@@ -322,6 +322,15 @@ impl CheckinService {
                 return Ok(receipt(failed));
             }
         };
+        if let Some(attempt) = recovery
+            && matches!(credentials, token::ExecutionAuth::Cookies(_))
+            && !attempt.permits_cookie_probe(
+                &identity,
+                probe.as_ref().and_then(|p| p.site_user.as_deref()),
+            )
+        {
+            return Ok(receipt(stale()));
+        }
         balance_identity.user = probe.as_ref().and_then(|p| p.site_user.clone());
         let confirms = |p: &UserInfoProbe, pending: &CheckinRecord| {
             p.checked_in_today == Some(true)

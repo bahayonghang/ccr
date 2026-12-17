@@ -33,6 +33,11 @@ pub(super) fn icon(day: AccountDay) -> IconName {
 
 pub(super) fn advice(code: Option<&str>, cx: &App) -> Option<&'static str> {
     Some(match code? {
+        "attempt_changed" => text(
+            cx,
+            "Account or result changed. Reload before deciding whether to retry.",
+            "账户或结果已变更，请重新读取并核对后再决定是否重试。",
+        ),
         "balance_refresh_failed" => text(cx, "Balance refresh failed", "余额刷新失败"),
         "result_unknown" | "unknown" | "unconfirmed" => text(
             cx,

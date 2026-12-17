@@ -228,6 +228,7 @@ impl CheckinView {
             key,
             review.site.clone(),
             review.account.clone(),
+            review.attempt.clone(),
             recheck,
         ) else {
             review.result = Some(Err(OperationError::Busy));
@@ -257,11 +258,14 @@ impl CheckinView {
                                     review.opened = None;
                                     Some(Err(OperationError::Interrupted))
                                 }
-                                Completion::Success(()) if !recheck => {
+                                Completion::Success(_) if !recheck => {
                                     review.opened = Some(Self::review_window(cx));
                                     None
                                 }
-                                Completion::Success(()) => Some(Ok(())),
+                                Completion::Success(attempt) => {
+                                    review.attempt = attempt.clone();
+                                    Some(Ok(()))
+                                }
                                 Completion::Failed(e) | Completion::CleanupFailed(e) => {
                                     Some(Err(*e))
                                 }

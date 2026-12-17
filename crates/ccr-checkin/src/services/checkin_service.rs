@@ -1751,6 +1751,15 @@ impl CheckinService {
 
     /// 测试账号连接
     pub async fn test_connection(&self, account_id: &str) -> Result<bool> {
+        self.test_connection_for_recovery(account_id, None).await
+    }
+
+    /// Check the original site user and bind an explicit manual review to the next probe.
+    pub async fn test_connection_for_recovery(
+        &self,
+        account_id: &str,
+        recovery: Option<&mut crate::record_manager::Recovery>,
+    ) -> Result<bool> {
         let (account, provider) = self.request_target(account_id)?;
         if !provider.enabled
             || !crate::protocol::ProviderCapabilities::inspect(&provider)
@@ -1787,7 +1796,13 @@ impl CheckinService {
             .await?;
 
         identity_challenge(status, &body)?;
-        Ok(Self::confirmed_user(status, &body, &credentials).is_some())
+        let Some(user) = Self::confirmed_user(status, &body, &credentials) else {
+            return Ok(false);
+        };
+        Ok(recovery.is_none_or(|attempt| {
+            let identity = AccountIdentity::capture(&account, Some(&provider));
+            attempt.review_cookie_user(&identity, &user.to_string())
+        }))
     }
 
     /// 使用已缓存的 WAF cookies 访问用户信息接口，验证 cookie 是否真实可用。
