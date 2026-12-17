@@ -560,6 +560,105 @@ mod tests {
     }
 
     #[test]
+    fn invalid_profile_array_refuses_group_edit_without_overwriting_the_account() {
+        let (_dir, manager) = manager_with_memory_db();
+        let mut account = CheckinAccount::new(
+            "provider-1".into(),
+            "Fixture".into(),
+            "encrypted".into(),
+            "7".into(),
+        );
+        account.extra_config = r#"{"ccr_account_profile":["[1, 2]","G",[]],"extra":true}"#.into();
+        let provider = manager
+            .db
+            .with_connection(|conn| {
+                checkin_repo::insert_account(conn, &account)?;
+                checkin_repo::get_provider_by_id(conn, &account.provider_id)
+            })
+            .unwrap()
+            .unwrap();
+        let previous = AccountVersion::capture(&account, Some(&provider));
+        let identity = previous.identity.clone();
+        let mut next = crate::AccountProfile::read(&account.extra_config);
+        next.group = "changed".into();
+        let result = manager.update_with_profile(
+            &account.id,
+            UpdateAccountRequest {
+                name: Some("must-not-save".into()),
+                cookies_json: None,
+                api_user: None,
+                enabled: None,
+                extra_config: None,
+            },
+            Some(crate::ProfileEdit { previous, next }),
+            |account, provider| identity.matches(account, provider),
+        );
+        assert!(matches!(result, Err(AccountError::InvalidConfig)));
+        assert_eq!(
+            crate::AccountProfile::read(&account.extra_config),
+            crate::AccountProfile::default()
+        );
+        let saved = manager.get(&account.id).unwrap();
+        assert_eq!(saved.extra_config, account.extra_config);
+        assert_eq!(saved.name, account.name);
+        assert_eq!(saved.updated_at, account.updated_at);
+    }
+
+    #[test]
+    fn future_schema_after_balance_admission_preserves_previous_sample() {
+        let (_dir, manager) = manager_with_memory_db();
+        let account = CheckinAccount::new(
+            "provider-1".into(),
+            "Fixture".into(),
+            "encrypted".into(),
+            "7".into(),
+        );
+        let provider = manager
+            .db
+            .with_connection(|conn| {
+                checkin_repo::insert_account(conn, &account)?;
+                checkin_repo::get_provider_by_id(conn, &account.provider_id)
+            })
+            .unwrap()
+            .unwrap();
+        let identity = AccountIdentity::capture(&account, Some(&provider));
+        let balances = crate::BalanceManager::with_db(manager.db.clone());
+        let sample = |remaining| {
+            crate::BalanceSnapshot::new(
+                account.id.clone(),
+                10.,
+                10. - remaining,
+                remaining,
+                "USD".into(),
+            )
+        };
+        let first = sample(6.);
+        balances.save_refresh(&first, Some(&identity)).unwrap();
+        manager
+            .db
+            .with_connection(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO migrations(version,name,applied_at)
+                     VALUES(999,'future',CURRENT_TIMESTAMP)",
+                )
+            })
+            .unwrap();
+        assert!(matches!(
+            balances.save_refresh(&sample(5.), Some(&identity)),
+            Err(database::checkin_compat::CompatibilityError::Incompatible)
+        ));
+        assert_eq!(
+            manager.get(&account.id).unwrap().last_balance_check_at,
+            Some(first.recorded_at)
+        );
+        assert_eq!(
+            balances.get_latest(&account.id).unwrap().unwrap().id,
+            first.id
+        );
+        assert_eq!(balances.list_by_account(&account.id).unwrap().len(), 1);
+    }
+
+    #[test]
     fn deleting_an_account_and_its_history_rolls_back_together() {
         use crate::models::checkin::{BalanceSnapshot, CheckinRecord};
         let (_directory, manager) = manager_with_memory_db();

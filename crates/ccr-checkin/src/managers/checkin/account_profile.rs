@@ -38,7 +38,8 @@ impl AccountProfile {
     fn stored(extra: &str) -> Option<Self> {
         let mut obj = serde_json::from_str::<Value>(extra).ok()?;
         match obj.as_object_mut()?.remove(KEY) {
-            Some(value) => serde_json::from_value(value).ok(),
+            Some(value @ Value::Object(_)) => serde_json::from_value(value).ok(),
+            Some(_) => None,
             None => Some(Self::default()),
         }
     }
@@ -75,20 +76,24 @@ impl ProfileEdit {
         let mut value: Value =
             serde_json::from_str(extra).map_err(|_| AccountError::InvalidConfig)?;
         let object = value.as_object_mut().ok_or(AccountError::InvalidConfig)?;
-        let profile = object.entry(KEY).or_insert_with(|| serde_json::json!({}));
+        let profile = object
+            .entry(KEY)
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or(AccountError::InvalidConfig)?;
         if !self.previous.matches_profile(extra) {
             return Err(AccountError::Changed);
         }
         // 用原值版本核验并发修改。展示值可能已脱敏，不能写回未编辑的字段。
         let shown = AccountProfile::read(extra);
         if self.next.note != shown.note {
-            profile["note"] = Value::String(self.next.note);
+            profile.insert("note".into(), Value::String(self.next.note));
         }
         if self.next.group != shown.group {
-            profile["group"] = Value::String(self.next.group);
+            profile.insert("group".into(), Value::String(self.next.group));
         }
         if self.next.tags != shown.tags {
-            profile["tags"] = Value::from(self.next.tags);
+            profile.insert("tags".into(), Value::from(self.next.tags));
         }
         Ok(value.to_string())
     }
