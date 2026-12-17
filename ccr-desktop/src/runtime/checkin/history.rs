@@ -124,6 +124,7 @@ pub enum HistoryQuery {
     Records(RecordQuery),
     Account {
         target: RecordTarget,
+        through: chrono::DateTime<chrono::Utc>,
         month: chrono::NaiveDate,
         trend_days: u32,
     },
@@ -153,10 +154,16 @@ impl Services {
                 }
                 HistoryQuery::Account {
                     target,
+                    through,
                     month,
                     trend_days,
                 } => services
-                    .checkin_account_history(&target, month, trend_days)
+                    .checkin_account_history_at(
+                        &target,
+                        month,
+                        trend_days,
+                        through.with_timezone(&chrono::Local),
+                    )
                     .map(HistoryResult::Account),
             }
         })

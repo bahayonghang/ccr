@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::checkin::{DayBalance, HistoryDay};
+use crate::runtime::checkin::{AttemptStatus, DayBalance, HistoryDay};
 use chrono::Months;
 use gpui_kit::component::ActiveTheme;
 use std::collections::BTreeSet;
@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 fn balance_text(balance: &DayBalance, cx: &App) -> String {
     match balance {
         DayBalance::Missing => text(cx, "No balance sample", "缺少余额样本").into(),
+        DayBalance::Unavailable => text(cx, "Balance history unavailable", "余额历史不可用").into(),
         DayBalance::Unusable { source, unit } => format!(
             "{} · {} · {source}",
             text(cx, "Unusable sample", "样本不可用"),
@@ -20,7 +21,7 @@ fn balance_text(balance: &DayBalance, cx: &App) -> String {
                 text(cx, "Carried forward", "延续")
             };
             format!(
-                "{state} · {} {} · {} {} · {} {} · {} {}",
+                "{state} · {} {} · {} {} · {} {} · {} {}{}",
                 n.remaining,
                 n.unit,
                 text(cx, "Total", "额度"),
@@ -28,25 +29,53 @@ fn balance_text(balance: &DayBalance, cx: &App) -> String {
                 text(cx, "Used", "已用"),
                 n.used,
                 text(cx, "Source", "来源"),
-                n.source
+                n.source,
+                if n.stale {
+                    text(
+                        cx,
+                        " · Stale as of refresh (>24 h)",
+                        " · 重读时已过期（超过 24 小时）",
+                    )
+                } else {
+                    ""
+                }
             )
         }
     }
 }
 
 fn day_text(day: &HistoryDay, cx: &App) -> String {
-    let status = if day.checked {
-        text(cx, "Checked in", "已签到")
+    let statuses = &day.attempts.statuses;
+    let status = if statuses.is_empty() {
+        text(cx, "No check-in record", "无签到记录").to_owned()
     } else {
-        text(cx, "No successful check-in", "无成功签到记录")
+        [
+            AttemptStatus::Success,
+            AttemptStatus::AlreadyCheckedIn,
+            AttemptStatus::Failed,
+            AttemptStatus::Unconfirmed,
+            AttemptStatus::Skipped,
+        ]
+        .into_iter()
+        .filter_map(|status| {
+            let count = statuses.iter().filter(|s| **s == status).count();
+            (count > 0).then(|| format!("{} × {count}", CheckinView::attempt_label(status, cx).1))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
     };
     let mut line = format!(
         "{} · {status} · {}",
         day.date,
         balance_text(&day.balance, cx)
     );
-    if let Some(reward) = &day.reward {
-        line.push_str(&format!(" · {} {reward}", text(cx, "Reward", "奖励")));
+    if let Some((unit, amount)) = &day.attempts.reward {
+        line.push_str(&format!(
+            " · {} {amount} {unit}",
+            text(cx, "Reward", "奖励")
+        ));
+    } else {
+        line.push_str(text(cx, " · No verified reward", " · 无可核实奖励"));
     }
     line
 }
@@ -57,12 +86,8 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let month = self.history.month;
-        let mut panel = div().flex().flex_col().min_w_0().gap(px(6.)).child(
-            crate::shell::badge::section_heading(
-                text(cx, "Calendar and balance trend", "月历与余额趋势"),
-                None,
-                cx,
-            ),
+        let mut panel = div().flex().flex_col().min_w_0().gap(px(8.)).child(
+            crate::shell::badge::section_heading(text(cx, "Calendar", "签到月历"), None, cx),
         );
         let mut nav = div().flex().flex_wrap().gap(px(4.)).items_center();
         for (id, label, step) in [
@@ -221,7 +246,7 @@ impl CheckinView {
         );
         panel = panel.child(note("checkin-calendar-summary", summary));
         let offset = month.weekday().num_days_from_monday() as usize;
-        let mut headings = div().flex().gap(px(2.));
+        let mut headings = div().flex().gap(px(4.));
         for (en, zh) in [
             ("Mo", "一"),
             ("Tu", "二"),
@@ -235,7 +260,7 @@ impl CheckinView {
         }
         panel = panel.child(headings);
         for week in 0..(days.len() + offset).div_ceil(7) {
-            let mut row = div().flex().gap(px(2.));
+            let mut row = div().flex().gap(px(4.));
             for col in 0..7 {
                 let cell = div().flex_1().min_w_0();
                 if let Some(d) = (week * 7 + col)
@@ -294,7 +319,13 @@ impl CheckinView {
                 cx,
             ));
         }
-        panel = panel.child(ranges);
+        panel = panel
+            .child(crate::shell::badge::section_heading(
+                text(cx, "Balance and reward trends", "余额与奖励趋势"),
+                None,
+                cx,
+            ))
+            .child(ranges);
         let trend: Vec<_> = history
             .days
             .iter()
@@ -302,22 +333,36 @@ impl CheckinView {
             .collect();
         let range = format!("{} – {}", history.trend_from, history.trend_to);
         panel = panel.child(note("checkin-trend-range", range));
-        let units: BTreeSet<_> = trend
-            .iter()
-            .filter_map(|d| d.balance.numbers().map(|n| n.unit.as_str()))
-            .collect();
-        if units.is_empty() {
-            panel = panel.child(note(
-                "checkin-trend-empty",
-                text(
-                    cx,
-                    "No usable balance samples in this window.",
-                    "此范围内没有可用的余额样本。",
-                ),
-            ));
-        }
-        for unit in units {
-            panel = panel.child(unit_chart(unit, &trend, cx));
+        for metric in [Metric::Balance, Metric::Reward] {
+            let units: BTreeSet<_> = trend
+                .iter()
+                .filter_map(|d| metric.value(d).map(|(unit, _)| unit))
+                .collect();
+            if units.is_empty() {
+                let message = match metric {
+                    Metric::Balance
+                        if trend
+                            .iter()
+                            .any(|d| matches!(d.balance, DayBalance::Unavailable)) =>
+                    {
+                        text(cx, "Balance history unavailable", "余额历史不可用")
+                    }
+                    Metric::Balance => text(
+                        cx,
+                        "No usable balance samples in this window.",
+                        "此范围内没有可用的余额样本。",
+                    ),
+                    Metric::Reward => text(
+                        cx,
+                        "No verified rewards in this window.",
+                        "此范围内没有可核实奖励。",
+                    ),
+                };
+                panel = panel.child(note(format!("checkin-{}-empty", metric.id()), message));
+            }
+            for unit in units {
+                panel = panel.child(unit_chart(metric, unit, &trend, cx));
+            }
         }
         for (id, label, expanded) in [
             (
@@ -336,9 +381,12 @@ impl CheckinView {
                     Button::new(format!("checkin-history-{id}"))
                         .label(label)
                         .selected(expanded)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             if id == "values" {
                                 this.history.show_values = !expanded;
+                                if !expanded && let Some(focus) = this.history.daily_focus.first() {
+                                    window.focus(focus, cx);
+                                }
                             } else {
                                 this.history.show_samples = !expanded;
                             }
@@ -350,11 +398,21 @@ impl CheckinView {
                 )),
             );
             if expanded && id == "values" {
-                for d in &trend {
-                    panel = panel.child(note(
-                        format!("checkin-trend-day-{}", d.date),
-                        day_text(d, cx),
-                    ));
+                for (d, focus) in trend.iter().zip(&self.history.daily_focus) {
+                    let value = day_text(d, cx);
+                    panel = panel.child(
+                        div()
+                            .id(format!("checkin-trend-day-{}", d.date))
+                            .test_support()
+                            .track_focus(focus)
+                            .tab_stop(true)
+                            .role(gpui_kit::Role::Label)
+                            .aria_label(value.clone())
+                            .border_2()
+                            .border_color(gpui_kit::transparent_black())
+                            .focus_visible(|style| style.border_color(cx.theme().ring))
+                            .child(value),
+                    );
                 }
             } else if expanded {
                 let mut count = 0;
@@ -362,7 +420,7 @@ impl CheckinView {
                     .samples
                     .iter()
                     .rev()
-                    .filter(|(t, _)| t.date_naive() >= month)
+                    .filter(|(t, _)| t.with_timezone(&Local).date_naive() >= month)
                 {
                     count += 1;
                     panel = panel.child(format!(
@@ -371,7 +429,12 @@ impl CheckinView {
                         balance_text(balance, cx)
                     ));
                 }
-                if count == 0 {
+                if days
+                    .iter()
+                    .any(|d| matches!(d.balance, DayBalance::Unavailable))
+                {
+                    panel = panel.child(text(cx, "Balance history unavailable", "余额历史不可用"));
+                } else if count == 0 {
                     panel = panel.child(text(
                         cx,
                         "No samples recorded this month.",
@@ -408,12 +471,50 @@ impl CheckinView {
     }
 }
 
-fn unit_chart(unit: &str, days: &[&HistoryDay], cx: &App) -> impl IntoElement + use<> {
+#[derive(Clone, Copy)]
+enum Metric {
+    Balance,
+    Reward,
+}
+
+impl Metric {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Balance => "trend",
+            Self::Reward => "reward",
+        }
+    }
+
+    fn value(self, day: &HistoryDay) -> Option<(&str, f64)> {
+        match self {
+            Self::Balance => day
+                .balance
+                .numbers()
+                .map(|n| (n.unit.as_str(), n.remaining)),
+            Self::Reward => day
+                .attempts
+                .reward
+                .as_ref()
+                .map(|(unit, value)| (unit.as_str(), *value)),
+        }
+    }
+}
+
+fn unit_chart(
+    metric: Metric,
+    unit: &str,
+    days: &[&HistoryDay],
+    cx: &App,
+) -> impl IntoElement + use<> {
     let value = |d: &HistoryDay| {
-        d.balance
-            .numbers()
-            .filter(|n| n.unit == unit)
-            .map(|n| n.remaining)
+        metric
+            .value(d)
+            .filter(|(u, _)| *u == unit)
+            .map(|(_, amount)| amount)
+    };
+    let label = match metric {
+        Metric::Balance => text(cx, "Remaining balance", "剩余余额"),
+        Metric::Reward => text(cx, "Verified reward", "已核实奖励"),
     };
     let (min, max) = days
         .iter()
@@ -436,14 +537,16 @@ fn unit_chart(unit: &str, days: &[&HistoryDay], cx: &App) -> impl IntoElement + 
                 let scale = min.abs().max(max.abs());
                 ((v / scale - min / scale) / (max / scale - min / scale)).clamp(0., 1.)
             };
-            let color = if matches!(day.balance, DayBalance::Measured(_)) {
+            let color = if matches!(metric, Metric::Reward)
+                || matches!(day.balance, DayBalance::Measured(_))
+            {
                 cx.theme().primary
             } else {
                 cx.theme().muted_foreground
             };
             col = col.child(
                 div()
-                    .id(format!("checkin-trend-point-{unit}-{}", day.date))
+                    .id(format!("checkin-{}-point-{unit}-{}", metric.id(), day.date))
                     .test_support()
                     .aria_label(day_text(day, cx))
                     .absolute()
@@ -459,6 +562,10 @@ fn unit_chart(unit: &str, days: &[&HistoryDay], cx: &App) -> impl IntoElement + 
     div()
         .flex()
         .flex_col()
-        .child(format!("{unit} · {min} – {max}"))
+        .child(
+            div()
+                .text_right()
+                .child(format!("{label} · {unit} · {min} – {max}")),
+        )
         .child(plot)
 }

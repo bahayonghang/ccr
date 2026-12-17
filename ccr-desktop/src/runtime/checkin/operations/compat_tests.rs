@@ -425,7 +425,7 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
         pending_rename,
         Operation::Extended(ExtendedCommand::CdkCredentials {
             target: target.clone(),
-            account: "a".into(),
+            account: CredentialTarget::from(&data.accounts[0]),
             patch: Secret::from(r#"{"x666_access_token":"fixture"}"#),
         }),
         Operation::Extended(ExtendedCommand::WafSave {

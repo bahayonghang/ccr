@@ -1,10 +1,13 @@
 //! Read-only, local-calendar check-in summaries over existing accounts.
+pub mod calendar;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ccr_db::database::repositories::{
     checkin_history::AttemptStatus, checkin_repo::overview as repo,
 };
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
+
+const FRESH_FOR: Duration = Duration::hours(24);
 
 use crate::{
     BalanceSnapshot, CheckinAccount, CheckinProvider,
@@ -233,6 +236,20 @@ pub struct Overview {
 }
 
 impl Overview {
+    /// Use this cutoff for any account history opened from this snapshot.
+    pub fn through(&self) -> DateTime<Utc> {
+        self.through
+    }
+
+    /// Return the freshness of the last usable observation at the overview cutoff.
+    pub fn balance_is_stale(&self, account: &str) -> bool {
+        self.samples
+            .get(account)
+            .and_then(|days| days.values().next_back())
+            .and_then(Option::as_ref)
+            .is_some_and(|b| usable(b) && self.through - b.recorded_at > FRESH_FOR)
+    }
+
     /// Use one transaction and clock for accounts, history and balance samples.
     pub fn read<T: TimeZone>(
         conn: &rusqlite::Connection,
@@ -422,7 +439,7 @@ impl Overview {
             } else {
                 report.balances.add(
                     latest.and_then(Option::as_ref),
-                    Some(self.through - Duration::hours(24)),
+                    Some(self.through - FRESH_FOR),
                     filter.unit.as_deref(),
                 );
             }

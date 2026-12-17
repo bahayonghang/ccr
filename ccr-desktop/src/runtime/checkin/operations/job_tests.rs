@@ -665,6 +665,16 @@ fn credentials_changed_after_service_admission_cannot_be_used_for_either_request
             service.query_balance(id).await,
             Err(ccr_checkin::CheckinServiceError::Account(_))
         ));
+        let connection = service.test_connection(id).await;
+        let verification = service.validate_cached_waf_access(id).await;
+        assert!(matches!(
+            connection,
+            Err(ccr_checkin::CheckinServiceError::Account(_))
+        ));
+        assert!(matches!(
+            verification,
+            Err(ccr_checkin::CheckinServiceError::Account(_))
+        ));
     });
     assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
     assert!(checkin_repo::get_all_records(&db, 1).unwrap().is_empty());

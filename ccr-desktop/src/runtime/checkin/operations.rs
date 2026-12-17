@@ -25,7 +25,8 @@ use ccr_db::{
     models::checkin::*,
 };
 pub use extended::{
-    ChangeTarget, ExtendedCommand, ExtendedReport, InspectionCommand, InspectionReport,
+    ChangeTarget, CredentialTarget, ExtendedCommand, ExtendedReport, InspectionCommand,
+    InspectionReport,
 };
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;

@@ -89,6 +89,8 @@ Evidence: `.trellis/tasks/archive/2026-07/07-03-arch-sqlite-seam/research/veto-r
 
 Include both IDs and both creation times in the account history cache key. Resolve `RecordTarget::read` inside the transaction that reads the detail. Reject a changed target and omit attempts and balance samples predating the current account or provider.
 
+Account detail and overview share `checkin_repo::overview` projections. Apply the optional account filter in SQL before decoding attempts and computing the prior sample. Preserve instant and ID ordering across SQLite UTC and RFC 3339 values. Keep calendar policy and reward verification in `ccr-checkin`.
+
 Bind account filters to `RecordTarget` and provider filters to `RecordProvider`. Recheck both in the read transaction before counting and paging. Allow renames. Return an explicit stale selection and zero matches if an ID was reused.
 
 `checkin_repo::latest_balance_states` compares mixed-format samples by instant, resolving ties by full timestamp precision and ID. An unreadable timestamp makes only the affected account's latest balance unavailable. Never substitute the read time. Keep all other account and record reads usable.

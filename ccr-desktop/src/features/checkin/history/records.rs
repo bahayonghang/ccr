@@ -358,11 +358,11 @@ impl CheckinView {
             .into_any_element()
     }
 
-    fn record_row(&self, row: &HistoryRecord, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (icon, status) = match row.status {
+    pub(super) fn attempt_label(status: AttemptStatus, cx: &App) -> (IconName, &'static str) {
+        match status {
             AttemptStatus::Success => (IconName::Check, text(cx, "Succeeded", "成功")),
             AttemptStatus::AlreadyCheckedIn => {
-                (IconName::Check, text(cx, "Already checked in", "今日已签"))
+                (IconName::Check, text(cx, "Already checked in", "当日已签"))
             }
             AttemptStatus::Skipped => (IconName::Info, text(cx, "Skipped", "跳过")),
             AttemptStatus::Failed => (IconName::TriangleAlert, text(cx, "Failed", "失败")),
@@ -374,7 +374,11 @@ impl CheckinView {
                     "待确认，请到站点核实",
                 ),
             ),
-        };
+        }
+    }
+
+    fn record_row(&self, row: &HistoryRecord, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (icon, status) = Self::attempt_label(row.status, cx);
         let account = row
             .account
             .as_deref()
