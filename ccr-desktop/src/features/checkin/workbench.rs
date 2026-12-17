@@ -423,7 +423,8 @@ impl CheckinView {
                 ),
                 true,
             ));
-        } else if self.tab == CheckinTab::Overview
+        } else if (self.tab == CheckinTab::Overview
+            || (self.tab == CheckinTab::Accounts && self.show_overview))
             && self.confirmation.is_none()
             && self.editor.is_none()
             && self.selected.is_none()

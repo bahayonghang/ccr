@@ -52,6 +52,46 @@ fn balance_warning_uses_the_saved_sample_without_exposing_a_legacy_id(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn balance_can_be_paused_after_the_last_account_is_deleted(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open(cx, &owner, root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| w.try_find("balance-enable").is_some());
+    let click = |cx: &mut TestAppContext, id| click_control(cx, handle, id);
+    click(cx, "balance-enable");
+    click(cx, "checkin-entry-confirm");
+    wait(cx, handle, |w| w.try_find("balance-pause").is_some());
+    db.execute("DELETE FROM checkin_accounts", []).unwrap();
+    click(cx, "checkin-read");
+    wait(cx, handle, |w| w.try_find("checkin-empty").is_some());
+    cx.update_window(handle, |_, w, _| {
+        assert!(w.try_find("balance-pause").is_some());
+    })
+    .unwrap();
+    click(cx, "balance-pause");
+    wait(cx, handle, |w| {
+        w.try_find("checkin-empty").is_some() && w.try_find("balance-pause").is_none()
+    });
+    assert!(
+        ccr_checkin::balance_policy::Plan::read(&db)
+            .unwrap()
+            .due()
+            .is_none()
+    );
+    cx.update_window(handle, |_, w, _| w.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn balance_plan_and_limit_require_explicit_confirmation_and_persist(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
