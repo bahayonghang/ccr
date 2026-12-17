@@ -383,9 +383,9 @@ impl CheckinView {
         div()
             .flex()
             .flex_wrap()
-            .gap(px(6.))
+            .gap(px(8.))
             .items_center()
-            .child(note(
+            .child(operations::warning(
                 "checkin-history-error",
                 text(cx, "Could not read local history.", "无法读取本机历史。"),
             ))

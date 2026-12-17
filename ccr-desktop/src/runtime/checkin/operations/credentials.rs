@@ -18,6 +18,8 @@ pub(super) fn revision(account: &CheckinAccount, provider: &CheckinProvider) -> 
     use ccr_core::core::guarded_write::content_version_token;
     let site = EnrollmentTarget::capture(provider);
     [
+        account.created_at.to_rfc3339().as_bytes(),
+        provider.created_at.to_rfc3339().as_bytes(),
         account.provider_id.as_bytes(),
         site.id.as_bytes(),
         &site.fingerprint,
@@ -34,6 +36,7 @@ impl Services {
         key: RequestKey,
         account_id: String,
         reviewed_site: Option<EnrollmentTarget>,
+        created: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<TaskSubscription<AccountCredentials, OperationError>, AdmissionError> {
         let local = EnvironmentPolicy::Independent
             .admit(&key.environment)
@@ -69,7 +72,10 @@ impl Services {
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::TargetsChanged)?;
             let site = EnrollmentTarget::capture(&provider);
-            if !site.available() || reviewed_site.as_ref() != Some(&site) {
+            if created != Some(account.created_at)
+                || !site.available()
+                || reviewed_site.as_ref() != Some(&site)
+            {
                 return Err(OperationError::TargetsChanged);
             }
             tx.commit().map_err(|_| OperationError::Storage)?;
@@ -135,6 +141,7 @@ mod tests {
                     request_id: 1,
                 },
                 "vanished".into(),
+                None,
                 None,
             )
             .unwrap();
@@ -328,6 +335,7 @@ mod tests {
                     },
                     id,
                     Some(EnrollmentTarget::capture(&provider)),
+                    Some(account.created_at),
                 )
                 .unwrap();
             loop {
@@ -375,6 +383,7 @@ mod tests {
                 },
                 account.id.clone(),
                 Some(EnrollmentTarget::capture(&provider)),
+                Some(account.created_at),
             )
             .unwrap();
         loop {

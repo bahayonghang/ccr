@@ -63,6 +63,7 @@ pub enum StoredBalance {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckinAccountRow {
+    pub created: chrono::DateTime<chrono::Utc>,
     pub id: String,
     pub name: String,
     pub provider_id: String,
@@ -75,6 +76,7 @@ pub struct CheckinAccountRow {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct EnrollmentTarget {
+    pub created: chrono::DateTime<chrono::Utc>,
     pub id: String,
     pub catalog: ccr_checkin::builtin_providers::CatalogBinding,
     pub origin: Option<String>,
@@ -110,6 +112,7 @@ impl EnrollmentTarget {
             digest.update(value.as_bytes());
         }
         Self {
+            created: provider.created_at,
             id: provider.id.clone(),
             catalog: ccr_checkin::builtin_providers::CatalogBinding::inspect(provider),
             origin: operations::enrollment_origin(provider),
@@ -252,6 +255,7 @@ fn project_data(
                 _ => {}
             }
             CheckinAccountRow {
+                created: account.created_at,
                 id: account.id,
                 name: redact_log_text(&account.name),
                 provider_name: names.get(&account.provider_id).map(|name| (*name).clone()),

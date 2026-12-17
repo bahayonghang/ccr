@@ -9,12 +9,15 @@ use gpui_kit::component::input::Input;
 
 mod calendar;
 mod records;
+mod target;
 
 pub(super) struct HistoryUi {
     filter: RecordQuery,
     picker: Option<records::Pick>,
     keyword: Entity<InputState>,
-    _changed: Subscription,
+    dates: [Entity<InputState>; 2],
+    invalid_dates: bool,
+    _changed: [Subscription; 3],
     pub(super) month: NaiveDate,
     trend_days: u32,
     range_editor: bool,
@@ -29,6 +32,9 @@ pub(super) struct HistoryUi {
     records: Option<(RecordQuery, Result<Option<RecordPage>, CheckinError>)>,
     detail: Option<(HistoryQuery, Result<Option<AccountHistory>, CheckinError>)>,
     task: Option<Task<()>>,
+    navigation: Option<Task<()>>,
+    navigation_failed: bool,
+    reasons: std::collections::HashMap<String, FocusHandle>,
 }
 
 fn record_search_hint(cx: &App) -> &'static str {
@@ -54,11 +60,24 @@ impl HistoryUi {
             }
         });
         let today = Local::now().date_naive();
+        let dates = std::array::from_fn(|_| {
+            cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"))
+        });
+        let [from, through] = dates.each_ref().map(|field| {
+            cx.subscribe(field, |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.history.update_dates(cx);
+                    cx.notify();
+                }
+            })
+        });
         Self {
             picker: None,
             filter: RecordQuery::default(),
             keyword,
-            _changed: changed,
+            dates,
+            invalid_dates: false,
+            _changed: [changed, from, through],
             month: today.with_day(1).unwrap_or(today),
             trend_days: 0,
             range_editor: false,
@@ -73,6 +92,34 @@ impl HistoryUi {
             records: None,
             detail: None,
             task: None,
+            navigation: None,
+            navigation_failed: false,
+            reasons: Default::default(),
+        }
+    }
+
+    fn update_dates(&mut self, cx: &App) {
+        let [from, through] = self.dates.each_ref().map(|field| {
+            let input = field.read(cx).value();
+            let input = input.trim();
+            if input.is_empty() {
+                return Ok(None);
+            }
+            input
+                .parse::<NaiveDate>()
+                .ok()
+                .filter(|date| date.to_string() == input && input.len() == 10)
+                .map(Some)
+                .ok_or(())
+        });
+        self.invalid_dates = true;
+        if let (Ok(from), Ok(through)) = (from, through)
+            && !matches!((from, through), (Some(a), Some(b)) if a > b)
+        {
+            self.invalid_dates = false;
+            self.filter.from = from;
+            self.filter.through = through;
+            self.filter.page = 1;
         }
     }
 
@@ -83,6 +130,9 @@ impl HistoryUi {
     }
 
     pub(super) fn invalidate(&mut self) {
+        self.reasons.clear();
+        self.navigation = None;
+        self.navigation_failed = false;
         self.records = None;
         self.detail = None;
         self.active = None;
@@ -105,9 +155,14 @@ impl CheckinView {
     fn clear_record_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.history.picker = None;
         self.history.filter = RecordQuery::default();
-        self.history
-            .keyword
-            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.history.invalid_dates = false;
+        for field in [
+            &self.history.keyword,
+            &self.history.dates[0],
+            &self.history.dates[1],
+        ] {
+            field.update(cx, |s, cx| s.set_value("", window, cx));
+        }
         cx.notify();
     }
 
@@ -123,7 +178,7 @@ impl CheckinView {
                 month: state.month,
                 trend_days: state.trend_days,
             })
-        } else if self.tab == CheckinTab::Records {
+        } else if self.tab == CheckinTab::Records && !state.invalid_dates {
             Some(HistoryQuery::Records(state.filter.clone()))
         } else {
             None
@@ -131,6 +186,8 @@ impl CheckinView {
         if state.active == desired {
             return;
         }
+        state.navigation = None;
+        state.navigation_failed = false;
         state.task = None;
         state.active = desired.clone();
         let Some(query) = desired else { return };
@@ -166,6 +223,7 @@ impl CheckinView {
                                             | Completion::CleanupFailed(e) => Err(*e),
                                             _ => Err(CheckinError::Storage),
                                         },
+                                        cx,
                                     );
                                     cx.notify();
                                 }
@@ -175,13 +233,26 @@ impl CheckinView {
                     }
                 }));
             }
-            Err(_) => self.finish_history(query, Err(CheckinError::Storage)),
+            Err(_) => self.finish_history(query, Err(CheckinError::Storage), cx),
         }
     }
 
-    fn finish_history(&mut self, query: HistoryQuery, result: Result<HistoryResult, CheckinError>) {
+    fn finish_history(
+        &mut self,
+        query: HistoryQuery,
+        result: Result<HistoryResult, CheckinError>,
+        cx: &App,
+    ) {
         match query {
             HistoryQuery::Records(q) => {
+                self.history.reasons.clear();
+                if let Ok(HistoryResult::Records(Some(page))) = &result {
+                    for row in &page.rows {
+                        self.history
+                            .reasons
+                            .insert(row.id.clone(), cx.focus_handle().tab_stop(true));
+                    }
+                }
                 self.history.records = Some((
                     q,
                     result.and_then(|v| match v {

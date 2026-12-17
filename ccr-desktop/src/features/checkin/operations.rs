@@ -367,7 +367,10 @@ impl CheckinView {
                     enabled,
                     extra_config: None,
                 };
-                if request.cookies_json.is_some() || request.api_user.is_some() {
+                if self.tab == CheckinTab::Records
+                    || request.cookies_json.is_some()
+                    || request.api_user.is_some()
+                {
                     let Some(revision) = &editor.credentials.revision else {
                         return;
                     };
@@ -621,6 +624,7 @@ impl CheckinView {
             let adding_account = matches!(editor.kind, EditorKind::AddAccount(_));
             let locked = self.operation.busy
                 || editor.credentials.loading
+                || (self.tab == CheckinTab::Records && editor.credentials_locked())
                 || (adding_account && enrollment.is_none());
             let provider = matches!(editor.kind, EditorKind::Provider(_));
             let labels = if provider {

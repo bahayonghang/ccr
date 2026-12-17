@@ -1,7 +1,8 @@
 use super::*;
 use crate::runtime::checkin::{HistoryRecord, RECORDS_PER_PAGE};
 use crate::shell::badge;
-use gpui_kit::component::ActiveTheme;
+use ccr_db::models::checkin::CheckinStatus;
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pick {
@@ -9,12 +10,24 @@ pub(super) enum Pick {
     Provider,
 }
 
+fn indexed(index: usize, name: &str) -> String {
+    format!(
+        "#{} · {}",
+        index + 1,
+        ccr_checkin::services::checkin_service::redact_provider_feedback(name)
+    )
+}
+
 impl CheckinView {
     pub(in crate::features::checkin) fn records_panel(
         &self,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let mut panel = div().flex().flex_col().gap(px(theme::CONTROL_GAP));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(theme::CONTROL_GAP));
         if matches!(self.snapshot, Some(CheckinSnapshot::NoDatabase)) {
             return panel
                 .child(note(
@@ -40,6 +53,7 @@ impl CheckinView {
             ),
             ("failed", Some("failed"), "Failed", "失败"),
             ("skipped", Some("skipped"), "Skipped", "跳过"),
+            ("unknown", Some("unknown"), "Unconfirmed", "待确认"),
         ] {
             status = status.child(badge::filter_chip(
                 Button::new(format!("checkin-filter-{id}"))
@@ -55,8 +69,8 @@ impl CheckinView {
             ));
         }
         let keyword = record_search_hint(cx);
-        let mut tools = div().flex().flex_wrap().items_center().gap(px(6.)).child(
-            div().w(px(230.)).child(
+        let mut tools = div().flex().flex_wrap().items_center().gap(px(8.)).child(
+            div().w(px(232.)).child(
                 Input::new(&self.history.keyword)
                     .id("checkin-record-keyword")
                     .aria_label(keyword),
@@ -67,20 +81,35 @@ impl CheckinView {
             (Pick::Account, "account", "All accounts", "全部账户"),
         ] {
             let name = match kind {
-                Pick::Account => filter
-                    .account
-                    .as_ref()
-                    .and_then(|id| self.rows().iter().find(|r| &r.id == id).map(|r| &r.name)),
+                Pick::Account => filter.account.as_ref().and_then(|id| {
+                    self.rows()
+                        .iter()
+                        .enumerate()
+                        .find(|(_, r)| &r.id == id)
+                        .map(|(i, r)| indexed(i, &r.name))
+                }),
                 Pick::Provider => self.data().and_then(|d| {
                     d.providers
                         .iter()
-                        .find(|r| Some(&r.id) == filter.provider.as_ref())
-                        .map(|r| &r.name)
+                        .enumerate()
+                        .find(|(_, r)| Some(&r.id) == filter.provider.as_ref())
+                        .map(|(i, r)| indexed(i, &r.name))
                 }),
             };
             tools = tools.child(semantics::ghost_button(
                 Button::new(format!("checkin-record-choose-{id}"))
-                    .label(name.cloned().unwrap_or_else(|| text(cx, en, zh).into()))
+                    .label(name.unwrap_or_else(|| {
+                        match kind {
+                            Pick::Account if filter.account.is_some() => {
+                                text(cx, "Missing account", "账户已删除")
+                            }
+                            Pick::Provider if filter.provider.is_some() => {
+                                text(cx, "Missing provider", "提供商已删除")
+                            }
+                            _ => text(cx, en, zh),
+                        }
+                        .into()
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.history.picker = if this.history.picker == Some(kind) {
                             None
@@ -98,11 +127,34 @@ impl CheckinView {
             Button::new("checkin-record-clear")
                 .label(text(cx, "Clear filters", "清除筛选"))
                 .on_click(cx.listener(|this, _, w, cx| this.clear_record_filters(w, cx))),
-            !filter.filtered(),
+            !filter.filtered() && !self.history.invalid_dates,
             false,
             cx,
         ));
-        panel = panel.child(tools).child(status);
+        let mut dates = div().flex().flex_wrap().items_center().gap(px(8.));
+        for (id, label, input) in [
+            (
+                "from",
+                text(cx, "From (local)", "本机起始日"),
+                &self.history.dates[0],
+            ),
+            (
+                "through",
+                text(cx, "Through (local)", "本机截止日"),
+                &self.history.dates[1],
+            ),
+        ] {
+            dates = dates.child(
+                div().flex().gap(px(4.)).items_center().child(label).child(
+                    div().w(px(152.)).child(
+                        Input::new(input)
+                            .id(format!("checkin-record-{id}"))
+                            .aria_label(label),
+                    ),
+                ),
+            );
+        }
+        panel = panel.child(tools).child(dates).child(status);
         if let (Some(kind), Some(data)) = (self.history.picker, self.data()) {
             let mut choices = div().flex().flex_wrap().gap(px(4.));
             let (all, items): (_, Vec<_>) = match kind {
@@ -125,7 +177,11 @@ impl CheckinView {
             {
                 choices = choices.child(semantics::ghost_button(
                     Button::new(format!("checkin-record-option-{index}"))
-                        .label(label.to_owned())
+                        .label(if index == 0 {
+                            label.to_owned()
+                        } else {
+                            indexed(index - 1, label)
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let filter = &mut this.history.filter;
                             match kind {
@@ -142,6 +198,18 @@ impl CheckinView {
                 ));
             }
             panel = panel.child(choices);
+        }
+        if self.history.invalid_dates {
+            return panel
+                .child(operations::warning(
+                    "checkin-record-date-error",
+                    text(
+                        cx,
+                        "Use YYYY-MM-DD. The start date must not be after the end date.",
+                        "请按 YYYY-MM-DD 输入日期，起始日不能晚于截止日。",
+                    ),
+                ))
+                .into_any_element();
         }
         let page = match self
             .history
@@ -166,16 +234,19 @@ impl CheckinView {
                     .into_any_element();
             }
         };
-        let pending = page.enabled - page.checked - page.failed;
+        if self.history.navigation_failed {
+            panel = panel.child(self.history_error(cx));
+        }
+        let pending = page.enabled - page.checked - page.failed - page.unknown - page.skipped;
         let today = if is_chinese(cx) {
             format!(
-                "今日 · 启用账户 {} · 已签到 {} · 待签到 {pending} · 失败 {}",
-                page.enabled, page.checked, page.failed
+                "今日 · 全部启用账户 {} · 已签到 {} · 待签到 {pending} · 失败 {} · 待确认 {} · 跳过 {}",
+                page.enabled, page.checked, page.failed, page.unknown, page.skipped
             )
         } else {
             format!(
-                "Today · {} enabled · {} checked in · {pending} pending · {} failed",
-                page.enabled, page.checked, page.failed
+                "Today · All {} enabled accounts · {} checked in · {pending} pending · {} failed · {} unconfirmed · {} skipped",
+                page.enabled, page.checked, page.failed, page.unknown, page.skipped
             )
         };
         panel = panel.child(note("checkin-today-summary", today));
@@ -183,7 +254,11 @@ impl CheckinView {
             let (id, label) = if filter.filtered() && page.has_records {
                 (
                     "checkin-record-no-match",
-                    text(cx, "No matching records.", "没有匹配的签到记录。"),
+                    text(
+                        cx,
+                        "Matching records: 0 · Clear filters to see all records.",
+                        "匹配记录 0 条，清除筛选可查看全部记录。",
+                    ),
                 )
             } else {
                 (
@@ -231,58 +306,134 @@ impl CheckinView {
             ));
         }
         panel = panel.child(pages);
-        for row in &page.rows {
-            panel = panel.child(self.record_row(row, cx));
-        }
-        panel.into_any_element()
+        panel
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
+                    .rounded(px(theme::INPUT_RADIUS))
+                    .children(page.rows.iter().map(|row| self.record_row(row, cx))),
+            )
+            .into_any_element()
     }
 
     fn record_row(&self, row: &HistoryRecord, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (icon, status) = match row.status {
+            Some(CheckinStatus::Success) => (IconName::Check, text(cx, "Succeeded", "成功")),
+            Some(CheckinStatus::AlreadyCheckedIn) => {
+                (IconName::Check, text(cx, "Already checked in", "今日已签"))
+            }
+            Some(CheckinStatus::Skipped) => (IconName::Info, text(cx, "Skipped", "跳过")),
+            Some(CheckinStatus::Failed) => (IconName::TriangleAlert, text(cx, "Failed", "失败")),
+            None => (
+                IconName::Info,
+                text(
+                    cx,
+                    "Unconfirmed · Verify before retrying",
+                    "待确认，请先核实再重试",
+                ),
+            ),
+        };
+        let account = row
+            .account
+            .as_deref()
+            .unwrap_or(text(cx, "Former account", "原账户"));
+        let account = self
+            .rows()
+            .iter()
+            .position(|a| {
+                a.id == row.account_id
+                    && row.target.as_ref().is_some_and(|t| t.created == a.created)
+            })
+            .map_or_else(|| account.to_owned(), |index| indexed(index, account));
         let title = format!(
-            "{} · {} · {} · {}",
-            row.account.as_deref().unwrap_or(&row.account_id),
+            "{} · {account} · {} · {status}",
+            row.at,
             row.provider
                 .as_deref()
                 .unwrap_or(text(cx, "Unknown provider", "未知提供商")),
-            operations::status(cx, row.status),
-            row.at
         );
         let mut result = div()
             .flex()
             .flex_col()
-            .gap(px(3.))
+            .gap(px(4.))
             .border_b_1()
             .border_color(cx.theme().border)
-            .py(px(6.))
-            .child(note(format!("checkin-record-row-{}", row.id), title));
+            .py(px(8.))
+            .px(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .items_start()
+                    .child(Icon::new(icon).size(px(theme::NAV_ICON_SIZE)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(note(format!("checkin-record-row-{}", row.id), title)),
+                    ),
+            );
         let mut fields = Vec::new();
         for (label, value) in [
             (text(cx, "Reward", "奖励"), row.reward.as_ref()),
             (text(cx, "Before", "签到前余额"), row.before.as_ref()),
             (text(cx, "After", "签到后余额"), row.after.as_ref()),
-            (text(cx, "Message", "原因"), row.reason.as_ref()),
-            (text(cx, "Code", "错误码"), row.error_code.as_ref()),
         ] {
             if let Some(v) = value {
                 fields.push(format!("{label} {v}"));
             }
         }
         if !fields.is_empty() {
-            result = result.child(note(
-                format!("checkin-record-fields-{}", row.id),
-                fields.join(" · "),
-            ));
+            result = result.child(
+                div()
+                    .text_right()
+                    .font_features(theme::tabular_figures())
+                    .child(note(
+                        format!("checkin-record-amounts-{}", row.id),
+                        fields.join(" · "),
+                    )),
+            );
         }
-        if row.account.is_some() {
-            let mut actions = div().flex().flex_wrap().gap(px(6.));
+        let mut reason = Vec::new();
+        for (label, value) in [
+            (text(cx, "Reason", "原因"), row.reason.as_ref()),
+            (text(cx, "Code", "错误码"), row.error_code.as_ref()),
+        ] {
+            if let Some(value) = value {
+                reason.push(format!("{label} {value}"));
+            }
+        }
+        if !reason.is_empty()
+            && let Some(focus) = self.history.reasons.get(&row.id)
+        {
+            let label = reason.join(" · ");
+            result = result.child(
+                div()
+                    .id(format!("checkin-record-fields-{}", row.id))
+                    .test_support()
+                    .track_focus(focus)
+                    .tab_stop(true)
+                    .role(gpui_kit::Role::Label)
+                    .aria_label(label.clone())
+                    .min_w_0()
+                    .border_2()
+                    .border_color(gpui_kit::transparent_black())
+                    .focus_visible(|style| style.border_color(cx.theme().ring))
+                    .child(label),
+            );
+        }
+        if let Some(target) = &row.target {
+            let mut actions = div().flex().flex_wrap().gap(px(8.));
             for repair in [false, true] {
                 if repair && !row.needs_credentials() {
                     continue;
                 }
-                let account = row.account_id.clone();
+                let target = target.clone();
+                let id = row.id.clone();
                 let kind = if repair { "repair" } else { "detail" };
                 let key = format!("checkin-record-{kind}-{}", row.id);
-                let origin = key.clone();
                 actions = actions.child(
                     self.origin_control(
                         &key,
@@ -294,13 +445,9 @@ impl CheckinView {
                                     text(cx, "Account details", "账户详情")
                                 })
                                 .on_click(cx.listener(move |this, _, w, cx| {
-                                    if repair {
-                                        this.open_account_credentials(&account, &origin, w, cx)
-                                    } else {
-                                        this.open_account_detail(&account, &origin, cx)
-                                    }
+                                    this.follow_record(target.clone(), id.clone(), repair, w, cx)
                                 })),
-                            repair && self.operation.busy,
+                            self.history.navigation.is_some() || repair && self.operation.busy,
                             false,
                             cx,
                         ),
@@ -308,6 +455,26 @@ impl CheckinView {
                 );
             }
             result = result.child(actions);
+        } else {
+            let key = format!("checkin-record-unavailable-{}", row.id);
+            let label = text(
+                cx,
+                "The original account or provider was deleted or replaced.",
+                "原账户或提供商已删除或被替换，无法打开。",
+            );
+            result = result.child(
+                self.origin_control(
+                    &key,
+                    div()
+                        .id(key.clone())
+                        .test_support()
+                        .focusable()
+                        .tab_stop(true)
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(label)
+                        .child(label),
+                ),
+            );
         }
         result
     }

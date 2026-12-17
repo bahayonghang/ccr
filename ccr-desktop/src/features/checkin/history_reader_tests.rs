@@ -2,6 +2,58 @@ use super::*;
 use crate::runtime::checkin::history::RecordQuery;
 
 #[test]
+fn records_filter_unknown_attempts_without_searching_secrets() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO checkin_records (id, account_id, status, message, error_code, reward, checked_in_at) VALUES
+        ('a','measured','indeterminate','recheck session=hidden-message','session=hidden-code','session=hidden-reward','2025-04-03T16:00:00Z'),
+        ('b','measured','failed','recheck','result_unknown',NULL,'2025-04-03T16:00:00Z'),
+        ('c','measured','failed','expired','cookie_expired',NULL,'2025-04-03T16:00:00Z');",
+    ).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let service = services(&owner, root.path());
+    let mut q = RecordQuery {
+        status: Some("unknown".into()),
+        ..Default::default()
+    };
+    let page = service.checkin_records(&q).unwrap().unwrap();
+    assert_eq!(page.total, 2);
+    assert!(page.rows.iter().all(|row| !row.needs_credentials()));
+    assert!(!format!("{page:?}").contains("hidden-"));
+    q.status = Some("failed".into());
+    assert_eq!(service.checkin_records(&q).unwrap().unwrap().total, 1);
+    q.status = None;
+    for (keyword, count) in [("hidden-message", 0), ("%", 0), ("RECHECK", 2)] {
+        q.keyword = keyword.into();
+        assert_eq!(service.checkin_records(&q).unwrap().unwrap().total, count);
+    }
+    owner.shutdown();
+}
+
+#[test]
+fn today_does_not_count_an_uncertain_submission_as_a_failure() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "INSERT INTO checkin_records(id,account_id,status,message,error_code,checked_in_at)
+        VALUES('unknown','measured','failed','Check first','result_unknown',?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let page = services(&owner, root.path())
+        .checkin_records(&RecordQuery::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!((page.enabled, page.checked, page.failed), (2, 0, 0));
+    assert_eq!(page.unknown, 1);
+    owner.shutdown();
+}
+
+#[test]
 fn read_history_without_storage_never_creates_it() {
     let root = tempfile::tempdir().unwrap();
     let owner = RuntimeOwner::new().unwrap();
@@ -127,6 +179,7 @@ fn filtered_records_retain_saved_fields_and_enabled_today_counts() {
         status: Some("success".into()),
         keyword: "fixture provider".into(),
         page: 7,
+        ..Default::default()
     };
     let page = s.checkin_records(&q).unwrap().unwrap();
     assert_eq!(

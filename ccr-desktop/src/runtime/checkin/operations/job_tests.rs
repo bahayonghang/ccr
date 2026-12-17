@@ -439,6 +439,7 @@ fn selected_balance_limit_counts_only_eligible_existing_accounts() {
     for i in 0..1001 {
         let id = i.to_string();
         data.accounts.push(CheckinAccountRow {
+            created: Default::default(),
             id: id.clone(),
             name: id,
             provider_id: "p".into(),

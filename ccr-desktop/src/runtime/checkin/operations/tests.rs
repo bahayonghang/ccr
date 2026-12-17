@@ -489,7 +489,7 @@ fn real_loopback_checkin_and_balance_use_captured_database_and_crypto() {
             .unwrap()
             .rows[0]
             .status,
-        CheckinStatus::Success
+        Some(CheckinStatus::Success)
     );
     runtime.shutdown();
 }
