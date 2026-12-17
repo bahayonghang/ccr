@@ -148,16 +148,15 @@ unsafe extern "system" fn callback(
             return LRESULT(0);
         }
         // 仅隐藏期间验证图标，不驱动页面重绘。恢复失败时继续保留计时器。
-        if msg == route.taskbar_created
+        let lost = msg == route.taskbar_created
             || (msg == WM_TIMER
                 && wp.0 == TRAY_ID
-                && !unsafe { Shell_NotifyIconW(NIM_MODIFY, &identity(hwnd)) }.as_bool())
+                && !unsafe { Shell_NotifyIconW(NIM_MODIFY, &identity(hwnd)) }.as_bool());
+        if lost
+            && route.events.send(Event::Lost).is_err()
+            && !unsafe { IsWindowVisible(hwnd) }.as_bool()
         {
-            if route.events.send(Event::Lost).is_err()
-                && !unsafe { IsWindowVisible(hwnd) }.as_bool()
-            {
-                show(hwnd);
-            }
+            show(hwnd);
         }
         if msg == WM_NCDESTROY {
             ROUTES.with(|routes| routes.borrow_mut().remove(&(hwnd.0 as isize)));
