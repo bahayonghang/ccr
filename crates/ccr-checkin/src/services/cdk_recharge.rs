@@ -25,6 +25,13 @@ pub async fn execute(
             let provider = ProviderManager::with_db(db)
                 .get(&account.provider_id)
                 .map_err(|e| format!("Provider not found: {e}"))?;
+            if !provider.enabled
+                || !crate::protocol::ProviderCapabilities::inspect(&provider)
+                    .cdk
+                    .available()
+            {
+                return Err("CDK recharge unavailable for this site".into());
+            }
             let config = resolve_builtin_for_provider(&provider)
                 .and_then(|p| p.cdk_config)
                 .ok_or_else(|| {

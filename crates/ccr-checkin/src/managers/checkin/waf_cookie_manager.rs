@@ -108,7 +108,7 @@ impl WafCookieManager {
         if base_url.is_empty() {
             return Self::policy_for_builtin_id(provider_id);
         }
-        let address = super::builtin_providers::normalized_base_url(base_url)?;
+        let address = crate::protocol::normalized_address(base_url)?;
         get_providers_catalog().providers.iter().find_map(|entry| {
             let config = entry.checkin.as_ref()?;
             (super::builtin_providers::normalized_base_url(&config.base_url)? == address)

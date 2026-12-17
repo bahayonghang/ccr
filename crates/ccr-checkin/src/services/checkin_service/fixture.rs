@@ -31,6 +31,9 @@ impl CheckinService {
             &provider.balance_path,
             &provider.user_info_path,
         ] {
+            if path.is_empty() {
+                continue;
+            }
             let target = Url::parse(&format!(
                 "{}{path}",
                 provider.base_url.trim_end_matches('/')

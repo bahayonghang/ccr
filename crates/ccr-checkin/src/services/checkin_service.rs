@@ -652,15 +652,13 @@ fn evaluate_skip_reason(
         ));
     }
 
-    // 内置站标记为不支持签到（balance_only 等），或自定义站清空了签到路径
-    let builtin_unsupported =
-        crate::managers::checkin::builtin_providers::resolve_builtin_for_provider(provider)
-            .map(|bp| !bp.supports_checkin)
-            .unwrap_or(false);
-    if builtin_unsupported || provider.checkin_path.trim().is_empty() {
+    if !crate::protocol::ProviderCapabilities::inspect(provider)
+        .checkin
+        .available()
+    {
         return Some((
             "provider_unsupported".to_string(),
-            "该站点不支持签到（仅余额查询），跳过".to_string(),
+            "该站点不支持签到或协议需要核对，已跳过".to_string(),
         ));
     }
 
@@ -1172,6 +1170,12 @@ impl CheckinService {
         credentials: &CookieCredentials,
         account_name: &str,
     ) -> Option<UserInfoProbe> {
+        if !crate::protocol::ProviderCapabilities::inspect(provider)
+            .identity
+            .available()
+        {
+            return None;
+        }
         let url = format!(
             "{}{}",
             provider.base_url.trim_end_matches('/'),
@@ -1376,6 +1380,15 @@ impl CheckinService {
             .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
 
         let provider = self.provider(&account.provider_id)?;
+        if !provider.enabled
+            || !crate::protocol::ProviderCapabilities::inspect(&provider)
+                .balance
+                .available()
+        {
+            return Err(CheckinServiceError::Provider(
+                "Balance query unavailable".into(),
+            ));
+        }
 
         let cookies_json = crypto
             .decrypt(&account.cookies_json_encrypted)
@@ -1781,6 +1794,15 @@ impl CheckinService {
             .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
 
         let provider = self.provider(&account.provider_id)?;
+        if !provider.enabled
+            || !crate::protocol::ProviderCapabilities::inspect(&provider)
+                .identity
+                .available()
+        {
+            return Err(CheckinServiceError::Provider(
+                "Identity test unavailable".into(),
+            ));
+        }
 
         let cookies_json = crypto
             .decrypt(&account.cookies_json_encrypted)
@@ -1832,6 +1854,15 @@ impl CheckinService {
 
         let provider = self.provider(&account.provider_id)?;
 
+        if !provider.enabled
+            || !crate::protocol::ProviderCapabilities::inspect(&provider)
+                .identity
+                .available()
+        {
+            return Err(CheckinServiceError::Provider(
+                "Verification unavailable".into(),
+            ));
+        }
         let cached_waf_cookies = self.get_cached_waf_cookies(&provider.id)?;
         if cached_waf_cookies
             .as_ref()
@@ -2958,11 +2989,31 @@ mod tests {
             evaluate_skip_reason(&skip_test_account(true), &skip_test_provider(None)).is_none()
         );
 
-        // 支持签到的内置站 → 不跳过
+        // 声明有已知异常且目录没有 POST 路径，不能用默认路径试探。
+        let agent = crate::builtin_providers::get_builtin_provider_by_id("builtin-agentrouter")
+            .unwrap()
+            .to_checkin_provider();
+        assert_eq!(
+            evaluate_skip_reason(&skip_test_account(true), &agent)
+                .unwrap()
+                .0,
+            "provider_unsupported"
+        );
+        // 旧内置标识与实际地址冲突，禁止发送旧凭据。
         assert!(
             evaluate_skip_reason(
                 &skip_test_account(true),
                 &skip_test_provider(Some("builtin-anyrouter"))
+            )
+            .is_some()
+        );
+        // 支持签到的内置站 → 不跳过
+        assert!(
+            evaluate_skip_reason(
+                &skip_test_account(true),
+                &crate::builtin_providers::get_builtin_provider_by_id("builtin-anyrouter")
+                    .unwrap()
+                    .to_checkin_provider()
             )
             .is_none()
         );
