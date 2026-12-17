@@ -50,6 +50,7 @@ pub enum ExtendedReport {
     Deleted {
         completed: Vec<String>,
         failed: Vec<String>,
+        skipped: Vec<String>,
     },
     WafSaved,
     Exported {
@@ -107,7 +108,8 @@ pub(super) async fn execute_extended(
             }
             let mut completed = Vec::new();
             let mut failed = Vec::new();
-            for id in ids {
+            let mut remaining = ids.into_iter();
+            while let Some(id) = remaining.next() {
                 let label = accounts
                     .get(&id)
                     .ok()
@@ -115,11 +117,24 @@ pub(super) async fn execute_extended(
                     .unwrap_or_else(|| redact_log_text(&id));
                 match accounts.delete(&id) {
                     Ok(()) => completed.push(label),
-                    Err(AccountError::Compatibility(error)) => return Err(error.into()),
+                    Err(AccountError::Compatibility(error)) => {
+                        // 前面的账户已逐条提交。余下条目使用已选 ID，避免继续查询新版账户字段。
+                        failed.push(label);
+                        owner.retain_extended(ExtendedReport::Deleted {
+                            completed,
+                            failed,
+                            skipped: remaining.map(|id| redact_log_text(&id)).collect(),
+                        })?;
+                        return Err(error.into());
+                    }
                     Err(_) => failed.push(label),
                 }
             }
-            Ok(ExtendedReport::Deleted { completed, failed })
+            Ok(ExtendedReport::Deleted {
+                completed,
+                failed,
+                skipped: Vec::new(),
+            })
         }
         ExtendedCommand::WafSave { provider, cookies } => {
             let entry = storage.provider_for_write(&provider)?;

@@ -291,6 +291,81 @@ async fn checkin_page_shows_stored_rows_and_hides_secrets(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn batch_delete_retains_receipts_after_a_database_version_change(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let mut last = CheckinAccount::new(
+        "provider-1".into(),
+        "Third account".into(),
+        "fixture".into(),
+        "fixture".into(),
+    );
+    last.id = "z-last".into();
+    checkin_repo::insert_account(&conn, &last).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER advance_schema AFTER DELETE ON checkin_accounts
+         BEGIN INSERT INTO migrations(version,name,applied_at) VALUES(999,'future','2026-01-01'); END;",
+    ).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open_size(cx, &owner, root.path(), 1280., 1200.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |window| {
+        window.try_find("checkin-account-2").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        for id in [
+            "checkin-tools-open",
+            "checkin-select-0",
+            "checkin-select-1",
+            "checkin-select-2",
+            "checkin-batch-delete",
+            "checkin-tools-confirm",
+        ] {
+            window.render_frame(cx);
+            window.click(id, cx);
+        }
+    })
+    .unwrap();
+    wait(cx, handle, |window| {
+        let report = labels(window);
+        report.contains("Incompatible local database") && report.contains("Retry local read")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let receipt = labels(window);
+        assert!(
+            receipt.contains("Deleted · Desk account · measured"),
+            "{receipt}"
+        );
+        assert!(
+            receipt.contains("Failed · Unmeasured account · unmeasured"),
+            "{receipt}"
+        );
+        assert!(receipt.contains("Not attempted · z-last"), "{receipt}");
+        window.click("checkin-tools-close", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("checkin-tools-close").is_none());
+        assert!(window.try_find("checkin-tools-result").is_some());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+    let saved: String = conn
+        .query_row(
+            "SELECT group_concat(id) FROM (SELECT id FROM checkin_accounts ORDER BY id)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, "unmeasured,z-last");
+}
+
+#[gpui_kit::test]
 fn account_tools_native_selection_cancel_and_batch_delete(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();

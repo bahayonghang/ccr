@@ -256,6 +256,14 @@ impl CheckinOperations {
         *cache = Some(storage.clone());
         Ok(storage)
     }
+    fn retain_extended(&self, report: ExtendedReport) -> Result<(), OperationError> {
+        self.state
+            .lock()
+            .map_err(|_| OperationError::Storage)?
+            .extended = Some(Arc::new(report));
+        Ok(())
+    }
+
     fn run_operation(
         &self,
         source: &ConfigSource,
@@ -265,10 +273,7 @@ impl CheckinOperations {
             let outcome = self
                 .commit_transfer(source, &session, overwrite)
                 .and_then(|report| {
-                    self.state
-                        .lock()
-                        .map_err(|_| OperationError::Storage)?
-                        .extended = Some(Arc::new(report));
+                    self.retain_extended(report)?;
                     Ok(Outcome::Extended)
                 });
             return (outcome, None);
@@ -633,11 +638,7 @@ async fn execute(
         }
         Operation::Extended(command) => {
             let result = extended::execute_extended(storage, source, owner, command).await?;
-            owner
-                .state
-                .lock()
-                .map_err(|_| OperationError::Storage)?
-                .extended = Some(Arc::new(result));
+            owner.retain_extended(result)?;
             Outcome::Extended
         }
         Operation::AddBuiltin(id) => {

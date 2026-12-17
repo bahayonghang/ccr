@@ -398,6 +398,12 @@ impl CheckinView {
                 }
                 CheckinTab::Transfer => {}
             }
+        } else if matches!(
+            self.operation.extended.as_deref(),
+            Some(crate::runtime::checkin::ExtendedReport::Deleted { .. })
+        ) {
+            // 重读失败时，关闭工具或返回页面仍能核对已经提交的删除。
+            body = body.child(self.render_operation_result(cx));
         }
         self.restore_control(window, cx);
         page = page.child(body);

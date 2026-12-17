@@ -396,16 +396,24 @@ impl CheckinView {
         }
         if locked {
             section=section.child(text(cx,"Operation running. You may leave this page; it will retain the result. Active provider calls cannot be cancelled.","操作正在运行。离开此页仍会保留结果；进行中的提供商请求无法取消。"));
-        } else if let Some(ExtendedReport::Deleted { completed, failed }) =
-            self.operation.extended.as_deref()
+        } else if let Some(ExtendedReport::Deleted {
+            completed,
+            failed,
+            skipped,
+        }) = self.operation.extended.as_deref()
         {
-            let summary = format!(
+            let mut summary = format!(
                 "{}: {}; {}: {}",
                 text(cx, "Deleted", "已删除"),
                 completed.len(),
                 text(cx, "Failed", "失败"),
                 failed.len()
             );
+            let not_attempted = text(cx, "Not attempted", "未尝试");
+            if let Some(Err(value)) = self.operation.result {
+                section = section.child(warning("checkin-operation-status", error(cx, value)));
+                summary = format!("{summary}; {not_attempted}: {}", skipped.len());
+            }
             let mut report = div()
                 .id("checkin-tools-result")
                 .test_support()
@@ -417,6 +425,7 @@ impl CheckinView {
             for (items, verb) in [
                 (completed, text(cx, "Deleted", "已删除")),
                 (failed, text(cx, "Failed", "失败")),
+                (skipped, not_attempted),
             ] {
                 for account in items {
                     let line = format!("{verb} · {account}");
