@@ -23,6 +23,14 @@ pub struct Permit {
 }
 
 impl Permit {
+    /// Manual advancement and automatic dispatch share one attempt budget.
+    pub fn same_attempt(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.identity == other.identity
+            && self.revision == other.revision
+            && self.day == other.day
+    }
+
     pub fn refresh_balance(&self) -> bool {
         self.refresh_balance
     }
@@ -64,6 +72,7 @@ impl Permit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exclusion {
+    Unrecorded,
     GlobalOff,
     AccountOff,
     Status(AccountDay),
@@ -119,6 +128,7 @@ pub struct ScheduledAttempt {
     pub at: DateTime<Utc>,
     pub result: AccountDay,
     pub already: bool,
+    pub reason: Option<&'static str>,
 }
 
 /// Preferences and day evidence from the same local snapshot.
@@ -128,6 +138,7 @@ pub struct Preview<T: TimeZone = Local> {
     pub now: DateTime<T>,
     pub recent: Vec<ScheduledAttempt>,
     days: BTreeMap<String, Day>,
+    unrecorded: BTreeSet<String>,
 }
 
 impl<T: TimeZone> PartialEq for Preview<T> {
@@ -136,6 +147,7 @@ impl<T: TimeZone> PartialEq for Preview<T> {
             && self.now == other.now
             && self.now.offset().fix() == other.now.offset().fix()
             && self.days == other.days
+            && self.unrecorded == other.unrecorded
             && self.recent == other.recent
     }
 }
@@ -147,6 +159,7 @@ impl<T: TimeZone> Preview<T> {
             now,
             book: Book::default(),
             days: BTreeMap::new(),
+            unrecorded: BTreeSet::new(),
             recent: Vec::new(),
         }
     }
@@ -205,6 +218,25 @@ impl<T: TimeZone> Preview<T> {
                     at: row.checked_at,
                     result: AccountDay::from_attempt(status, row.error.as_deref()),
                     already: status == AttemptStatus::AlreadyCheckedIn,
+                    // 流水可来自旧客户端，仅展示已知分类，禁止原样透传任意错误字符串。
+                    reason: [
+                        repo::schedule::REFRESH_FAILED,
+                        "temporary",
+                        "api_error",
+                        "cookie_expired",
+                        "cf_blocked",
+                        "waf_blocked",
+                        "result_unknown",
+                        "provider_error",
+                        "account_error",
+                        "crypto_error",
+                        "network_error",
+                        "provider_unsupported",
+                        "provider_disabled",
+                        "account_disabled",
+                    ]
+                    .into_iter()
+                    .find(|code| row.error.as_deref() == Some(*code)),
                 }
             })
             .collect();
@@ -213,12 +245,38 @@ impl<T: TimeZone> Preview<T> {
             now,
             days,
             recent,
+            unrecorded: BTreeSet::new(),
         })
     }
 
+    /// An unchanged permit after execution has no matching result in storage.
+    pub fn exclude_unrecorded(&mut self, dispatched: &mut HashMap<String, Permit>) {
+        dispatched.retain(|id, permit| {
+            self.days.get(id) == Some(&permit.day)
+                && self.book.revision.as_ref() == Some(&permit.revision)
+                && self
+                    .book
+                    .targets
+                    .get(id)
+                    .is_some_and(|t| t.version.identity == permit.identity)
+        });
+        self.unrecorded = dispatched.keys().cloned().collect();
+    }
+
+    pub fn unrecorded_count(&self) -> usize {
+        self.unrecorded.len()
+    }
+
     pub fn edited(&self, edit: &Edit) -> Result<Self, AccountError> {
+        let book = self.book.edited(edit)?;
+        let unrecorded = if book.stored == self.book.stored {
+            self.unrecorded.clone()
+        } else {
+            BTreeSet::new()
+        };
         Ok(Self {
-            book: self.book.edited(edit)?,
+            book,
+            unrecorded,
             ..self.clone()
         })
     }
@@ -252,6 +310,9 @@ impl<T: TimeZone> Preview<T> {
     /// Keep an overdue slot intact when today's catch-up policy permits it.
     pub fn slot(&self, id: &str) -> Result<DateTime<Utc>, Exclusion> {
         let day = self.days.get(id).ok_or(Exclusion::NoSlot)?;
+        if self.unrecorded.contains(id) {
+            return Err(Exclusion::Unrecorded);
+        }
         if let Some(blocked) = day.blocked {
             return Err(Exclusion::Status(blocked));
         }

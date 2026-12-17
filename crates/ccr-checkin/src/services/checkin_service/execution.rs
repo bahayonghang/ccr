@@ -135,7 +135,7 @@ impl CheckinService {
         on_submission: impl FnOnce(),
         balance_identity: &mut BalanceIdentity,
     ) -> Result<CheckinExecutionResult> {
-        balance_identity.0 = None;
+        *balance_identity = BalanceIdentity::default();
         let (account, provider) = self.request_target(account_id)?;
         let accounts = AccountManager::with_db(&self.checkin_dir, self.db.clone());
         let identity = AccountIdentity::capture(&account, Some(&provider));
@@ -261,7 +261,7 @@ impl CheckinService {
                 return Ok(receipt(failed));
             }
         };
-        balance_identity.0 = probe.as_ref().and_then(|p| p.site_user.clone());
+        balance_identity.user = probe.as_ref().and_then(|p| p.site_user.clone());
         let confirms = |p: &UserInfoProbe, pending: &CheckinRecord| {
             p.checked_in_today == Some(true)
                 && (credentials.has_api_user()
@@ -283,6 +283,9 @@ impl CheckinService {
                     return Ok(receipt(pending));
                 }
                 return Err(error);
+            }
+            if self.schedule.is_some() {
+                balance_identity.completion = Some(record.clone());
             }
             return Ok(receipt(record));
         }
@@ -388,6 +391,14 @@ impl CheckinService {
         record.balance_before = probe.as_ref().and_then(probe_remaining_usd);
         if save(&record, true).is_err() {
             return Ok(receipt(pending));
+        }
+        if self.schedule.is_some()
+            && matches!(
+                record.status,
+                CheckinStatus::Success | CheckinStatus::AlreadyCheckedIn
+            )
+        {
+            balance_identity.completion = Some(record.clone());
         }
         Ok(receipt(record))
     }

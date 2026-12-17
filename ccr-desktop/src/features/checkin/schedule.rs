@@ -124,6 +124,11 @@ fn identity(row: &CheckinAccountRow, cx: &App) -> String {
 
 fn exclusion(cx: &App, why: Exclusion) -> (IconName, &'static str) {
     let reason = match why {
+        Exclusion::Unrecorded => text(
+            cx,
+            "No result saved. Automatic retry paused.",
+            "结果未保存，已暂停自动重试。",
+        ),
         Exclusion::Status(day) => return (status::icon(day), status::label(day, cx)),
         Exclusion::GlobalOff => text(cx, "Global off", "全局关闭"),
         Exclusion::AccountOff => text(cx, "Account off", "账户关闭"),
@@ -225,9 +230,11 @@ impl CheckinView {
             None,
             cx,
         ));
+        let paused = global.enabled && self.operation.schedule_paused && !editing;
         let mut slots = Vec::new();
         for (index, row) in self.rows().iter().enumerate() {
             let (icon, reason) = match plan.slot(&row.id) {
+                Ok(_) if paused => (IconName::Info, text(cx, "Paused", "已暂停").into()),
                 Ok(at) => {
                     slots.push(at);
                     (IconName::Info, timing(cx, plan.now, at))
@@ -272,7 +279,6 @@ impl CheckinView {
                 "尚无账户，可在总览添加。",
             ));
         }
-        let paused = global.enabled && self.operation.schedule_paused && !editing;
         let state = if paused {
             text(
                 cx,
@@ -299,15 +305,22 @@ impl CheckinView {
         } else {
             next
         };
-        let summary = format!(
+        let mut summary = format!(
             "{state} · {} {} · {} {next} · {} {last} · {} {}",
             slots.len(),
             text(cx, "participating", "个账户参与"),
             text(cx, "Next", "下次计划"),
-            text(cx, "Last", "上次结果"),
+            text(cx, "Last saved", "上次保存的结果"),
             text(cx, "As of", "读取于"),
             plan.now.format("%H:%M %:z")
         );
+        if plan.unrecorded_count() > 0 {
+            summary.push_str(&format!(
+                " · {} {}",
+                plan.unrecorded_count(),
+                text(cx, "without a saved result", "个账户结果未保存")
+            ));
+        }
         let wide = window.viewport_size().width >= px(1150.);
         let columns = if wide {
             div()

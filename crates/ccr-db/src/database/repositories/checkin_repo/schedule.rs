@@ -3,6 +3,41 @@ use rusqlite::{Connection, Result, Transaction};
 
 /// Namespace the random nonce before binding it to a provider submission.
 pub const ATTEMPT_PREFIX: &str = "auto-v1-";
+pub const REFRESH_FAILED: &str = "balance_refresh_failed";
+
+/// Attach a follow-up failure to its exact scheduled completion, preserving its result.
+pub fn mark_refresh_failed(tx: &Transaction<'_>, row: &super::CheckinRecord) -> Result<()> {
+    if !row.id.starts_with(ATTEMPT_PREFIX)
+        || !matches!(
+            row.status,
+            super::CheckinStatus::Success | super::CheckinStatus::AlreadyCheckedIn
+        )
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let at = row.checked_in_at.to_rfc3339();
+    let key = (
+        &row.id,
+        &row.account_id,
+        &at,
+        super::status_text(row.status),
+        REFRESH_FAILED,
+    );
+    if tx.execute(
+        "UPDATE checkin_records SET error_code=?5
+        WHERE id=?1 AND account_id=?2 AND checked_in_at=?3 AND status=?4 AND error_code IS NULL",
+        key,
+    )? != 1
+    {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    tx.query_row(
+        "SELECT 1 FROM checkin_records
+        WHERE id=?1 AND account_id=?2 AND checked_in_at=?3 AND status=?4 AND error_code=?5",
+        key,
+        |_| Ok(()),
+    )
+}
 
 /// Latest scheduled attempts for existing identities, without provider messages or secrets.
 pub fn recent(
@@ -76,6 +111,27 @@ pub fn save(tx: &Transaction<'_>, policy: &str) -> Result<()> {
         return Err(rusqlite::Error::InvalidQuery);
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn follow_up_marker_is_limited_to_the_original_automatic_completion() -> Result<()> {
+    let mut conn = Connection::open_in_memory()?;
+    conn.execute_batch("PRAGMA foreign_keys=OFF")?;
+    conn.execute_batch(crate::database::schema::CREATE_TABLES_SQL)?;
+    let mut row = super::CheckinRecord::success("fixture".into(), None, Some("4".into()));
+    let tx = conn.transaction()?;
+    super::insert_record(&tx, &row)?;
+    assert!(mark_refresh_failed(&tx, &row).is_err());
+    row.id.insert_str(0, ATTEMPT_PREFIX);
+    super::insert_record(&tx, &row)?;
+    let mut stale = row.clone();
+    stale.checked_in_at += chrono::Duration::seconds(1);
+    assert!(mark_refresh_failed(&tx, &stale).is_err());
+    mark_refresh_failed(&tx, &row)?;
+    assert!(mark_refresh_failed(&tx, &row).is_err());
+    tx.query_row("SELECT 1 FROM checkin_records WHERE id=?1 AND reward='4' AND status='success' AND error_code=?2",(&row.id,REFRESH_FAILED), |_| Ok(()))?;
+    tx.rollback()
 }
 
 #[cfg(test)]

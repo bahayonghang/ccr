@@ -170,11 +170,35 @@ async fn scheduled_restart_uses_the_same_attempts_for_budget_and_history() {
     }
     assert!(plan(90).permit(&site.id, Trigger::Due).is_none());
     assert_eq!(plan(90).recent.len(), 3);
+    assert_eq!(plan(90).recent[0].reason, Some("temporary"));
     assert_eq!(
         plan(90).recent[0].at,
         start.to_utc() + chrono::Duration::minutes(20)
     );
     assert!(plan(1440).permit(&site.id, Trigger::Due).is_some());
+    let tomorrow = plan(1440);
+    let now = tomorrow.now.to_utc();
+    let client = site
+        .client()
+        .with_fixture_day(move || now, None)
+        .with_schedule(tomorrow.permit(&site.id, Trigger::Due).unwrap(), || true);
+    let (_, calls) = site
+        .execute(
+            &client,
+            "429 Too Many Requests\n{\"message\":\"Turnstile verification required\"}",
+            SIGNED,
+        )
+        .await;
+    assert_eq!(calls, ["GET"]);
+    assert_eq!(plan(1500).recent[0].reason, Some("cf_blocked"));
+    assert!(plan(1500).permit(&site.id, Trigger::Due).is_none());
+    site.connection()
+        .execute(
+            "UPDATE checkin_records SET error_code='session=synthetic-credential'",
+            [],
+        )
+        .unwrap();
+    assert!(plan(1500).recent.iter().all(|r| r.reason.is_none()));
 }
 
 #[tokio::test]

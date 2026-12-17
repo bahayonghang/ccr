@@ -33,6 +33,7 @@ pub(super) fn icon(day: AccountDay) -> IconName {
 
 pub(super) fn advice(code: Option<&str>, cx: &App) -> Option<&'static str> {
     Some(match code? {
+        "balance_refresh_failed" => text(cx, "Balance refresh failed", "余额刷新失败"),
         "result_unknown" | "unknown" | "unconfirmed" => text(
             cx,
             "Check the site. Verification only reads the status.",

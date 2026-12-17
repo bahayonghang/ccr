@@ -363,6 +363,15 @@ pub(super) async fn run_job(
                 items.borrow_mut()[index] = Arc::new(item.clone());
                 changed.notify_one();
                 item.balance = Some(runner.refresh_after(&item.target, &identity).await);
+                if runner.schedule.is_some()
+                    && matches!(item.balance, Some(BalanceRefresh::Failed(_)))
+                    && storage
+                        .accounts()
+                        .record_refresh_failure(&item.target.identity, &identity)
+                        .is_err()
+                {
+                    item.admission_error = Some(OperationError::Storage);
+                }
             }
             items.borrow_mut()[index] = Arc::new(item);
             changed.notify_one();

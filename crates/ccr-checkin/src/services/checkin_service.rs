@@ -90,7 +90,10 @@ pub struct WafCookieValidationResult {
 
 /// Opaque site user captured during check-in for its follow-up balance request.
 #[derive(Default)]
-pub struct BalanceIdentity(Option<String>);
+pub struct BalanceIdentity {
+    user: Option<String>,
+    pub(crate) completion: Option<CheckinRecord>,
+}
 
 /// 签到服务
 pub struct CheckinService {
@@ -1338,7 +1341,7 @@ impl CheckinService {
         })?;
 
         let probe = Self::validated_user_info(status, &data, credentials, &cookies)?;
-        if let (Some(expected), Some(actual)) = (&identity.0, &probe.site_user)
+        if let (Some(expected), Some(actual)) = (&identity.user, &probe.site_user)
             && expected != actual
         {
             return Err(CheckinServiceError::InvalidCredentials);
