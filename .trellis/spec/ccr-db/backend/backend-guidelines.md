@@ -38,6 +38,8 @@ Reject ignored balance inserts. Verify a threshold save or deletion by reading b
 
 ## Local check-in notifications (#374)
 
+Read receipt bodies independently of notification settings. Surface unreadable rows as gaps without exposing raw contents. Use the original attempt IDs and timestamps to verify daily links, retaining the exact local day bounds.
+
 `checkin_repo::notifications` reads missing storage as an empty inbox. Only explicit settings edits, completed tasks and enabled daily summaries create `main.checkin_inbox`. The validated immediate writer compares settings and claims event IDs, daily dates and low-balance episodes before handing any request to the desktop. Reject triggers and read back written values. The 100-message read limit must not remove older deduplication keys.
 
 ## Local check-in policy (#372)

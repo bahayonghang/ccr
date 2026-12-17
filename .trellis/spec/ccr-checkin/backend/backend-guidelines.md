@@ -152,6 +152,8 @@ split larger automatic runs into batches. Verify with
 
 ## Check-in notifications (#374)
 
+Only a newly claimed submission may trigger an unconfirmed alert. Later verification runs retain individual receipts. Bind preflight records to the same identity as submitted attempts. Preserve aggregate results but withhold daily account links unless every included attempt verifies against the current identity. A balance observation alone cannot trigger a check-in summary.
+
 Use `notifications` for opt-in policy and durable local receipts. Bind account actions to the reviewed identity digest. Store classifications separately from follow-up balance failures and never copy raw provider text into notifications. Reuse `balance_policy::Policy::low_since` and the last instant of the prior local date in `Overview` for episodes and daily totals. Only known explicit rewards count. The desktop may receive one fixed message category and an opaque routing key after commit. A request does not confirm delivery. A missed request is not replayed on restart.
 
 ## Native attempt history (#367)
