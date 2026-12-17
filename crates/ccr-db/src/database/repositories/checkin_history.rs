@@ -1,5 +1,6 @@
 //! Read-only attempt ledger. The caller supplies the same status and redaction
 //! policies for counting, searching and displaying a page.
+use super::checkin_repo::saved_time;
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use rusqlite::{Connection, Result, functions::FunctionFlags, params};
 
@@ -107,12 +108,6 @@ fn today_counts(conn: &Connection) -> Result<DayCounts> {
     Ok(counts)
 }
 
-fn instant(value: &str) -> Result<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|at| at.with_timezone(&Utc))
-        .map_err(|_| rusqlite::Error::InvalidQuery)
-}
-
 /// Read a consistent count and bounded page within a short-lived reader transaction.
 pub fn read_page(
     conn: &Connection,
@@ -136,10 +131,11 @@ pub fn read_page(
     })?;
     // 统一偏移量和亚秒精度，再以记录 ID 打破同一时刻的并列。
     conn.create_scalar_function("ccr_instant", 1, flags, |ctx| {
-        Ok(instant(&ctx.get::<String>(0)?)?.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+        Ok(saved_time(&ctx.get::<String>(0)?, 0)?
+            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
     })?;
     conn.create_scalar_function("ccr_day", 1, flags, |ctx| {
-        Ok(instant(&ctx.get::<String>(0)?)?
+        Ok(saved_time(&ctx.get::<String>(0)?, 0)?
             .with_timezone(&Local)
             .date_naive()
             .to_string())
@@ -185,9 +181,9 @@ pub fn read_page(
             let target = match r.get::<_, Option<String>>(12)? {
                 Some(provider) => Some(RecordTarget {
                     account: r.get(1)?,
-                    created: instant(&r.get::<_, String>(11)?)?,
+                    created: saved_time(&r.get::<_, String>(11)?, 11)?,
                     provider,
-                    provider_created: instant(&r.get::<_, String>(13)?)?,
+                    provider_created: saved_time(&r.get::<_, String>(13)?, 13)?,
                 }),
                 None => None,
             };
@@ -198,7 +194,7 @@ pub fn read_page(
                 account: safe(2)?,
                 provider: safe(3)?,
                 status: r.get(4)?,
-                at: instant(&r.get::<_, String>(5)?)?,
+                at: saved_time(&r.get::<_, String>(5)?, 5)?,
                 reason: safe(6)?,
                 error_code: safe(7)?,
                 reward: safe(8)?,

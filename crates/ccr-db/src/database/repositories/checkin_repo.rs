@@ -947,8 +947,8 @@ pub fn delete_waf_cookies_by_provider(
 // Row Conversion Helpers
 // ═══════════════════════════════════════════════════════════
 
-// SQLite 的 CURRENT_TIMESTAMP 写入无时区 UTC 时间，不能用读取瞬间替换创建时间。
-fn saved_time(value: &str, column: usize) -> rusqlite::Result<DateTime<Utc>> {
+/// Parse an RFC 3339 timestamp or a UTC value written by SQLite CURRENT_TIMESTAMP.
+pub fn saved_time(value: &str, column: usize) -> rusqlite::Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .map(|at| at.with_timezone(&Utc))
         .or_else(|_| {

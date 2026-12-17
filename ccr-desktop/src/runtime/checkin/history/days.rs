@@ -55,16 +55,7 @@ pub struct AccountHistory {
 }
 
 fn timestamp(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<DateTime<Utc>> {
-    let stamp: String = row.get(index)?;
-    DateTime::parse_from_rfc3339(&stamp)
-        .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|err| {
-            rusqlite::Error::FromSqlConversionFailure(
-                index,
-                rusqlite::types::Type::Text,
-                Box::new(err),
-            )
-        })
+    checkin_repo::saved_time(&row.get::<_, String>(index)?, index)
 }
 
 fn sample(row: &rusqlite::Row<'_>) -> rusqlite::Result<BalanceSample> {

@@ -2,6 +2,45 @@ use super::*;
 use crate::runtime::checkin::history::RecordQuery;
 
 #[test]
+fn sqlite_utc_dates_preserve_the_ledger_target_order_and_local_day() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "UPDATE checkin_providers SET created_at='2023-12-01 00:00:00';
+         UPDATE checkin_accounts SET created_at='2024-01-01 00:00:00.125' WHERE id='measured';
+         INSERT INTO checkin_records(id,account_id,status,checked_in_at) VALUES
+           ('legacy','measured','success','2025-01-02 00:01:00'),
+           ('offset','measured','success','2025-01-02T08:00:59+08:00');",
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let day = at("2025-01-02T00:01:00Z")
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    let page = services(&owner, root.path())
+        .checkin_records(&RecordQuery {
+            from: Some(day),
+            through: Some(day),
+            provider: Some("provider-1".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.rows[0].id, "legacy");
+    let target = page.rows[0].target.as_ref().unwrap();
+    assert_eq!(target.created, at("2024-01-01T00:00:00.125Z"));
+    assert_eq!(target.provider_created, at("2023-12-01T00:00:00Z"));
+    let history = services(&owner, root.path())
+        .checkin_account_history(&target.account, day, 0)
+        .unwrap()
+        .unwrap();
+    assert!(history.days.iter().any(|d| d.date == day && d.checked));
+    owner.shutdown();
+}
+
+#[test]
 fn a_recreated_site_cannot_claim_an_older_attempt_or_offer_repair() {
     let root = tempfile::tempdir().unwrap();
     seed(root.path());
