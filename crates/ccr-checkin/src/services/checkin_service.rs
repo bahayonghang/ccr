@@ -539,15 +539,24 @@ const CHECKIN_COOKIE_KEYS: &[&str] = &[
 
 /// Project current or historical provider feedback without consulting stored credentials.
 pub fn redact_provider_feedback(message: &str) -> String {
+    redact_feedback(message, CHECKIN_COOKIE_KEYS)
+}
+
+fn redact_feedback(message: &str, keys: &[&str]) -> String {
     // 旧库账户 ID 也可能包含个人令牌。完整遮蔽，避免前后缀进入控件和回执。
-    if crate::access::contains_token(message) {
+    if crate::access::json_contains_token(message) {
         return "****".into();
     }
-    ccr_core::core::log_redact::redact_log_text_with_keys(message, CHECKIN_COOKIE_KEYS)
+    let safe = ccr_core::core::log_redact::redact_log_text_with_keys(message, keys);
+    if crate::access::json_contains_token(&safe) {
+        "****".into()
+    } else {
+        safe
+    }
 }
 
 fn safe_response_text(message: &str, cookies: &HashMap<String, String>) -> String {
-    use ccr_core::core::log_redact::{normalize_log_key, redact_log_text_with_keys};
+    use ccr_core::core::log_redact::normalize_log_key;
 
     let normalized: Vec<_> = cookies.keys().map(|key| normalize_log_key(key)).collect();
     let keys: Vec<_> = CHECKIN_COOKIE_KEYS
@@ -556,7 +565,7 @@ fn safe_response_text(message: &str, cookies: &HashMap<String, String>) -> Strin
         .chain(normalized.iter().map(String::as_str))
         .collect();
     // Always redact named assignments, including ordinary preferences such as consent=1.
-    let mut safe = redact_log_text_with_keys(message, &keys);
+    let mut safe = redact_feedback(message, &keys);
     let mut values: Vec<_> = cookies
         .iter()
         .filter_map(|(name, value)| {
@@ -674,13 +683,15 @@ struct UserInfoProbe {
     quota: Option<f64>,
 }
 
-/// 解析用户信息响应为预查样本（兼容 check_in_today / is_checked_in / checkin_status 三种字段）
-fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
+fn checked_status<'a>(
+    objects: impl IntoIterator<Item = &'a serde_json::Value>,
+    fields: &[&str],
+) -> Result<Option<bool>> {
     let mut checked_in_today = None;
     let invalid = || CheckinServiceError::Api("Inconsistent check-in status".into());
     // 同时检查外层和 data，互相矛盾或无法识别的状态不能证明已签或授权写入。
-    for object in std::iter::once(json).chain(json.get("data")) {
-        for key in ["check_in_today", "is_checked_in", "checkin_status"] {
+    for object in objects {
+        for &key in fields {
             let Some(value) = object.get(key) else {
                 continue;
             };
@@ -697,6 +708,14 @@ fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
             }
         }
     }
+    Ok(checked_in_today)
+}
+
+const CHECKIN_FLAGS: &[&str] = &["check_in_today", "is_checked_in", "checkin_status"];
+
+fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
+    let checked_in_today =
+        checked_status(std::iter::once(json).chain(json.get("data")), CHECKIN_FLAGS)?;
     Ok(UserInfoProbe {
         site_user: response_user(json)?,
         checked_in_today,

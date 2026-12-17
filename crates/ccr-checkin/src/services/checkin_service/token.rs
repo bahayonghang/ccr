@@ -6,7 +6,7 @@ use serde_json::Value;
 
 pub(super) enum ExecutionAuth {
     Cookies(CookieCredentials),
-    Token(Session),
+    Token(Box<Session>),
 }
 
 impl ExecutionAuth {
@@ -47,7 +47,9 @@ impl CheckinService {
         site: &CheckinProvider,
     ) -> Result<ExecutionAuth> {
         if access::uses_token(account) {
-            self.token_session(account, site).map(ExecutionAuth::Token)
+            self.token_session(account, site)
+                .map(Box::new)
+                .map(ExecutionAuth::Token)
         } else {
             credentials_for(&self.checkin_dir, account).map(ExecutionAuth::Cookies)
         }
@@ -138,6 +140,24 @@ enum Route {
 }
 
 impl Route {
+    fn verify_status(self, json: &Value) -> Result<()> {
+        let objects = [json, &json["data"], &json["data"]["stats"]];
+        let legacy = checked_status(objects, CHECKIN_FLAGS).map_err(|_| self.unknown())?;
+        let current = checked_status(objects, &["checked_in_today"]).map_err(|_| self.unknown())?;
+        let duplicate = response_messages(json).any(is_already_checked_in_message);
+        let checked = legacy.or(current);
+        // 状态接口仍须明确返回 stats.checked_in_today。兼容字段只用于发现矛盾。
+        if legacy.zip(current).is_some_and(|(a, b)| a != b)
+            || (duplicate && checked == Some(false))
+            || (matches!(self, Self::Submit)
+                && (duplicate || checked == Some(false) && json["success"] == true))
+            || (json["success"] == false && (duplicate || checked == Some(true)))
+        {
+            return Err(self.unknown());
+        }
+        Ok(())
+    }
+
     fn refused(self) -> CheckinServiceError {
         match self {
             Self::Profile => denied("profile_denied", "Identity denied. Check profile:read."),
@@ -224,6 +244,7 @@ impl Session {
                 }
             }
         }
+        route.verify_status(&json)?;
         let scope = status == 403 && json["code"] == "ACCESS_TOKEN_SCOPE_DENIED";
         let credentials = status == 401
             && matches!(

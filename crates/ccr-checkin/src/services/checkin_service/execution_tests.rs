@@ -182,6 +182,9 @@ async fn new_api_mismatched_status_does_not_authorize_submission() {
     let site = Site::new().await;
     let (client, id) = token_client(&site);
     for body in [
+        r#"{"success":true,"data":{"enabled":true,"check_in_today":true,"stats":{"checked_in_today":false}}}"#,
+        r#"{"success":true,"checkin_status":"not_checked","data":{"enabled":true,"stats":{"checked_in_today":true}}}"#,
+        r#"{"success":true,"data":{"enabled":true,"stats":{"is_checked_in":"bad","checked_in_today":false}}}"#,
         WRONG_USER,
         r#"{"success":true,"data":{"enabled":true,"stats":{"user_id":8,"checked_in_today":false}}}"#,
     ] {
@@ -197,6 +200,13 @@ async fn new_api_mismatched_status_does_not_authorize_submission() {
 #[tokio::test]
 async fn new_api_uncertain_receipts_retain_the_gate_across_wrong_user_verification() {
     for body in [
+        SIGNED_TOKEN.replace(
+            "\"quota_awarded\"",
+            "\"is_checked_in\":false,\"quota_awarded\"",
+        ),
+        r#"{"success":false,"data":{"check_in_today":true}}"#.into(),
+        r#"{"success":false,"data":{"stats":{"checked_in_today":true}}}"#.into(),
+        r#"{"success":false,"message":"今日已签到"}"#.into(),
         SIGNED_TOKEN.replace("2099-12-17", "2099-12-16"),
         SIGNED_TOKEN.replace("2099-12-17", "2099-12-18"),
         SIGNED_TOKEN.replace("\"quota_awarded\"", "\"id\":8,\"quota_awarded\""),
@@ -219,6 +229,13 @@ async fn new_api_uncertain_receipts_retain_the_gate_across_wrong_user_verificati
                 (SUBMIT, body.as_str()),
                 ME,
                 (WALLET.0, WRONG_USER),
+            ],
+            vec![
+                ME,
+                (
+                    WALLET.0,
+                    r#"{"success":true,"data":{"enabled":true,"check_in_today":false,"stats":{"checked_in_today":true}}}"#,
+                ),
             ],
             vec![ME, WALLET],
         ] {
@@ -347,6 +364,28 @@ fn token_request(site: &Site) -> crate::access::TokenEnrollment {
         token: format!("nap_{}", "a".repeat(43)).into(),
         user: "7".into(),
         profile: "{}".into(),
+    }
+}
+
+#[tokio::test]
+async fn new_api_tokens_are_redacted_after_decode_and_before_saving_cookie_receipts() {
+    let site = Site::new().await;
+    let draft = token_request(&site);
+    let raw = draft.token.expose();
+    let escaped = format!(r#"{{"x":"{}"}}"#, raw.replace('_', r#"\u005f"#));
+    assert!(!redact_provider_feedback(&escaped).contains(raw));
+    let body =
+        serde_json::json!({"success":true,"message":raw,"data":{"reward":escaped}}).to_string();
+    let (result, _) = site.execute(&site.client(), READY, &body).await;
+    assert_eq!(result.status, CheckinStatus::Success);
+    let records = checkin_repo::get_records_by_account(&site.connection(), &site.id, 1).unwrap();
+    for value in [
+        &records[0].message,
+        &records[0].reward,
+        &result.message,
+        &result.reward,
+    ] {
+        assert!(!value.as_deref().unwrap_or_default().contains(raw));
     }
 }
 
