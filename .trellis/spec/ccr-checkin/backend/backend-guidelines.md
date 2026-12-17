@@ -83,6 +83,8 @@ Do not use `unwrap`/`expect` in production check-in flows. Missing cookies, toke
 
 Use `tracing` for provider progress, proxy mode, balance/check-in milestones, and failures. Never log cookies, bearer tokens, encrypted payload plaintext, or full auth headers.
 
+Mask cookie assignments in legacy account and provider IDs before logging check-in or balance responses. Preserve the original IDs in storage. A balance insert can log the operation without identifiers. Keep provider-controlled JSON field names out of logs and missing-balance errors. The loopback tests in `crates/ccr-checkin/src/services/checkin_service/execution_tests.rs` capture formatted tracing events through the SQLite write.
+
 ## Scenario: WAF Cookie Recovery Contracts
 
 ### 1. Scope / Trigger
@@ -326,6 +328,8 @@ For GPUI cookie enrollment (#361), validate a nonempty cookie map and optional A
 Confirm identity only on a successful HTTP response with an affirmative business result and a positive user ID in the data object. Check both the envelope and data for contradictory IDs, status and error fields. Treat HTTP 408, 429 and 5xx as temporary failures unless the response indicates an anti-bot challenge.
 
 The writer captures the newly committed account identity against the locked provider. Offer a separate, confirmed single-account job only for that identity and an available check-in protocol. A failed check-in must leave the encrypted account intact and display the save and job outcomes separately. Preserve the error code so uncertain outcomes remain pending confirmation. A retained receipt describes the original attempt and cannot establish today's status. Show the verification prompt only while the account's current business day is pending. A successful same-day verification updates the original record in place and clears the prompt. Later jobs cannot replace the first receipt.
+
+If admission is denied or the first job stops before submission, the enrollment receipt and task panel both report that the check-in did not run. Keep the saved account and create no attempt record.
 
 Manual enrollment in either desktop client and each imported account insert or overwrite verify the target provider in the same SQLite write transaction as the account write. Skipped conflicts do not move the existing account. Import receipts count each committed account individually. An account insert must affect exactly one row, including when a trigger ignores it. A stale account update cannot reassign an account to a provider deleted after an import moved it. Legacy rows already present remain readable.
 
