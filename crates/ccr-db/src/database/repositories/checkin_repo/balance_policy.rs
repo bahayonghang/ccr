@@ -57,7 +57,8 @@ pub fn limits(conn: &Connection, account: Option<&str>) -> Result<Vec<Limit>> {
     }
     conn.prepare(
         "SELECT account_id, identity, unit, amount, low_since, sample
-         FROM main.checkin_balance_limits WHERE ?1 IS NULL OR account_id=?1",
+         FROM main.checkin_balance_limits WHERE ?1 IS NULL OR account_id=?1
+         ORDER BY account_id, unit",
     )?
     .query_map([account], |row| {
         Ok(Limit {
@@ -94,7 +95,9 @@ pub fn set_limit(tx: &Transaction<'_>, limit: &Limit, remove: bool) -> Result<()
                 amount=excluded.amount, low_since=excluded.low_since, sample=excluded.sample",
             params![limit.account, limit.identity, limit.unit, limit.amount, limit.since, limit.sample])?
     };
-    if changed != 1 {
+    let actual = limits(tx, Some(&limit.account))?;
+    let stored = actual.iter().find(|row| row.unit == limit.unit);
+    if changed != 1 || stored != (!remove).then_some(limit) {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
     Ok(())

@@ -825,7 +825,7 @@ pub fn delete_records_by_account(
 pub fn insert_balance(conn: &Connection, balance: &BalanceSnapshot) -> Result<(), rusqlite::Error> {
     let recorded_at = balance.recorded_at.to_rfc3339();
 
-    conn.execute(
+    let written = conn.execute(
         "INSERT INTO checkin_balances (id, account_id, total_quota, used_quota, remaining_quota,
          currency, recorded_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -840,8 +840,21 @@ pub fn insert_balance(conn: &Connection, balance: &BalanceSnapshot) -> Result<()
         ],
     )?;
 
+    if written != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
     debug!("Inserted balance snapshot");
     Ok(())
+}
+
+/// Read the exact inserted sample after all related writes and triggers have run.
+pub fn balance_by_id(conn: &Connection, id: &str) -> rusqlite::Result<BalanceSnapshot> {
+    conn.query_row(
+        "SELECT id, account_id, total_quota, used_quota, remaining_quota, currency, recorded_at
+         FROM checkin_balances WHERE id=?1",
+        [id],
+        row_to_balance,
+    )
 }
 
 /// Get latest balance for an account

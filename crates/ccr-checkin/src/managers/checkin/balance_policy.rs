@@ -158,15 +158,13 @@ pub(super) fn observe(
     tx: &rusqlite::Transaction<'_>,
     account: &CheckinAccount,
     sample: &BalanceSnapshot,
-) -> Result<(), Error> {
+) -> Result<Vec<store::Limit>, Error> {
+    let mut limits = store::limits(tx, Some(&account.id))?;
     let Some(unit) = known_unit(&sample.currency) else {
-        return Ok(());
+        return Ok(limits);
     };
-    let Some(mut limit) = store::limits(tx, Some(&account.id))?
-        .into_iter()
-        .find(|l| l.unit == unit)
-    else {
-        return Ok(());
+    let Some(limit) = limits.iter_mut().find(|l| l.unit == unit) else {
+        return Ok(limits);
     };
     let site = checkin_repo::get_provider_by_id(tx, &account.provider_id)?;
     if !usable(sample)
@@ -176,7 +174,7 @@ pub(super) fn observe(
             .as_ref()
             != Some(&limit.identity)
     {
-        return Ok(());
+        return Ok(limits);
     }
     if sample.remaining_quota < limit.amount {
         limit
@@ -187,6 +185,6 @@ pub(super) fn observe(
         limit.since = None;
         limit.sample = None;
     }
-    store::set_limit(tx, &limit, false)?;
-    Ok(())
+    store::set_limit(tx, limit, false)?;
+    Ok(limits)
 }

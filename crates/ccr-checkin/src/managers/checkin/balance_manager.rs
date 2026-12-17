@@ -107,14 +107,21 @@ impl BalanceManager {
     ) -> std::result::Result<(), database::checkin_compat::CompatibilityError> {
         super::with_writer(&self.db, |tx| {
             let mut account = identity.checked(tx, &snapshot.account_id)?;
+            // 先读原阈值，避免样本表的触发器改变本轮判断依据。
+            let limits = super::balance_policy::observe(tx, &account, snapshot)?;
             checkin_repo::insert_balance(tx, snapshot)?;
-            super::balance_policy::observe(tx, &account, snapshot)?;
             account.last_balance_check_at = Some(snapshot.recorded_at);
             if !checkin_repo::update_account(tx, &account)? {
                 return Err(rusqlite::Error::QueryReturnedNoRows.into());
             }
             checkin_repo::delete_old_balances(tx, RETENTION_DAYS)?;
-            identity.checked(tx, &snapshot.account_id)?;
+            let saved = identity.checked(tx, &snapshot.account_id)?;
+            if saved.last_balance_check_at != Some(snapshot.recorded_at)
+                || checkin_repo::balance_by_id(tx, &snapshot.id)? != *snapshot
+                || checkin_repo::balance_policy::limits(tx, Some(&snapshot.account_id))? != limits
+            {
+                return Err(rusqlite::Error::QueryReturnedNoRows.into());
+            }
             Ok(())
         })
     }
