@@ -58,6 +58,7 @@ fn login_is_verified_repeatable_and_does_not_replace_a_conflict() {
 struct FakeTray {
     ready: Cell<bool>,
     hidden: Cell<bool>,
+    blocked: Cell<bool>,
     restores: Cell<usize>,
 }
 impl Tray for Rc<FakeTray> {
@@ -68,9 +69,12 @@ impl Tray for Rc<FakeTray> {
         self.hidden.set(self.ready.get());
         self.hidden.get()
     }
-    fn restore(&mut self) {
-        self.hidden.set(false);
+    fn restore(&mut self) -> bool {
+        if !self.blocked.get() {
+            self.hidden.set(false);
+        }
         self.restores.set(self.restores.get() + 1);
+        !self.hidden.get()
     }
     fn remove(&mut self) {
         assert!(!self.hidden.get());
@@ -98,6 +102,73 @@ fn await_state(
         cx.executor().advance_clock(Duration::from_millis(10));
         std::thread::yield_now();
     }
+}
+
+#[gpui_kit::test]
+fn diagnostics_distinguish_installation_actual_recovery_and_opt_out(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, source) = fixture();
+    let owner = RuntimeOwner::new().unwrap();
+    let (handle, shell) = cx.update(|cx| {
+        crate::init_ui(cx);
+        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    Services::new(owner.handle(), source),
+                    Ok(DesktopPreferences::default()),
+                    w,
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+    let tray = Rc::new(FakeTray::default());
+    tray.ready.set(true);
+    cx.update_window(handle, |_, w, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.lifecycle.tray = Some(Box::new(tray.clone()));
+            shell.apply_tray(true, cx);
+        });
+        w.render_frame(cx);
+        w.click("nav-settings", cx);
+        w.render_frame(cx);
+        w.click("settings-nav-diagnostics", cx);
+    })
+    .unwrap();
+    await_state(cx, handle, |w| w.try_find("env-hide-status").is_some());
+    cx.update_window(handle, |_, w, cx| {
+        assert_eq!(
+            w.find("env-tray-status").label(),
+            Some("Tray icon installed.")
+        );
+        assert_eq!(
+            w.find("env-hide-status").label(),
+            Some("Hide and restore not yet verified.")
+        );
+        shell.update(cx, |shell, cx| {
+            shell.window_close(w, cx);
+            shell.tray_event(Event::Restore, w, cx);
+        });
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("env-hide-status").label(),
+            Some("Window hidden and restored.")
+        );
+        shell.update(cx, |shell, cx| shell.apply_tray(false, cx));
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("env-tray-status").label(),
+            Some("Close to tray is off.")
+        );
+        assert_eq!(
+            w.find("env-hide-status").label(),
+            Some("Window hidden and restored.")
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
 }
 
 #[gpui_kit::test]
@@ -182,11 +253,24 @@ fn controls_are_independent_and_losing_recovery_keeps_the_window_open(cx: &mut T
     cx.run_until_parked();
     assert!(tray.hidden.get());
     cx.update_window(handle, |_, w, cx| {
+        tray.blocked.set(true);
+        shell.update(cx, |shell, cx| shell.tray_event(Event::Lost, w, cx));
+        assert!(tray.hidden.get());
+        assert!(!shell.read(cx).preferences_closing);
+        tray.blocked.set(false);
         shell.update(cx, |shell, cx| shell.tray_event(Event::Lost, w, cx));
         w.render_frame(cx);
         assert!(!tray.hidden.get());
         assert_eq!(w.find("close-to-tray").checked(), Some(false));
         assert_eq!(w.find("start-at-login").checked(), Some(true));
+        w.click("close-to-tray", cx);
+        shell.update(cx, |shell, cx| shell.tray_event(Event::Lost, w, cx));
+        assert_eq!(
+            tray.restores.get(),
+            2,
+            "visible or minimized window must stay put"
+        );
+        w.render_frame(cx);
         w.click("close-to-tray", cx);
         tray.ready.set(false);
     })

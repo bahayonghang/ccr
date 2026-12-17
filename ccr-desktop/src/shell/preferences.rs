@@ -107,8 +107,8 @@ impl Shell {
         self.close_guard.confirm.set(value.confirm_quit);
         let language_changed = *cx.global::<Language>() != value.language;
         cx.set_global(value.language);
-        if value.close_to_tray != self.lifecycle.hide_on_close()
-            || (language_changed && value.close_to_tray)
+        if value.close_to_tray != self.lifecycle.tray_requested
+            || (language_changed && self.lifecycle.hide_on_close())
         {
             self.apply_tray(value.close_to_tray, cx);
         }
@@ -188,7 +188,7 @@ impl Shell {
             accent_follow_os: self.accent_follow_os,
             language: *cx.global::<Language>(),
             confirm_quit: self.close_guard.confirm.get(),
-            close_to_tray: self.lifecycle.hide_on_close(),
+            close_to_tray: self.lifecycle.tray_requested,
             window: self.window_placement,
             typography: self.typography.clone(),
         }

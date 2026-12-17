@@ -29,10 +29,46 @@ enum Event {
     Lost,
 }
 
+#[derive(Clone, Copy)]
+enum Recovery {
+    Unverified,
+    Restored,
+    Failed,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TrayReport {
+    icon: Status,
+    recovery: Recovery,
+}
+
+impl TrayReport {
+    pub(crate) fn lines(self, cx: &gpui_kit::App) -> [&'static str; 2] {
+        use crate::locales::text;
+        [
+            match self.icon {
+                Status::On => text(cx, "Tray icon installed.", "托盘图标已安装。"),
+                Status::Off => text(cx, "Close to tray is off.", "关闭到托盘已关闭。"),
+                Status::Failed => text(cx, "Tray icon unavailable.", "托盘图标不可用。"),
+                _ => text(cx, "Tray unsupported.", "不支持托盘。"),
+            },
+            match self.recovery {
+                Recovery::Unverified => text(
+                    cx,
+                    "Hide and restore not yet verified.",
+                    "尚未验证隐藏和恢复。",
+                ),
+                Recovery::Restored => text(cx, "Window hidden and restored.", "已隐藏并恢复窗口。"),
+                Recovery::Failed => text(cx, "Hide or restore failed.", "隐藏或恢复窗口失败。"),
+            },
+        ]
+    }
+}
+
 trait Tray {
     fn install(&mut self, chinese: bool) -> bool;
     fn hide(&mut self) -> bool;
-    fn restore(&mut self);
+    fn restore(&mut self) -> bool;
     fn remove(&mut self);
 }
 
@@ -62,6 +98,10 @@ pub(super) struct Lifecycle {
     tray: Option<Box<dyn Tray>>,
     startup: Option<Arc<dyn Startup>>,
     runtime: RuntimeHandle,
+    pub(super) tray_requested: bool,
+    hidden: bool,
+    recovery_pending: bool,
+    recovery: Recovery,
     pub(super) tray_status: Status,
     pub(super) login_status: Status,
     pub(super) login_busy: bool,
@@ -79,6 +119,10 @@ impl Lifecycle {
             tray: None,
             startup: None,
             runtime: services.executor.clone(),
+            tray_requested: false,
+            hidden: false,
+            recovery_pending: false,
+            recovery: Recovery::Unverified,
             tray_status: Status::Unavailable,
             login_status: Status::Unavailable,
             login_busy: false,
@@ -110,11 +154,13 @@ impl Lifecycle {
     }
 
     fn set_tray(&mut self, enable: bool, chinese: bool) {
+        self.tray_requested = enable;
         let Some(tray) = &mut self.tray else {
             return;
         };
         if enable && tray.install(chinese) {
             self.tray_status = Status::On;
+            self.recovery = Recovery::Unverified;
         } else {
             tray.remove();
             self.tray_status = if enable { Status::Failed } else { Status::Off };
@@ -134,13 +180,10 @@ impl Shell {
     }
 
     pub(super) fn publish_tray_status(&self, cx: &mut Context<Self>) {
-        use ccr_app::environments::CapabilityState;
-        let state = match self.lifecycle.tray_status {
-            Status::Unavailable => None,
-            Status::On => Some(CapabilityState::Available),
-            Status::Failed => Some(CapabilityState::NotConnected),
-            _ => Some(CapabilityState::NotRun),
-        };
+        let state = self.lifecycle.tray.as_ref().map(|_| TrayReport {
+            icon: self.lifecycle.tray_status,
+            recovery: self.lifecycle.recovery,
+        });
         self.environments.update(cx, |view, cx| {
             view.tray_override = state;
             cx.notify();
@@ -149,14 +192,16 @@ impl Shell {
     }
 
     pub(super) fn window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preferences_closing || self.close_guard.is_pending() {
+        if self.preferences_closing || self.close_guard.is_pending() || self.lifecycle.hidden {
             return;
         }
         if self.lifecycle.hide_on_close() {
             if self.lifecycle.tray.as_mut().is_some_and(|tray| tray.hide()) {
+                self.lifecycle.hidden = true;
                 return;
             }
             // 恢复路径丢失时保留前台，不把一次隐藏请求解释成放弃未保存内容。
+            self.lifecycle.recovery = Recovery::Failed;
             self.tray_event(Event::Lost, window, cx);
             return;
         }
@@ -170,8 +215,27 @@ impl Shell {
         let Some(tray) = self.lifecycle.tray.as_mut() else {
             return;
         };
-        tray.restore();
-        window.activate_window();
+        // Explorer 重启时，仅恢复确实由托盘隐藏的窗口，不唤起最小化窗口。
+        if event != Event::Lost || self.lifecycle.hidden {
+            if !tray.restore() {
+                self.lifecycle.recovery = Recovery::Failed;
+                // 图标丢失且原窗口仍不可见，保留监视器重试。再次失败则保存并收尾，
+                // 避免在不可见的确认框后无限等待。
+                if event == Event::Lost
+                    && std::mem::replace(&mut self.lifecycle.recovery_pending, true)
+                {
+                    self.finish_close(window, cx);
+                }
+                self.publish_tray_status(cx);
+                return;
+            }
+            if self.lifecycle.hidden {
+                self.lifecycle.recovery = Recovery::Restored;
+            }
+            self.lifecycle.hidden = false;
+            self.lifecycle.recovery_pending = false;
+            window.activate_window();
+        }
         match event {
             Event::Lost => {
                 tray.remove();
@@ -179,7 +243,10 @@ impl Shell {
                 self.publish_tray_status(cx);
             }
             Event::Quit => self.close_guard.request(window, cx),
-            Event::Restore => self.focus_main(window, cx),
+            Event::Restore => {
+                self.publish_tray_status(cx);
+                self.focus_main(window, cx);
+            }
         }
     }
 

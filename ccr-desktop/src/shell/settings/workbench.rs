@@ -487,7 +487,7 @@ mod tests {
     #[gpui_kit::test]
     fn fixture_never_enables_system_integrations(cx: &mut TestAppContext) {
         use crate::{locales::Language, theme::Preference};
-        let (handle, shell, _root, owner) = open_workbench_settings(cx, 960., 640.);
+        let (handle, shell, root, owner) = open_workbench_settings(cx, 960., 640.);
         wait_idle(cx, handle);
         for (theme, language, unavailable, confirm) in [
             (
@@ -530,6 +530,18 @@ mod tests {
             })
             .unwrap();
         }
+        cx.update_window(handle, |_, window, cx| {
+            window.click("settings-close-select", cx);
+            window.render_frame(cx);
+            window.click("close-direct", cx);
+        })
+        .unwrap();
+        wait_idle(cx, handle);
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.path().join("desktop-gpui/preferences.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["close_to_tray"], true);
         cx.update_window(handle, |_, w, _| w.remove_window())
             .unwrap();
         owner.shutdown();

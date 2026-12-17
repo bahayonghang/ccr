@@ -60,10 +60,9 @@ fn identity(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
-fn show(hwnd: HWND) {
+fn show(hwnd: HWND) -> bool {
     // 使用原窗口；非最小化时保留最大化状态。
     unsafe {
-        let _ = KillTimer(Some(hwnd), TRAY_ID);
         let _ = ShowWindow(
             hwnd,
             if IsIconic(hwnd).as_bool() {
@@ -72,7 +71,12 @@ fn show(hwnd: HWND) {
                 SW_SHOW
             },
         );
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return false;
+        }
+        let _ = KillTimer(Some(hwnd), TRAY_ID);
         let _ = SetForegroundWindow(hwnd);
+        true
     }
 }
 
@@ -146,14 +150,17 @@ unsafe extern "system" fn callback(
             }
             return LRESULT(0);
         }
-        // Explorer 重启、图标被清除时，立即恢复前台。仅隐藏期间验证图标，不驱动页面重绘。
+        // 仅隐藏期间验证图标，不驱动页面重绘。恢复失败时继续保留计时器。
         if msg == route.taskbar_created
             || (msg == WM_TIMER
                 && wp.0 == TRAY_ID
                 && !unsafe { Shell_NotifyIconW(NIM_MODIFY, &identity(hwnd)) }.as_bool())
         {
-            show(hwnd);
-            let _ = route.events.send(Event::Lost);
+            if route.events.send(Event::Lost).is_err()
+                && !unsafe { IsWindowVisible(hwnd) }.as_bool()
+            {
+                show(hwnd);
+            }
         }
         if msg == WM_NCDESTROY {
             ROUTES.with(|routes| routes.borrow_mut().remove(&(hwnd.0 as isize)));
@@ -225,8 +232,8 @@ impl Tray for NativeTray {
             !IsWindowVisible(self.hwnd).as_bool()
         }
     }
-    fn restore(&mut self) {
-        show(self.hwnd);
+    fn restore(&mut self) -> bool {
+        show(self.hwnd)
     }
     fn remove(&mut self) {
         if !std::mem::take(&mut self.installed) {
