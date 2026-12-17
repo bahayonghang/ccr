@@ -28,13 +28,13 @@ fn progress_label(report: &JobReport, c: &JobCounts, cx: &App) -> String {
     if report.action == JobAction::Balance {
         return if is_chinese(cx) {
             format!(
-                "{stopping}余额刷新 {progress} · 已更新 {} · 失败 {} · 未执行 {}",
-                c.success, c.failed, c.not_run
+                "{stopping}余额刷新 {progress} · 已更新 {} · 失败 {} · 30 秒内已刷新 {} · 未执行 {}",
+                c.success, c.failed, c.recent, c.not_run
             )
         } else {
             format!(
-                "{stopping}Balances {progress} · {} updated · {} failed · {} not run",
-                c.success, c.failed, c.not_run
+                "{stopping}Balances {progress} · {} updated · {} failed · {} refreshed within 30 seconds · {} not run",
+                c.success, c.failed, c.recent, c.not_run
             )
         };
     }
@@ -433,7 +433,7 @@ impl CheckinView {
         let running = self.operation.busy && counts.completed < report.items.len();
         let icon = if counts.failed + counts.pending > 0 {
             IconName::TriangleAlert
-        } else if running || counts.not_run + counts.disabled > 0 {
+        } else if running || counts.not_run + counts.disabled + counts.recent > 0 {
             IconName::Info
         } else {
             IconName::Check

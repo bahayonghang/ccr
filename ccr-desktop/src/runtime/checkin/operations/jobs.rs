@@ -194,6 +194,7 @@ pub struct JobCounts {
     pub disabled: usize,
     pub pending: usize,
     pub failed: usize,
+    pub recent: usize,
     pub not_run: usize,
 }
 
@@ -230,9 +231,10 @@ impl JobReport {
                     counts.pending += 1
                 }
                 JobStatus::Checked(CheckinStatus::Failed) | JobStatus::Failed => counts.failed += 1,
-                JobStatus::NotRun
-                | JobStatus::Recent
-                | JobStatus::Checked(CheckinStatus::Skipped) => counts.not_run += 1,
+                JobStatus::Recent => counts.recent += 1,
+                JobStatus::NotRun | JobStatus::Checked(CheckinStatus::Skipped) => {
+                    counts.not_run += 1
+                }
             }
             counts.completed += 1;
         }
@@ -536,12 +538,7 @@ fn service_for_item(
     {
         return Err(OperationError::TargetsChanged);
     }
-    if throttle && (!account.enabled || !provider.enabled) {
-        return Err(OperationError::ProviderUnavailable);
-    }
-    if throttle
-        && ccr_checkin::balance_policy::recent(account.last_balance_check_at, owner.balance_now())
-    {
+    if throttle && owner.balance_recent(&account, &provider)? {
         return Ok(None);
     }
     service_for_provider(storage, source, owner, provider)

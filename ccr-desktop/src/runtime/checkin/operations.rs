@@ -275,6 +275,20 @@ impl CheckinOperations {
         chrono::Utc::now()
     }
 
+    fn balance_recent(
+        &self,
+        account: &CheckinAccount,
+        provider: &CheckinProvider,
+    ) -> Result<bool, OperationError> {
+        if !account.enabled || !provider.enabled {
+            return Err(OperationError::ProviderUnavailable);
+        }
+        Ok(ccr_checkin::balance_policy::recent(
+            account.last_balance_check_at,
+            self.balance_now(),
+        ))
+    }
+
     fn invalidate_verification(&self, id: &str) {
         if let Ok(mut state) = self.state.lock()
             && let Some((target, caps)) = state.observations.get_mut(id)
@@ -838,16 +852,8 @@ async fn execute(
                 _ => return Err(OperationError::Invalid),
             };
             let (account, provider) = network_target(storage, source, &id)?;
-            if !checkin {
-                if !account.enabled || !provider.enabled {
-                    return Err(OperationError::ProviderUnavailable);
-                }
-                if ccr_checkin::balance_policy::recent(
-                    account.last_balance_check_at,
-                    owner.balance_now(),
-                ) {
-                    return Ok(Outcome::BalanceRecent);
-                }
+            if !checkin && owner.balance_recent(&account, &provider)? {
+                return Ok(Outcome::BalanceRecent);
             }
             let (service, target) =
                 service_for_account(storage, source, owner, &account, provider)?;
