@@ -108,6 +108,7 @@ pub(super) struct Lifecycle {
     pub(super) tray_status: Status,
     pub(super) login_status: Status,
     pub(super) login_busy: bool,
+    login_refresh_pending: bool,
     _events: Option<Task<()>>,
     login_task: Option<Task<()>>,
 }
@@ -129,6 +130,7 @@ impl Lifecycle {
             tray_status: Status::Unavailable,
             login_status: Status::Unavailable,
             login_busy: false,
+            login_refresh_pending: false,
             _events: None,
             login_task: None,
         };
@@ -254,7 +256,11 @@ impl Shell {
     }
 
     pub(super) fn update_startup(&mut self, desired: Option<bool>, cx: &mut Context<Self>) {
-        if self.lifecycle.login_busy || self.preferences_closing {
+        if self.preferences_closing {
+            return;
+        }
+        if self.lifecycle.login_busy {
+            self.lifecycle.login_refresh_pending |= desired.is_none();
             return;
         }
         let Some(startup) = self.lifecycle.startup.clone() else {
@@ -290,6 +296,9 @@ impl Shell {
             let _ = weak.update(cx, |shell, cx| {
                 shell.lifecycle.login_status = status;
                 shell.lifecycle.login_busy = false;
+                if std::mem::take(&mut shell.lifecycle.login_refresh_pending) {
+                    shell.refresh_workbench_login(cx);
+                }
                 cx.notify();
             });
         }));

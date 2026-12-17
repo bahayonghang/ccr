@@ -166,25 +166,97 @@ fn await_state(
     }
 }
 
-#[gpui_kit::test]
-fn diagnostics_distinguish_installation_actual_recovery_and_opt_out(cx: &mut TestAppContext) {
+fn open_lifecycle_window(
+    cx: &mut TestAppContext,
+) -> (
+    gpui_kit::AnyWindowHandle,
+    gpui_kit::Entity<Shell>,
+    tempfile::TempDir,
+    RuntimeOwner,
+) {
+    use gpui_kit::{Bounds, WindowBounds, point, px, size};
     cx.executor().allow_parking();
-    let (_root, source) = fixture();
+    let (root, source) = fixture();
     let owner = RuntimeOwner::new().unwrap();
     let (handle, shell) = cx.update(|cx| {
         crate::init_ui(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-            cx.new(|cx| {
-                Shell::new_with_preferences(
-                    Services::new(owner.handle(), source),
-                    Ok(DesktopPreferences::default()),
-                    w,
-                    cx,
-                )
-            })
-        })
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(960.), px(640.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |w, cx| {
+                cx.new(|cx| {
+                    Shell::new_with_preferences(
+                        Services::new(owner.handle(), source),
+                        Ok(DesktopPreferences::default()),
+                        w,
+                        cx,
+                    )
+                })
+            },
+        )
         .unwrap()
     });
+    (handle, shell, root, owner)
+}
+
+#[gpui_kit::test]
+fn returning_to_workbench_verifies_external_login_changes_without_a_tray(cx: &mut TestAppContext) {
+    let (handle, shell, _root, owner) = open_lifecycle_window(cx);
+    let login = Arc::new(Login::new(true));
+    cx.update_window(handle, |_, w, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.lifecycle.startup = Some(login.clone());
+            shell.update_startup(None, cx);
+        });
+        w.render_frame(cx);
+        w.click("nav-settings", cx);
+        w.render_frame(cx);
+        w.click("settings-nav-workbench", cx);
+    })
+    .unwrap();
+    await_state(cx, handle, |w| {
+        w.find("start-at-login").disabled() != Some(true)
+    });
+    cx.update_window(handle, |_, w, cx| {
+        assert_eq!(w.find("close-to-tray").disabled(), Some(true));
+        assert_eq!(w.find("start-at-login").checked(), Some(false));
+        w.click("settings-nav-appearance", cx);
+        w.render_frame(cx);
+        *login.status.lock().unwrap() = Status::On;
+        w.click("settings-nav-workbench", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("start-at-login")
+                .label()
+                .unwrap()
+                .contains("Checking")
+        );
+    })
+    .unwrap();
+    await_state(cx, handle, |w| {
+        w.find("start-at-login").checked() == Some(true)
+    });
+    assert!(login.writes.lock().unwrap().is_empty());
+    cx.update_window(handle, |_, w, cx| w.click("start-at-login", cx))
+        .unwrap();
+    await_state(cx, handle, |w| {
+        w.find("start-at-login").checked() == Some(false)
+    });
+    assert_eq!(*login.writes.lock().unwrap(), [false]);
+    cx.update_window(handle, |_, w, _| w.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn diagnostics_distinguish_installation_actual_recovery_and_opt_out(cx: &mut TestAppContext) {
+    let (handle, shell, _root, owner) = open_lifecycle_window(cx);
     let tray = Rc::new(FakeTray::default());
     tray.ready.set(true);
     cx.update_window(handle, |_, w, cx| {
@@ -235,23 +307,7 @@ fn diagnostics_distinguish_installation_actual_recovery_and_opt_out(cx: &mut Tes
 
 #[gpui_kit::test]
 fn controls_are_independent_and_losing_recovery_keeps_the_window_open(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let (root, source) = fixture();
-    let owner = RuntimeOwner::new().unwrap();
-    let (handle, shell) = cx.update(|cx| {
-        crate::init_ui(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-            cx.new(|cx| {
-                Shell::new_with_preferences(
-                    Services::new(owner.handle(), source),
-                    Ok(DesktopPreferences::default()),
-                    w,
-                    cx,
-                )
-            })
-        })
-        .unwrap()
-    });
+    let (handle, shell, root, owner) = open_lifecycle_window(cx);
     let tray = Rc::new(FakeTray::default());
     let login = Arc::new(Login::new(true));
     cx.update_window(handle, |_, w, cx| {

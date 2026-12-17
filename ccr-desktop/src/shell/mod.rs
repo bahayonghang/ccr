@@ -253,6 +253,8 @@ impl Shell {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close_environment_menu(false, window, cx);
+            } else {
+                this.refresh_workbench_login(cx);
             }
             if window.is_window_active() && window.focused(cx).is_none() {
                 this.focus_main(window, cx);
@@ -692,6 +694,7 @@ impl Shell {
                 self.sync.update(cx, |view, cx| view.open(environment, cx));
             }
             Destination::Settings => {
+                self.refresh_workbench_login(cx);
                 self.environments.update(cx, |view, cx| view.refresh(cx));
             }
         }
