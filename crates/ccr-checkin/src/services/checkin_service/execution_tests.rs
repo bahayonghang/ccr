@@ -150,6 +150,41 @@ impl Site {
 const READY: &str = r#"{"success":true,"data":{"id":7,"check_in_today":false}}"#;
 
 #[tokio::test]
+async fn recovery_cannot_resubmit_after_a_newer_refusal_during_preflight() {
+    let site = Site::new().await;
+    let client = site.client();
+    let (failed, requests) = site.execute(&client, "503 Unavailable\n{}", SIGNED).await;
+    assert_eq!(requests, ["GET"]);
+    let recovery = failed.recovery.unwrap();
+    let mut balance = BalanceIdentity::default();
+    let mut retry =
+        Box::pin(client.recover_checkin(&site.id, &recovery, || true, || {}, &mut balance));
+    let (method, stream) = tokio::select! {
+        request = site.receive() => request,
+        _ = &mut retry => panic!("expected a status read"),
+    };
+    assert_eq!(method, "GET");
+    let db = site.connection();
+    let denial = CheckinRecord::failed(
+        site.id.clone(),
+        "Denied".into(),
+        Some("wallet_write_denied".into()),
+    );
+    checkin_repo::insert_record(&db, &denial).unwrap();
+    reply(stream, READY).await;
+    tokio::select! {
+        _ = site.receive() => panic!("stale preflight authorized a submission"),
+        result = &mut retry => assert_eq!(result.unwrap().skip_reason.as_deref(), Some("attempt_changed")),
+    }
+    assert_eq!(
+        checkin_repo::get_today_records(&db, &site.id)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn new_api_token_cannot_enter_verification_caches_or_reach_cookie_requests() {
     let site = Site::new().await;
     let client = site.client();

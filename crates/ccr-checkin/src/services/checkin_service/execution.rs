@@ -1,6 +1,6 @@
 //! One local writer per account, with a durable receipt before the provider POST.
 use super::*;
-use crate::record_manager::{SubmissionGate, submission_gate};
+use crate::record_manager::{AccountDay, Recovery, SubmissionGate, submission_gate};
 use chrono::Utc;
 use std::fs::{File, TryLockError};
 
@@ -111,8 +111,29 @@ impl CheckinService {
         submitted: impl FnOnce(),
         identity: &mut BalanceIdentity,
     ) -> Result<CheckinExecutionResult> {
-        self.execute_account(account_id, false, may_submit, submitted, identity)
+        self.execute_account(account_id, false, None, may_submit, submitted, identity)
             .await
+    }
+
+    /// Recheck the reviewed attempt under the account lock and the final writer transaction.
+    /// Uncertain receipts can only request a read-only status check.
+    pub async fn recover_checkin(
+        &self,
+        account_id: &str,
+        recovery: &Recovery,
+        may_submit: impl FnOnce() -> bool,
+        submitted: impl FnOnce(),
+        identity: &mut BalanceIdentity,
+    ) -> Result<CheckinExecutionResult> {
+        self.execute_account(
+            account_id,
+            recovery.day() == AccountDay::PendingConfirmation,
+            Some(recovery),
+            may_submit,
+            submitted,
+            identity,
+        )
+        .await
     }
 
     /// Verify a previous attempt without ever submitting a check-in on a stale selection.
@@ -120,6 +141,7 @@ impl CheckinService {
         self.execute_account(
             account_id,
             true,
+            None,
             || false,
             || {},
             &mut BalanceIdentity::default(),
@@ -131,6 +153,7 @@ impl CheckinService {
         &self,
         account_id: &str,
         verify_only: bool,
+        recovery: Option<&Recovery>,
         may_submit: impl FnOnce() -> bool,
         on_submission: impl FnOnce(),
         balance_identity: &mut BalanceIdentity,
@@ -148,6 +171,12 @@ impl CheckinService {
         let receipt = |record: CheckinRecord| {
             let skipped = record.status == CheckinStatus::Skipped;
             CheckinExecutionResult {
+                recovery: Recovery::capture(
+                    &account.id,
+                    &record.id,
+                    record.checked_in_at,
+                    AccountDay::classify(record.status, record.error_code.as_deref()),
+                ),
                 account_id: account.id.clone(),
                 account_name: redact_provider_feedback(&account.name),
                 provider_name: redact_provider_feedback(&provider.name),
@@ -174,7 +203,7 @@ impl CheckinService {
         if let Some((code, message)) = evaluate_skip_reason(&account, &provider) {
             let mut skipped = CheckinRecord::skipped(account.id.clone(), Some(message), code);
             skipped.checked_in_at = now.to_utc();
-            if !verify_only {
+            if !verify_only && recovery.is_none() {
                 save(&skipped, false)?;
             }
             return Ok(receipt(skipped));
@@ -189,6 +218,24 @@ impl CheckinService {
                 "in_progress".into(),
             )));
         };
+        let stale = || {
+            receipt(CheckinRecord::skipped(
+                account.id.clone(),
+                None,
+                "attempt_changed".into(),
+            ))
+        };
+        let current = |at: chrono::DateTime<Local>| -> Result<bool> {
+            let Some(expected) = recovery else {
+                return Ok(true);
+            };
+            Ok(self
+                .db
+                .with_connection(|conn| expected.current(conn, account_id, start, at.to_utc()))?)
+        };
+        if !current(self.clock.now())? {
+            return Ok(stale());
+        }
         if !self.authorized(account_id, false)? {
             return Ok(receipt(CheckinRecord::skipped(
                 account.id.clone(),
@@ -242,6 +289,9 @@ impl CheckinService {
             .probe(self, &account, &provider, date, false)
             .await;
         let submitted = self.clock.now();
+        if !current(submitted)? {
+            return Ok(stale());
+        }
         if start_at(submitted)? != start {
             return Ok(receipt(CheckinRecord::skipped(
                 account.id.clone(),
@@ -317,6 +367,14 @@ impl CheckinService {
             accounts
                 .begin_submission(&identity, site_user, &mut pending, start, |tx| {
                     let at = self.clock.now();
+                    if recovery.is_some_and(|expected| {
+                        !expected
+                            .current(tx, account_id, start, at.to_utc())
+                            .unwrap_or(false)
+                    }) {
+                        stopped = Some("attempt_changed");
+                        return None;
+                    }
                     if self.schedule.as_ref().is_some_and(|gate| {
                         !gate
                             .permit

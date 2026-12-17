@@ -104,6 +104,80 @@ pub enum AccountDay {
     Disabled,
 }
 
+/// An opaque reference to one actionable receipt, never a whole batch.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Recovery {
+    account: String,
+    record: String,
+    at: chrono::DateTime<Utc>,
+    day: AccountDay,
+}
+
+impl std::fmt::Debug for Recovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recovery")
+            .field("day", &self.day)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Recovery {
+    pub(crate) fn capture(
+        account: &str,
+        record: &str,
+        at: chrono::DateTime<Utc>,
+        day: AccountDay,
+    ) -> Option<Self> {
+        matches!(
+            day,
+            AccountDay::Temporary
+                | AccountDay::Credentials
+                | AccountDay::Verification
+                | AccountDay::PendingConfirmation
+        )
+        .then(|| Self {
+            account: account.to_owned(),
+            record: record.to_owned(),
+            at,
+            day,
+        })
+    }
+
+    pub fn matches_record(&self, id: &str) -> bool {
+        self.record == id
+    }
+
+    pub fn day(&self) -> AccountDay {
+        self.day
+    }
+
+    pub(crate) fn current(
+        &self,
+        conn: &rusqlite::Connection,
+        account: &str,
+        start: chrono::DateTime<Utc>,
+        now: chrono::DateTime<Utc>,
+    ) -> rusqlite::Result<bool> {
+        if account != self.account || self.at < start {
+            return Ok(false);
+        }
+        let rows = checkin_repo::account_attempts(conn, account, start, now)?;
+        // 与总览相同：完成、待确认优先，其他取最后一次，精确到同一条尝试。
+        let latest = rows.iter().rev().max_by_key(|r| {
+            match AccountDay::classify(r.status, r.error_code.as_deref()) {
+                AccountDay::Completed => 2,
+                AccountDay::PendingConfirmation => 1,
+                _ => 0,
+            }
+        });
+        Ok(latest.is_some_and(|r| {
+            r.id == self.record
+                && r.checked_in_at == self.at
+                && AccountDay::classify(r.status, r.error_code.as_deref()) == self.day
+        }))
+    }
+}
+
 impl AccountDay {
     pub(crate) fn from_attempt(status: AttemptStatus, code: Option<&str>) -> Self {
         match status {

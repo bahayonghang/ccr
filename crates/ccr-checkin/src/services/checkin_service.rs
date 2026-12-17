@@ -65,6 +65,9 @@ struct NewApiCheckinResponse {
 /// 签到执行结果
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckinExecutionResult {
+    /// Local-only link to an actionable attempt. Never serialized to clients.
+    #[serde(skip)]
+    pub recovery: Option<crate::record_manager::Recovery>,
     pub account_id: String,
     pub account_name: String,
     pub provider_name: String,
@@ -1531,6 +1534,7 @@ impl CheckinService {
                     match svc.checkin(&id).await {
                         Ok(r) => r,
                         Err(e) => CheckinExecutionResult {
+                            recovery: None,
                             account_id: id,
                             account_name: "Unknown".to_string(),
                             provider_name: "Unknown".to_string(),
