@@ -85,6 +85,63 @@ fn overview_matches_current_day_when_a_later_skip_follows_an_unknown_result() {
 }
 
 #[test]
+fn new_api_quota_is_shared_only_by_token_accounts_on_the_same_origin() {
+    use ccr_db::database::repositories::checkin_history::RecordTarget;
+    let (db, mut accounts, mut providers) = fixture();
+    let mut other = CheckinProvider::new("Other".into(), "https://other.invalid/".into());
+    other.id = "other".into();
+    other.created_at = providers[0].created_at;
+    repo::insert_provider(&db, &other).unwrap();
+    accounts[2].provider_id = other.id.clone();
+    providers.push(other);
+    for account in &mut accounts[..3] {
+        account.cookies_json_encrypted = "!new-api-pat-v1:fixture".into();
+        repo::update_account(&db, account).unwrap();
+    }
+    let first = "quota · https://example.invalid";
+    let second = "quota · https://other.invalid";
+    let now = DateTime::parse_from_rfc3339("2026-03-31T15:00:00Z").unwrap();
+    for (id, unit) in [("a", first), ("b", first), ("c", second), ("d", first)] {
+        db.execute(
+            "INSERT INTO checkin_records(id,account_id,status,reward,checked_in_at) VALUES
+          (?1,?1,'success',?2,'2026-03-31 12:00:00')",
+            rusqlite::params![id, format!("2 {unit}")],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO checkin_balances VALUES
+          (?1,?1,50,0,50,?2,'2026-03-31 11:00:00')",
+            rusqlite::params![id, unit],
+        )
+        .unwrap();
+    }
+    let report = Overview::read(&db, now, &accounts, &providers)
+        .unwrap()
+        .report(&Filter::default());
+    assert_eq!(report.balances.groups[first].remaining, 100.);
+    assert_eq!(report.balances.groups[second].remaining, 50.);
+    assert_eq!(report.balances.unknown_unit, 1);
+    assert_eq!(
+        report.rewards(1),
+        [(first.to_string(), 4.), (second.to_string(), 2.)].into()
+    );
+    let target = RecordTarget::read(&db, "c").unwrap().unwrap();
+    let calendar = ccr_checkin::overview::calendar::read(&db, &target, now.date_naive(), 1, now)
+        .unwrap()
+        .unwrap();
+    let day = calendar.days.last().unwrap();
+    assert_eq!(day.balance.numbers().unwrap().unit, second);
+    assert_eq!(day.attempts.reward, Some((second.to_string(), 2.)));
+    providers[1].base_url = "https://example.invalid".into();
+    let moved = Overview::read(&db, now, &accounts, &providers)
+        .unwrap()
+        .report(&Filter::default());
+    assert_eq!(moved.balances.groups.len(), 1);
+    assert_eq!(moved.balances.groups[first].remaining, 100.);
+    assert_eq!(moved.rewards(1), [(first.to_string(), 4.)].into());
+}
+
+#[test]
 fn only_verified_units_contribute_and_excluded_checks_do_not_inflate_the_calendar() {
     let (db, accounts, providers) = fixture();
     let now = DateTime::parse_from_rfc3339("2026-03-31T15:00:00Z").unwrap();

@@ -73,8 +73,30 @@ pub fn known_unit(s: &str) -> Option<&str> {
     }
 }
 
+fn quota_unit(account: &CheckinAccount, site: &CheckinProvider) -> Option<String> {
+    (crate::access::uses_token(account) && crate::access::supported(site))
+        .then(|| crate::access::quota_unit(site))
+}
+
+// 旧库和普通站点响应可能写入任意单位，只有绑定站点与账户类型都相符才确认原始额度。
+fn verified_unit<'a>(unit: &'a str, quota: Option<&str>) -> Option<&'a str> {
+    known_unit(unit).or_else(|| (quota == Some(unit.trim())).then_some(unit.trim()))
+}
+
+/// Read a unit from a snapshot already verified by the overview projection.
+pub fn projected_unit(s: &str) -> Option<&str> {
+    known_unit(s).or_else(|| {
+        let origin = s.strip_prefix("quota · ")?;
+        let url = reqwest::Url::parse(origin).ok()?;
+        (url.origin().ascii_serialization() == origin
+            && crate::protocol::normalized_address(origin).is_some()
+            && crate::services::checkin_service::redact_provider_feedback(origin) == origin)
+            .then_some(s)
+    })
+}
+
 // 只接受带明确单位的整段数值。余额差推断、说明文本及裸数字都没有足够证据。
-fn explicit_reward(value: &str) -> Option<(String, f64)> {
+fn explicit_reward(value: &str, quota: Option<&str>) -> Option<(String, f64)> {
     let value = value.trim();
     let value = value.strip_prefix('+').unwrap_or(value);
     let (unit, number) = if let Some(amount) = value.strip_prefix('$') {
@@ -83,7 +105,7 @@ fn explicit_reward(value: &str) -> Option<(String, f64)> {
         ("EUR", amount)
     } else {
         let (amount, unit) = value.split_at(value.find(|c: char| !c.is_ascii_digit() && c != '.')?);
-        (known_unit(unit)?, amount)
+        (verified_unit(unit, quota)?, amount)
     };
     if !number.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
@@ -167,7 +189,7 @@ impl SavedBalances {
         match sample {
             None => self.missing += 1,
             Some(b) if !usable(b) => self.unusable += 1,
-            Some(b) => match known_unit(&b.currency) {
+            Some(b) => match projected_unit(&b.currency) {
                 None => self.unknown_unit += 1,
                 Some(currency) if unit.is_some_and(|u| u != currency) => (),
                 Some(_) if cutoff.is_some_and(|t| b.recorded_at < t) => self.stale += 1,
@@ -259,6 +281,7 @@ impl Overview {
     ) -> rusqlite::Result<Self> {
         let sites: HashMap<_, _> = providers.iter().map(|p| (&p.id, p)).collect();
         let mut created = HashMap::new();
+        let mut quotas = HashMap::new();
         let accounts = accounts
             .iter()
             .map(|a| {
@@ -266,6 +289,11 @@ impl Overview {
                     .get(&a.provider_id)
                     .map_or(a.created_at, |p| p.created_at.max(a.created_at));
                 created.insert(a.id.as_str(), since);
+                if let Some(site) = sites.get(&a.provider_id)
+                    && let Some(unit) = quota_unit(a, site)
+                {
+                    quotas.insert(a.id.as_str(), unit);
+                }
                 let excluded = match sites.get(&a.provider_id) {
                     None => Some(Outcome::MissingSite),
                     Some(p) => evaluate_skip_reason(a, p).map(|(code, _)| match code.as_str() {
@@ -311,7 +339,9 @@ impl Overview {
                         .reward
                         .as_deref()
                         .filter(|_| outcome == Outcome::Completed)
-                        .and_then(explicit_reward);
+                        .and_then(|s| {
+                            explicit_reward(s, quotas.get(r.account.as_str()).map(String::as_str))
+                        });
                     Some(Attempt {
                         account: r.account,
                         at,
@@ -336,6 +366,7 @@ impl Overview {
                 invalid.insert(id);
                 continue;
             };
+            let quota = quotas.get(id.as_str()).map(String::as_str);
             let account = samples.entry(id).or_insert_with(BTreeMap::new);
             for row in rows {
                 if row.at > through || row.at < *start {
@@ -346,8 +377,9 @@ impl Overview {
                 account.insert(
                     date,
                     row.value.map(|mut sample| {
-                        sample.currency =
-                            known_unit(&sample.currency).unwrap_or_default().to_owned();
+                        sample.currency = verified_unit(&sample.currency, quota)
+                            .unwrap_or_default()
+                            .to_owned();
                         sample
                     }),
                 );

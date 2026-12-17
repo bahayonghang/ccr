@@ -82,6 +82,7 @@ pub fn supported(p: &CheckinProvider) -> bool {
             })
             .is_some_and(|ip| ip.is_loopback());
     (origin.starts_with("https://") || local)
+        && crate::services::checkin_service::redact_provider_feedback(&origin) == origin
         && p.base_url.trim_end_matches('/') == origin
         && p.builtin_id.is_none()
         && crate::builtin_providers::resolve_builtin_for_provider(p).is_none()
@@ -90,6 +91,11 @@ pub fn supported(p: &CheckinProvider) -> bool {
         && matches!(p.checkin_path.as_str(), "/api/user/checkin" | "")
         && p.auth_header == "Authorization"
         && p.auth_prefix == "Bearer"
+}
+
+// 只能由已验证的 New API 根地址生成。站点上报的单位和用户字段不参与命名。
+pub(crate) fn quota_unit(site: &CheckinProvider) -> String {
+    format!("quota · {}", site.base_url.trim_end_matches('/'))
 }
 
 pub fn uses_token(account: &CheckinAccount) -> bool {

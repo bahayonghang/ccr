@@ -305,7 +305,8 @@ async fn new_api_separates_profile_status_and_submission_and_retains_the_gate() 
         .exchange(client.query_balance(id), &[ME])
         .await
         .unwrap();
-    assert_eq!(balance.currency, "quota");
+    let unit = format!("quota · {}", site.provider.base_url);
+    assert_eq!(balance.currency, unit);
     let denied = "403 Forbidden\n{\"success\":false,\"code\":\"ACCESS_TOKEN_SCOPE_DENIED\",\"message\":\"do-not-show\"}";
     for (expected, responses) in [
         ("profile_denied", vec![(ME.0, denied)]),
@@ -332,7 +333,7 @@ async fn new_api_separates_profile_status_and_submission_and_retains_the_gate() 
         .await
         .unwrap();
     assert_eq!(result.status, CheckinStatus::Success);
-    assert_eq!(result.reward.as_deref(), Some("50 quota"));
+    assert_eq!(result.reward, Some(format!("50 {unit}")));
     assert_eq!(
         site.exchange(client.checkin(id), &[]).await.unwrap().status,
         CheckinStatus::AlreadyCheckedIn

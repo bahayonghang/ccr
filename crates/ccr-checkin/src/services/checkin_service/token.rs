@@ -297,7 +297,7 @@ impl Session {
             remaining + used,
             used,
             remaining,
-            "quota".into(),
+            access::quota_unit(&self.site),
         ))
     }
 
@@ -329,7 +329,7 @@ impl Session {
         Ok(CheckinSuccessOutcome {
             status: CheckinStatus::Success,
             message: "Check-in confirmed.".into(),
-            reward: Some(format!("{amount} quota")),
+            reward: Some(format!("{amount} {}", access::quota_unit(&self.site))),
         })
     }
 }
