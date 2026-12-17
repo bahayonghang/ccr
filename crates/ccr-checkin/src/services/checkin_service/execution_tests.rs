@@ -994,21 +994,59 @@ async fn new_api_token_is_never_a_cookie_and_replacement_preserves_other_account
 
 #[tokio::test]
 async fn scheduled_token_only_retries_timeouts_before_submission() {
+    assert_scheduled_timeouts(
+        token_client,
+        &[ME, WALLET],
+        &[
+            (ME.0, None, "network_error"),
+            (SUBMIT, None, "result_unknown"),
+            (SUBMIT, Some("403 Forbidden"), "result_unknown"),
+            (ME.0, None, "temporary"),
+            (WALLET.0, Some("200 OK"), "temporary"),
+            (ME.0, Some("401 Unauthorized"), "api_error"),
+            (WALLET.0, Some("403 Forbidden"), "api_error"),
+            (ME.0, Some("404 Not Found"), "api_error"),
+            (ME.0, Some("408 Request Timeout"), "temporary"),
+            (WALLET.0, Some("429 Too Many Requests"), "temporary"),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn scheduled_cookie_preserves_denials_when_reading_the_body_times_out() {
+    assert_scheduled_timeouts(
+        |site| {
+            let client = site.client().with_fixture_day(
+                || "2099-12-17T10:00:00Z".parse().unwrap(),
+                Some(chrono::NaiveTime::MIN),
+            );
+            (client, site.id.clone())
+        },
+        &[(ME.0, READY)],
+        &[
+            (ME.0, Some("403 Forbidden"), "cookie_expired"),
+            (ME.0, Some("401 Unauthorized"), "cookie_expired"),
+            (ME.0, Some("404 Not Found"), "api_error"),
+            (ME.0, None, "temporary"),
+            (ME.0, Some("200 OK"), "temporary"),
+            (ME.0, Some("408 Request Timeout"), "temporary"),
+            (ME.0, Some("429 Too Many Requests"), "temporary"),
+            (SUBMIT, Some("403 Forbidden"), "result_unknown"),
+        ],
+    )
+    .await;
+}
+
+async fn assert_scheduled_timeouts(
+    setup: fn(&Site) -> (CheckinService, String),
+    reads: &[(&str, &str)],
+    cases: &[(&str, Option<&str>, &str)],
+) {
     use crate::schedule::{Edit, Preview, Schedule, Trigger};
-    for (route, headers, code) in [
-        (ME.0, None, "network_error"),
-        (SUBMIT, None, "result_unknown"),
-        (SUBMIT, Some("403 Forbidden"), "result_unknown"),
-        (ME.0, None, "temporary"),
-        (WALLET.0, Some("200 OK"), "temporary"),
-        (ME.0, Some("401 Unauthorized"), "api_error"),
-        (WALLET.0, Some("403 Forbidden"), "api_error"),
-        (ME.0, Some("404 Not Found"), "api_error"),
-        (ME.0, Some("408 Request Timeout"), "temporary"),
-        (WALLET.0, Some("429 Too Many Requests"), "temporary"),
-    ] {
+    for &(route, headers, code) in cases {
         let site = Site::new().await;
-        let (client, id) = token_client(&site);
+        let (client, id) = setup(&site);
         let db = site.connection();
         let now = client.clock.now();
         let plan = |minutes| {
@@ -1039,10 +1077,7 @@ async fn scheduled_token_only_retries_timeouts_before_submission() {
                 assert!(headers.starts_with(expected));
                 stream
             };
-            for (path, body) in [ME, WALLET]
-                .into_iter()
-                .take_while(|(path, _)| *path != route)
-            {
+            for (path, body) in reads.iter().copied().take_while(|(path, _)| *path != route) {
                 reply(receive(path).await, body).await;
             }
             let mut stream = receive(route).await;
@@ -1058,12 +1093,12 @@ async fn scheduled_token_only_retries_timeouts_before_submission() {
                     .unwrap();
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            // 请求已到达回环站点，保持连接并越过客户端的 30 秒期限。
+            // 请求已到达回环站点，保持连接并越过两种客户端的超时期限。
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(31)).await;
             tokio::time::resume();
             if route == SUBMIT {
-                for (path, body) in [ME, WALLET] {
+                for &(path, body) in reads {
                     reply(receive(path).await, body).await;
                 }
             }
@@ -1098,7 +1133,7 @@ async fn scheduled_token_only_retries_timeouts_before_submission() {
             "{route} {headers:?}"
         );
         assert_eq!(result.retryable(), code == "temporary");
-        if code == "api_error" {
+        if matches!(code, "api_error" | "cookie_expired") {
             let status = headers.unwrap().split_whitespace().next().unwrap();
             assert!(
                 result

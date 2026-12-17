@@ -1026,10 +1026,11 @@ impl CheckinService {
             .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
 
         let status = response.status();
-        let body_bytes = response
-            .bytes()
-            .await
-            .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
+        let body_bytes = response.bytes().await.map_err(|error| {
+            interrupted_read_denial(status)
+                .map(CheckinServiceError::Api)
+                .unwrap_or_else(|| CheckinServiceError::Network(error.to_string()))
+        })?;
         let body = String::from_utf8_lossy(&body_bytes).to_string();
 
         Ok((status, body))

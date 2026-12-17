@@ -297,6 +297,8 @@ mod tests {
         for msg in [
             "HTTP 401: 签到失败",
             "HTTP 403 Forbidden",
+            "HTTP 401: Incomplete response.",
+            "HTTP 403: Incomplete response.",
             "Unauthorized request",
             "unauthorized",
             "cookie missing in request",
@@ -314,6 +316,10 @@ mod tests {
 
     #[test]
     fn api_without_keywords_maps_to_api_error() {
+        assert_eq!(
+            CheckinServiceError::Api("HTTP 404: Incomplete response.".into()).error_code(),
+            "api_error"
+        );
         assert_eq!(
             CheckinServiceError::Api("签到接口返回异常".into()).error_code(),
             "api_error"
