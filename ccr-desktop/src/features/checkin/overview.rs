@@ -136,9 +136,7 @@ impl CheckinView {
             .when(!wide, |d| d.flex_col())
             .gap(px(theme::SECTION_GAP))
             .child(self.dashboard.trend(cx).when(wide, |d| d.flex_1()))
-            .when(report.history_available, |d| {
-                d.child(self.dashboard.calendar(cx).when(wide, |d| d.flex_1()))
-            });
+            .child(self.dashboard.calendar(cx).when(wide, |d| d.flex_1()));
         panel = panel.child(charts);
         if !report.history_available {
             return panel

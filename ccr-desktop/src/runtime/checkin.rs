@@ -178,14 +178,7 @@ fn stored_balance(balance: &BalanceSnapshot) -> StoredBalance {
     let Some(used) = finite_number(balance.used_quota) else {
         return StoredBalance::Unusable;
     };
-    let currency = {
-        let currency = redact_log_text(balance.currency.trim());
-        if currency.is_empty() {
-            None
-        } else {
-            Some(currency)
-        }
-    };
+    let currency = ccr_checkin::overview::known_unit(&balance.currency).map(str::to_owned);
     StoredBalance::Numbers(StoredNumbers {
         remaining,
         total,
@@ -198,7 +191,7 @@ fn stored_balance(balance: &BalanceSnapshot) -> StoredBalance {
 fn project_data(
     accounts: Vec<ccr_db::models::checkin::CheckinAccount>,
     providers: Vec<ccr_db::models::checkin::CheckinProvider>,
-    balances: HashMap<String, Option<BalanceSnapshot>>,
+    mut balances: HashMap<String, Option<BalanceSnapshot>>,
     cached: &std::collections::BTreeSet<String>,
 ) -> CheckinData {
     let sites: HashMap<_, _> = providers.iter().map(|p| (&p.id, p)).collect();
@@ -234,20 +227,20 @@ fn project_data(
             let since = account
                 .created_at
                 .max(provider_created.unwrap_or(account.created_at));
-            let saved = balances.get(&account.id);
-            let latest = saved
-                .and_then(Option::as_ref)
-                .filter(|b| b.recorded_at >= since);
-            let balance = if matches!(saved, Some(None)) {
-                StoredBalance::Unusable
-            } else {
-                latest.map(stored_balance).unwrap_or(StoredBalance::Missing)
+            let balance = match balances.remove(&account.id) {
+                Some(None) => {
+                    summary.unusable += 1;
+                    StoredBalance::Unusable
+                }
+                saved => {
+                    let latest = saved.flatten().filter(|b| b.recorded_at >= since);
+                    summary.add(latest.as_ref(), None, None);
+                    latest
+                        .as_ref()
+                        .map(stored_balance)
+                        .unwrap_or(StoredBalance::Missing)
+                }
             };
-            if let Some(None) = saved {
-                summary.unusable += 1;
-            } else {
-                summary.add(latest, None, None);
-            }
             CheckinAccountRow {
                 today: ccr_checkin::record_manager::AccountDay::Unknown,
                 version: ccr_checkin::account_manager::AccountVersion::capture(
@@ -282,17 +275,20 @@ fn project_data(
     }
 }
 
-fn read_connection(conn: &rusqlite::Connection) -> Result<CheckinSnapshot, CheckinError> {
+fn read_connection(
+    conn: &rusqlite::Connection,
+    now: chrono::DateTime<chrono::Local>,
+) -> Result<CheckinSnapshot, CheckinError> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|_| CheckinError::Storage)?;
     let accounts = checkin_repo::get_all_accounts(&tx).map_err(|_| CheckinError::Storage)?;
     let providers = checkin_repo::get_all_providers(&tx).map_err(|_| CheckinError::Storage)?;
-    let overview = Overview::read(&tx, chrono::Local::now(), &accounts, &providers)
-        .map_err(|_| CheckinError::Storage)?;
+    let overview =
+        Overview::read(&tx, now, &accounts, &providers).map_err(|_| CheckinError::Storage)?;
     let balances = checkin_repo::latest_balance_states(&tx).map_err(|_| CheckinError::Storage)?;
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
-    let statuses = ccr_checkin::record_manager::account_day_statuses(&tx, chrono::Local::now());
+    let statuses = ccr_checkin::record_manager::account_day_statuses(&tx, now);
     tx.commit().map_err(|_| CheckinError::Storage)?;
     let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
     data.overview = std::sync::Arc::new(overview);
@@ -358,10 +354,17 @@ fn open_reader(path: &Path) -> Result<rusqlite::Connection, CheckinError> {
 }
 
 fn read_source(source: &ConfigSource) -> Result<CheckinSnapshot, CheckinError> {
+    read_source_at(source, chrono::Local::now())
+}
+
+fn read_source_at(
+    source: &ConfigSource,
+    now: chrono::DateTime<chrono::Local>,
+) -> Result<CheckinSnapshot, CheckinError> {
     let Some(path) = database_path(source)? else {
         return Ok(CheckinSnapshot::NoDatabase);
     };
-    read_connection(&open_reader(&path)?)
+    read_connection(&open_reader(&path)?, now)
 }
 
 impl Services {
@@ -370,12 +373,18 @@ impl Services {
         key: RequestKey,
     ) -> Result<TaskSubscription<CheckinSnapshot, CheckinError>, AdmissionError> {
         let source = self.source.clone();
+        #[cfg(test)]
+        let checkin_at = self.checkin_at;
         let local = EnvironmentPolicy::Independent
             .admit(&key.environment)
             .is_ok();
         self.executor.read(key, move |_, _| {
             if !local {
                 return Err(CheckinError::Unsupported);
+            }
+            #[cfg(test)]
+            if let Some(now) = checkin_at {
+                return read_source_at(&source, now);
             }
             read_source(&source)
         })

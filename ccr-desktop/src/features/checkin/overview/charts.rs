@@ -17,9 +17,12 @@ fn reading_surface(cx: &App) -> gpui_kit::Div {
 impl Dashboard {
     pub(super) fn trend(&self, cx: &App) -> gpui_kit::Div {
         let today = self.report.today;
-        let first = today - Duration::days(29);
+        let first = self.report.trend_start();
         let days = &self.report.days;
-        let units: BTreeSet<_> = days.values().flat_map(|d| d.trend.keys()).collect();
+        let units: BTreeSet<_> = days
+            .range(first..=today)
+            .flat_map(|(_, d)| d.trend.keys())
+            .collect();
         let mut panel = reading_surface(cx)
             .child(badge::section_heading(
                 text(cx, "Balance · 30 days", "余额趋势 · 近 30 天"),
@@ -50,8 +53,8 @@ impl Dashboard {
                     .filter(|b| b.remaining.is_finite())
             };
             let (min, max) = days
-                .values()
-                .filter_map(|day| day.trend.get(unit))
+                .range(first..=today)
+                .filter_map(|(_, day)| day.trend.get(unit))
                 .map(|b| b.remaining)
                 .filter(|v| v.is_finite())
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
@@ -102,16 +105,20 @@ impl Dashboard {
     }
 
     fn day_text(&self, date: NaiveDate, cx: &App) -> String {
-        let Some(day) = self.report.days.get(&date) else {
+        let day = self.report.days.get(&date);
+        let mut line = if !self.report.history_available {
+            format!("{date} · {} · {}", self.progress(cx), self.reward_line(cx))
+        } else if let Some(day) = day {
+            format!(
+                "{date} · {} {} · {}",
+                text(cx, "Checked in", "已签账户"),
+                day.completed,
+                reward_text(&day.rewards, cx)
+            )
+        } else {
             return format!("{date} · {}", text(cx, "No observations", "无记录或采样"));
         };
-        let mut line = format!(
-            "{date} · {} {} · {}",
-            text(cx, "Checked in", "已签账户"),
-            day.completed,
-            reward_text(&day.rewards, cx)
-        );
-        for (unit, b) in &day.trend {
+        for (unit, b) in day.into_iter().flat_map(|d| &d.trend) {
             line.push_str(&format!(
                 " · {} {unit} {} ({}/{})",
                 text(cx, "Balance", "余额"),
@@ -127,8 +134,7 @@ impl Dashboard {
         let today = self.report.today;
         let selected = self.day.unwrap_or(today);
         let start = selected - Duration::days(i64::from(selected.day0()));
-        let first =
-            (today - Duration::days(29)).min(today - Duration::days(i64::from(today.day0())));
+        let first = self.report.calendar_start();
         let mut heading = div()
             .flex()
             .flex_wrap()
@@ -140,17 +146,27 @@ impl Dashboard {
                 cx,
             ))
             .child(start.format("%Y-%m").to_string());
-        if first.month() != today.month() {
-            let previous = start.month() == today.month();
+        // 近 30 天可能跨三个月。每次只退到相邻月份，另有直接返回本月的入口。
+        for (key, label, destination) in [
+            (
+                "overview-toggle-month",
+                text(cx, "Previous month", "上月"),
+                start.pred_opt().filter(|d| *d >= first),
+            ),
+            (
+                "overview-this-month",
+                text(cx, "This month", "本月"),
+                (selected.month() != today.month()).then_some(today),
+            ),
+        ] {
+            let Some(destination) = destination else {
+                continue;
+            };
             heading = heading.child(semantics::ghost_button(
-                Button::new("overview-toggle-month")
-                    .label(if previous {
-                        text(cx, "Previous month", "上月")
-                    } else {
-                        text(cx, "This month", "本月")
-                    })
+                Button::new(key)
+                    .label(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dashboard.day = Some(if previous { first } else { today });
+                        this.dashboard.day = Some(destination);
                         cx.notify();
                     })),
                 false,

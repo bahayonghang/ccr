@@ -1,5 +1,23 @@
 use super::*;
 use ccr_db::models::checkin::CheckinRecord;
+use chrono::{Local, TimeZone};
+
+fn clock() -> chrono::DateTime<Local> {
+    Local
+        .with_ymd_and_hms(2026, 3, 1, 12, 0, 0)
+        .single()
+        .unwrap()
+}
+
+fn open_overview(
+    cx: &mut TestAppContext,
+    owner: &RuntimeOwner,
+    root: &std::path::Path,
+) -> gpui_kit::AnyWindowHandle {
+    let mut services = services(owner, root);
+    services.checkin_at = Some(clock());
+    open_services(cx, services, 1280., 800.)
+}
 
 #[gpui_kit::test]
 fn overview_counts_proven_completion_once_without_balance_inference(cx: &mut TestAppContext) {
@@ -7,7 +25,7 @@ fn overview_counts_proven_completion_once_without_balance_inference(cx: &mut Tes
     let root = tempfile::tempdir().unwrap();
     seed(root.path());
     let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
-    for record in [
+    for mut record in [
         CheckinRecord::success("measured".into(), None, Some("+2 USD".into())),
         CheckinRecord::already_checked_in("measured".into(), None),
         CheckinRecord::failed("measured".into(), "private-test".into(), None),
@@ -17,11 +35,12 @@ fn overview_counts_proven_completion_once_without_balance_inference(cx: &mut Tes
             Some("cookie_expired".into()),
         ),
     ] {
+        record.checked_in_at = clock().to_utc();
         checkin_repo::insert_record(&conn, &record.with_balance(Some(1.), Some(900.))).unwrap();
     }
     drop(conn);
     let owner = RuntimeOwner::new().unwrap();
-    let h = open(cx, &owner, root.path());
+    let h = open_overview(cx, &owner, root.path());
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
         w.click("nav-checkin", cx);
@@ -51,6 +70,51 @@ fn overview_counts_proven_completion_once_without_balance_inference(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn unavailable_history_keeps_measured_balance_without_asserting_zero_checks(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch("ALTER TABLE checkin_records RENAME TO unavailable_records")
+        .unwrap();
+    let mut sample = BalanceSnapshot::new("measured".into(), 8., 0., 8., "USD".into());
+    sample.recorded_at = clock().to_utc();
+    checkin_repo::insert_balance(&db, &sample).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_overview(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("overview-history-error").is_some());
+    cx.update_window(h, |_, w, cx| {
+        let point = w.find("overview-point-USD-2026-03-01");
+        let label = point.label().unwrap();
+        assert!(label.contains("Balance USD 8"), "{label}");
+        assert!(
+            label.contains("history unavailable")
+                && !label.contains("Checked in 0")
+                && !label.contains("None verified"),
+            "{label}"
+        );
+        w.click("overview-toggle-month", cx);
+        w.render_frame(cx);
+        let empty_day = w.find("overview-day-detail");
+        let label = empty_day.label().unwrap();
+        assert!(
+            label.contains("history unavailable") && label.contains("Rewards unavailable"),
+            "{label}"
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn zero_targets_and_stale_balances_are_not_success_or_measured_zero(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
@@ -59,7 +123,7 @@ fn zero_targets_and_stale_balances_are_not_success_or_measured_zero(cx: &mut Tes
     db.execute("UPDATE checkin_accounts SET enabled=0", [])
         .unwrap();
     let owner = RuntimeOwner::new().unwrap();
-    let h = open(cx, &owner, root.path());
+    let h = open_overview(cx, &owner, root.path());
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
         w.click("nav-checkin", cx);
@@ -94,23 +158,22 @@ fn overview_filters_daily_details_and_returns_by_id_without_changing_batch_scope
     let mut provider =
         CheckinProvider::new("Second provider".into(), "https://second.invalid".into());
     provider.id = "second".into();
+    provider.created_at = at("2023-01-01T00:00:00Z");
     checkin_repo::insert_provider(&db, &provider).unwrap();
     db.execute("UPDATE checkin_accounts SET provider_id='second', name='Desk account' WHERE id='unmeasured'",[]).unwrap();
     for (id, unit, value) in [("measured", "USD", 5.), ("unmeasured", "CNY", 7.)] {
-        checkin_repo::insert_balance(
-            &db,
-            &BalanceSnapshot::new(id.into(), value, 0., value, unit.into()),
-        )
-        .unwrap();
+        let mut balance = BalanceSnapshot::new(id.into(), value, 0., value, unit.into());
+        balance.recorded_at = clock().to_utc();
+        checkin_repo::insert_balance(&db, &balance).unwrap();
     }
     let mut row = CheckinRecord::success("measured".into(), None, Some("+3 USD".into()));
-    row.checked_in_at -= chrono::Duration::days(2);
+    row.checked_in_at = clock().to_utc() - chrono::Duration::days(2);
     checkin_repo::insert_record(&db, &row).unwrap();
     drop(db);
     let db_path = root.path().join("checkin.db");
     let before = std::fs::read(&db_path).unwrap();
     let owner = RuntimeOwner::new().unwrap();
-    let h = open(cx, &owner, root.path());
+    let h = open_overview(cx, &owner, root.path());
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
         w.click("nav-checkin", cx);
@@ -131,7 +194,23 @@ fn overview_filters_daily_details_and_returns_by_id_without_changing_batch_scope
         w.click("overview-period-30", cx);
         w.render_frame(cx);
         assert!(summary(w).contains("USD 3"));
-        let today = chrono::Local::now().date_naive();
+        let today = clock().date_naive();
+        w.click("overview-toggle-month", cx);
+        w.render_frame(cx);
+        w.click("overview-day-2026-02-27", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("overview-day-detail")
+                .label()
+                .unwrap()
+                .contains("USD 3")
+        );
+        w.click("overview-toggle-month", cx);
+        w.render_frame(cx);
+        w.click("overview-day-2026-01-31", cx);
+        w.render_frame(cx);
+        w.click("overview-this-month", cx);
+        w.render_frame(cx);
         w.click(format!("overview-day-{today}"), cx);
         w.render_frame(cx);
         let detail = w.find("overview-day-detail");
