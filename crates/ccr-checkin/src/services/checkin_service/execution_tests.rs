@@ -161,7 +161,7 @@ async fn scheduled_restart_uses_the_same_attempts_for_budget_and_history() {
         let client = site
             .client()
             .with_fixture_day(move || preview.now.to_utc(), None)
-            .with_schedule(permit);
+            .with_schedule(permit, || true);
         let (failed, calls) = site.execute(&client, "503 Unavailable\n{}", SIGNED).await;
         assert!(failed.retryable());
         assert_eq!(calls, ["GET"]);
@@ -212,7 +212,7 @@ async fn scheduled_preflight_rechecks_policy_under_the_submission_lock() {
         )
         .unwrap();
     let permit = plan().permit(&site.id, Trigger::Due).unwrap();
-    let scheduled = client.with_schedule(permit);
+    let scheduled = client.with_schedule(permit, || true);
     let (result, ()) = tokio::join!(scheduled.checkin(&site.id), async {
         let (method, stream) = site.receive().await;
         assert_eq!(method, "GET");

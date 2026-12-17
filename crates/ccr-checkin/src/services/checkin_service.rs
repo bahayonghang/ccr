@@ -94,7 +94,7 @@ pub struct BalanceIdentity(Option<String>);
 
 /// 签到服务
 pub struct CheckinService {
-    schedule: Option<crate::schedule::Permit>,
+    schedule: Option<execution::ScheduleGate>,
     clock: execution::CheckinClock,
     db: ccr_db::database::DbAccess,
     /// 签到数据目录

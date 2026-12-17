@@ -51,20 +51,33 @@ fn acquire(directory: &std::path::Path, id: &str) -> Result<Option<File>> {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct ScheduleGate {
+    permit: crate::schedule::Permit,
+    active: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
 impl CheckinService {
     /// Require the reviewed schedule to remain valid through preflight and submission.
-    pub fn with_schedule(mut self, permit: crate::schedule::Permit) -> Self {
-        self.schedule = Some(permit);
+    pub fn with_schedule(
+        mut self,
+        permit: crate::schedule::Permit,
+        active: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.schedule = Some(ScheduleGate {
+            permit,
+            active: std::sync::Arc::new(active),
+        });
         self
     }
 
     pub(super) fn authorized(&self, id: &str, follow_up: bool) -> Result<bool> {
-        let Some(permit) = &self.schedule else {
+        let Some(gate) = &self.schedule else {
             return Ok(true);
         };
         Ok(self.db.with_connection(|conn| {
             let tx = conn.unchecked_transaction()?;
-            permit.current(&tx, id, self.clock.now(), follow_up)
+            Ok(gate.permit.current(&tx, id, self.clock.now(), follow_up)? && (gate.active)())
         })?)
     }
 
@@ -293,10 +306,12 @@ impl CheckinService {
                 || {
                     accounts
                         .begin_submission(&identity, site_user, &mut pending, start, |tx| {
-                            if self.schedule.as_ref().is_some_and(|permit| {
-                                !permit
+                            if self.schedule.as_ref().is_some_and(|gate| {
+                                !gate
+                                    .permit
                                     .current(tx, account_id, self.clock.now(), false)
                                     .unwrap_or(false)
+                                    || !(gate.active)()
                             }) || !may_submit()
                             {
                                 stopped = true;
