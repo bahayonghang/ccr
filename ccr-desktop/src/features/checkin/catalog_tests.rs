@@ -151,6 +151,66 @@ fn legacy_catalog_identity_is_read_only_and_wrong_endpoint_cannot_continue(
 }
 
 #[gpui_kit::test]
+fn switching_provider_discards_session_cookie_json_and_api_user(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let db = configured(
+        root.path(),
+        &CheckinProvider::new("First".into(), "https://first.invalid".into()),
+    );
+    let second = CheckinProvider::new("Second".into(), "https://second.invalid".into());
+    checkin_repo::insert_provider(&db, &second).unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-new-account", cx);
+        w.render_frame(cx);
+        w.input("Account", cx);
+        w.press("tab", cx);
+        w.input("first-cookie", cx);
+        w.press("tab", cx);
+        w.input("api-user-first", cx);
+        w.click("checkin-advanced-cookies", cx);
+        w.render_frame(cx);
+        w.click(("checkin-provider-choice", 1usize), cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("checkin-enrollment-target")
+                .label()
+                .unwrap()
+                .contains("second.invalid")
+        );
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-detail").is_some()
+            || (w.try_find("checkin-status").is_none() && labels(w).contains("required fields"))
+    });
+    assert!(checkin_repo::get_all_accounts(&db).unwrap().is_empty());
+    assert!(!root.path().join("checkin-crypto").exists());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-input-1", cx);
+        w.input(r#"{"session":"second-cookie"}"#, cx);
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-detail").is_some());
+    let accounts = checkin_repo::get_all_accounts(&db).unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].provider_id, second.id);
+    assert!(accounts[0].api_user.is_empty());
+    cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn stale_enrollment_cannot_bind_a_cookie_to_a_replaced_address(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap();

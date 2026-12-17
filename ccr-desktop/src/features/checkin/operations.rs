@@ -547,8 +547,13 @@ impl CheckinView {
     ) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
         if let Some(editor) = &self.editor {
-            let stale = matches!(&editor.kind, EditorKind::AddAccount(target)
-                if !self.data().is_some_and(|data| data.providers.iter().any(|p| &p.target == target)));
+            let enrollment = if let EditorKind::AddAccount(target) = &editor.kind {
+                self.data()
+                    .and_then(|data| data.providers.iter().find(|p| &p.target == target))
+            } else {
+                None
+            };
+            let stale = matches!(editor.kind, EditorKind::AddAccount(_)) && enrollment.is_none();
             let locked = self.operation.busy || editor.credentials.loading || stale;
             let provider = matches!(editor.kind, EditorKind::Provider(_));
             let labels = if provider {
@@ -579,10 +584,8 @@ impl CheckinView {
                 .rounded(px(theme::INPUT_RADIUS))
                 .p(px(theme::CONTROL_GAP))
                 .child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
-            if let EditorKind::AddAccount(target) = &editor.kind {
-                let label = self
-                    .data()
-                    .and_then(|data| data.providers.iter().find(|p| &p.target == target))
+            if matches!(editor.kind, EditorKind::AddAccount(_)) {
+                let label = enrollment
                     .map(|p| p.address_label(cx))
                     .unwrap_or_else(|| error(cx, OperationError::TargetsChanged).to_owned());
                 form = form.child(
@@ -641,6 +644,7 @@ impl CheckinView {
                         .child(
                             div().min_w_0().flex_1().child(
                                 Input::new(field)
+                                    .id(format!("checkin-input-{index}"))
                                     .disabled(locked)
                                     .aria_label(label)
                                     .accessibility_id(format!("checkin-field-{index}")),
@@ -677,11 +681,23 @@ impl CheckinView {
                             .label(p.address_label(cx))
                             .selected(target == &choice)
                             .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(editor) = &mut this.editor {
-                                    editor.kind = EditorKind::AddAccount(choice.clone());
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(editor) = &mut this.editor
+                                    && let EditorKind::AddAccount(current) = &mut editor.kind
+                                    && current != &choice
+                                {
+                                    use gpui_kit::Focusable;
+                                    *current = choice.clone();
+                                    // 换站仅保留账户名。重建输入框，避免撤销操作恢复原站凭据。
+                                    for field in &mut editor.fields[1..] {
+                                        *field =
+                                            cx.new(|cx| InputState::new(window, cx).masked(true));
+                                    }
+                                    let index = if editor.credentials.advanced { 1 } else { 3 };
+                                    window
+                                        .focus(&editor.fields[index].read(cx).focus_handle(cx), cx);
+                                    cx.notify();
                                 }
-                                cx.notify();
                             })),
                         locked || !p.target.available(),
                         false,
