@@ -44,6 +44,8 @@ use gpui_kit::{AppContext, Entity, Pixels, Point, ScrollHandle, Subscription};
 pub struct CheckinView {
     services: Services,
     snapshot: Option<CheckinSnapshot>,
+    // 只在读成功后切换分段，重读期间不从已清空的快照推断账户状态。
+    show_overview: bool,
     selected: Option<String>,
     checked_ids: std::collections::BTreeSet<String>,
     tab: CheckinTab,
@@ -103,6 +105,7 @@ impl CheckinView {
             extended: None,
             services,
             snapshot: None,
+            show_overview: false,
             selected: None,
             checked_ids: Default::default(),
             tab: CheckinTab::Accounts,
@@ -203,7 +206,8 @@ impl CheckinView {
     fn accept(&mut self, snapshot: CheckinSnapshot) {
         self.checked_ids.retain(|id| matches!(&snapshot, CheckinSnapshot::Accounts(data) if data.accounts.iter().any(|row| &row.id == id)));
         self.snapshot = Some(snapshot);
-        if self.tab == CheckinTab::Accounts && self.rows().is_empty() {
+        self.show_overview = self.rows().is_empty();
+        if self.tab == CheckinTab::Accounts && self.show_overview {
             self.extended = None;
         }
         if self.provider_filter.as_ref().is_some_and(|id| {
@@ -352,6 +356,10 @@ impl Render for CheckinView {
             self.search.update(cx, |state, cx| {
                 state.set_placeholder(placeholder, window, cx)
             });
+        }
+        if self.show_overview && !self.query.is_empty() {
+            self.search
+                .update(cx, |input, cx| input.set_value("", window, cx));
         }
         let query = self.search.read(cx).value().trim().to_lowercase();
         if query != self.query {

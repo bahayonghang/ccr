@@ -133,7 +133,16 @@ impl CheckinView {
     pub(super) fn show_created_account(&mut self, id: &str) {
         let origin = self.navigation.editor.take();
         self.close_editor();
-        self.navigation.detail = origin;
+        self.navigation.detail = if self.tab == CheckinTab::Accounts && self.show_overview {
+            // 首次开户后总览目录已收起，返回时应聚焦实际创建的账户。
+            self.provider_filter = None;
+            Some(Origin {
+                control: format!("row-{id}"),
+                offset: Default::default(),
+            })
+        } else {
+            origin
+        };
         self.selected = Some(id.to_owned());
         self.scroll.set_offset(Default::default());
         self.focus_control("back");

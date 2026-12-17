@@ -79,8 +79,14 @@ fn keyboard_catalog_add_reloads_and_continues_with_selected_provider(cx: &mut Te
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].provider_id, target.id);
     assert!(accounts[0].last_checkin_at.is_none());
-    cx.update_window(h, |_, w, _| {
+    cx.update_window(h, |_, w, cx| {
         assert!(!labels(w).contains("fixture-only-cookie"));
+        w.click("checkin-back", cx);
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("checkin-account-0").focused(), Some(true));
+        assert!(w.find("checkin-account-0").visible());
         w.remove_window();
     })
     .unwrap();
@@ -329,6 +335,17 @@ fn blocked_first_write_allows_retry_without_replacing_an_occupied_path(cx: &mut 
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
         w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-read", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-status").is_some());
+        assert_eq!(
+            w.find("checkin-tab-accounts").label(),
+            Some("Check-in overview")
+        );
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("catalog-summary").is_some());
