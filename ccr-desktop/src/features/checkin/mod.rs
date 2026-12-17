@@ -7,6 +7,7 @@ mod credentials;
 mod enrollment;
 mod extended;
 mod history;
+mod human;
 mod jobs;
 mod navigation;
 mod operations;
@@ -98,6 +99,7 @@ pub struct CheckinView {
     editor: Option<Editor>,
     enrollment_receipt: Option<enrollment::Receipt>,
     confirmation: Option<Confirmation>,
+    human: Option<human::Review>,
     cdk: Option<CdkDraft>,
     directory: catalog::Directory,
     provider_detail: Option<String>,
@@ -131,6 +133,7 @@ impl CheckinView {
             editor: None,
             enrollment_receipt: None,
             confirmation: None,
+            human: None,
             cdk: None,
             directory: catalog::Directory::new(window, cx),
             provider_detail: None,
@@ -160,6 +163,7 @@ impl CheckinView {
     }
 
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.human = None;
         self.task = None;
         self.observation = None;
         self.editor = None;

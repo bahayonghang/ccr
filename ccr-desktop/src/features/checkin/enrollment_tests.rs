@@ -33,6 +33,89 @@ fn request(listener: &TcpListener, expected: &str, header: &str) -> TcpStream {
 }
 
 #[gpui_kit::test]
+fn human_review_never_submits_and_discards_a_late_response(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let site = CheckinProvider::new("Review".into(), origin.clone());
+    let db = catalog_tests::configured(root.path(), &site);
+    let key =
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(ccr_checkin::CryptoManager::new(&root.path().join("checkin-crypto")).unwrap())
+        })
+        .unwrap();
+    let encrypted = key.encrypt(r#"{"session":"fixture-session"}"#).unwrap();
+    let account = CheckinAccount::new(site.id.clone(), "Account".into(), encrypted, "7".into());
+    checkin_repo::insert_account(&db, &account).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls = seen.clone();
+    let services = services(&owner, root.path()).with_checkin_browser(move |url| {
+        let mut calls = calls.lock().unwrap();
+        calls.push(url.to_owned());
+        calls.len() != 1
+    });
+    let h = open_services(cx, services, 1280., 1000.);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap()
+    };
+    click(cx, "nav-checkin");
+    enter_accounts(cx, h);
+    wait(cx, h, |w| w.try_find("checkin-account-0").is_some());
+    click(cx, "checkin-account-0");
+    click(cx, "human-review");
+    assert!(
+        cx.update_window(h, |_, w, _| labels(w).contains(&origin))
+            .unwrap()
+    );
+    click(cx, "human-cancel");
+    assert!(seen.lock().unwrap().is_empty());
+    click(cx, "human-review");
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-launch-failed").is_some());
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-recheck").is_some());
+    assert_eq!(*seen.lock().unwrap(), [origin.clone(), origin]);
+    assert!(listener.accept().is_err());
+    for (response, notice) in [
+        ("<!DOCTYPE html> Just a moment", "human-challenge"),
+        (r#"{"success":false,"message":"expired"}"#, "human-expired"),
+        (r#"{"success":true,"data":{"id":7}}"#, "human-identity"),
+    ] {
+        click(cx, "human-recheck");
+        reply(expect_request(&listener, "GET /api/user/self "), response);
+        wait(cx, h, |w| w.try_find(notice).is_some());
+    }
+    click(cx, "human-recheck");
+    let late = expect_request(&listener, "GET /api/user/self ");
+    db.execute("UPDATE checkin_accounts SET api_user='9'", [])
+        .unwrap();
+    reply(late, r#"{"success":true,"data":{"id":7}}"#);
+    wait(cx, h, |w| w.try_find("human-stale").is_some());
+    click(cx, "human-cancel");
+    cx.update_window(h, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("human-review").focused(), Some(true));
+    })
+    .unwrap();
+    assert!(listener.accept().is_err());
+    assert!(
+        checkin_repo::get_records_by_account(&db, &account.id, 5)
+            .unwrap()
+            .is_empty()
+    );
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap();

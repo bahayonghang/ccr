@@ -205,6 +205,17 @@ fn token_request(site: &Site) -> crate::access::TokenEnrollment {
 }
 
 #[tokio::test]
+async fn new_api_personal_tokens_do_not_enter_cookie_fields_or_visible_feedback() {
+    let site = Site::new().await;
+    let request = token_request(&site);
+    let raw = request.token.expose();
+    let misplaced = format!(r#"{{"session":"{raw}"}}"#);
+    assert!(CheckinService::validate_enrollment(&misplaced.into(), "7").is_err());
+    assert!(CheckinService::validate_enrollment(&r#"{"session":"any"}"#.into(), raw).is_err());
+    assert!(!redact_provider_feedback(&format!("denied {raw}")).contains(raw));
+}
+
+#[tokio::test]
 async fn new_api_does_not_forward_a_token_or_confirm_the_wrong_user() {
     let mut site = Site::new().await;
     let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();

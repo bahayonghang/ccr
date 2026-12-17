@@ -1,0 +1,296 @@
+//! The browser receives an origin only. The user requests a separate identity check.
+use super::*;
+use crate::runtime::checkin::{CredentialTarget, EnrollmentTarget, OperationError};
+use gpui_kit::component::ActiveTheme;
+use operations::{feedback, warning};
+use std::time::{Duration, Instant};
+
+pub(super) struct Review {
+    site: EnrollmentTarget,
+    account: Option<CredentialTarget>,
+    offset: Point<Pixels>,
+    opened: Option<Instant>,
+    result: Option<Result<(), OperationError>>,
+    pending: Option<(u64, Task<()>)>,
+}
+
+impl CheckinView {
+    pub(super) fn human_control(
+        &self,
+        account: &CheckinAccountRow,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let site = self
+            .data()
+            .and_then(|data| data.providers.iter().find(|p| p.id == account.provider_id))
+            .filter(|p| {
+                p.target.available() && p.enabled && p.target.capabilities.identity.available()
+            })
+            .map(|p| p.target.clone());
+        let disabled = self.operation.busy || site.is_none();
+        let target = CredentialTarget::from(account);
+        self.origin_control(
+            "human-review",
+            semantics::ghost_button(
+                Button::new("human-review")
+                    .label(text(cx, "Manual verification", "人工验证"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(site) = site.clone() {
+                            this.begin_human(site, Some(target.clone()), cx)
+                        }
+                    })),
+                disabled,
+                false,
+                cx,
+            ),
+        )
+    }
+
+    pub(super) fn begin_human(
+        &mut self,
+        site: EnrollmentTarget,
+        account: Option<CredentialTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        self.human = Some(Review {
+            site,
+            account,
+            offset: self.scroll.offset(),
+            opened: None,
+            result: None,
+            pending: None,
+        });
+        self.scroll.set_offset(Default::default());
+        self.focus_control("human");
+        cx.notify();
+    }
+
+    fn end_human(&mut self, cx: &mut Context<Self>) {
+        if let Some(review) = self.human.take() {
+            self.scroll.set_offset(review.offset);
+            self.focus_control(if review.account.is_some() {
+                "human-review"
+            } else {
+                "enroll-step"
+            });
+            cx.notify();
+        }
+    }
+
+    fn human_action(&mut self, recheck: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(review) = self.human.as_mut() else {
+            return;
+        };
+        if review.pending.is_some() || self.busy || self.operation.busy {
+            return;
+        }
+        if recheck {
+            let Some(opened) = review.opened else { return };
+            if opened.elapsed() >= Duration::from_secs(600) {
+                review.opened = None;
+                review.result = Some(Err(OperationError::Interrupted));
+                cx.notify();
+                return;
+            }
+            if review.account.is_none() {
+                self.end_human(cx);
+                self.review_enrollment(true, window, cx);
+                return;
+            }
+        } else {
+            review.opened = None;
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        let key = RequestKey {
+            environment: EnvironmentId::Local("application".into()),
+            platform: Platform::Claude,
+            generation,
+            request_id: generation,
+        };
+        let Ok(mut sub) = self.services.checkin_human_review(
+            key,
+            review.site.clone(),
+            review.account.clone(),
+            recheck,
+        ) else {
+            review.result = Some(Err(OperationError::Busy));
+            cx.notify();
+            return;
+        };
+        review.pending = Some((
+            generation,
+            cx.spawn(async move |weak, cx| {
+                while let Some(event) = sub.next().await {
+                    if let TaskEvent::Terminal(reply) = event {
+                        let _ = weak.update(cx, |this, cx| {
+                            let Some(review) = this.human.as_mut() else {
+                                return;
+                            };
+                            if !matches!(&review.pending,Some((id,_)) if *id==generation) {
+                                return;
+                            }
+                            review.pending = None;
+                            review.result = match reply.as_ref() {
+                                Completion::Success(()) if !recheck => {
+                                    review.opened = Some(Instant::now());
+                                    None
+                                }
+                                Completion::Success(()) => Some(Ok(())),
+                                Completion::Failed(e) | Completion::CleanupFailed(e) => {
+                                    Some(Err(*e))
+                                }
+                                _ => Some(Err(OperationError::Interrupted)),
+                            };
+                            this.focus_control("human");
+                            cx.notify();
+                        });
+                        break;
+                    }
+                }
+            }),
+        ));
+        cx.notify();
+    }
+
+    pub(super) fn human_panel(
+        &self,
+        review: &Review,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let locked = review.pending.is_some() || self.busy || self.operation.busy;
+        let stale = review.result == Some(Err(OperationError::TargetsChanged));
+        let origin = review.site.origin.clone().unwrap_or_default();
+        let state = if review.pending.is_some() {
+            feedback(
+                "human-wait",
+                text(
+                    cx,
+                    "Waiting for the browser or site…",
+                    "正在等待浏览器或站点响应…",
+                ),
+                true,
+            )
+        } else {
+            match review.result {
+                Some(Ok(())) => feedback(
+                    "human-identity",
+                    text(
+                        cx,
+                        "Saved identity verified. Check-in access and today's result remain unconfirmed.",
+                        "已核对保存的身份。尚未确认签到权限和今日结果。",
+                    ),
+                    true,
+                ),
+                Some(Err(OperationError::Browser)) => warning(
+                    "human-launch-failed",
+                    operations::error(cx, OperationError::Browser),
+                ),
+                Some(Err(OperationError::TargetsChanged)) => warning(
+                    "human-stale",
+                    operations::error(cx, OperationError::TargetsChanged),
+                ),
+                Some(Err(OperationError::Interrupted)) => warning(
+                    "human-expired",
+                    text(
+                        cx,
+                        "Verification timed out or was interrupted. Reopen the site.",
+                        "验证超时或中断，请重新打开站点。",
+                    ),
+                ),
+                Some(Err(OperationError::Credentials | OperationError::TokenInvalid)) => warning(
+                    "human-expired",
+                    text(
+                        cx,
+                        "Saved credentials expired or could not be verified. Return to edit the account, then recheck.",
+                        "凭据过期或未通过核对，请返回编辑账户后复查。",
+                    ),
+                ),
+                Some(Err(OperationError::Challenge)) => warning(
+                    "human-challenge",
+                    text(
+                        cx,
+                        "Verification still required. Finish it on the site. No browser cookies are imported.",
+                        "仍需人工验证，请在站点完成。不会读取浏览器 Cookie。",
+                    ),
+                ),
+                Some(Err(e)) => warning("human-error", operations::error(cx, e)),
+                None if review.opened.is_some() => feedback(
+                    "human-opened",
+                    text(
+                        cx,
+                        "Browser requested. Finish the challenge there, then recheck within 10 minutes. No credentials are copied.",
+                        "已请求打开浏览器。请完成验证，并在 10 分钟内返回复查。不会复制凭据。",
+                    ),
+                    true,
+                ),
+                None => feedback(
+                    "human-reason",
+                    text(
+                        cx,
+                        "For site security challenges, verify the domain before using your browser. Rechecking only tests your saved or entered credentials.",
+                        "遇到站点安全验证时，请先核对域名，再用系统浏览器完成。复查只测试已保存或当前填写的凭据。",
+                    ),
+                    true,
+                ),
+            }
+        };
+        let mut actions = div().flex().flex_wrap().gap(px(theme::CONTROL_GAP));
+        let opened = review.opened.is_some();
+        if opened && !stale {
+            actions = actions.child(semantics::button(
+                Button::new("human-recheck")
+                    .primary()
+                    .label(text(cx, "Recheck identity", "返回复查身份"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.human_action(true, window, cx)),
+                    ),
+                locked,
+                false,
+                cx,
+            ));
+        }
+        if !stale {
+            let open = Button::new("human-open")
+                .label(text(cx, "Open site in browser", "在浏览器打开站点"))
+                .on_click(cx.listener(|this, _, window, cx| this.human_action(false, window, cx)));
+            actions = actions.child(semantics::button(
+                if opened { open.ghost() } else { open.primary() },
+                locked,
+                false,
+                cx,
+            ));
+        }
+        actions = actions.child(semantics::ghost_button(
+            Button::new("human-cancel")
+                .label(text(cx, "Back", "返回"))
+                .on_click(cx.listener(|this, _, _, cx| this.end_human(cx))),
+            false,
+            false,
+            cx,
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .p(px(12.))
+            .gap(px(theme::CONTROL_GAP))
+            .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.end_human(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .id("human-origin")
+                    .test_support()
+                    .role(gpui_kit::Role::Heading)
+                    .aria_label(origin.clone())
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(origin),
+            )
+            .child(state)
+            .child(self.origin_control("human", actions))
+    }
+}

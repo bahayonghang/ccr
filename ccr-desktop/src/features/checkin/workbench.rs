@@ -22,6 +22,7 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) {
         self.tab = tab;
+        self.human = None;
         self.provider_detail = None;
         self.navigation.clear();
         self.editor = None;
@@ -279,8 +280,9 @@ impl CheckinView {
             .track_scroll(&self.scroll)
             .p(px(theme::content_padding(window.viewport_size().width)));
         let scope = text(cx, "Local check-ins", "本机签到");
-        let show_jobs =
-            !matches!(self.tab, CheckinTab::Providers | CheckinTab::Transfer) && !self.enrolling();
+        let show_jobs = self.human.is_none()
+            && !matches!(self.tab, CheckinTab::Providers | CheckinTab::Transfer)
+            && !self.enrolling();
         let header = div()
             .flex()
             .flex_wrap()
@@ -319,7 +321,7 @@ impl CheckinView {
                         text(cx, "Reload", "重新读取")
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                self.busy,
+                self.busy || self.human.is_some(),
                 self.busy,
                 cx,
             ))
@@ -387,14 +389,17 @@ impl CheckinView {
             body = body.child(balances::summary(data, overview, cx));
         }
         body = body.child(self.tabs(cx));
-        if self.confirmation.is_none()
+        if self.human.is_none()
+            && self.confirmation.is_none()
             && self.editor.is_none()
             && (matches!(self.tab, CheckinTab::Overview | CheckinTab::Accounts)
                 || self.tab == self.job_tab)
         {
             body = body.children(self.job_report(cx));
         }
-        if self.confirmation.is_some() {
+        if let Some(review) = &self.human {
+            body = body.child(self.human_panel(review, cx));
+        } else if self.confirmation.is_some() {
             body = body.child(self.entry_confirmation(cx));
         } else if self.editor.is_some() {
             if !self.enrolling()
@@ -665,6 +670,7 @@ impl CheckinView {
                 ))
                 .child(self.account_controls(index, account, cx))
                 .child(self.account_diagnostics(account, cx))
+                .child(self.human_control(account, cx))
                 .child(privacy)
                 .child(badge::section_heading(
                     text(cx, "Account information", "基本信息"),

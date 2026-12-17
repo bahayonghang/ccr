@@ -149,8 +149,34 @@ mod tests {
     }
 
     #[test]
+    fn new_api_grant_errors_keep_the_operation_even_when_messages_mention_tokens() {
+        for (code, message) in [
+            ("token_invalid", "Check the personal token and site user."),
+            ("profile_denied", "Identity denied. Check profile:read."),
+            (
+                "wallet_read_denied",
+                "Check-in status denied. Check wallet:read.",
+            ),
+            (
+                "wallet_write_denied",
+                "Check-in denied. Check wallet:write.",
+            ),
+            ("cf_blocked", "Complete verification on the site."),
+            ("waf_blocked", "Complete verification on the site."),
+            ("result_unknown", "Verify the check-in before retrying."),
+        ] {
+            let error = CheckinServiceError::ProviderResponse {
+                code,
+                message: message.into(),
+            };
+            assert_eq!(error.error_code(), code);
+        }
+    }
+
+    #[test]
     fn api_waf_keywords_map_to_waf_blocked() {
         for msg in [
+            "WAF challenge",
             "检测到 WAF 挑战页面（响应为 HTML）",
             "waf challenge detected",
         ] {
@@ -165,6 +191,7 @@ mod tests {
     #[test]
     fn api_cloudflare_keywords_map_to_cf_blocked() {
         for msg in [
+            "Cloudflare challenge",
             "Cloudflare challenge page",
             "missing cf_clearance cookie value",
             "cloudflare blocked the request",

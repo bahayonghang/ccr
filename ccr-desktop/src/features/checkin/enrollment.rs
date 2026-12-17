@@ -143,7 +143,12 @@ impl CheckinView {
         cx.notify();
     }
 
-    fn review_enrollment(&mut self, test: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn review_enrollment(
+        &mut self,
+        test: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(editor) = &self.editor else { return };
         let EditorKind::AddAccount(target, step) = &editor.kind else {
             return;
@@ -493,6 +498,19 @@ impl CheckinView {
                         value => operations::error(cx, *value),
                     };
                     body = body.child(warning("enroll-failed", message));
+                    if *error == OperationError::Challenge {
+                        let site = target.clone();
+                        actions = actions.child(semantics::ghost_button(
+                            Button::new("human-enroll")
+                                .label(text(cx, "Manual verification", "人工验证"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.begin_human(site.clone(), None, cx)
+                                })),
+                            locked,
+                            false,
+                            cx,
+                        ));
+                    }
                 }
                 if target.enabled && target.capabilities.identity.available() {
                     actions = actions.child(semantics::button(

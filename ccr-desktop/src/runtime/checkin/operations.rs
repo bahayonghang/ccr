@@ -3,6 +3,7 @@ use super::*;
 use ccr_app::environments::EnvironmentPolicy;
 mod credentials;
 mod crypto_guard;
+mod human;
 mod jobs;
 #[path = "transfer.rs"]
 mod transfer;
@@ -77,6 +78,7 @@ pub enum OperationError {
     Credentials,
     TokenInvalid,
     ProfileDenied,
+    Browser,
     CryptoKeyUnavailable,
     ImportCredentials,
     ImportConflict,
@@ -164,6 +166,8 @@ pub struct CheckinOperations {
     storage: Mutex<Option<Storage>>,
     #[cfg(any(test, feature = "native-checkin-fixture"))]
     loopback_fixture: bool,
+    #[cfg(test)]
+    browser: Option<human::Browser>,
 }
 impl Default for CheckinOperations {
     fn default() -> Self {
@@ -173,6 +177,8 @@ impl Default for CheckinOperations {
             storage: Mutex::new(None),
             #[cfg(any(test, feature = "native-checkin-fixture"))]
             loopback_fixture: false,
+            #[cfg(test)]
+            browser: None,
         }
     }
 }
@@ -574,6 +580,9 @@ fn custom_provider(request: CreateProviderRequest) -> Result<CheckinProvider, Op
 }
 
 fn valid_cookies(secret: &ccr_core::Secret) -> Result<(), OperationError> {
+    if ccr_checkin::access::contains_token(secret.expose()) {
+        return Err(OperationError::TokenInvalid);
+    }
     CookieCredentials::from_json(secret.expose(), String::new())
         .map_err(|_| OperationError::Invalid)?;
     Ok(())
@@ -604,6 +613,10 @@ fn service_for_account(
     id: &str,
 ) -> Result<(CheckinService, EnrollmentTarget), OperationError> {
     let (account, provider) = network_target(storage, source, id)?;
+    // 仅传 ID 的旧调用没有绑定已核对的身份，不允许其发送令牌。
+    if ccr_checkin::access::uses_token(&account) {
+        return Err(OperationError::TargetsChanged);
+    }
     let identity = AccountIdentity::capture(&account, Some(&provider));
     let target = EnrollmentTarget::capture(&provider);
     Ok((
@@ -682,6 +695,13 @@ fn update_account(
         revision,
         profile,
     } = review;
+    if request
+        .api_user
+        .as_deref()
+        .is_some_and(ccr_checkin::access::contains_token)
+    {
+        return Err(OperationError::TokenInvalid);
+    }
     if request.name.as_deref().is_some_and(|s| s.trim().is_empty()) {
         return Err(OperationError::Invalid);
     }

@@ -227,8 +227,13 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
         ),
         OperationError::Challenge => text(
             cx,
-            "Provider requires a browser challenge. Browser login is not supported here; update cookies from a trusted browser.",
-            "提供商需要浏览器验证。此处尚不支持浏览器登录，请从可信浏览器更新 Cookies。",
+            "Use manual verification on the site, then recheck the account.",
+            "请到站点完成人工验证，再返回复查账户。",
+        ),
+        OperationError::Browser => text(
+            cx,
+            "Could not open the system browser. Check its settings and retry.",
+            "无法打开系统浏览器，请检查默认浏览器设置后重试。",
         ),
         OperationError::ProfileDenied => text(
             cx,

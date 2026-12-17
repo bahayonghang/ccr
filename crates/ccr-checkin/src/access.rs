@@ -20,19 +20,33 @@ impl TokenEnrollment {
     pub fn valid(&self) -> bool {
         !self.name.trim().is_empty()
             && !self.name.chars().any(char::is_control)
+            && !contains_token(&self.name)
+            && !contains_token(&self.profile)
             && valid_pair(&self.token, &self.user)
     }
+}
+
+/// Exclude personal tokens from legacy cookie requests and display metadata.
+pub fn contains_token(value: &str) -> bool {
+    value.match_indices("nap_").any(|(index, _)| {
+        value
+            .as_bytes()
+            .get(index + 4..index + 47)
+            .is_some_and(|suffix| suffix.iter().copied().all(token_char))
+    })
+}
+
+fn token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
 }
 
 pub fn valid_pair(token: &Secret, user: &str) -> bool {
     user.parse::<u64>()
         .is_ok_and(|id| id > 0 && id.to_string() == user)
-        && token.expose().strip_prefix("nap_").is_some_and(|key| {
-            key.len() == 43
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        })
+        && token
+            .expose()
+            .strip_prefix("nap_")
+            .is_some_and(|key| key.len() == 43 && key.bytes().all(token_char))
 }
 
 /// Eligibility for an explicit protocol choice, never proof of a grant.

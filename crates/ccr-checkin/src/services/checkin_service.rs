@@ -42,7 +42,9 @@ pub(super) fn credentials_for(
     let credentials = CookieCredentials::from_json(cookies.expose(), account.api_user.clone())
         .map_err(|_| CheckinServiceError::InvalidCredentials)?;
     // 独立奖励服务会先取码，必须在此之前排除本地账号请求头错误。
-    if reqwest::header::HeaderValue::from_str(&credentials.api_user).is_err()
+    if crate::access::contains_token(&credentials.api_user)
+        || crate::access::contains_token(cookies.expose())
+        || reqwest::header::HeaderValue::from_str(&credentials.api_user).is_err()
         || reqwest::header::HeaderValue::from_str(&cookie_header_string(&credentials.cookies))
             .is_err()
     {
@@ -510,6 +512,9 @@ const CHECKIN_COOKIE_KEYS: &[&str] = &[
 
 /// Project current or historical provider feedback without consulting stored credentials.
 pub fn redact_provider_feedback(message: &str) -> String {
+    if crate::access::contains_token(message) {
+        return "****".into();
+    }
     ccr_core::core::log_redact::redact_log_text_with_keys(message, CHECKIN_COOKIE_KEYS)
 }
 
@@ -1581,6 +1586,8 @@ impl CheckinService {
             .map_err(|_| CheckinServiceError::InvalidCredentials)?;
         // 保留站点用户标识的可选字符串格式，每个字段只能组成一个请求头值。
         if !api_user.bytes().all(|b| b.is_ascii_graphic())
+            || crate::access::contains_token(api_user)
+            || crate::access::contains_token(cookies.expose())
             || values.cookies.is_empty()
             || values.cookies.iter().any(|(name, value)| {
                 reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err()
@@ -1624,7 +1631,7 @@ impl CheckinService {
                 &cookie_header_string(&credentials.cookies),
             )
             .await?;
-        if is_cf_challenge(status, &body) {
+        if is_cf_challenge(status, &body) || body.to_ascii_lowercase().contains("turnstile") {
             return Err(CheckinServiceError::Api("Cloudflare challenge".into()));
         }
         if is_waf_challenge(&body) {
@@ -1676,6 +1683,12 @@ impl CheckinService {
             .send_balance_request(&url, domain, &credentials, &cookie_string)
             .await?;
 
+        if is_cf_challenge(status, &body) || body.to_ascii_lowercase().contains("turnstile") {
+            return Err(CheckinServiceError::Api("Cloudflare challenge".into()));
+        }
+        if is_waf_challenge(&body) {
+            return Err(CheckinServiceError::Api("WAF challenge".into()));
+        }
         Ok(Self::confirmed_user(status, &body, &credentials).is_some())
     }
 
