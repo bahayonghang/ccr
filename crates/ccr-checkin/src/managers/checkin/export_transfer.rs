@@ -70,16 +70,26 @@ impl ImportSession {
 }
 fn read_rows(
     conn: &rusqlite::Connection,
-) -> rusqlite::Result<(Vec<CheckinProvider>, Vec<CheckinAccount>)> {
+) -> std::result::Result<
+    (Vec<CheckinProvider>, Vec<CheckinAccount>),
+    database::checkin_compat::CompatibilityError,
+> {
     use ccr_db::database::repositories::checkin_repo;
     let tx = conn.unchecked_transaction()?;
     if tx.is_readonly("main")? {
-        database::checkin_compat::prepare_reader(&tx).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        database::checkin_compat::prepare_reader(&tx)?;
     }
     let providers = checkin_repo::get_all_providers(&tx)?;
     let accounts = checkin_repo::get_all_accounts(&tx)?;
     tx.commit()?;
     Ok((providers, accounts))
+}
+
+fn read_target(path: &Path) -> Result<(Vec<CheckinProvider>, Vec<CheckinAccount>)> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(database::checkin_compat::CompatibilityError::from)?;
+    Ok(read_rows(&conn)?)
 }
 
 /// Map foreign IDs to the reviewed local provider before importing associated accounts.
@@ -228,12 +238,8 @@ impl ExportManager {
         existing_accounts: &[CheckinAccount],
     ) -> Result<(ExportData, Option<CryptoManager>)> {
         let crypto = if !existing_accounts.is_empty() {
-            let key = CryptoManager::load_existing(root)
+            let key = crate::account_manager::verified_key(root, existing_accounts)
                 .map_err(|_| ExportError::ExistingKeyUnavailable)?;
-            for account in existing_accounts {
-                key.decrypt(&account.cookies_json_encrypted)
-                    .map_err(|_| ExportError::ExistingKeyUnavailable)?;
-            }
             Some(key)
         } else if source
             .accounts
@@ -276,13 +282,13 @@ impl ExportManager {
     pub fn export_file(&self, path: &Path) -> Result<()> {
         let (providers, accounts) = self
             .db
-            .with_connection(read_rows)
-            .map_err(|e| ExportError::ExportFailed(e.to_string()))?;
+            .with_connection(|conn| Ok(read_rows(conn)))
+            .map_err(database::checkin_compat::CompatibilityError::from)??;
         let crypto = if accounts.is_empty() {
             CryptoManager::new(&self.checkin_dir)
                 .map_err(|e| ExportError::CryptoError(e.to_string()))?
         } else {
-            CryptoManager::load_existing(&self.checkin_dir)
+            crate::account_manager::verified_key(&self.checkin_dir, &accounts)
                 .map_err(|_| ExportError::ExistingKeyUnavailable)?
         };
         let data = ExportData::new(
@@ -344,13 +350,7 @@ impl ExportManager {
         let (providers, accounts, database_version) = match std::fs::metadata(database) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (vec![], vec![], None),
             Ok(meta) if meta.is_file() => {
-                let conn = rusqlite::Connection::open_with_flags(
-                    database,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )
-                .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-                let (providers, accounts) =
-                    read_rows(&conn).map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+                let (providers, accounts) = read_target(database)?;
                 let version = row_version(&providers, &accounts)?;
                 (providers, accounts, Some(version))
             }
@@ -377,8 +377,8 @@ impl ExportManager {
         let (mut data, version) = Self::read_import(path)?;
         let (providers, accounts) = self
             .db
-            .with_connection(read_rows)
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+            .with_connection(|conn| Ok(read_rows(conn)))
+            .map_err(database::checkin_compat::CompatibilityError::from)??;
         Self::validated_native_data(&self.checkin_dir, &data, &accounts)?;
         bind_providers(&mut data, &providers)?;
         let preview = Self::preview_against(&data, &providers, &accounts);
@@ -415,13 +415,7 @@ impl ExportManager {
             publish_initial_schema(database)?;
             row_version(&[], &[])?
         } else {
-            let conn = rusqlite::Connection::open_with_flags(
-                database,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
-            let (providers, accounts) =
-                read_rows(&conn).map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+            let (providers, accounts) = read_target(database)?;
             session.validated_source(root, &accounts)?;
             let revision = row_version(&providers, &accounts)?;
             if Some(&revision) != session.database_version.as_ref() {
@@ -430,10 +424,11 @@ impl ExportManager {
             revision
         };
         let manager = Self::with_db(root, open()?);
-        let (opened, (providers, accounts)) = manager
+        let (opened, rows) = manager
             .db
-            .with_connection(|conn| Ok((conn.path().map(PathBuf::from), read_rows(conn)?)))
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+            .with_connection(|conn| Ok((conn.path().map(PathBuf::from), read_rows(conn))))
+            .map_err(database::checkin_compat::CompatibilityError::from)?;
+        let (providers, accounts) = rows?;
         if opened.and_then(|p| p.canonicalize().ok())
             != Some(database.canonicalize().map_err(|_| ExportError::Conflict)?)
             || row_version(&providers, &accounts)? != expected
@@ -454,8 +449,8 @@ impl ExportManager {
         }
         let (providers, accounts) = self
             .db
-            .with_connection(read_rows)
-            .map_err(|e| ExportError::ImportFailed(e.to_string()))?;
+            .with_connection(|conn| Ok(read_rows(conn)))
+            .map_err(database::checkin_compat::CompatibilityError::from)??;
         if Some(row_version(&providers, &accounts)?) != session.database_version {
             return Err(ExportError::Conflict);
         }

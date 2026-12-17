@@ -217,6 +217,7 @@ pub(super) fn import_error(
 ) -> OperationError {
     use ccr_checkin::managers::checkin::export_manager::ExportError;
     match error {
+        ExportError::Target(error) => error.into(),
         ExportError::DestinationExists => OperationError::ExportDestinationExists,
         ExportError::ExistingKeyUnavailable => OperationError::CryptoKeyUnavailable,
         ExportError::CryptoError(_) => OperationError::ImportCredentials,

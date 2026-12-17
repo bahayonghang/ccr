@@ -441,6 +441,7 @@ fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
     match error.error_code() {
         "waf_blocked" | "cf_blocked" => OperationError::Challenge,
         "cookie_expired" => OperationError::Credentials,
+        "crypto_error" => OperationError::CryptoKeyUnavailable,
         _ => OperationError::Network,
     }
 }
@@ -580,8 +581,10 @@ async fn execute(
                 .get(&request.provider_id)
                 .map_err(|_| OperationError::Invalid)?;
             let account = storage.scoped(|| {
-                storage.guard_crypto_initialization()?;
                 accounts.create(request).map_err(|error| match error {
+                    ccr_checkin::account_manager::AccountError::CryptoError(_) => {
+                        OperationError::CryptoKeyUnavailable
+                    }
                     ccr_checkin::account_manager::AccountError::ProviderNotFound(_) => {
                         OperationError::Invalid
                     }
@@ -603,12 +606,15 @@ async fn execute(
                 valid_cookies(secret)?;
             }
             storage.scoped(|| {
-                if request.cookies_json.is_some() {
-                    storage.guard_crypto_initialization()?;
-                }
-                accounts
-                    .update(&id, request)
-                    .map_err(|_| OperationError::Storage)
+                accounts.update(&id, request).map_err(|error| match error {
+                    ccr_checkin::account_manager::AccountError::CryptoError(_) => {
+                        OperationError::CryptoKeyUnavailable
+                    }
+                    ccr_checkin::account_manager::AccountError::NotFound(_) => {
+                        OperationError::TargetsChanged
+                    }
+                    _ => OperationError::Storage,
+                })
             })?;
             Outcome::Saved
         }

@@ -212,6 +212,24 @@ fn future_database_cannot_be_mistaken_for_an_empty_or_writable_catalog() {
     assert_eq!(public_read(root.path()), Err(CheckinError::Incompatible));
     let runtime = RuntimeOwner::new().unwrap();
     let services = Services::new(runtime.handle(), source(root.path()));
+    let config = root.path().join("source.json");
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&ExportData::new(vec![], vec![])).unwrap(),
+    )
+    .unwrap();
+    let mut preview = services.checkin_import_preview(key(10), config).unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        loop {
+            if let Some(ccr_app::runtime::TaskEvent::Terminal(result)) = preview.next().await {
+                let Completion::Failed(error) = result.as_ref() else {
+                    panic!("expected failure")
+                };
+                assert_eq!(*error, OperationError::Incompatible);
+                break;
+            }
+        }
+    });
     assert_eq!(
         run(&services, rename("blocked"), 1).result,
         Some(Err(OperationError::Incompatible))
@@ -227,6 +245,120 @@ fn backups(root: &Path) -> Vec<PathBuf> {
         .map(|f| f.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "bak"))
         .collect()
+}
+
+#[test]
+fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    fn wait_for_lock(attempt: i32) -> bool {
+        WAITING.store(true, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(1));
+        attempt < 5000
+    }
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let path = root.path().join("checkin.db");
+    let crypto = root.path().join("checkin-crypto");
+    ccr_checkin::prepare_native_write(&path, &crypto).unwrap();
+    let pool = database::create_pool(
+        &path,
+        Some(database::PoolConfig {
+            max_size: 1,
+            min_idle: Some(1),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    pool.get()
+        .unwrap()
+        .busy_handler(Some(wait_for_lock))
+        .unwrap();
+    let manager = AccountManager::with_db(&crypto, DbAccess::Pool(pool));
+    let mut other = Connection::open(&path).unwrap();
+    let tx = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let encrypted = CryptoManager::load_existing(&crypto)
+        .unwrap()
+        .encrypt(r#"{"session":"concurrent"}"#)
+        .unwrap();
+    tx.execute(
+        "UPDATE checkin_accounts SET cookies_json_encrypted=?1, extra_config='{}' WHERE id='a'",
+        [&encrypted],
+    )
+    .unwrap();
+    let Operation::UpdateAccount(id, request) = rename("new name") else {
+        panic!()
+    };
+    std::thread::scope(|scope| {
+        let updating = scope.spawn(|| manager.update(&id, request));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !WAITING.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        tx.commit().unwrap();
+        updating.join().unwrap().unwrap();
+    });
+    let saved = manager.get("a").unwrap();
+    assert_eq!(saved.name, "new name");
+    assert_eq!(saved.extra_config, "{}");
+    assert!(saved.cookies_json_encrypted == encrypted);
+}
+
+#[test]
+fn tauri_startup_and_legacy_inserts_survive_native_upgrade() {
+    let root = tempfile::tempdir().unwrap();
+    let encrypted = legacy(root.path());
+    let path = root.path().join("checkin.db");
+    let crypto = root.path().join("checkin-crypto");
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    assert_eq!(
+        run(&services, rename("GPUI"), 1).result,
+        Some(Ok(Outcome::Saved))
+    );
+    let home = root.path().join("empty-home");
+    let pool = database::create_app_pool_at(&path, &home).unwrap();
+    let conn = pool.get().unwrap();
+    assert!(database::migrations::is_migration_applied(&conn, 18).unwrap());
+    conn.execute_batch("INSERT INTO checkin_providers
+        (id,name,base_url,checkin_path,balance_path,user_info_path,auth_header,auth_prefix,enabled,created_at)
+        VALUES ('second','Tauri','https://second.invalid','/in','/balance','/user','Cookie','',1,'2025-06-01T00:00:00Z');
+        INSERT INTO checkin_records (id,account_id,status,message,reward,balance_before,balance_after,checked_in_at)
+        VALUES ('second-record','a','success',NULL,'1',6,7,'2025-06-01T00:00:00Z');").unwrap();
+    let old = AccountManager::with_db(&crypto, DbAccess::Pool(pool.clone()));
+    assert_eq!(old.get("a").unwrap().name, "GPUI");
+    let created = old.create(account("second".into())).unwrap();
+    let snapshot = run(&services, Operation::Manage, 2);
+    let rows = snapshot.snapshot.as_ref().unwrap();
+    assert_eq!(rows.providers.len(), 2);
+    assert_eq!(rows.accounts.len(), 2);
+    assert!(
+        rows.accounts
+            .iter()
+            .any(|a| a.id == created.id && a.provider_id == "second")
+    );
+    let page = services
+        .checkin_records(&RecordQuery::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.total, 2);
+    assert!(
+        page.rows
+            .iter()
+            .any(|row| row.id == "second-record" && row.error_code.is_none())
+    );
+    assert_eq!(
+        run(&services, rename("After Tauri"), 3).result,
+        Some(Ok(Outcome::Saved))
+    );
+    let original = old.get("a").unwrap();
+    assert_eq!(original.name, "After Tauri");
+    assert!(original.cookies_json_encrypted == encrypted);
+    assert!(old.get_cookies_json("a").unwrap().0.expose() == r#"{"session":"synthetic"}"#);
+    runtime.shutdown();
 }
 
 #[test]

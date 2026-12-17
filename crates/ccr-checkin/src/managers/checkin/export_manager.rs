@@ -16,6 +16,8 @@ pub use transfer::{ImportReceipt, ImportSession};
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
 pub enum ExportError {
+    #[error("Cannot access the local check-in database")]
+    Target(#[from] database::checkin_compat::CompatibilityError),
     #[error("Import source or local data changed; preview again")]
     Conflict,
     #[error("The original local credential key is missing or unreadable")]

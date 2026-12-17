@@ -42,7 +42,10 @@ impl Services {
             let path = database_path(&source)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
-            let conn = open_reader(&path).map_err(|_| OperationError::Storage)?;
+            let conn = open_reader(&path).map_err(|error| match error {
+                CheckinError::Incompatible => OperationError::Incompatible,
+                _ => OperationError::Storage,
+            })?;
             let account = checkin_repo::get_account_by_id(&conn, &account_id)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
@@ -64,7 +67,7 @@ impl Services {
                 .map_err(|_| OperationError::CryptoKeyUnavailable)?;
             let cookies = crypto
                 .decrypt(&account.cookies_json_encrypted)
-                .map_err(|_| OperationError::Credentials)?;
+                .map_err(|_| OperationError::CryptoKeyUnavailable)?;
             let api_user = account.api_user;
             if cancel.is_cancelled() {
                 return Err(OperationError::Interrupted);

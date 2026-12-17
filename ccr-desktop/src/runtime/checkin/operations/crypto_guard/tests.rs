@@ -19,7 +19,6 @@ fn captured_empty_storage_allows_first_key_but_existing_rows_require_original_ke
         .checkin_operations
         .storage(&services.source)
         .unwrap();
-    assert_eq!(storage.guard_crypto_initialization(), Ok(()));
     assert!(!storage.crypto.join("crypto.key").exists());
     let provider = storage
         .providers()
@@ -36,7 +35,6 @@ fn captured_empty_storage_allows_first_key_but_existing_rows_require_original_ke
         .unwrap();
     let account = storage
         .scoped(|| {
-            storage.guard_crypto_initialization()?;
             storage
                 .accounts()
                 .create(CreateAccountRequest {
@@ -55,7 +53,7 @@ fn captured_empty_storage_allows_first_key_but_existing_rows_require_original_ke
     let original = std::fs::read(&key).unwrap();
     std::fs::remove_file(&key).unwrap();
     assert_eq!(
-        storage.guard_crypto_initialization(),
+        storage.require_existing_crypto(),
         Err(OperationError::CryptoKeyUnavailable)
     );
     assert!(storage.accounts().get_cookies_json(&account.id).is_err());
@@ -63,7 +61,7 @@ fn captured_empty_storage_allows_first_key_but_existing_rows_require_original_ke
     assert!(!key.exists());
     std::fs::write(&key, b"malformed-owned-fixture-key").unwrap();
     assert_eq!(
-        storage.guard_crypto_initialization(),
+        storage.require_existing_crypto(),
         Err(OperationError::CryptoKeyUnavailable)
     );
     assert_eq!(std::fs::read(&key).unwrap(), b"malformed-owned-fixture-key");
