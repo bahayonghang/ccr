@@ -267,6 +267,11 @@ fn custom_add_deduplicates_saved_urls_without_merging_distinct_deployments() {
             Err(OperationError::DuplicateProvider),
         ),
         (5, "https://anyrouter.top/other", Ok(Outcome::Saved)),
+        (
+            6,
+            "https://anyrouter.top/tenant/.",
+            Err(OperationError::DuplicateProvider),
+        ),
     ] {
         let mut request = provider(url);
         request.name = format!("Tenant {n}");
@@ -277,6 +282,29 @@ fn custom_add_deduplicates_saved_urls_without_merging_distinct_deployments() {
     }
     let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
     assert_eq!(checkin_repo::get_all_providers(&conn).unwrap().len(), 3);
+    runtime.shutdown();
+}
+
+#[test]
+fn normalized_legacy_site_uses_its_catalog_protocol_without_backfilling() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let mut renamed = provider("https://X666.ME:443/");
+    renamed.name = "Renamed".into();
+    let result = run(&services, Operation::AddProvider(renamed), 1);
+    let saved = &result.snapshot.as_ref().unwrap().providers[0];
+    let target = EnrollmentTarget::capture(saved);
+    assert!(target.available() && target.catalog.claims("builtin-x666"));
+    let site = ccr_checkin::builtin_providers::resolve_builtin_for_provider(saved).unwrap();
+    assert_eq!(site.id, "builtin-x666");
+    assert!(!site.supports_checkin);
+    assert_eq!(site.cdk_config.unwrap().cdk_type, "x666");
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let stored = checkin_repo::get_all_providers(&conn).unwrap();
+    assert_eq!(stored[0].builtin_id, None);
+    assert_eq!(stored[0].base_url, "https://X666.ME:443/");
+    assert!(!root.path().join("checkin-crypto").exists());
     runtime.shutdown();
 }
 

@@ -319,7 +319,7 @@ pub fn get_builtin_provider_by_id(id: &str) -> Option<BuiltinProvider> {
 /// Resolve the builtin provider behind a stored `CheckinProvider`.
 ///
 /// A persisted identity is authoritative, even when its catalog entry is unknown.
-/// Only legacy rows resolve by name and then by base URL (ignoring trailing slashes).
+/// Only legacy rows resolve by name and then by normalized base URL.
 pub fn resolve_builtin_for_provider(provider: &CheckinProvider) -> Option<BuiltinProvider> {
     if let Some(id) = &provider.builtin_id {
         return get_builtin_provider_by_id(id);
@@ -330,9 +330,10 @@ pub fn resolve_builtin_for_provider(provider: &CheckinProvider) -> Option<Builti
         .iter()
         .find(|bp| bp.name == provider.name || bp.id == derived_id);
     by_name.cloned().or_else(|| {
+        let url = normalized_base_url(&provider.base_url)?;
         builtins
             .into_iter()
-            .find(|bp| bp.base_url.trim_end_matches('/') == provider.base_url.trim_end_matches('/'))
+            .find(|bp| normalized_base_url(&bp.base_url).as_ref() == Some(&url))
     })
 }
 
@@ -344,8 +345,18 @@ pub struct CatalogBinding {
     conflict: bool,
 }
 
-pub(super) fn normalized_base_url(url: &str) -> Option<reqwest::Url> {
-    reqwest::Url::parse(url.trim_end_matches('/')).ok()
+pub(super) fn normalized_base_url(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    // 先解析点路径，再去除末尾斜杠，保留同主机下不同部署的路径。
+    Some(url.as_str().trim_end_matches('/').to_owned())
 }
 
 impl CatalogBinding {
@@ -359,9 +370,7 @@ impl CatalogBinding {
             let Some(config) = &entry.checkin else {
                 continue;
             };
-            let same_address = url.as_ref().is_some_and(|url| {
-                url.as_str().trim_end_matches('/') == config.base_url.trim_end_matches('/')
-            });
+            let same_address = url.is_some() && normalized_base_url(&config.base_url) == url;
             if same_address
                 || provider.id == entry.id
                 || provider.builtin_id.as_ref() == Some(&entry.id)
