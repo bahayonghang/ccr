@@ -1,0 +1,255 @@
+//! One local writer per account, with a durable receipt before the provider POST.
+use super::*;
+use crate::record_manager::{SubmissionGate, submission_gate};
+use chrono::Utc;
+use std::fs::{File, TryLockError};
+
+#[derive(Clone, Default)]
+pub(super) struct CheckinClock {
+    now: Option<std::sync::Arc<dyn Fn() -> chrono::DateTime<Utc> + Send + Sync>>,
+    // 现有站点未声明重置规则。只接受明确绑定站点的可信规则，不能从账户资料或响应中猜测。
+    pub(super) reset: Option<(String, chrono::NaiveTime)>,
+}
+
+impl CheckinClock {
+    pub(super) fn now(&self) -> chrono::DateTime<Local> {
+        self.now
+            .as_ref()
+            .map_or_else(Utc::now, |clock| clock())
+            .with_timezone(&Local)
+    }
+
+    pub(super) fn reset(&self, provider_id: &str) -> Option<chrono::NaiveTime> {
+        self.reset
+            .as_ref()
+            .filter(|(id, _)| provider_id == id)
+            .map(|(_, at)| *at)
+    }
+}
+
+impl CheckinExecutionResult {
+    /// Only failures before submission with explicit transient evidence can be retried automatically.
+    pub fn retryable(&self) -> bool {
+        self.status == CheckinStatus::Failed && self.error_code.as_deref() == Some("temporary")
+    }
+}
+
+fn acquire(directory: &std::path::Path, id: &str) -> Result<Option<File>> {
+    // 保留文件名，防止并发客户端打开两个不同文件。进程退出时操作系统释放锁。
+    let token = ccr_core::core::guarded_write::content_version_token(id.as_bytes());
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(format!("checkin-{token}.lock")))
+        .map_err(|_| CheckinServiceError::Record("Cannot open check-in lock".into()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(_) => Err(CheckinServiceError::Record("Cannot lock account".into())),
+    }
+}
+
+impl CheckinService {
+    /// Inject a deterministic clock and an optional verified UTC reset for a pinned fixture.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_fixture_day(
+        mut self,
+        now: impl Fn() -> chrono::DateTime<Utc> + Send + Sync + 'static,
+        reset: Option<chrono::NaiveTime>,
+    ) -> Self {
+        self.clock.now = Some(std::sync::Arc::new(now));
+        self.clock.reset = self
+            .pinned_provider
+            .as_ref()
+            .and_then(|p| reset.map(|at| (p.id.clone(), at)));
+        self
+    }
+
+    /// Check one account. An unresolved submission is only eligible for read-only verification.
+    pub async fn checkin(&self, account_id: &str) -> Result<CheckinExecutionResult> {
+        self.execute_account(account_id, false).await
+    }
+
+    /// Verify a previous attempt without ever submitting a check-in on a stale selection.
+    pub async fn verify_pending(&self, account_id: &str) -> Result<CheckinExecutionResult> {
+        self.execute_account(account_id, true).await
+    }
+
+    async fn execute_account(
+        &self,
+        account_id: &str,
+        verify_only: bool,
+    ) -> Result<CheckinExecutionResult> {
+        let (account, provider) = self.request_target(account_id)?;
+        let accounts = AccountManager::with_db(&self.checkin_dir, self.db.clone());
+        let identity = AccountIdentity::capture(&account, Some(&provider));
+        let now = self.clock.now();
+        let start_at = |at| {
+            crate::record_manager::day_start(&at, self.clock.reset(&provider.id))
+                .map_err(|_| CheckinServiceError::Record("Invalid day".into()))
+        };
+        let start = start_at(now)?;
+        let receipt = |record: CheckinRecord| {
+            let skipped = record.status == CheckinStatus::Skipped;
+            CheckinExecutionResult {
+                account_id: account.id.clone(),
+                account_name: account.name.clone(),
+                provider_name: provider.name.clone(),
+                status: record.status,
+                message: record.message,
+                error_code: if skipped {
+                    None
+                } else {
+                    record.error_code.clone()
+                },
+                skip_reason: if skipped { record.error_code } else { None },
+                reward: record.reward,
+                balance: record.balance_after,
+            }
+        };
+        let save = |record: &CheckinRecord, resolving| {
+            accounts
+                .save_attempt(&identity, record, start, resolving)
+                .map_err(|_| {
+                    CheckinServiceError::Record("Check-in state changed or unavailable".into())
+                })
+        };
+
+        if let Some((code, message)) = evaluate_skip_reason(&account, &provider) {
+            let mut skipped = CheckinRecord::skipped(account.id.clone(), Some(message), code);
+            skipped.checked_in_at = now.to_utc();
+            if !verify_only {
+                save(&skipped, false)?;
+            }
+            return Ok(receipt(skipped));
+        }
+        accounts
+            .admitted_account(account_id, &identity)
+            .map_err(|_| CheckinServiceError::Account("Account changed".into()))?;
+        let credentials = credentials_for(&self.checkin_dir, &account)?;
+        let Some(_execution) = acquire(&self.checkin_dir, account_id)? else {
+            return Ok(receipt(CheckinRecord::skipped(
+                account.id.clone(),
+                Some("正在签到，请等待本次结果".into()),
+                "in_progress".into(),
+            )));
+        };
+        let gate = self.db.with_connection(|conn| {
+            submission_gate(conn, account_id, start, now.with_timezone(&Utc))
+        })?;
+        let already =
+            || CheckinRecord::already_checked_in(account.id.clone(), Some("今日已签到".into()));
+        if gate == SubmissionGate::Completed {
+            return Ok(receipt(already()));
+        }
+        if verify_only && gate == SubmissionGate::Ready {
+            return Ok(receipt(CheckinRecord::skipped(
+                account.id.clone(),
+                Some("当前没有待确认记录".into()),
+                "not_pending".into(),
+            )));
+        }
+        let mut pending = CheckinRecord::failed(
+            account.id.clone(),
+            "签到结果待确认，请到站点核实".into(),
+            Some("result_unknown".into()),
+        );
+        let resolving = if let SubmissionGate::Pending { id, at } = gate {
+            pending.id = id;
+            pending.checked_in_at = at;
+            true
+        } else {
+            false
+        };
+        let probe = self.fetch_user_info_probe(&provider, &credentials).await;
+        let submitted = self.clock.now();
+        if start_at(submitted)? != start {
+            return Ok(receipt(CheckinRecord::skipped(
+                account.id.clone(),
+                Some("日期已变更，请重新确认".into()),
+                "day_changed".into(),
+            )));
+        }
+        if !resolving {
+            pending.checked_in_at = submitted.to_utc();
+        }
+        let probe = match probe {
+            Ok(probe) => probe,
+            Err(_) if resolving => return Ok(receipt(pending)),
+            Err(e @ CheckinServiceError::Balance(_)) => return Err(e),
+            Err(error) => {
+                let mut failed = CheckinRecord::failed(
+                    account.id.clone(),
+                    error.to_string(),
+                    Some(error.error_code().into()),
+                );
+                failed.checked_in_at = submitted.to_utc();
+                save(&failed, false)?;
+                return Ok(receipt(failed));
+            }
+        };
+        if probe.is_some_and(|p| p.checked_in_today == Some(true)) {
+            let mut record = already();
+            record.id = pending.id;
+            record.checked_in_at = pending.checked_in_at;
+            record.balance_after = probe.as_ref().and_then(probe_remaining_usd);
+            save(&record, resolving)?;
+            return Ok(receipt(record));
+        }
+        if resolving {
+            return Ok(receipt(pending));
+        }
+
+        // HTTP 请求构建成功才获取写锁，事务内重验身份并持久化占位。网络等待期间不占用数据库。
+        let outcome = self
+            .do_checkin(&provider, &credentials, account_id, &account.name, || {
+                credentials_for(&self.checkin_dir, &account)?;
+                save(&pending, false)
+            })
+            .await;
+        let mut record = match outcome {
+            Ok(outcome) if outcome.status == CheckinStatus::AlreadyCheckedIn => already(),
+            Ok(outcome) => {
+                CheckinRecord::success(account.id.clone(), Some(outcome.message), outcome.reward)
+            }
+            Err(
+                e @ (CheckinServiceError::Balance(_)
+                | CheckinServiceError::Crypto(_)
+                | CheckinServiceError::InvalidCredentials
+                | CheckinServiceError::Record(_)),
+            ) => return Err(e),
+            Err(ref e) if matches!(e.error_code(), "network_error" | "result_unknown") => {
+                // 只有已经返回过正式状态字段的站点才自动发起一次只读核实。
+                if probe.is_some_and(|p| p.checked_in_today.is_some())
+                    && start_at(self.clock.now()).ok() == Some(start)
+                    && accounts.admitted_account(account_id, &identity).is_ok()
+                    && self
+                        .fetch_user_info_probe(&provider, &credentials)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|p| p.checked_in_today == Some(true))
+                    && start_at(self.clock.now()).ok() == Some(start)
+                {
+                    already()
+                } else {
+                    return Ok(receipt(pending));
+                }
+            }
+            Err(e) => CheckinRecord::failed(
+                account.id.clone(),
+                e.to_string(),
+                Some(e.error_code().into()),
+            ),
+        };
+        record.id.clone_from(&pending.id);
+        record.checked_in_at = pending.checked_in_at;
+        record.balance_before = probe.as_ref().and_then(probe_remaining_usd);
+        if save(&record, true).is_err() {
+            return Ok(receipt(pending));
+        }
+        Ok(receipt(record))
+    }
+}

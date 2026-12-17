@@ -20,49 +20,214 @@ pub enum RecordError {
 
 pub type Result<T> = std::result::Result<T, RecordError>;
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum SubmissionGate {
+    Ready,
+    Completed,
+    Pending {
+        id: String,
+        at: chrono::DateTime<Utc>,
+    },
+}
+
+pub(crate) fn submission_gate(
+    conn: &rusqlite::Connection,
+    account: &str,
+    start: chrono::DateTime<Utc>,
+    now: chrono::DateTime<Utc>,
+) -> rusqlite::Result<SubmissionGate> {
+    let mut gate = SubmissionGate::Ready;
+    for attempt in checkin_repo::account_attempts(conn, account, start, now)? {
+        if matches!(
+            attempt.status,
+            CheckinStatus::Success | CheckinStatus::AlreadyCheckedIn
+        ) {
+            return Ok(SubmissionGate::Completed);
+        }
+        if gate == SubmissionGate::Ready
+            && AccountDay::classify(attempt.status, attempt.error_code.as_deref())
+                == AccountDay::PendingConfirmation
+        {
+            gate = SubmissionGate::Pending {
+                id: attempt.id,
+                at: attempt.checked_in_at,
+            };
+        }
+    }
+    Ok(gate)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AccountDay {
     Unknown,
     NoRecord,
     Completed,
     Failed,
+    PendingConfirmation,
+    Temporary,
+    Verification,
+    Unsupported,
     Credentials,
     Skipped,
     Disabled,
 }
 
-/// A completed local day stays complete if a later attempt fails.
+impl AccountDay {
+    /// Project a check-in receipt or a historical row through the same status mapping.
+    pub fn classify(status: CheckinStatus, code: Option<&str>) -> Self {
+        match status {
+            CheckinStatus::Success | CheckinStatus::AlreadyCheckedIn => Self::Completed,
+            CheckinStatus::Skipped => match code {
+                Some("account_disabled" | "provider_disabled") => Self::Disabled,
+                Some("provider_unsupported") => Self::Unsupported,
+                _ => Self::Skipped,
+            },
+            CheckinStatus::Failed => match code {
+                Some("result_unknown" | "unknown" | "unconfirmed") => Self::PendingConfirmation,
+                Some("cookie_expired") => Self::Credentials,
+                Some("temporary") => Self::Temporary,
+                Some("waf_blocked" | "cf_blocked") => Self::Verification,
+                _ => Self::Failed,
+            },
+        }
+    }
+}
+
+/// Start of the business day. The default follows the local calendar, including DST.
+pub fn day_start<T: chrono::TimeZone>(
+    now: &chrono::DateTime<T>,
+    reset_utc: Option<chrono::NaiveTime>,
+) -> rusqlite::Result<chrono::DateTime<Utc>> {
+    if let Some(reset) = reset_utc {
+        let utc = now.with_timezone(&Utc);
+        let date = if utc.time() < reset {
+            utc.date_naive()
+                .pred_opt()
+                .ok_or(rusqlite::Error::InvalidQuery)?
+        } else {
+            utc.date_naive()
+        };
+        return Ok(date.and_time(reset).and_utc());
+    }
+    let midnight = now.date_naive().and_time(chrono::NaiveTime::MIN);
+    now.timezone()
+        .from_local_datetime(&midnight)
+        .earliest()
+        .map(|start| start.with_timezone(&Utc))
+        .ok_or(rusqlite::Error::InvalidQuery)
+}
+
+/// A completed day stays complete even when followed by a failed attempt.
 pub fn account_day_statuses<T: chrono::TimeZone>(
     conn: &rusqlite::Connection,
     now: chrono::DateTime<T>,
 ) -> rusqlite::Result<std::collections::HashMap<String, AccountDay>> {
-    let midnight = now.date_naive().and_time(chrono::NaiveTime::MIN);
-    let start = now
-        .timezone()
-        .from_local_datetime(&midnight)
-        .earliest()
-        .ok_or(rusqlite::Error::InvalidQuery)?;
-    let attempts =
-        checkin_repo::attempt_states(conn, start.with_timezone(&Utc), now.with_timezone(&Utc))?;
+    statuses_in(conn, day_start(&now, None)?, now.with_timezone(&Utc))
+}
+
+pub(crate) fn statuses_in(
+    conn: &rusqlite::Connection,
+    start: chrono::DateTime<Utc>,
+    now: chrono::DateTime<Utc>,
+) -> rusqlite::Result<std::collections::HashMap<String, AccountDay>> {
+    let attempts = checkin_repo::attempt_states(conn, start, now)?;
     let mut today = std::collections::HashMap::new();
     for attempt in attempts {
-        let account = attempt.account;
         let day = match attempt.status.as_str() {
             "success" | "already_checked_in" => AccountDay::Completed,
             "skipped" => AccountDay::Skipped,
-            "failed" if attempt.error_code.as_deref() == Some("cookie_expired") => {
-                AccountDay::Credentials
-            }
-            "failed" => AccountDay::Failed,
+            "failed" => AccountDay::classify(CheckinStatus::Failed, attempt.error_code.as_deref()),
             _ => AccountDay::Unknown,
         };
-        if day == AccountDay::Completed {
-            today.insert(account, day);
-        } else {
-            today.entry(account).or_insert(day);
+        let current = today.entry(attempt.account).or_insert(day);
+        if day == AccountDay::Completed
+            || (day == AccountDay::PendingConfirmation && *current != AccountDay::Completed)
+        {
+            *current = day;
         }
     }
     Ok(today)
+}
+
+impl TodayStats {
+    /// Summarize the current eligible set without opening another database connection.
+    pub fn read(
+        conn: &rusqlite::Connection,
+        now: chrono::DateTime<chrono::Local>,
+    ) -> rusqlite::Result<Self> {
+        Self::read_for_site(conn, now, None)
+    }
+
+    pub(crate) fn read_for_site(
+        conn: &rusqlite::Connection,
+        now: chrono::DateTime<chrono::Local>,
+        reset: Option<&(String, chrono::NaiveTime)>,
+    ) -> rusqlite::Result<Self> {
+        let providers = checkin_repo::get_all_providers(conn)?;
+        let eligible: std::collections::HashSet<_> = providers
+            .iter()
+            .filter(|p| {
+                p.enabled
+                    && crate::protocol::ProviderCapabilities::inspect(p)
+                        .checkin
+                        .available()
+            })
+            .map(|p| &p.id)
+            .collect();
+        let accounts = checkin_repo::get_enabled_accounts(conn)?;
+        let mut states = account_day_statuses(conn, now)?;
+        if let Some((provider, time)) = reset {
+            let start = day_start(&now, Some(*time))?;
+            let custom = statuses_in(conn, start, now.to_utc())?;
+            for a in accounts.iter().filter(|a| &a.provider_id == provider) {
+                states.insert(
+                    a.id.clone(),
+                    custom.get(&a.id).copied().unwrap_or(AccountDay::NoRecord),
+                );
+            }
+        }
+        Ok(Self::from_days(
+            accounts
+                .iter()
+                .filter(|a| eligible.contains(&a.provider_id))
+                .map(|a| states.get(&a.id).copied().unwrap_or(AccountDay::NoRecord)),
+        ))
+    }
+
+    pub(crate) fn from_states(
+        ids: &[String],
+        states: &std::collections::HashMap<String, AccountDay>,
+    ) -> Self {
+        Self::from_days(
+            ids.iter()
+                .map(|id| states.get(id).copied().unwrap_or(AccountDay::NoRecord)),
+        )
+    }
+
+    /// Count each eligible account once, separating uncertain submissions from failures.
+    pub fn from_days(days: impl IntoIterator<Item = AccountDay>) -> Self {
+        let mut stats = Self {
+            total: 0,
+            checked_in: 0,
+            failed: 0,
+            not_checked_in: 0,
+            pending_confirmation: 0,
+        };
+        for day in days {
+            match day {
+                AccountDay::Disabled | AccountDay::Unsupported => continue,
+                AccountDay::Completed => stats.checked_in += 1,
+                AccountDay::Failed
+                | AccountDay::Credentials
+                | AccountDay::Temporary
+                | AccountDay::Verification => stats.failed += 1,
+                AccountDay::PendingConfirmation => stats.pending_confirmation += 1,
+                _ => stats.not_checked_in += 1,
+            }
+            stats.total += 1;
+        }
+        stats
+    }
 }
 
 /// 签到记录管理器
@@ -221,18 +386,11 @@ impl RecordManager {
 
     /// 获取今日签到统计
     pub fn get_today_stats(&self, account_ids: &[String]) -> Result<TodayStats> {
-        let (checked_in, failed) = self
+        let states = self
             .db
-            .with_connection(|conn| checkin_repo::get_today_status_counts(conn, account_ids))?;
-
-        Ok(TodayStats {
-            total: account_ids.len(),
-            checked_in,
-            not_checked_in: account_ids.len() - checked_in - failed,
-            failed,
-        })
+            .with_connection(|conn| account_day_statuses(conn, chrono::Local::now()))?;
+        Ok(TodayStats::from_states(account_ids, &states))
     }
-
     /// 删除账号的所有签到记录
     pub fn delete_by_account(&self, account_id: &str) -> Result<usize> {
         let deleted = self
@@ -276,6 +434,7 @@ impl RecordManager {
 /// 今日签到统计
 #[derive(Debug, Clone)]
 pub struct TodayStats {
+    pub pending_confirmation: usize,
     /// 总账号数
     pub total: usize,
     /// 今日已签到数

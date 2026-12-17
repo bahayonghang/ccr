@@ -115,13 +115,34 @@ impl AccountManager {
         &self,
         identity: &AccountIdentity,
         record: &crate::CheckinRecord,
-        update_time: bool,
+        start: chrono::DateTime<chrono::Utc>,
+        resolving: bool,
     ) -> Result<()> {
         with_writer(&self.db, |tx| {
             let mut current = identity.checked(tx, &record.account_id)?;
-            checkin_repo::insert_record(tx, record)?;
-            if update_time {
-                current.update_checkin_time();
+            if resolving {
+                if !checkin_repo::resolve_attempt(tx, record)? {
+                    return Err(AccountError::Changed);
+                }
+            } else {
+                if record.status != crate::CheckinStatus::Skipped
+                    && crate::record_manager::submission_gate(
+                        tx,
+                        &record.account_id,
+                        start,
+                        record.checked_in_at,
+                    )? != crate::record_manager::SubmissionGate::Ready
+                {
+                    return Err(AccountError::Changed);
+                }
+                checkin_repo::insert_record(tx, record)?;
+            }
+            if matches!(
+                record.status,
+                crate::CheckinStatus::Success | crate::CheckinStatus::AlreadyCheckedIn
+            ) {
+                current.last_checkin_at = Some(record.checked_in_at);
+                current.updated_at = Some(chrono::Utc::now());
                 if !checkin_repo::update_account(tx, &current)? {
                     return Err(AccountError::Changed);
                 }

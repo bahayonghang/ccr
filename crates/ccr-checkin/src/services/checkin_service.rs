@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod execution;
 #[cfg(test)]
 mod execution_tests;
 #[cfg(any(test, feature = "test-support"))]
@@ -87,6 +88,7 @@ pub struct WafCookieValidationResult {
 
 /// 签到服务
 pub struct CheckinService {
+    clock: execution::CheckinClock,
     db: ccr_db::database::DbAccess,
     /// 签到数据目录
     checkin_dir: PathBuf,
@@ -617,15 +619,13 @@ fn cookie_header_string(cookies: &HashMap<String, String>) -> String {
 /// 额度换算汇率：500000 tokens = $1（与余额查询逻辑一致）
 const QUOTA_TOKENS_PER_USD: f64 = 500_000.0;
 
-/// `/api/user/self` 预查解析结果（签到状态 + 余额取样，签到前后各取一次供奖励兜底）
+/// `/api/user/self` 预查解析结果（签到状态和当时的余额取样）
 #[derive(Debug, Clone, Copy, Default)]
 struct UserInfoProbe {
     /// 远程已签到标记（站点未提供相关字段时为 None）
     checked_in_today: Option<bool>,
     /// 剩余额度（token 数）
     quota: Option<f64>,
-    /// 已用额度（token 数）
-    used_quota: Option<f64>,
 }
 
 /// 解析用户信息响应为预查样本（兼容 check_in_today / is_checked_in / checkin_status 三种字段）
@@ -639,13 +639,16 @@ fn parse_user_info_probe(json: &serde_json::Value) -> UserInfoProbe {
         .or_else(|| {
             data.get("checkin_status")
                 .and_then(|v| v.as_str())
-                .map(|s| s.contains("checked") && !s.contains("not"))
+                .and_then(|s| match s {
+                    "checked" => Some(true),
+                    "not_checked" => Some(false),
+                    _ => None,
+                })
         });
 
     UserInfoProbe {
         checked_in_today,
         quota: data.get("quota").and_then(|v| v.as_f64()),
-        used_quota: data.get("used_quota").and_then(|v| v.as_f64()),
     }
 }
 
@@ -654,20 +657,6 @@ fn probe_remaining_usd(probe: &UserInfoProbe) -> Option<f64> {
     probe
         .quota
         .map(|q| (q / QUOTA_TOKENS_PER_USD * 100.0).round() / 100.0)
-}
-
-/// 余额差奖励推断：`(after_quota + after_used) - (before_quota + before_used)`。
-///
-/// 用总额差而非剩余差，排除签到期间消耗的干扰（anyrouter-check-in / metapi 模式）；
-/// 返回的 reward 字串标注推断来源，便于记录/UI 区分「响应解析」与「余额差推断」。
-fn infer_reward_from_probes(before: &UserInfoProbe, after: &UserInfoProbe) -> Option<String> {
-    let before_total = before.quota? + before.used_quota?;
-    let after_total = after.quota? + after.used_quota?;
-    let diff_usd = ((after_total - before_total) / QUOTA_TOKENS_PER_USD * 100.0).round() / 100.0;
-    if diff_usd <= 0.0 {
-        return None;
-    }
-    Some(format!("+${:.2}（余额差推断）", diff_usd))
 }
 
 /// 评估账号/提供商是否应跳过签到，返回 `(skip_reason, 展示消息)`。
@@ -803,6 +792,7 @@ impl CheckinService {
 
         Self {
             db: ccr_db::database::DbAccess::Global,
+            clock: Default::default(),
             pinned_provider: None,
             pinned_account: None,
             checkin_dir,
@@ -816,6 +806,7 @@ impl CheckinService {
         let proxy_url = get_proxy_settings().map(|(_, url)| url);
         Self {
             db: ccr_db::database::DbAccess::Global,
+            clock: Default::default(),
             pinned_provider: None,
             pinned_account: None,
             checkin_dir,
@@ -851,6 +842,7 @@ impl CheckinService {
     ) -> Self {
         Self {
             pinned_provider: None,
+            clock: Default::default(),
             pinned_account: None,
             checkin_dir,
             db,
@@ -881,23 +873,6 @@ impl CheckinService {
             ));
         }
         Ok((account, provider))
-    }
-
-    fn save_attempt(&self, record: CheckinRecord, update_time: bool) -> Result<()> {
-        let accounts = AccountManager::with_db(&self.checkin_dir, self.db.clone());
-        if let Some(identity) = &self.pinned_account {
-            // 网络调用不能持有写锁。回写时在一个事务中重验身份、记录历史并更新时间。
-            return accounts
-                .save_attempt(identity, &record, update_time)
-                .map_err(|e| CheckinServiceError::Record(e.to_string()));
-        }
-        let record = RecordManager::with_db(self.db.clone())
-            .add(record)
-            .map_err(|e| CheckinServiceError::Record(e.to_string()))?;
-        if update_time {
-            let _ = accounts.update_checkin_time(&record.account_id);
-        }
-        Ok(())
     }
 
     fn provider(&self, id: &str) -> Result<CheckinProvider> {
@@ -987,12 +962,14 @@ impl CheckinService {
         domain: &str,
         credentials: &CookieCredentials,
         cookie_string: &str,
+        before_post: impl FnOnce() -> Result<()>,
     ) -> Result<(reqwest::StatusCode, String)> {
         let request = build_checkin_request(&self.client, url, domain, credentials, cookie_string);
 
         let request = request
             .build()
             .map_err(|_| CheckinServiceError::InvalidCredentials)?;
+        before_post()?;
         let response = self
             .client
             .execute(request)
@@ -1009,339 +986,88 @@ impl CheckinService {
         Ok((status, body))
     }
 
-    /// 执行单个账号签到
-    pub async fn checkin(&self, account_id: &str) -> Result<CheckinExecutionResult> {
-        let record_manager = RecordManager::with_db(self.db.clone());
-        let (account, provider) = self.request_target(account_id)?;
-
-        tracing::info!(
-            "[签到开始] 账号: {} | 提供商: {} | ID: {}",
-            account.name,
-            provider.name,
-            account_id
-        );
-
-        // 跳过判定：账号/提供商禁用或站点不支持签到 → Skipped（4 态契约，不计入失败）
-        if let Some((skip_reason, skip_message)) = evaluate_skip_reason(&account, &provider) {
-            tracing::info!(
-                "[跳过签到] 账号: {} | 提供商: {} | 原因: {}",
-                account.name,
-                provider.name,
-                skip_reason
-            );
-
-            let record = CheckinRecord::skipped(
-                account_id.to_string(),
-                Some(skip_message.clone()),
-                skip_reason.clone(),
-            );
-            self.save_attempt(record, false)?;
-
-            return Ok(CheckinExecutionResult {
-                account_id: account_id.to_string(),
-                account_name: account.name.clone(),
-                provider_name: provider.name.clone(),
-                status: CheckinStatus::Skipped,
-                message: Some(skip_message),
-                error_code: None,
-                skip_reason: Some(skip_reason),
-                reward: None,
-                balance: None,
-            });
-        }
-
-        // 进程崩溃时操作系统释放锁。锁文件保留，避免删除后不同客户端锁住两个文件。
-        let token = ccr_core::core::guarded_write::content_version_token(account_id.as_bytes());
-        let execution = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.checkin_dir.join(format!("checkin-{token}.lock")))
-            .map_err(|_| CheckinServiceError::Record("Cannot open check-in lock".into()))?;
-        match execution.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Ok(CheckinExecutionResult {
-                    account_id: account_id.to_string(),
-                    account_name: account.name.clone(),
-                    provider_name: provider.name.clone(),
-                    status: CheckinStatus::Skipped,
-                    message: Some("正在签到，请等待本次结果".into()),
-                    error_code: None,
-                    skip_reason: Some("in_progress".into()),
-                    reward: None,
-                    balance: None,
-                });
-            }
-            Err(_) => return Err(CheckinServiceError::Record("Cannot lock account".into())),
-        }
-
-        // 检查今日是否已签到
-        let already_checked = record_manager
-            .has_checked_in_today(account_id)
-            .map_err(|e| CheckinServiceError::Record(e.to_string()))?;
-
-        if already_checked {
-            tracing::info!(
-                "[已签到] 账号: {} | 提供商: {} | 状态: 今日已签到，跳过",
-                account.name,
-                provider.name
-            );
-
-            return Ok(CheckinExecutionResult {
-                account_id: account_id.to_string(),
-                account_name: account.name.clone(),
-                provider_name: provider.name.clone(),
-                status: CheckinStatus::AlreadyCheckedIn,
-                message: Some("今日已签到".to_string()),
-                error_code: None,
-                skip_reason: None,
-                reward: None,
-                balance: None,
-            });
-        }
-
-        // 解密 Cookies JSON 并创建凭证
-        let credentials = credentials_for(&self.checkin_dir, &account)?;
-
-        // 签到前远程预查：检查是否已签到，同时取一次余额样本（供奖励兜底）
-        let probe_before = self
-            .fetch_user_info_probe(&provider, &credentials, &account.name)
-            .await;
-
-        AccountManager::with_db(&self.checkin_dir, self.db.clone())
-            .admitted_account(
-                account_id,
-                &AccountIdentity::capture(&account, Some(&provider)),
-            )
-            .map_err(|_| CheckinServiceError::Account("Account changed".into()))?;
-
-        if probe_before.and_then(|p| p.checked_in_today) == Some(true) {
-            tracing::info!(
-                "[远程预查] 账号: {} | 提供商: {} | 状态: 远程已签到，跳过",
-                account.name,
-                provider.name
-            );
-
-            let record = CheckinRecord::already_checked_in(
-                account_id.to_string(),
-                Some("今日已签到（远程预查）".to_string()),
-            );
-            self.save_attempt(record, true)?;
-
-            let result = CheckinExecutionResult {
-                account_id: account_id.to_string(),
-                account_name: account.name.clone(),
-                provider_name: provider.name.clone(),
-                status: CheckinStatus::AlreadyCheckedIn,
-                message: Some("今日已签到（远程预查）".to_string()),
-                error_code: None,
-                skip_reason: None,
-                reward: None,
-                balance: probe_before.as_ref().and_then(probe_remaining_usd),
-            };
-
-            // 即使已签到，仍尝试 CDK 充值
-            self.try_cdk_topup(&provider, &account).await;
-
-            return Ok(result);
-        }
-
-        // 执行签到请求
-        let checkin_result = self
-            .do_checkin(&provider, &credentials, account_id, &account.name)
-            .await;
-
-        // 记录签到结果（统一出口：已签到归一已在 do_checkin/interpret_checkin_json 内完成）
-        let (record, result) = match checkin_result {
-            Ok(outcome) => {
-                // 奖励兜底：响应未携带 reward 时，用签到前后两次用户信息的余额总额差推断
-                let mut reward = outcome.reward.clone();
-                let balance_before_usd = probe_before.as_ref().and_then(probe_remaining_usd);
-                let mut balance_after_usd = None;
-
-                if outcome.status == CheckinStatus::Success
-                    && reward.is_none()
-                    && let Some(probe_after) = self
-                        .fetch_user_info_probe(&provider, &credentials, &account.name)
-                        .await
-                {
-                    balance_after_usd = probe_remaining_usd(&probe_after);
-                    if let Some(before) = probe_before.as_ref() {
-                        reward = infer_reward_from_probes(before, &probe_after);
-                    }
-                }
-
-                tracing::info!(
-                    "[签到结果] 账号: {} | 提供商: {} | 状态: {} | 消息: {} | 奖励: {}",
-                    account.name,
-                    provider.name,
-                    outcome.status,
-                    outcome.message,
-                    reward.as_deref().unwrap_or("-")
-                );
-
-                let record = match outcome.status {
-                    CheckinStatus::AlreadyCheckedIn => CheckinRecord::already_checked_in(
-                        account_id.to_string(),
-                        Some(outcome.message.clone()),
-                    ),
-                    _ => CheckinRecord::success(
-                        account_id.to_string(),
-                        Some(outcome.message.clone()),
-                        reward.clone(),
-                    )
-                    .with_balance(balance_before_usd, balance_after_usd),
-                };
-
-                let result = CheckinExecutionResult {
-                    account_id: account_id.to_string(),
-                    account_name: account.name.clone(),
-                    provider_name: provider.name.clone(),
-                    status: outcome.status,
-                    message: Some(outcome.message),
-                    error_code: None,
-                    skip_reason: None,
-                    reward,
-                    balance: balance_after_usd,
-                };
-
-                (record, result)
-            }
-            // 请求前读取本地验证缓存失败，不写入站点拒绝记录。
-            Err(
-                e @ (CheckinServiceError::Balance(_) | CheckinServiceError::InvalidCredentials),
-            ) => return Err(e),
-            Err(e) => {
-                let error_code = e.error_code().to_string();
-                let error_msg = e.to_string();
-                tracing::error!(
-                    account = %account.name,
-                    provider = %provider.name,
-                    error = %error_msg,
-                    error_code = %error_code,
-                    corr = ccr_core::current_log_correlation_id(),
-                    "checkin failed"
-                );
-
-                let record = CheckinRecord::failed(
-                    account_id.to_string(),
-                    error_msg.clone(),
-                    Some(error_code.clone()),
-                );
-
-                let result = CheckinExecutionResult {
-                    account_id: account_id.to_string(),
-                    account_name: account.name.clone(),
-                    provider_name: provider.name.clone(),
-                    status: CheckinStatus::Failed,
-                    message: Some(error_msg),
-                    error_code: Some(error_code),
-                    skip_reason: None,
-                    reward: None,
-                    balance: None,
-                };
-
-                (record, result)
-            }
-        };
-
-        // 保存签到记录
-        self.save_attempt(record, true)?;
-
-        // CDK 充值：签到完成后，检查是否有 CDK 需要处理
-        if result.status == CheckinStatus::Success
-            || result.status == CheckinStatus::AlreadyCheckedIn
-        {
-            self.try_cdk_topup(&provider, &account).await;
-        }
-
-        Ok(result)
-    }
-
-    /// 用户信息预查：拉取 `/api/user/self`，解析签到状态与余额样本。
-    ///
-    /// 请求失败/非 JSON 响应时返回 None，不阻塞签到主流程；
-    /// 余额样本用于签到响应缺失 reward 时的余额差推断兜底。
     async fn fetch_user_info_probe(
         &self,
         provider: &CheckinProvider,
         credentials: &CookieCredentials,
-        account_name: &str,
-    ) -> Option<UserInfoProbe> {
+    ) -> Result<Option<UserInfoProbe>> {
         if !crate::protocol::ProviderCapabilities::inspect(provider)
             .identity
             .available()
         {
-            return None;
+            return Ok(None);
         }
-        let url = format!(
-            "{}{}",
-            provider.base_url.trim_end_matches('/'),
-            provider.user_info_path
-        );
-
         let domain = provider.base_url.trim_end_matches('/');
+        let url = format!("{}{}", domain, provider.user_info_path);
+        let cookies = self.request_cookies(provider, credentials)?;
+        let temporary = || CheckinServiceError::ProviderResponse {
+            code: "temporary",
+            message: "Preflight unavailable. No check-in submitted.".into(),
+        };
+        let (status, body) = self
+            .send_balance_request(&url, domain, credentials, &cookie_header_string(&cookies))
+            .await
+            .map_err(|e| {
+                if matches!(e, CheckinServiceError::Network(_)) {
+                    temporary()
+                } else {
+                    e
+                }
+            })?;
+        if is_waf_challenge(&body) {
+            return Err(CheckinServiceError::Api("WAF verification required".into()));
+        }
+        if is_cf_challenge(status, &body) {
+            return Err(CheckinServiceError::Api(
+                "Cloudflare verification required".into(),
+            ));
+        }
+        if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+            return Err(temporary());
+        }
+        let json = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+        if !status.is_success() || explicitly_denied(&json) || !json.is_object() {
+            let message = json["message"]
+                .as_str()
+                .or_else(|| json["msg"].as_str())
+                .unwrap_or("Preflight denied");
+            return Err(provider_response_error(status, message, &cookies));
+        }
+        if let Some(id) = json.get("data").unwrap_or(&json).get("id")
+            && credentials.has_api_user()
+            && id
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| id.as_i64().map(|n| n.to_string()))
+                .as_deref()
+                != Some(credentials.api_user.as_str())
+        {
+            return Err(CheckinServiceError::InvalidCredentials);
+        }
+        Ok(Some(parse_user_info_probe(&json)))
+    }
 
+    fn request_cookies(
+        &self,
+        provider: &CheckinProvider,
+        credentials: &CookieCredentials,
+    ) -> Result<HashMap<String, String>> {
         let mut cookies = credentials.cookies.clone();
-        if let Ok(Some(waf_cookies)) = self.get_cached_waf_cookies(provider) {
+        if let Some(waf_cookies) = self.get_cached_waf_cookies(provider)? {
             cookies = merge_cookies(&cookies, &waf_cookies);
         }
-        if let Ok(Some(cf_cookies)) = self.get_cached_cf_cookies(&provider.id) {
+        if let Some(cf_cookies) = self.get_cached_cf_cookies(&provider.id)? {
             cookies = merge_cookies(&cookies, &cf_cookies);
         }
-        let cookie_string = cookie_header_string(&cookies);
-
-        let result = self
-            .send_balance_request(&url, domain, credentials, &cookie_string)
-            .await;
-
-        let (status, body) = match result {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::debug!("[{}] User info pre-check failed: {}", account_name, e);
-                return None;
-            }
-        };
-
-        let json: serde_json::Value = serde_json::from_str(&body).ok()?;
-        if !status.is_success() || explicitly_denied(&json) {
-            return None;
-        }
-        let probe = parse_user_info_probe(&json);
-
-        tracing::debug!(
-            "[{}] User info probe: checked_in_today={:?}, quota={:?}, used_quota={:?}",
-            account_name,
-            probe.checked_in_today,
-            probe.quota,
-            probe.used_quota
-        );
-
-        Some(probe)
+        Ok(cookies)
     }
-
-    /// 尝试执行 CDK 充值（签到后自动触发）
-    ///
-    /// CDK 充值功能尚未在 Tauri WebView 中实现，当前为 no-op。
-    /// 不应阻塞签到主流程。
-    async fn try_cdk_topup(
-        &self,
-        _provider: &CheckinProvider,
-        _account: &crate::models::checkin::CheckinAccount,
-    ) {
-        // CDK 充值功能尚未在 Tauri WebView 中实现，暂时跳过
-        tracing::debug!("CDK topup skipped: not yet implemented in Tauri WebView");
-    }
-
-    /// 执行签到 HTTP 请求（使用 Cookie 认证）
     async fn do_checkin(
         &self,
         provider: &CheckinProvider,
         credentials: &CookieCredentials,
         account_id: &str,
         account_name: &str,
+        before_post: impl FnOnce() -> Result<()>,
     ) -> Result<CheckinSuccessOutcome> {
         let url = format!(
             "{}{}",
@@ -1351,17 +1077,11 @@ impl CheckinService {
 
         let domain = provider.base_url.trim_end_matches('/');
 
-        let mut cookies = credentials.cookies.clone();
-        if let Some(waf_cookies) = self.get_cached_waf_cookies(provider)? {
-            cookies = merge_cookies(&cookies, &waf_cookies);
-        }
-        if let Some(cf_cookies) = self.get_cached_cf_cookies(&provider.id)? {
-            cookies = merge_cookies(&cookies, &cf_cookies);
-        }
+        let cookies = self.request_cookies(provider, credentials)?;
         let cookie_string = cookie_header_string(&cookies);
 
         let (status, body) = self
-            .send_checkin_request(&url, domain, credentials, &cookie_string)
+            .send_checkin_request(&url, domain, credentials, &cookie_string, before_post)
             .await?;
 
         tracing::info!(
@@ -1375,23 +1095,12 @@ impl CheckinService {
             "签到响应已接收"
         );
 
-        // WAF/CF cookie 的获取由前端 WebView 补救（open_waf_login）独占负责；
-        // 此处仅复用已合并的缓存 cookie 直连，挑战仍在则下方映射为 waf_blocked/cf_blocked
-        // 错误，由前端触发 WebView 补救并重试。务必与签到出口同代理（见 state.rs）。
-
-        // 优先尝试 JSON 解析：真正的 WAF 挑战页面是 HTML，不是 JSON。
-        // 如果响应是合法 JSON，即使包含 WAF 特征字符串也应按 API 响应处理。
+        // 站点回执不明确时，不能据此断言写请求未生效。
+        let unknown = || CheckinServiceError::ProviderResponse {
+            code: "result_unknown",
+            message: "Check-in outcome unknown".into(),
+        };
         if let Ok(data) = serde_json::from_str::<serde_json::Value>(&body) {
-            tracing::debug!(
-                provider_id = %provider.id,
-                account_id,
-                account_name,
-                status = %status.as_u16(),
-                json_keys = ?json_object_keys(&data),
-                "签到响应解析为 JSON"
-            );
-
-            // 统一判定出口：宽容成功判定 + 已签到关键词归一（替代 [ALREADY_CHECKED_IN] 前缀 hack）
             return match interpret_checkin_json(status, &data) {
                 CheckinOutcome::Success { message, reward } => Ok(CheckinSuccessOutcome {
                     status: CheckinStatus::Success,
@@ -1403,61 +1112,37 @@ impl CheckinService {
                     message: safe_response_text(&message, &cookies),
                     reward: None,
                 }),
-                CheckinOutcome::Failed { message } => {
+                CheckinOutcome::Failed { message }
+                    if !status.is_server_error()
+                        && !status.is_redirection()
+                        && status.as_u16() != 408
+                        && (status.is_client_error()
+                            || explicitly_denied(&data)
+                            || data["ret"] == 0) =>
+                {
                     Err(provider_response_error(status, &message, &cookies))
                 }
+                CheckinOutcome::Failed { .. } => Err(unknown()),
             };
         }
-
-        // JSON 解析失败：响应不是合法 JSON，检查是否为 WAF/CF 挑战页面
-        tracing::warn!(
-            provider_id = %provider.id,
-            account_id,
-            account_name,
-            status = %status.as_u16(),
-            content_kind = response_content_kind(&body),
-            challenge = response_challenge_classification(status, &body),
-            body_chars = response_body_chars(&body),
-            "签到响应不是合法 JSON"
-        );
-
-        if !status.is_success() {
-            if is_waf_challenge(&body) {
-                return Err(CheckinServiceError::Api(
-                    "检测到 WAF 挑战页面，已尝试自动获取 WAF cookies 但仍失败。请检查代理/出口是否一致，或稍后重试。"
-                        .to_string(),
-                ));
-            }
-
-            if is_cf_challenge(status, &body) {
-                return Err(CheckinServiceError::Api(
-                    "检测到 Cloudflare 挑战页面，已尝试自动获取 cf_clearance 但仍失败。请检查网络环境，或在有 GUI 的环境中重试。"
-                        .to_string(),
-                ));
-            }
-
-            return Err(CheckinServiceError::Api(format!(
-                "HTTP {}: 返回非 JSON 响应",
-                status.as_u16()
-            )));
-        }
-
         if is_waf_challenge(&body) {
-            return Err(CheckinServiceError::Api(
-                "检测到 WAF 挑战页面（响应为 HTML），已尝试自动获取 WAF cookies 但仍失败。请检查代理/出口是否一致，或稍后重试。"
-                    .to_string(),
-            ));
+            return Err(CheckinServiceError::Api("WAF verification required".into()));
         }
-
-        // 运行时 CF 检测对成功状态码同样生效（200 + HTML 挑战页，Newapi-checkin 签名 4）
         if is_cf_challenge(status, &body) {
             return Err(CheckinServiceError::Api(
-                "检测到 Cloudflare 挑战页面（响应为 HTML），已尝试自动获取 cf_clearance 但仍失败。请检查网络环境，或在有 GUI 的环境中重试。"
-                    .to_string(),
+                "Cloudflare verification required".into(),
             ));
         }
-
-        if body.trim().eq_ignore_ascii_case("success") || matches!(body.trim(), "成功" | "签到成功")
+        if matches!(status.as_u16(), 401 | 403) {
+            return Err(provider_response_error(
+                status,
+                "Authorization denied",
+                &cookies,
+            ));
+        }
+        if status.is_success()
+            && (body.trim().eq_ignore_ascii_case("success")
+                || matches!(body.trim(), "成功" | "签到成功"))
         {
             Ok(CheckinSuccessOutcome {
                 status: CheckinStatus::Success,
@@ -1465,12 +1150,9 @@ impl CheckinService {
                 reward: None,
             })
         } else {
-            Err(CheckinServiceError::Api(
-                "无法解析响应: 返回非 JSON 响应".to_string(),
-            ))
+            Err(unknown())
         }
     }
-
     /// 查询账号余额
     pub async fn query_balance(&self, account_id: &str) -> Result<BalanceSnapshot> {
         let balance_manager = BalanceManager::with_db(self.db.clone());
@@ -1703,6 +1385,7 @@ impl CheckinService {
                     let _permit = sem.acquire().await.expect("semaphore closed");
                     let svc = CheckinService {
                         db,
+                        clock: self.clock.clone(),
                         pinned_provider: self.pinned_provider.clone(),
                         pinned_account: self.pinned_account.clone(),
                         checkin_dir,
@@ -1849,30 +1532,20 @@ impl CheckinService {
         })
     }
 
-    /// 获取今日签到统计
+    /// Read enabled accounts and today's attempts in one snapshot.
     pub fn get_today_stats(&self) -> Result<TodayCheckinStats> {
-        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
-        let record_manager = RecordManager::with_db(self.db.clone());
-
-        let all_accounts = account_manager
-            .load_all()
-            .map_err(|e| CheckinServiceError::Account(e.to_string()))?;
-
-        let enabled_accounts: Vec<_> = all_accounts.iter().filter(|a| a.enabled).collect();
-        let account_ids: Vec<String> = enabled_accounts.iter().map(|a| a.id.clone()).collect();
-
-        let stats = record_manager
-            .get_today_stats(&account_ids)
-            .map_err(|e| CheckinServiceError::Record(e.to_string()))?;
-
+        let stats = self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            crate::TodayStats::read_for_site(&tx, self.clock.now(), self.clock.reset.as_ref())
+        })?;
         Ok(TodayCheckinStats {
             total_accounts: stats.total,
             checked_in: stats.checked_in,
             not_checked_in: stats.not_checked_in,
             failed: stats.failed,
+            pending_confirmation: stats.pending_confirmation,
         })
     }
-
     /// 测试账号连接
     pub async fn test_connection(&self, account_id: &str) -> Result<bool> {
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
@@ -2075,7 +1748,7 @@ struct DailyCheckin {
 
 /// 按本地日期聚合签到记录。
 /// - `checked_in` = 任一条 `status == Success || AlreadyCheckedIn`
-/// - `reward_amount` 优先 `balance_after - balance_before`，其次解析 `reward` 字串中的带符号数字
+/// - `reward_amount` 只取成功回执的明确奖励，排除历史推断值与重复签到。
 fn build_daily_checkins(records: &[CheckinRecordInfo]) -> BTreeMap<NaiveDate, DailyCheckin> {
     let mut result: BTreeMap<NaiveDate, DailyCheckin> = BTreeMap::new();
 
@@ -2090,16 +1763,13 @@ fn build_daily_checkins(records: &[CheckinRecordInfo]) -> BTreeMap<NaiveDate, Da
 
         let date = record.checked_in_at.with_timezone(&Local).date_naive();
 
-        let reward_from_balance = match (record.balance_before, record.balance_after) {
-            (Some(before), Some(after)) => {
-                let diff = after - before;
-                if diff > 0.0 { Some(diff) } else { None }
-            }
-            _ => None,
-        };
-        let reward_from_string = record.reward.as_deref().and_then(parse_reward_amount);
-        let candidate = reward_from_balance.or(reward_from_string);
-
+        let candidate = record
+            .reward
+            .as_deref()
+            .filter(|reward| {
+                record.status == CheckinStatus::Success && !reward.contains("余额差推断")
+            })
+            .and_then(parse_reward_amount);
         let entry = result.entry(date).or_insert(DailyCheckin {
             checked_in: true,
             reward_amount: None,
@@ -2381,6 +2051,7 @@ fn build_trend(
 /// 今日签到统计
 #[derive(Debug, Clone, Serialize)]
 pub struct TodayCheckinStats {
+    pub pending_confirmation: usize,
     /// 总账号数
     pub total_accounts: usize,
     /// 今日已签到数
@@ -2468,7 +2139,7 @@ mod tests {
         ));
         assert!(matches!(
             service
-                .send_checkin_request(url, url, &credentials, cookie)
+                .send_checkin_request(url, url, &credentials, cookie, || Ok(()))
                 .await,
             Err(CheckinServiceError::InvalidCredentials)
         ));
@@ -2532,7 +2203,7 @@ mod tests {
                 r#"{"success":false,"code":200,"data":{"quota":10,"used_quota":1,"id":7}}"#;
             let ((), signed) = tokio::join!(
                 response("unsuccessful"),
-                service.do_checkin(&site, &credentials, &account.id, &account.name)
+                service.do_checkin(&site, &credentials, &account.id, &account.name, || Ok(()))
             );
             let ((), balance) = tokio::join!(response(denied), service.query_balance(&account.id));
             assert!(signed.is_err(), "ambiguous check-in text");
@@ -2746,22 +2417,31 @@ mod tests {
     }
 
     #[test]
-    fn test_build_daily_checkins_reward_from_balance_delta() {
-        // 场景：balance_before=10, balance_after=12 → reward_amount=Some(2.0)
+    fn test_build_daily_checkins_excludes_balance_deltas_and_already_signed_rewards() {
         let ts = ChronoUtc.with_ymd_and_hms(2026, 4, 19, 3, 0, 0).unwrap();
-        let records = vec![record_info(
-            "acc-1",
-            CheckinStatus::Success,
-            None,
-            Some(10.0),
-            Some(12.0),
-            ts,
-        )];
+        let records = vec![
+            record_info(
+                "acc-1",
+                CheckinStatus::Success,
+                None,
+                Some(10.0),
+                Some(12.0),
+                ts,
+            ),
+            record_info(
+                "acc-1",
+                CheckinStatus::AlreadyCheckedIn,
+                Some("3 USD"),
+                None,
+                None,
+                ts,
+            ),
+        ];
 
         let map = build_daily_checkins(&records);
         let (_, day) = map.iter().next().unwrap();
         assert!(day.checked_in);
-        assert_eq!(day.reward_amount, Some(2.0));
+        assert_eq!(day.reward_amount, None);
     }
 
     #[test]
@@ -2844,7 +2524,7 @@ mod tests {
             .unwrap();
 
         assert!(target_day.is_checked_in);
-        assert_eq!(target_day.reward_amount, Some(2.0));
+        assert_eq!(target_day.reward_amount, None);
         assert!(calendar.month_stats.checked_in_days >= 1);
         assert!(calendar.month_stats.check_in_rate > 0.0);
     }
@@ -3136,7 +2816,7 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════
-    // 用户信息预查与奖励兜底
+    // 只读签到状态与余额预查
     // ═══════════════════════════════════════════════════════════
 
     #[test]
@@ -3147,7 +2827,6 @@ mod tests {
         }));
         assert_eq!(probe.checked_in_today, Some(true));
         assert_eq!(probe.quota, Some(5_000_000.0));
-        assert_eq!(probe.used_quota, Some(1_000_000.0));
 
         // 扁平结构 + is_checked_in
         let probe = parse_user_info_probe(&serde_json::json!({"is_checked_in": false}));
@@ -3168,48 +2847,10 @@ mod tests {
     }
 
     #[test]
-    fn test_infer_reward_from_probes() {
-        let before = UserInfoProbe {
-            checked_in_today: None,
-            quota: Some(2_500_000.0),
-            used_quota: Some(500_000.0),
-        };
-        let after = UserInfoProbe {
-            checked_in_today: Some(true),
-            quota: Some(7_000_000.0),
-            used_quota: Some(1_000_000.0),
-        };
-
-        // 总额差 = (7M+1M)-(2.5M+0.5M) = 5M tokens = $10，标注推断来源
-        assert_eq!(
-            infer_reward_from_probes(&before, &after).as_deref(),
-            Some("+$10.00（余额差推断）")
-        );
-
-        // 无变化 → None
-        assert_eq!(infer_reward_from_probes(&before, &before), None);
-
-        // 字段缺失 → None
-        assert_eq!(
-            infer_reward_from_probes(&UserInfoProbe::default(), &after),
-            None
-        );
-
-        // 期间消耗不影响推断（quota 减少但 used 等量增加 → 总额不变 → None）
-        let consumed = UserInfoProbe {
-            checked_in_today: None,
-            quota: Some(2_000_000.0),
-            used_quota: Some(1_000_000.0),
-        };
-        assert_eq!(infer_reward_from_probes(&before, &consumed), None);
-    }
-
-    #[test]
     fn test_probe_remaining_usd() {
         let probe = UserInfoProbe {
             checked_in_today: None,
             quota: Some(2_500_000.0),
-            used_quota: None,
         };
         assert_eq!(probe_remaining_usd(&probe), Some(5.0));
         assert_eq!(probe_remaining_usd(&UserInfoProbe::default()), None);
