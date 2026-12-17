@@ -4,6 +4,7 @@ use crate::runtime::checkin::{
     AccountIdentity, EnrollmentTarget, Operation, OperationError, Outcome,
 };
 use crate::runtime::checkin::{JobAction, JobItem, JobScope, JobStatus};
+use ccr_checkin::record_manager::AccountDay;
 use ccr_db::models::checkin::CheckinStatus;
 use ccr_db::models::checkin::CreateAccountRequest;
 use gpui_kit::Focusable;
@@ -264,7 +265,7 @@ impl CheckinView {
         }
         if let Some(result) = &receipt.first {
             return Some(match result.status {
-                _ if result.pending_confirmation() => warning(
+                _ if result.checkin_outcome() == Some(AccountDay::PendingConfirmation) => warning(
                     "enroll-checkin-pending",
                     text(
                         cx,
@@ -417,6 +418,11 @@ impl CheckinView {
                             cx,
                             "Could not verify this user. Check the cookies and API user, then test again.",
                             "未能核对身份。请检查 Cookie 和 API 用户标识，然后重新测试。",
+                        ),
+                        OperationError::Temporary => text(
+                            cx,
+                            "The provider is rate limiting requests or temporarily unavailable. Try again later.",
+                            "站点正在限流或暂时不可用，请稍后再试。",
                         ),
                         OperationError::Network => text(
                             cx,

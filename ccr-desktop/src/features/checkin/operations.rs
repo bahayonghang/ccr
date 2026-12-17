@@ -209,10 +209,15 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             "Use only the listed challenge cookies. Do not include session credentials.",
             "请只填写列出的验证 Cookie，不要包含会话凭据。",
         ),
+        OperationError::PendingConfirmation => text(
+            cx,
+            "Check-in needs confirmation. Verify the status on the site.",
+            "签到结果待确认，请到站点核实。",
+        ),
         OperationError::Temporary => text(
             cx,
-            "The provider is rate limiting requests or temporarily unavailable. Try again later.",
-            "站点正在限流或暂时不可用，请稍后再试。",
+            "No check-in was submitted. Try again later.",
+            "暂时无法查询，尚未提交签到，请稍后重试。",
         ),
         OperationError::Network => text(
             cx,

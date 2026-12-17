@@ -2,11 +2,29 @@
 use super::{CookieCredentials, is_cf_challenge, is_waf_challenge};
 use serde_json::Value;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Evidence {
     Accepted,
     Denied,
+    Credentials,
     Unknown,
+}
+
+impl Evidence {
+    pub(super) fn failure(
+        self,
+        status: reqwest::StatusCode,
+        message: &str,
+        cookies: &super::HashMap<String, String>,
+    ) -> super::CheckinServiceError {
+        let mut error = super::provider_response_error(status, message, cookies);
+        if self == Self::Credentials
+            && let super::CheckinServiceError::ProviderResponse { code, .. } = &mut error
+        {
+            *code = "cookie_expired";
+        }
+        error
+    }
 }
 
 fn number(value: &Value) -> Option<u64> {
@@ -14,10 +32,8 @@ fn number(value: &Value) -> Option<u64> {
 }
 
 // 用户信息可平铺或放在 data 内。有多个标识时必须相互一致，且匹配本次请求。
-pub(super) fn matching_user(json: &Value, credentials: &CookieCredentials) -> bool {
-    let mut expected = credentials
-        .has_api_user()
-        .then(|| credentials.api_user.clone());
+pub(super) fn response_user(json: &Value) -> super::Result<Option<String>> {
+    let mut user = None;
     for id in [json.get("id"), json["data"].get("id")]
         .into_iter()
         .flatten()
@@ -25,65 +41,138 @@ pub(super) fn matching_user(json: &Value, credentials: &CookieCredentials) -> bo
         let actual = match id {
             Value::String(s) if !s.trim().is_empty() && s != "0" => s.to_owned(),
             Value::Number(n) if n.as_u64().is_some_and(|id| id > 0) => n.to_string(),
-            _ => return false,
+            _ => return Err(super::CheckinServiceError::InvalidCredentials),
         };
-        if expected.get_or_insert_with(|| actual.clone()) != &actual {
-            return false;
+        if user.as_ref().is_some_and(|prior| prior != &actual) {
+            return Err(super::CheckinServiceError::InvalidCredentials);
         }
+        user = Some(actual);
     }
-    true
+    Ok(user)
 }
 
-// 外层提供业务成功证据。内层用户信息也可能携带拒绝、错误或超时代码。
-// 未识别的状态在预查时不授权写入，提交后不能据此清除待确认。
-pub(super) fn evidence(json: &Value, duplicate: bool) -> Evidence {
-    let affirmative = duplicate || json["success"] == true || json["status"] == "success";
-    let mut denied = false;
+const MESSAGE_KEYS: [&str; 4] = ["message", "msg", "data", "error"];
+
+// 解析、分类和展示使用同一组消息来源。不能让外层的普通提示遮住内层拒绝。
+pub(super) fn response_messages(json: &Value) -> impl Iterator<Item = &str> {
+    std::iter::once(json)
+        .chain(json.get("data"))
+        .flat_map(|object| {
+            MESSAGE_KEYS
+                .into_iter()
+                .filter_map(move |key| object.get(key)?.as_str())
+        })
+}
+
+pub(super) fn response_message(json: &Value) -> Option<&str> {
+    response_messages(json)
+        .find(|message| rejection(message).is_some())
+        .or_else(|| response_messages(json).next())
+}
+
+// 只识别明确的错误语句。普通提示、奖励文案不能单独判定请求成功或失败。
+fn rejection(text: &str) -> Option<Evidence> {
+    if crate::core::error::is_auth_denial(text) {
+        return Some(Evidence::Credentials);
+    }
+    match text
+        .trim()
+        .trim_end_matches(['!', '.', '！', '。'])
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "failed" | "failure" | "error" | "denied" | "permission denied" | "access denied" => {
+            Some(Evidence::Denied)
+        }
+        "timeout" | "gateway timeout" | "request timeout" | "timed out" | "请求超时" => {
+            Some(Evidence::Unknown)
+        }
+        _ => None,
+    }
+}
+
+// HTTP 与外层业务字段共同判定。code=200 只能表示正常返回，不能抵消明确的拒绝。
+// 同时出现肯定和拒绝、超时或无效状态时，预查不得授权，提交后保留待确认。
+pub(super) fn evidence(status: reqwest::StatusCode, json: &Value, duplicate: bool) -> Evidence {
+    if status.is_server_error() || status.is_redirection() || matches!(status.as_u16(), 408 | 429) {
+        return Evidence::Unknown;
+    }
+    let mut denied = matches!(status.as_u16(), 401 | 403).then_some(Evidence::Credentials);
+    let mut affirmative = duplicate;
+    let mut nested_success = false;
     for (depth, object) in std::iter::once(json).chain(json.get("data")).enumerate() {
-        let mut rejected = false;
+        let mut accepted = false;
+        let mut refused = false;
         if let Some(ret) = object.get("ret") {
             match number(ret) {
-                Some(1) => {}
-                Some(0) => rejected = true,
+                Some(1) => accepted = true,
+                Some(0) => refused = true,
                 _ => return Evidence::Unknown,
             }
         }
         if let Some(code) = object.get("code") {
             match number(code) {
                 Some(0 | 200) => {}
-                Some(400 | 401 | 403 | 404 | 405 | 409 | 422) => rejected = true,
+                Some(401 | 403) => denied = Some(Evidence::Credentials),
+                Some(400 | 404 | 405 | 409 | 422) => refused = true,
                 _ => return Evidence::Unknown,
             }
         }
-        if object.get("success").is_some_and(|v| !v.is_boolean())
-            || object
-                .get("error")
-                .is_some_and(|v| !v.is_null() && v != false && v != "" && v != 0)
-        {
-            return Evidence::Unknown;
+        if let Some(success) = object.get("success") {
+            match success.as_bool() {
+                Some(true) => accepted = true,
+                // 只有明确的重复签到提示能解释外层 success=false。
+                Some(false) => refused |= !duplicate || depth != 0,
+                None => return Evidence::Unknown,
+            }
         }
-        // 只有明确的重复签到提示能解释外层 success=false，不能抵消内层拒绝。
-        rejected |= (object["success"] == false && (!duplicate || depth != 0))
-            || object["status"] == false
-            || object["status"].as_str().is_some_and(|s| {
-                matches!(
-                    s.to_ascii_lowercase().as_str(),
-                    "failed" | "failure" | "error" | "denied" | "unauthorized" | "forbidden"
-                )
-            });
-        if depth == 1 && rejected {
-            return Evidence::Unknown;
+        for key in std::iter::once("status").chain(MESSAGE_KEYS) {
+            let Some(value) = object.get(key) else {
+                continue;
+            };
+            match value.as_str().and_then(rejection) {
+                Some(Evidence::Credentials) => denied = Some(Evidence::Credentials),
+                Some(Evidence::Denied) => refused = true,
+                Some(_) => return Evidence::Unknown,
+                None if key == "status" => match value {
+                    Value::String(s) if s == "success" => accepted = true,
+                    Value::Bool(false) => refused = true,
+                    Value::Bool(true) => {}
+                    // 用户对象里的数字状态是账户元数据，不代表签到成功。
+                    Value::Number(_) if depth != 0 => {}
+                    _ => return Evidence::Unknown,
+                },
+                None if key == "error"
+                    && !value.is_null()
+                    && value != false
+                    && value != ""
+                    && value != 0 =>
+                {
+                    return Evidence::Unknown;
+                }
+                None => {}
+            }
         }
-        denied |= rejected;
+        if depth == 0 {
+            affirmative |= accepted;
+        } else {
+            nested_success |= accepted;
+            if refused {
+                return Evidence::Unknown;
+            }
+        }
+        if refused {
+            denied.get_or_insert(Evidence::Denied);
+        }
     }
-    if denied {
-        return if affirmative {
+    if let Some(reason) = denied {
+        return if affirmative || nested_success {
             Evidence::Unknown
         } else {
-            Evidence::Denied
+            reason
         };
     }
-    if affirmative || json.get("ret").is_some() || json.get("code").is_some() {
+    if duplicate || (status.is_success() && (affirmative || json.get("code").is_some())) {
         Evidence::Accepted
     } else {
         Evidence::Unknown
@@ -104,8 +193,8 @@ impl super::CheckinService {
         let id = number(&json["data"]["id"])?;
         (id > 0
             && json["success"] == true
-            && matching_user(&json, credentials)
-            && evidence(&json, false) == Evidence::Accepted
+            && response_user(&json).is_ok()
+            && evidence(status, &json, false) == Evidence::Accepted
             && (!credentials.has_api_user() || credentials.api_user == id.to_string()))
         .then_some(id)
     }

@@ -1,6 +1,97 @@
 use super::*;
 
 #[gpui_kit::test]
+fn unresolved_attempt_is_consistent_across_accounts_summary_and_records(cx: &mut TestAppContext) {
+    use ccr_db::models::checkin::CheckinRecord;
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let mut attempt = CheckinRecord::failed(
+        "measured".into(),
+        "Check the site".into(),
+        Some("result_unknown".into()),
+    );
+    attempt.id = "unresolved".into();
+    checkin_repo::insert_record(&db, &attempt).unwrap();
+    let mut skipped = CheckinRecord::skipped("measured".into(), None, "account_disabled".into());
+    skipped.id = "zz-later-skip".into();
+    checkin_repo::insert_record(&db, &skipped).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait_ui(cx, h, |w| w.try_find("checkin-all").is_some());
+    cx.update_window(h, |_, w, _| {
+        let summary = w.find("checkin-balance-summary");
+        let line = summary.label().unwrap();
+        assert!(
+            line.contains("1 to verify") && line.contains("0 skipped"),
+            "{line}"
+        );
+        assert!(labels(w).contains("Verify before retrying"));
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    wait_ui(cx, h, |w| w.try_find("checkin-run-measured").is_some());
+    cx.update_window(h, |_, w, cx| {
+        assert!(labels(w).contains("Needs confirmation"));
+        assert_eq!(
+            w.find("checkin-run-measured").label(),
+            Some("Verify status")
+        );
+        assert!(
+            w.find("checkin-account-progress")
+                .label()
+                .unwrap()
+                .contains("1 to verify")
+        );
+        w.click("checkin-run-measured", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("checkin-confirmation")
+                .label()
+                .unwrap()
+                .contains("Verify status")
+        );
+        w.click("checkin-cancel-delete", cx);
+        w.render_frame(cx);
+        w.click("checkin-tab-records", cx);
+    })
+    .unwrap();
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-record-row-unresolved").is_some()
+    });
+    click_control(cx, h, "checkin-filter-failed");
+    wait_ui(cx, h, |w| w.try_find("checkin-record-no-match").is_some());
+    click_control(cx, h, "checkin-filter-unknown");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-record-row-unresolved").is_some()
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(
+            w.find("checkin-today-summary")
+                .label()
+                .unwrap()
+                .contains("1 to verify")
+        );
+        assert!(
+            w.find("checkin-record-row-unresolved")
+                .label()
+                .unwrap()
+                .contains("Unconfirmed")
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(!root.path().join("checkin-crypto").exists());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn record_filters_reject_reused_ids_when_paging_or_changing_dates(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     for (field, option) in [("account", 2), ("provider", 1)] {

@@ -280,18 +280,14 @@ impl CheckinView {
         if self.history.navigation_failed {
             panel = panel.child(self.history_error(cx));
         }
-        let pending = page.enabled - page.checked - page.failed - page.unknown - page.skipped;
-        let today = if is_chinese(cx) {
-            format!(
-                "今日 · 全部启用账户 {} · 已签到 {} · 待签到 {pending} · 失败 {} · 待确认 {} · 跳过 {}",
-                page.enabled, page.checked, page.failed, page.unknown, page.skipped
-            )
-        } else {
-            format!(
-                "Today · All {} enabled accounts · {} checked in · {pending} pending · {} failed · {} unconfirmed · {} skipped",
-                page.enabled, page.checked, page.failed, page.unknown, page.skipped
-            )
-        };
+        let today = status::summary(
+            cx,
+            page.enabled,
+            page.checked,
+            page.failed,
+            page.unknown,
+            page.skipped,
+        );
         panel = panel.child(note("checkin-today-summary", today));
         if page.rows.is_empty() {
             let (id, label) = if filter.filtered() && page.has_records {
@@ -374,8 +370,8 @@ impl CheckinView {
                 IconName::Info,
                 text(
                     cx,
-                    "Unconfirmed · Verify before retrying",
-                    "待确认，请先核实再重试",
+                    "Unconfirmed · Verify on the site",
+                    "待确认，请到站点核实",
                 ),
             ),
         };
@@ -418,6 +414,14 @@ impl CheckinView {
                             .child(note(format!("checkin-record-row-{}", row.id), title)),
                     ),
             );
+        if row.status != AttemptStatus::Unconfirmed
+            && let Some(message) = status::advice(row.error_code.as_deref(), cx)
+        {
+            result = result.child(note(
+                format!("checkin-advice-{}", row.id),
+                message.to_owned(),
+            ));
+        }
         let mut fields = Vec::new();
         for (label, value) in [
             (text(cx, "Reward", "奖励"), row.reward.as_ref()),

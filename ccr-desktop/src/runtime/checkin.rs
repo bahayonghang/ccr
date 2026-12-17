@@ -288,26 +288,19 @@ fn read_connection(
         Overview::read(&tx, now, &accounts, &providers).map_err(|_| CheckinError::Storage)?;
     let balances = overview.latest_balance_states();
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
-    let statuses = ccr_checkin::record_manager::account_day_statuses(&tx, now);
     tx.commit().map_err(|_| CheckinError::Storage)?;
     let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
     data.overview = std::sync::Arc::new(overview);
-    let providers: HashMap<_, _> = data
-        .providers
-        .iter()
-        .map(|site| (&site.id, site.enabled))
-        .collect();
+    let providers: HashMap<_, _> = data.providers.iter().map(|site| (&site.id, site)).collect();
     for account in &mut data.accounts {
         use ccr_checkin::record_manager::AccountDay;
-        account.today = if !account.enabled || providers.get(&account.provider_id) == Some(&false) {
+        let site = providers.get(&account.provider_id);
+        account.today = if !account.enabled || site.is_some_and(|site| !site.enabled) {
             AccountDay::Disabled
-        } else if let Ok(statuses) = &statuses {
-            statuses
-                .get(&account.id)
-                .copied()
-                .unwrap_or(AccountDay::NoRecord)
+        } else if site.is_none_or(|site| !site.target.capabilities.checkin.available()) {
+            AccountDay::Unsupported
         } else {
-            AccountDay::Unknown
+            data.overview.account_day(&account.id)
         };
     }
     Ok(CheckinSnapshot::Accounts(data))

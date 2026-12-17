@@ -65,7 +65,11 @@ fn revalidate_site_before_a_confirmed_request_or_delete(cx: &mut TestAppContext)
     })
     .unwrap();
     wait(cx, h, |w| {
-        !service.checkin_operation_state().busy && w.try_find("checkin-run-measured").is_some()
+        // 后台结束时旧行仍可能可见，等待变更提示和刷新后的选择框同时出现。
+        !service.checkin_operation_state().busy
+            && w.try_find("checkin-run-measured").is_some()
+            && w.try_find("checkin-pick-measured").is_some()
+            && labels(w).contains("Review the targets again.")
     });
     assert_eq!(
         service.checkin_operation_state().result,

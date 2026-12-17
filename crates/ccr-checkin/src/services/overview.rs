@@ -1,11 +1,14 @@
 //! Read-only, local-calendar check-in summaries over existing accounts.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use ccr_db::database::repositories::checkin_repo::overview as repo;
+use ccr_db::database::repositories::{
+    checkin_history::AttemptStatus, checkin_repo::overview as repo,
+};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
 use crate::{
     BalanceSnapshot, CheckinAccount, CheckinProvider,
+    record_manager::{AccountDay, TodayStats, day_start},
     services::checkin_service::evaluate_skip_reason,
 };
 
@@ -17,6 +20,7 @@ pub enum Outcome {
     Credentials,
     DeviceKey,
     Verification,
+    Temporary,
     Failed,
     Unconfirmed,
     Skipped,
@@ -27,18 +31,23 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    fn from_record(r: &repo::Attempt) -> Self {
-        match (r.status.as_str(), r.error.as_deref()) {
-            ("success", _) => Self::Completed,
-            ("already_checked_in", _) => Self::Already,
-            ("skipped", _) => Self::Skipped,
-            ("failed", Some("cookie_expired")) => Self::Credentials,
-            ("failed", Some("crypto_error")) => Self::DeviceKey,
-            ("failed", Some("waf_blocked" | "cf_blocked")) => Self::Verification,
-            ("failed", Some("unknown" | "result_unknown" | "unconfirmed")) => Self::Unconfirmed,
-            ("failed", _) => Self::Failed,
-            _ => Self::Unconfirmed,
-        }
+    fn from_attempt(status: AttemptStatus, code: Option<&str>) -> (AccountDay, Self) {
+        let day = AccountDay::from_attempt(status, code);
+        let outcome = match day {
+            AccountDay::Completed if status == AttemptStatus::AlreadyCheckedIn => Self::Already,
+            AccountDay::Completed => Self::Completed,
+            AccountDay::Skipped => Self::Skipped,
+            AccountDay::Credentials => Self::Credentials,
+            AccountDay::Failed if code == Some("crypto_error") => Self::DeviceKey,
+            AccountDay::Verification => Self::Verification,
+            AccountDay::Temporary => Self::Temporary,
+            AccountDay::Failed => Self::Failed,
+            AccountDay::Unknown | AccountDay::PendingConfirmation => Self::Unconfirmed,
+            AccountDay::NoRecord => Self::Pending,
+            AccountDay::Disabled => Self::Disabled,
+            AccountDay::Unsupported => Self::Unsupported,
+        };
+        (day, outcome)
     }
 
     pub fn complete(self) -> bool {
@@ -171,6 +180,9 @@ pub struct Report {
     pub history_available: bool,
     pub targets: usize,
     pub completed: usize,
+    pub pending_confirmation: usize,
+    pub failed: usize,
+    pub skipped: usize,
     pub excluded: usize,
     pub attention: Vec<(String, Outcome)>,
     pub exclusions: Vec<(String, Outcome)>,
@@ -211,6 +223,7 @@ fn calendar_start(today: NaiveDate) -> NaiveDate {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overview {
     today: NaiveDate,
+    current: Option<HashMap<String, (AccountDay, Outcome)>>,
     accounts: BTreeMap<String, (String, Option<Outcome>)>,
     attempts: Option<Vec<Attempt>>,
     samples: HashMap<String, BTreeMap<NaiveDate, Option<BalanceSnapshot>>>,
@@ -250,6 +263,10 @@ impl Overview {
         let today = now.date_naive();
         let first = calendar_start(today);
         let through = now.with_timezone(&Utc);
+        // 总览和账户表共用业务日内的同一行。流水仍按实际时间显示每次尝试。
+        let start = day_start(&now, None).ok();
+        let mut current = HashMap::new();
+        let mut priorities = HashMap::new();
         // 多取一天覆盖时区和夏令时偏移，最终以本机日界线精确筛选。
         let since = through - Duration::days(32);
         let attempts: Option<Vec<_>> = repo::attempts(conn, since).ok().map(|rows| {
@@ -262,7 +279,17 @@ impl Overview {
                     {
                         return None;
                     }
-                    let outcome = Outcome::from_record(&r);
+                    let code = r.error.as_deref();
+                    let status = AttemptStatus::from_storage(&r.status, code);
+                    let (day, outcome) = Outcome::from_attempt(status, code);
+                    // 已按完整时间和 ID 升序排列，同等优先级保留末次结果。
+                    if start.is_some_and(|start| r.checked_at >= start) {
+                        let priority = priorities.entry(r.account.clone()).or_insert(0);
+                        if status.day_priority() >= *priority {
+                            *priority = status.day_priority();
+                            current.insert(r.account.clone(), (day, outcome));
+                        }
+                    }
                     let reward = r
                         .reward
                         .as_deref()
@@ -316,12 +343,20 @@ impl Overview {
         }
         Ok(Self {
             today,
+            current: attempts.as_ref().and(start).map(|_| current),
             accounts,
             attempts,
             samples,
             invalid,
             units,
             through,
+        })
+    }
+
+    /// Return the same business-day status used by the filtered overview.
+    pub fn account_day(&self, id: &str) -> AccountDay {
+        self.current.as_ref().map_or(AccountDay::Unknown, |rows| {
+            rows.get(id).map_or(AccountDay::NoRecord, |state| state.0)
         })
     }
 
@@ -339,7 +374,7 @@ impl Overview {
     pub fn report(&self, filter: &Filter) -> Report {
         let mut report = Report {
             today: self.today,
-            history_available: self.attempts.is_some(),
+            history_available: self.attempts.is_some() && self.current.is_some(),
             ..Default::default()
         };
         let accounts: BTreeMap<_, _> = self
@@ -350,7 +385,15 @@ impl Overview {
                     && filter.provider.as_ref().is_none_or(|p| p == site)
             })
             .collect();
-        let mut statuses = HashMap::new();
+        let stats = TodayStats::from_days(
+            accounts
+                .iter()
+                .filter(|(_, (_, excluded))| excluded.is_none())
+                .map(|(id, _)| self.account_day(id)),
+        );
+        report.pending_confirmation = stats.pending_confirmation;
+        report.failed = stats.failed;
+        report.skipped = stats.skipped;
         let mut completed = HashSet::new();
         let mut awarded = HashSet::new();
         for attempt in self.attempts.iter().flatten().filter(|r| {
@@ -369,9 +412,6 @@ impl Overview {
                 && filter.unit.as_ref().is_none_or(|u| unit == u)
             {
                 *day.rewards.entry(unit.clone()).or_default() += value;
-            }
-            if date == self.today && !completed.contains(&key) {
-                statuses.insert(&attempt.account, attempt.outcome);
             }
         }
         for (id, (_, exclusion)) in &accounts {
@@ -402,10 +442,14 @@ impl Overview {
             }
             if let Some(reason) = exclusion {
                 report.exclusions.push(((*id).clone(), *reason));
-            } else if completed.contains(&(self.today, *id)) {
+            } else if self.account_day(id) == AccountDay::Completed && report.history_available {
                 report.completed += 1;
             } else if report.history_available {
-                let status = statuses.get(id).copied().unwrap_or(Outcome::Pending);
+                let status = self
+                    .current
+                    .as_ref()
+                    .and_then(|rows| rows.get(*id))
+                    .map_or(Outcome::Pending, |state| state.1);
                 report.attention.push(((*id).clone(), status));
             }
         }

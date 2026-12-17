@@ -36,6 +36,35 @@ pub enum CheckinServiceError {
     Database(#[from] DbError),
 }
 
+// 只有明确拒绝能决定是否提交。错误呈现的宽松关键词不能把额度单位 tokens 判成凭据失效。
+pub(crate) fn is_auth_denial(message: &str) -> bool {
+    let text = message
+        .trim()
+        .trim_end_matches(['!', '.', '！', '。'])
+        .to_ascii_lowercase();
+    let mut words = text.split([' ', ':', '：', ',']);
+    matches!(
+        (words.next(), words.next()),
+        (Some("unauthorized" | "forbidden"), _)
+            | (Some("http"), Some("401" | "403"))
+            | (
+                Some("401" | "403"),
+                None | Some("unauthorized" | "forbidden")
+            )
+    ) || matches!(
+        text.as_str(),
+        "未登录"
+            | "登录已过期"
+            | "cookie 无效"
+            | "cookie missing in request"
+            | "token invalid"
+            | "invalid token"
+            | "session expired"
+            | "token expired"
+            | "cookie expired"
+    )
+}
+
 impl CheckinServiceError {
     pub fn error_code(&self) -> &'static str {
         match self {
@@ -53,9 +82,10 @@ impl CheckinServiceError {
                     || msg.contains("cloudflare")
                 {
                     "cf_blocked"
-                } else if msg.contains("401")
+                } else if is_auth_denial(msg)
+                    || msg.contains("401")
                     || msg.contains("403")
-                    || msg.contains("Unauthorized")
+                    || msg.to_ascii_lowercase().contains("unauthorized")
                     || msg.contains("cookie")
                     || msg.contains("Cookie")
                     || msg.contains("token")
@@ -153,6 +183,7 @@ mod tests {
             "HTTP 401: 签到失败",
             "HTTP 403 Forbidden",
             "Unauthorized request",
+            "unauthorized",
             "cookie missing in request",
             "Cookie 无效",
             "token invalid",
