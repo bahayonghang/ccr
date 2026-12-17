@@ -8,8 +8,8 @@ mod jobs;
 mod transfer;
 pub use credentials::AccountCredentials;
 pub use jobs::{
-    AccountJob, BalanceRefresh, JobAction, JobItem, JobReport, JobScope, JobStatus, JobTarget,
-    MAX_JOB_TARGETS,
+    AccountJob, BalanceRefresh, JobAction, JobCounts, JobItem, JobReport, JobScope, JobStatus,
+    JobTarget, MAX_JOB_TARGETS,
 };
 #[path = "extended.rs"]
 mod extended;
@@ -451,6 +451,9 @@ impl Services {
             let mut state = owner.state.lock().map_err(|_| OperationError::Storage)?;
             if state.busy {
                 return Err(OperationError::Busy);
+            }
+            if matches!(operation, Operation::Job(_)) {
+                state.last_job = None;
             }
             if matches!(
                 operation,

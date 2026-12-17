@@ -306,6 +306,9 @@ impl CheckinView {
         } else {
             if is_job {
                 self.job_tab = self.tab;
+                self.job_panel = Default::default();
+                self.scroll.set_offset(Default::default());
+                self.focus_control("job-toggle");
             }
             self.operation = self.services.checkin_operation_state();
         }
