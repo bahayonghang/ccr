@@ -960,12 +960,13 @@ mod tests {
         })
         .unwrap();
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
-            view.read(cx).editor.is_none()
+            let current = view.read(cx);
+            current.editor.is_none() && current.rows().iter().any(|row| row.id == second)
         })
         .await;
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |this, cx| {
-                this.edit(operations::EditorKind::Account(second.clone()), window, cx)
+                this.open_account_credentials(&second, "edit-account", window, cx)
             });
         })
         .unwrap();
