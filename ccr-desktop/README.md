@@ -191,7 +191,11 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 在 `ccr-desktop` 下运行 `python scripts/desktop.py cargo test --locked --lib checkin -- --skip export_bindings` 可复查 #359 的无库浏览、首次写入失败与重试、旧记录地址冲突、并发改址和重复添加、键盘添加与返回、账户归属、三主题及 960×640 大字号布局。使用 GPUI 测试窗口、临时 SQLite 和回环服务，未覆盖真实站点、Windows 原生像素或 IME。
 
-- 清空筛选，先从 Ready 行刷新余额，再立即从页头刷新余额。Ready 的近期刷新应跳过，
+已有账户时，侧栏「签到管理」默认进入「签到总览」。按本机日历、每个账户每天一次统计成功及今日已签，目标排除账户或站点停用、缺失站点及不支持签到的账户。无目标显示 0/0。只有成功记录中能核实数值和单位的奖励才计入，余额差和重复已签均不计。总览的当前余额只纳入最近 24 小时的最新采样，过期读数仍可在账户页按时间核对。趋势按日展示各账户当天末次采样，不补齐缺测。筛选和查看详情不会触发站点请求。
+
+用 `cargo test --locked -p ccr-checkin --test overview -- --skip export_bindings` 复核跨日、多币种、重复签到、孤立样本、异常读数和历史读取失败。在 `ccr-desktop` 下运行 `python scripts/desktop.py cargo test --locked --lib overview_tests -- --skip export_bindings` 可核对 GPUI 无头夹具中的筛选、奖励范围、月历明细、重名账户定位、修复入口和全局确认范围。#366 暂无真实站点、Windows 原生窗口或缩放主题矩阵验收。
+
+- 进入「账户管理」并清空筛选，先从 Ready 行刷新余额，再立即从页头刷新余额。Ready 的近期刷新应跳过，
   Today 有实测值，Expired 失败；Disabled 没有进入该批。再次手动刷新 Ready 会多一条 GET。
 - 搜索 Ready 后点「一键签到」，确认仍列出四个启用账户和各自的提供商。确认后切到其他页面再返回，
   核对 Ready 成功、Today 今日已签到、Expired 凭据错误、Paused provider 因提供商停用而跳过。
