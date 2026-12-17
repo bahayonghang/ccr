@@ -68,7 +68,13 @@ pub fn search_entries(cx: &App) -> Vec<SearchEntry> {
                 "Keep CCR running when closing the window",
                 "关闭窗口时保持 CCR 运行",
             ),
-            keywords: "close_to_tray close to tray hide restore 关闭到托盘 隐藏 恢复 常驻",
+            keywords: concat!(
+                "close_to_tray close to tray hide restore stop retrying ready keep tasks running ",
+                "turn off quit unavailable platform demo mode close policy retained preference next launch ",
+                "关闭到托盘 隐藏 恢复 常驻 取消重试 托盘已就绪 关闭窗口后任务继续 可从托盘恢复或退出 ",
+                "关闭此项恢复原关闭行为 已关闭 开启后关闭窗口仍保持 CCR 运行 此平台或演示模式下不可用 ",
+                "此处托盘不可用 窗口仍按原策略关闭 已保留偏好 下次在支持的平台启动时重试 开启可立即重试 下次启动自动重试",
+            ),
         },
         SearchEntry {
             id: "workbench-autostart",
@@ -77,7 +83,15 @@ pub fn search_entries(cx: &App) -> Vec<SearchEntry> {
             parent_expander: None,
             title: text(cx, "Start at sign-in", "登录时自动启动"),
             summary: text(cx, "Register CCR for this user", "为当前用户注册开机自启"),
-            keywords: "start at sign-in autostart startup login 登录时自动启动 开机自启",
+            keywords: concat!(
+                "start at sign-in autostart startup login recheck check permissions and retry ",
+                "checking windows registration not verified registered for this user block launch ",
+                "turn off to unregister foreground sign in another registration review windows startup settings ",
+                "unavailable platform demo mode 登录时自动启动 开机自启 重新核对 请检查权限并重试 ",
+                "正在核对 Windows 注册状态 未能核实注册状态 已为当前用户注册 实际启动仍受 Windows 策略限制 ",
+                "关闭此项可注销 未注册 开启后登录系统时在前台启动 CCR 检测到其他注册项 未改动 请核查 Windows 启动设置 ",
+                "此平台或演示模式下不可用",
+            ),
         },
         SearchEntry {
             id: "workbench-preferences-file",
@@ -562,8 +576,18 @@ mod tests {
                     ("close_to_tray", "settings-card-tray"),
                     ("Close to tray", "settings-card-tray"),
                     ("关闭到托盘", "settings-card-tray"),
+                    ("取消重试", "settings-card-tray"),
+                    ("Stop retrying", "settings-card-tray"),
+                    ("下次启动自动重试", "settings-card-tray"),
+                    ("keep tasks running", "settings-card-tray"),
                     ("Start at sign-in", "settings-card-autostart"),
                     ("登录时自动启动", "settings-card-autostart"),
+                    ("重新核对", "settings-card-autostart"),
+                    ("Recheck", "settings-card-autostart"),
+                    ("检查权限", "settings-card-autostart"),
+                    ("check permissions", "settings-card-autostart"),
+                    ("其他注册项", "settings-card-autostart"),
+                    ("Review Windows startup settings", "settings-card-autostart"),
                 ] {
                     let results = search::filter_entries(&entries, query, cx);
                     assert_eq!(
