@@ -122,26 +122,37 @@ export const filterResults = (
   return result.results.filter((item) => item.status === status)
 }
 
+const isUsd = (unit?: string | null) => unit?.trim() === 'USD' || unit?.trim() === '美元'
+
+export const formatCheckinAmount = (value?: number | null, currency?: string | null) => {
+  const unit = currency?.trim()
+  if (value == null || !Number.isFinite(value) || !unit || unit === '****') return null
+  const prefix = isUsd(unit) ? '$' : unit === 'CNY' ? '¥' : `${unit} `
+  return `${prefix}${value.toFixed(2)}`
+}
+
 export const sumAccountStats = (
   accounts: Array<{
+    balance_currency?: string | null
     latest_balance?: number | null
     total_quota?: number | null
     total_consumed?: number | null
   }>,
 ) => {
-  const result = { currentBalance: 0, totalQuota: 0, totalConsumed: 0 }
-  for (const account of accounts) {
-    if (account.latest_balance !== undefined && account.latest_balance !== null) {
-      result.currentBalance += account.latest_balance
+  const dollars = accounts.filter((account) => isUsd(account.balance_currency))
+  const sum = (key: 'latest_balance' | 'total_quota' | 'total_consumed') => {
+    let total: number | null = null
+    for (const account of dollars) {
+      const amount = account[key]
+      if (amount != null && Number.isFinite(amount)) total = (total ?? 0) + amount
     }
-    if (account.total_quota !== undefined && account.total_quota !== null) {
-      result.totalQuota += account.total_quota
-    }
-    if (account.total_consumed !== undefined && account.total_consumed !== null) {
-      result.totalConsumed += account.total_consumed
-    }
+    return total
   }
-  return result
+  return {
+    currentBalance: sum('latest_balance'),
+    totalQuota: sum('total_quota'),
+    totalConsumed: sum('total_consumed'),
+  }
 }
 
 export const getAccountOriginKey = (

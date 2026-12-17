@@ -599,7 +599,7 @@ describe('coverage helpers', () => {
     expect(getSkippedDetail({ ...item, skip_reason: 'account_disabled' } as never, t)).toBeTruthy()
     expect(getFailedDetail({ ...item, error_code: 'waf_blocked', waf_recovery_attempted: true, waf_recovered: false, waf_recovery_error: 'e' } as never, t)).toContain('e')
     expect(filterResults({ results: [item], summary: {} } as never, 'success')).toHaveLength(1)
-    expect(sumAccountStats([{ latest_balance: 1, total_quota: 2, total_consumed: 3 }]).currentBalance).toBe(1)
+    expect(sumAccountStats([{ balance_currency: 'USD', latest_balance: 1, total_quota: 2, total_consumed: 3 }]).currentBalance).toBe(1)
     expect(getAccountOriginKey({ provider_id: 'p' }, [{ id: 'p', base_url: 'https://ex.com/a' }])).toContain('ex.com')
     expect(getProviderLoginUrl({ base_url: 'https://ex.com/' })).toContain('/login')
   })

@@ -9,8 +9,10 @@ import { CheckinAccountsTab } from './tabs/CheckinAccountsTab'
 import { CheckinImportExportTab } from './tabs/CheckinImportExportTab'
 import { CheckinProvidersTab } from './tabs/CheckinProvidersTab'
 import { CheckinRecordsTab } from './tabs/CheckinRecordsTab'
-import { CHECKIN_TABS, type CheckinTabId } from './lib/checkinFormat'
+import { CHECKIN_TABS, type CheckinTabId, formatCheckinAmount } from './lib/checkinFormat'
 import './styles/view.css'
+
+const formatUsdTotal = (amount: number | null) => formatCheckinAmount(amount, 'USD') ?? '-'
 
 export function CheckinView() {
   const navigate = useNavigate()
@@ -112,15 +114,15 @@ export function CheckinView() {
           <div className="checkin-view__stats">
             <StatTile
               label={state.t('checkin.stats.currentBalance')}
-              value={`$${state.totalStatistics.currentBalance.toFixed(2)}`}
+              value={formatUsdTotal(state.totalStatistics.currentBalance)}
             />
             <StatTile
               label={state.t('checkin.stats.totalQuota')}
-              value={`$${state.totalStatistics.totalQuota.toFixed(2)}`}
+              value={formatUsdTotal(state.totalStatistics.totalQuota)}
             />
             <StatTile
               label={state.t('checkin.stats.totalConsumed')}
-              value={`$${state.totalStatistics.totalConsumed.toFixed(2)}`}
+              value={formatUsdTotal(state.totalStatistics.totalConsumed)}
             />
           </div>
           <div className="checkin-view__tabs-shell">
