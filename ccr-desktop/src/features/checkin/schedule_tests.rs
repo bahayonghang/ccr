@@ -149,6 +149,11 @@ fn checkin_notifications_settings_daily_timer_and_stable_account_navigation(
     }
     .record(&database::DbAccess::Pool(pool))
     .unwrap();
+    db.execute(
+        "INSERT INTO checkin_inbox(id,body) VALUES ('damaged','private-invalid-receipt')",
+        [],
+    )
+    .unwrap();
     let h = open_services(cx, service.clone(), 1280., 1400.);
     let click = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(h, |_, w, cx| {
@@ -161,6 +166,12 @@ fn checkin_notifications_settings_daily_timer_and_stable_account_navigation(
     wait(cx, h, |w| w.try_find("checkin-all").is_some());
     click(cx, "checkin-tab-schedule");
     wait(cx, h, |w| w.try_find("schedule-toggle").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("notice-damaged").is_some());
+        assert!(w.try_find("notice-read-0").is_some());
+        assert!(!labels(w).contains("private-invalid-receipt"));
+    })
+    .unwrap();
     click(cx, "notice-daily");
     wait(cx, h, |w| labels(w).contains("Daily summary · On"));
     click(cx, "notice-system");
@@ -171,6 +182,13 @@ fn checkin_notifications_settings_daily_timer_and_stable_account_navigation(
     wait(cx, h, |w| labels(w).contains("Failures only · On"));
     click(cx, "notice-exceptions");
     wait(cx, h, |w| labels(w).contains("Exception alerts · On"));
+    click(cx, "notice-system");
+    wait(cx, h, |w| labels(w).contains("System notifications · Off"));
+    assert!(
+        !ccr_checkin::notifications::Settings::read(&db)
+            .unwrap()
+            .system
+    );
     service.set_checkin_at(before + chrono::Duration::minutes(1));
     cx.executor().advance_clock(Duration::from_secs(61));
     wait(cx, h, |w| {

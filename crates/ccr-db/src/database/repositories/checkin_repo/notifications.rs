@@ -45,7 +45,8 @@ fn exists(conn: &Connection) -> Result<bool> {
     )
 }
 
-pub fn recent(conn: &Connection) -> Result<Vec<(String, String)>> {
+/// Preserve unreadable rows as gaps so callers can report partial history.
+pub fn recent(conn: &Connection) -> Result<Vec<Option<(String, String)>>> {
     if !exists(conn)? {
         return Ok(Vec::new());
     }
@@ -54,8 +55,14 @@ pub fn recent(conn: &Connection) -> Result<Vec<(String, String)>> {
          WHERE id <> 'settings' AND id NOT GLOB 'low/*'
          ORDER BY rowid DESC LIMIT 100",
     )?;
-    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect()
+    stmt.query_map([], |row| {
+        let id = row.get_ref(0)?.as_str().ok();
+        let body = row.get_ref(1)?.as_str().ok();
+        Ok(id
+            .zip(body)
+            .map(|(id, body)| (id.to_owned(), body.to_owned())))
+    })?
+    .collect()
 }
 
 pub fn load(conn: &Connection, id: &str) -> Result<Option<String>> {

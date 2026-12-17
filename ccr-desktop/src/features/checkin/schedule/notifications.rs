@@ -1,7 +1,7 @@
 use super::*;
 use crate::runtime::checkin::{JobAction, Operation, OperationError};
 use crate::shell::notifications::Delivery;
-use ccr_checkin::notifications::{Event, Inbox, Kind, ResultKind};
+use ccr_checkin::notifications::{Event, Inbox, Kind, ResultKind, Settings};
 use std::time::Duration;
 
 #[derive(Default)]
@@ -271,6 +271,12 @@ impl CheckinView {
             None,
             cx,
         ));
+        if inbox.damaged {
+            panel = panel.child(operations::warning(
+                "notice-damaged",
+                text(cx, "Some messages could not be read.", "部分通知无法读取。"),
+            ));
+        }
         if self.operation.inbox_error || self.notices.daily_error {
             panel = panel.child(operations::warning(
                 "notice-write-error",
@@ -324,41 +330,46 @@ impl CheckinView {
         panel.into_any_element()
     }
 
-    fn notification_settings(
-        &self,
-        prefs: ccr_checkin::notifications::Settings,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn notification_settings(&self, prefs: Settings, cx: &mut Context<Self>) -> Div {
         let mut switches = div().flex().flex_wrap().gap(px(theme::CONTROL_GAP));
-        for (id, label, enabled) in [
+        for (id, label, enabled, next) in [
             (
                 "notice-system",
                 text(cx, "System notifications", "系统通知"),
                 prefs.system,
+                Settings {
+                    system: !prefs.system,
+                    ..prefs
+                },
             ),
             (
                 "notice-failures",
                 text(cx, "Failures only", "仅失败"),
                 prefs.failures_only,
+                Settings {
+                    failures_only: !prefs.failures_only,
+                    ..prefs
+                },
             ),
             (
                 "notice-daily",
                 text(cx, "Daily summary", "每日汇总"),
                 prefs.daily,
+                Settings {
+                    daily: !prefs.daily,
+                    ..prefs
+                },
             ),
             (
                 "notice-exceptions",
                 text(cx, "Exception alerts", "异常提醒"),
                 prefs.exceptions,
+                Settings {
+                    exceptions: !prefs.exceptions,
+                    ..prefs
+                },
             ),
         ] {
-            let mut next = prefs;
-            match id {
-                "notice-system" => next.system = !enabled,
-                "notice-failures" => next.failures_only = !enabled,
-                "notice-daily" => next.daily = !enabled,
-                _ => next.exceptions = !enabled,
-            }
             switches = switches.child(
                 self.origin_control(
                     id,

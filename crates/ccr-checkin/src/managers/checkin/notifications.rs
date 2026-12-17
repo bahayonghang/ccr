@@ -244,16 +244,19 @@ pub struct Summary {
 pub struct Inbox {
     pub settings: Settings,
     pub events: Vec<Event>,
+    pub damaged: bool,
 }
 
 impl Inbox {
     /// Read at most 100 receipts without creating tables.
     pub fn read(conn: &rusqlite::Connection) -> rusqlite::Result<Self> {
-        let events = store::recent(conn)?
+        let rows = store::recent(conn)?;
+        let count = rows.len();
+        let events: Vec<_> = rows
             .into_iter()
-            .map(|(id, body)| {
-                let event: Event =
-                    serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            .flatten()
+            .filter_map(|(id, body)| {
+                let event: Event = serde_json::from_str(&body).ok()?;
                 let valid = match (&event.summary, event.kind) {
                     (Some(day), Kind::Daily) => {
                         id == format!("day/{}", day.date)
@@ -265,14 +268,12 @@ impl Inbox {
                     (None, Kind::Daily) | (Some(_), _) => false,
                     _ => uuid::Uuid::parse_str(&id).is_ok(),
                 };
-                if event.id != id || !valid {
-                    return Err(rusqlite::Error::InvalidQuery);
-                }
-                Ok(event)
+                (event.id == id && valid).then_some(event)
             })
-            .collect::<rusqlite::Result<_>>()?;
+            .collect();
         Ok(Self {
             settings: Settings::read(conn)?,
+            damaged: events.len() != count,
             events,
         })
     }

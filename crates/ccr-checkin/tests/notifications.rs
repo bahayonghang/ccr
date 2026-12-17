@@ -8,6 +8,38 @@ use ccr_db::database::{self, DbAccess, repositories::checkin_repo as repo};
 use chrono::Utc;
 
 #[test]
+fn notifications_quarantine_bad_rows_and_leave_system_opt_out_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture.db");
+    let db = DbAccess::Pool(database::create_app_pool_at(&path, dir.path()).unwrap());
+    let prefs = Settings {
+        system: true,
+        exceptions: true,
+        ..Default::default()
+    };
+    Settings::default().save(&db, prefs).unwrap();
+    let valid = Event {
+        id: new_receipt(),
+        at: Utc::now(),
+        kind: Kind::ManualBalance,
+        summary: None,
+        items: vec![],
+    };
+    valid.clone().record(&db).unwrap();
+    db.with_connection(|conn|conn.execute(
+        "INSERT INTO checkin_inbox(id,body) VALUES (?1,'bad-private-marker'),(?2,X'FFFFFF'),(?3,?4)",
+        (new_receipt(),new_receipt(),new_receipt(),serde_json::to_string(&valid).unwrap()),
+    )).unwrap();
+    let inbox = db.with_connection(Inbox::read).unwrap();
+    assert!(inbox.damaged);
+    assert_eq!(inbox.settings, prefs);
+    assert_eq!(inbox.events, vec![valid]);
+    assert!(!format!("{inbox:?}").contains("bad-private-marker"));
+    inbox.settings.save(&db, Settings::default()).unwrap();
+    assert!(!db.with_connection(Inbox::read).unwrap().settings.system);
+}
+
+#[test]
 fn notifications_ignore_balance_samples_without_checkin_attempts() {
     use ccr_checkin::{BalanceSnapshot, notifications::Summary};
     let dir = tempfile::tempdir().unwrap();
