@@ -4,9 +4,9 @@
 
 pub mod core;
 pub mod managers;
-pub mod overview;
 pub mod protocol;
 pub mod services;
+pub use services::overview;
 
 pub mod models {
     pub mod checkin {

@@ -1,7 +1,8 @@
 //! Read-only projections for the native check-in overview.
 use crate::models::checkin::BalanceSnapshot;
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, Result, Row};
+use rusqlite::{Connection, Result};
+use std::collections::HashMap;
 
 pub struct Attempt {
     pub account: String,
@@ -9,19 +10,6 @@ pub struct Attempt {
     pub status: String,
     pub error: Option<String>,
     pub reward: Option<String>,
-}
-
-fn timestamp(row: &Row<'_>, index: usize) -> Result<DateTime<Utc>> {
-    let stamp: String = row.get(index)?;
-    DateTime::parse_from_rfc3339(&stamp)
-        .map(|d| d.with_timezone(&Utc))
-        .map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(
-                index,
-                rusqlite::types::Type::Text,
-                Box::new(e),
-            )
-        })
 }
 
 /// Load only saved classifications and explicit award fields, never provider messages.
@@ -36,7 +24,7 @@ pub fn attempts(conn: &Connection, since: DateTime<Utc>) -> Result<Vec<Attempt>>
         .query_map([since.to_rfc3339()], |r| {
             Ok(Attempt {
                 account: r.get(0)?,
-                checked_at: timestamp(r, 1)?,
+                checked_at: super::saved_time(&r.get::<_, String>(1)?, 1)?,
                 status: r.get(2)?,
                 error: r.get(3)?,
                 reward: r.get(4)?,
@@ -49,7 +37,10 @@ pub fn attempts(conn: &Connection, since: DateTime<Utc>) -> Result<Vec<Attempt>>
 }
 
 /// Read the trend window and the last preceding observation per existing account.
-pub fn samples(conn: &Connection, since: DateTime<Utc>) -> Result<Vec<BalanceSnapshot>> {
+pub fn samples(
+    conn: &Connection,
+    since: DateTime<Utc>,
+) -> Result<HashMap<String, Option<Vec<BalanceSnapshot>>>> {
     let mut stmt = conn.prepare(
         "WITH observations AS (
            SELECT b.*, julianday(b.recorded_at) AS stamp
@@ -58,21 +49,24 @@ pub fn samples(conn: &Connection, since: DateTime<Utc>) -> Result<Vec<BalanceSna
            SELECT account_id, MAX(stamp) AS last FROM observations WHERE stamp < julianday(?1)
            GROUP BY account_id
          )
-         SELECT o.id, o.account_id, o.recorded_at, o.total_quota, o.used_quota,
-                o.remaining_quota, o.currency
+         SELECT o.id, o.account_id, o.total_quota, o.used_quota,
+                o.remaining_quota, o.currency, o.recorded_at
          FROM observations o LEFT JOIN prior p ON p.account_id = o.account_id
          WHERE o.stamp >= julianday(?1) OR o.stamp = p.last OR o.stamp IS NULL",
     )?;
-    stmt.query_map([since.to_rfc3339()], |r| {
-        Ok(BalanceSnapshot {
-            id: r.get(0)?,
-            account_id: r.get(1)?,
-            recorded_at: timestamp(r, 2)?,
-            total_quota: r.get(3).unwrap_or(f64::INFINITY),
-            used_quota: r.get(4).unwrap_or(f64::INFINITY),
-            remaining_quota: r.get(5).unwrap_or(f64::INFINITY),
-            currency: r.get(6)?,
-        })
-    })?
-    .collect()
+    let mut rows = stmt.query([since.to_rfc3339()])?;
+    let mut samples = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let account = samples
+            .entry(row.get::<_, String>(1)?)
+            .or_insert_with(|| Some(Vec::new()));
+        // 遇到无法排序的快照，不能改用旧值。其他账户和记录继续可读。
+        if let Some(values) = account {
+            match super::row_to_balance(row) {
+                Ok(value) => values.push(value),
+                Err(_) => *account = None,
+            }
+        }
+    }
+    Ok(samples)
 }
