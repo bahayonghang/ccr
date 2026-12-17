@@ -23,6 +23,7 @@ pub(super) struct Editor {
     pub(super) kind: EditorKind,
     pub(super) fields: Vec<Entity<InputState>>,
     pub(super) initial_name: Option<String>,
+    pub(super) reviewed_site: Option<EnrollmentTarget>,
     initial_enabled: bool,
     enabled: bool,
     pub(super) credentials: super::credentials::CredentialRead,
@@ -248,6 +249,7 @@ impl CheckinView {
             EditorKind::Account(_) | EditorKind::AddAccount(_) => 4,
         };
         let mut account_name = None;
+        let mut reviewed_site = None;
         let mut enabled = true;
         match &kind {
             EditorKind::Provider(Some(id)) => {
@@ -262,12 +264,17 @@ impl CheckinView {
                 if let Some(a) = self.rows().iter().find(|a| &a.id == id) {
                     account_name = Some(a.name.clone());
                     enabled = a.enabled;
+                    reviewed_site = self
+                        .data()
+                        .and_then(|data| data.providers.iter().find(|p| p.id == a.provider_id))
+                        .map(|p| p.target.clone());
                 }
             }
             _ => {}
         }
         self.editor = Some(Editor {
             kind,
+            reviewed_site,
             enabled,
             initial_enabled: enabled,
             credentials: super::credentials::CredentialRead::default(),
@@ -594,12 +601,14 @@ impl CheckinView {
     ) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
         if let Some(editor) = &self.editor {
-            let enrollment = if let EditorKind::AddAccount(target) = &editor.kind {
+            let target = match &editor.kind {
+                EditorKind::AddAccount(target) => Some(target),
+                _ => editor.reviewed_site.as_ref(),
+            };
+            let enrollment = target.and_then(|target| {
                 self.data()
                     .and_then(|data| data.providers.iter().find(|p| &p.target == target))
-            } else {
-                None
-            };
+            });
             let adding_account = matches!(editor.kind, EditorKind::AddAccount(_));
             let locked = self.operation.busy
                 || editor.credentials.loading
@@ -633,7 +642,7 @@ impl CheckinView {
                 .rounded(px(theme::INPUT_RADIUS))
                 .p(px(theme::CONTROL_GAP))
                 .child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
-            if adding_account && self.snapshot.is_some() {
+            if !provider && self.snapshot.is_some() {
                 let label = enrollment
                     .map(|p| p.address_label(cx))
                     .unwrap_or_else(|| error(cx, OperationError::TargetsChanged).to_owned());

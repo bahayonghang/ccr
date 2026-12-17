@@ -133,7 +133,11 @@ impl CheckinView {
             generation: request,
             request_id: request,
         };
-        match self.services.checkin_account_credentials(key, id.clone()) {
+        match self.services.checkin_account_credentials(
+            key,
+            id.clone(),
+            editor.reviewed_site.clone(),
+        ) {
             Ok(mut subscription) => {
                 editor.credentials.task = Some(cx.spawn(async move |weak, cx| {
                     while let Some(event) = subscription.next().await {
@@ -483,11 +487,75 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn editor_verifies_the_listed_site_before_loading_credentials(cx: &mut TestAppContext) {
+        let (root, owner, accounts, id, handle, view) =
+            seeded_editor(cx, FixtureKey::Original).await;
+        let original = accounts.get(&id).unwrap();
+        cx.update_window(handle, |_, _, cx| {
+            view.update(cx, |this, _| this.close_editor());
+        })
+        .unwrap();
+        rusqlite::Connection::open(root.path().join("checkin.db"))
+            .unwrap()
+            .execute(
+                "UPDATE checkin_providers SET base_url='https://changed.invalid'",
+                [],
+            )
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_account_credentials(&id, "edit-account", window, cx)
+            });
+        })
+        .unwrap();
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            !view.read(cx).editor.as_ref().unwrap().credentials.loading
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let editor = view.read(cx).editor.as_ref().unwrap();
+            assert_eq!(
+                editor.credentials.failed,
+                Some(OperationError::TargetsChanged)
+            );
+            assert!(editor.credentials_locked());
+            assert!(
+                editor.fields[1..]
+                    .iter()
+                    .all(|f| f.read(cx).value().is_empty())
+            );
+            assert!(
+                window
+                    .find("checkin-enrollment-target")
+                    .label()
+                    .unwrap()
+                    .contains("https://example.invalid")
+            );
+            assert!(
+                accounts.get(&id).unwrap().cookies_json_encrypted
+                    == original.cookies_json_encrypted
+            );
+            view.update(cx, |this, cx| this.suspend(cx));
+            window.remove_window();
+        })
+        .unwrap();
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
     async fn changing_the_provider_address_invalidates_an_open_editor(cx: &mut TestAppContext) {
         let (root, owner, accounts, id, handle, view) =
             seeded_editor(cx, FixtureKey::Original).await;
         let original = accounts.get(&id).unwrap();
         cx.update_window(handle, |_, window, cx| {
+            assert!(
+                window
+                    .find("checkin-enrollment-target")
+                    .label()
+                    .unwrap()
+                    .contains("https://example.invalid")
+            );
             let session = view.read(cx).editor.as_ref().unwrap().fields[3].clone();
             session.update(cx, |state, cx| state.set_value("ours", window, cx));
         })
@@ -834,6 +902,11 @@ mod tests {
             })
             .unwrap()
         });
+        cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            view.read(cx).rows().len() == 2
+        })
+        .await;
         let stale_request = cx
             .update_window(handle, |_, window, cx| {
                 view.update(cx, |this, cx| {

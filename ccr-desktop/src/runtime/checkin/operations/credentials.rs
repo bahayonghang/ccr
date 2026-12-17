@@ -16,19 +16,15 @@ pub struct AccountCredentials {
 
 pub(super) fn revision(account: &CheckinAccount, provider: &CheckinProvider) -> String {
     use ccr_core::core::guarded_write::content_version_token;
+    let site = EnrollmentTarget::capture(provider);
     [
-        &account.provider_id,
-        &provider.id,
-        &provider.base_url,
-        &provider.checkin_path,
-        &provider.balance_path,
-        &provider.user_info_path,
-        &provider.auth_header,
-        &provider.auth_prefix,
-        &account.cookies_json_encrypted,
-        &account.api_user,
+        account.provider_id.as_bytes(),
+        site.id.as_bytes(),
+        &site.fingerprint,
+        account.cookies_json_encrypted.as_bytes(),
+        account.api_user.as_bytes(),
     ]
-    .map(|value| content_version_token(value.as_bytes()))
+    .map(content_version_token)
     .join(":")
 }
 
@@ -37,6 +33,7 @@ impl Services {
         &self,
         key: RequestKey,
         account_id: String,
+        reviewed_site: Option<EnrollmentTarget>,
     ) -> Result<TaskSubscription<AccountCredentials, OperationError>, AdmissionError> {
         let local = EnvironmentPolicy::Independent
             .admit(&key.environment)
@@ -71,6 +68,10 @@ impl Services {
             let provider = checkin_repo::get_provider_by_id(&tx, &account.provider_id)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::TargetsChanged)?;
+            let site = EnrollmentTarget::capture(&provider);
+            if !site.available() || reviewed_site.as_ref() != Some(&site) {
+                return Err(OperationError::TargetsChanged);
+            }
             tx.commit().map_err(|_| OperationError::Storage)?;
             let crypto_dir = match &source {
                 ConfigSource::Local => {
@@ -134,6 +135,7 @@ mod tests {
                     request_id: 1,
                 },
                 "vanished".into(),
+                None,
             )
             .unwrap();
         tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -289,7 +291,7 @@ mod tests {
                 storage
                     .accounts()
                     .create(CreateAccountRequest {
-                        provider_id: provider.id,
+                        provider_id: provider.id.clone(),
                         name: "selected".into(),
                         cookies_json: r#"{"session":"editor-only-secret"}"#.into(),
                         api_user: "editor-only-user".into(),
@@ -325,6 +327,7 @@ mod tests {
                         request_id: 1,
                     },
                     id,
+                    Some(EnrollmentTarget::capture(&provider)),
                 )
                 .unwrap();
             loop {
@@ -371,6 +374,7 @@ mod tests {
                     request_id: 2,
                 },
                 account.id.clone(),
+                Some(EnrollmentTarget::capture(&provider)),
             )
             .unwrap();
         loop {
