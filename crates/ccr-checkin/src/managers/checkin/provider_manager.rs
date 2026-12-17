@@ -211,13 +211,7 @@ impl ProviderManager {
                 }
             }
 
-            let changed = normalized_address(&provider.base_url)
-                != normalized_address(&before.base_url)
-                || provider.checkin_path != before.checkin_path
-                || provider.balance_path != before.balance_path
-                || provider.user_info_path != before.user_info_path
-                || provider.auth_header != before.auth_header
-                || provider.auth_prefix != before.auth_prefix;
+            let changed = !crate::protocol::same_request_config(&provider, &before);
             if changed && checkin_repo::provider_has_accounts(tx, id)? {
                 return Err(ProviderError::HasAccounts(id.to_owned()));
             }

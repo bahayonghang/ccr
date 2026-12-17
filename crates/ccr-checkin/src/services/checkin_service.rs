@@ -894,7 +894,7 @@ impl CheckinService {
     /// CF cookies 缓存 key：使用 `cf-` 前缀区分 WAF cookies
     /// SQLite cache identity used for Cloudflare cookies on this local provider.
     pub fn cf_cache_key(provider_id: &str) -> String {
-        format!("cf-{}", provider_id)
+        ccr_db::database::repositories::checkin_repo::cf_cache_key(provider_id)
     }
 
     fn get_cached_cf_cookies(&self, provider_id: &str) -> Result<Option<HashMap<String, String>>> {

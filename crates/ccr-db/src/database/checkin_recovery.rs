@@ -12,9 +12,9 @@ use std::{collections::BTreeMap, io::Read, path::Path};
 /// Check links without loading credential values, including expired cache entries.
 pub fn provider_linked(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM checkin_waf_cookies WHERE provider_id=?1)
+        "SELECT EXISTS(SELECT 1 FROM checkin_waf_cookies WHERE provider_id IN (?1, ?2))
                     OR EXISTS(SELECT 1 FROM checkin_accounts WHERE provider_id=?1)",
-        [id],
+        params![id, super::repositories::checkin_repo::cf_cache_key(id)],
         |r| r.get(0),
     )
 }

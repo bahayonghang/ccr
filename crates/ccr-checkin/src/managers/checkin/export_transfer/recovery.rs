@@ -6,8 +6,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 fn check_credentials(conn: &Connection, root: &Path) -> Result<()> {
     let accounts = checkin_repo::get_all_accounts(conn)?;
     if !accounts.is_empty() {
-        crate::account_manager::verified_key(root, &accounts)
-            .map_err(|_| ExportError::ExistingKeyUnavailable)?;
+        transfer_key(root, &accounts)?;
     }
     Ok(())
 }

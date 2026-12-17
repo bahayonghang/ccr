@@ -28,6 +28,17 @@ pub fn normalized_address(raw: &str) -> Option<String> {
     crate::builtin_providers::normalized_base_url(raw)
 }
 
+/// Compare the request settings used when reusing local credentials.
+/// Validate untrusted declarations separately with `validated_origin`.
+pub(crate) fn same_request_config(left: &CheckinProvider, right: &CheckinProvider) -> bool {
+    normalized_address(&left.base_url) == normalized_address(&right.base_url)
+        && left.checkin_path == right.checkin_path
+        && left.balance_path == right.balance_path
+        && left.user_info_path == right.user_info_path
+        && left.auth_header == right.auth_header
+        && left.auth_prefix == right.auth_prefix
+}
+
 /// Validate the exact concatenated targets used by the request layer.
 pub fn validated_origin(provider: &CheckinProvider) -> Option<String> {
     reqwest::header::HeaderName::from_bytes(provider.auth_header.as_bytes()).ok()?;

@@ -219,6 +219,63 @@ fn provider_only_export_never_creates_a_key() {
 }
 
 #[test]
+fn exported_stats_follow_the_local_day_and_only_count_each_enabled_account_once() {
+    use chrono::{Duration, Local, Utc};
+    use database::repositories::checkin_repo;
+    let root = tempfile::tempdir().unwrap();
+    let pool = database::create_pool(&root.path().join("stats.db"), None).unwrap();
+    let conn = pool.get().unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    let site = CheckinProvider::new("Stats".into(), "https://stats.invalid".into());
+    checkin_repo::insert_provider(&conn, &site).unwrap();
+    let account = |name: &str, enabled| {
+        let mut row =
+            CheckinAccount::new(site.id.clone(), name.into(), "unused".into(), name.into());
+        row.enabled = enabled;
+        checkin_repo::insert_account(&conn, &row).unwrap();
+        row.id
+    };
+    let today = Local::now().date_naive();
+    let midnight = |date: chrono::NaiveDate| {
+        date.and_time(chrono::NaiveTime::MIN)
+            .and_local_timezone(Local)
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    let start = midnight(today);
+    let end = midnight(today.succ_opt().unwrap());
+    let confirmed = account("confirmed", true);
+    let success = |id: String, instant| {
+        let mut record = crate::CheckinRecord::success(id, None, None);
+        record.checked_in_at = instant;
+        checkin_repo::insert_record(&conn, &record).unwrap();
+    };
+    success(confirmed.clone(), start);
+    success(account("disabled", false), start);
+    success(account("yesterday", true), start - Duration::nanoseconds(1));
+    success(account("tomorrow", true), end);
+    for id in [confirmed, account("failed", true)] {
+        let mut record = crate::CheckinRecord::failed(id, "failed".into(), None);
+        record.checked_in_at = end - Duration::nanoseconds(1);
+        checkin_repo::insert_record(&conn, &record).unwrap();
+    }
+    let crypto = root.path().join("crypto");
+    let export = root.path().join("stats.json");
+    let manager = ExportManager::with_db(&crypto, DbAccess::Pool(pool));
+    manager.export_stats_file(&export).unwrap();
+    let stats: serde_json::Value = serde_json::from_slice(&std::fs::read(export).unwrap()).unwrap();
+    assert_eq!(
+        stats,
+        serde_json::json!({
+            "total_accounts": 4, "checked_in": 1, "failed": 1, "not_checked_in": 2
+        })
+    );
+    assert!(!crypto.exists());
+}
+
+#[test]
 fn stale_key_and_unowned_provider_cache_cannot_be_adopted() {
     let dir = tempfile::tempdir().unwrap();
     let (pool, session) = two_provider_import(dir.path());
@@ -239,21 +296,32 @@ fn stale_key_and_unowned_provider_cache_cannot_be_adopted() {
     let source = session.path();
     let data: ExportData = serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
     let preview = ExportManager::preview_file_at(source, db, crypto).unwrap();
-    conn.execute(
-        "INSERT INTO checkin_waf_cookies VALUES(?1,'{}','now','later')",
-        [&data.providers[0].id],
-    )
-    .unwrap();
-    assert!(matches!(
-        apply(&preview, db, crypto, false, || Ok(DbAccess::Pool(
-            pool.clone()
-        ))),
-        Err(ExportError::AssociationRisk)
-    ));
-    assert!(matches!(
-        ExportManager::preview_file_at(source, db, crypto),
-        Err(ExportError::AssociationRisk)
-    ));
+    let id = &data.providers[0].id;
+    for cache in [id.clone(), crate::CheckinService::cf_cache_key(id)] {
+        conn.execute(
+            "INSERT INTO checkin_waf_cookies VALUES(?1,'{}','now','later')",
+            [&cache],
+        )
+        .unwrap();
+        assert!(matches!(
+            ExportManager::preview_file_at(source, db, crypto),
+            Err(ExportError::AssociationRisk)
+        ));
+        assert!(matches!(
+            apply(&preview, db, crypto, false, || Ok(DbAccess::Pool(
+                pool.clone()
+            ))),
+            Err(ExportError::AssociationRisk)
+        ));
+        assert_eq!(
+            conn.execute(
+                "DELETE FROM checkin_waf_cookies WHERE provider_id=?1",
+                [&cache]
+            )
+            .unwrap(),
+            1
+        );
+    }
     assert!(
         database::repositories::checkin_repo::get_all_providers(&conn)
             .unwrap()
@@ -284,15 +352,45 @@ fn encrypted_overwrite_and_recovery_require_the_original_key_and_keep_history() 
         key.encrypt(r#"{"cookie":"private"}"#).unwrap(),
         "7".into(),
     );
-    account.extra_config = r#"{"extension":true}"#.into();
+    account.extra_config = serde_json::json!({
+        "extension": true,
+        "ccr_cdk_encrypted_v1": key.encrypt(r#"{"x666_access_token":"synthetic"}"#).unwrap()
+    })
+    .to_string();
     checkin_repo::insert_account(&conn, &account).unwrap();
     let record = crate::CheckinRecord::success(account.id.clone(), None, None);
     checkin_repo::insert_record(&conn, &record).unwrap();
     let manager = ExportManager::with_db(&crypto, DbAccess::Pool(pool.clone()));
     let source = root.path().join("device.json");
     manager.export_file(&source).unwrap();
+    assert!(
+        !std::fs::read_to_string(&source)
+            .unwrap()
+            .contains("ccr_cdk_encrypted_v1")
+    );
     let mut file: ExportData = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
     assert!(file.accounts[0].cookies_json_encrypted);
+    conn.execute(
+        "UPDATE checkin_accounts SET extra_config=?1",
+        [r#"{"ccr_cdk_encrypted_v1":"damaged"}"#],
+    )
+    .unwrap();
+    assert!(matches!(
+        ExportManager::preview_file_at(&source, &db, &crypto),
+        Err(ExportError::ExistingKeyUnavailable)
+    ));
+    conn.execute(
+        "UPDATE checkin_accounts SET extra_config=?1",
+        [&account.extra_config],
+    )
+    .unwrap();
+    let mut changed = file.clone();
+    changed.providers[0].checkin_path = "/other".into();
+    std::fs::write(&source, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(matches!(
+        ExportManager::preview_file_at(&source, &db, &crypto),
+        Err(ExportError::AssociationRisk)
+    ));
     file.accounts[0].name = "Replaced".into();
     file.accounts[0].cookies_json =
         Secret::new(key.encrypt(r#"{"cookie":"replacement"}"#).unwrap());
@@ -313,6 +411,7 @@ fn encrypted_overwrite_and_recovery_require_the_original_key_and_keep_history() 
     assert_eq!(saved().name, "Original");
     assert_eq!(apply_config(true).counts.accounts_imported, 1);
     assert_eq!(saved().name, "Replaced");
+    assert_eq!(saved().extra_config, account.extra_config);
     let review = ExportManager::latest_backup(&db, &crypto).unwrap();
     let original_key = std::fs::read(key.key_path()).unwrap();
     std::fs::write(key.key_path(), b"wrong").unwrap();
@@ -370,6 +469,10 @@ fn verified_restore_is_atomic_and_preserves_unrelated_changes() {
     )
     .unwrap();
     assert!(restore().is_err());
+    conn.execute_batch("UPDATE checkin_waf_cookies SET provider_id='cf-' || provider_id")
+        .unwrap();
+    assert!(restore().is_err());
+    assert_eq!(count(), 2);
     conn.execute_batch(
         "DELETE FROM checkin_waf_cookies;
         CREATE TRIGGER fail_restore AFTER DELETE ON checkin_providers
@@ -494,6 +597,51 @@ fn failed_import_reports_exact_committed_counts_and_verified_recovery_file() {
 }
 
 #[test]
+fn transfer_rejects_shared_waf_and_cf_cache_keys_even_before_the_cache_is_filled() {
+    let site = CheckinProvider::new("A".into(), "https://a.invalid".into());
+    let mut alias = CheckinProvider::new("B".into(), "https://b.invalid".into());
+    alias.id = crate::CheckinService::cf_cache_key(&site.id);
+    for (incoming, existing) in [
+        (vec![site.clone(), alias.clone()], vec![]),
+        (vec![site.clone()], vec![alias.clone()]),
+        (vec![alias], vec![site]),
+    ] {
+        assert!(matches!(
+            bind_providers(&mut ExportData::new(incoming, vec![]), &existing),
+            Err(ExportError::AssociationRisk)
+        ));
+    }
+}
+
+#[test]
+fn same_site_must_match_every_request_target_and_auth_field() {
+    let local = CheckinProvider::new("Shared".into(), "https://site.invalid/tenant".into());
+    let edits: [fn(&mut CheckinProvider); 5] = [
+        |p| p.checkin_path = "/wrong".into(),
+        |p| p.balance_path = "/wrong".into(),
+        |p| p.user_info_path = "/wrong".into(),
+        |p| p.auth_header = "X-Custom".into(),
+        |p| p.auth_prefix = "Custom".into(),
+    ];
+    for edit in edits {
+        let mut incoming = local.clone();
+        incoming.id = "foreign".into();
+        edit(&mut incoming);
+        let mut data = ExportData::new(vec![incoming], vec![]);
+        assert!(matches!(
+            bind_providers(&mut data, std::slice::from_ref(&local)),
+            Err(ExportError::AssociationRisk)
+        ));
+    }
+    let mut unsafe_site = local.clone();
+    unsafe_site.checkin_path = "/../outside".into();
+    assert!(matches!(
+        bind_providers(&mut ExportData::new(vec![unsafe_site], vec![]), &[]),
+        Err(ExportError::AssociationRisk)
+    ));
+}
+
+#[test]
 fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("checkin.db");
@@ -531,6 +679,17 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
         Err(ExportError::AssociationRisk)
     ));
     assert!(!crypto.exists());
+    let mut no_source = account.clone();
+    no_source.provider_id.clone_from(&local.id);
+    std::fs::write(
+        &source,
+        serde_json::to_vec(&ExportData::new(vec![], vec![no_source])).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        ExportManager::preview_file_at(&source, &db, &crypto),
+        Err(ExportError::AssociationRisk)
+    ));
     foreign.base_url.clone_from(&local.base_url);
     std::fs::write(
         &source,
@@ -833,7 +992,7 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
     };
     let source = root.path().join("import.json");
     let config = ExportData::new(
-        vec![],
+        vec![retained.clone(), target.clone()],
         vec![row("first-row", &retained.id), row(moved_id, &target.id)],
     );
     std::fs::write(&source, serde_json::to_vec(&config).unwrap()).unwrap();

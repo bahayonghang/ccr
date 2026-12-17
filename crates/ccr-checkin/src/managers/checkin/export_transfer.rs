@@ -179,18 +179,17 @@ fn check_links(
     Ok(())
 }
 
-// 比较完整部署路径，不能仅凭名称、ID 或域名将凭据指向另一个站点。
-fn deployment(site: &CheckinProvider) -> Result<String> {
-    use crate::builtin_providers::{CatalogBinding, normalized_base_url};
-    let base = normalized_base_url(&site.base_url).ok_or(ExportError::AssociationRisk)?;
+// 先校验实际请求地址，再比较内置协议身份，避免把验证和 CDK 凭据交给不同站点。
+fn validated_binding(site: &CheckinProvider) -> Result<Option<String>> {
+    use crate::builtin_providers::{CatalogBinding, resolve_builtin_for_provider};
+    let binding = resolve_builtin_for_provider(site);
     if CatalogBinding::inspect(site).requires_review()
-        || [&site.checkin_path, &site.balance_path, &site.user_info_path]
-            .into_iter()
-            .any(|path| !path.is_empty() && !path.starts_with('/'))
+        || (site.builtin_id.is_some() && binding.is_none())
+        || crate::protocol::validated_origin(site).is_none()
     {
         return Err(ExportError::AssociationRisk);
     }
-    Ok(base)
+    Ok(binding.map(|site| site.id))
 }
 
 /// Map foreign IDs to the reviewed local provider before importing associated accounts.
@@ -199,15 +198,33 @@ fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result
     let mut aliases = HashMap::new();
     let mut targets = HashSet::new();
     let mut names = HashSet::new();
+    let mut cache_keys = HashSet::new();
+    for saved in existing {
+        cache_keys.insert(saved.id.clone());
+        cache_keys.insert(crate::CheckinService::cf_cache_key(&saved.id));
+    }
     for provider in &mut data.providers {
         let mut matching = existing
             .iter()
             .filter(|p| p.id == provider.id || p.name == provider.name);
-        let address = deployment(provider)?;
+        let binding = validated_binding(provider)?;
         let target = match matching.next() {
-            Some(saved) if deployment(saved)? == address => saved.id.clone(),
+            Some(saved)
+                if validated_binding(saved)? == binding
+                    && crate::protocol::same_request_config(saved, provider) =>
+            {
+                saved.id.clone()
+            }
             Some(_) => return Err(ExportError::AssociationRisk),
-            None => provider.id.clone(),
+            None => {
+                // 导入前缓存可能尚为空，仍不能让两个站点共用同一个缓存键。
+                if !cache_keys.insert(provider.id.clone())
+                    || !cache_keys.insert(crate::CheckinService::cf_cache_key(&provider.id))
+                {
+                    return Err(ExportError::AssociationRisk);
+                }
+                provider.id.clone()
+            }
         };
         if matching.next().is_some()
             || !targets.insert(target.clone())
@@ -227,13 +244,10 @@ fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result
                 "Duplicate account identity in configuration".into(),
             ));
         }
-        if let Some(target) = aliases.get(&account.provider_id) {
-            account.provider_id.clone_from(target);
-        } else if let Some(saved) = existing.iter().find(|p| p.id == account.provider_id) {
-            deployment(saved)?;
-        } else {
-            return Err(ExportError::AssociationRisk);
-        }
+        let target = aliases
+            .get(&account.provider_id)
+            .ok_or(ExportError::AssociationRisk)?;
+        account.provider_id.clone_from(target);
     }
     Ok(())
 }
@@ -337,6 +351,16 @@ fn reject_unknown(raw: &serde_json::Value, known: &serde_json::Value) -> Result<
     }
     Ok(())
 }
+fn transfer_key(root: &Path, accounts: &[CheckinAccount]) -> Result<CryptoManager> {
+    let key = crate::account_manager::verified_key(root, accounts)
+        .map_err(|_| ExportError::ExistingKeyUnavailable)?;
+    for account in accounts {
+        crate::services::cdk_recharge::verify_sealed_credentials(&account.extra_config, &key)
+            .map_err(|_| ExportError::ExistingKeyUnavailable)?;
+    }
+    Ok(key)
+}
+
 impl ExportManager {
     // 原生导入逐个验证凭据，不走旧端异机导入的重授权回退。
     fn validated_native_data(
@@ -345,9 +369,7 @@ impl ExportManager {
         existing_accounts: &[CheckinAccount],
     ) -> Result<(ExportData, Option<CryptoManager>)> {
         let crypto = if !existing_accounts.is_empty() {
-            let key = crate::account_manager::verified_key(root, existing_accounts)
-                .map_err(|_| ExportError::ExistingKeyUnavailable)?;
-            Some(key)
+            Some(transfer_key(root, existing_accounts)?)
         } else if source
             .accounts
             .iter()
@@ -398,8 +420,7 @@ impl ExportManager {
     pub fn export_file(&self, path: &Path) -> Result<()> {
         let (providers, accounts) = self.current_rows(None)?;
         if !accounts.is_empty() {
-            crate::account_manager::verified_key(&self.checkin_dir, &accounts)
-                .map_err(|_| ExportError::ExistingKeyUnavailable)?;
+            transfer_key(&self.checkin_dir, &accounts)?;
         }
         let data = ExportData::new(
             providers,

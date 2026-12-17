@@ -611,7 +611,7 @@ pub fn get_records_filtered_advanced(
     Ok(records)
 }
 
-/// Aggregate today's status for a set of accounts in a single query.
+/// Aggregate today's local status for a set of accounts in a single query.
 /// Returns (checked_in_count, failed_count).
 #[allow(dead_code)]
 pub fn get_today_status_counts(
@@ -622,42 +622,47 @@ pub fn get_today_status_counts(
         return Ok((0, 0));
     }
 
-    let today_start_str = today_start_utc_rfc3339();
-
+    // 先用索引限定可能的日期范围，再按本机日历日精确判断，避免小数秒舍入或夏令时错位。
+    let today = chrono::Local::now().date_naive();
+    let lower = (today - chrono::Days::new(2)).to_string();
+    let upper = (today + chrono::Days::new(3)).to_string();
     let placeholders = (0..account_ids.len())
-        .map(|idx| format!("?{}", idx + 2))
+        .map(|idx| format!("?{}", idx + 3))
         .collect::<Vec<_>>()
         .join(", ");
 
     let sql = format!(
-        "SELECT r.account_id,
-                MAX(CASE
+        "SELECT r.account_id, r.checked_in_at,
+                CASE
                       WHEN r.status IN ('success', 'already_checked_in') THEN 2
                       WHEN r.status = 'failed' THEN 1
                       ELSE 0
-                    END) AS state
+                    END AS state
          FROM checkin_records r
-         WHERE r.checked_in_at >= ?1
-           AND r.account_id IN ({})
-         GROUP BY r.account_id",
+         WHERE r.checked_in_at >= ?1 AND r.checked_in_at < ?2
+           AND r.account_id IN ({})",
         placeholders
     );
 
-    let mut params: Vec<Box<dyn rusqlite::types::ToSql>> =
-        Vec::with_capacity(account_ids.len() + 1);
-    params.push(Box::new(today_start_str));
-    for account_id in account_ids {
-        params.push(Box::new(account_id.clone()));
-    }
-    let params_ref: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_ref.as_slice(), |row| row.get::<_, i64>(1))?;
+    let params = [&lower, &upper].into_iter().chain(account_ids);
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    let mut states = std::collections::HashMap::<String, u8>::new();
+    while let Some(row) = rows.next()? {
+        let stamp: String = row.get(1)?;
+        let at = DateTime::parse_from_rfc3339(&stamp).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(err))
+        })?;
+        if at.with_timezone(&chrono::Local).date_naive() == today {
+            let state = states.entry(row.get(0)?).or_default();
+            *state = (*state).max(row.get(2)?);
+        }
+    }
 
     let mut checked_in = 0usize;
     let mut failed = 0usize;
-    for state in rows {
-        match state? {
+    for state in states.into_values() {
+        match state {
             2 => checked_in += 1,
             1 => failed += 1,
             _ => {}
@@ -843,6 +848,11 @@ pub fn delete_old_balances(conn: &Connection, days: i64) -> Result<usize, rusqli
 // ═══════════════════════════════════════════════════════════
 // WAF Cookies Operations
 // ═══════════════════════════════════════════════════════════
+
+/// Cloudflare and WAF credentials share a table with separate key spaces.
+pub fn cf_cache_key(provider_id: &str) -> String {
+    format!("cf-{provider_id}")
+}
 
 /// Upsert WAF cookies for a provider
 #[allow(dead_code)]
