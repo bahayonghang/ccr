@@ -20,7 +20,7 @@ pub enum JobScope {
     Recover {
         id: String,
         identity: AccountIdentity,
-        attempt: Box<Recovery>,
+        attempt: Recovery,
         verified_until: Option<std::time::Instant>,
     },
 }
@@ -110,7 +110,7 @@ pub struct AccountJob {
     pub(super) schedule: Option<scheduler::Dispatch>,
     pub(super) stop: CancellationToken,
     pub action: JobAction,
-    scope: JobScope,
+    scope: Box<JobScope>,
     pub targets: Vec<JobTarget>,
 }
 
@@ -142,7 +142,7 @@ impl AccountJob {
                         attempt,
                         verified_until,
                         ..
-                    } => Some(((**attempt).clone(), *verified_until)),
+                    } => Some((attempt.clone(), *verified_until)),
                     _ if action == JobAction::Checkin
                         && row.today == AccountDay::PendingConfirmation =>
                     {
@@ -161,13 +161,13 @@ impl AccountJob {
             schedule: None,
             stop: CancellationToken::new(),
             action,
-            scope,
+            scope: Box::new(scope),
             targets,
         })
     }
 
     pub fn current_targets_match(&self, data: &CheckinData) -> Result<bool, OperationError> {
-        Ok(Self::prepare(data, self.action, self.scope.clone())?.targets == self.targets)
+        Ok(Self::prepare(data, self.action, (*self.scope).clone())?.targets == self.targets)
     }
 
     pub(super) fn revalidate(&self, source: &ConfigSource) -> Result<(), OperationError> {

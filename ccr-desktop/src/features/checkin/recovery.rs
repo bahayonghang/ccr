@@ -38,7 +38,7 @@ impl CheckinView {
             JobScope::Recover {
                 id: account.id.clone(),
                 identity: account.version.identity.clone(),
-                attempt: Box::new(attempt.clone()),
+                attempt: attempt.clone(),
                 verified_until: None,
             },
             false,
