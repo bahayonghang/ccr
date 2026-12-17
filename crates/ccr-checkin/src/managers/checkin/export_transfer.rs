@@ -184,7 +184,7 @@ fn row_version(providers: &[CheckinProvider], accounts: &[CheckinAccount]) -> Re
     Ok(guarded_write::content_version_token(&value))
 }
 
-fn safe_target(path: &Path) -> std::result::Result<(), DbError> {
+pub(crate) fn safe_target(path: &Path) -> std::result::Result<(), DbError> {
     safe_file(path).map_err(|_| DbError::Io("Unsupported destination path".into()))
 }
 

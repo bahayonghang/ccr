@@ -611,6 +611,34 @@ pub fn get_records_filtered_advanced(
     Ok(records)
 }
 
+pub struct AttemptState {
+    pub account: String,
+    pub status: String,
+    pub error_code: Option<String>,
+}
+
+/// Read attempt classifications in a bounded window without loading provider messages.
+pub fn attempt_states(
+    conn: &Connection,
+    since: DateTime<Utc>,
+    through: DateTime<Utc>,
+) -> rusqlite::Result<Vec<AttemptState>> {
+    let mut statement = conn.prepare(
+        "SELECT account_id,status,error_code FROM checkin_records
+         WHERE julianday(checked_in_at) BETWEEN julianday(?1) AND julianday(?2)
+         ORDER BY julianday(checked_in_at) DESC,id DESC",
+    )?;
+    statement
+        .query_map([since.to_rfc3339(), through.to_rfc3339()], |r| {
+            Ok(AttemptState {
+                account: r.get(0)?,
+                status: r.get(1)?,
+                error_code: r.get(2)?,
+            })
+        })?
+        .collect()
+}
+
 /// Aggregate today's status for a set of accounts in a single query.
 /// Returns (checked_in_count, failed_count).
 #[allow(dead_code)]

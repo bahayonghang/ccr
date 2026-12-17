@@ -12,6 +12,9 @@ use ccr_core::Secret;
 use ccr_db::database::{self, repositories::checkin_repo};
 use chrono::Utc;
 use std::path::{Path, PathBuf};
+#[path = "account_batch.rs"]
+mod batch;
+pub use batch::{AccountBatch, AccountChange, AccountVersion};
 
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
@@ -257,12 +260,29 @@ impl AccountManager {
         request: UpdateAccountRequest,
         is_current: impl FnOnce(&CheckinAccount, &crate::CheckinProvider) -> bool,
     ) -> Result<CheckinAccount> {
+        self.update_with_profile(id, request, None, is_current)
+    }
+
+    /// Patch display fields and credentials atomically against the reviewed account.
+    pub fn update_with_profile(
+        &self,
+        id: &str,
+        request: UpdateAccountRequest,
+        profile: Option<super::ProfileEdit>,
+        is_current: impl FnOnce(&CheckinAccount, &crate::CheckinProvider) -> bool,
+    ) -> Result<CheckinAccount> {
+        if profile.is_some() && request.extra_config.is_some() {
+            return Err(AccountError::InvalidConfig);
+        }
         let api_only = request.api_user.is_some() && request.cookies_json.is_none();
         self.update_if(id, request, |tx, account| {
             let provider = checkin_repo::get_provider_by_id(tx, &account.provider_id)?
                 .ok_or(AccountError::Changed)?;
             if !is_current(account, &provider) {
                 return Err(AccountError::Changed);
+            }
+            if let Some(patch) = profile {
+                account.extra_config = patch.apply(&account.extra_config)?;
             }
             if api_only {
                 verified_key(&self.checkin_dir, std::slice::from_ref(account))?;
@@ -275,7 +295,7 @@ impl AccountManager {
         &self,
         id: &str,
         request: UpdateAccountRequest,
-        validate: impl FnOnce(&rusqlite::Transaction<'_>, &CheckinAccount) -> Result<()>,
+        validate: impl FnOnce(&rusqlite::Transaction<'_>, &mut CheckinAccount) -> Result<()>,
     ) -> Result<CheckinAccount> {
         self.edit(id, |tx, account| {
             validate(tx, account)?;
@@ -356,16 +376,18 @@ impl AccountManager {
 
     /// 删除账号
     pub fn delete(&self, id: &str) -> Result<()> {
-        super::with_writer(&self.db, |transaction| {
-            if !checkin_repo::delete_account(transaction, id)? {
-                return Err(AccountError::NotFound(id.to_string()));
-            }
-            checkin_repo::delete_records_by_account(transaction, id)?;
-            checkin_repo::delete_balances_by_account(transaction, id)?;
-            Ok(())
-        })?;
+        super::with_writer(&self.db, |transaction| Self::delete_locked(transaction, id))?;
 
         tracing::info!("Deleted account: {}", id);
+        Ok(())
+    }
+
+    fn delete_locked(transaction: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
+        if !checkin_repo::delete_account(transaction, id)? {
+            return Err(AccountError::NotFound(id.to_string()));
+        }
+        checkin_repo::delete_records_by_account(transaction, id)?;
+        checkin_repo::delete_balances_by_account(transaction, id)?;
         Ok(())
     }
 
