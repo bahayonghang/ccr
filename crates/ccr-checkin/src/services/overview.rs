@@ -20,6 +20,7 @@ pub enum Outcome {
     Credentials,
     DeviceKey,
     Verification,
+    Temporary,
     Failed,
     Unconfirmed,
     Skipped,
@@ -39,8 +40,12 @@ impl Outcome {
             AccountDay::Credentials => Self::Credentials,
             AccountDay::Failed if code == Some("crypto_error") => Self::DeviceKey,
             AccountDay::Verification => Self::Verification,
-            AccountDay::PendingConfirmation => Self::Unconfirmed,
-            _ => Self::Failed,
+            AccountDay::Temporary => Self::Temporary,
+            AccountDay::Failed => Self::Failed,
+            AccountDay::Unknown | AccountDay::PendingConfirmation => Self::Unconfirmed,
+            AccountDay::NoRecord => Self::Pending,
+            AccountDay::Disabled => Self::Disabled,
+            AccountDay::Unsupported => Self::Unsupported,
         };
         (day, outcome)
     }

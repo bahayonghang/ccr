@@ -129,11 +129,12 @@ fn reward_text(amounts: &std::collections::BTreeMap<String, f64>, cx: &App) -> S
 fn reason(status: Outcome, cx: &App) -> &'static str {
     match status {
         Outcome::Completed => text(cx, "Checked in", "签到成功"),
-        Outcome::Already => text(cx, "Already checked in", "今日已签"),
+        Outcome::Already => text(cx, "Already checked in", "当日已签"),
         Outcome::Pending => text(cx, "Pending · no record", "待签到 · 无记录"),
         Outcome::Credentials => text(cx, "Credentials expired", "凭据失效"),
         Outcome::DeviceKey => text(cx, "Restore the original device key", "请恢复原设备密钥"),
         Outcome::Verification => text(cx, "Site verification required", "需要站点验证"),
+        Outcome::Temporary => status::label(ccr_checkin::record_manager::AccountDay::Temporary, cx),
         Outcome::Failed => text(cx, "Check-in failed", "签到失败"),
         Outcome::Unconfirmed => text(cx, "Verify before retrying", "结果待确认 · 重试前请核实"),
         Outcome::Skipped => text(cx, "Skipped", "已跳过"),
@@ -291,7 +292,7 @@ impl CheckinView {
                 "此期间暂无签到记录",
             ));
         }
-        for row in &report.recent {
+        for (index, row) in report.recent.iter().enumerate() {
             let Some((i, a)) = accounts.get(&row.account) else {
                 continue;
             };
@@ -310,6 +311,9 @@ impl CheckinView {
             );
             recent = recent.child(
                 div()
+                    .id(format!("overview-attempt-{index}"))
+                    .test_support()
+                    .aria_label(line.clone())
                     .flex()
                     .items_center()
                     .gap(px(theme::CONTROL_GAP))

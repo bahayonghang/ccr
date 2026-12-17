@@ -30,6 +30,28 @@ fn fixture() -> (Connection, Vec<CheckinAccount>, Vec<CheckinProvider>) {
 }
 
 #[test]
+fn temporary_preflight_failure_stays_distinct_in_attention_and_recent_attempts() {
+    use ccr_checkin::record_manager::AccountDay;
+    let (db, accounts, providers) = fixture();
+    let now = DateTime::parse_from_rfc3339("2026-05-01T00:20:00+08:00").unwrap();
+    db.execute_batch(
+        "INSERT INTO checkin_records(id,account_id,status,error_code,checked_in_at) VALUES
+        ('a1','a','failed','temporary','2026-04-30 16:03:00'),
+        ('b1','b','failed','api_error','2026-04-30 16:02:00');",
+    )
+    .unwrap();
+    let overview = Overview::read(&db, now, &accounts, &providers).unwrap();
+    assert_eq!(overview.account_day("a"), AccountDay::Temporary);
+    assert_eq!(overview.account_day("b"), AccountDay::Failed);
+    let report = overview.report(&Filter::default());
+    assert_eq!(report.failed, 2);
+    assert_eq!(report.attention[0], ("a".into(), Outcome::Temporary));
+    assert_eq!(report.attention[1], ("b".into(), Outcome::Failed));
+    assert_eq!(report.recent[0].outcome, report.attention[0].1);
+    assert_eq!(report.recent[1].outcome, Outcome::Failed);
+}
+
+#[test]
 fn overview_matches_current_day_when_a_later_skip_follows_an_unknown_result() {
     use ccr_checkin::record_manager::{AccountDay, account_day_statuses};
     let (db, accounts, providers) = fixture();
