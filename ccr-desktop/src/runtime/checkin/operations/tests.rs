@@ -336,6 +336,10 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
             .expose(),
         r#"{"session":"fixture-secret"}"#
     );
+    assert_eq!(
+        run(&services, Operation::Balance(account_id.clone()), 3).result,
+        Some(Err(OperationError::FixtureNetwork))
+    );
     let request = UpdateAccountRequest {
         name: Some("Renamed".into()),
         cookies_json: None,
@@ -366,7 +370,7 @@ fn encrypted_crud_isolated_and_detached_results_survive() {
     );
     assert_eq!(
         run(&services, Operation::Balance(account_id.clone()), 5).result,
-        Some(Err(OperationError::FixtureNetwork))
+        Some(Err(OperationError::ProviderUnavailable))
     );
     let service = CheckinService::with_db_and_client(
         storage.crypto.clone(),
