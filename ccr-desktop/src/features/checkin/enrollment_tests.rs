@@ -6,7 +6,7 @@ use std::net::{TcpListener, TcpStream};
 pub(super) fn expect_request(listener: &TcpListener, expected: &str) -> TcpStream {
     request(listener, expected, "cookie: session=fixture-session")
 }
-fn request(listener: &TcpListener, expected: &str, header: &str) -> TcpStream {
+pub(super) fn request(listener: &TcpListener, expected: &str, header: &str) -> TcpStream {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let stream = loop {
         match listener.accept() {
