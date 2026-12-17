@@ -34,6 +34,8 @@ Use the existing record ID as the attempt ID. Before sending a check-in, persist
 
 Before deleting an account, compare all its threshold rows with the verified backup under the same lock as the deletion. Treat a missing optional table as an empty set. This protects thresholds added or updated after the backup from cascade deletion.
 
+Reject ignored balance inserts. Verify a threshold save or deletion by reading back the affected unit. After retention cleanup, verify the inserted sample by ID, the exact account refresh time and the account's complete set of limits before committing. Any mismatch rolls back the refresh.
+
 ## Local check-in policy (#372)
 
 `checkin_repo::schedule` reads a single optional document from
