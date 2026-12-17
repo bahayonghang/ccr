@@ -4,6 +4,62 @@ use crate::record_manager::{AccountDay, day_start};
 use ccr_db::database::repositories::checkin_history::AttemptStatus;
 use chrono::{DateTime, Duration, Local, NaiveTime, Offset, TimeZone, Utc};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    Due,
+    RunNow,
+}
+
+/// One scheduled dispatch, bound to its policy, business day, user and retry evidence.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Permit {
+    id: String,
+    revision: String,
+    identity: crate::account_manager::AccountIdentity,
+    day: Day,
+    not_before: DateTime<Utc>,
+    refresh_balance: bool,
+}
+
+impl Permit {
+    pub fn refresh_balance(&self) -> bool {
+        self.refresh_balance
+    }
+
+    pub(crate) fn current(
+        &self,
+        conn: &rusqlite::Connection,
+        id: &str,
+        now: DateTime<Local>,
+        follow_up: bool,
+    ) -> rusqlite::Result<bool> {
+        if self.id != id
+            || now.to_utc() < self.not_before
+            || day_start(&now, self.day.reset)? != self.day.start
+            || repo::schedule::load(conn)?
+                .is_none_or(|raw| content_version_token(raw.as_bytes()) != self.revision)
+        {
+            return Ok(false);
+        }
+        self.identity.checked(conn, id)?;
+        if follow_up {
+            return Ok(true);
+        }
+        // 已拿到账户锁，再检查其他客户端刚落库的结果。提交事务内还要复核一次。
+        let mut current = Day {
+            latest: AccountDay::NoRecord,
+            temporary: vec![],
+            ..self.day.clone()
+        };
+        for attempt in repo::overview::attempts_for(conn, self.day.start, Some(id))? {
+            if attempt.checked_at <= now.to_utc() {
+                current.observe(attempt);
+            }
+        }
+        Ok(current == self.day)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exclusion {
     GlobalOff,
@@ -55,11 +111,20 @@ impl Day {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledAttempt {
+    pub account: String,
+    pub at: DateTime<Utc>,
+    pub result: AccountDay,
+    pub already: bool,
+}
+
 /// Preferences and day evidence from the same local snapshot.
 #[derive(Clone, Debug)]
 pub struct Preview<T: TimeZone = Local> {
     pub book: Book,
     pub now: DateTime<T>,
+    pub recent: Vec<ScheduledAttempt>,
     days: BTreeMap<String, Day>,
 }
 
@@ -69,6 +134,7 @@ impl<T: TimeZone> PartialEq for Preview<T> {
             && self.now == other.now
             && self.now.offset().fix() == other.now.offset().fix()
             && self.days == other.days
+            && self.recent == other.recent
     }
 }
 
@@ -79,6 +145,7 @@ impl<T: TimeZone> Preview<T> {
             now,
             book: Book::default(),
             days: BTreeMap::new(),
+            recent: Vec::new(),
         }
     }
 
@@ -127,13 +194,58 @@ impl<T: TimeZone> Preview<T> {
                 }
             }
         }
-        Ok(Self { book, now, days })
+        let recent = repo::schedule::recent(conn, now.to_utc())?
+            .into_iter()
+            .map(|row| {
+                let status = AttemptStatus::from_storage(&row.status, row.error.as_deref());
+                ScheduledAttempt {
+                    account: row.account,
+                    at: row.checked_at,
+                    result: AccountDay::from_attempt(status, row.error.as_deref()),
+                    already: status == AttemptStatus::AlreadyCheckedIn,
+                }
+            })
+            .collect();
+        Ok(Self {
+            book,
+            now,
+            days,
+            recent,
+        })
     }
 
     pub fn edited(&self, edit: &Edit) -> Result<Self, AccountError> {
         Ok(Self {
             book: self.book.edited(edit)?,
             ..self.clone()
+        })
+    }
+
+    /// Run now may advance the first check-in only. It never bypasses a retry delay.
+    pub fn permit(&self, id: &str, trigger: Trigger) -> Option<Permit> {
+        let day = self.days.get(id)?;
+        let at = self.slot(id).ok()?;
+        let now = self.now.to_utc();
+        let not_before = if trigger == Trigger::RunNow && day.temporary.is_empty() {
+            now
+        } else {
+            at
+        };
+        if self.book.draft || not_before > now {
+            return None;
+        }
+        let refresh_balance = match self.book.rule(id) {
+            Rule::Off => return None,
+            Rule::Custom(p) => p.refresh_balance,
+            Rule::Inherit => self.book.global().policy.refresh_balance,
+        };
+        Some(Permit {
+            id: id.to_owned(),
+            revision: self.book.revision.clone()?,
+            identity: self.book.targets.get(id)?.version.identity.clone(),
+            day: day.clone(),
+            not_before,
+            refresh_balance,
         })
     }
 
@@ -156,7 +268,10 @@ impl<T: TimeZone> Preview<T> {
         };
         let key = &self.book.targets.get(id).ok_or(Exclusion::NoSlot)?.key;
         let zone = self.now.timezone();
-        let eligible = |at| at >= self.now.to_utc() || policy.catch_up;
+        // 调度精度为分钟，定时器在到期后的同一分钟唤醒也属于按时执行。
+        let eligible = |at| {
+            self.now.to_utc().signed_duration_since(at) < Duration::minutes(1) || policy.catch_up
+        };
         if let Some(last) = day.temporary.last() {
             let delay = policy
                 .retry_minutes

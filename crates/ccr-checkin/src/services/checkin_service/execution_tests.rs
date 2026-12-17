@@ -123,6 +123,113 @@ impl Site {
 const READY: &str = r#"{"success":true,"data":{"id":7,"check_in_today":false}}"#;
 const SIGNED: &str = r#"{"success":true,"data":{"reward":"1 USD"}}"#;
 
+#[tokio::test]
+async fn scheduled_restart_uses_the_same_attempts_for_budget_and_history() {
+    use crate::schedule::{Edit, Preview, Schedule, Trigger};
+    let site = Site::new().await;
+    let start = Local::now()
+        .date_naive()
+        .and_hms_opt(13, 0, 0)
+        .unwrap()
+        .and_local_timezone(Local)
+        .earliest()
+        .unwrap();
+    let plan = |minutes| {
+        let db = site.connection();
+        Preview::read(
+            &db,
+            start + chrono::Duration::minutes(minutes),
+            &checkin_repo::get_all_accounts(&db).unwrap(),
+            std::slice::from_ref(&site.provider),
+            |_| None,
+        )
+        .unwrap()
+    };
+    plan(0)
+        .book
+        .save(
+            &site.client().db,
+            &Edit::Global(Schedule {
+                enabled: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    for (at, next) in [(0, 5), (5, 20), (20, 65)] {
+        let preview = plan(at);
+        let permit = preview.permit(&site.id, Trigger::Due).unwrap();
+        let client = site
+            .client()
+            .with_fixture_day(move || preview.now.to_utc(), None)
+            .with_schedule(permit);
+        let (failed, calls) = site.execute(&client, "503 Unavailable\n{}", SIGNED).await;
+        assert!(failed.retryable());
+        assert_eq!(calls, ["GET"]);
+        assert!(plan(next - 1).permit(&site.id, Trigger::RunNow).is_none());
+        assert!(plan(next - 1).permit(&site.id, Trigger::Due).is_none());
+    }
+    assert!(plan(90).permit(&site.id, Trigger::Due).is_none());
+    assert_eq!(plan(90).recent.len(), 3);
+    assert_eq!(
+        plan(90).recent[0].at,
+        start.to_utc() + chrono::Duration::minutes(20)
+    );
+    assert!(plan(1440).permit(&site.id, Trigger::Due).is_some());
+}
+
+#[tokio::test]
+async fn scheduled_preflight_rechecks_policy_under_the_submission_lock() {
+    use crate::schedule::{Edit, Preview, Schedule, Trigger};
+    let site = Site::new().await;
+    let at = Local::now()
+        .date_naive()
+        .and_hms_opt(13, 0, 0)
+        .unwrap()
+        .and_local_timezone(Local)
+        .earliest()
+        .unwrap();
+    let client = site.client().with_fixture_day(move || at.to_utc(), None);
+    let db = site.connection();
+    let plan = || {
+        Preview::read(
+            &db,
+            at,
+            &checkin_repo::get_all_accounts(&db).unwrap(),
+            std::slice::from_ref(&site.provider),
+            |_| None,
+        )
+        .unwrap()
+    };
+    assert!(plan().permit(&site.id, Trigger::Due).is_none());
+    plan()
+        .book
+        .save(
+            &client.db,
+            &Edit::Global(Schedule {
+                enabled: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let permit = plan().permit(&site.id, Trigger::Due).unwrap();
+    let scheduled = client.with_schedule(permit);
+    let (result, ()) = tokio::join!(scheduled.checkin(&site.id), async {
+        let (method, stream) = site.receive().await;
+        assert_eq!(method, "GET");
+        plan()
+            .book
+            .save(&scheduled.db, &Edit::Global(Schedule::default()))
+            .unwrap();
+        reply(stream, READY).await;
+    });
+    assert_eq!(result.unwrap().status, CheckinStatus::Skipped);
+    assert!(scheduled.get_all_records(None).unwrap().records.is_empty());
+    assert_eq!(
+        scheduled.checkin(&site.id).await.unwrap().status,
+        CheckinStatus::Skipped
+    );
+}
+
 #[test]
 fn checkin_and_balance_logs_exclude_legacy_credentials_and_response_keys() {
     use std::io::{Read, Seek};

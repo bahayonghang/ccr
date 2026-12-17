@@ -1,7 +1,7 @@
 //! Local check-in preferences and side-effect-free schedule previews.
 use serde::{Deserialize, Serialize};
 mod preview;
-pub use preview::{Exclusion, Preview};
+pub use preview::{Exclusion, Permit, Preview, ScheduledAttempt, Trigger};
 
 /// Local wall-clock minutes in [start, end), with at most two retry delays.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -103,6 +103,8 @@ pub enum Edit {
 #[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stored {
+    #[serde(default)]
+    consent: bool,
     global: Schedule,
     overrides: BTreeMap<String, Rule>,
 }
@@ -118,6 +120,7 @@ struct Target {
 pub struct Book {
     stored: Stored,
     revision: Option<String>,
+    draft: bool,
     targets: BTreeMap<String, Target>,
 }
 
@@ -137,12 +140,14 @@ impl Book {
         providers: &[CheckinProvider],
     ) -> rusqlite::Result<Self> {
         let raw = repo::schedule::load(conn)?;
-        let stored: Stored = raw
+        let mut stored: Stored = raw
             .as_deref()
             .map(serde_json::from_str)
             .transpose()
             .map_err(|_| rusqlite::Error::InvalidQuery)?
             .unwrap_or_default();
+        // 旧界面明确承诺只保存预览。保留窗口和账户覆盖，须在可执行版本重新开启。
+        stored.global.enabled &= stored.consent;
         if stored.global.validate().is_err()
             || stored
                 .overrides
@@ -174,6 +179,7 @@ impl Book {
             stored,
             targets,
             revision: raw.map(|s| content_version_token(s.as_bytes())),
+            draft: false,
         })
     }
 
@@ -192,11 +198,13 @@ impl Book {
     /// Apply a draft in memory so a caller can inspect its effects before saving.
     pub fn edited(&self, edit: &Edit) -> Result<Self, AccountError> {
         let mut next = self.clone();
+        next.draft = true;
         let invalid = |_| AccountError::InvalidConfig;
         match edit {
             Edit::Global(plan) => {
                 plan.validate().map_err(invalid)?;
                 next.stored.global = plan.clone();
+                next.stored.consent = plan.enabled;
             }
             Edit::Accounts(ids, rule) => {
                 if ids.is_empty() {

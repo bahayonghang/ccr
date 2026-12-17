@@ -112,6 +112,31 @@ fn schedule_reopens_with_stable_overrides_and_rejects_stale_batch_edits() {
 }
 
 use ccr_checkin::schedule::{Exclusion, Preview};
+
+#[test]
+fn a_preview_only_document_is_not_consent_to_automatic_requests() {
+    use ccr_checkin::schedule::Trigger;
+    let (_home, db) = fixture();
+    let global = Schedule {
+        enabled: true,
+        ..Default::default()
+    };
+    let raw = serde_json::json!({"global":global,"overrides":{}}).to_string();
+    db.transaction(|tx| repo::schedule::save(tx, &raw)).unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 4, 9, 13, 0, 0).unwrap();
+    let before = preview(&db, at, None);
+    assert!(!before.book.global().enabled);
+    let enable = Edit::Global(global);
+    assert!(
+        before
+            .edited(&enable)
+            .unwrap()
+            .permit("one", Trigger::Due)
+            .is_none()
+    );
+    before.book.save(&db, &enable).unwrap();
+    assert!(preview(&db, at, None).permit("one", Trigger::Due).is_some());
+}
 use chrono::{FixedOffset, NaiveTime, Timelike};
 
 fn preview<T: TimeZone>(

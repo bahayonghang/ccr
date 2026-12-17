@@ -52,6 +52,22 @@ fn acquire(directory: &std::path::Path, id: &str) -> Result<Option<File>> {
 }
 
 impl CheckinService {
+    /// Require the reviewed schedule to remain valid through preflight and submission.
+    pub fn with_schedule(mut self, permit: crate::schedule::Permit) -> Self {
+        self.schedule = Some(permit);
+        self
+    }
+
+    pub(super) fn authorized(&self, id: &str, follow_up: bool) -> Result<bool> {
+        let Some(permit) = &self.schedule else {
+            return Ok(true);
+        };
+        Ok(self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            permit.current(&tx, id, self.clock.now(), follow_up)
+        })?)
+    }
+
     /// Inject a deterministic clock and an optional verified UTC reset for a pinned fixture.
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_fixture_day(
@@ -160,6 +176,13 @@ impl CheckinService {
                 "in_progress".into(),
             )));
         };
+        if !self.authorized(account_id, false)? {
+            return Ok(receipt(CheckinRecord::skipped(
+                account.id.clone(),
+                None,
+                "policy_changed".into(),
+            )));
+        }
         let gate = self.db.with_connection(|conn| {
             submission_gate(conn, account_id, start, now.with_timezone(&Utc))
         })?;
@@ -180,6 +203,12 @@ impl CheckinService {
             "签到结果待确认，请到站点核实".into(),
             Some("result_unknown".into()),
         );
+        if self.schedule.is_some() {
+            pending.id.insert_str(
+                0,
+                ccr_db::database::repositories::checkin_repo::schedule::ATTEMPT_PREFIX,
+            );
+        }
         let resolving = if let SubmissionGate::Pending { id, at } = gate {
             if !identity.owns_attempt(&id, at) {
                 return Ok(receipt(pending));
@@ -214,6 +243,7 @@ impl CheckinService {
                     Some(error.error_code().into()),
                 );
                 failed.checked_in_at = submitted.to_utc();
+                failed.id.clone_from(&pending.id);
                 save(&failed, false)?;
                 return Ok(receipt(failed));
             }
@@ -262,8 +292,13 @@ impl CheckinService {
                 &account.name,
                 || {
                     accounts
-                        .begin_submission(&identity, site_user, &mut pending, start, || {
-                            if !may_submit() {
+                        .begin_submission(&identity, site_user, &mut pending, start, |tx| {
+                            if self.schedule.as_ref().is_some_and(|permit| {
+                                !permit
+                                    .current(tx, account_id, self.clock.now(), false)
+                                    .unwrap_or(false)
+                            }) || !may_submit()
+                            {
                                 stopped = true;
                                 return None;
                             }
@@ -308,6 +343,7 @@ impl CheckinService {
                 if probe.as_ref().is_some_and(|p| p.checked_in_today.is_some())
                     && start_at(self.clock.now()).ok() == Some(start)
                     && accounts.admitted_account(account_id, &identity).is_ok()
+                    && self.authorized(account_id, true).unwrap_or(false)
                     && credentials_for(&self.checkin_dir, &account).is_ok()
                     && self
                         .fetch_user_info_probe(&provider, &credentials)

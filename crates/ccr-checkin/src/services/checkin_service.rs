@@ -94,6 +94,7 @@ pub struct BalanceIdentity(Option<String>);
 
 /// 签到服务
 pub struct CheckinService {
+    schedule: Option<crate::schedule::Permit>,
     clock: execution::CheckinClock,
     db: ccr_db::database::DbAccess,
     /// 签到数据目录
@@ -825,6 +826,7 @@ impl CheckinService {
 
         Self {
             db: ccr_db::database::DbAccess::Global,
+            schedule: None,
             clock: Default::default(),
             pinned_provider: None,
             pinned_account: None,
@@ -839,6 +841,7 @@ impl CheckinService {
         let proxy_url = get_proxy_settings().map(|(_, url)| url);
         Self {
             db: ccr_db::database::DbAccess::Global,
+            schedule: None,
             clock: Default::default(),
             pinned_provider: None,
             pinned_account: None,
@@ -875,6 +878,7 @@ impl CheckinService {
     ) -> Self {
         Self {
             pinned_provider: None,
+            schedule: None,
             clock: Default::default(),
             pinned_account: None,
             checkin_dir,
@@ -1209,7 +1213,8 @@ impl CheckinService {
     ) -> Result<BalanceSnapshot> {
         let balance_manager = BalanceManager::with_db(self.db.clone());
         let (account, provider) = self.request_target(account_id)?;
-        if !provider.enabled
+        if !self.authorized(account_id, true)?
+            || !provider.enabled
             || !crate::protocol::ProviderCapabilities::inspect(&provider)
                 .balance
                 .available()
@@ -1433,6 +1438,7 @@ impl CheckinService {
                     let _permit = sem.acquire().await.expect("semaphore closed");
                     let svc = CheckinService {
                         db,
+                        schedule: self.schedule.clone(),
                         clock: self.clock.clone(),
                         pinned_provider: self.pinned_provider.clone(),
                         pinned_account: self.pinned_account.clone(),
