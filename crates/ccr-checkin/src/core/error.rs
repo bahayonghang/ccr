@@ -213,6 +213,9 @@ mod tests {
             ("result_unknown", "Verify the check-in before retrying."),
             ("api_error", "No reliable site response."),
             ("api_error", "The site declined this operation."),
+            ("api_error", "HTTP 401: Incomplete response."),
+            ("api_error", "HTTP 403: Incomplete response."),
+            ("api_error", "HTTP 404: Incomplete response."),
             ("api_error", "Check-in is unavailable on this site."),
             ("temporary", "Site temporarily unavailable."),
         ] {

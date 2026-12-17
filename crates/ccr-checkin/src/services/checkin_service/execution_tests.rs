@@ -995,11 +995,17 @@ async fn new_api_token_is_never_a_cookie_and_replacement_preserves_other_account
 #[tokio::test]
 async fn scheduled_token_only_retries_timeouts_before_submission() {
     use crate::schedule::{Edit, Preview, Schedule, Trigger};
-    for (route, code) in [
-        (ME.0, "network_error"),
-        (SUBMIT, "result_unknown"),
-        (ME.0, "temporary"),
-        (WALLET.0, "temporary"),
+    for (route, headers, code) in [
+        (ME.0, None, "network_error"),
+        (SUBMIT, None, "result_unknown"),
+        (SUBMIT, Some("403 Forbidden"), "result_unknown"),
+        (ME.0, None, "temporary"),
+        (WALLET.0, Some("200 OK"), "temporary"),
+        (ME.0, Some("401 Unauthorized"), "api_error"),
+        (WALLET.0, Some("403 Forbidden"), "api_error"),
+        (ME.0, Some("404 Not Found"), "api_error"),
+        (ME.0, Some("408 Request Timeout"), "temporary"),
+        (WALLET.0, Some("429 Too Many Requests"), "temporary"),
     ] {
         let site = Site::new().await;
         let (client, id) = token_client(&site);
@@ -1043,9 +1049,11 @@ async fn scheduled_token_only_retries_timeouts_before_submission() {
             if code == "network_error" {
                 return None;
             }
-            if route == WALLET.0 {
+            if let Some(status) = headers {
                 stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{")
+                    .write_all(
+                        format!("HTTP/1.1 {status}\r\nContent-Length: 99\r\n\r\n{{").as_bytes(),
+                    )
                     .await
                     .unwrap();
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1063,13 +1071,43 @@ async fn scheduled_token_only_retries_timeouts_before_submission() {
         };
         let (result, _) = tokio::join!(scheduled.checkin(&id), serve);
         let result = result.unwrap();
-        assert_eq!(result.error_code.as_deref(), Some(code), "{route}");
-        assert_eq!(result.retryable(), code == "temporary");
         assert!(plan(4).permit(&id, Trigger::RunNow).is_none());
+        let after = plan(5);
         assert_eq!(
-            plan(5).permit(&id, Trigger::RunNow).is_some(),
-            code == "temporary"
+            after.permit(&id, Trigger::RunNow).is_some(),
+            code == "temporary",
+            "{route} {headers:?} recorded {:?}",
+            result.error_code
         );
+        if code != "temporary" {
+            assert!(after.permit(&id, Trigger::Due).is_none());
+            // 即使旧任务携带之前的许可再次醒来，也不得重发请求。
+            let stale = scheduled
+                .with_fixture_day(move || after.now.to_utc(), Some(chrono::NaiveTime::MIN));
+            let skipped = stale.checkin(&id).await.unwrap();
+            assert_eq!(skipped.skip_reason.as_deref(), Some("policy_changed"));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), site.listener.accept())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            result.error_code.as_deref(),
+            Some(code),
+            "{route} {headers:?}"
+        );
+        assert_eq!(result.retryable(), code == "temporary");
+        if code == "api_error" {
+            let status = headers.unwrap().split_whitespace().next().unwrap();
+            assert!(
+                result
+                    .message
+                    .as_deref()
+                    .unwrap()
+                    .contains(&format!("HTTP {status}"))
+            );
+        }
     }
 }
 

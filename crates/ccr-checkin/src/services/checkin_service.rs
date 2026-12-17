@@ -638,6 +638,12 @@ fn safe_reward(reward: String, cookies: &HashMap<String, String>) -> String {
     }
 }
 
+// 只读请求已经收到非临时的 4xx，正文中断不能覆盖拒绝状态或用来推断具体权限。
+fn interrupted_read_denial(status: reqwest::StatusCode) -> Option<String> {
+    (status.is_client_error() && !matches!(status.as_u16(), 408 | 429))
+        .then(|| format!("HTTP {}: Incomplete response.", status.as_u16()))
+}
+
 fn provider_response_error(
     status: reqwest::StatusCode,
     message: &str,

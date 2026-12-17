@@ -260,7 +260,14 @@ impl Session {
         };
         let response = self.client.execute(request).await.map_err(failed)?;
         let status = response.status();
-        let body = response.text().await.map_err(failed)?;
+        let body = response.text().await.map_err(|error| {
+            if !matches!(route, Route::Submit)
+                && let Some(message) = interrupted_read_denial(status)
+            {
+                return denied("api_error", &message);
+            }
+            failed(error)
+        })?;
         self.interpret(route, status, &body)
     }
 
