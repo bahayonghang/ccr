@@ -169,6 +169,10 @@ impl OperationState {
         *slot = Some(Arc::new(report));
     }
 
+    pub(crate) fn foreground_busy(&self) -> bool {
+        self.busy && !self.background
+    }
+
     pub(crate) fn background_job_running(&self) -> bool {
         self.background
             && self

@@ -183,6 +183,7 @@ impl CheckinView {
     }
 
     pub(super) fn close_editor(&mut self) {
+        self.admission_error = None;
         self.editor = None;
         self.schedule_draft = None;
         if let Some(origin) = self.navigation.editor.take() {

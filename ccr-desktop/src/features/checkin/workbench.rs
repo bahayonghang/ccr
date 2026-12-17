@@ -23,6 +23,7 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) {
         self.tab = tab;
+        self.admission_error = None;
         self.provider_detail = None;
         self.navigation.clear();
         self.editor = None;
@@ -354,6 +355,12 @@ impl CheckinView {
             .flex_col()
             .gap(px(theme::SECTION_GAP))
             .child(header);
+        if let Some(error) = self.admission_error {
+            body = body.child(super::operations::warning(
+                "checkin-admission-error",
+                super::operations::error(cx, error),
+            ));
+        }
         if self.busy || self.message.is_some() {
             let status = self
                 .message

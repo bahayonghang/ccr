@@ -294,9 +294,10 @@ impl CheckinView {
             )
         });
         if let Some(edit) = edit {
-            self.threshold = None;
-            self.focus_control("balance-rule-add");
-            self.start(Operation::BalancePolicy(edit), cx);
+            if self.start(Operation::BalancePolicy(edit), cx) {
+                self.threshold = None;
+                self.focus_control("balance-rule-add");
+            }
         } else if let Some(draft) = &mut self.threshold {
             draft.invalid = true;
             cx.notify();
@@ -424,6 +425,7 @@ impl CheckinView {
                             .label(text(cx, "Cancel", "取消"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.threshold = None;
+                                this.admission_error = None;
                                 this.focus_control("balance-rule-add");
                                 cx.notify();
                             })),

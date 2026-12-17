@@ -119,6 +119,7 @@ impl CheckinView {
                 Some("The targets changed. Review them again. / 操作对象已变化，请重新核对");
         }
         if !run || stale {
+            self.admission_error = None;
             self.scroll.set_offset(pending.offset);
             self.focus_control(&pending.source);
             cx.notify();

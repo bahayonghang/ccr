@@ -166,8 +166,8 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
         ),
         OperationError::Busy => text(
             cx,
-            "A check-in operation is already running.",
-            "签到操作正在运行。",
+            "Another check-in task was running. This action was not submitted. Try again when it finishes.",
+            "其他签到任务正在运行，本次操作未提交。请在任务结束后重试。",
         ),
         OperationError::Unsupported => text(
             cx,
@@ -311,48 +311,52 @@ impl CheckinView {
             }
         }));
     }
-    pub(super) fn start(&mut self, operation: Operation, cx: &mut Context<Self>) {
-        self.try_start(&mut Some(operation), cx);
+    pub(super) fn start(&mut self, operation: Operation, cx: &mut Context<Self>) -> bool {
+        self.try_start(&mut Some(operation), cx)
     }
 
-    pub(super) fn try_start(&mut self, operation: &mut Option<Operation>, cx: &mut Context<Self>) {
-        if self.operation.busy {
-            return;
-        }
+    pub(super) fn try_start(
+        &mut self,
+        operation: &mut Option<Operation>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.observe(cx);
-        self.generation += 1;
+        let generation = self.generation + 1;
         let key = RequestKey {
             environment: EnvironmentId::Local("application".into()),
             platform: Platform::Claude,
-            generation: self.generation,
-            request_id: self.generation,
+            generation,
+            request_id: generation,
         };
         let is_job = matches!(operation, Some(Operation::Job(_)));
-        if let Err(value) = self.services.try_start_checkin(key, operation) {
-            if value == OperationError::Busy {
-                // 正在运行的状态由订阅更新，保留上一份前台回执。
-                return;
-            }
-            let mut state = (*self.operation).clone();
-            state.result = Some(Err(value));
-            state.extended = None;
-            self.operation = Arc::new(state);
+        let admission = if self.operation.busy {
+            Err(OperationError::Busy)
         } else {
-            self.confirmation = None;
-            self.detail_operation = self
-                .selected
-                .as_deref()
-                .and_then(|id| self.rows().iter().find(|row| row.id == id))
-                .and_then(|row| Some((row.record_target()?, row.into())));
-            if is_job {
-                self.job_tab = self.tab;
-                self.job_panel = Default::default();
-                self.scroll.set_offset(Default::default());
-                self.focus_control("job-toggle");
-            }
-            self.operation = self.services.checkin_operation_state();
+            self.services.try_start_checkin(key, operation)
+        };
+        // 未受理的点击没有前台回执，提示须独立于后台完成后的自动重读。
+        if let Err(error) = admission {
+            self.admission_error = Some(error);
+            cx.notify();
+            return false;
         }
+        self.admission_error = None;
+        self.generation = generation;
+        self.confirmation = None;
+        self.detail_operation = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.rows().iter().find(|row| row.id == id))
+            .and_then(|row| Some((row.record_target()?, row.into())));
+        if is_job {
+            self.job_tab = self.tab;
+            self.job_panel = Default::default();
+            self.scroll.set_offset(Default::default());
+            self.focus_control("job-toggle");
+        }
+        self.operation = self.services.checkin_operation_state();
         cx.notify();
+        true
     }
     pub(super) fn edit(&mut self, kind: EditorKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.operation.busy {
@@ -883,7 +887,7 @@ impl CheckinView {
                 .id("checkin-editor")
                 .test_support()
                 .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" && !this.operation.busy {
+                    if event.keystroke.key == "escape" && !this.operation.foreground_busy() {
                         this.close_editor();
                         cx.stop_propagation();
                         cx.notify();
@@ -1081,7 +1085,7 @@ impl CheckinView {
                                     this.close_editor();
                                     cx.notify();
                                 })),
-                            self.operation.busy,
+                            self.operation.foreground_busy(),
                             false,
                             cx,
                         )),

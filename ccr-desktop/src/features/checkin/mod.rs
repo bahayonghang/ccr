@@ -105,6 +105,7 @@ pub struct CheckinView {
     task: Option<Task<()>>,
     busy: bool,
     message: Option<&'static str>,
+    admission_error: Option<crate::runtime::checkin::OperationError>,
     focus: FocusHandle,
     operation: Arc<OperationState>,
     detail_operation: Option<(
@@ -180,6 +181,7 @@ impl CheckinView {
             task: None,
             busy: false,
             message: None,
+            admission_error: None,
             focus: cx.focus_handle().tab_stop(false),
         }
     }
@@ -190,6 +192,7 @@ impl CheckinView {
     }
 
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.admission_error = None;
         self.threshold = None;
         self.interval_options = false;
         self.task = None;
