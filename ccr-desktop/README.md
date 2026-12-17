@@ -113,9 +113,10 @@ GPUI 栈为 `gpui-kit 0.12.0`（精确解析 `gpui-pre` / `gpui-pre-windows 0.3.
 仅在获准操作真实系统后使用。普通 `ccr-gpui` 的演示模式保持系统集成关闭，包括启用全部 Cargo 特性时。独立验收程序沿用正常的登录参数解析、会话去重、托盘和当前用户登录项。**托盘与 Windows 登录项是真实的**，配置、工作台偏好和业务数据使用隔离夹具。
 
 1. 在 `ccr-desktop` 运行 `python scripts/desktop.py cargo build --locked --features native-lifecycle-fixture --bin ccr-gpui-lifecycle`。默认构建不包含此程序。
-2. 在系统临时目录下新建一级目录 `ccr-lifecycle-<随机后缀>`，将 `target/debug/ccr-gpui-lifecycle.exe` 复制到该目录，保留文件名。准备同目录合成 catalog、普通文件 `profiles.toml`、`config.toml` 和标记文件 `.ccr-lifecycle-fixture`。标记内容须精确为 ASCII `CCR_LIFECYCLE_FIXTURE_V1`，无换行。缺少必要文件、路径重定向或标记不符均拒绝启动。
-3. 先记录当前用户 CCR 登录项原状。验收程序仅接受无参数启动或单独的 `--autostart`。设置 `CCR_FIXTURE_SETTINGS=1` 可直达设置。登录项指向临时目录中的验收程序，缺少标记时不会改为读取本机配置。
-4. 结束前关闭夹具创建的登录项并核对原状，确认没有运行中的夹具实例，再清理临时目录。遇到既有登录项冲突时保留原项。
+2. 运行 `python scripts/desktop.py cargo test --locked --features native-lifecycle-fixture --lib runtime::lifecycle_fixture::tests::prepare_native_lifecycle_fixture -- --ignored --exact --nocapture --skip export_bindings`。此显式准备测试会在系统临时目录下新建 `ccr-lifecycle-<随机后缀>`，输出 `CCR_LIFECYCLE_FIXTURE=<目录名>`，用夹具内的锁生成空白合成 `profiles.db`、`profiles.toml`、`config.toml` 和专用标记 `.ccr-lifecycle-fixture`。
+3. 将 `target/debug/ccr-gpui-lifecycle.exe` 复制到刚生成的目录，保留文件名。启动前检查整棵夹具目录，遇到重解析点、多硬链接文件、缺少必要文件、标记不符或目录数据库不可读均拒绝启动。运行中保持夹具独占，不替换文件或引入链接。
+4. 先记录当前用户 CCR 登录项原状。验收程序仅接受无参数启动或单独的 `--autostart`。设置 `CCR_FIXTURE_SETTINGS=1` 可直达设置。登录项指向临时目录中的验收程序，缺少标记时不会改为读取本机配置。
+5. 结束前关闭夹具创建的登录项并核对原状，确认没有运行中的夹具实例，再清理临时目录。遇到既有登录项冲突时保留原项。
 
 ### 普通隔离夹具
 
