@@ -2,6 +2,59 @@ use super::*;
 use crate::runtime::checkin::history::RecordQuery;
 
 #[test]
+fn a_recreated_site_cannot_claim_an_older_attempt_or_offer_repair() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "UPDATE checkin_providers SET created_at='2025-06-01T00:00:00Z', name='Replacement';
+         INSERT INTO checkin_records(id,account_id,status,error_code,checked_in_at) VALUES
+          ('old','measured','failed','cookie_expired','2025-04-03T06:00:00Z'),
+          ('new','measured','success',NULL,'2025-06-02T06:00:00Z');",
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path());
+    let mut query = RecordQuery::default();
+    let page = services.checkin_records(&query).unwrap().unwrap();
+    assert_eq!(page.total, 2);
+    let old = &page.rows[1];
+    assert!(old.provider.is_none() && old.target.is_none() && !old.needs_credentials());
+    query.provider = Some("provider-1".into());
+    let page = services.checkin_records(&query).unwrap().unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.rows[0].id, "new");
+    owner.shutdown();
+}
+
+#[test]
+fn multiline_provider_json_never_exposes_session_values_or_search_hits() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let response = r#"{"reason":"needs verification","nested":[{"session":
+        "fixture-session-needle","cf_clearance": {"value":"fixture-clearance-needle"}}]}"#;
+    db.execute(
+        "INSERT INTO checkin_records(id,account_id,status,message,error_code,reward,checked_in_at)
+         VALUES('json','measured','success',?1,?1,?1,'2025-04-03T06:00:00Z')",
+        [response],
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let services = services(&owner, root.path());
+    let mut query = RecordQuery {
+        keyword: "verification".into(),
+        ..Default::default()
+    };
+    let page = services.checkin_records(&query).unwrap().unwrap();
+    assert_eq!(page.total, 1);
+    assert!(!format!("{page:?}").contains("-needle"));
+    query.keyword = "-needle".into();
+    assert_eq!(services.checkin_records(&query).unwrap().unwrap().total, 0);
+    owner.shutdown();
+}
+
+#[test]
 fn only_explicit_success_rewards_are_presented_as_earned() {
     let root = tempfile::tempdir().unwrap();
     seed(root.path());

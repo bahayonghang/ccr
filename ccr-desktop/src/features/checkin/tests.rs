@@ -137,6 +137,7 @@ fn seed(root: &std::path::Path) {
         "https://example.invalid/checkin-secret-sentinel".into(),
     );
     provider.id = "provider-1".into();
+    provider.created_at = at("2023-12-01T00:00:00Z");
     checkin_repo::insert_provider(&conn, &provider).unwrap();
 
     let mut measured = CheckinAccount::new(

@@ -29,7 +29,8 @@ pub fn credential_error_code(code: Option<&str>) -> bool {
 
 impl HistoryRecord {
     pub fn needs_credentials(&self) -> bool {
-        self.status == Some(CheckinStatus::Failed)
+        self.target.is_some()
+            && self.status == Some(CheckinStatus::Failed)
             && credential_error_code(self.error_code.as_deref())
     }
 

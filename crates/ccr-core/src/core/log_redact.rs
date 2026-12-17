@@ -36,25 +36,18 @@ pub fn is_sensitive_log_key(key: &str) -> bool {
 }
 
 pub fn redact_log_text(input: &str) -> String {
-    let trimmed = input.trim();
-    if let Ok(value) = serde_json::from_str::<Value>(trimmed)
-        && matches!(value, Value::Object(_) | Value::Array(_))
-    {
-        return redact_log_value(&value).to_string();
-    }
-
-    redact_free_text(input, &[])
+    redact_log_text_with_keys(input, &[])
 }
 
 pub fn redact_log_value(value: &Value) -> Value {
-    redact_value_inner(value, 0, 0, None).0
+    redact_value_inner(value, 0, 0, &[]).0
 }
 
 fn redact_value_inner(
     value: &Value,
     depth: usize,
     used_bytes: usize,
-    parent_key: Option<&str>,
+    additional: &[&str],
 ) -> (Value, usize) {
     if depth > MAX_DEPTH || used_bytes > MAX_JSON_BYTES {
         return (truncated_object(), used_bytes);
@@ -69,7 +62,10 @@ fn redact_value_inner(
                 if bytes > MAX_JSON_BYTES {
                     return (truncated_object(), bytes);
                 }
-                if is_sensitive_log_key(key) {
+                if !additional.is_empty() && additional.contains(&normalize_log_key(key).as_str()) {
+                    bytes = bytes.saturating_add(4);
+                    out.insert(key.clone(), Value::String("****".into()));
+                } else if is_sensitive_log_key(key) {
                     let masked = match child {
                         Value::String(text) => Value::String(mask_sensitive(text)),
                         _ => Value::String(mask_sensitive(&child.to_string())),
@@ -78,7 +74,7 @@ fn redact_value_inner(
                     out.insert(key.clone(), masked);
                 } else {
                     let (redacted, next_bytes) =
-                        redact_value_inner(child, depth + 1, bytes, Some(key));
+                        redact_value_inner(child, depth + 1, bytes, additional);
                     bytes = next_bytes;
                     out.insert(key.clone(), redacted);
                 }
@@ -86,30 +82,20 @@ fn redact_value_inner(
             (Value::Object(out), bytes)
         }
         Value::Array(items) => {
-            let parent_sensitive = parent_key.is_some_and(is_sensitive_log_key);
             let mut out = Vec::new();
             let mut bytes = used_bytes;
             for (index, item) in items.iter().enumerate() {
                 if index >= MAX_ARRAY_LEN {
                     break;
                 }
-                if parent_sensitive {
-                    let masked = match item {
-                        Value::String(text) => Value::String(mask_sensitive(text)),
-                        _ => Value::String(mask_sensitive(&item.to_string())),
-                    };
-                    bytes = bytes.saturating_add(estimate_value_bytes(&masked));
-                    out.push(masked);
-                } else {
-                    let (redacted, next_bytes) = redact_value_inner(item, depth + 1, bytes, None);
-                    bytes = next_bytes;
-                    out.push(redacted);
-                }
+                let (redacted, next_bytes) = redact_value_inner(item, depth + 1, bytes, additional);
+                bytes = next_bytes;
+                out.push(redacted);
             }
             (Value::Array(out), bytes)
         }
         Value::String(text) => {
-            let redacted = redact_log_text(text);
+            let redacted = redact_log_text_with_keys(text, additional);
             let next = used_bytes.saturating_add(redacted.len());
             (Value::String(redacted), next)
         }
@@ -133,7 +119,13 @@ fn estimate_value_bytes(value: &Value) -> usize {
 /// Additional field names are normalized like the built-in keys. Fully suppress
 /// their values in provider text and JSON before applying normal log redaction.
 pub fn redact_log_text_with_keys(input: &str, additional: &[&str]) -> String {
-    redact_log_text(&redact_free_text(input, additional))
+    // 先按结构识别键，再处理文本。换行和嵌套值不能让附加的凭据键失去遮蔽。
+    if let Ok(value) = serde_json::from_str::<Value>(input.trim())
+        && matches!(value, Value::Object(_) | Value::Array(_))
+    {
+        return redact_value_inner(&value, 0, 0, additional).0.to_string();
+    }
+    redact_free_text(input, additional)
 }
 
 fn redact_free_text(input: &str, additional: &[&str]) -> String {

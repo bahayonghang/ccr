@@ -80,6 +80,8 @@ fn today_counts(conn: &Connection) -> Result<DayCounts> {
                     ORDER BY (r.status IN ('success','already_checked_in')) DESC,
                              ccr_instant(r.checked_in_at) DESC, r.id DESC) AS seq
            FROM checkin_accounts a JOIN checkin_records r ON r.account_id=a.id
+           JOIN checkin_providers p ON p.id=a.provider_id
+             AND ccr_instant(p.created_at)<=ccr_instant(r.checked_in_at)
            WHERE a.enabled=1 AND ccr_day(r.checked_in_at)=?1
              AND ccr_instant(r.checked_in_at) BETWEEN ccr_instant(a.created_at) AND ?2
          )
@@ -146,6 +148,7 @@ pub fn read_page(
         LEFT JOIN checkin_accounts a ON a.id=r.account_id
           AND ccr_instant(a.created_at)<=ccr_instant(r.checked_in_at)
         LEFT JOIN checkin_providers p ON p.id=a.provider_id
+          AND ccr_instant(p.created_at)<=ccr_instant(r.checked_in_at)
         WHERE (?1 IS NULL OR a.id=?1)
           AND (?2 IS NULL OR p.id=?2)
           AND (?3 IS NULL OR ccr_result(r.status,r.error_code)=?3)
