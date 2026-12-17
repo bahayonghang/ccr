@@ -15,6 +15,7 @@ use gpui_kit::{
     App, Context, Div, ParentElement, SharedString, Styled, assets::IconName,
     component::button::Button, div, px,
 };
+use std::sync::LazyLock;
 
 /// Estimated widths for trailing outline action buttons when computing narrow wrap.
 const PREFERENCES_REVEAL_BUTTON_WIDTH: f32 = 180.;
@@ -62,36 +63,18 @@ pub fn search_entries(cx: &App) -> Vec<SearchEntry> {
             target_id: "settings-card-tray",
             tab: Section::Workbench,
             parent_expander: None,
-            title: text(cx, "Close to tray", "关闭到托盘"),
-            summary: text(
-                cx,
-                "Keep CCR running when closing the window",
-                "关闭窗口时保持 CCR 运行",
-            ),
-            keywords: concat!(
-                "close_to_tray close to tray hide restore stop retrying ready keep tasks running ",
-                "turn off quit unavailable platform demo mode close policy retained preference next launch ",
-                "关闭到托盘 隐藏 恢复 常驻 取消重试 托盘已就绪 关闭窗口后任务继续 可从托盘恢复或退出 ",
-                "关闭此项恢复原关闭行为 已关闭 开启后关闭窗口仍保持 CCR 运行 此平台或演示模式下不可用 ",
-                "此处托盘不可用 窗口仍按原策略关闭 已保留偏好 下次在支持的平台启动时重试 开启可立即重试 下次启动自动重试",
-            ),
+            title: localized(cx, TRAY_TITLE),
+            summary: localized(cx, TRAY_SUMMARY),
+            keywords: &TRAY_KEYWORDS,
         },
         SearchEntry {
             id: "workbench-autostart",
             target_id: "settings-card-autostart",
             tab: Section::Workbench,
             parent_expander: None,
-            title: text(cx, "Start at sign-in", "登录时自动启动"),
-            summary: text(cx, "Register CCR for this user", "为当前用户注册开机自启"),
-            keywords: concat!(
-                "start at sign-in autostart startup login recheck check permissions and retry ",
-                "checking windows registration not verified registered for this user block launch ",
-                "turn off to unregister foreground sign in another registration review windows startup settings ",
-                "unavailable platform demo mode 登录时自动启动 开机自启 重新核对 请检查权限并重试 ",
-                "正在核对 Windows 注册状态 未能核实注册状态 已为当前用户注册 实际启动仍受 Windows 策略限制 ",
-                "关闭此项可注销 未注册 开启后登录系统时在前台启动 CCR 检测到其他注册项 未改动 请核查 Windows 启动设置 ",
-                "此平台或演示模式下不可用",
-            ),
+            title: localized(cx, LOGIN_TITLE),
+            summary: localized(cx, LOGIN_SUMMARY),
+            keywords: &LOGIN_KEYWORDS,
         },
         SearchEntry {
             id: "workbench-preferences-file",
@@ -283,31 +266,18 @@ impl Shell {
 
     fn tray_card(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let status = self.lifecycle.tray_status;
-        let title = text(cx, "Close to tray", "关闭到托盘");
+        let title = localized(cx, TRAY_TITLE);
         let pending = self.lifecycle.tray_requested && status != Status::On;
-        let description = match status {
-            Status::Unavailable if pending => text(
-                cx,
-                "Unavailable here. The close policy applies. Your tray preference is retained for the next supported launch.",
-                "此处托盘不可用，窗口仍按原策略关闭。已保留偏好，下次在支持的平台启动时重试。",
-            ),
-            Status::Unavailable => unavailable(cx),
-            Status::On => text(
-                cx,
-                "Tray ready. Closing keeps tasks running. Use the tray to restore or quit. Turn off to restore the close policy.",
-                "托盘已就绪。关闭窗口后任务继续，可从托盘恢复或退出。关闭此项恢复原关闭行为。",
-            ),
-            Status::Off => text(
-                cx,
-                "Off. Enable to keep CCR running after closing the window.",
-                "已关闭。开启后关闭窗口仍保持 CCR 运行。",
-            ),
-            _ => text(
-                cx,
-                "Tray unavailable. The close policy applies. Turn on to retry now or CCR will retry at next launch.",
-                "托盘不可用，窗口仍按原策略关闭。开启可立即重试，或等下次启动自动重试。",
-            ),
-        };
+        let description = localized(
+            cx,
+            match status {
+                Status::Unavailable if pending => TRAY_RETAINED,
+                Status::Unavailable => UNAVAILABLE,
+                Status::On => TRAY_ON,
+                Status::Off => TRAY_OFF,
+                _ => TRAY_FAILED,
+            },
+        );
         let checked = status == Status::On;
         let disabled =
             self.preferences_closing || !self.preferences_loaded || status == Status::Unavailable;
@@ -333,7 +303,7 @@ impl Shell {
             .child(switch);
         if pending {
             let undo = Button::new("cancel-tray-retry")
-                .label(text(cx, "Stop retrying", "取消重试"))
+                .label(localized(cx, TRAY_CANCEL))
                 .accessibility_label(text(
                     cx,
                     "Stop retrying close to tray",
@@ -375,8 +345,18 @@ impl Shell {
         let status = self.lifecycle.login_status;
         let busy = self.lifecycle.login_busy;
         let disabled = busy || self.preferences_closing || status == Status::Unavailable;
-        let title = text(cx, "Start at sign-in", "登录时自动启动");
-        let description = login_description(status, busy, cx);
+        let title = localized(cx, LOGIN_TITLE);
+        let description = localized(
+            cx,
+            match status {
+                _ if busy => LOGIN_CHECKING,
+                Status::Unavailable => UNAVAILABLE,
+                Status::On => LOGIN_ON,
+                Status::Off => LOGIN_OFF,
+                Status::Conflict => LOGIN_CONFLICT,
+                Status::Failed => LOGIN_FAILED,
+            },
+        );
         let props = SettingCardProps {
             id: "settings-card-autostart",
             icon: IconName::Settings2,
@@ -387,7 +367,7 @@ impl Shell {
         };
         let focus = &self.settings_nav.workbench.login_focus;
         if matches!(status, Status::Failed | Status::Conflict) {
-            let label = text(cx, "Recheck", "重新核对");
+            let label = localized(cx, LOGIN_RECHECK);
             let button = semantics::button(
                 Button::new("login-recheck")
                     .label(label)
@@ -435,46 +415,95 @@ impl Shell {
     }
 }
 
-fn unavailable(cx: &App) -> &'static str {
-    text(
-        cx,
-        "Unavailable on this platform or in demo mode.",
-        "此平台或演示模式下不可用。",
-    )
+type Bilingual = [&'static str; 2];
+
+fn localized(cx: &App, [en, zh]: Bilingual) -> &'static str {
+    text(cx, en, zh)
 }
 
-fn login_description(status: Status, busy: bool, cx: &App) -> &'static str {
-    if busy {
-        return text(
-            cx,
-            "Checking Windows registration…",
-            "正在核对 Windows 注册状态…",
-        );
-    }
-    match status {
-        Status::Unavailable => unavailable(cx),
-        Status::On => text(
-            cx,
-            "Registered for this user. Windows may block launch. Turn off to unregister.",
-            "已为当前用户注册，实际启动仍受 Windows 策略限制。关闭此项可注销。",
-        ),
-        Status::Off => text(
-            cx,
-            "Not registered. Starts CCR in the foreground after you sign in.",
-            "未注册。开启后登录系统时在前台启动 CCR。",
-        ),
-        Status::Conflict => text(
-            cx,
-            "Another registration exists. It was left untouched. Review Windows startup settings.",
-            "检测到其他注册项，未改动。请核查 Windows 启动设置。",
-        ),
-        Status::Failed => text(
-            cx,
-            "Registration not verified. Check permissions and retry.",
-            "未能核实注册状态。请检查权限并重试。",
-        ),
-    }
-}
+const UNAVAILABLE: Bilingual = [
+    "Unavailable on this platform or in demo mode.",
+    "此平台或演示模式下不可用。",
+];
+const TRAY_TITLE: Bilingual = ["Close to tray", "关闭到托盘"];
+const TRAY_SUMMARY: Bilingual = [
+    "Keep CCR running when closing the window",
+    "关闭窗口时保持 CCR 运行",
+];
+const TRAY_CANCEL: Bilingual = ["Stop retrying", "取消重试"];
+const TRAY_RETAINED: Bilingual = [
+    "Unavailable here. The close policy applies. Your tray preference is retained for the next supported launch.",
+    "此处托盘不可用，窗口仍按原策略关闭。已保留偏好，下次在支持的平台启动时重试。",
+];
+const TRAY_ON: Bilingual = [
+    "Tray ready. Closing keeps tasks running. Use the tray to restore or quit. Turn off to restore the close policy.",
+    "托盘已就绪。关闭窗口后任务继续，可从托盘恢复或退出。关闭此项恢复原关闭行为。",
+];
+const TRAY_OFF: Bilingual = [
+    "Off. Enable to keep CCR running after closing the window.",
+    "已关闭。开启后关闭窗口仍保持 CCR 运行。",
+];
+const TRAY_FAILED: Bilingual = [
+    "Tray unavailable. The close policy applies. Turn on to retry now or CCR will retry at next launch.",
+    "托盘不可用，窗口仍按原策略关闭。开启可立即重试，或等下次启动自动重试。",
+];
+
+// 搜索使用各状态的完整双语文案，另保留配置键和常用别称。
+static TRAY_KEYWORDS: LazyLock<String> = LazyLock::new(|| {
+    [
+        ["close_to_tray hide", "隐藏 常驻"],
+        TRAY_TITLE,
+        TRAY_SUMMARY,
+        TRAY_CANCEL,
+        TRAY_ON,
+        TRAY_OFF,
+        TRAY_FAILED,
+        TRAY_RETAINED,
+        UNAVAILABLE,
+    ]
+    .as_flattened()
+    .join(" ")
+});
+
+const LOGIN_TITLE: Bilingual = ["Start at sign-in", "登录时自动启动"];
+const LOGIN_SUMMARY: Bilingual = ["Register CCR for this user", "为当前用户注册开机自启"];
+const LOGIN_RECHECK: Bilingual = ["Recheck", "重新核对"];
+const LOGIN_CHECKING: Bilingual = [
+    "Checking Windows registration…",
+    "正在核对 Windows 注册状态…",
+];
+const LOGIN_ON: Bilingual = [
+    "Registered for this user. Windows may block launch. Turn off to unregister.",
+    "已为当前用户注册，实际启动仍受 Windows 策略限制。关闭此项可注销。",
+];
+const LOGIN_OFF: Bilingual = [
+    "Not registered. Starts CCR in the foreground after you sign in.",
+    "未注册。开启后登录系统时在前台启动 CCR。",
+];
+const LOGIN_CONFLICT: Bilingual = [
+    "Another registration exists. It was left untouched. Review Windows startup settings.",
+    "检测到其他注册项，未改动。请核查 Windows 启动设置。",
+];
+const LOGIN_FAILED: Bilingual = [
+    "Registration not verified. Check permissions and retry.",
+    "未能核实注册状态。请检查权限并重试。",
+];
+static LOGIN_KEYWORDS: LazyLock<String> = LazyLock::new(|| {
+    [
+        ["autostart startup login", "开机自启"],
+        LOGIN_TITLE,
+        LOGIN_SUMMARY,
+        LOGIN_RECHECK,
+        LOGIN_CHECKING,
+        LOGIN_ON,
+        LOGIN_OFF,
+        LOGIN_CONFLICT,
+        LOGIN_FAILED,
+        UNAVAILABLE,
+    ]
+    .as_flattened()
+    .join(" ")
+});
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -578,6 +607,7 @@ mod tests {
                     ("Stop retrying", "settings-card-tray"),
                     ("下次启动自动重试", "settings-card-tray"),
                     ("keep tasks running", "settings-card-tray"),
+                    ("Closing keeps tasks running", "settings-card-tray"),
                     ("Start at sign-in", "settings-card-autostart"),
                     ("登录时自动启动", "settings-card-autostart"),
                     ("重新核对", "settings-card-autostart"),
@@ -586,6 +616,8 @@ mod tests {
                     ("check permissions", "settings-card-autostart"),
                     ("其他注册项", "settings-card-autostart"),
                     ("Review Windows startup settings", "settings-card-autostart"),
+                    ("left untouched", "settings-card-autostart"),
+                    ("Windows may block launch", "settings-card-autostart"),
                 ] {
                     let results = search::filter_entries(&entries, query, cx);
                     assert_eq!(
