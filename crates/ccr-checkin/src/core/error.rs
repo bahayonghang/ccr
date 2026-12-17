@@ -13,6 +13,8 @@ pub enum CheckinServiceError {
 
     #[error("Crypto error: {0}")]
     Crypto(String),
+    #[error("Saved cookies are invalid. Edit this account to replace them.")]
+    InvalidCredentials,
 
     #[error("Network error: {0}")]
     Network(String),
@@ -40,6 +42,7 @@ impl CheckinServiceError {
             Self::Provider(_) => "provider_error",
             Self::Account(_) => "account_error",
             Self::Crypto(_) => "crypto_error",
+            Self::InvalidCredentials => "cookie_expired",
             Self::Network(_) => "network_error",
             Self::ProviderResponse { code, .. } => code,
             Self::Api(msg) => {
@@ -91,6 +94,7 @@ mod tests {
                 CheckinServiceError::Crypto("decrypt failed".into()),
                 "crypto_error",
             ),
+            (CheckinServiceError::InvalidCredentials, "cookie_expired"),
             (
                 CheckinServiceError::Network("connection refused".into()),
                 "network_error",

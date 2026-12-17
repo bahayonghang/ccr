@@ -23,6 +23,8 @@ pub(super) struct Editor {
     pub(super) kind: EditorKind,
     pub(super) fields: Vec<Entity<InputState>>,
     pub(super) initial_name: Option<String>,
+    pub(super) reviewed_site: Option<EnrollmentTarget>,
+    initial_enabled: bool,
     enabled: bool,
     pub(super) credentials: super::credentials::CredentialRead,
 }
@@ -42,6 +44,26 @@ pub(super) fn status(cx: &App, value: CheckinStatus) -> &'static str {
         ),
     }
 }
+pub(super) fn warning(id: &'static str, message: &'static str) -> gpui_kit::AnyElement {
+    use gpui_kit::component::{Icon, IconName};
+    div()
+        .id(id)
+        .test_support()
+        .role(gpui_kit::Role::Status)
+        .aria_label(message)
+        .flex()
+        .gap(px(theme::CONTROL_GAP))
+        .child(
+            div()
+                .id(format!("{id}-icon"))
+                .test_support()
+                .flex_shrink_0()
+                .child(Icon::new(IconName::TriangleAlert).size(px(theme::NAV_ICON_SIZE))),
+        )
+        .child(div().min_w_0().child(message))
+        .into_any_element()
+}
+
 pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
     match value {
         OperationError::TargetsChanged => text(
@@ -73,6 +95,21 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             cx,
             "Import rejected. Check the legacy configuration format, file path and unsupported fields.",
             "导入被拒绝。请检查旧版配置格式、文件路径及不受支持的字段。",
+        ),
+        OperationError::Incompatible => text(
+            cx,
+            "Incompatible local database. Use a compatible version of CCR before saving.",
+            "本机数据库版本不兼容，请使用匹配的 CCR 版本后再保存。",
+        ),
+        OperationError::BackupFailed => text(
+            cx,
+            "Could not verify the backup. The operation stopped. Check free space and permissions, then retry.",
+            "备份未能通过校验，操作已停止。检查磁盘空间和写入权限后重试。",
+        ),
+        OperationError::MigrationFailed => text(
+            cx,
+            "Upgrade failed. Reload first. If unreadable, close all CCR clients and review the checkin-pre-*.bak backup alongside the shared database before restoring.",
+            "升级失败，请先重读。若仍无法读取，请关闭所有 CCR 客户端，核对共享库同目录的 checkin-pre-*.bak 备份后再恢复。",
         ),
         OperationError::Storage => text(
             cx,
@@ -126,13 +163,13 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
         ),
         OperationError::Credentials => text(
             cx,
-            "Cookies expired. Edit this account to replace them.",
-            "Cookies 已过期，请编辑账户并替换。",
+            "Cookies are invalid or expired. Edit this account to replace them.",
+            "Cookies 无效或已过期，请编辑账户并替换。",
         ),
         OperationError::CryptoKeyUnavailable => text(
             cx,
-            "The original credential key is missing or unreadable. Restore it before using existing encrypted accounts.",
-            "原凭据密钥缺失或无法读取，请先恢复该密钥再使用已有加密账户。",
+            "Restore the original device key and reopen the editor. If the database needs an upgrade, restore the key before any edit.",
+            "请恢复原设备密钥后重新打开编辑器。若数据库需要升级，修改名称或启停状态前也须恢复密钥。",
         ),
     }
 }
@@ -212,6 +249,7 @@ impl CheckinView {
             EditorKind::Account(_) | EditorKind::AddAccount(_) => 4,
         };
         let mut account_name = None;
+        let mut reviewed_site = None;
         let mut enabled = true;
         match &kind {
             EditorKind::Provider(Some(id)) => {
@@ -226,13 +264,19 @@ impl CheckinView {
                 if let Some(a) = self.rows().iter().find(|a| &a.id == id) {
                     account_name = Some(a.name.clone());
                     enabled = a.enabled;
+                    reviewed_site = self
+                        .data()
+                        .and_then(|data| data.providers.iter().find(|p| p.id == a.provider_id))
+                        .map(|p| p.target.clone());
                 }
             }
             _ => {}
         }
         self.editor = Some(Editor {
             kind,
+            reviewed_site,
             enabled,
+            initial_enabled: enabled,
             credentials: super::credentials::CredentialRead::default(),
             initial_name: account_name.clone(),
             fields: (0..count)
@@ -280,6 +324,7 @@ impl CheckinView {
             let field = value(index);
             (!field.is_empty()).then_some(field)
         };
+        let enabled = (editor.enabled != editor.initial_enabled).then_some(editor.enabled);
         let operation = match &editor.kind {
             EditorKind::Provider(None) => Operation::AddProvider(CreateProviderRequest {
                 name: value(0),
@@ -301,7 +346,7 @@ impl CheckinView {
                     user_info_path: optional(4),
                     auth_header: optional(5),
                     auth_prefix: optional(6),
-                    enabled: Some(editor.enabled),
+                    enabled,
                 },
             ),
             EditorKind::AddAccount(target) => Operation::AddAccount(
@@ -314,16 +359,23 @@ impl CheckinView {
                 },
                 target.clone(),
             ),
-            EditorKind::Account(id) => Operation::UpdateAccount(
-                id.clone(),
-                UpdateAccountRequest {
+            EditorKind::Account(id) => {
+                let request = UpdateAccountRequest {
                     name: optional(0).filter(|name| Some(name) != editor.initial_name.as_ref()),
                     cookies_json: cookies,
-                    api_user: optional(2),
-                    enabled: Some(editor.enabled),
+                    api_user: editor.api_user_patch(optional(2)),
+                    enabled,
                     extra_config: None,
-                },
-            ),
+                };
+                if request.cookies_json.is_some() || request.api_user.is_some() {
+                    let Some(revision) = &editor.credentials.revision else {
+                        return;
+                    };
+                    Operation::EditCredentials(id.clone(), request, revision.clone())
+                } else {
+                    Operation::UpdateAccount(id.clone(), request)
+                }
+            }
         };
         self.start(operation, cx);
     }
@@ -344,16 +396,24 @@ impl CheckinView {
         }
         if locked {
             section=section.child(text(cx,"Operation running. You may leave this page; it will retain the result. Active provider calls cannot be cancelled.","操作正在运行。离开此页仍会保留结果；进行中的提供商请求无法取消。"));
-        } else if let Some(ExtendedReport::Deleted { completed, failed }) =
-            self.operation.extended.as_deref()
+        } else if let Some(ExtendedReport::Deleted {
+            completed,
+            failed,
+            skipped,
+        }) = self.operation.extended.as_deref()
         {
-            let summary = format!(
+            let mut summary = format!(
                 "{}: {}; {}: {}",
                 text(cx, "Deleted", "已删除"),
                 completed.len(),
                 text(cx, "Failed", "失败"),
                 failed.len()
             );
+            let not_attempted = text(cx, "Not attempted", "未尝试");
+            if let Some(Err(value)) = self.operation.result {
+                section = section.child(warning("checkin-operation-status", error(cx, value)));
+                summary = format!("{summary}; {not_attempted}: {}", skipped.len());
+            }
             let mut report = div()
                 .id("checkin-tools-result")
                 .test_support()
@@ -365,6 +425,7 @@ impl CheckinView {
             for (items, verb) in [
                 (completed, text(cx, "Deleted", "已删除")),
                 (failed, text(cx, "Failed", "失败")),
+                (skipped, not_attempted),
             ] {
                 for account in items {
                     let line = format!("{verb} · {account}");
@@ -393,7 +454,9 @@ impl CheckinView {
                 Ok(Outcome::BalanceUpdated) => {
                     text(cx, "Balance refreshed and stored.", "余额已刷新并保存。")
                 }
-                Err(value) => error(cx, value),
+                Err(value) => {
+                    return section.child(warning("checkin-operation-status", error(cx, value)));
+                }
             };
             section = section.child(
                 div()
@@ -547,12 +610,14 @@ impl CheckinView {
     ) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
         if let Some(editor) = &self.editor {
-            let enrollment = if let EditorKind::AddAccount(target) = &editor.kind {
+            let target = match &editor.kind {
+                EditorKind::AddAccount(target) => Some(target),
+                _ => editor.reviewed_site.as_ref(),
+            };
+            let enrollment = target.and_then(|target| {
                 self.data()
                     .and_then(|data| data.providers.iter().find(|p| &p.target == target))
-            } else {
-                None
-            };
+            });
             let adding_account = matches!(editor.kind, EditorKind::AddAccount(_));
             let locked = self.operation.busy
                 || editor.credentials.loading
@@ -586,7 +651,7 @@ impl CheckinView {
                 .rounded(px(theme::INPUT_RADIUS))
                 .p(px(theme::CONTROL_GAP))
                 .child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
-            if adding_account && self.snapshot.is_some() {
+            if !provider && self.snapshot.is_some() {
                 let label = enrollment
                     .map(|p| p.address_label(cx))
                     .unwrap_or_else(|| error(cx, OperationError::TargetsChanged).to_owned());
@@ -647,7 +712,7 @@ impl CheckinView {
                             div().min_w_0().flex_1().child(
                                 Input::new(field)
                                     .id(format!("checkin-input-{index}"))
-                                    .disabled(locked)
+                                    .disabled(locked || (index != 0 && editor.credentials_locked()))
                                     .aria_label(label)
                                     .accessibility_id(format!("checkin-field-{index}")),
                             ),
@@ -667,7 +732,7 @@ impl CheckinView {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.advanced_cookies(window, cx)),
                         ),
-                    locked,
+                    locked || editor.credentials_locked(),
                     false,
                     cx,
                 ));

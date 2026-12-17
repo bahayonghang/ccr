@@ -6,7 +6,8 @@ use aes_gcm::{
     aead::{Aead, Generate, KeyInit},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use ccr_core::{Secret, WriteOptions, write_guarded};
+use ccr_core::core::guarded_write::{VersionedWriteOutcome, write_guarded_versioned};
+use ccr_core::{Secret, WriteOptions};
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -56,21 +57,27 @@ impl CryptoManager {
     pub fn new(checkin_dir: &PathBuf) -> Result<Self, CryptoError> {
         // 确保目录存在
         if !checkin_dir.exists() {
-            fs::create_dir_all(checkin_dir).map_err(|e| {
-                CryptoError::DirectoryError(format!("{}: {}", checkin_dir.display(), e))
+            fs::create_dir_all(checkin_dir).map_err(|_| {
+                CryptoError::DirectoryError("Check device key directory permissions".into())
             })?;
         }
 
         let key_path = checkin_dir.join(CRYPTO_KEY_FILE);
 
-        let key = if key_path.exists() {
+        let key = if key_path
+            .try_exists()
+            .map_err(|e| CryptoError::KeyReadError(e.to_string()))?
+        {
             // 加载现有密钥
             Self::load_key(&key_path)?
         } else {
             // 生成新密钥
             let new_key = Self::generate_key();
-            Self::save_key(&key_path, &new_key)?;
-            new_key
+            match Self::save_key(&key_path, &new_key)? {
+                VersionedWriteOutcome::Written => new_key,
+                // 同时首次开户时采用先写入的设备密钥，绝不覆盖。
+                VersionedWriteOutcome::Conflict => Self::load_key(&key_path)?,
+            }
         };
 
         Ok(Self { key, key_path })
@@ -90,8 +97,9 @@ impl CryptoManager {
 
     /// 从文件加载密钥
     fn load_key(path: &PathBuf) -> Result<Key<Aes256Gcm>, CryptoError> {
-        let key_base64 = fs::read_to_string(path)
-            .map_err(|e| CryptoError::KeyReadError(format!("{}: {}", path.display(), e)))?;
+        let key_base64 = fs::read_to_string(path).map_err(|_| {
+            CryptoError::KeyReadError("Check access to the original device key".into())
+        })?;
 
         let key_bytes = BASE64
             .decode(key_base64.trim())
@@ -110,7 +118,7 @@ impl CryptoManager {
     }
 
     /// 保存密钥到文件
-    fn save_key(path: &Path, key: &Key<Aes256Gcm>) -> Result<(), CryptoError> {
+    fn save_key(path: &Path, key: &Key<Aes256Gcm>) -> Result<VersionedWriteOutcome, CryptoError> {
         let key_bytes: &[u8] = key.as_ref();
         let key_base64 = BASE64.encode(key_bytes);
 
@@ -120,10 +128,9 @@ impl CryptoManager {
             secret: true,
             ..Default::default()
         };
-        write_guarded(path, key_base64.as_bytes(), &opts)
-            .map_err(|e| CryptoError::KeyWriteError(format!("{}: {}", path.display(), e)))?;
-
-        Ok(())
+        write_guarded_versioned(path, key_base64.as_bytes(), "", &opts).map_err(|_| {
+            CryptoError::KeyWriteError("Check free space and device key permissions".into())
+        })
     }
 
     /// 加密明文
@@ -215,6 +222,38 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn concurrent_first_clients_share_one_key() {
+        let root = TempDir::new().unwrap();
+        let dir = root.path().join("device");
+        let locks = root.path().join("locks");
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let clients: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        ccr_core::core::LockManager::with_scoped_directory(&locks, || {
+                            barrier.wait();
+                            Ok(CryptoManager::new(&dir)
+                                .unwrap()
+                                .encrypt("fixture")
+                                .unwrap())
+                        })
+                        .unwrap()
+                    })
+                })
+                .collect();
+            let rows: Vec<_> = clients
+                .into_iter()
+                .map(|client| client.join().unwrap())
+                .collect();
+            let key = CryptoManager::load_existing(&dir).unwrap();
+            for row in rows {
+                assert!(key.decrypt(&row).is_ok());
+            }
+        });
+    }
+
+    #[test]
     fn test_encrypt_decrypt() {
         let temp_dir = TempDir::new().expect("Failed to create temp dir for test");
         let crypto = CryptoManager::new(&temp_dir.path().to_path_buf())
@@ -303,7 +342,7 @@ mod tests {
         let temp_dir = TempDir::new().expect("Failed to create temp dir for test");
         let path = temp_dir.path().to_path_buf();
 
-        // 首次 new 会生成并保存密钥（走 save_key → write_guarded secret）
+        // 首次 new 会生成并以加锁、仅新建方式保存密钥。
         CryptoManager::new(&path).expect("Failed to create CryptoManager for test");
 
         let key_path = path.join(CRYPTO_KEY_FILE);

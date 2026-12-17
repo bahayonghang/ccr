@@ -6,7 +6,7 @@ use crate::core::crypto::CryptoManager;
 use crate::core::error::DbError;
 use crate::models::checkin::{
     AccountInfo, AccountsResponse, CheckinAccount, CheckinProvider, CreateAccountRequest,
-    ImportConflictStrategy, UpdateAccountRequest,
+    UpdateAccountRequest,
 };
 use ccr_core::Secret;
 use ccr_db::database::{self, repositories::checkin_repo};
@@ -18,17 +18,43 @@ use std::path::{Path, PathBuf};
 pub enum AccountError {
     #[error("Account not found: {0}")]
     NotFound(String),
+    #[error("Account changed while editing")]
+    Changed,
+    #[error("Invalid stored account configuration")]
+    InvalidConfig,
+    #[error("{0}")]
+    InvalidPatch(&'static str),
     #[error("Provider not found: {0}")]
     ProviderNotFound(String),
     #[error("The selected provider has changed")]
     ProviderChanged,
     #[error("Database error: {0}")]
     Database(#[from] DbError),
+    #[error(transparent)]
+    Compatibility(#[from] database::checkin_compat::CompatibilityError),
     #[error("Encryption error: {0}")]
     CryptoError(String),
+    #[error("Cannot save device key. Check free space and directory permissions.")]
+    KeyStorage,
 }
 
 pub type Result<T> = std::result::Result<T, AccountError>;
+
+impl From<rusqlite::Error> for AccountError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(error.into())
+    }
+}
+
+pub(super) fn verified_key(root: &Path, accounts: &[CheckinAccount]) -> Result<CryptoManager> {
+    let key = CryptoManager::load_existing(root)
+        .map_err(|_| AccountError::CryptoError("Device key unavailable".into()))?;
+    for account in accounts {
+        key.decrypt(&account.cookies_json_encrypted)
+            .map_err(|_| AccountError::CryptoError("Device key mismatch".into()))?;
+    }
+    Ok(key)
+}
 
 /// 账号管理器
 /// 使用 SQLite 统一存储
@@ -52,11 +78,6 @@ impl AccountManager {
             checkin_dir: checkin_dir.to_path_buf(),
             db,
         }
-    }
-
-    /// 获取加密管理器
-    fn get_crypto(&self) -> Result<CryptoManager> {
-        CryptoManager::new(&self.checkin_dir).map_err(|e| AccountError::CryptoError(e.to_string()))
     }
 
     /// 获取所有账号 (列表路径不解密 Cookies，掩码为占位符)
@@ -126,13 +147,26 @@ impl AccountManager {
     /// 根据 ID 获取账号信息（单账号惰性路径：解密生成真实掩码）
     pub fn get_info(&self, id: &str) -> Result<AccountInfo> {
         let account = self.get(id)?;
+        self.masked_info(&account)
+    }
+
+    fn masked_info(&self, account: &CheckinAccount) -> Result<AccountInfo> {
         let crypto = CryptoManager::load_existing(&self.checkin_dir)
             .map_err(|e| AccountError::CryptoError(e.to_string()))?;
         let cookies_masked = match crypto.decrypt(&account.cookies_json_encrypted) {
             Ok(plaintext) => Self::masked_cookies_display(&plaintext),
             Err(_) => "****".to_string(), // 解密失败时显示占位符
         };
-        Ok(Self::build_account_info(&account, cookies_masked))
+        Ok(Self::build_account_info(account, cookies_masked))
+    }
+
+    /// Build a masked save receipt without returning CDK or OAuth configuration.
+    pub fn saved_info(&self, account: &CheckinAccount) -> AccountInfo {
+        let mut receipt = self
+            .masked_info(account)
+            .unwrap_or_else(|_| Self::to_account_info(account));
+        receipt.extra_config = "{}".into();
+        receipt
     }
 
     /// 生成 Cookies 的掩码展示串（如 "session=sess...alue; token=****"）
@@ -174,98 +208,162 @@ impl AccountManager {
         request: CreateAccountRequest,
         matches: impl FnOnce(&CheckinProvider) -> bool,
     ) -> Result<CheckinAccount> {
-        let crypto = self.get_crypto()?;
+        super::with_writer(&self.db, |tx| {
+            let provider = checkin_repo::get_provider_by_id(tx, &request.provider_id)?
+                .ok_or_else(|| AccountError::ProviderNotFound(request.provider_id.clone()))?;
+            if !matches(&provider) {
+                return Err(AccountError::ProviderChanged);
+            }
+            let existing = checkin_repo::get_all_accounts(tx)?;
+            let crypto = if existing.is_empty() {
+                CryptoManager::new(&self.checkin_dir).map_err(|error| match error {
+                    crate::CryptoError::DirectoryError(_)
+                    | crate::CryptoError::KeyWriteError(_) => AccountError::KeyStorage,
+                    _ => AccountError::CryptoError(error.to_string()),
+                })?
+            } else {
+                verified_key(&self.checkin_dir, &existing)?
+            };
 
-        // 加密 Cookies JSON（加密是明文的合法消费点）
-        let cookies_json_encrypted = crypto
-            .encrypt(request.cookies_json.expose())
-            .map_err(|e| AccountError::CryptoError(e.to_string()))?;
+            // 加密 Cookies JSON（加密是明文的合法消费点）
+            let cookies_json_encrypted = crypto
+                .encrypt(request.cookies_json.expose())
+                .map_err(|e| AccountError::CryptoError(e.to_string()))?;
 
-        let mut account = CheckinAccount::new(
-            request.provider_id,
-            request.name,
-            cookies_json_encrypted,
-            request.api_user,
-        );
+            let mut account = CheckinAccount::new(
+                request.provider_id,
+                request.name,
+                cookies_json_encrypted,
+                request.api_user,
+            );
 
-        // 设置扩展配置 (CDK 凭证等)
-        account.extra_config = request.extra_config;
+            // 设置扩展配置 (CDK 凭证等)
+            account.extra_config = request.extra_config;
 
-        self.write_account(&account, None, matches)?;
-
-        tracing::info!("Created account: {} ({})", account.name, account.id);
-        Ok(account)
+            checkin_repo::insert_account(tx, &account)?;
+            Ok(account)
+        })
     }
 
     /// 更新账号
     pub fn update(&self, id: &str, request: UpdateAccountRequest) -> Result<CheckinAccount> {
-        let mut account = self.get(id)?;
+        self.update_if(id, request, |_, _| Ok(()))
+    }
 
-        if let Some(name) = request.name {
-            account.name = name;
-        }
+    /// Check the edited fields against the locked row. The predicate must not perform I/O or acquire locks.
+    pub fn update_checked(
+        &self,
+        id: &str,
+        request: UpdateAccountRequest,
+        is_current: impl FnOnce(&CheckinAccount, &crate::CheckinProvider) -> bool,
+    ) -> Result<CheckinAccount> {
+        let api_only = request.api_user.is_some() && request.cookies_json.is_none();
+        self.update_if(id, request, |tx, account| {
+            let provider = checkin_repo::get_provider_by_id(tx, &account.provider_id)?
+                .ok_or(AccountError::Changed)?;
+            if !is_current(account, &provider) {
+                return Err(AccountError::Changed);
+            }
+            if api_only {
+                verified_key(&self.checkin_dir, std::slice::from_ref(account))?;
+            }
+            Ok(())
+        })
+    }
 
-        if let Some(cookies_json) = request.cookies_json {
-            let crypto = CryptoManager::load_existing(&self.checkin_dir)
-                .map_err(|error| AccountError::CryptoError(error.to_string()))?;
-            account.cookies_json_encrypted = crypto
-                .encrypt(cookies_json.expose())
-                .map_err(|e| AccountError::CryptoError(e.to_string()))?;
-        }
+    fn update_if(
+        &self,
+        id: &str,
+        request: UpdateAccountRequest,
+        validate: impl FnOnce(&rusqlite::Transaction<'_>, &CheckinAccount) -> Result<()>,
+    ) -> Result<CheckinAccount> {
+        self.edit(id, |tx, account| {
+            validate(tx, account)?;
+            if let Some(name) = request.name {
+                account.name = name;
+            }
 
-        if let Some(api_user) = request.api_user {
-            account.api_user = api_user;
-        }
+            if let Some(cookies_json) = request.cookies_json {
+                let crypto = verified_key(&self.checkin_dir, &checkin_repo::get_all_accounts(tx)?)?;
+                account.cookies_json_encrypted = crypto
+                    .encrypt(cookies_json.expose())
+                    .map_err(|e| AccountError::CryptoError(e.to_string()))?;
+            }
 
-        if let Some(enabled) = request.enabled {
-            account.enabled = enabled;
-        }
+            if let Some(api_user) = request.api_user {
+                account.api_user = api_user;
+            }
 
-        if let Some(extra_config) = request.extra_config {
-            account.extra_config = extra_config;
-        }
+            if let Some(enabled) = request.enabled {
+                account.enabled = enabled;
+            }
 
-        account.updated_at = Some(Utc::now());
+            if let Some(extra_config) = request.extra_config {
+                account.extra_config = extra_config;
+            }
 
-        self.db
-            .with_connection(|conn| checkin_repo::update_account(conn, &account))?;
+            account.updated_at = Some(Utc::now());
+            Ok(())
+        })
+    }
 
-        tracing::info!("Updated account: {} ({})", account.name, account.id);
-        Ok(account)
+    fn edit(
+        &self,
+        id: &str,
+        change: impl FnOnce(&rusqlite::Transaction<'_>, &mut CheckinAccount) -> Result<()>,
+    ) -> Result<CheckinAccount> {
+        super::with_writer(&self.db, |tx| {
+            let mut account = checkin_repo::get_account_by_id(tx, id)?
+                .ok_or_else(|| AccountError::NotFound(id.to_owned()))?;
+            change(tx, &mut account)?;
+            if !checkin_repo::update_account(tx, &account)? {
+                return Err(AccountError::NotFound(id.to_owned()));
+            }
+            Ok(account)
+        })
     }
 
     /// 更新账号签到时间
     pub fn update_checkin_time(&self, id: &str) -> Result<()> {
-        let mut account = self.get(id)?;
-        account.update_checkin_time();
-        self.db
-            .with_connection(|conn| checkin_repo::update_account(conn, &account))?;
+        self.edit(id, |_, account| {
+            account.update_checkin_time();
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn patch_extra_config(
+        &self,
+        id: &str,
+        patch: impl FnOnce(&str) -> Result<String>,
+    ) -> Result<()> {
+        self.edit(id, |_, account| {
+            account.extra_config = patch(&account.extra_config)?;
+            account.updated_at = Some(Utc::now());
+            Ok(())
+        })?;
         Ok(())
     }
 
     /// 更新账号余额检查时间
     pub fn update_balance_time(&self, id: &str) -> Result<()> {
-        let mut account = self.get(id)?;
-        account.update_balance_check_time();
-        self.db
-            .with_connection(|conn| checkin_repo::update_account(conn, &account))?;
+        self.edit(id, |_, account| {
+            account.update_balance_check_time();
+            Ok(())
+        })?;
         Ok(())
     }
 
     /// 删除账号
     pub fn delete(&self, id: &str) -> Result<()> {
-        let deleted = self.db.transaction(|transaction| {
-            let deleted = checkin_repo::delete_account(transaction, id)?;
-            if deleted {
-                checkin_repo::delete_records_by_account(transaction, id)?;
-                checkin_repo::delete_balances_by_account(transaction, id)?;
+        super::with_writer(&self.db, |transaction| {
+            if !checkin_repo::delete_account(transaction, id)? {
+                return Err(AccountError::NotFound(id.to_string()));
             }
-            Ok(deleted)
+            checkin_repo::delete_records_by_account(transaction, id)?;
+            checkin_repo::delete_balances_by_account(transaction, id)?;
+            Ok(())
         })?;
-
-        if !deleted {
-            return Err(AccountError::NotFound(id.to_string()));
-        }
 
         tracing::info!("Deleted account: {}", id);
         Ok(())
@@ -304,13 +402,8 @@ impl AccountManager {
         imported: &mut usize,
         skipped: &mut usize,
     ) -> Result<()> {
-        let strategy = if overwrite {
-            ImportConflictStrategy::Overwrite
-        } else {
-            ImportConflictStrategy::Skip
-        };
         for account in accounts_to_import {
-            if self.write_account(&account, Some(&strategy), |_| true)? {
+            if super::with_writer(&self.db, |tx| Self::import_one(tx, account, overwrite))? {
                 *imported += 1;
             } else {
                 *skipped += 1;
@@ -319,43 +412,32 @@ impl AccountManager {
         Ok(())
     }
 
-    /// Manual creation rejects ID collisions. Imports can skip or replace an
-    /// existing ID. Resolve the conflict and provider inside the same write lock.
-    fn write_account(
-        &self,
-        account: &CheckinAccount,
-        strategy: Option<&ImportConflictStrategy>,
-        matches: impl FnOnce(&CheckinProvider) -> bool,
+    // 在同一写锁内检查导入冲突和提供商归属。
+    pub(super) fn import_one(
+        tx: &rusqlite::Connection,
+        mut account: CheckinAccount,
+        overwrite: bool,
     ) -> Result<bool> {
-        self.db.with_connection(|conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            let exists =
-                strategy.is_some() && checkin_repo::get_account_by_id(&tx, &account.id)?.is_some();
-            if exists && matches!(strategy, Some(ImportConflictStrategy::Skip)) {
-                return Ok(Ok(false));
+        let existing = checkin_repo::get_account_by_id(tx, &account.id)?;
+        if existing.is_some() && !overwrite {
+            return Ok(false);
+        }
+        if checkin_repo::get_provider_by_id(tx, &account.provider_id)?.is_none() {
+            return Err(AccountError::ProviderNotFound(account.provider_id.clone()));
+        }
+        if let Some(existing) = existing {
+            // 导出格式不包含本机扩展字段和历史时间，必须从锁内的当前行合并。
+            account.extra_config = existing.extra_config;
+            account.last_checkin_at = existing.last_checkin_at;
+            account.last_balance_check_at = existing.last_balance_check_at;
+            account.updated_at = existing.updated_at;
+            if !checkin_repo::update_account(tx, &account)? {
+                return Err(AccountError::NotFound(account.id.clone()));
             }
-            let Some(provider) = checkin_repo::get_provider_by_id(&tx, &account.provider_id)?
-            else {
-                return Ok(Err(AccountError::ProviderNotFound(
-                    account.provider_id.clone(),
-                )));
-            };
-            if !matches(&provider) {
-                return Ok(Err(AccountError::ProviderChanged));
-            }
-            if exists {
-                if !checkin_repo::update_account(&tx, account)? {
-                    return Ok(Err(AccountError::NotFound(account.id.clone())));
-                }
-            } else {
-                checkin_repo::insert_account(&tx, account)?;
-            }
-            tx.commit()?;
-            Ok(Ok(true))
-        })?
+        } else {
+            checkin_repo::insert_account(tx, &account)?;
+        }
+        Ok(true)
     }
 }
 
@@ -391,6 +473,61 @@ mod tests {
             api_user: "12345".to_string(),
             extra_config: "{}".to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn existing_ciphertext_never_regenerates_a_missing_key() {
+        let (dir, manager) = manager_with_memory_db();
+        let account = CheckinAccount::new(
+            "provider-1".into(),
+            "Fixture".into(),
+            "unreadable".into(),
+            "7".into(),
+        );
+        manager
+            .db
+            .with_connection(|conn| checkin_repo::insert_account(conn, &account))
+            .unwrap();
+        let key = dir.path().join("crypto.key");
+        let service = crate::CheckinService::with_db(dir.path().to_owned(), manager.db.clone());
+        let transfer = crate::ExportManager::with_db(dir.path(), manager.db.clone());
+        // 旧端会直接显示服务错误，不应透露本机密钥路径。
+        for error in [
+            manager
+                .get_cookies_json(&account.id)
+                .unwrap_err()
+                .to_string(),
+            service.checkin(&account.id).await.unwrap_err().to_string(),
+            service
+                .query_balance(&account.id)
+                .await
+                .unwrap_err()
+                .to_string(),
+            service
+                .test_connection(&account.id)
+                .await
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(!error.contains(dir.path().to_string_lossy().as_ref()));
+        }
+        assert!(
+            !service
+                .validate_cached_waf_access(&account.id)
+                .await
+                .unwrap()
+                .success
+        );
+        assert!(!key.exists());
+        let encrypted = transfer.export(&crate::ExportOptions::default()).unwrap();
+        assert!(encrypted.accounts[0].cookies_json_encrypted);
+        assert!(!key.exists());
+        assert!(
+            transfer
+                .import(encrypted, &crate::ImportOptions::default())
+                .is_err()
+        );
+        assert!(!key.exists());
     }
 
     #[test]
@@ -514,6 +651,66 @@ mod tests {
     }
 
     #[test]
+    fn ignored_account_insert_never_reports_creation_or_import() {
+        let (directory, manager) = manager_with_memory_db();
+        manager
+            .db
+            .with_connection(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER skip_insert BEFORE INSERT ON checkin_accounts
+             BEGIN SELECT RAISE(IGNORE); END;",
+                )
+            })
+            .unwrap();
+        let result = ccr_core::core::LockManager::with_scoped_directory(
+            &directory.path().join("locks"),
+            || Ok(manager.create(create_request("New", "{}"))),
+        )
+        .unwrap();
+        assert!(result.is_err());
+        let row = CheckinAccount::new(
+            "provider-1".into(),
+            "Import".into(),
+            "fixture".into(),
+            "1".into(),
+        );
+        assert!(manager.import_batch(vec![row], false).is_err());
+        assert_eq!(manager.list().unwrap().total, 0);
+    }
+
+    #[test]
+    fn valid_but_unrelated_key_cannot_replace_or_append_credentials() {
+        let (directory, manager) = manager_with_memory_db();
+        ccr_core::core::LockManager::with_scoped_directory(&directory.path().join("locks"), || {
+            let created = manager.create(create_request("Original", "{}")).unwrap();
+            let wrong = CryptoManager::new(&directory.path().join("other")).unwrap();
+            std::fs::copy(wrong.key_path(), directory.path().join("crypto.key")).unwrap();
+            let updated = manager.update(
+                &created.id,
+                UpdateAccountRequest {
+                    name: Some("Changed".into()),
+                    cookies_json: Some("{}".into()),
+                    api_user: None,
+                    enabled: None,
+                    extra_config: None,
+                },
+            );
+            assert!(matches!(updated, Err(AccountError::CryptoError(_))));
+            assert!(matches!(
+                manager.create(create_request("New", "{}")),
+                Err(AccountError::CryptoError(_))
+            ));
+            assert_eq!(manager.list().unwrap().total, 1);
+            assert!(
+                manager.get(&created.id).unwrap().cookies_json_encrypted
+                    == created.cookies_json_encrypted
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn update_without_key_preserves_metadata_and_refuses_cookie_replacement() {
         let (directory, manager) = manager_with_memory_db();
         ccr_core::core::LockManager::with_scoped_directory(&directory.path().join("locks"), || {
@@ -574,6 +771,80 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn metadata_receipt_does_not_depend_on_a_readable_device_key() {
+        let (directory, manager) = manager_with_memory_db();
+        let mut request = create_request("Before", "{}");
+        let extra = r#"{"x666_access_token":"cdk-sentinel","oauth":{"secret":"oauth-sentinel"}}"#;
+        request.extra_config = extra.into();
+        let created = ccr_core::core::LockManager::with_scoped_directory(
+            &directory.path().join("locks"),
+            || Ok(manager.create(request).unwrap()),
+        )
+        .unwrap();
+        let created_receipt = manager.saved_info(&created);
+        std::fs::remove_file(directory.path().join("crypto.key")).unwrap();
+        let saved = manager
+            .update(
+                &created.id,
+                UpdateAccountRequest {
+                    name: Some("After".into()),
+                    cookies_json: None,
+                    api_user: None,
+                    enabled: None,
+                    extra_config: None,
+                },
+            )
+            .unwrap();
+        let receipt = manager.saved_info(&saved);
+        assert_eq!(receipt.name, "After");
+        assert_eq!(receipt.cookies_masked, "****");
+        for value in [receipt, created_receipt] {
+            let serialized = serde_json::to_string(&value).unwrap();
+            assert!(!serialized.contains("sentinel"));
+            assert_eq!(value.extra_config, "{}");
+        }
+        assert!(manager.get(&created.id).unwrap().extra_config == extra);
+        assert!(!directory.path().join("crypto.key").exists());
+    }
+
+    #[tokio::test]
+    async fn decrypted_invalid_cookies_request_an_edit_instead_of_key_recovery() {
+        let (directory, manager) = manager_with_memory_db();
+        let account = ccr_core::core::LockManager::with_scoped_directory(
+            &directory.path().join("locks"),
+            || Ok(manager.create(create_request("Broken", "[]")).unwrap()),
+        )
+        .unwrap();
+        let service =
+            crate::CheckinService::with_db(directory.path().to_owned(), manager.db.clone());
+        assert_eq!(
+            service
+                .test_connection(&account.id)
+                .await
+                .unwrap_err()
+                .error_code(),
+            "cookie_expired"
+        );
+    }
+
+    #[test]
+    fn failed_initialization_hides_the_device_path() {
+        let directory = TempDir::new().unwrap();
+        let occupied = directory.path().join("occupied");
+        std::fs::write(&occupied, "fixture").unwrap();
+        let error = ccr_core::core::LockManager::with_scoped_directory(
+            &directory.path().join("locks"),
+            || Ok(CryptoManager::new(&occupied.join("subdir")).err().unwrap()),
+        )
+        .unwrap();
+        assert!(
+            !error
+                .to_string()
+                .contains(directory.path().to_string_lossy().as_ref())
+        );
     }
 
     #[test]

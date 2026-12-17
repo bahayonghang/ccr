@@ -184,6 +184,12 @@ async fn filtered_header_selection_and_row_use_confirmed_ids_and_return_to_crede
             && w.try_find("result-edit-measured").is_some()
     });
     cx.update_window(handle, |_, w, cx| {
+        assert!(
+            w.find("checkin-result-measured")
+                .label()
+                .unwrap()
+                .contains("Restore the original device key")
+        );
         w.click("result-edit-measured", cx);
     })
     .unwrap();

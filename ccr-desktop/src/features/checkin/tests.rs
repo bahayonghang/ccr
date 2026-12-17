@@ -291,6 +291,81 @@ async fn checkin_page_shows_stored_rows_and_hides_secrets(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn batch_delete_retains_receipts_after_a_database_version_change(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let mut last = CheckinAccount::new(
+        "provider-1".into(),
+        "Third account".into(),
+        "fixture".into(),
+        "fixture".into(),
+    );
+    last.id = "z-last".into();
+    checkin_repo::insert_account(&conn, &last).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER advance_schema AFTER DELETE ON checkin_accounts
+         BEGIN INSERT INTO migrations(version,name,applied_at) VALUES(999,'future','2026-01-01'); END;",
+    ).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open_size(cx, &owner, root.path(), 1280., 1200.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |window| {
+        window.try_find("checkin-account-2").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        for id in [
+            "checkin-tools-open",
+            "checkin-select-0",
+            "checkin-select-1",
+            "checkin-select-2",
+            "checkin-batch-delete",
+            "checkin-tools-confirm",
+        ] {
+            window.render_frame(cx);
+            window.click(id, cx);
+        }
+    })
+    .unwrap();
+    wait(cx, handle, |window| {
+        let report = labels(window);
+        report.contains("Incompatible local database") && report.contains("Retry local read")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let receipt = labels(window);
+        assert!(
+            receipt.contains("Deleted · Desk account · measured"),
+            "{receipt}"
+        );
+        assert!(
+            receipt.contains("Failed · Unmeasured account · unmeasured"),
+            "{receipt}"
+        );
+        assert!(receipt.contains("Not attempted · z-last"), "{receipt}");
+        window.click("checkin-tools-close", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("checkin-tools-close").is_none());
+        assert!(window.try_find("checkin-tools-result").is_some());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+    let saved: String = conn
+        .query_row(
+            "SELECT group_concat(id) FROM (SELECT id FROM checkin_accounts ORDER BY id)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, "unmeasured,z-last");
+}
+
+#[gpui_kit::test]
 fn account_tools_native_selection_cancel_and_batch_delete(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
@@ -516,6 +591,54 @@ async fn minimum_window_keeps_account_filters_and_unfiltered_balance_totals(
 }
 
 #[gpui_kit::test]
+async fn future_schema_first_read_has_warning_and_no_empty_state(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = root.path().join("checkin.db");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO migrations(version,name,applied_at) VALUES(999,'future','2026-01-01')",
+            [],
+        )
+        .unwrap();
+    let before = std::fs::read(&db).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open_size(cx, &owner, root.path(), 960., 640.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| {
+        w.try_find("checkin-status")
+            .is_some_and(|n| n.label().is_some_and(|l| l.contains("Incompatible")))
+    });
+    cx.update_window(handle, |_, w, cx| {
+        use crate::theme::{self, Preference};
+        for preference in [Preference::Light, Preference::Dark, Preference::Black] {
+            theme::apply(preference, w, cx);
+            gpui_kit::component::Theme::update(cx, |t| t.font_size = gpui_kit::px(20.));
+            w.render_frame(cx);
+            assert!(w.try_find("checkin-status-icon").is_some());
+            assert!(
+                w.find("checkin-status")
+                    .label()
+                    .unwrap()
+                    .contains("matching CCR version")
+            );
+            assert!(w.try_find("checkin-absent").is_none());
+            assert!(w.try_find("checkin-new-provider").is_none());
+        }
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+    assert!(std::fs::read(db).unwrap() == before);
+}
+
+#[gpui_kit::test]
 async fn unreadable_database_retries_into_empty_store_then_configured_provider(
     cx: &mut TestAppContext,
 ) {
@@ -541,6 +664,7 @@ async fn unreadable_database_retries_into_empty_store_then_configured_provider(
     let migrations = tempfile::tempdir().unwrap();
     database::migrations::run_all_migrations(&conn, migrations.path()).unwrap();
     cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("checkin-status-icon").is_some());
         assert!(window.try_find("checkin-absent").is_none());
         assert!(window.try_find("catalog-summary").is_none());
         window.click("checkin-read", cx);
@@ -703,6 +827,7 @@ fn transfer_preview_cancel_and_commit_use_the_reviewed_source(cx: &mut TestAppCo
     .unwrap();
     wait(cx, handle, |w| w.try_find("checkin-import-error").is_some());
     cx.update_window(handle, |_, w, cx| {
+        assert!(w.try_find("checkin-import-error-icon").is_some());
         assert!(
             w.find("checkin-import-error")
                 .label()
@@ -822,7 +947,7 @@ mod management;
 mod history_reader;
 
 #[path = "history_tests.rs"]
-mod history_tests;
+pub(super) mod history_tests;
 
 #[gpui_kit::test]
 async fn metadata_only_save_preserves_a_redacted_name_without_key(cx: &mut TestAppContext) {

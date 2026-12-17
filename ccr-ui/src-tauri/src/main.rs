@@ -186,7 +186,10 @@ fn main() {
             // ccr-ui.db 的迁移只执行一遍。
             let db_pool = match fixture::current() {
                 Some(layout)=>ccr_db::database::initialize_app_pool_at(&layout.path("ui/ccr-ui.db").map_err(std::io::Error::other)?,&layout.roots.home),
-                None=>ccr_db::database::initialize_app_pool(),
+                None => {
+                    let crypto = ccr_checkin::CheckinService::default_checkin_dir()?;
+                    ccr_db::database::initialize_app_pool_verified(ccr_checkin::device_key_verifier(&crypto))
+                },
             }.map_err(|e| {
                 tracing::error!("[app] failed to initialize app database pool: {e}");
                 Box::new(e) as Box<dyn std::error::Error>

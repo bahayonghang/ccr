@@ -1,0 +1,725 @@
+use super::*;
+use crate::runtime::checkin::tests::public_read;
+use ccr_checkin::core::crypto::CryptoManager;
+use rusqlite::Connection;
+
+fn fixture_key(root: &Path, directory: &str) -> CryptoManager {
+    ccr_core::core::LockManager::with_scoped_directory(&root.join("checkin-locks"), || {
+        Ok(CryptoManager::new(&root.join(directory)).unwrap())
+    })
+    .unwrap()
+}
+
+fn legacy(root: &Path) -> String {
+    let crypto = fixture_key(root, "checkin-crypto");
+    let encrypted = crypto.encrypt(r#"{"session":"synthetic"}"#).unwrap();
+    let conn = Connection::open(root.join("checkin.db")).unwrap();
+    database::migrations::run_initial_migration(&conn).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE checkin_providers DROP COLUMN builtin_id;
+         ALTER TABLE checkin_records DROP COLUMN error_code;
+         CREATE TABLE unrelated (value TEXT);
+         INSERT INTO unrelated VALUES ('keep');
+         INSERT INTO checkin_providers VALUES ('p','Example','https://fixture.invalid','/in','/balance','/user','Cookie','',1,'2025-05-01T00:00:00Z',NULL);
+         INSERT INTO checkin_balances VALUES ('b','a',10,4,6,'USD','2025-05-02T00:00:00Z');
+         INSERT INTO checkin_records VALUES ('r','a','success',NULL,'2',4,6,'2025-05-02T00:00:00Z');",
+    ).unwrap();
+    conn.execute("INSERT INTO checkin_accounts VALUES ('a','p','Legacy',?1,'7',0,'2025-05-01T00:00:00Z',NULL,NULL,NULL,'{\"legacy\":true}')", [&encrypted]).unwrap();
+    encrypted
+}
+
+#[test]
+fn old_accounts_and_history_are_readable_without_a_key_or_migration() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let path = root.path().join("checkin.db");
+    let before = std::fs::read(&path).unwrap();
+    std::fs::rename(
+        root.path().join("checkin-crypto"),
+        root.path().join("offline"),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let CheckinSnapshot::Accounts(data) = public_read(root.path()).unwrap() else {
+            panic!("expected local accounts")
+        };
+        assert_eq!(data.accounts[0].id, "a");
+        assert_eq!(data.accounts[0].provider_id, "p");
+        assert_eq!(data.accounts[0].name, "Legacy");
+        assert!(!data.accounts[0].enabled);
+        assert_eq!(data.balances.groups["USD"].remaining, 6.0);
+    }
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let page = services
+        .checkin_records(&RecordQuery::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.rows[0].id, "r");
+    assert_eq!(page.rows[0].provider.as_deref(), Some("Example"));
+    assert_eq!(page.rows[0].error_code, None);
+    assert_eq!(
+        run(&services, Operation::Manage, 1)
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .accounts[0]
+            .id,
+        "a"
+    );
+    runtime.shutdown();
+    assert!(!root.path().join("checkin-crypto").exists());
+    assert!(std::fs::read(path).unwrap() == before);
+}
+
+fn add_account(path: &Path) -> Operation {
+    let conn = open_reader(path).unwrap();
+    let provider = checkin_repo::get_provider_by_id(&conn, "p")
+        .unwrap()
+        .unwrap();
+    Operation::AddAccount(account("p".into()), EnrollmentTarget::capture(&provider))
+}
+
+fn rename(name: &str) -> Operation {
+    Operation::UpdateAccount(
+        "a".into(),
+        UpdateAccountRequest {
+            name: Some(name.into()),
+            cookies_json: None,
+            api_user: None,
+            enabled: None,
+            extra_config: None,
+        },
+    )
+}
+
+#[test]
+fn wrong_device_key_blocks_upgrade_and_later_credential_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let ciphertext = legacy(root.path());
+    let path = root.path().join("checkin.db");
+    let before = std::fs::read(&path).unwrap();
+    let key = root.path().join("checkin-crypto/crypto.key");
+    let original = std::fs::read(&key).unwrap();
+    let wrong = fixture_key(root.path(), "other");
+    let wrong_bytes = std::fs::read(wrong.key_path()).unwrap();
+    std::fs::write(&key, &wrong_bytes).unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    assert_eq!(
+        run(&services, rename("blocked"), 1).result,
+        Some(Err(OperationError::CryptoKeyUnavailable))
+    );
+    assert!(std::fs::read(&path).unwrap() == before);
+    assert!(backups(root.path()).is_empty());
+    std::fs::write(&key, original).unwrap();
+    assert_eq!(
+        run(&services, rename("migrated"), 2).result,
+        Some(Ok(Outcome::Saved))
+    );
+    std::fs::write(&key, &wrong_bytes).unwrap();
+    let Operation::UpdateAccount(id, mut request) = rename("blocked") else {
+        panic!()
+    };
+    request.cookies_json = Some(Secret::new(r#"{"session":"new"}"#));
+    let conn = Connection::open(&path).unwrap();
+    let revision = credentials::revision(
+        &checkin_repo::get_account_by_id(&conn, &id)
+            .unwrap()
+            .unwrap(),
+        &checkin_repo::get_provider_by_id(&conn, "p")
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(
+        run(
+            &services,
+            Operation::EditCredentials(id, request, revision),
+            3
+        )
+        .result,
+        Some(Err(OperationError::CryptoKeyUnavailable))
+    );
+    assert_eq!(
+        run(&services, add_account(&path), 4).result,
+        Some(Err(OperationError::CryptoKeyUnavailable))
+    );
+    assert_eq!(
+        run(&services, rename("metadata only"), 5).result,
+        Some(Ok(Outcome::Saved))
+    );
+    runtime.shutdown();
+    assert!(std::fs::read(key).unwrap() == wrong_bytes);
+    let rows = checkin_repo::get_all_accounts(&Connection::open(path).unwrap()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].cookies_json_encrypted == ciphertext);
+}
+
+#[test]
+fn interrupted_upgrade_rolls_back_all_columns_and_markers() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let conn = Connection::open(root.path().join("checkin.db")).unwrap();
+    conn.execute_batch("CREATE TRIGGER fail_midway BEFORE INSERT ON migrations WHEN NEW.version=15 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    assert_eq!(
+        run(&services, rename("blocked"), 1).result,
+        Some(Err(OperationError::MigrationFailed))
+    );
+    assert_eq!(backups(root.path()).len(), 1);
+    assert!(
+        conn.prepare("SELECT error_code FROM checkin_records")
+            .is_err()
+    );
+    assert!(
+        conn.prepare("SELECT builtin_id FROM checkin_providers")
+            .is_err()
+    );
+    assert!(!database::migrations::is_migration_applied(&conn, 8).unwrap());
+    assert_eq!(
+        conn.query_row("SELECT name FROM checkin_accounts", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "Legacy"
+    );
+    conn.execute_batch("DROP TRIGGER fail_midway").unwrap();
+    assert_eq!(
+        run(&services, rename("retry"), 2).result,
+        Some(Ok(Outcome::Saved))
+    );
+    runtime.shutdown();
+}
+
+#[test]
+fn concurrent_clients_upgrade_once_and_leave_unrelated_tables_alone() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let db = root.path().join("checkin.db");
+    let crypto = root.path().join("checkin-crypto");
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                barrier.wait();
+                ccr_checkin::prepare_native_write(&db, &crypto).unwrap();
+            });
+        }
+    });
+    assert_eq!(backups(root.path()).len(), 1);
+    let conn = Connection::open(db).unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT group_concat(version) FROM (SELECT version FROM migrations ORDER BY version)",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "1,8,15"
+    );
+    assert_eq!(
+        conn.query_row("SELECT value FROM unrelated", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+fn first_account_key_directory_failure_is_storage_not_a_request_to_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let mut storage = owner.storage(&source).unwrap();
+    let provider = storage
+        .providers()
+        .create(provider("https://fixture.invalid"))
+        .unwrap();
+    let occupied = root.path().join("occupied");
+    std::fs::write(&occupied, "fixture").unwrap();
+    storage.crypto = occupied.join("directory");
+    let operation = Operation::AddAccount(
+        account(provider.id.clone()),
+        EnrollmentTarget::capture(&provider),
+    );
+    let result = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(execute(&storage, &source, &owner, operation));
+    assert_eq!(result, Err(OperationError::Storage));
+    assert!(storage.accounts().load_all().unwrap().is_empty());
+}
+
+fn advance_schema(root: &Path) -> Connection {
+    let other = Connection::open(root.join("checkin.db")).unwrap();
+    other
+        .execute_batch(
+            "INSERT INTO migrations(version,name,applied_at) VALUES(999,'future','2026-01-01')",
+        )
+        .unwrap();
+    other
+}
+
+#[tokio::test]
+async fn future_marker_after_admission_blocks_first_enrollment_before_key_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let storage = owner.storage(&source).unwrap();
+    let site = storage
+        .providers()
+        .create(provider("https://fixture.invalid"))
+        .unwrap();
+    let enrollment =
+        Operation::AddAccount(account(site.id.clone()), EnrollmentTarget::capture(&site));
+    let _other = advance_schema(root.path());
+    let result = execute(&storage, &source, &owner, enrollment).await;
+    assert_eq!(result, Err(OperationError::Incompatible));
+    assert!(!storage.crypto.join("crypto.key").exists());
+    assert!(storage.accounts().load_all().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn future_marker_after_admission_rejects_management_changes_without_writes() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let storage = owner.storage(&source).unwrap();
+    let other = advance_schema(root.path());
+    let version = || {
+        other
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    let commands = [
+        Operation::AddProvider(provider("https://another.invalid")),
+        Operation::AddBuiltin("builtin-anyrouter".into()),
+        Operation::UpdateProvider(
+            "p".into(),
+            serde_json::from_str(r#"{"name":"changed"}"#).unwrap(),
+        ),
+        Operation::DeleteProvider("p".into()),
+        rename("changed"),
+        Operation::Extended(ExtendedCommand::CdkCredentials {
+            account: "a".into(),
+            patch: Secret::from(r#"{"x666_access_token":"fixture"}"#),
+        }),
+        Operation::Extended(ExtendedCommand::WafSave {
+            provider: "p".into(),
+            cookies: Secret::from(r#"{"cookie":"fixture"}"#),
+        }),
+        Operation::Extended(ExtendedCommand::WafDelete("p".into())),
+        Operation::Extended(ExtendedCommand::Delete(vec!["a".into()])),
+        Operation::DeleteAccount("a".into()),
+    ];
+    for (index, command) in commands.into_iter().enumerate() {
+        assert_eq!(
+            execute(&storage, &source, &owner, command).await,
+            Err(OperationError::Incompatible),
+            "management command {index}",
+        );
+    }
+    assert_eq!(version(), before);
+}
+
+#[tokio::test]
+async fn management_waf_cleanup_rollback_cannot_autocommit_a_new_cookie() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let storage = owner.storage(&source).unwrap();
+    let conn = Connection::open(root.path().join("checkin.db")).unwrap();
+    conn.execute_batch(
+        "INSERT INTO checkin_waf_cookies(provider_id,cookies_json,fetched_at,expires_at)
+         VALUES('expired','{}','2000-01-01','2000-01-02');
+         CREATE TRIGGER fail_cleanup BEFORE DELETE ON checkin_waf_cookies
+         BEGIN SELECT RAISE(ROLLBACK, 'fixture rollback'); END;",
+    )
+    .unwrap();
+    let command = Operation::Extended(ExtendedCommand::WafSave {
+        provider: "p".into(),
+        cookies: Secret::from(r#"{"cookie":"fixture"}"#),
+    });
+    assert_eq!(
+        execute(&storage, &source, &owner, command).await,
+        Err(OperationError::Storage)
+    );
+    let cached: String = conn
+        .query_row(
+            "SELECT group_concat(provider_id) FROM checkin_waf_cookies",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cached, "expired");
+}
+
+#[tokio::test]
+async fn management_provider_reads_recognize_an_incompatible_renamed_column() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let storage = owner.storage(&source).unwrap();
+    let other = advance_schema(root.path());
+    other
+        .execute_batch("ALTER TABLE checkin_providers RENAME COLUMN builtin_id TO future_id")
+        .unwrap();
+    let mut errors = Vec::new();
+    for command in [
+        Operation::UpdateProvider(
+            "p".into(),
+            serde_json::from_str(r#"{"name":"changed"}"#).unwrap(),
+        ),
+        Operation::Extended(ExtendedCommand::WafSave {
+            provider: "p".into(),
+            cookies: Secret::from(r#"{"cookie":"fixture"}"#),
+        }),
+        Operation::Extended(ExtendedCommand::WafDelete("p".into())),
+    ] {
+        errors.push(execute(&storage, &source, &owner, command).await);
+    }
+    assert_eq!(errors, vec![Err(OperationError::Incompatible); 3]);
+}
+
+#[test]
+fn key_failure_after_import_backup_preserves_receipt_and_recovery_action() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let path = root.path().join("source.json");
+    let paths = transfer::TransferPaths::capture(&services.source).unwrap();
+    let db = paths.database;
+    let crypto = paths.crypto;
+    std::fs::create_dir(&crypto).unwrap();
+    std::fs::write(crypto.join("crypto.key"), b"invalid-fixture").unwrap();
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&ExportData::new(vec![], vec![])).unwrap(),
+    )
+    .unwrap();
+    let session = ccr_checkin::ExportManager::preview_file_at(&path, &db, &crypto).unwrap();
+    let state = run(
+        &services,
+        Operation::Extended(ExtendedCommand::Import {
+            session: Arc::new(session),
+            overwrite: false,
+        }),
+        1,
+    );
+    assert_eq!(
+        state.result,
+        Some(Err(OperationError::CryptoKeyUnavailable))
+    );
+    let Some(ExtendedReport::Imported(receipt)) = state.extended.as_deref() else {
+        panic!("missing backup receipt");
+    };
+    assert!(crypto.join("backups").join(&receipt.backup_file).is_file());
+    assert!(!receipt.counts.success);
+    assert_eq!(receipt.counts.providers_imported, 0);
+    assert_eq!(receipt.counts.accounts_imported, 0);
+    runtime.shutdown();
+}
+
+#[test]
+fn future_database_cannot_be_mistaken_for_an_empty_or_writable_catalog() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let path = root.path().join("checkin.db");
+    let pending = add_account(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO migrations(version,name,applied_at) VALUES(999,'future','2026-01-01')",
+            [],
+        )
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(public_read(root.path()), Err(CheckinError::Incompatible));
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let config = root.path().join("source.json");
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&ExportData::new(vec![], vec![])).unwrap(),
+    )
+    .unwrap();
+    let mut preview = services.checkin_import_preview(key(10), config).unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        loop {
+            if let Some(ccr_app::runtime::TaskEvent::Terminal(result)) = preview.next().await {
+                let Completion::Failed(error) = result.as_ref() else {
+                    panic!("expected failure")
+                };
+                assert_eq!(*error, OperationError::Incompatible);
+                break;
+            }
+        }
+    });
+    assert_eq!(
+        run(&services, rename("blocked"), 1).result,
+        Some(Err(OperationError::Incompatible))
+    );
+    assert_eq!(
+        run(&services, pending, 2).result,
+        Some(Err(OperationError::Incompatible))
+    );
+    runtime.shutdown();
+    assert!(std::fs::read(path).unwrap() == before);
+    assert!(backups(root.path()).is_empty());
+}
+
+fn backups(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "bak"))
+        .collect()
+}
+
+#[test]
+fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    fn wait_for_lock(attempt: i32) -> bool {
+        WAITING.store(true, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(1));
+        attempt < 5000
+    }
+    fn commit_ahead_of(tx: rusqlite::Transaction<'_>, write: impl FnOnce() + Send) {
+        WAITING.store(false, Ordering::Release);
+        std::thread::scope(|scope| {
+            let updating = scope.spawn(write);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !WAITING.load(Ordering::Acquire) {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            tx.commit().unwrap();
+            updating.join().unwrap();
+        });
+    }
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let path = root.path().join("checkin.db");
+    let crypto = root.path().join("checkin-crypto");
+    ccr_checkin::prepare_native_write(&path, &crypto).unwrap();
+    let pool = database::create_pool(
+        &path,
+        Some(database::PoolConfig {
+            max_size: 1,
+            min_idle: Some(1),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    pool.get()
+        .unwrap()
+        .busy_handler(Some(wait_for_lock))
+        .unwrap();
+    let providers = ProviderManager::with_db(DbAccess::Pool(pool.clone()));
+    let manager = AccountManager::with_db(&crypto, DbAccess::Pool(pool.clone()));
+    let mut other = Connection::open(&path).unwrap();
+    let tx = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let encrypted = CryptoManager::load_existing(&crypto)
+        .unwrap()
+        .encrypt(r#"{"session":"concurrent"}"#)
+        .unwrap();
+    tx.execute(
+        "UPDATE checkin_accounts SET cookies_json_encrypted=?1, extra_config='{}' WHERE id='a'",
+        [&encrypted],
+    )
+    .unwrap();
+    let Operation::UpdateAccount(id, request) = rename("new name") else {
+        panic!()
+    };
+    commit_ahead_of(tx, || {
+        manager.update(&id, request).unwrap();
+    });
+    let saved = manager.get("a").unwrap();
+    assert_eq!(saved.name, "new name");
+    assert_eq!(saved.extra_config, "{}");
+    assert!(saved.cookies_json_encrypted == encrypted);
+
+    let Operation::UpdateAccount(id, mut unchecked) = rename("unreviewed") else {
+        panic!()
+    };
+    unchecked.api_user = Some("must stay out".into());
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    assert_eq!(
+        run(&services, Operation::UpdateAccount(id, unchecked), 3).result,
+        Some(Err(OperationError::TargetsChanged))
+    );
+    assert!(manager.get("a").unwrap().api_user == "7");
+    runtime.shutdown();
+
+    let tx = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute(
+        r#"UPDATE checkin_accounts SET extra_config='{"extension":42}' WHERE id='a'"#,
+        [],
+    )
+    .unwrap();
+    commit_ahead_of(tx, || {
+        ccr_checkin::services::cdk_recharge::update_credentials(
+            &crypto,
+            DbAccess::Pool(pool),
+            "a",
+            &Secret::new(r#"{"x666_access_token":"controlled"}"#),
+        )
+        .unwrap();
+    });
+    let extra: serde_json::Value =
+        serde_json::from_str(&manager.get("a").unwrap().extra_config).unwrap();
+    assert!(extra["extension"] == 42 && extra["x666_access_token"] == "controlled");
+
+    let tx = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute(
+        "UPDATE checkin_providers SET base_url='https://new.invalid', enabled=0 WHERE id='p'",
+        [],
+    )
+    .unwrap();
+    let request = serde_json::from_value(serde_json::json!({"name": "renamed"})).unwrap();
+    commit_ahead_of(tx, || {
+        providers.update("p", request).unwrap();
+    });
+    let provider = providers.get("p").unwrap();
+    assert_eq!(provider.name, "renamed");
+    assert_eq!(provider.base_url, "https://new.invalid");
+    assert!(!provider.enabled);
+}
+
+#[test]
+fn tauri_startup_and_legacy_inserts_survive_native_upgrade() {
+    let root = tempfile::tempdir().unwrap();
+    let encrypted = legacy(root.path());
+    let path = root.path().join("checkin.db");
+    let crypto = root.path().join("checkin-crypto");
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    assert_eq!(
+        run(&services, rename("GPUI"), 1).result,
+        Some(Ok(Outcome::Saved))
+    );
+    let home = root.path().join("empty-home");
+    let pool = database::create_app_pool_at(&path, &home).unwrap();
+    let conn = pool.get().unwrap();
+    assert!(database::migrations::is_migration_applied(&conn, 18).unwrap());
+    conn.execute_batch("INSERT INTO checkin_providers
+        (id,name,base_url,checkin_path,balance_path,user_info_path,auth_header,auth_prefix,enabled,created_at)
+        VALUES ('second','Tauri','https://second.invalid','/in','/balance','/user','Cookie','',1,'2025-06-01T00:00:00Z');
+        INSERT INTO checkin_records (id,account_id,status,message,reward,balance_before,balance_after,checked_in_at)
+        VALUES ('second-record','a','success',NULL,'1',6,7,'2025-06-01T00:00:00Z');").unwrap();
+    let old = AccountManager::with_db(&crypto, DbAccess::Pool(pool.clone()));
+    assert_eq!(old.get("a").unwrap().name, "GPUI");
+    let created = old.create(account("second".into())).unwrap();
+    let snapshot = run(&services, Operation::Manage, 2);
+    let rows = snapshot.snapshot.as_ref().unwrap();
+    assert_eq!(rows.providers.len(), 2);
+    assert_eq!(rows.accounts.len(), 2);
+    assert!(
+        rows.accounts
+            .iter()
+            .any(|a| a.id == created.id && a.provider_id == "second")
+    );
+    let page = services
+        .checkin_records(&RecordQuery::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.total, 2);
+    assert!(
+        page.rows
+            .iter()
+            .any(|row| row.id == "second-record" && row.error_code.is_none())
+    );
+    assert_eq!(
+        run(&services, rename("After Tauri"), 3).result,
+        Some(Ok(Outcome::Saved))
+    );
+    let original = old.get("a").unwrap();
+    assert_eq!(original.name, "After Tauri");
+    assert!(original.cookies_json_encrypted == encrypted);
+    assert!(old.get_cookies_json("a").unwrap().0.expose() == r#"{"session":"synthetic"}"#);
+    runtime.shutdown();
+}
+
+#[test]
+fn first_write_preserves_the_old_client_and_one_verified_preimage() {
+    let root = tempfile::tempdir().unwrap();
+    let ciphertext = legacy(root.path());
+    let conn = Connection::open(root.path().join("checkin.db")).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; INSERT INTO unrelated VALUES ('wal');")
+        .unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    for (index, name) in ["GPUI", "Again"].into_iter().enumerate() {
+        let services = Services::new(runtime.handle(), source(root.path()));
+        assert_eq!(
+            run(&services, rename(name), index as u64).result,
+            Some(Ok(Outcome::Saved))
+        );
+        let saved = checkin_repo::get_account_by_id(&conn, "a")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.name, name);
+        assert!(!saved.enabled);
+        assert_eq!(saved.provider_id, "p");
+        assert!(saved.cookies_json_encrypted == ciphertext);
+        assert_eq!(saved.extra_config, r#"{"legacy":true}"#);
+        let crypto = CryptoManager::load_existing(&root.path().join("checkin-crypto")).unwrap();
+        assert!(crypto.decrypt(&ciphertext).unwrap().expose() == r#"{"session":"synthetic"}"#);
+        conn.execute("UPDATE checkin_accounts SET name='Tauri' WHERE id='a'", [])
+            .unwrap();
+        let CheckinSnapshot::Accounts(data) = public_read(root.path()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(data.accounts[0].name, "Tauri");
+    }
+    runtime.shutdown();
+    let paths = backups(root.path());
+    assert_eq!(paths.len(), 1);
+    let snapshot =
+        Connection::open_with_flags(&paths[0], OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        snapshot
+            .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+    assert_eq!(
+        snapshot
+            .query_row("SELECT name FROM checkin_accounts", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "Legacy"
+    );
+    assert!(
+        snapshot
+            .prepare("SELECT builtin_id FROM checkin_providers")
+            .is_err()
+    );
+    for database in [&conn, &snapshot] {
+        for (table, count) in [
+            ("unrelated", 2),
+            ("checkin_balances", 1),
+            ("checkin_records", 1),
+            ("checkin_providers", 1),
+            ("checkin_accounts", 1),
+        ] {
+            assert_eq!(
+                database
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                count
+            );
+        }
+    }
+}

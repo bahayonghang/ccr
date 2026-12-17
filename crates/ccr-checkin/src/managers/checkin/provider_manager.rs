@@ -17,11 +17,19 @@ pub enum ProviderError {
     AlreadyExists(String),
     #[error("Database error: {0}")]
     Database(#[from] DbError),
+    #[error(transparent)]
+    Compatibility(#[from] database::checkin_compat::CompatibilityError),
     #[error("Cannot delete provider with associated accounts: {0}")]
     HasAccounts(String),
 }
 
 pub type Result<T> = std::result::Result<T, ProviderError>;
+
+impl From<rusqlite::Error> for ProviderError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(error.into())
+    }
+}
 
 /// 提供商管理器
 /// 使用 SQLite 统一存储
@@ -75,36 +83,32 @@ impl ProviderManager {
         use super::builtin_providers::{CatalogBinding, normalized_base_url};
         let binding = CatalogBinding::inspect(provider);
         let address = normalized_base_url(&provider.base_url);
-        self.db.with_connection(|conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            if checkin_repo::get_all_providers(&tx)?.iter().any(|row| {
+        super::with_writer(&self.db, |tx| {
+            if checkin_repo::get_all_providers(tx)?.iter().any(|row| {
                 row.id == provider.id
                     || row.name == provider.name
                     || (address.is_some() && normalized_base_url(&row.base_url) == address)
                     || binding.overlaps(&CatalogBinding::inspect(row))
             }) {
-                return Ok(Err(ProviderError::AlreadyExists(provider.id.clone())));
+                return Err(ProviderError::AlreadyExists(provider.id.clone()));
             }
-            checkin_repo::insert_provider(&tx, provider)?;
-            tx.commit()?;
-            Ok(Ok(()))
-        })?
+            checkin_repo::insert_provider(tx, provider)?;
+            Ok(())
+        })
     }
 
     /// 创建提供商
     pub fn create(&self, request: CreateProviderRequest) -> Result<CheckinProvider> {
-        // 检查名称是否已存在
-        let existing = self.db.with_connection(checkin_repo::get_all_providers)?;
-        if existing.iter().any(|p| p.name == request.name) {
-            return Err(ProviderError::AlreadyExists(request.name));
-        }
-
-        let provider = request.into_provider();
-        self.db
-            .with_connection(|conn| checkin_repo::insert_provider(conn, &provider))?;
+        let provider = super::with_writer(&self.db, |tx| {
+            // 保持旧客户端仅按名称判重的创建规则。
+            let existing = checkin_repo::get_all_providers(tx)?;
+            if existing.iter().any(|p| p.name == request.name) {
+                return Err(ProviderError::AlreadyExists(request.name));
+            }
+            let provider = request.into_provider();
+            checkin_repo::insert_provider(tx, &provider)?;
+            Ok(provider)
+        })?;
 
         tracing::info!("Created provider: {} ({})", provider.name, provider.id);
         Ok(provider)
@@ -112,46 +116,52 @@ impl ProviderManager {
 
     /// 更新提供商
     pub fn update(&self, id: &str, request: UpdateProviderRequest) -> Result<CheckinProvider> {
-        // 先获取现有提供商
-        let mut provider = self.get(id)?;
+        // 取得写锁后再读整行，保留其他客户端刚提交的地址和启停状态。
+        let provider = super::with_writer(&self.db, |tx| {
+            let Some(mut provider) = checkin_repo::get_provider_by_id(tx, id)? else {
+                return Err(ProviderError::NotFound(id.to_owned()));
+            };
 
-        // 检查新名称是否与其他提供商冲突
-        if let Some(ref new_name) = request.name {
-            let existing = self.db.with_connection(checkin_repo::get_all_providers)?;
-            if existing.iter().any(|p| p.id != id && &p.name == new_name) {
-                return Err(ProviderError::AlreadyExists(new_name.clone()));
+            // 检查新名称是否与其他提供商冲突
+            if let Some(ref new_name) = request.name {
+                let existing = checkin_repo::get_all_providers(tx)?;
+                if existing.iter().any(|p| p.id != id && &p.name == new_name) {
+                    return Err(ProviderError::AlreadyExists(new_name.clone()));
+                }
             }
-        }
 
-        // 应用更新
-        if let Some(name) = request.name {
-            provider.name = name;
-        }
-        if let Some(base_url) = request.base_url {
-            provider.base_url = base_url;
-        }
-        if let Some(checkin_path) = request.checkin_path {
-            provider.checkin_path = checkin_path;
-        }
-        if let Some(balance_path) = request.balance_path {
-            provider.balance_path = balance_path;
-        }
-        if let Some(user_info_path) = request.user_info_path {
-            provider.user_info_path = user_info_path;
-        }
-        if let Some(auth_header) = request.auth_header {
-            provider.auth_header = auth_header;
-        }
-        if let Some(auth_prefix) = request.auth_prefix {
-            provider.auth_prefix = auth_prefix;
-        }
-        if let Some(enabled) = request.enabled {
-            provider.enabled = enabled;
-        }
-        provider.updated_at = Some(Utc::now());
+            // 应用更新
+            if let Some(name) = request.name {
+                provider.name = name;
+            }
+            if let Some(base_url) = request.base_url {
+                provider.base_url = base_url;
+            }
+            if let Some(checkin_path) = request.checkin_path {
+                provider.checkin_path = checkin_path;
+            }
+            if let Some(balance_path) = request.balance_path {
+                provider.balance_path = balance_path;
+            }
+            if let Some(user_info_path) = request.user_info_path {
+                provider.user_info_path = user_info_path;
+            }
+            if let Some(auth_header) = request.auth_header {
+                provider.auth_header = auth_header;
+            }
+            if let Some(auth_prefix) = request.auth_prefix {
+                provider.auth_prefix = auth_prefix;
+            }
+            if let Some(enabled) = request.enabled {
+                provider.enabled = enabled;
+            }
+            provider.updated_at = Some(Utc::now());
 
-        self.db
-            .with_connection(|conn| checkin_repo::update_provider(conn, &provider))?;
+            if !checkin_repo::update_provider(tx, &provider)? {
+                return Err(ProviderError::NotFound(id.to_owned()));
+            }
+            Ok(provider)
+        })?;
 
         tracing::info!("Updated provider: {} ({})", provider.name, provider.id);
         Ok(provider)
@@ -163,24 +173,15 @@ impl ProviderManager {
             return Err(ProviderError::HasAccounts(id.to_string()));
         }
 
-        let deleted = self.db.with_connection(|conn| {
-            let tx = rusqlite::Transaction::new_unchecked(
-                conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            if checkin_repo::provider_has_accounts(&tx, id)? {
-                return Ok(None);
+        super::with_writer(&self.db, |tx| {
+            if checkin_repo::provider_has_accounts(tx, id)? {
+                return Err(ProviderError::HasAccounts(id.to_owned()));
             }
-            let deleted = checkin_repo::delete_provider(&tx, id)?;
-            tx.commit()?;
-            Ok(Some(deleted))
+            if !checkin_repo::delete_provider(tx, id)? {
+                return Err(ProviderError::NotFound(id.to_string()));
+            }
+            Ok(())
         })?;
-        let Some(deleted) = deleted else {
-            return Err(ProviderError::HasAccounts(id.to_owned()));
-        };
-        if !deleted {
-            return Err(ProviderError::NotFound(id.to_string()));
-        }
 
         tracing::info!("Deleted provider: {}", id);
         Ok(())
@@ -208,29 +209,38 @@ impl ProviderManager {
         let existing = self.db.with_connection(checkin_repo::get_all_providers)?;
 
         for new_provider in providers_to_import {
-            let exists = existing
-                .iter()
-                .any(|p| p.id == new_provider.id || p.name == new_provider.name);
-
-            if exists {
-                if overwrite {
-                    if !self.db.with_connection(|conn| {
-                        checkin_repo::update_provider(conn, &new_provider)
-                    })? {
-                        return Err(ProviderError::NotFound(new_provider.id));
-                    }
-                    *imported += 1;
-                } else {
-                    *skipped += 1;
-                }
-            } else {
-                self.db
-                    .with_connection(|conn| checkin_repo::insert_provider(conn, &new_provider))?;
+            if self.db.with_connection(|conn| {
+                Ok(Self::import_one(conn, &existing, new_provider, overwrite))
+            })?? {
                 *imported += 1;
+            } else {
+                *skipped += 1;
             }
         }
 
         Ok(())
+    }
+
+    pub(super) fn import_one(
+        conn: &rusqlite::Connection,
+        existing: &[CheckinProvider],
+        provider: CheckinProvider,
+        overwrite: bool,
+    ) -> Result<bool> {
+        if existing
+            .iter()
+            .any(|p| p.id == provider.id || p.name == provider.name)
+        {
+            if !overwrite {
+                return Ok(false);
+            }
+            if !checkin_repo::update_provider(conn, &provider).map_err(DbError::from)? {
+                return Err(ProviderError::NotFound(provider.id));
+            }
+        } else {
+            checkin_repo::insert_provider(conn, &provider).map_err(DbError::from)?;
+        }
+        Ok(true)
     }
 
     /// 加载所有提供商（兼容旧 API）
