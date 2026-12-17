@@ -42,14 +42,23 @@ does not redefine account creation or other legacy import/export recovery flows.
 
 Account notes, groups and tags are plaintext display metadata under
 `extra_config.ccr_account_profile`. Project only these fields. Compare the
-reviewed profile inside the writer transaction and merge into the latest JSON
-object to preserve provider extensions. A reviewed enable, disable or deletion
+reviewed raw profile version inside the writer transaction. Merge only fields
+edited in the form to preserve the original text behind redacted display values
+and unrelated provider extensions. A reviewed enable, disable or deletion
 checks both the account and provider version for each target under its own
-write lock. Verify one full database backup before the first deletion.
+write lock. Verify one full database backup before the first deletion. If a
+later account or its associated records or balances differ from that backup,
+reject its deletion and report the failure for that target.
 
 Network services use `reqwest` clients and proxy detection. Preserve explicit WAF/Cloudflare/cookie-expired error classification in `CheckinServiceError::error_code()`.
 
 A successful balance query commits its sample, the account's `last_balance_check_at` (the same instant), and retention cleanup in one transaction. If persistence fails, the previous snapshot and refresh time remain available together. Native batch jobs use that stored time for their 30-second window. A single explicit refresh can query immediately. Before dispatching each queued account, recheck its saved eligibility, provider identity and last successful sample. Pin the admitted provider for that request.
+
+Native check-in and balance jobs bind the reviewed account, creation time,
+enabled state, provider, encrypted cookie and API user to one opaque identity.
+Revalidate it before decryption and within the transaction saving the result.
+Do not hold a writer across a network request. A historical credential error
+can open the editor only while the same identity is still current.
 
 The optional `test-support` loopback service pins one custom provider after checking the base and all composed endpoint origins. It rejects explicit and legacy built-in identities, uses a proxy-free client with redirects disabled, and has no automatic challenge handling. Native startup owns feature, switch and marked catalog admission.
 
