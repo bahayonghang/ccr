@@ -49,10 +49,14 @@ pub struct CryptoManager {
 
 impl CryptoManager {
     pub(crate) fn key_revision(root: &Path) -> Result<Option<String>, CryptoError> {
-        match fs::read(root.join(CRYPTO_KEY_FILE)) {
-            Ok(bytes) => Ok(Some(ccr_core::core::guarded_write::content_version_token(
-                &bytes,
-            ))),
+        match fs::read_to_string(root.join(CRYPTO_KEY_FILE)) {
+            Ok(encoded) => {
+                // 即使还没有加密账户，也必须在建库或备份前验证同一份密钥内容。
+                Self::decode_key(&encoded)?;
+                Ok(Some(ccr_core::core::guarded_write::content_version_token(
+                    encoded.as_bytes(),
+                )))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(_) => Err(CryptoError::KeyReadError(
                 "Cannot read the original key".into(),
@@ -116,7 +120,10 @@ impl CryptoManager {
         let key_base64 = fs::read_to_string(path).map_err(|_| {
             CryptoError::KeyReadError("Check access to the original device key".into())
         })?;
+        Self::decode_key(&key_base64)
+    }
 
+    fn decode_key(key_base64: &str) -> Result<Key<Aes256Gcm>, CryptoError> {
         let key_bytes = BASE64
             .decode(key_base64.trim())
             .map_err(|e| CryptoError::InvalidKeyFormat(format!("Base64 decode failed: {}", e)))?;

@@ -6,7 +6,11 @@ use crate::builtin_providers::{CatalogBinding, resolve_builtin_for_provider};
 /// Retain a deployment's base path while excluding userinfo, queries and fragments.
 /// Plain HTTP is restricted to local development.
 pub fn normalized_address(raw: &str) -> Option<String> {
-    let raw = raw.trim();
+    request_address(raw.trim())
+}
+
+fn request_address(raw: &str) -> Option<String> {
+    // 请求层在原值后拼接端点。不能先 trim，否则尾部空格会变成部署路径中的 %20。
     let (_, authority) = raw.split_once("://")?;
     if authority.starts_with('/')
         || authority.split('/').next()?.contains('@')
@@ -31,7 +35,7 @@ pub fn normalized_address(raw: &str) -> Option<String> {
 /// Compare the request settings used when reusing local credentials.
 /// Validate untrusted declarations separately with `validated_origin`.
 pub(crate) fn same_request_config(left: &CheckinProvider, right: &CheckinProvider) -> bool {
-    normalized_address(&left.base_url) == normalized_address(&right.base_url)
+    request_address(&left.base_url) == request_address(&right.base_url)
         && left.checkin_path == right.checkin_path
         && left.balance_path == right.balance_path
         && left.user_info_path == right.user_info_path
@@ -45,7 +49,7 @@ pub fn validated_origin(provider: &CheckinProvider) -> Option<String> {
     if !provider.auth_prefix.is_empty() {
         reqwest::header::HeaderName::from_bytes(provider.auth_prefix.as_bytes()).ok()?;
     }
-    let base = normalized_address(&provider.base_url)?;
+    let base = request_address(&provider.base_url)?;
     let origin = reqwest::Url::parse(&base).ok()?.origin();
     let site = resolve_builtin_for_provider(provider);
     let validation = crate::WafCookieManager::policy_for_provider(provider)
@@ -220,6 +224,17 @@ impl ProviderCapabilities {
 mod tests {
     use super::*;
     use crate::builtin_providers::get_builtin_provider_by_id;
+
+    #[test]
+    fn trim_form_input_before_saving_but_never_trim_a_stored_request_path() {
+        let mut site = CheckinProvider::new("Custom".into(), "https://site.invalid/tenant ".into());
+        let raw = site.clone();
+        site.base_url = normalized_address(&raw.base_url).unwrap();
+        assert_eq!(site.base_url, "https://site.invalid/tenant");
+        assert!(validated_origin(&site).is_some());
+        assert!(validated_origin(&raw).is_none());
+        assert!(!same_request_config(&site, &raw));
+    }
 
     #[test]
     fn invalid_endpoint_or_unknown_template_never_enables_site_requests() {

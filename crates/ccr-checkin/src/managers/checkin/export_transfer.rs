@@ -168,11 +168,12 @@ fn check_links(
         }
     }
     for row in &data.accounts {
-        let local = accounts.iter().find(|a| a.id == row.id);
-        if local.is_none_or(|a| a.provider_id != row.provider_id || a.api_user != row.api_user)
-            && (local.is_some_and(|a| a.extra_config.trim() != "{}")
-                || recovery::account_linked(conn, &row.id)?)
-        {
+        // 冲突覆盖只能更新原账户，不能借用旧 ID 更换站点或用户身份。
+        let unsafe_link = match accounts.iter().find(|a| a.id == row.id) {
+            Some(saved) => saved.provider_id != row.provider_id || saved.api_user != row.api_user,
+            None => recovery::account_linked(conn, &row.id)?,
+        };
+        if unsafe_link {
             return Err(ExportError::AssociationRisk);
         }
     }
@@ -198,10 +199,12 @@ fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result
     let mut aliases = HashMap::new();
     let mut targets = HashSet::new();
     let mut names = HashSet::new();
-    let mut cache_keys = HashSet::new();
+    let cache_keys = |id: &str| [id.to_owned(), crate::CheckinService::cf_cache_key(id)];
+    let mut owners = HashMap::<String, usize>::new();
     for saved in existing {
-        cache_keys.insert(saved.id.clone());
-        cache_keys.insert(crate::CheckinService::cf_cache_key(&saved.id));
+        for key in cache_keys(&saved.id) {
+            *owners.entry(key).or_default() += 1;
+        }
     }
     for provider in &mut data.providers {
         let mut matching = existing
@@ -211,15 +214,19 @@ fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result
         let target = match matching.next() {
             Some(saved)
                 if validated_binding(saved)? == binding
-                    && crate::protocol::same_request_config(saved, provider) =>
+                    && crate::protocol::same_request_config(saved, provider)
+                    && cache_keys(&saved.id)
+                        .iter()
+                        .all(|key| owners.get(key) == Some(&1)) =>
             {
                 saved.id.clone()
             }
             Some(_) => return Err(ExportError::AssociationRisk),
             None => {
                 // 导入前缓存可能尚为空，仍不能让两个站点共用同一个缓存键。
-                if !cache_keys.insert(provider.id.clone())
-                    || !cache_keys.insert(crate::CheckinService::cf_cache_key(&provider.id))
+                if cache_keys(&provider.id)
+                    .into_iter()
+                    .any(|key| owners.insert(key, 1).is_some())
                 {
                     return Err(ExportError::AssociationRisk);
                 }

@@ -203,6 +203,47 @@ fn two_provider_import(root: &Path) -> (database::DbPool, ImportSession) {
 }
 
 #[test]
+fn malformed_existing_key_blocks_plain_import_before_opening_or_backing_up() {
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("empty.db");
+    let crypto = root.path().join("crypto");
+    let source = root.path().join("plain.json");
+    let site = CheckinProvider::new("Site".into(), "https://site.invalid".into());
+    let row = plain_account("new", &site.id, "7");
+    std::fs::write(
+        &source,
+        serde_json::to_vec(&ExportData::new(vec![site], vec![row])).unwrap(),
+    )
+    .unwrap();
+    let session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
+    std::fs::create_dir(&crypto).unwrap();
+    let key = crypto.join("crypto.key");
+    std::fs::write(&key, b"YWJj").unwrap();
+    let rejected = || {
+        assert!(matches!(
+            ExportManager::preview_file_at(&source, &db, &crypto),
+            Err(ExportError::ExistingKeyUnavailable)
+        ))
+    };
+    rejected();
+    assert!(matches!(
+        apply(&session, &db, &crypto, false, || panic!(
+            "must not initialize storage"
+        )),
+        Err(ExportError::ExistingKeyUnavailable)
+    ));
+    assert!(!db.exists());
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(database::schema::CREATE_TABLES_SQL)
+        .unwrap();
+    let original = std::fs::read(&db).unwrap();
+    rejected();
+    assert_eq!(std::fs::read(&db).unwrap(), original);
+    assert_eq!(std::fs::read(key).unwrap(), b"YWJj");
+    assert!(!crypto.join("backups").exists());
+}
+
+#[test]
 fn provider_only_export_never_creates_a_key() {
     let root = tempfile::tempdir().unwrap();
     let (pool, session) = two_provider_import(root.path());
@@ -654,8 +695,13 @@ fn transfer_rejects_shared_waf_and_cf_cache_keys_even_before_the_cache_is_filled
     let site = CheckinProvider::new("A".into(), "https://a.invalid".into());
     let mut alias = CheckinProvider::new("B".into(), "https://b.invalid".into());
     alias.id = crate::CheckinService::cf_cache_key(&site.id);
+    let both = vec![site.clone(), alias.clone()];
+    let unrelated = CheckinProvider::new("C".into(), "https://c.invalid".into());
+    bind_providers(&mut ExportData::new(vec![unrelated], vec![]), &both).unwrap();
     for (incoming, existing) in [
         (vec![site.clone(), alias.clone()], vec![]),
+        (vec![site.clone()], both.clone()),
+        (vec![alias.clone()], both),
         (vec![site.clone()], vec![alias.clone()]),
         (vec![alias], vec![site]),
     ] {
@@ -669,7 +715,8 @@ fn transfer_rejects_shared_waf_and_cf_cache_keys_even_before_the_cache_is_filled
 #[test]
 fn same_site_must_match_every_request_target_and_auth_field() {
     let local = CheckinProvider::new("Shared".into(), "https://site.invalid/tenant".into());
-    let edits: [fn(&mut CheckinProvider); 5] = [
+    let edits: [fn(&mut CheckinProvider); 6] = [
+        |p| p.base_url.push(' '),
         |p| p.checkin_path = "/wrong".into(),
         |p| p.balance_path = "/wrong".into(),
         |p| p.user_info_path = "/wrong".into(),
@@ -692,6 +739,59 @@ fn same_site_must_match_every_request_target_and_auth_field() {
         bind_providers(&mut ExportData::new(vec![unsafe_site], vec![]), &[]),
         Err(ExportError::AssociationRisk)
     ));
+}
+
+fn plain_account(id: &str, provider: &str, user: &str) -> ExportAccount {
+    ExportAccount {
+        id: id.into(),
+        provider_id: provider.into(),
+        name: "Imported".into(),
+        cookies_json: Secret::new("{}"),
+        cookies_json_encrypted: false,
+        api_user: user.into(),
+        enabled: true,
+        created_at: chrono::Utc::now(),
+    }
+}
+
+#[test]
+fn import_conflict_cannot_rebind_an_account_even_without_history_or_extensions() {
+    use database::repositories::checkin_repo;
+    let dir = tempfile::tempdir().unwrap();
+    let (pool, session) = two_provider_import(dir.path());
+    let db = session.database_path.as_deref().unwrap();
+    let key = ccr_core::core::LockManager::with_scoped_directory(&dir.path().join("locks"), || {
+        Ok(CryptoManager::new(&session.root).unwrap())
+    })
+    .unwrap();
+    let local = CheckinProvider::new("Local".into(), "https://site.invalid".into());
+    let other = CheckinProvider::new("Other".into(), "https://other.invalid".into());
+    let account = CheckinAccount::new(
+        local.id.clone(),
+        "Local".into(),
+        key.encrypt("{}").unwrap(),
+        "7".into(),
+    );
+    let conn = pool.get().unwrap();
+    checkin_repo::insert_provider(&conn, &local).unwrap();
+    checkin_repo::insert_account(&conn, &account).unwrap();
+    for (site, user) in [(other, "7"), (local.clone(), "8")] {
+        let row = plain_account(&account.id, &site.id, user);
+        let data = ExportData::new(vec![site], vec![row]);
+        std::fs::write(session.path(), serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(matches!(
+            ExportManager::preview_file_at(session.path(), db, &session.root),
+            Err(ExportError::AssociationRisk)
+        ));
+    }
+    let prior = checkin_repo::get_account_by_id(&conn, &account.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (prior.provider_id, prior.api_user),
+        (local.id, account.api_user)
+    );
+    assert!(!session.root.join("backups").exists());
 }
 
 #[test]
@@ -962,7 +1062,7 @@ fn transfer_in_fixture(root: &tempfile::TempDir) {
 enum ConcurrentWrite {
     Manual,
     ImportNew,
-    ImportMove,
+    ImportOverwrite,
 }
 
 #[test]
@@ -974,8 +1074,8 @@ fn concurrent_provider_removal_rejects_insert_before_any_import_write() {
     concurrent_provider_deletion(ConcurrentWrite::ImportNew);
 }
 #[test]
-fn concurrent_provider_removal_rejects_move_before_any_import_write() {
-    concurrent_provider_deletion(ConcurrentWrite::ImportMove);
+fn concurrent_provider_removal_rejects_overwrite_before_any_import_write() {
+    concurrent_provider_deletion(ConcurrentWrite::ImportOverwrite);
 }
 
 fn concurrent_provider_deletion(write: ConcurrentWrite) {
@@ -983,7 +1083,7 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static MANUAL: AtomicBool = AtomicBool::new(false);
     static INSERT: AtomicBool = AtomicBool::new(false);
-    static MOVE: AtomicBool = AtomicBool::new(false);
+    static OVERWRITE: AtomicBool = AtomicBool::new(false);
     fn waiting(signal: &AtomicBool, attempt: i32) -> bool {
         signal.store(true, Ordering::Release);
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -992,7 +1092,7 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
     let (signal, busy): (&AtomicBool, fn(i32) -> bool) = match write {
         ConcurrentWrite::Manual => (&MANUAL, |i| waiting(&MANUAL, i)),
         ConcurrentWrite::ImportNew => (&INSERT, |i| waiting(&INSERT, i)),
-        ConcurrentWrite::ImportMove => (&MOVE, |i| waiting(&MOVE, i)),
+        ConcurrentWrite::ImportOverwrite => (&OVERWRITE, |i| waiting(&OVERWRITE, i)),
     };
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("checkin.db");
@@ -1028,25 +1128,15 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
             Ok(accounts.create(req(&retained.id)).unwrap())
         })
         .unwrap();
-    let moved_id = if write == ConcurrentWrite::ImportMove {
-        prior.id.as_str()
+    let first = if write == ConcurrentWrite::ImportOverwrite {
+        plain_account(&prior.id, &retained.id, "7")
     } else {
-        "new-account"
-    };
-    let row = |id: &str, provider: &str| ExportAccount {
-        id: id.into(),
-        provider_id: provider.into(),
-        name: "Imported".into(),
-        cookies_json: Secret::new("{}"),
-        cookies_json_encrypted: false,
-        api_user: "8".into(),
-        enabled: true,
-        created_at: chrono::Utc::now(),
+        plain_account("first-row", &retained.id, "8")
     };
     let source = root.path().join("import.json");
     let config = ExportData::new(
         vec![retained.clone(), target.clone()],
-        vec![row("first-row", &retained.id), row(moved_id, &target.id)],
+        vec![first, plain_account("new-account", &target.id, "8")],
     );
     std::fs::write(&source, serde_json::to_vec(&config).unwrap()).unwrap();
     let session = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
@@ -1089,6 +1179,7 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
     assert_eq!(accounts.get(&prior.id).unwrap().name, prior.name);
     if write != ConcurrentWrite::Manual {
         assert!(accounts.get("first-row").is_err());
+        assert!(accounts.get("new-account").is_err());
         checkin_repo::insert_provider(&other, &target).unwrap();
         let retry = ExportManager::preview_file_at(&source, &db, &crypto).unwrap();
         let receipt = apply(&retry, &db, &crypto, true, || Ok(db_access.clone())).unwrap();
@@ -1099,6 +1190,9 @@ fn concurrent_provider_deletion(write: ConcurrentWrite) {
             ),
             (2, 0)
         );
-        assert_eq!(accounts.get(moved_id).unwrap().provider_id, target.id);
+        assert_eq!(accounts.get("new-account").unwrap().provider_id, target.id);
+        if write == ConcurrentWrite::ImportOverwrite {
+            assert_eq!(accounts.get(&prior.id).unwrap().name, "Imported");
+        }
     }
 }
