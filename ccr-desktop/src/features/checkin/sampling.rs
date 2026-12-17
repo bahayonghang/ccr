@@ -149,7 +149,11 @@ impl CheckinView {
                 "{} · {hours} h · {armed}/{count} {} · {} {} UTC",
                 text(cx, "Periodic balance refresh", "定期刷新余额"),
                 text(cx, "eligible accounts confirmed", "个可用账户已确认"),
-                text(cx, "Next", "下次"),
+                if at <= chrono::Utc::now() {
+                    text(cx, "Due since", "等待执行，原定")
+                } else {
+                    text(cx, "Next", "下次")
+                },
                 at.format("%Y-%m-%d %H:%M")
             )
         } else {

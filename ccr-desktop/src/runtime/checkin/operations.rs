@@ -37,6 +37,7 @@ pub enum Operation {
     Job(AccountJob),
     BalancePolicy(ccr_checkin::balance_policy::ThresholdEdit),
     BalancePlan(ccr_checkin::balance_policy::ScheduleEdit),
+    AdvanceBalancePlan(ccr_checkin::balance_policy::Plan),
     Extended(ExtendedCommand),
     AddBuiltin(String),
     AddProvider(CreateProviderRequest),
@@ -123,6 +124,7 @@ pub enum Outcome {
     Checked(CheckinStatus),
     BalanceUpdated,
     BalanceRecent,
+    NoBalanceTargets,
 }
 
 #[derive(Clone)]
@@ -393,7 +395,10 @@ impl CheckinOperations {
                 Err(error) => (Err(error), None),
             };
         }
-        let account_job = matches!(operation, Operation::Job(_));
+        let account_job = matches!(
+            operation,
+            Operation::Job(_) | Operation::AdvanceBalancePlan(_)
+        );
         let exporting = matches!(
             operation,
             Operation::Extended(ExtendedCommand::Export(_) | ExtendedCommand::ExportStats(_))
@@ -758,6 +763,10 @@ async fn execute(
             edit.save(&storage.db, owner.balance_now())?;
             owner.plan_changes.send_replace(());
             Outcome::Saved
+        }
+        Operation::AdvanceBalancePlan(due) => {
+            due.claim(&storage.db, owner.balance_now())?;
+            Outcome::NoBalanceTargets
         }
         Operation::Job(mut job) => {
             if let Some(due) = &job.periodic {

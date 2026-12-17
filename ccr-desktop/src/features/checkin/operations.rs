@@ -599,6 +599,11 @@ impl CheckinView {
                 Ok(Outcome::Saved) => text(cx, "Check-in settings saved.", "签到设置已保存。"),
                 Ok(Outcome::Deleted) => text(cx, "Deleted.", "已删除。"),
                 Ok(Outcome::Checked(value)) => status(cx, value),
+                Ok(Outcome::NoBalanceTargets) => text(
+                    cx,
+                    "No eligible accounts for this cycle. Review your balance refresh settings.",
+                    "本轮无可刷新的账户，请核对定期刷新范围。",
+                ),
                 Ok(Outcome::BalanceRecent) => text(
                     cx,
                     "Refreshed in the last 30 seconds. Skipped.",

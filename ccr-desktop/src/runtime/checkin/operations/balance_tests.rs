@@ -81,6 +81,48 @@ fn checkin_balance_threshold_follows_new_samples_in_one_unit_and_recovers() {
 }
 
 #[test]
+fn checkin_balance_timer_advances_an_empty_cycle_and_reports_failed_claims() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let tick = || network.block_on(services.balance_tick(key(10)));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let added = run(&services, Operation::AddProvider(provider(&url)), 1);
+    let site = &added.snapshot.as_ref().unwrap().providers[0].id;
+    run(&services, enroll(&services, account(site.clone())), 2);
+    let now = chrono::Utc::now();
+    let hours = chrono::Duration::hours;
+    let clock = |h| *services.checkin_operations.balance_at.lock().unwrap() = Some(now + hours(h));
+    clock(0);
+    let edit = latest(&services).balance_schedule(Some(2)).unwrap();
+    assert_eq!(
+        run(&services, Operation::BalancePlan(edit), 3).result,
+        Some(Ok(Outcome::Saved))
+    );
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute("UPDATE checkin_providers SET enabled=0", [])
+        .unwrap();
+    clock(3);
+    assert_eq!(tick(), Ok(Some(Duration::from_secs(7200))));
+    assert_eq!(latest(&services).balance_plan.due(), Some(now + hours(5)));
+    db.execute_batch(
+        "UPDATE checkin_providers SET enabled=1;
+        CREATE TRIGGER refuse_claim BEFORE UPDATE OF plan ON checkin_balance_schedule
+        BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+    )
+    .unwrap();
+    clock(5);
+    assert_eq!(tick(), Err(OperationError::Storage));
+    assert_eq!(latest(&services).balance_plan.due(), Some(now + hours(5)));
+    assert!(matches!(listener.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    runtime.shutdown();
+}
+
+#[test]
 fn checkin_balance_timer_uses_saved_consent_pauses_and_coordinates_with_manual_jobs() {
     let root = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::new().unwrap();
@@ -150,7 +192,8 @@ fn checkin_balance_timer_uses_saved_consent_pauses_and_coordinates_with_manual_j
     )
     .unwrap();
     set_clock(2);
-    assert!(tick().is_ok());
+    let waking = services.clone();
+    let cycle = http.spawn(async move { waking.balance_tick(key(20)).await });
     reached.recv_timeout(Duration::from_secs(5)).unwrap();
     let single = || {
         Operation::Job(
@@ -167,6 +210,10 @@ fn checkin_balance_timer_uses_saved_consent_pauses_and_coordinates_with_manual_j
         Err(OperationError::Busy)
     );
     resume.send(()).unwrap();
+    assert_eq!(
+        http.block_on(cycle).unwrap(),
+        Ok(Some(Duration::from_secs(7200)))
+    );
     let listener = http.block_on(server).unwrap();
     let mut watch = services.observe_checkin();
     http.block_on(async {
