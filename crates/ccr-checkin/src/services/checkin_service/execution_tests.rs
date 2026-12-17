@@ -607,6 +607,8 @@ async fn balance_limit_rejects_trigger_changes_after_save_and_delete() {
 async fn completed_or_waived_turnstile_checks_are_not_rejections() {
     for message in [
         "Turnstile challenge passed",
+        "Turnstile check passed",
+        "No Turnstile check required",
         "Turnstile challenge passed, no further action required",
         "Turnstile challenge passed. No further action required.",
         "No Turnstile challenge required",
@@ -656,6 +658,10 @@ async fn explicit_refusal_overrides_a_successful_balance_sample() {
     let saved = BalanceSnapshot::new(site.id.clone(), 12., 2., 10., "USD".into());
     checkin_repo::insert_balance(&db, &saved).unwrap();
     for (body, code) in [
+        (
+            r#"{"success":true,"message":"Turnstile令牌为空","data":{"id":7,"balance":0}}"#,
+            "cf_blocked",
+        ),
         (
             r#"{"success":true,"message":"Turnstile challenge passed. Permission denied.","data":{"id":7,"balance":0}}"#,
             "api_error",
@@ -715,6 +721,14 @@ async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
     let cookie = ccr_core::Secret::from(r#"{"session":"synthetic"}"#);
     for (body, expected) in [
         (
+            r#"{"success":true,"message":"Turnstile check failed","data":{"id":7}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile令牌为空","data":{"id":7}}"#,
+            None,
+        ),
+        (
             r#"{"success":true,"message":"Turnstile challenge passed. Permission denied.","data":{"id":7}}"#,
             None,
         ),
@@ -763,6 +777,8 @@ async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
 #[tokio::test]
 async fn explicit_refusal_conflicting_with_submission_stays_pending() {
     for body in [
+        r#"{"success":true,"message":"Turnstile令牌为空","data":{"id":7}}"#,
+        r#"{"success":true,"message":"Turnstile check failed","data":{"id":7}}"#,
         r#"{"success":true,"message":"Turnstile challenge passed. Permission denied."}"#,
         r#"{"success":true,"message":"Turnstile 验证通过。权限不足。"}"#,
         r#"{"success":true,"message":"No Turnstile challenge required. Turnstile token is empty."}"#,
@@ -1429,6 +1445,22 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
             "cookie_expired",
         ),
         ("403 Forbidden\nJust a moment", "cf_blocked"),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile令牌为空\"}",
+            "cf_blocked",
+        ),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile check failed\"}",
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile令牌为空","data":{"id":7}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile check failed","data":{"id":7}}"#,
+            "cf_blocked",
+        ),
         (
             "503 Unavailable\n{\"message\":\"Turnstile challenge passed. Permission denied.\"}",
             "api_error",

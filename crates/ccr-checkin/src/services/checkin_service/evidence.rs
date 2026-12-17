@@ -97,7 +97,9 @@ fn rejection(text: &str) -> Option<Evidence> {
 
 // 逐句识别明确的验证要求。通过提示中的验证名称不能和其他句子的 required 拼成挑战。
 fn requires_verification(text: &str) -> bool {
-    if text.contains("验证失败")
+    // 中英文紧邻时会被下方分词视作一个词，单独保留协议中的空令牌提示。
+    if text.contains("turnstile令牌为空")
+        || text.contains("验证失败")
         || text.contains("验证未通过")
         || [
             "需要验证",
@@ -142,7 +144,7 @@ fn requires_verification(text: &str) -> bool {
         }
         let rest = match after {
             [
-                "verification" | "validation" | "challenge" | "token",
+                "verification" | "validation" | "challenge" | "check" | "token",
                 rest @ ..,
             ] => rest,
             _ => after,
