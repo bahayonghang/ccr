@@ -183,6 +183,8 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 旧库中 SQLite 自动写入的时间按 UTC 解读，随后转为本机日期。详情会再次复核账户与站点，并排除早于当前账户或站点创建时间的签到和余额。修复凭据后会重读原页，保留筛选并在原按钮仍可用时恢复焦点和滚动位置。
 
+改名后可继续按原筛选查看记录。翻页或修改条件时，如果原账户或站点已删除或被替换，页面会提示清除筛选，或刷新后重新选择。某个账户的余额快照时间异常时，其他账户和签到记录仍可查看。
+
 在 `ccr-desktop` 运行 `python scripts/desktop.py cargo test --locked --lib -- --skip export_bindings features::checkin::tests::history record_repair_restores` 可复查隔离 SQLite 和无头窗口中的跨日边界、重名、改名、ID 复用、翻页返回、修复保存、重试及敏感字段遮蔽。这些测试未覆盖真实站点、原生窗口、输入法和屏幕阅读器。
 
 ### 签到账户表格与批量管理（#364）

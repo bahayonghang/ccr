@@ -82,6 +82,10 @@ Evidence: `.trellis/tasks/archive/2026-07/07-03-arch-sqlite-seam/research/veto-r
 
 Include both IDs and both creation times in the account history cache key. Resolve `RecordTarget::read` inside the transaction that reads the detail. Reject a changed target and omit attempts and balance samples predating the current account or provider.
 
+Bind account filters to `RecordTarget` and provider filters to `RecordProvider`. Recheck both in the read transaction before counting and paging. Allow renames. Return an explicit stale selection and zero matches if an ID was reused.
+
+`checkin_repo::latest_balance_states` compares mixed-format samples by instant, resolving ties by full timestamp precision and ID. An unreadable timestamp makes only the affected account's latest balance unavailable. Never substitute the read time. Keep all other account and record reads usable.
+
 ## Error Handling
 
 Use `DbError` and `MigrationError`. Convert `rusqlite`, IO, and serialization errors at the database boundary and include operation context. (`ExecutorError` and `core/executor.rs` were deleted in 07-03-arch-sqlite-seam: zero callers workspace-wide, a leftover from the pre-Tauri web backend.)
