@@ -20,7 +20,7 @@ pub enum JobScope {
     Recover {
         id: String,
         identity: AccountIdentity,
-        attempt: Recovery,
+        attempt: Box<Recovery>,
         verified_until: Option<std::time::Instant>,
     },
 }
@@ -142,7 +142,7 @@ impl AccountJob {
                         attempt,
                         verified_until,
                         ..
-                    } => Some((attempt.clone(), *verified_until)),
+                    } => Some(((**attempt).clone(), *verified_until)),
                     _ if action == JobAction::Checkin
                         && row.today == AccountDay::PendingConfirmation =>
                     {

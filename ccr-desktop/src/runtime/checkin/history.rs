@@ -20,6 +20,7 @@ impl CheckinAccountRow {
 
 #[derive(Clone, Debug)]
 pub struct HistoryRecord {
+    recorded_at: chrono::DateTime<chrono::Utc>,
     pub target: Option<RecordTarget>,
     pub id: String,
     pub account_id: String,
@@ -49,6 +50,15 @@ pub fn credential_error_code(code: Option<&str>) -> bool {
 }
 
 impl HistoryRecord {
+    pub fn matches_identity(&self, row: &CheckinAccountRow) -> bool {
+        self.target.is_some()
+            && self.target == row.record_target()
+            && row
+                .version
+                .identity
+                .matches_historical_attempt(&self.id, self.recorded_at)
+    }
+
     pub fn needs_credentials(&self) -> bool {
         self.target.is_some()
             && self.status == AttemptStatus::Failed
@@ -57,6 +67,7 @@ impl HistoryRecord {
 
     fn from_record(row: Attempt) -> Self {
         Self {
+            recorded_at: row.at,
             target: row.target,
             id: row.id,
             account_id: row.account_id,

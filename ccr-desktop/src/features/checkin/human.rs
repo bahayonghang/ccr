@@ -162,7 +162,7 @@ impl CheckinView {
         let scope = JobScope::Recover {
             id: target.id.clone(),
             identity: target.identity.clone(),
-            attempt: attempt.clone(),
+            attempt: Box::new(attempt.clone()),
             verified_until: Some(*start + REVIEW_LIMIT),
         };
         let source = review.source.clone();

@@ -22,6 +22,7 @@ pub enum Outcome {
     Pending,
     Credentials,
     Permission(&'static str),
+    IdentityChanged,
     DeviceKey,
     Verification,
     Temporary,
@@ -305,7 +306,7 @@ impl Overview {
                 let since = sites
                     .get(&a.provider_id)
                     .map_or(a.created_at, |p| p.created_at.max(a.created_at));
-                created.insert(a.id.as_str(), since);
+                created.insert(a.id.as_str(), (since, a));
                 if let Some(site) = sites.get(&a.provider_id)
                     && let Some(unit) = quota_unit(a, site)
                 {
@@ -335,10 +336,8 @@ impl Overview {
             rows.into_iter()
                 .filter_map(|r| {
                     let at = r.checked_at.with_timezone(&now.timezone()).naive_local();
-                    if r.checked_at > through
-                        || at.date() < first
-                        || r.checked_at < *created.get(r.account.as_str())?
-                    {
+                    let &(created_at, account) = created.get(r.account.as_str())?;
+                    if r.checked_at > through || at.date() < first || r.checked_at < created_at {
                         return None;
                     }
                     let code = r.error.as_deref();
@@ -350,6 +349,18 @@ impl Overview {
                         if status.day_priority() >= *priority {
                             *priority = status.day_priority();
                             let recovery = Recovery::capture(&r.account, &r.id, r.checked_at, day);
+                            let outcome =
+                                if matches!(outcome, Outcome::Credentials | Outcome::Permission(_))
+                                    && !crate::account_manager::AccountIdentity::capture(
+                                        account,
+                                        sites.get(&account.provider_id).copied(),
+                                    )
+                                    .matches_historical_attempt(&r.id, r.checked_at)
+                                {
+                                    Outcome::IdentityChanged
+                                } else {
+                                    outcome
+                                };
                             current.insert(
                                 r.account.clone(),
                                 CurrentAttempt {
@@ -384,7 +395,7 @@ impl Overview {
         let mut samples = HashMap::new();
         let mut invalid = HashSet::new();
         for (id, rows) in repo::samples(conn, since)? {
-            let Some(start) = created.get(id.as_str()) else {
+            let Some((start, _)) = created.get(id.as_str()) else {
                 continue;
             };
             let Some(rows) = rows else {

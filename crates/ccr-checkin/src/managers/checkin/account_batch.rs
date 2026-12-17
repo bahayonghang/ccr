@@ -64,6 +64,11 @@ impl AccountIdentity {
             .is_some_and(|(nonce, _)| self.attempt_id(nonce, at).as_deref() == Some(id))
     }
 
+    /// Check the attempt digest when present. Legacy IDs still require a matching snapshot.
+    pub fn matches_historical_attempt(&self, id: &str, at: chrono::DateTime<Utc>) -> bool {
+        !id.contains('.') || self.owns_attempt(id, at)
+    }
+
     pub fn capture(account: &CheckinAccount, provider: Option<&CheckinProvider>) -> Self {
         Self(
             serde_json::to_vec(&(

@@ -634,11 +634,12 @@ impl CheckinView {
                             && self.operation.repaired(r, Some(&target.identity)).is_some()))
             })
         {
-            let edit = crate::runtime::checkin::credential_error_code(item.error_code.as_deref())
-                || matches!(
-                    item.balance,
-                    Some(BalanceRefresh::Failed(OperationError::Credentials))
-                );
+            let edit = account.version.identity == target.identity
+                && (crate::runtime::checkin::credential_error_code(item.error_code.as_deref())
+                    || matches!(
+                        item.balance,
+                        Some(BalanceRefresh::Failed(OperationError::Credentials))
+                    ));
             let (prefix, label) = if edit {
                 ("result-edit", text(cx, "Edit credentials", "编辑凭据"))
             } else {

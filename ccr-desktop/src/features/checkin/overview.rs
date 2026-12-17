@@ -132,6 +132,7 @@ fn reason(status: Outcome, cx: &App) -> &'static str {
         Outcome::Already => text(cx, "Already checked in", "当日已签"),
         Outcome::Pending => text(cx, "Pending · no record", "待签到 · 无记录"),
         Outcome::Credentials => text(cx, "Credentials expired", "凭据失效"),
+        Outcome::IdentityChanged => text(cx, "Credentials or site changed", "凭据或站点已变更"),
         Outcome::Permission(code) => {
             status::advice(Some(code), cx).unwrap_or(text(cx, "Permission denied", "权限不足"))
         }
@@ -223,6 +224,7 @@ impl CheckinView {
             };
             let source = key.clone();
             let id = id.clone();
+            let identity = account.version.identity.clone();
             let label = format!("{} · {}", reason(*status, cx), account_label(*i, account));
             let action = if repair {
                 text(cx, "Edit credentials", "编辑凭据")
@@ -234,7 +236,13 @@ impl CheckinView {
                 .accessibility_label(format!("{action} · {label}"))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if repair {
-                        this.open_account_credentials(&id, &source, w, cx);
+                        if this
+                            .rows()
+                            .iter()
+                            .any(|r| r.id == id && r.version.identity == identity)
+                        {
+                            this.open_account_credentials(&id, &source, w, cx);
+                        }
                     } else {
                         this.open_account_detail(&id, &source, cx);
                     }

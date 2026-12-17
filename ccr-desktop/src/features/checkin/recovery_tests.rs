@@ -93,6 +93,147 @@ fn fail(db: &rusqlite::Connection, account: &str, id: &str, code: &str) {
     checkin_repo::insert_record(db, &row).unwrap();
 }
 
+fn deny_credentials(listener: &std::net::TcpListener, user: &str) {
+    use std::io::Write;
+    let mut request = enrollment_tests::request(
+        listener,
+        "GET /api/user/self ",
+        &format!("new-api-user: {user}"),
+    );
+    write!(
+        request,
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn recovery_signed_failure_cannot_open_replaced_credentials_after_reload(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let (listener, db) = job_controls::balance_fixture(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_services(
+        cx,
+        services(&owner, root.path()).with_checkin_loopback_fixture(),
+        1280.,
+        1100.,
+    );
+    let click = |cx: &mut TestAppContext, id: &str| click_control(cx, h, id);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    click(cx, "checkin-all");
+    click(cx, "checkin-entry-confirm");
+    deny_credentials(&listener, "7");
+    wait(cx, h, |w| {
+        w.try_find("result-edit-measured").is_some()
+            && w.try_find("overview-fix-measured").is_some()
+    });
+    let record = checkin_repo::get_today_records(&db, "measured")
+        .unwrap()
+        .remove(0);
+    assert!(record.id.contains('.'));
+    let key = account_control_id(&record.id);
+    click(cx, "checkin-tab-records");
+    wait(cx, h, |w| {
+        w.try_find(format!("checkin-record-repair-{key}")).is_some()
+    });
+    db.execute("UPDATE checkin_accounts SET api_user='8'", [])
+        .unwrap();
+    click(cx, "checkin-read");
+    wait(cx, h, |w| {
+        labels(w).contains("Matching records: 1") && w.try_find("result-edit-measured").is_none()
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find(format!("checkin-record-repair-{key}")).is_none());
+    })
+    .unwrap();
+    click(cx, "checkin-tab-overview");
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("overview-fix-measured").is_none());
+        assert!(w.try_find("result-edit-measured").is_none());
+        assert!(w.try_find("overview-retry-measured").is_none());
+        w.remove_window()
+    })
+    .unwrap();
+    assert!(listener.accept().is_err());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn recovery_keeps_two_repairs_and_retires_each_when_its_attempt_changes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let (listener, db) = job_controls::balance_fixture(root.path());
+    let mut peer = checkin_repo::get_account_by_id(&db, "measured")
+        .unwrap()
+        .unwrap();
+    peer.id = "peer".into();
+    peer.api_user = "8".into();
+    checkin_repo::insert_account(&db, &peer).unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let svc = services(&owner, root.path()).with_checkin_loopback_fixture();
+    let h = open_services(cx, svc.clone(), 1280., 1200.);
+    let click = |cx: &mut TestAppContext, id: &str| click_control(cx, h, id);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-all").is_some());
+    click(cx, "checkin-all");
+    click(cx, "checkin-entry-confirm");
+    deny_credentials(&listener, "7");
+    deny_credentials(&listener, "8");
+    for id in ["measured", "peer"] {
+        wait(cx, h, |w| w.try_find(format!("result-edit-{id}")).is_some());
+        click(cx, &format!("result-edit-{id}"));
+        wait(cx, h, |w| {
+            w.try_find("checkin-save").is_some()
+                && w.try_find("checkin-credential-loading").is_none()
+        });
+        cx.update_window(h, |_, w, cx| {
+            w.click("checkin-input-3", cx);
+            w.press("ctrl-a", cx);
+            w.input("replacement-secret", cx);
+            w.click("checkin-save", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| {
+            w.try_find(format!("result-retry-{id}")).is_some()
+        });
+    }
+    cx.update_window(h, |_, w, _| {
+        for id in ["measured", "peer"] {
+            assert!(w.try_find(format!("overview-retry-{id}")).is_some());
+            assert!(w.try_find(format!("result-retry-{id}")).is_some());
+        }
+    })
+    .unwrap();
+    fail(&db, "measured", "newer", "cookie_expired");
+    click(cx, "checkin-read");
+    wait(cx, h, |w| {
+        w.try_find("overview-retry-peer").is_some()
+            && w.try_find("overview-retry-measured").is_none()
+    });
+    db.execute("DELETE FROM checkin_records WHERE id='newer'", [])
+        .unwrap();
+    click(cx, "checkin-read");
+    wait(cx, h, |w| w.try_find("overview-retry-peer").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("overview-retry-measured").is_none());
+        w.remove_window()
+    })
+    .unwrap();
+    assert!(listener.accept().is_err());
+    owner.shutdown();
+}
+
 #[gpui_kit::test]
 fn recovery_history_does_not_retarget_an_editor_after_the_site_changes(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -385,7 +526,7 @@ fn recovery_batch_repairs_one_credential_and_keeps_the_original_attempt(cx: &mut
     cx.update_window(h, |_, w, cx| {
         w.simulate_next_frame(cx);
         w.render_frame(cx);
-        assert_eq!(w.find("result-edit-measured").focused(), Some(true));
+        assert_eq!(w.find("result-retry-measured").focused(), Some(true));
     })
     .unwrap();
     click(cx, "result-retry-measured");

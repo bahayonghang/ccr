@@ -491,7 +491,10 @@ impl CheckinView {
         if let Some(target) = &row.target {
             let mut actions = div().flex().flex_wrap().gap(px(8.));
             for repair in [false, true] {
-                if repair && !row.needs_credentials() {
+                if repair
+                    && (!row.needs_credentials()
+                        || !self.rows().iter().any(|a| row.matches_identity(a)))
+                {
                     continue;
                 }
                 let target = target.clone();

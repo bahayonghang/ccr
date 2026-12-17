@@ -182,6 +182,21 @@ impl CheckinView {
         self.focus_control("back");
     }
 
+    pub(super) fn focus_repaired_attempt(&mut self) {
+        if let Some(origin) = &mut self.navigation.editor {
+            for (source, retry) in [
+                ("result-edit-", "result-retry-"),
+                ("overview-fix-", "overview-retry-"),
+                ("checkin-record-repair-", "checkin-record-retry-"),
+            ] {
+                if let Some(key) = origin.control.strip_prefix(source) {
+                    origin.control = format!("{retry}{key}");
+                    break;
+                }
+            }
+        }
+    }
+
     pub(super) fn close_editor(&mut self) {
         self.admission_error = None;
         self.editor = None;

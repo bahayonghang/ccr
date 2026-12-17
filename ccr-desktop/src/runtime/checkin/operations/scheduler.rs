@@ -107,11 +107,36 @@ impl Services {
             .dispatched
             .lock()
             .map_err(|_| CheckinError::Storage)?;
+        let previous = self.checkin_operation_state();
         let mut snapshot = read_source_at(&self.source, self.checkin_now())?;
         if let CheckinSnapshot::Accounts(data) = &mut snapshot
             && let Some(plan) = data.schedule.as_mut()
         {
             Arc::make_mut(plan).apply_history(&mut dispatched);
+        }
+        drop(dispatched);
+        if !previous.busy && !previous.repaired.is_empty() {
+            let owner = &self.checkin_operations;
+            let mut state = owner.state.lock().map_err(|_| CheckinError::Storage)?;
+            // 仅在读取期间无写入时清理。旧快照不能撤销刚保存的其他账户的修复。
+            if !state.busy
+                && state.foreground_revision == previous.foreground_revision
+                && state.background_revision == previous.background_revision
+            {
+                let rows = match &snapshot {
+                    CheckinSnapshot::Accounts(data) => data.accounts.as_slice(),
+                    CheckinSnapshot::NoDatabase => &[],
+                };
+                let current: std::collections::HashSet<_> = rows
+                    .iter()
+                    .filter(|row| state.repaired(row, None).is_some())
+                    .map(|row| &row.id)
+                    .collect();
+                if current.len() != state.repaired.len() {
+                    state.repaired.retain(|id, _| current.contains(id));
+                    owner.updates.send_replace(Arc::new(state.clone()));
+                }
+            }
         }
         Ok(snapshot)
     }

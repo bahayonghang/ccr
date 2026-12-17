@@ -323,6 +323,14 @@ impl CheckinView {
                                     Some(Ok(Outcome::Saved | Outcome::Deleted))
                                 )
                             {
+                                if this
+                                    .editor
+                                    .as_ref()
+                                    .and_then(|editor| editor.initial_account.as_ref())
+                                    .is_some_and(|row| state.repaired_from(row))
+                                {
+                                    this.focus_repaired_attempt();
+                                }
                                 this.close_editor();
                             }
                         }

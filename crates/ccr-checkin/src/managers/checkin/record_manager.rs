@@ -156,7 +156,7 @@ impl Recovery {
 
     fn original(&self, identity: &AccountIdentity) -> bool {
         // 旧流水没有身份摘要，仍须匹配原先选中的账户版本、流水与业务日。
-        !self.record.contains('.') || identity.owns_attempt(&self.record, self.at)
+        identity.matches_historical_attempt(&self.record, self.at)
     }
 
     /// Bind a credential failure to the exact replacement saved by its editor.

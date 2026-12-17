@@ -162,7 +162,7 @@ pub struct ManagementSnapshot {
 }
 #[derive(Clone, Default)]
 pub struct OperationState {
-    repaired: Option<CredentialRepair>,
+    repaired: std::collections::HashMap<String, CredentialRepair>,
     pub inbox_error: bool,
     observations: std::collections::HashMap<String, (EnrollmentTarget, ProviderCapabilities)>,
     pub busy: bool,
@@ -186,17 +186,34 @@ struct CredentialRepair {
     before: AccountIdentity,
 }
 
+impl CredentialRepair {
+    fn current(&self, row: &CheckinAccountRow) -> bool {
+        row.recovery
+            .as_ref()
+            .is_some_and(|attempt| attempt.same_attempt(&self.attempt))
+            && self.attempt.permits(&row.version.identity)
+    }
+}
+
 impl OperationState {
+    pub fn repaired_from(&self, row: &CheckinAccountRow) -> bool {
+        self.repaired.get(&row.id).is_some_and(|repair| {
+            repair.before == row.version.identity
+                && row
+                    .recovery
+                    .as_ref()
+                    .is_some_and(|r| r.same_attempt(&repair.attempt))
+        })
+    }
+
     pub fn repaired(
         &self,
         row: &CheckinAccountRow,
         before: Option<&AccountIdentity>,
     ) -> Option<&ccr_checkin::record_manager::Recovery> {
-        let repair = self.repaired.as_ref()?;
-        (row.recovery.as_ref()?.same_attempt(&repair.attempt)
-            && before.is_none_or(|source| source == &repair.before)
-            && repair.attempt.permits(&row.version.identity))
-        .then_some(&repair.attempt)
+        let repair = self.repaired.get(&row.id)?;
+        (repair.current(row) && before.is_none_or(|source| source == &repair.before))
+            .then_some(&repair.attempt)
     }
 
     fn store_job(&mut self, report: JobReport) {
@@ -1162,12 +1179,14 @@ async fn execute(
                     .await
                     .map_err(service_error)?;
             }
+            let id = review.initial.id.clone();
             if let Some(repair) = update_account(storage, request, *review)? {
                 owner
                     .state
                     .lock()
                     .map_err(|_| OperationError::Storage)?
-                    .repaired = Some(repair);
+                    .repaired
+                    .insert(id, repair);
             }
             Outcome::Saved
         }

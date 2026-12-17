@@ -23,6 +23,11 @@ impl CheckinView {
             .rows()
             .iter()
             .find(|row| row.id == target.account)
+            .filter(|row| {
+                !repair
+                    || matches!(&self.history.records, Some((_, Ok(Some(page))))
+                    if page.rows.iter().any(|r| r.id == record && r.matches_identity(row)))
+            })
             .map(|row| row.version.identity.clone());
         self.history.navigation = None;
         self.history.navigation_failed = false;
