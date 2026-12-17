@@ -217,6 +217,65 @@ fn switching_provider_discards_session_cookie_json_and_api_user(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn enrollment_waits_for_a_verified_snapshot_before_reporting_changes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("checkin.db");
+    let held = root.path().join("held.db");
+    drop(configured(
+        root.path(),
+        &CheckinProvider::new("Renamed".into(), "https://anyrouter.top".into()),
+    ));
+    let h = open_size(cx, &owner, root.path(), 960., 640.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("catalog-action-builtin-anyrouter", cx);
+        w.render_frame(cx);
+        assert_ne!(w.find("checkin-save").disabled(), Some(true));
+        std::fs::rename(&path, &held).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        w.click("checkin-read", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-status").is_some());
+        assert_eq!(w.find("checkin-save").disabled(), Some(true));
+        assert!(!labels(w).contains("Review the targets again"));
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-status")
+            .is_some_and(|n| n.label().is_some_and(|l| l.contains("could not be read")))
+    });
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&held, &path).unwrap();
+    cx.update_window(h, |_, w, cx| {
+        assert_eq!(w.find("checkin-save").disabled(), Some(true));
+        assert!(!labels(w).contains("Review the targets again"));
+        w.click("checkin-read", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-status").is_none());
+    cx.update_window(h, |_, w, _| {
+        assert_ne!(w.find("checkin-save").disabled(), Some(true));
+        assert!(
+            w.find("checkin-enrollment-target")
+                .label()
+                .unwrap()
+                .contains("https://anyrouter.top")
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(!root.path().join("checkin-crypto").exists());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn stale_enrollment_cannot_bind_a_cookie_to_a_replaced_address(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap();

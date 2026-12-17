@@ -553,8 +553,10 @@ impl CheckinView {
             } else {
                 None
             };
-            let stale = matches!(editor.kind, EditorKind::AddAccount(_)) && enrollment.is_none();
-            let locked = self.operation.busy || editor.credentials.loading || stale;
+            let adding_account = matches!(editor.kind, EditorKind::AddAccount(_));
+            let locked = self.operation.busy
+                || editor.credentials.loading
+                || (adding_account && enrollment.is_none());
             let provider = matches!(editor.kind, EditorKind::Provider(_));
             let labels = if provider {
                 vec![
@@ -584,7 +586,7 @@ impl CheckinView {
                 .rounded(px(theme::INPUT_RADIUS))
                 .p(px(theme::CONTROL_GAP))
                 .child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
-            if matches!(editor.kind, EditorKind::AddAccount(_)) {
+            if adding_account && self.snapshot.is_some() {
                 let label = enrollment
                     .map(|p| p.address_label(cx))
                     .unwrap_or_else(|| error(cx, OperationError::TargetsChanged).to_owned());
@@ -693,7 +695,7 @@ impl CheckinView {
                                         *field =
                                             cx.new(|cx| InputState::new(window, cx).masked(true));
                                     }
-                                    let index = if editor.credentials.advanced { 1 } else { 3 };
+                                    let index = editor.credentials.cookie_field_index();
                                     window
                                         .focus(&editor.fields[index].read(cx).focus_handle(cx), cx);
                                     cx.notify();

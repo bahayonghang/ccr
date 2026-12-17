@@ -12,12 +12,18 @@ pub(super) struct CredentialRead {
     task: Option<Task<()>>,
 }
 
+impl CredentialRead {
+    pub(super) fn cookie_field_index(&self) -> usize {
+        if self.advanced { 1 } else { 3 }
+    }
+}
+
 impl operations::Editor {
     pub(super) fn cookie_patch(
         &self,
         cx: &App,
     ) -> Result<Option<ccr_core::Secret>, crate::runtime::checkin::OperationError> {
-        let value = self.fields[if self.credentials.advanced { 1 } else { 3 }]
+        let value = self.fields[self.credentials.cookie_field_index()]
             .read(cx)
             .value();
         if value.is_empty() {
