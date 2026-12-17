@@ -1,6 +1,163 @@
 use super::*;
 
 #[gpui_kit::test]
+fn detail_keeps_the_full_name_and_deletes_only_the_current_account(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let name = "Account with a long readable name ".repeat(8) + "final word";
+    db.execute(
+        "UPDATE checkin_accounts SET name=?1 WHERE id='measured'",
+        [&name],
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 960., 640.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    click_control(cx, h, "checkin-pick-unmeasured");
+    click_control(cx, h, "checkin-account-1");
+    wait_ui(cx, h, |w| w.try_find("checkin-calendar-summary").is_some());
+    cx.update_window(h, |_, w, _| {
+        let detail = w.find("checkin-detail");
+        assert!(detail.label().unwrap().contains(&name));
+        assert!(detail.label().unwrap().contains("Stale"));
+        assert!(
+            w.find("checkin-danger")
+                .label()
+                .unwrap()
+                .contains("balance history")
+        );
+        assert!(!labels(w).contains("checkin-secret-sentinel"));
+    })
+    .unwrap();
+    click_control(cx, h, "checkin-detail-delete");
+    cx.update_window(h, |_, w, _| {
+        let confirm = w.find("checkin-confirmation");
+        assert!(confirm.label().unwrap().contains("final word"));
+        assert!(!confirm.label().unwrap().contains("Unmeasured"));
+    })
+    .unwrap();
+    click_control(cx, h, "checkin-cancel-delete");
+    assert!(!root.path().join("checkin-crypto").exists());
+    click_control(cx, h, "checkin-detail-delete");
+    click_control(cx, h, "checkin-confirm-delete");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-tools-result").is_some() && w.try_find("checkin-account-0").is_some()
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("checkin-detail").is_none());
+        assert!(w.try_find("checkin-calendar-summary").is_none());
+        assert!(
+            w.find("checkin-account-0")
+                .label()
+                .unwrap()
+                .contains("Unmeasured")
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    let remaining = checkin_repo::get_all_accounts(&db).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, "unmeasured");
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn detail_shows_daily_outcomes_verified_reward_points_and_keyboard_values(cx: &mut TestAppContext) {
+    use chrono::{Datelike, Local, Months, TimeZone};
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let date = Local::now()
+        .date_naive()
+        .with_day(1)
+        .unwrap()
+        .checked_sub_months(Months::new(1))
+        .unwrap();
+    let noon = Local
+        .from_local_datetime(&date.and_hms_opt(12, 0, 0).unwrap())
+        .single()
+        .unwrap();
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "INSERT INTO checkin_records(id,account_id,status,reward,checked_in_at) VALUES
+          ('a','measured','failed',NULL,?1),
+          ('b','measured','success','0 USD',?1),
+          ('c','measured','already_checked_in','999 USD',?1),
+          ('d','measured','success','2 EUR',?2)",
+        (
+            noon.to_rfc3339(),
+            (noon + chrono::Duration::days(1)).to_rfc3339(),
+        ),
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 960., 640.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    click_control(cx, h, "checkin-account-1");
+    click_control(cx, h, "checkin-month-prev");
+    wait_ui(cx, h, |w| {
+        w.try_find(format!("checkin-calendar-{date}")).is_some()
+    });
+    click_control(cx, h, &format!("checkin-calendar-{date}"));
+    cx.update_window(h, |_, w, _| {
+        let day = w.find("checkin-selected-day");
+        let value = day.label().unwrap();
+        assert!(
+            value.contains("Failed")
+                && value.contains("Already checked in")
+                && value.contains("Reward 0 USD"),
+            "{value}"
+        );
+        assert!(value.contains("Stale") && !value.contains("999 USD"));
+        assert_eq!(
+            w.find(format!("checkin-reward-point-USD-{date}")).label(),
+            Some(value)
+        );
+        let second = date.succ_opt().unwrap();
+        assert!(
+            w.try_find(format!("checkin-reward-point-EUR-{second}"))
+                .is_some()
+        );
+        assert!(
+            w.try_find(format!("checkin-reward-point-USD-{second}"))
+                .is_none()
+        );
+        assert!(!labels(w).contains("checkin-secret-sentinel"));
+    })
+    .unwrap();
+    click_control(cx, h, "checkin-history-values");
+    cx.update_window(h, |_, w, cx| {
+        assert_eq!(
+            w.find(format!("checkin-trend-day-{date}")).focused(),
+            Some(true)
+        );
+        w.press("tab", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(format!("checkin-trend-day-{}", date.succ_opt().unwrap()))
+                .focused(),
+            Some(true)
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(!root.path().join("checkin-crypto").exists());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn record_filters_reject_reused_ids_when_paging_or_changing_dates(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     for (field, option) in [("account", 2), ("provider", 1)] {

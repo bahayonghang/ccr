@@ -26,6 +26,7 @@ pub(super) struct HistoryUi {
     days_field: Entity<InputState>,
     selected_day: Option<NaiveDate>,
     show_values: bool,
+    daily_focus: Vec<FocusHandle>,
     pub(super) show_samples: bool,
     generation: u64,
     active: Option<HistoryQuery>,
@@ -86,6 +87,7 @@ impl HistoryUi {
             days_field: cx.new(|cx| InputState::new(window, cx)),
             selected_day: None,
             show_values: false,
+            daily_focus: Vec::new(),
             show_samples: false,
             generation: 0,
             active: None,
@@ -142,6 +144,13 @@ impl HistoryUi {
     pub(super) fn waiting_for_records(&self) -> bool {
         !self.invalid_dates && self.records.as_ref().is_none_or(|(q, _)| q != &self.filter)
     }
+
+    pub(super) fn reset_detail(&mut self) {
+        self.detail = None;
+        self.selected_day = None;
+        self.daily_focus.clear();
+        self.range_editor = false;
+    }
 }
 
 impl CheckinView {
@@ -181,6 +190,10 @@ impl CheckinView {
             month: self.history.month,
             trend_days: self.history.trend_days,
         })
+    }
+
+    pub(super) fn detail_replaced(&self) -> bool {
+        matches!(&self.history.detail, Some((q, Ok(None))) if Some(q) == self.current_detail_query().as_ref())
     }
 
     pub(super) fn read_visible_history(&mut self, cx: &mut Context<Self>) {
@@ -277,6 +290,12 @@ impl CheckinView {
                 ));
             }
             HistoryQuery::Account { .. } => {
+                self.history.daily_focus.clear();
+                if let Ok(HistoryResult::Account(Some(history))) = &result {
+                    self.history
+                        .daily_focus
+                        .resize_with(history.days.len(), || cx.focus_handle().tab_stop(true));
+                }
                 self.history.detail = Some((
                     query,
                     result.and_then(|v| match v {

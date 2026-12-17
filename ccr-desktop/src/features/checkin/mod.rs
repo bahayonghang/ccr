@@ -386,7 +386,7 @@ fn numbers_line(cx: &App, numbers: &StoredNumbers) -> String {
     }
 }
 
-fn detail_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
+fn identity_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
     let mut lines = vec![account.name.clone()];
     lines.push(format!(
         "ID · {}",
@@ -398,7 +398,8 @@ fn detail_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
         (text(cx, "Tags", "标签"), account.profile.tags.join(", ")),
     ] {
         if !value.is_empty() {
-            lines.push(format!("{label} · {value}"));
+            let safe = ccr_checkin::services::checkin_service::redact_provider_feedback(&value);
+            lines.push(format!("{label} · {safe}"));
         }
     }
     lines.push(match account.provider_name.as_deref() {
@@ -434,15 +435,6 @@ fn detail_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
         )
         .to_string(),
     });
-    lines.extend(balance_lines(cx, &account.balance));
-    lines.push(
-        text(
-            cx,
-            "Reading this page does not contact the provider. Use the actions to check in or refresh balance.",
-            "读取此页不会联系提供商。使用操作按钮执行签到或刷新余额。",
-        )
-        .to_string(),
-    );
     lines
 }
 
