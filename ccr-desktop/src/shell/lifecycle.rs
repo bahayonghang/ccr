@@ -223,6 +223,14 @@ impl Shell {
         self.close_guard.request(window, cx);
     }
 
+    pub(super) fn activate_notification(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lifecycle.hidden {
+            self.tray_event(Event::Restore, window, cx);
+        } else {
+            window.activate_window();
+        }
+    }
+
     fn tray_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         // 图标重建失败后，隐藏窗口仍需响应恢复提示和丢失监视器。
         if self.preferences_closing || (!self.lifecycle.hidden && !self.lifecycle.hide_on_close()) {
