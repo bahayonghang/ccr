@@ -6,6 +6,68 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod schedule_tests;
 
 #[test]
+fn checkin_notifications_rechecking_the_same_submission_keeps_receipts_but_never_realerts() {
+    use ccr_checkin::notifications::{Message, ResultKind, Settings};
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeOwner::new().unwrap();
+    let network = tokio::runtime::Runtime::new().unwrap();
+    let session =
+        || Services::new(runtime.handle(), source(root.path())).with_checkin_loopback_fixture();
+    let services = session();
+    let mut calls = queued_sites(&services, &network, 1, 1);
+    let prefs = Settings {
+        system: true,
+        exceptions: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        run(
+            &services,
+            Operation::Notifications(Settings::default(), prefs),
+            10
+        )
+        .result,
+        Some(Ok(Outcome::Saved))
+    );
+    for n in 0..3 {
+        let current = session();
+        let mut sent = current.subscribe_notifications();
+        let job = plan(&current, JobAction::Checkin, JobScope::AllEnabled);
+        current
+            .start_checkin(key(20 + n), Operation::Job(job))
+            .unwrap();
+        network.block_on(async {
+            let (_, method, probe) = request(&mut calls).await;
+            assert!(method.starts_with("GET "));
+            reply(probe, r#"{"success":true,"data":{"id":1}}"#).await;
+            if n == 0 {
+                let (_, method, post) = request(&mut calls).await;
+                assert!(method.starts_with("POST "));
+                reply(post, r#"{"unexpected":"unknown result"}"#).await;
+            }
+            assert_eq!(terminal(&current).await.counts().pending, 1);
+        });
+        if n == 0 {
+            assert_eq!(sent.try_recv().unwrap().message, Message::Unconfirmed);
+        }
+        assert!(
+            sent.try_recv().is_err(),
+            "duplicate alert at verification {n}"
+        );
+        assert!(calls.try_recv().is_err());
+    }
+    let inbox = data(&session()).inbox.unwrap();
+    assert_eq!(inbox.events.len(), 3);
+    assert!(
+        inbox
+            .events
+            .iter()
+            .all(|e| e.items[0].result == ResultKind::Unconfirmed)
+    );
+    runtime.shutdown();
+}
+
+#[test]
 fn checkin_notifications_midnight_closes_the_prior_local_day_once_across_restart() {
     use ccr_checkin::notifications::{Kind, Message, Settings};
     use chrono::{Local, TimeZone};
@@ -579,6 +641,7 @@ impl Services {
             action: JobAction::Checkin,
             stop: Default::default(),
             items: vec![Arc::new(JobItem {
+                submitted_here: true,
                 balance: None,
                 reward: None,
                 target: job.targets.remove(0),

@@ -160,6 +160,7 @@ pub enum BalanceRefresh {
 
 #[derive(Clone, Debug)]
 pub struct JobItem {
+    pub(super) submitted_here: bool,
     pub balance: Option<BalanceRefresh>,
     pub reward: Option<String>,
     pub target: JobTarget,
@@ -297,6 +298,7 @@ pub(super) async fn run_job(
             .into_iter()
             .map(|target| {
                 Arc::new(JobItem {
+                    submitted_here: false,
                     balance: None,
                     reward: None,
                     target,
@@ -537,7 +539,11 @@ impl JobRunner<'_> {
                             .checkin_controlled(
                                 &item.target.id,
                                 || !stop.is_cancelled(),
-                                submitted,
+                                || {
+                                    // 只有本次获得持久提交占位，才可能产生新的待确认提醒。
+                                    item.submitted_here = true;
+                                    submitted();
+                                },
                                 identity,
                             )
                             .await

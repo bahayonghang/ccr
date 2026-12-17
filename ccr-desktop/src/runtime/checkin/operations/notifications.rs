@@ -65,6 +65,9 @@ pub(super) fn record(
                         == Some(ccr_checkin::record_manager::AccountDay::PendingConfirmation)
                         || item.admission_error == Some(OperationError::PendingConfirmation) =>
                 {
+                    if !item.submitted_here {
+                        return Ok(Item::pending_verification(&item.target.identity));
+                    }
                     ResultKind::Unconfirmed
                 }
                 JobStatus::Checked(CheckinStatus::Failed) | JobStatus::Failed => ResultKind::Failed,

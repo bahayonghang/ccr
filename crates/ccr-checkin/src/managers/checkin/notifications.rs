@@ -180,6 +180,8 @@ pub enum ResultKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     account: Option<String>,
+    #[serde(skip)]
+    rechecked: bool,
     pub result: ResultKind,
     pub balance_failed: bool,
     pub low_since: Option<DateTime<Utc>>,
@@ -189,9 +191,18 @@ impl Item {
     pub fn new(identity: &AccountIdentity, result: ResultKind, balance_failed: bool) -> Self {
         Self {
             account: identity.balance_binding(),
+            rechecked: false,
             result,
             balance_failed,
             low_since: None,
+        }
+    }
+
+    /// Record a read-only verification without reporting a new submission.
+    pub fn pending_verification(identity: &AccountIdentity) -> Self {
+        Self {
+            rechecked: true,
+            ..Self::new(identity, ResultKind::Unconfirmed, false)
         }
     }
 
@@ -301,7 +312,11 @@ impl Event {
             .iter()
             .any(|item| item.result == ResultKind::Unconfirmed)
         {
-            return prefs.exceptions.then_some(Message::Unconfirmed);
+            let newly_pending = self
+                .items
+                .iter()
+                .any(|item| item.result == ResultKind::Unconfirmed && !item.rechecked);
+            return (prefs.exceptions && newly_pending).then_some(Message::Unconfirmed);
         }
         (self.kind != Kind::Periodic
             && self
