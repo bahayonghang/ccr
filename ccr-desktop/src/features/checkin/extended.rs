@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 pub(super) struct ExtendedUi {
     accounts: BTreeSet<String>,
-    provider: Option<String>,
+    provider: Option<crate::runtime::checkin::EnrollmentTarget>,
     path: Entity<InputState>,
     _path_changed: Subscription,
     preview: PreviewRead,
@@ -34,6 +34,19 @@ struct PreviewRead {
 }
 
 impl CheckinView {
+    pub(super) fn open_provider_verification(
+        &mut self,
+        target: crate::runtime::checkin::EnrollmentTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_extended(window, cx);
+        if let Some(editor) = &mut self.extended {
+            editor.provider = Some(target);
+        }
+        self.scroll.set_offset(Default::default());
+    }
+
     pub(super) fn open_extended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = cx.new(|cx| InputState::new(window, cx));
         let path_changed =
@@ -122,9 +135,19 @@ impl CheckinView {
         if self.tab != CheckinTab::Transfer {
             root = root.child(semantics::ghost_button(
                 Button::new("checkin-tools-close")
-                    .label(text(cx, "Back to accounts", "返回账户"))
+                    .label(if self.tab == CheckinTab::Providers {
+                        text(cx, "Back to providers", "返回提供商")
+                    } else {
+                        text(cx, "Back to accounts", "返回账户")
+                    })
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_tab(CheckinTab::Accounts, window, cx)
+                        if this.tab == CheckinTab::Providers {
+                            this.extended = None;
+                            this.close_editor();
+                            cx.notify();
+                        } else {
+                            this.switch_tab(CheckinTab::Accounts, window, cx);
+                        }
                     })),
                 blocked,
                 false,
@@ -147,8 +170,10 @@ impl CheckinView {
                 .into_any_element();
         }
         if let Some(snapshot) = self.data() {
-            root = root.children(self.render_batch_accounts(snapshot, cx));
-            root = root.children(self.render_selected_account_links(cx));
+            if self.tab != CheckinTab::Providers {
+                root = root.children(self.render_batch_accounts(snapshot, cx));
+                root = root.children(self.render_selected_account_links(cx));
+            }
             root = root.children(self.render_waf_controls(snapshot, cx));
         }
         root = root.child(self.render_inspection(cx));
@@ -198,10 +223,15 @@ impl CheckinView {
                 "Import and skip conflicts? A verified database backup is saved first.",
                 "导入并跳过冲突？提交前将保存经验证的数据库备份。",
             ),
+            Some(ExtendedCommand::WafDelete(_)) => text(
+                cx,
+                "Clear both WAF and Cloudflare caches for the selected site?",
+                "清除此站点的 WAF 和 Cloudflare 验证缓存？",
+            ),
             _ => text(
                 cx,
-                "Update cached WAF cookies for this provider?",
-                "更新此提供商缓存的 WAF Cookies？",
+                "Update the selected site's verification cookies?",
+                "更新此站点的验证 Cookie？",
             ),
         };
         children.push(
@@ -483,19 +513,21 @@ impl CheckinView {
         let provider = editor.provider.clone();
         children.push((text(cx, "WAF cookies", "WAF Cookies")).into_any_element());
         for (index, item) in snapshot.providers.iter().enumerate() {
-            let id = item.id.clone();
+            let id = item.target.clone();
             children.push(
                 (semantics::button(
                     Button::new(SharedString::from(format!("checkin-waf-provider-{index}")))
-                        .label(item.name.clone())
+                        .label(item.address_label(cx))
                         .selected(provider.as_ref() == Some(&id))
                         .ghost()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(editor) = &mut this.extended {
                                 editor.provider = Some(id.clone());
-                                editor
-                                    .cookies
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                if this.tab == CheckinTab::Providers {
+                                    editor.accounts.clear();
+                                }
+                                editor.cookies =
+                                    cx.new(|cx| InputState::new(window, cx).masked(true));
                             }
                             cx.notify();
                         })),
@@ -526,7 +558,11 @@ impl CheckinView {
             for item in &snapshot.providers {
                 let status = |cached| {
                     if cached {
-                        text(cx, "Cached", "已缓存")
+                        text(
+                            cx,
+                            "Unexpired cache · not validated",
+                            "缓存未过期，尚未校验",
+                        )
                     } else {
                         text(cx, "Missing or expired", "缺失或过期")
                     }
@@ -551,7 +587,28 @@ impl CheckinView {
                 );
             }
         }
-        children.push((text(cx,"Paste a cookie JSON object from your trusted browser. Saved cookie values are never shown here. Embedded browser verification is unavailable.","粘贴可信浏览器中的 Cookie JSON 对象。此处不显示已保存的 Cookie 值，尚无内嵌浏览器验证能力。")).into_any_element());
+        let site = provider
+            .as_ref()
+            .and_then(|id| snapshot.providers.iter().find(|p| p.target == *id));
+        if let Some(site) = site {
+            let names = if site.waf_cookie_names.is_empty() {
+                "cf_clearance".to_owned()
+            } else {
+                site.waf_cookie_names.join(", ")
+            };
+            children.push(
+                format!(
+                    "{} · {} · {names}",
+                    site.address_label(cx),
+                    text(
+                        cx,
+                        "Challenge cookie JSON only. Exclude session credentials",
+                        "仅填写验证 Cookie JSON，请勿填写会话凭据"
+                    )
+                )
+                .into_any_element(),
+            );
+        }
         children.push(
             (Input::new(&cookies)
                 .id("checkin-waf-cookies")
@@ -559,7 +616,7 @@ impl CheckinView {
                 .disabled(blocked))
             .into_any_element(),
         );
-        if let Some(id) = provider {
+        if let Some(id) = provider.filter(|p| p.available() && site.is_some()) {
             let delete = id.clone();
             children.push(
                 (div()
@@ -567,7 +624,7 @@ impl CheckinView {
                     .gap(px(theme::CONTROL_GAP))
                     .child(semantics::button(
                         Button::new("checkin-waf-save")
-                            .label(text(cx, "Save WAF cookies", "保存 WAF Cookies"))
+                            .label(text(cx, "Save verification cookies", "保存验证 Cookie"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(editor) = &this.extended {
                                     let value = ccr_core::Secret::new(
@@ -588,7 +645,7 @@ impl CheckinView {
                     ))
                     .child(semantics::button(
                         Button::new("checkin-waf-delete")
-                            .label(text(cx, "Clear WAF cookies", "清除 WAF Cookies"))
+                            .label(text(cx, "Clear verification caches", "清除验证缓存"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.propose_extended(
                                     ExtendedCommand::WafDelete(delete.clone()),
@@ -603,6 +660,36 @@ impl CheckinView {
             );
         }
 
+        if self.tab == CheckinTab::Providers
+            && let Some(site) = site
+        {
+            let mut accounts = div().flex().flex_wrap().gap(px(theme::CONTROL_GAP));
+            for (index, account) in snapshot
+                .accounts
+                .iter()
+                .filter(|a| a.provider_id == site.id)
+                .enumerate()
+            {
+                let id = account.id.clone();
+                accounts = accounts.child(semantics::button(
+                    Button::new(format!("checkin-verification-account-{index}"))
+                        .label(account.name.clone())
+                        .selected(editor.accounts.contains(&id))
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(editor) = &mut this.extended {
+                                editor.accounts.clear();
+                                editor.accounts.insert(id.clone());
+                                cx.notify();
+                            }
+                        })),
+                    blocked,
+                    false,
+                    cx,
+                ));
+            }
+            children.push(accounts.into_any_element());
+        }
         children
     }
 
@@ -865,10 +952,23 @@ impl CheckinView {
                     }
                 }
                 ExtendedReport::Deleted { .. } => {}
-                ExtendedReport::WafSaved => {
-                    children.push(
-                        (text(cx, "WAF cache updated.", "WAF 缓存已更新。")).into_any_element(),
-                    );
+                ExtendedReport::WafSaved(target) => {
+                    if self
+                        .extended
+                        .as_ref()
+                        .and_then(|editor| editor.provider.as_ref())
+                        != Some(target)
+                        || !self
+                            .data()
+                            .is_some_and(|data| data.providers.iter().any(|p| &p.target == target))
+                    {
+                        return children;
+                    }
+                    children.push(super::operations::feedback(
+                        "checkin-waf-updated",
+                        text(cx, "WAF cache updated.", "WAF 缓存已更新。"),
+                        true,
+                    ));
                 }
                 ExtendedReport::Exported { stats } => {
                     if self.tab == CheckinTab::Transfer {
@@ -917,24 +1017,22 @@ impl CheckinView {
                         children.push(transfer_status("checkin-import-receipt", summary));
                     }
                 }
-                ExtendedReport::CdkSaved { .. } => {
+                ExtendedReport::CdkSaved { account, target } => {
+                    if !self.report_matches(account, target) {
+                        return children;
+                    }
                     children.push(
                         (text(cx, "CDK credentials saved.", "CDK 凭据已保存。")).into_any_element(),
                     );
                 }
-                ExtendedReport::Recharged { success, .. } => {
-                    children.push(
-                        (if *success {
-                            text(cx, "Recharge succeeded.", "充值成功。")
-                        } else {
-                            text(
-                                cx,
-                                "Recharge failed. Check provider access and credentials.",
-                                "充值失败，请检查提供商访问与凭据。",
-                            )
-                        })
-                        .into_any_element(),
-                    );
+                ExtendedReport::Recharged {
+                    success,
+                    account,
+                    target,
+                } => {
+                    if self.report_matches(account, target) {
+                        children.push(Self::redemption_feedback(*success, cx));
+                    }
                 }
             }
         }

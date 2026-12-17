@@ -7,7 +7,6 @@ use crate::models::checkin::{
     CheckinProvider, CreateProviderRequest, ProvidersResponse, UpdateProviderRequest,
 };
 use ccr_db::database::{self, repositories::checkin_repo};
-use chrono::Utc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
@@ -19,8 +18,12 @@ pub enum ProviderError {
     Database(#[from] DbError),
     #[error(transparent)]
     Compatibility(#[from] database::checkin_compat::CompatibilityError),
-    #[error("Cannot delete provider with associated accounts: {0}")]
+    #[error("Remove associated accounts before deleting or changing a provider endpoint: {0}")]
     HasAccounts(String),
+    #[error("Invalid provider configuration")]
+    Invalid,
+    #[error("Provider changed since review")]
+    Changed,
 }
 
 pub type Result<T> = std::result::Result<T, ProviderError>;
@@ -29,6 +32,21 @@ impl From<rusqlite::Error> for ProviderError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Database(error.into())
     }
+}
+
+fn conflicts(row: &CheckinProvider, proposed: &CheckinProvider) -> bool {
+    use super::builtin_providers::{CatalogBinding, normalized_base_url};
+    let address = normalized_base_url(&proposed.base_url);
+    row.id == proposed.id
+        || row.name.trim().eq_ignore_ascii_case(proposed.name.trim())
+        || (address.is_some() && normalized_base_url(&row.base_url) == address)
+        || CatalogBinding::inspect(proposed).overlaps(&CatalogBinding::inspect(row))
+}
+
+pub(super) fn clear_verification(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
+    checkin_repo::delete_waf_cookies_by_provider(conn, id)?;
+    checkin_repo::delete_waf_cookies_by_provider(conn, &crate::CheckinService::cf_cache_key(id))?;
+    Ok(())
 }
 
 /// 提供商管理器
@@ -80,16 +98,11 @@ impl ProviderManager {
 
     /// Add a site only if its identity and full base URL are both unclaimed.
     pub fn add_distinct(&self, provider: &CheckinProvider) -> Result<()> {
-        use super::builtin_providers::{CatalogBinding, normalized_base_url};
-        let binding = CatalogBinding::inspect(provider);
-        let address = normalized_base_url(&provider.base_url);
         super::with_writer(&self.db, |tx| {
-            if checkin_repo::get_all_providers(tx)?.iter().any(|row| {
-                row.id == provider.id
-                    || row.name == provider.name
-                    || (address.is_some() && normalized_base_url(&row.base_url) == address)
-                    || binding.overlaps(&CatalogBinding::inspect(row))
-            }) {
+            if checkin_repo::get_all_providers(tx)?
+                .iter()
+                .any(|row| conflicts(row, provider))
+            {
                 return Err(ProviderError::AlreadyExists(provider.id.clone()));
             }
             checkin_repo::insert_provider(tx, provider)?;
@@ -116,26 +129,55 @@ impl ProviderManager {
 
     /// 更新提供商
     pub fn update(&self, id: &str, request: UpdateProviderRequest) -> Result<CheckinProvider> {
-        // 取得写锁后再读整行，保留其他客户端刚提交的地址和启停状态。
-        let provider = super::with_writer(&self.db, |tx| {
-            let Some(mut provider) = checkin_repo::get_provider_by_id(tx, id)? else {
+        self.update_checked(id, request, |_| true)
+    }
+
+    /// Update a deployment after reviewing its linked account count.
+    pub fn update_reviewed(
+        &self,
+        id: &str,
+        request: UpdateProviderRequest,
+        linked: usize,
+        reviewed: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<CheckinProvider> {
+        self.update_inner(id, request, Some(linked), reviewed)
+    }
+
+    /// Reject stale edits and attempts to move saved credentials to another endpoint.
+    pub fn update_checked(
+        &self,
+        id: &str,
+        request: UpdateProviderRequest,
+        reviewed: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<CheckinProvider> {
+        self.update_inner(id, request, None, reviewed)
+    }
+
+    fn update_inner(
+        &self,
+        id: &str,
+        request: UpdateProviderRequest,
+        linked: Option<usize>,
+        reviewed: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<CheckinProvider> {
+        use crate::protocol::{normalized_address, validated_origin};
+        super::with_writer(&self.db, |tx| {
+            let Some(before) = checkin_repo::get_provider_by_id(tx, id)? else {
                 return Err(ProviderError::NotFound(id.to_owned()));
             };
-
-            // 检查新名称是否与其他提供商冲突
-            if let Some(ref new_name) = request.name {
-                let existing = checkin_repo::get_all_providers(tx)?;
-                if existing.iter().any(|p| p.id != id && &p.name == new_name) {
-                    return Err(ProviderError::AlreadyExists(new_name.clone()));
-                }
+            if !reviewed(&before) {
+                return Err(ProviderError::Changed);
             }
-
+            let mut provider = before.clone();
             // 应用更新
             if let Some(name) = request.name {
-                provider.name = name;
+                provider.name = name.trim().to_owned();
             }
             if let Some(base_url) = request.base_url {
-                provider.base_url = base_url;
+                let Some(address) = normalized_address(&base_url) else {
+                    return Err(ProviderError::Invalid);
+                };
+                provider.base_url = address;
             }
             if let Some(checkin_path) = request.checkin_path {
                 provider.checkin_path = checkin_path;
@@ -155,16 +197,54 @@ impl ProviderManager {
             if let Some(enabled) = request.enabled {
                 provider.enabled = enabled;
             }
-            provider.updated_at = Some(Utc::now());
 
+            if provider.enabled != before.enabled
+                && let Some(expected) = linked
+            {
+                let current: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM checkin_accounts WHERE provider_id=?1",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                if usize::try_from(current) != Ok(expected) {
+                    return Err(ProviderError::Changed);
+                }
+            }
+
+            let changed = normalized_address(&provider.base_url)
+                != normalized_address(&before.base_url)
+                || provider.checkin_path != before.checkin_path
+                || provider.balance_path != before.balance_path
+                || provider.user_info_path != before.user_info_path
+                || provider.auth_header != before.auth_header
+                || provider.auth_prefix != before.auth_prefix;
+            if changed && checkin_repo::provider_has_accounts(tx, id)? {
+                return Err(ProviderError::HasAccounts(id.to_owned()));
+            }
+            if changed || provider.name != before.name {
+                if provider.name.is_empty()
+                    || validated_origin(&provider).is_none()
+                    || crate::builtin_providers::CatalogBinding::inspect(&provider)
+                        .requires_review()
+                {
+                    return Err(ProviderError::Invalid);
+                }
+                if checkin_repo::get_all_providers(tx)?
+                    .iter()
+                    .any(|row| row.id != id && conflicts(row, &provider))
+                {
+                    return Err(ProviderError::AlreadyExists(id.to_owned()));
+                }
+            }
             if !checkin_repo::update_provider(tx, &provider)? {
                 return Err(ProviderError::NotFound(id.to_owned()));
             }
-            Ok(provider)
-        })?;
-
-        tracing::info!("Updated provider: {} ({})", provider.name, provider.id);
-        Ok(provider)
+            if changed {
+                clear_verification(tx, id)?;
+            }
+            let updated = checkin_repo::get_provider_by_id(tx, id)?;
+            updated.ok_or_else(|| ProviderError::NotFound(id.to_owned()))
+        })
     }
 
     /// 删除提供商 (需要检查是否有关联账号)
@@ -172,19 +252,31 @@ impl ProviderManager {
         if has_accounts {
             return Err(ProviderError::HasAccounts(id.to_string()));
         }
+        self.delete_checked(id, |_| true)
+    }
 
+    /// Check the reviewed provider and its account references in one write transaction.
+    pub fn delete_checked(
+        &self,
+        id: &str,
+        reviewed: impl FnOnce(&CheckinProvider) -> bool,
+    ) -> Result<()> {
         super::with_writer(&self.db, |tx| {
+            let Some(current) = checkin_repo::get_provider_by_id(tx, id)? else {
+                return Err(ProviderError::NotFound(id.to_owned()));
+            };
+            if !reviewed(&current) {
+                return Err(ProviderError::Changed);
+            }
             if checkin_repo::provider_has_accounts(tx, id)? {
                 return Err(ProviderError::HasAccounts(id.to_owned()));
             }
             if !checkin_repo::delete_provider(tx, id)? {
-                return Err(ProviderError::NotFound(id.to_string()));
+                return Err(ProviderError::NotFound(id.to_owned()));
             }
+            clear_verification(tx, id)?;
             Ok(())
-        })?;
-
-        tracing::info!("Deleted provider: {}", id);
-        Ok(())
+        })
     }
 
     /// 批量导入提供商
@@ -311,6 +403,106 @@ mod tests {
     }
 
     #[test]
+    fn stale_edits_and_duplicate_addresses_do_not_replace_other_sites() {
+        let pool = database::create_memory_pool().unwrap();
+        pool.get()
+            .unwrap()
+            .execute_batch(CREATE_TABLES_SQL)
+            .unwrap();
+        let manager = ProviderManager::with_db(database::DbAccess::Pool(pool));
+        let site = CheckinProvider::new("Site".into(), "https://first.invalid".into());
+        manager.add_distinct(&site).unwrap();
+        let second = CheckinProvider::new("Other".into(), "https://other.invalid".into());
+        manager.add_distinct(&second).unwrap();
+        for data in [
+            r#"{"name":" other "}"#,
+            r#"{"base_url":"https://OTHER.invalid:443/"}"#,
+        ] {
+            let patch = serde_json::from_str(data).unwrap();
+            assert!(matches!(
+                manager.update(&site.id, patch),
+                Err(ProviderError::AlreadyExists(_))
+            ));
+        }
+        manager
+            .update(
+                &site.id,
+                serde_json::from_str(r#"{"enabled":false}"#).unwrap(),
+            )
+            .unwrap();
+        let patch = serde_json::from_str(r#"{"name":"Outdated"}"#).unwrap();
+        assert!(matches!(
+            manager.update_checked(&site.id, patch, |row| row.enabled),
+            Err(ProviderError::Changed)
+        ));
+        assert!(matches!(
+            manager.delete_checked(&site.id, |row| row.enabled),
+            Err(ProviderError::Changed)
+        ));
+        assert_eq!(manager.get(&site.id).unwrap().name, "Site");
+    }
+
+    #[test]
+    fn linked_provider_keeps_its_address_and_credentials_until_unlinked() {
+        let pool = database::create_memory_pool().unwrap();
+        pool.get()
+            .unwrap()
+            .execute_batch(CREATE_TABLES_SQL)
+            .unwrap();
+        let db = database::DbAccess::Pool(pool);
+        let manager = ProviderManager::with_db(db.clone());
+        let site = CheckinProvider::new("Site".into(), "https://old.invalid".into());
+        manager.add_distinct(&site).unwrap();
+        let waf = crate::WafCookieManager::with_db(db.clone());
+        let cf = crate::CheckinService::cf_cache_key(&site.id);
+        for key in [&site.id, &cf] {
+            waf.save(key, [("session".into(), "test".into())].into())
+                .unwrap();
+        }
+        let account = crate::CheckinAccount::new(
+            site.id.clone(),
+            "Local".into(),
+            "encrypted".into(),
+            "1".into(),
+        );
+        db.with_connection(|conn| checkin_repo::insert_account(conn, &account))
+            .unwrap();
+        let toggle = || serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(matches!(
+            manager.update_reviewed(&site.id, toggle(), 0, |_| true),
+            Err(ProviderError::Changed)
+        ));
+        assert!(manager.get(&site.id).unwrap().enabled);
+        assert!(
+            !manager
+                .update_reviewed(&site.id, toggle(), 1, |_| true)
+                .unwrap()
+                .enabled
+        );
+        let change = || serde_json::from_str(r#"{"base_url":"https://NEW.invalid:443/"}"#).unwrap();
+        assert!(matches!(
+            manager.update(&site.id, change()),
+            Err(ProviderError::HasAccounts(_))
+        ));
+        assert!(manager.delete(&site.id, false).is_err());
+        assert_eq!(
+            manager.get(&site.id).unwrap().base_url,
+            "https://old.invalid"
+        );
+        assert!(waf.get_valid(&site.id).unwrap().is_some());
+        db.with_connection(|conn| checkin_repo::delete_account(conn, &account.id))
+            .unwrap();
+        manager.update(&site.id, change()).unwrap();
+        assert_eq!(
+            manager.get(&site.id).unwrap().base_url,
+            "https://new.invalid"
+        );
+        for key in [&site.id, &cf] {
+            assert!(waf.get_valid(key).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn test_create_and_get_provider() {
         with_test_db(|conn| {
             let request = CreateProviderRequest {
@@ -371,7 +563,7 @@ mod tests {
             provider.name = "Updated".to_string();
             provider.base_url = "https://new-api.example.com".to_string();
             provider.enabled = false;
-            provider.updated_at = Some(Utc::now());
+            provider.updated_at = Some(chrono::Utc::now());
 
             checkin_repo::update_provider(conn, &provider).unwrap();
 

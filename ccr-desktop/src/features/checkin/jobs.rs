@@ -33,7 +33,19 @@ impl CheckinView {
                 let names = job
                     .targets
                     .iter()
-                    .map(|target| format!("{} · {} ({})", target.name, target.provider, target.id))
+                    .map(|target| {
+                        format!(
+                            "{} · {} ({}) · {}",
+                            target.name,
+                            target.provider,
+                            target.id,
+                            target
+                                .provider_revision
+                                .as_ref()
+                                .and_then(|site| site.origin.as_deref())
+                                .unwrap_or_else(|| text(cx, "Check address", "核对地址"))
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("\n");
                 let notice = format!(

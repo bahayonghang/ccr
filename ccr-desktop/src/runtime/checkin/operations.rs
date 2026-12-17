@@ -15,6 +15,7 @@ mod extended;
 use ccr_app::runtime::Completion;
 use ccr_checkin::account_manager::AccountError;
 use ccr_checkin::builtin_providers::get_builtin_provider_by_id;
+use ccr_checkin::protocol::{ProviderAction, ProviderCapabilities};
 use ccr_checkin::provider_manager::ProviderError;
 use ccr_checkin::{AccountManager, CheckinService, ProviderManager};
 use ccr_db::{
@@ -31,8 +32,8 @@ pub enum Operation {
     Extended(ExtendedCommand),
     AddBuiltin(String),
     AddProvider(CreateProviderRequest),
-    UpdateProvider(String, UpdateProviderRequest),
-    DeleteProvider(String),
+    UpdateProvider(EnrollmentTarget, Box<UpdateProviderRequest>, usize),
+    DeleteProvider(EnrollmentTarget),
     AddAccount(CreateAccountRequest, EnrollmentTarget),
     UpdateAccount(String, UpdateAccountRequest),
     EditCredentials(String, UpdateAccountRequest, String),
@@ -54,6 +55,9 @@ pub enum OperationError {
     FixturePath,
     Interrupted,
     ProviderInUse,
+    ProviderUnavailable,
+    VerificationCookies,
+    CdkConfiguration,
     DuplicateProvider,
     Network,
     Challenge,
@@ -115,6 +119,7 @@ pub struct ManagementSnapshot {
 }
 #[derive(Clone, Default)]
 pub struct OperationState {
+    observations: std::collections::HashMap<String, (EnrollmentTarget, ProviderCapabilities)>,
     pub busy: bool,
     pub last_job: Option<Arc<JobReport>>,
     pub environment: Option<EnvironmentId>,
@@ -122,6 +127,15 @@ pub struct OperationState {
     pub created_account: Option<String>,
     pub snapshot: Option<ManagementSnapshot>,
     pub extended: Option<Arc<ExtendedReport>>,
+}
+impl OperationState {
+    /// Observations only apply to the exact provider revision used for the request.
+    pub fn provider_status(&self, target: &EnrollmentTarget) -> ProviderCapabilities {
+        self.observations
+            .get(&target.id)
+            .filter(|(saved, _)| saved == target)
+            .map_or(target.capabilities, |(_, caps)| *caps)
+    }
 }
 pub struct CheckinOperations {
     state: Mutex<OperationState>,
@@ -220,6 +234,51 @@ fn reject_links(path: &Path) -> Result<(), OperationError> {
     Ok(())
 }
 impl CheckinOperations {
+    fn invalidate_verification(&self, id: &str) {
+        if let Ok(mut state) = self.state.lock()
+            && let Some((target, caps)) = state.observations.get_mut(id)
+        {
+            caps.verification = target.capabilities.verification;
+        }
+    }
+
+    fn observe_provider(&self, target: &EnrollmentTarget, action: ProviderAction, success: bool) {
+        if let Ok(mut state) = self.state.lock() {
+            let mut caps = state.provider_status(target);
+            caps.observe(action, success);
+            state
+                .observations
+                .insert(target.id.clone(), (target.clone(), caps));
+        }
+    }
+
+    fn observe_checkin(&self, target: &EnrollmentTarget, status: CheckinStatus) {
+        // 本地已有记录和被跳过的动作均不能作为接口实测。
+        if matches!(status, CheckinStatus::Success | CheckinStatus::Failed) {
+            self.observe_provider(
+                target,
+                ProviderAction::Checkin,
+                status == CheckinStatus::Success,
+            );
+        }
+    }
+
+    fn observe_result(
+        &self,
+        target: &EnrollmentTarget,
+        action: ProviderAction,
+        result: Result<bool, &ccr_checkin::CheckinServiceError>,
+    ) {
+        use ccr_checkin::CheckinServiceError::{Api, Network, ProviderResponse};
+        match result {
+            Ok(verified) => self.observe_provider(target, action, verified),
+            Err(Network(_) | Api(_) | ProviderResponse { .. }) => {
+                self.observe_provider(target, action, false)
+            }
+            // 密钥、数据库和本地配置均不能证明站点是否可用。
+            Err(_) => {}
+        }
+    }
     fn storage(&self, source: &ConfigSource) -> Result<Storage, OperationError> {
         let mut cache = self.storage.lock().map_err(|_| OperationError::Storage)?;
         let paths = transfer::TransferPaths::capture(source)?;
@@ -433,7 +492,7 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
             database_path(source).map_err(|_| OperationError::Storage)?;
             Ok(())
         }
-        Operation::AddProvider(request) => valid_provider(&request.name, &request.base_url),
+        Operation::AddProvider(request) => custom_provider(request.clone()).map(|_| ()),
         Operation::AddAccount(request, target) => {
             if request.name.trim().is_empty() {
                 return Err(OperationError::Invalid);
@@ -455,54 +514,20 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
     }
 }
 
-fn valid_provider(name: &str, url: &str) -> Result<(), OperationError> {
-    if name.trim().is_empty() || provider_url(url).is_none() {
+fn custom_provider(request: CreateProviderRequest) -> Result<CheckinProvider, OperationError> {
+    use ccr_checkin::protocol::{normalized_address, validated_origin};
+    let mut provider = request.into_provider();
+    provider.name = provider.name.trim().to_owned();
+    provider.base_url = normalized_address(&provider.base_url).ok_or(OperationError::Invalid)?;
+    if provider.name.is_empty()
+        || provider.name.chars().any(char::is_control)
+        || provider.builtin_id.is_some()
+        || validated_origin(&provider).is_none()
+        || ccr_checkin::builtin_providers::CatalogBinding::inspect(&provider).requires_review()
+    {
         return Err(OperationError::Invalid);
     }
-    Ok(())
-}
-
-fn provider_url(url: &str) -> Option<reqwest::Url> {
-    reqwest::Url::parse(url).ok().filter(|url| {
-        matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-    })
-}
-
-pub(super) fn enrollment_origin(provider: &CheckinProvider) -> Option<String> {
-    let origin = provider_url(&provider.base_url)?.origin();
-    let validation = ccr_checkin::WafCookieManager::policy_for_provider(provider)
-        .and_then(|policy| policy.validation_path);
-    let topup = ccr_checkin::builtin_providers::resolve_builtin_for_provider(provider)
-        .and_then(|site| site.cdk_config)
-        .and_then(|config| config.topup_path);
-    // 请求层直接拼接字符串。URL::join 会掩盖旧库路径缺斜杠造成的主机变化。
-    let base = provider.base_url.trim_end_matches('/');
-    for path in [
-        Some(provider.checkin_path.as_str()),
-        Some(provider.balance_path.as_str()),
-        Some(provider.user_info_path.as_str()),
-        validation.as_deref(),
-        topup.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|path| !path.is_empty())
-    {
-        let url = reqwest::Url::parse(&format!("{base}{path}")).ok()?;
-        if !path.starts_with('/')
-            || url.origin() != origin
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return None;
-        }
-    }
-    Some(origin.ascii_serialization())
+    Ok(provider)
 }
 
 fn valid_cookies(secret: &ccr_core::Secret) -> Result<(), OperationError> {
@@ -511,6 +536,13 @@ fn valid_cookies(secret: &ccr_core::Secret) -> Result<(), OperationError> {
     Ok(())
 }
 fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
+    use ccr_checkin::CheckinServiceError::*;
+    match &error {
+        Provider(_) => return OperationError::ProviderUnavailable,
+        Record(_) | Balance(_) | Database(_) => return OperationError::Storage,
+        InvalidCredentials => return OperationError::Credentials,
+        _ => {}
+    }
     match error.error_code() {
         "waf_blocked" | "cf_blocked" => OperationError::Challenge,
         "cookie_expired" => OperationError::Credentials,
@@ -523,9 +555,13 @@ fn service_for_account(
     source: &ConfigSource,
     owner: &CheckinOperations,
     id: &str,
-) -> Result<CheckinService, OperationError> {
+) -> Result<(CheckinService, EnrollmentTarget), OperationError> {
     let (_, provider) = network_target(storage, source, id)?;
-    service_for_provider(storage, source, owner, provider)
+    let target = EnrollmentTarget::capture(&provider);
+    Ok((
+        service_for_provider(storage, source, owner, provider)?,
+        target,
+    ))
 }
 
 fn network_target(
@@ -612,6 +648,9 @@ fn update_account(
 fn provider_add_error(error: ProviderError) -> OperationError {
     match error {
         ProviderError::Compatibility(error) => error.into(),
+        ProviderError::Invalid => OperationError::Invalid,
+        ProviderError::Changed | ProviderError::NotFound(_) => OperationError::TargetsChanged,
+        ProviderError::HasAccounts(_) => OperationError::ProviderInUse,
         ProviderError::AlreadyExists(_) => OperationError::DuplicateProvider,
         _ => OperationError::Storage,
     }
@@ -647,30 +686,22 @@ async fn execute(
         }
         Operation::AddProvider(request) => {
             providers
-                .add_distinct(&request.into_provider())
+                .add_distinct(&custom_provider(request)?)
                 .map_err(provider_add_error)?;
             Outcome::Saved
         }
-        Operation::UpdateProvider(id, request) => {
-            let old = storage.provider_for_write(&id)?;
-            valid_provider(
-                request.name.as_deref().unwrap_or(&old.name),
-                request.base_url.as_deref().unwrap_or(&old.base_url),
-            )?;
+        Operation::UpdateProvider(target, request, linked) => {
             providers
-                .update(&id, request)
-                .map_err(|error| match error {
-                    ProviderError::Compatibility(error) => error.into(),
-                    _ => OperationError::Invalid,
-                })?;
+                .update_reviewed(&target.id, *request, linked, |row| {
+                    EnrollmentTarget::capture(row) == target
+                })
+                .map_err(provider_add_error)?;
             Outcome::Saved
         }
-        Operation::DeleteProvider(id) => {
-            providers.delete(&id, false).map_err(|error| match error {
-                ProviderError::Compatibility(error) => error.into(),
-                ProviderError::HasAccounts(_) => OperationError::ProviderInUse,
-                _ => OperationError::Storage,
-            })?;
+        Operation::DeleteProvider(target) => {
+            providers
+                .delete_checked(&target.id, |row| EnrollmentTarget::capture(row) == target)
+                .map_err(provider_add_error)?;
             Outcome::Deleted
         }
         Operation::AddAccount(request, target) => {
@@ -709,9 +740,10 @@ async fn execute(
                 Operation::Balance(id) => (id, false),
                 _ => return Err(OperationError::Invalid),
             };
-            let service = service_for_account(storage, source, owner, &id)?;
+            let (service, target) = service_for_account(storage, source, owner, &id)?;
             if checkin {
                 let result = service.checkin(&id).await.map_err(service_error)?;
+                owner.observe_checkin(&target, result.status);
                 if result.status == CheckinStatus::Failed {
                     match result.error_code.as_deref() {
                         Some("waf_blocked" | "cf_blocked") => {
@@ -723,7 +755,13 @@ async fn execute(
                 }
                 Outcome::Checked(result.status)
             } else {
-                service.query_balance(&id).await.map_err(service_error)?;
+                let result = service.query_balance(&id).await;
+                owner.observe_result(
+                    &target,
+                    ProviderAction::Balance,
+                    result.as_ref().map(|_| true),
+                );
+                result.map_err(service_error)?;
                 Outcome::BalanceUpdated
             }
         }
