@@ -391,6 +391,12 @@ fn rejected_balance(response: &str, cookie_only: bool) -> OperationError {
         let Some(BalanceRefresh::Failed(error)) = item.balance else {
             panic!("expected a failed balance refresh");
         };
+        if matches!(error, OperationError::BalanceUnit(_)) {
+            let site = item.target.provider_revision.as_ref().unwrap();
+            let caps = services.checkin_operation_state().provider_status(site);
+            assert_eq!(caps.balance, ccr_checkin::protocol::Capability::Failed);
+            assert_eq!(caps.checkin, ccr_checkin::protocol::Capability::Verified);
+        }
         assert_eq!(report.counts().success, 1);
         let rows = services
             .checkin_records(&RecordQuery::default())

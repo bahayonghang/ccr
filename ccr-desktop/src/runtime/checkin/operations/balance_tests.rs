@@ -174,10 +174,20 @@ fn checkin_balance_threshold_follows_new_samples_in_one_unit_and_recovers() {
     assert_eq!(refresh(), JobStatus::Updated);
     assert_eq!(latest(&services).balances.groups["CNY"].remaining, 2.);
     assert_eq!(alert(), None);
+    let observed = || {
+        services
+            .checkin_operation_state()
+            .provider_status(&data.providers[0].target)
+            .balance
+    };
+    use ccr_checkin::protocol::Capability;
+    assert_eq!(observed(), Capability::Verified);
     assert_eq!(refresh(), JobStatus::Failed);
+    assert_eq!(observed(), Capability::Failed);
     assert_eq!(latest(&services).balances.groups["CNY"].remaining, 2.);
     assert_eq!(alert(), None);
     assert_eq!(refresh(), JobStatus::Updated);
+    assert_eq!(observed(), Capability::Verified);
     assert!(alert().unwrap() > low);
     let future = chrono::Local::now() + chrono::Duration::hours(25);
     let CheckinSnapshot::Accounts(stale) = read_source_at(&services.source, future).unwrap() else {

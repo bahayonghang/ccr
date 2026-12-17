@@ -341,10 +341,10 @@ impl CheckinOperations {
         action: ProviderAction,
         result: Result<bool, &ccr_checkin::CheckinServiceError>,
     ) {
-        use ccr_checkin::CheckinServiceError::{Api, Network, ProviderResponse};
+        use ccr_checkin::CheckinServiceError::{Api, BalanceUnit, Network, ProviderResponse};
         match result {
             Ok(verified) => self.observe_provider(target, action, verified),
-            Err(Network(_) | Api(_) | ProviderResponse { .. }) => {
+            Err(Network(_) | Api(_) | BalanceUnit(_) | ProviderResponse { .. }) => {
                 self.observe_provider(target, action, false)
             }
             // 密钥、数据库和本地配置均不能证明站点是否可用。
