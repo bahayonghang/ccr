@@ -1300,6 +1300,55 @@ mod tests {
     }
 
     #[test]
+    fn records_hide_unsafe_ids_before_counting_and_paging_the_same_matching_rows() {
+        use ccr_db::database::{self, DbAccess};
+        let pool = database::create_memory_pool().unwrap();
+        pool.get()
+            .unwrap()
+            .execute_batch(database::schema::CREATE_TABLES_SQL)
+            .unwrap();
+        let manager = RecordManager::with_db(DbAccess::Pool(pool));
+        let token = format!("nap_{}", "t".repeat(43));
+        for index in 0..7 {
+            let mut record =
+                ccr_checkin::CheckinRecord::failed("account".into(), "page fixture".into(), None);
+            record.id = format!("r-{index}");
+            record.checked_in_at = chrono::DateTime::from_timestamp(index, 0).unwrap();
+            if index == 6 {
+                record.id = token.clone();
+            } else if index == 0 {
+                record.account_id = token.clone();
+            }
+            manager.add(record).unwrap();
+        }
+        let read = |page, size| {
+            let (records, total) = manager
+                .get_paginated_advanced(Some("failed"), None, None, Some("fixture"), page, size)
+                .unwrap();
+            records_for_display(CheckinRecordsResponse {
+                records: records.into_iter().map(Into::into).collect(),
+                total,
+            })
+            .unwrap()
+        };
+        let first = read(1, 5);
+        assert_eq!(first["total"], 5);
+        assert_eq!(first["records"].as_array().unwrap().len(), 5);
+        assert_eq!(first["records"][0]["id"], "r-5");
+        assert_eq!(first["records"][4]["id"], "r-1");
+        for page in [2, usize::MAX] {
+            let empty = read(page, 5);
+            assert_eq!(empty["total"], 5);
+            assert_eq!(empty["records"], serde_json::json!([]));
+        }
+        let last = read(2, 3);
+        assert_eq!(last["records"].as_array().unwrap().len(), 2);
+        assert_eq!(last["records"][0]["id"], "r-2");
+        assert_eq!(last["total"], 5);
+        assert_eq!(manager.get_all_raw().unwrap().len(), 7);
+    }
+
+    #[test]
     fn checkin_and_cdk_records_exclude_unsafe_ids_and_mask_old_values() {
         let token = format!("nap_{}", "h".repeat(43));
         let mut row: ccr_checkin::CheckinRecordInfo = ccr_checkin::CheckinRecord::success(

@@ -314,8 +314,7 @@ impl RecordManager {
         Ok((records, total))
     }
 
-    /// 获取分页签到记录（高级 SQL 过滤）
-    /// 支持 status/account_id/provider_id/keyword 组合过滤
+    /// Read a display page and its total from one snapshot, omitting unsafe IDs.
     pub fn get_paginated_advanced(
         &self,
         status: Option<&str>,
@@ -326,14 +325,15 @@ impl RecordManager {
         page_size: usize,
     ) -> Result<(Vec<CheckinRecord>, usize)> {
         let (records, total) = self.db.with_connection(|conn| {
-            checkin_repo::get_records_paginated_advanced(
-                conn,
+            let tx = conn.unchecked_transaction()?;
+            checkin_repo::get_records_page(
+                &tx,
                 status,
                 account_id,
                 provider_id,
                 keyword,
-                page,
-                page_size,
+                (page, page_size),
+                Some(|id| !crate::access::contains_token(id)),
             )
         })?;
         Ok((records, total))

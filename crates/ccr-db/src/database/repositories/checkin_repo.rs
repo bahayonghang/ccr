@@ -536,8 +536,40 @@ pub fn get_records_paginated_advanced(
     page: usize,
     page_size: usize,
 ) -> Result<(Vec<CheckinRecord>, usize), rusqlite::Error> {
+    get_records_page(
+        conn,
+        status,
+        account_id,
+        provider_id,
+        keyword,
+        (page, page_size),
+        None,
+    )
+}
+
+/// Apply an optional display policy to both IDs before counting and paging.
+pub fn get_records_page(
+    conn: &Connection,
+    status: Option<&str>,
+    account_id: Option<&str>,
+    provider_id: Option<&str>,
+    keyword: Option<&str>,
+    (page, page_size): (usize, usize),
+    visible: Option<fn(&str) -> bool>,
+) -> Result<(Vec<CheckinRecord>, usize), rusqlite::Error> {
     let mut conditions = Vec::new();
     let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+
+    if let Some(visible) = visible {
+        use rusqlite::functions::FunctionFlags;
+        let flags = FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DIRECTONLY
+            | FunctionFlags::SQLITE_DETERMINISTIC;
+        conn.create_scalar_function("ccr_display_id", 1, flags, move |ctx| {
+            Ok(visible(ctx.get_raw(0).as_str()?))
+        })?;
+        conditions.push("ccr_display_id(r.id) AND ccr_display_id(r.account_id)".into());
+    }
 
     if let Some(s) = status {
         conditions.push(advanced_status_filter(param_values.len() + 1));
@@ -581,11 +613,14 @@ pub fn get_records_paginated_advanced(
     let total: i64 = conn.query_row(&count_sql, params_ref.as_slice(), |row| row.get(0))?;
     let total = total as usize;
 
-    let offset = (page.saturating_sub(1)) * page_size;
+    let offset = page.saturating_sub(1).saturating_mul(page_size);
+    if offset >= total || page_size == 0 {
+        return Ok((Vec::new(), total));
+    }
     let select_sql = format!(
         "SELECT r.id, r.account_id, r.status, r.message, r.error_code, r.reward, r.balance_before, r.balance_after, r.checked_in_at
          {} {}
-         ORDER BY r.checked_in_at DESC
+         ORDER BY r.checked_in_at DESC, r.id DESC
          LIMIT ?{} OFFSET ?{}",
         from_clause,
         where_clause,
