@@ -187,6 +187,64 @@ fn detail_keeps_the_full_name_and_deletes_only_the_current_account(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn historical_already_checked_reasons_use_the_attempt_day_without_rewriting_messages(
+    cx: &mut TestAppContext,
+) {
+    use crate::{locales::Language, runtime::preferences::DesktopPreferences};
+    use ccr_db::models::checkin::CheckinRecord;
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let cases = [
+        ("local", "今日已签到", "当日已签"),
+        ("probe", "今日已签到（远程预查）", "当日已签（远程预查）"),
+        ("custom", "站点已确认记录", "站点已确认记录"),
+    ];
+    for (id, raw, _) in cases {
+        let mut record = CheckinRecord::already_checked_in("measured".into(), Some(raw.into()));
+        record.id = id.into();
+        record.checked_in_at = at("2025-04-02T06:00:00Z");
+        checkin_repo::insert_record(&db, &record).unwrap();
+    }
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_preferences(
+        cx,
+        services(&owner, root.path()),
+        1280.,
+        800.,
+        DesktopPreferences {
+            language: Language::Chinese,
+            ..Default::default()
+        },
+    );
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    click_control(cx, h, "checkin-tab-records");
+    wait_ui(cx, h, |w| {
+        w.try_find("checkin-record-fields-local").is_some()
+    });
+    cx.update_window(h, |_, w, _| {
+        for (id, _, expected) in cases {
+            let field = w.find(format!("checkin-record-fields-{id}"));
+            assert_eq!(field.label().unwrap(), format!("原因 {expected}"));
+        }
+        w.remove_window();
+    })
+    .unwrap();
+    let saved = checkin_repo::get_records_by_account(&db, "measured", 3).unwrap();
+    for (id, raw, _) in cases {
+        let record = saved.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(record.message.as_deref(), Some(raw));
+    }
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn detail_uses_the_selected_day_when_the_last_checkin_time_is_absent(cx: &mut TestAppContext) {
     use crate::{locales::Language, runtime::preferences::DesktopPreferences};
     use ccr_db::models::checkin::CheckinRecord;

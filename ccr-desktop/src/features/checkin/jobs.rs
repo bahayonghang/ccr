@@ -302,16 +302,11 @@ impl CheckinView {
             .child(title);
         for item in &report.items {
             let code = item.error_code.as_deref().or(item.skip_reason.as_deref());
-            let day = match item.status {
-                JobStatus::Checked(status) => Some(
-                    ccr_checkin::record_manager::AccountDay::classify(status, code),
-                ),
-                _ => None,
-            };
+            let day = item.checkin_outcome();
             let status = match item.status {
                 JobStatus::Checked(CheckinStatus::Success) => text(cx, "Success", "成功"),
                 JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => {
-                    text(cx, "Already checked in today", "今日已签到")
+                    text(cx, "Already checked in", "已签到")
                 }
                 JobStatus::Checked(CheckinStatus::Skipped) => text(cx, "Skipped", "跳过"),
                 JobStatus::Failed | JobStatus::Checked(CheckinStatus::Failed) => day
@@ -333,7 +328,10 @@ impl CheckinView {
                 item.reward.as_deref(),
                 status::advice(code, cx),
                 code,
-                item.message.as_deref(),
+                // 已签到的原始回执可能包含“今日”，跨日留存时只展示历史状态。
+                item.message
+                    .as_deref()
+                    .filter(|_| item.status != JobStatus::Checked(CheckinStatus::AlreadyCheckedIn)),
                 item.admission_error
                     .or_else(|| {
                         (item.error_code.as_deref() == Some("crypto_error")).then_some(

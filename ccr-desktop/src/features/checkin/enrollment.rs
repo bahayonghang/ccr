@@ -1,0 +1,554 @@
+//! Cookie enrollment is scoped to one editor. Only explicit confirmation enters the writer.
+use super::*;
+use crate::runtime::checkin::{
+    AccountIdentity, EnrollmentTarget, Operation, OperationError, Outcome,
+};
+use crate::runtime::checkin::{JobAction, JobItem, JobScope, JobStatus};
+use ccr_checkin::record_manager::AccountDay;
+use ccr_db::models::checkin::CheckinStatus;
+use ccr_db::models::checkin::CreateAccountRequest;
+use gpui_kit::Focusable;
+use operations::{EditorKind, feedback, warning};
+
+pub(super) enum Step {
+    Site,
+    Method,
+    Credentials,
+    Failed(OperationError),
+    Testing { generation: u64, _task: Task<()> },
+    Review(Review),
+    Saving(Review),
+}
+
+#[derive(Clone)]
+pub(super) struct Review {
+    request: CreateAccountRequest,
+    verified: Option<String>,
+}
+
+impl Step {
+    pub(super) fn entering(&self) -> bool {
+        matches!(self, Self::Credentials | Self::Failed(_))
+    }
+}
+
+pub(super) struct Receipt {
+    identity: AccountIdentity,
+    verified: bool,
+    first: Option<JobItem>,
+}
+
+impl Editor {
+    fn enrollment_request(&self, cx: &App) -> Option<CreateAccountRequest> {
+        let EditorKind::AddAccount(target, step) = &self.kind else {
+            return None;
+        };
+        if !step.entering() {
+            return None;
+        }
+        let value = |index: usize| self.fields[index].read(cx).value().to_string();
+        let name = value(0);
+        let cookies_json = self.cookie_patch(cx).ok()??;
+        let api_user = value(2);
+        if name.trim().is_empty() || name.chars().any(char::is_control) {
+            return None;
+        }
+        ccr_checkin::CheckinService::validate_enrollment(&cookies_json, &api_user).ok()?;
+        Some(CreateAccountRequest {
+            name,
+            cookies_json,
+            api_user,
+            provider_id: target.id.clone(),
+            extra_config: ccr_checkin::AccountProfile::from_fields(&value(4), &value(5), &value(6))
+                .initial_config(),
+        })
+    }
+}
+
+impl CheckinView {
+    pub(super) fn invalidate_enrollment(&mut self, snapshot: &CheckinSnapshot) {
+        let Some(EditorKind::AddAccount(target, step)) =
+            self.editor.as_mut().map(|editor| &mut editor.kind)
+        else {
+            return;
+        };
+        if matches!(
+            step,
+            Step::Testing { .. }
+                | Step::Review(Review {
+                    verified: Some(_),
+                    ..
+                })
+        ) && !matches!(snapshot, CheckinSnapshot::Accounts(data) if data.providers.iter().any(|row| &row.target == target))
+        {
+            *step = Step::Site;
+            self.focus_control("enroll-step");
+        }
+    }
+
+    pub(super) fn enrolling(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.kind),
+            Some(EditorKind::AddAccount(..))
+        )
+    }
+
+    fn enrollment_step(&mut self, next: Step, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let EditorKind::AddAccount(_, step) = &mut editor.kind else {
+            return;
+        };
+        if self.operation.busy || matches!(step, Step::Saving(_)) {
+            return;
+        }
+        self.scroll.set_offset(Default::default());
+        *step = next;
+        if step.entering() {
+            window.focus(&editor.fields[0].read(cx).focus_handle(cx), cx);
+        } else {
+            self.focus_control("enroll-step");
+        }
+        Arc::make_mut(&mut self.operation).result = None;
+        cx.notify();
+    }
+
+    fn review_enrollment(&mut self, test: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        let EditorKind::AddAccount(target, step) = &editor.kind else {
+            return;
+        };
+        if !step.entering() || self.busy || self.operation.busy {
+            return;
+        }
+        let Some(request) = editor.enrollment_request(cx) else {
+            return self.enrollment_step(Step::Failed(OperationError::Invalid), window, cx);
+        };
+        if !test {
+            return self.enrollment_step(
+                Step::Review(Review {
+                    request,
+                    verified: None,
+                }),
+                window,
+                cx,
+            );
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        let key = RequestKey {
+            environment: EnvironmentId::Local("application".into()),
+            platform: Platform::Claude,
+            generation,
+            request_id: generation,
+        };
+        let Ok(mut subscription) = self.services.test_checkin_enrollment(
+            key,
+            target.clone(),
+            request.cookies_json.clone(),
+            request.api_user.clone().into(),
+        ) else {
+            return self.enrollment_step(Step::Failed(OperationError::Interrupted), window, cx);
+        };
+        // 结果只属于本次测试的不可编辑草稿。上一步、换站和取消会释放订阅。
+        let task = cx.spawn(async move |weak, cx| {
+            while let Some(event) = subscription.next().await {
+                if let TaskEvent::Terminal(result) = event {
+                    let _ = weak.update(cx, |this, cx| {
+                        let Some(EditorKind::AddAccount(_, step)) = this.editor.as_mut().map(|editor| &mut editor.kind) else { return };
+                        if !matches!(step, Step::Testing { generation: current, .. } if *current == generation) {
+                            return;
+                        }
+                        *step = match result.as_ref() {
+                            Completion::Success(id) => Step::Review(Review { request, verified: Some(id.clone()) }),
+                            Completion::Failed(error) | Completion::CleanupFailed(error) => Step::Failed(*error),
+                            _ => Step::Failed(OperationError::Interrupted),
+                        };
+                        this.focus_control("enroll-step");
+                        cx.notify();
+                    });
+                    break;
+                }
+            }
+        });
+        self.enrollment_step(
+            Step::Testing {
+                generation,
+                _task: task,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn save_enrollment(&mut self, cx: &mut Context<Self>) {
+        if self.operation.busy || self.busy {
+            return;
+        }
+        let Some(EditorKind::AddAccount(target, step)) = self.editor.as_mut().map(|e| &mut e.kind)
+        else {
+            return;
+        };
+        let Step::Review(review) = step else { return };
+        let operation = Operation::AddAccount(review.request.clone(), target.clone());
+        *step = Step::Saving(review.clone());
+        self.start(operation, cx);
+        if !self.operation.busy && matches!(self.operation.result, Some(Err(_))) {
+            self.finish_enrollment(&self.operation.clone());
+        }
+    }
+
+    pub(super) fn finish_enrollment(&mut self, state: &OperationState) {
+        let Some(EditorKind::AddAccount(_, step)) = self.editor.as_mut().map(|e| &mut e.kind)
+        else {
+            return;
+        };
+        let Step::Saving(review) = step else { return };
+        if let (Some(Ok(Outcome::Saved)), Some(id), Some(identity)) = (
+            state.result,
+            &state.created_account,
+            &state.created_identity,
+        ) {
+            self.enrollment_receipt = Some(Receipt {
+                identity: identity.clone(),
+                verified: review.verified.is_some(),
+                first: None,
+            });
+            self.show_created_account(id);
+        } else if matches!(state.result, Some(Err(_))) {
+            *step = Step::Review(review.clone());
+        }
+    }
+
+    pub(super) fn record_first_checkin(&mut self, state: &OperationState) {
+        if let Some(receipt) = &mut self.enrollment_receipt
+            && receipt.first.is_none()
+            && state.result == Some(Ok(Outcome::JobFinished))
+            && let Some(report) = &state.last_job
+            && report.action == JobAction::Checkin
+            && let Some(item) = report
+                .items
+                .iter()
+                .find(|item| item.target.identity == receipt.identity)
+        {
+            receipt.first = Some(item.clone());
+        }
+    }
+
+    pub(super) fn first_checkin_available(&self) -> bool {
+        let Some(receipt) = self.enrollment_receipt.as_ref() else {
+            return false;
+        };
+        receipt.first.is_none()
+            && self.rows().iter().any(|account| {
+                self.selected.as_ref() == Some(&account.id)
+                    && account.version.identity == receipt.identity
+                    && self.data().is_some_and(|data| {
+                        data.providers.iter().any(|provider| {
+                            provider.id == account.provider_id
+                                && provider.enabled
+                                && provider.target.capabilities.checkin.available()
+                        })
+                    })
+            })
+    }
+
+    pub(super) fn enrollment_result(
+        &self,
+        account: &CheckinAccountRow,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let receipt = self.enrollment_receipt.as_ref()?;
+        if receipt.identity != account.version.identity {
+            return None;
+        }
+        if let Some(result) = &receipt.first {
+            return Some(match result.status {
+                _ if result.checkin_outcome() == Some(AccountDay::PendingConfirmation) => {
+                    // 首次回执只描述原请求，核实入口跟随该账户当日的持久状态。
+                    let history = text(
+                        cx,
+                        "Account saved. The first request could not confirm check-in.",
+                        "账户已保存，首次请求时未能确认签到结果。",
+                    );
+                    if account.today == AccountDay::PendingConfirmation {
+                        warning("enroll-checkin-pending", history)
+                    } else {
+                        feedback("enroll-checkin-history", history, true)
+                    }
+                }
+                JobStatus::Checked(CheckinStatus::Success) => feedback(
+                    "enroll-checked",
+                    text(
+                        cx,
+                        "Account saved. First check-in succeeded.",
+                        "账户已保存，首次签到成功。",
+                    ),
+                    true,
+                ),
+                JobStatus::Checked(CheckinStatus::AlreadyCheckedIn) => feedback(
+                    "enroll-checked",
+                    text(
+                        cx,
+                        "Account saved. Already checked in at the time of the first request.",
+                        "账户已保存，首次请求时已签到。",
+                    ),
+                    true,
+                ),
+                JobStatus::Checked(CheckinStatus::Skipped) => warning(
+                    "enroll-skipped",
+                    text(
+                        cx,
+                        "Account saved. First check-in skipped.",
+                        "账户已保存，已跳过首次签到。",
+                    ),
+                ),
+                _ => warning(
+                    "enroll-checkin-failed",
+                    text(
+                        cx,
+                        "Account saved. First check-in failed. Check the result before retrying.",
+                        "账户已保存，首次签到失败。请先核对结果，无需再次开户。",
+                    ),
+                ),
+            });
+        }
+        let mut result = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(theme::CONTROL_GAP))
+            .child(feedback(
+                "enroll-saved",
+                if receipt.verified {
+                    text(
+                        cx,
+                        "Account saved. Identity verified.",
+                        "账户已保存，身份已验证。",
+                    )
+                } else {
+                    text(cx, "Account saved. Not verified.", "账户已保存。尚未验证。")
+                },
+                receipt.verified,
+            ));
+        if self.first_checkin_available() {
+            result = result.child(self.job_button(
+                "enroll-first-checkin",
+                text(cx, "First check-in", "首次签到"),
+                JobAction::Checkin,
+                JobScope::Single(account.id.clone()),
+                true,
+                cx,
+            ));
+        } else {
+            result = result.child(warning(
+                "enroll-checkin-unavailable",
+                text(
+                    cx,
+                    "Check-in is unavailable for this provider.",
+                    "该提供商当前无法签到。",
+                ),
+            ));
+        }
+        Some(result.into_any_element())
+    }
+
+    pub(super) fn enrollment_controls(
+        &self,
+        target: &EnrollmentTarget,
+        step: &Step,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let mut body = div().flex().flex_col().gap(px(theme::CONTROL_GAP));
+        let mut actions = div().flex().flex_wrap().gap(px(theme::CONTROL_GAP));
+        match step {
+            Step::Site => {
+                body = body.child(text(cx, "Choose a provider", "选择提供商"));
+                if let Some(snapshot) = self.data() {
+                    for (index, p) in snapshot.providers.iter().enumerate() {
+                        let choice = p.target.clone();
+                        body = body.child(semantics::button(
+                            Button::new(("checkin-provider-choice", index))
+                                .self_start()
+                                .label(p.address_label(cx))
+                                .selected(target == &choice)
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(editor) = &mut this.editor
+                                        && let EditorKind::AddAccount(current, Step::Site) =
+                                            &mut editor.kind
+                                        && current != &choice
+                                    {
+                                        *current = choice.clone();
+                                        // 换站时重建凭据输入框，撤销也不能恢复原站凭据。
+                                        for field in &mut editor.fields[1..=3] {
+                                            *field = cx
+                                                .new(|cx| InputState::new(window, cx).masked(true));
+                                        }
+                                    }
+                                    this.enrollment_step(Step::Method, window, cx);
+                                })),
+                            self.operation.busy || !p.target.available(),
+                            false,
+                            cx,
+                        ));
+                    }
+                }
+            }
+            Step::Method => {
+                body = body.child(text(cx, "Choose how to sign in", "选择认证方式"));
+                actions = actions.child(semantics::button(
+                    Button::new("enroll-cookie")
+                        .primary()
+                        .label(text(cx, "Use cookies", "使用 Cookie"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.enrollment_step(Step::Credentials, window, cx)
+                        })),
+                    locked,
+                    false,
+                    cx,
+                ));
+            }
+            Step::Credentials | Step::Failed(_) => {
+                if let Step::Failed(error) = step {
+                    let message = match error {
+                        OperationError::Invalid => text(
+                            cx,
+                            "Enter the required fields. Use a session value or a JSON object of cookie strings. The optional API user must not contain spaces.",
+                            "请填写账户名称和 Session 值，或使用字符串键值对的 Cookie JSON。可选的 API 用户标识不能含空格。",
+                        ),
+                        OperationError::Credentials => text(
+                            cx,
+                            "Could not verify this user. Check the cookies and API user, then test again.",
+                            "未能核对身份。请检查 Cookie 和 API 用户标识，然后重新测试。",
+                        ),
+                        OperationError::Temporary => text(
+                            cx,
+                            "The provider is rate limiting requests or temporarily unavailable. Try again later.",
+                            "站点正在限流或暂时不可用，请稍后再试。",
+                        ),
+                        OperationError::Network => text(
+                            cx,
+                            "Identity test failed or timed out. Check the connection and retry.",
+                            "身份测试失败或超时，请检查网络后重试。",
+                        ),
+                        value => operations::error(cx, *value),
+                    };
+                    body = body.child(warning("enroll-failed", message));
+                }
+                if target.enabled && target.capabilities.identity.available() {
+                    actions = actions.child(semantics::button(
+                        Button::new("enroll-test")
+                            .primary()
+                            .label(text(cx, "Test identity", "测试身份"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.review_enrollment(true, window, cx)
+                            })),
+                        locked,
+                        false,
+                        cx,
+                    ));
+                } else {
+                    body = body.child(warning(
+                        "enroll-unavailable",
+                        operations::error(cx, OperationError::ProviderUnavailable),
+                    ));
+                }
+                actions = actions.child(semantics::button(
+                    Button::new("enroll-skip")
+                        .label(text(cx, "Skip test", "跳过测试"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.review_enrollment(false, window, cx);
+                        })),
+                    locked,
+                    false,
+                    cx,
+                ));
+            }
+            Step::Testing { .. } => {
+                body = body.child(feedback(
+                    "enroll-testing",
+                    text(cx, "Checking identity…", "正在核对身份…"),
+                    true,
+                ));
+            }
+            Step::Review(review) | Step::Saving(review) => {
+                if self.snapshot.is_some()
+                    && let Some(id) = &review.verified
+                {
+                    body = body
+                        .child(feedback(
+                            "enroll-verified",
+                            text(
+                                cx,
+                                "Identity verified. Confirm the site user before saving.",
+                                "身份验证通过。请核对站点用户后保存。",
+                            ),
+                            true,
+                        ))
+                        .child(
+                            div()
+                                .id("enroll-user")
+                                .test_support()
+                                .role(gpui_kit::Role::Label)
+                                .aria_label(id.clone())
+                                .child(id.clone()),
+                        );
+                } else if review.verified.is_none() {
+                    body = body.child(warning(
+                        "enroll-unverified",
+                        text(cx, "Not verified.", "尚未验证。"),
+                    ));
+                }
+                body = body.child(text(
+                    cx,
+                    "Saving encrypts the cookies and does not check in.",
+                    "保存时将加密 Cookie，不会自动签到。",
+                ));
+                actions = actions.child(semantics::button(
+                    Button::new("checkin-save")
+                        .primary()
+                        .label(text(cx, "Save account", "保存账户"))
+                        .on_click(cx.listener(|this, _, _, cx| this.save_enrollment(cx))),
+                    locked || matches!(step, Step::Saving(_)),
+                    false,
+                    cx,
+                ));
+            }
+        }
+        if !matches!(step, Step::Site) {
+            actions = actions.child(semantics::ghost_button(
+                Button::new("enroll-back")
+                    .label(text(cx, "Back", "上一步"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let next = match this.editor.as_ref().map(|e| &e.kind) {
+                            Some(EditorKind::AddAccount(_, Step::Method)) => Step::Site,
+                            Some(EditorKind::AddAccount(_, step)) if step.entering() => {
+                                Step::Method
+                            }
+                            _ => Step::Credentials,
+                        };
+                        this.enrollment_step(next, window, cx);
+                    })),
+                self.operation.busy,
+                false,
+                cx,
+            ));
+        }
+        body.child(
+            actions.child(semantics::ghost_button(
+                Button::new("checkin-cancel-edit")
+                    .label(text(cx, "Cancel", "取消"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_editor();
+                        cx.notify();
+                    })),
+                self.operation.busy,
+                false,
+                cx,
+            )),
+        )
+    }
+}

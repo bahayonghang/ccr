@@ -33,6 +33,7 @@ async fn filtered_header_selection_and_row_use_confirmed_ids_and_return_to_crede
     .unwrap();
     let requests = Arc::new(AtomicUsize::new(0));
     let count = requests.clone();
+    let (resume, returned) = tokio::sync::oneshot::channel();
     let server = http.spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut buffer = [0; 4096];
@@ -43,7 +44,8 @@ async fn filtered_header_selection_and_row_use_confirmed_ids_and_return_to_crede
                 .starts_with("GET /api/user/self")
         );
         count.fetch_add(1, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // 切页期间必须保持任务进行中，否则再次进入时会按默认路径打开总览。
+        returned.await.unwrap();
         stream
             .write_all(
                 b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -111,6 +113,8 @@ async fn filtered_header_selection_and_row_use_confirmed_ids_and_return_to_crede
         w.click("nav-checkin", cx);
     })
     .unwrap();
+    assert!(retained.checkin_operation_state().busy);
+    resume.send(()).unwrap();
     cx.wait_for(handle, Duration::from_secs(2), |w, _| {
         let state = retained.checkin_operation_state();
         if !state.busy {

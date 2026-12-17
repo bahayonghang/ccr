@@ -140,6 +140,7 @@ pub struct OperationState {
     pub environment: Option<EnvironmentId>,
     pub result: Option<Result<Outcome, OperationError>>,
     pub created_account: Option<String>,
+    pub created_identity: Option<AccountIdentity>,
     pub snapshot: Option<ManagementSnapshot>,
     pub extended: Option<Arc<ExtendedReport>>,
 }
@@ -466,6 +467,7 @@ impl Services {
             state.busy = true;
             state.result = None;
             state.created_account = None;
+            state.created_identity = None;
             state.extended = None;
             state.environment = Some(key.environment.clone());
             owner.updates.send_replace(Arc::new(state.clone()));
@@ -522,7 +524,8 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
             if request.name.trim().is_empty() {
                 return Err(OperationError::Invalid);
             }
-            valid_cookies(&request.cookies_json)?;
+            CheckinService::validate_enrollment(&request.cookies_json, &request.api_user)
+                .map_err(|_| OperationError::Invalid)?;
             let path = database_path(source)
                 .map_err(|_| OperationError::Storage)?
                 .ok_or(OperationError::Invalid)?;
@@ -571,6 +574,7 @@ fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
     }
     match error.error_code() {
         "waf_blocked" | "cf_blocked" => OperationError::Challenge,
+        "temporary" => OperationError::Temporary,
         "cookie_expired" => OperationError::Credentials,
         "crypto_error" => OperationError::CryptoKeyUnavailable,
         _ => OperationError::Network,
@@ -617,6 +621,18 @@ fn service_for_provider(
     provider: CheckinProvider,
 ) -> Result<CheckinService, OperationError> {
     storage.require_existing_crypto()?;
+    pinned_transport(storage, source, owner, provider)
+}
+
+fn pinned_transport(
+    storage: &Storage,
+    source: &ConfigSource,
+    owner: &CheckinOperations,
+    provider: CheckinProvider,
+) -> Result<CheckinService, OperationError> {
+    if source.is_benchmark() {
+        return Err(OperationError::FixtureNetwork);
+    }
     if source.is_fixture() {
         #[cfg(any(test, feature = "native-checkin-fixture"))]
         if owner.loopback_fixture {
@@ -746,9 +762,13 @@ async fn execute(
             Outcome::Deleted
         }
         Operation::AddAccount(request, target) => {
+            let mut provider = None;
             let account = storage.scoped(|| {
                 accounts
-                    .create_checked(request, |p| EnrollmentTarget::capture(p) == target)
+                    .create_checked(request, |p| {
+                        provider = Some(p.clone());
+                        EnrollmentTarget::capture(p) == target
+                    })
                     .map_err(|error| match error {
                         AccountError::Compatibility(error) => error.into(),
                         AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
@@ -757,11 +777,9 @@ async fn execute(
                         _ => OperationError::Storage,
                     })
             })?;
-            owner
-                .state
-                .lock()
-                .map_err(|_| OperationError::Storage)?
-                .created_account = Some(account.id);
+            let mut state = owner.state.lock().map_err(|_| OperationError::Storage)?;
+            state.created_identity = Some(AccountIdentity::capture(&account, provider.as_ref()));
+            state.created_account = Some(account.id);
             Outcome::Saved
         }
         Operation::EditAccount(request, review) => update_account(storage, request, *review)?,

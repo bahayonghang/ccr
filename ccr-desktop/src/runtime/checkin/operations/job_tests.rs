@@ -13,6 +13,27 @@ fn plan(services: &Services, action: JobAction, scope: JobScope) -> AccountJob {
     AccountJob::prepare(&data(services), action, scope).unwrap()
 }
 
+impl Services {
+    pub(crate) fn publish_pending_checkin_for_test(&self, id: &str) {
+        let mut job = plan(self, JobAction::Checkin, JobScope::Single(id.into()));
+        let report = JobReport {
+            action: JobAction::Checkin,
+            items: vec![JobItem {
+                reward: None,
+                target: job.targets.remove(0),
+                status: JobStatus::Checked(CheckinStatus::Failed),
+                error_code: Some("result_unknown".into()),
+                skip_reason: None,
+                message: None,
+                admission_error: None,
+            }],
+        };
+        self.checkin_operations.state.lock().unwrap().last_job = Some(Arc::new(report));
+        self.checkin_operations
+            .finish(Ok(Outcome::JobFinished), None);
+    }
+}
+
 #[test]
 fn mixed_jobs_confirm_identity_retain_results_throttle_and_preserve_failed_samples() {
     let root = tempfile::tempdir().unwrap();

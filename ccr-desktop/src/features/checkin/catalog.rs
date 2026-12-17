@@ -148,7 +148,11 @@ impl CheckinView {
             .data()
             .and_then(|s| s.providers.iter().find(|p| p.id == provider))
         {
-            self.edit(EditorKind::AddAccount(row.target.clone()), window, cx);
+            self.edit(
+                EditorKind::AddAccount(row.target.clone(), enrollment::Step::Method),
+                window,
+                cx,
+            );
         }
     }
 

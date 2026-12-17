@@ -25,6 +25,7 @@ impl CheckinView {
         self.provider_detail = None;
         self.navigation.clear();
         self.editor = None;
+        self.enrollment_receipt = None;
         self.directory.pending = None;
         self.scroll.set_offset(Default::default());
         self.confirmation = None;
@@ -122,7 +123,7 @@ impl CheckinView {
                         let kind = if provider {
                             EditorKind::Provider(None)
                         } else if let Some(p) = this.selected_provider() {
-                            EditorKind::AddAccount(p.target.clone())
+                            EditorKind::AddAccount(p.target.clone(), enrollment::Step::Site)
                         } else {
                             return;
                         };
@@ -278,7 +279,8 @@ impl CheckinView {
             .track_scroll(&self.scroll)
             .p(px(theme::content_padding(window.viewport_size().width)));
         let scope = text(cx, "Local check-ins", "本机签到");
-        let show_jobs = !matches!(self.tab, CheckinTab::Providers | CheckinTab::Transfer);
+        let show_jobs =
+            !matches!(self.tab, CheckinTab::Providers | CheckinTab::Transfer) && !self.enrolling();
         let header = div()
             .flex()
             .flex_wrap()
@@ -321,7 +323,7 @@ impl CheckinView {
                 self.busy,
                 cx,
             ))
-            .when(show_jobs, |header| {
+            .when(show_jobs && !self.first_checkin_available(), |header| {
                 header.children(self.header_job_actions(cx))
             });
         let mut body = div()
@@ -395,9 +397,13 @@ impl CheckinView {
         if self.confirmation.is_some() {
             body = body.child(self.entry_confirmation(cx));
         } else if self.editor.is_some() {
-            body = body
-                .child(self.render_operation_result(cx))
-                .children(self.render_management_editor(cx));
+            if !self.enrolling()
+                || self.operation.busy
+                || matches!(self.operation.result, Some(Err(_)))
+            {
+                body = body.child(self.render_operation_result(cx));
+            }
+            body = body.children(self.render_management_editor(cx));
         } else if let Some(id) = &self.selected
             && self.data().is_some()
         {
@@ -623,6 +629,7 @@ impl CheckinView {
             if self.detail_replaced() {
                 return panel.child(self.calendar_panel(cx)).into_any_element();
             }
+            panel = panel.children(self.enrollment_result(account, cx));
             let identity = identity_lines(cx, account);
             let mut balance = balance_lines(cx, &account.balance);
             if self
@@ -671,7 +678,7 @@ impl CheckinView {
                     cx,
                 ))
                 .child(div().flex().flex_col().text_right().children(balance))
-                .children(self.render_selected_actions(cx))
+                .children(self.render_selected_actions(account.today, cx))
                 .child(self.calendar_panel(cx))
                 .child(self.account_danger(account, cx));
             panel = panel.child(detail);

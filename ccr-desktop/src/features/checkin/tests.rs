@@ -120,6 +120,8 @@ fn open_preferences(
 mod account_table_tests;
 #[path = "catalog_tests.rs"]
 mod catalog_tests;
+#[path = "enrollment_tests.rs"]
+mod enrollment_tests;
 #[path = "job_controls.rs"]
 mod job_controls;
 #[path = "overview_tests.rs"]
@@ -717,6 +719,10 @@ async fn unreadable_database_retries_into_empty_store_then_configured_provider(
         window.render_frame(cx);
         assert!(window.try_find("checkin-editor").is_some());
         assert!(labels(window).contains("Configured provider"));
+        window.click(("checkin-provider-choice", 0usize), cx);
+        window.render_frame(cx);
+        window.click("enroll-cookie", cx);
+        window.render_frame(cx);
         assert!(window.find("checkin-advanced-cookies").bounds().size.width < px(250.));
         window.click("checkin-cancel-edit", cx);
         window.render_frame(cx);

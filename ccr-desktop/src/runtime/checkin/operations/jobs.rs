@@ -144,6 +144,19 @@ pub struct JobItem {
     pub admission_error: Option<OperationError>,
 }
 
+impl JobItem {
+    /// Classify the original check-in attempt independently of the current day.
+    pub fn checkin_outcome(&self) -> Option<ccr_checkin::record_manager::AccountDay> {
+        let JobStatus::Checked(status) = self.status else {
+            return None;
+        };
+        Some(ccr_checkin::record_manager::AccountDay::classify(
+            status,
+            self.error_code.as_deref().or(self.skip_reason.as_deref()),
+        ))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct JobReport {
     pub action: JobAction,

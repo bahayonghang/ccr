@@ -129,6 +129,7 @@ impl CheckinView {
 
     pub(super) fn close_detail(&mut self) {
         self.editor = None;
+        self.enrollment_receipt = None;
         self.confirmation = None;
         self.selected = None;
         self.cdk = None;
