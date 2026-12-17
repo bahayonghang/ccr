@@ -26,7 +26,7 @@ Do not add UI command handlers or HTTP response conversion in this crate.
 
 ### Check-in attempts (#368)
 
-Use the existing record ID as the attempt ID. Before sending a check-in, persist a provisional `failed` row with `error_code=result_unknown` inside the admitted writer transaction. Resolve the same account and record only while the code still indicates an unresolved attempt and no later row has been inserted for that account. Never hold a SQLite writer across a network wait. Keep historical rows when IDs are reused. For the current day, compare full instants against both account and provider creation times and exclude future rows. The service owns the day boundary and the decision to submit.
+Use the existing record ID as the attempt ID. Before sending a check-in, persist a provisional `failed` row with `error_code=result_unknown` inside the admitted writer transaction. Resolve the same account and record only while the code still indicates an unresolved attempt and no later row has been inserted for that account. Never hold a SQLite writer across a network wait. Keep historical rows when IDs are reused. For the current day, compare full instants against both account and provider creation times and exclude future rows. The service owns the day boundary and the decision to submit. New submission IDs combine a fresh nonce with a digest bound to the timestamp and the captured account and provider identity, including the encrypted credentials. Read the placeholder back after triggers run. A later skipped attempt also blocks the conditional update.
 
 ## Database Patterns
 
@@ -41,8 +41,8 @@ The native check-in writer and full application migrations share `database::chec
 `database::checkin_recovery` manages one optional `checkin_import_recovery` row in the shared database. Only a confirmed import into existing storage with committed changes publishes it, inside the same transaction. It records a generated filename, UTC timestamp, full snapshot checksum and post-import configuration fingerprint. A reader treats an absent table as no recovery point. Restore under `BEGIN IMMEDIATE`, check the marker and exact current rows, and back up before changing data. Restore only changed providers/accounts. Reject unknown columns, new dependencies and side effects from triggers or cascades. Verify the result and consume the marker in the same commit.
 
 For the check-in account table, `checkin_repo::attempt_states` returns only
-attempt state fields in the supplied time window. The `ccr-checkin` facade
-owns the local day boundary and precedence of completed attempts.
+one outcome per account in the supplied time window. Prefer completion, then pending confirmation, then the latest failure or skip by instant and ID.
+The `ccr-checkin` facade supplies the business day boundary and eligible account set to the shared projection.
 
 Provider and account timestamps, plus record timestamps in the daily statistics
 export, accept RFC 3339 and the UTC text written by SQLite `CURRENT_TIMESTAMP`,
