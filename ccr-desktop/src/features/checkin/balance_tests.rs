@@ -2,6 +2,56 @@ use super::*;
 use history_tests::click_control;
 
 #[gpui_kit::test]
+fn balance_warning_uses_the_saved_sample_without_exposing_a_legacy_id(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let path = root.path().join("checkin.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let id = "session=old-private-token";
+    db.execute(
+        "UPDATE checkin_accounts SET id=?1 WHERE id='unmeasured'",
+        [id],
+    )
+    .unwrap();
+    let account = checkin_repo::get_account_by_id(&db, id).unwrap().unwrap();
+    let provider = checkin_repo::get_provider_by_id(&db, &account.provider_id).unwrap();
+    let identity =
+        ccr_checkin::account_manager::AccountIdentity::capture(&account, provider.as_ref());
+    let storage = database::DbAccess::Pool(database::create_pool(&path, None).unwrap());
+    ccr_checkin::balance_policy::Policy::default()
+        .threshold(id, &identity, "USD", Some(4.))
+        .unwrap()
+        .save(&storage)
+        .unwrap();
+    let sample = BalanceSnapshot::new(id.into(), 10., 10., 0., "USD".into());
+    checkin_repo::insert_balance(&db, &sample).unwrap();
+    db.execute(
+        "UPDATE checkin_balance_limits SET low_since=?1, sample=?2",
+        [sample.recorded_at.to_rfc3339(), sample.id],
+    )
+    .unwrap();
+    let handle = open(cx, &owner, root.path());
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| w.try_find("checkin-all").is_some());
+    cx.update_window(handle, |_, w, _| {
+        assert!(w.try_find(format!("balance-low-{id}")).is_none());
+        let label = w.find("balance-low-0").label().unwrap().to_owned();
+        assert!(label.contains("Unmeasured account") && label.contains("Fixture provider"));
+        assert!(label.contains("0 USD < 4 USD") && label.contains("Saved sample"));
+        assert!(!label.contains("old-private-token"));
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn balance_plan_and_limit_require_explicit_confirmation_and_persist(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();

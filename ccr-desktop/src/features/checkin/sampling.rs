@@ -60,6 +60,7 @@ impl Draft {
 
 fn low_warning(
     data: &CheckinData,
+    index: usize,
     account: &CheckinAccountRow,
     cx: &App,
 ) -> Option<gpui_kit::AnyElement> {
@@ -85,7 +86,7 @@ fn low_warning(
     );
     Some(
         div()
-            .id(format!("balance-low-{}", account.id))
+            .id(format!("balance-low-{index}"))
             .test_support()
             .role(gpui_kit::Role::Status)
             .aria_label(note.clone())
@@ -255,7 +256,8 @@ impl CheckinView {
             .children(
                 data.accounts
                     .iter()
-                    .filter_map(|row| low_warning(data, row, cx)),
+                    .enumerate()
+                    .filter_map(|(index, row)| low_warning(data, index, row, cx)),
             )
             .into_any_element()
     }
@@ -284,6 +286,7 @@ impl CheckinView {
 
     pub(super) fn threshold_controls(
         &self,
+        index: usize,
         account: &CheckinAccountRow,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
@@ -296,7 +299,7 @@ impl CheckinView {
             return panel.into_any_element();
         };
         let blocked = self.operation.busy;
-        panel = panel.children(low_warning(data, account, cx));
+        panel = panel.children(low_warning(data, index, account, cx));
         for (unit, limit) in data.balance_policy.limits(&account.id) {
             let label = format!(
                 "{} {limit} {unit}",

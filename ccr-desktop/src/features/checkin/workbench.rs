@@ -688,7 +688,7 @@ impl CheckinView {
                     cx,
                 ))
                 .child(div().flex().flex_col().text_right().children(balance))
-                .child(self.threshold_controls(account, cx))
+                .child(self.threshold_controls(index, account, cx))
                 .children(self.render_selected_actions(account.today, cx))
                 .child(self.calendar_panel(cx))
                 .child(self.account_danger(account, cx));
