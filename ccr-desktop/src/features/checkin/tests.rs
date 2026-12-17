@@ -747,6 +747,14 @@ async fn unreadable_database_retries_into_empty_store_then_configured_provider(
     owner.shutdown();
 }
 
+fn transfer_ready(w: &mut Window, action: &'static str) -> bool {
+    // 回执可能先于账户快照返回。导入预览和恢复核对可提前打开，后续确认还要等重读完成。
+    ["checkin-read", action].into_iter().all(|id| {
+        w.try_find(id)
+            .is_some_and(|button| button.disabled() != Some(true))
+    })
+}
+
 #[gpui_kit::test]
 fn transfer_picker_cancel_and_recovery_use_only_confirmed_files(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -787,14 +795,11 @@ fn transfer_picker_cancel_and_recovery_use_only_confirmed_files(cx: &mut TestApp
     conn.execute_batch(database::schema::CREATE_TABLES_SQL)
         .unwrap();
     click(cx, "checkin-import-preview");
-    wait(cx, handle, |w| w.try_find("checkin-import-skip").is_some());
+    wait(cx, handle, |w| transfer_ready(w, "checkin-import-skip"));
     click(cx, "checkin-import-skip");
     click(cx, "checkin-tools-confirm");
-    // 导入回执可先于账户快照重读完成，另存为须等快照就绪。
     wait(cx, handle, |w| {
-        labels(w).contains("backups/pre-import-")
-            && w.try_find("checkin-choose-destination")
-                .is_some_and(|button| button.disabled() != Some(true))
+        labels(w).contains("backups/pre-import-") && transfer_ready(w, "checkin-choose-destination")
     });
     assert_eq!(checkin_repo::get_all_providers(&conn).unwrap().len(), 1);
     let exported = root.path().join("fixture-export.json");
@@ -807,10 +812,13 @@ fn transfer_picker_cancel_and_recovery_use_only_confirmed_files(cx: &mut TestApp
     click(cx, "checkin-tools-confirm");
     wait(cx, handle, |w| {
         w.try_find("checkin-export-receipt").is_some()
+            && transfer_ready(w, "checkin-import-preview")
     });
     assert!(exported.is_file());
     click(cx, "checkin-import-preview");
-    wait(cx, handle, |w| labels(w).contains("Skipped by default 1"));
+    wait(cx, handle, |w| {
+        labels(w).contains("Skipped by default 1") && transfer_ready(w, "checkin-import-overwrite")
+    });
     click(cx, "checkin-import-overwrite");
     cx.update_window(handle, |_, w, cx| {
         assert!(labels(w).contains("Confirm overwrite"));
@@ -820,16 +828,16 @@ fn transfer_picker_cancel_and_recovery_use_only_confirmed_files(cx: &mut TestApp
         assert!(w.try_find("checkin-all").is_none());
     })
     .unwrap();
+    wait(cx, handle, |w| transfer_ready(w, "checkin-restore-review"));
     click(cx, "checkin-restore-review");
     wait(cx, handle, |w| {
-        w.try_find("checkin-tools-confirm").is_some()
+        w.try_find("checkin-tools-confirm").is_some() && transfer_ready(w, "checkin-tools-cancel")
     });
     click(cx, "checkin-tools-cancel");
     assert_eq!(checkin_repo::get_all_providers(&conn).unwrap().len(), 1);
+    wait(cx, handle, |w| transfer_ready(w, "checkin-restore-review"));
     click(cx, "checkin-restore-review");
-    wait(cx, handle, |w| {
-        w.try_find("checkin-tools-confirm").is_some()
-    });
+    wait(cx, handle, |w| transfer_ready(w, "checkin-tools-confirm"));
     click(cx, "checkin-tools-confirm");
     wait(cx, handle, |w| {
         w.try_find("checkin-restore-receipt").is_some()
@@ -901,7 +909,7 @@ fn transfer_preview_cancel_and_commit_use_the_reviewed_source(cx: &mut TestAppCo
         w.click("checkin-import-preview", cx);
     })
     .unwrap();
-    wait(cx, handle, |w| w.try_find("checkin-import-skip").is_some());
+    wait(cx, handle, |w| transfer_ready(w, "checkin-import-skip"));
     assert!(!root.path().join("checkin.db").exists());
     cx.update_window(handle, |_, w, cx| {
         assert!(labels(w).contains("Database will be created"));
@@ -923,7 +931,7 @@ fn transfer_preview_cancel_and_commit_use_the_reviewed_source(cx: &mut TestAppCo
             "{name} created during preview"
         );
     }
-    wait(cx, handle, |w| w.try_find("checkin-import-skip").is_some());
+    wait(cx, handle, |w| transfer_ready(w, "checkin-import-skip"));
     cx.update_window(handle, |_, w, cx| {
         w.click("checkin-import-skip", cx);
         w.render_frame(cx);
@@ -932,6 +940,7 @@ fn transfer_preview_cancel_and_commit_use_the_reviewed_source(cx: &mut TestAppCo
     .unwrap();
     wait(cx, handle, |w| {
         w.try_find("checkin-import-receipt").is_some()
+            && transfer_ready(w, "checkin-import-preview")
     });
     cx.update_window(handle, |_, w, cx| {
         let summary = labels(w);
@@ -976,7 +985,7 @@ fn transfer_preview_cancel_and_commit_use_the_reviewed_source(cx: &mut TestAppCo
     })
     .unwrap();
     wait(cx, handle, |w| {
-        w.try_find("checkin-export-receipt").is_some()
+        w.try_find("checkin-export-receipt").is_some() && transfer_ready(w, "checkin-export-stats")
     });
     let exported = std::fs::read_to_string(&encrypted).unwrap();
     assert!(!exported.contains("transfer-secret-sentinel"));
