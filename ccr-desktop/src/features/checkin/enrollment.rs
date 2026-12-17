@@ -15,7 +15,11 @@ pub(super) enum Step {
     Method,
     Credentials,
     Failed(OperationError),
-    Testing { generation: u64, _task: Task<()> },
+    Testing {
+        generation: u64,
+        _task: Task<()>,
+        deadline: Option<human::ReviewWindow>,
+    },
     Review(Review),
     Saving(Review),
 }
@@ -147,9 +151,27 @@ impl CheckinView {
         cx.notify();
     }
 
+    pub(super) fn expire_enrollment_recheck(
+        &mut self,
+        start: std::time::Instant,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(EditorKind::AddAccount(_, step)) =
+            self.editor.as_mut().map(|editor| &mut editor.kind)
+        else {
+            return;
+        };
+        if matches!(step, Step::Testing { deadline: Some((opened, _)), .. } if *opened == start) {
+            *step = Step::Failed(OperationError::Interrupted);
+            self.focus_control("enroll-step");
+            cx.notify();
+        }
+    }
+
     pub(super) fn review_enrollment(
         &mut self,
         test: bool,
+        deadline: Option<human::ReviewWindow>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -192,14 +214,38 @@ impl CheckinView {
             while let Some(event) = subscription.next().await {
                 if let TaskEvent::Terminal(result) = event {
                     let _ = weak.update(cx, |this, cx| {
-                        let Some(EditorKind::AddAccount(_, step)) = this.editor.as_mut().map(|editor| &mut editor.kind) else { return };
-                        if !matches!(step, Step::Testing { generation: current, .. } if *current == generation) {
+                        let Some(EditorKind::AddAccount(_, step)) =
+                            this.editor.as_mut().map(|editor| &mut editor.kind)
+                        else {
+                            return;
+                        };
+                        let Step::Testing {
+                            generation: current,
+                            deadline,
+                            ..
+                        } = step
+                        else {
+                            return;
+                        };
+                        if *current != generation {
                             return;
                         }
-                        *step = match result.as_ref() {
-                            Completion::Success(id) => Step::Review(Review { request, verified: Some(id.clone()) }),
-                            Completion::Failed(error) | Completion::CleanupFailed(error) => Step::Failed(*error),
-                            _ => Step::Failed(OperationError::Interrupted),
+                        *step = if deadline
+                            .as_ref()
+                            .is_some_and(|(start, _)| start.elapsed() >= human::REVIEW_LIMIT)
+                        {
+                            Step::Failed(OperationError::Interrupted)
+                        } else {
+                            match result.as_ref() {
+                                Completion::Success(id) => Step::Review(Review {
+                                    request,
+                                    verified: Some(id.clone()),
+                                }),
+                                Completion::Failed(error) | Completion::CleanupFailed(error) => {
+                                    Step::Failed(*error)
+                                }
+                                _ => Step::Failed(OperationError::Interrupted),
+                            }
                         };
                         this.focus_control("enroll-step");
                         cx.notify();
@@ -212,6 +258,7 @@ impl CheckinView {
             Step::Testing {
                 generation,
                 _task: task,
+                deadline,
             },
             window,
             cx,
@@ -506,6 +553,11 @@ impl CheckinView {
                             "The provider is rate limiting requests or temporarily unavailable. Try again later.",
                             "站点正在限流或暂时不可用，请稍后再试。",
                         ),
+                        OperationError::Interrupted => text(
+                            cx,
+                            "Identity verification timed out or was interrupted. Test again.",
+                            "身份验证超时或中断，请重新测试。",
+                        ),
                         OperationError::Network => text(
                             cx,
                             "Identity test failed or timed out. Check the connection and retry.",
@@ -534,7 +586,7 @@ impl CheckinView {
                             .primary()
                             .label(text(cx, "Test identity", "测试身份"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.review_enrollment(true, window, cx)
+                                this.review_enrollment(true, None, window, cx)
                             })),
                         locked,
                         false,
@@ -550,7 +602,7 @@ impl CheckinView {
                     Button::new("enroll-skip")
                         .label(text(cx, "Skip test", "跳过测试"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.review_enrollment(false, window, cx);
+                            this.review_enrollment(false, None, window, cx);
                         })),
                     locked,
                     false,

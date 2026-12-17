@@ -5,25 +5,27 @@ use gpui_kit::component::ActiveTheme;
 use operations::{feedback, warning};
 use std::time::{Duration, Instant};
 
-const REVIEW_LIMIT: Duration = Duration::from_secs(600);
+pub(super) const REVIEW_LIMIT: Duration = Duration::from_secs(600);
+pub(super) type ReviewWindow = (Instant, Task<()>);
 
 pub(super) struct Review {
     site: EnrollmentTarget,
     account: Option<CredentialTarget>,
     offset: Point<Pixels>,
-    opened: Option<(Instant, Task<()>)>,
+    opened: Option<ReviewWindow>,
     result: Option<Result<(), OperationError>>,
     pending: Option<(u64, Task<()>)>,
 }
 
 impl CheckinView {
-    fn review_window(cx: &mut Context<Self>) -> (Instant, Task<()>) {
+    fn review_window(cx: &mut Context<Self>) -> ReviewWindow {
         let start = Instant::now();
         let deadline = cx.background_executor().timer(REVIEW_LIMIT);
         let task = cx.spawn(async move |weak, cx| {
             deadline.await;
             let _ = weak.update(cx, |this, cx| {
                 let Some(review) = this.human.as_mut() else {
+                    this.expire_enrollment_recheck(start, cx);
                     return;
                 };
                 if review.opened.as_ref().is_some_and(|(at, _)| *at == start) {
@@ -118,8 +120,9 @@ impl CheckinView {
                 return;
             }
             if review.account.is_none() {
+                let deadline = review.opened.take();
                 self.end_human(cx);
-                self.review_enrollment(true, window, cx);
+                self.review_enrollment(true, deadline, window, cx);
                 return;
             }
         } else {

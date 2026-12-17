@@ -130,6 +130,85 @@ fn human_review_never_submits_and_discards_a_late_response(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn new_api_enrollment_drops_a_recheck_started_at_nine_minutes_fifty_nine_seconds(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let site = CheckinProvider::new("Fixture".into(), origin.clone());
+    let db = catalog_tests::configured(root.path(), &site);
+    let services = services(&owner, root.path()).with_checkin_browser(move |url| url == origin);
+    let h = open_services(cx, services, 1280., 1000.);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+        })
+        .unwrap()
+    };
+    click(cx, "nav-checkin");
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+    click(cx, "checkin-tab-providers");
+    click(cx, "checkin-provider-add-0");
+    click(cx, "enroll-token");
+    let token = format!("nap_{}", "a".repeat(43));
+    cx.update_window(h, |_, w, cx| {
+        w.input("Fixture account", cx);
+        w.press("tab", cx);
+        w.input(&token, cx);
+        w.press("tab", cx);
+        w.input("123456", cx);
+    })
+    .unwrap();
+    let profile = || {
+        request(
+            &listener,
+            "GET /api/user/self ",
+            &format!("authorization: Bearer {token}"),
+        )
+    };
+    click(cx, "enroll-test");
+    reply(
+        profile(),
+        r#"{"success":false,"message":"Turnstile verification required"}"#,
+    );
+    wait(cx, h, |w| w.try_find("human-enroll").is_some());
+    click(cx, "human-enroll");
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-recheck").is_some());
+    cx.executor().advance_clock(Duration::from_secs(599));
+    click(cx, "human-recheck");
+    let mut late = profile();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    let body = r#"{"success":true,"data":{"id":123456}}"#;
+    let _ = write!(
+        late,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    wait(cx, h, |w| {
+        w.try_find("enroll-failed").is_some() || w.try_find("enroll-verified").is_some()
+    });
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("enroll-verified").is_none());
+        assert!(w.try_find("checkin-save").is_none());
+        assert!(labels(w).contains("timed out"));
+    })
+    .unwrap();
+    assert!(checkin_repo::get_all_accounts(&db).unwrap().is_empty());
+    click(cx, "enroll-test");
+    reply(profile(), body);
+    wait(cx, h, |w| w.try_find("enroll-verified").is_some());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap();
@@ -165,6 +244,22 @@ fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut Test
         w.input("123456", cx);
         assert!(listener.accept().is_err());
         w.click("enroll-test", cx);
+    })
+    .unwrap();
+    reply(
+        request(
+            &listener,
+            "GET /api/user/self ",
+            &format!("authorization: Bearer {token}"),
+        ),
+        r#"{"success":false,"message":"private-reply"}"#,
+    );
+    wait(cx, h, |w| w.try_find("enroll-failed").is_some());
+    cx.update_window(h, |_, w, cx| {
+        let visible = labels(w);
+        assert!(visible.contains("Check the provider's response"));
+        assert!(!visible.contains("private-reply"));
+        w.click("enroll-test", cx)
     })
     .unwrap();
     reply(

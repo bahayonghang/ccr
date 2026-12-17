@@ -77,6 +77,7 @@ pub enum OperationError {
     CdkConfiguration,
     DuplicateProvider,
     Network,
+    ProviderResponse,
     Challenge,
     PendingConfirmation,
     Temporary,
@@ -612,6 +613,9 @@ fn service_error(error: ccr_checkin::CheckinServiceError) -> OperationError {
         Account(_) => return OperationError::TargetsChanged,
         Record(_) | Balance(_) | Database(_) => return OperationError::Storage,
         InvalidCredentials => return OperationError::Credentials,
+        ProviderResponse {
+            code: "api_error", ..
+        } => return OperationError::ProviderResponse,
         _ => {}
     }
     match error.error_code() {

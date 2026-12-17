@@ -225,6 +225,11 @@ pub(super) fn error(cx: &App, value: OperationError) -> &'static str {
             "Provider request failed. Check connectivity and credentials.",
             "提供商请求失败，请检查连接和凭据。",
         ),
+        OperationError::ProviderResponse => text(
+            cx,
+            "Check the provider's response before trying again.",
+            "请先核对站点返回的原因。",
+        ),
         OperationError::Challenge => text(
             cx,
             "Use manual verification on the site, then recheck the account.",
