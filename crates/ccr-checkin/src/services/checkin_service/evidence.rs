@@ -7,6 +7,7 @@ pub(super) enum Evidence {
     Accepted,
     Denied,
     Credentials,
+    Verification,
     Unknown,
 }
 
@@ -17,6 +18,9 @@ impl Evidence {
         message: &str,
         cookies: &super::HashMap<String, String>,
     ) -> super::CheckinServiceError {
+        if self == Self::Verification {
+            return super::CheckinServiceError::Api("Cloudflare verification required".into());
+        }
         let mut error = super::provider_response_error(status, message, cookies);
         if self == Self::Credentials
             && let super::CheckinServiceError::ProviderResponse { code, .. } = &mut error
@@ -93,27 +97,46 @@ fn rejection(text: &str) -> Option<Evidence> {
 
 // 同名昵称、验证通过等信息不是挑战。只有要求验证或验证失败时才拦截。
 fn requires_verification(text: &str) -> bool {
-    let words = text.replace('_', " ");
+    let mut words = text.replace('_', " ");
+    // 只略过这段已通过或免验证的描述。其他字段或同一消息中的明确拒绝仍需检查。
+    for neutral in [
+        "no turnstile verification required",
+        "no verification required",
+        "no captcha required",
+        "challenge not required",
+        "challenge passed",
+        "challenge completed",
+        "not required",
+        "不需要验证",
+        "不需要人机验证",
+        "无需完成人机验证",
+    ] {
+        if words.contains(neutral) {
+            words = words.replace(neutral, " ");
+        }
+    }
+    if words.contains("turnstile")
+        && (words.contains("token is empty") || words.contains("令牌为空"))
+    {
+        return true;
+    }
     let challenge = ["turnstile", "verification", "captcha"]
         .iter()
         .any(|name| words.contains(name));
-    let required = words.contains("required")
-        && !words.contains("not required")
-        && !words.contains("no verification required");
     challenge
-        && (required
-            || [
-                "failed",
-                "missing",
-                "invalid",
-                "challenge",
-                "error",
-                "please complete",
-            ]
-            .iter()
-            .any(|key| words.contains(key)))
-        || (text.contains("需要验证") && !text.contains("不需要验证"))
+        && [
+            "required",
+            "failed",
+            "missing",
+            "invalid",
+            "challenge",
+            "error",
+            "please complete",
+        ]
+        .iter()
+        .any(|key| words.contains(key))
         || [
+            "需要验证",
             "需要人机验证",
             "请先验证",
             "请完成人机验证",
@@ -123,7 +146,7 @@ fn requires_verification(text: &str) -> bool {
             "验证未通过",
         ]
         .iter()
-        .any(|key| text.contains(key))
+        .any(|key| words.contains(key))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,26 +177,33 @@ pub(super) fn refusal(json: &Value) -> Option<Refusal> {
             .filter_map(move |key| object.get(key)?.as_str())
     });
     for message in json.as_str().into_iter().chain(messages) {
-        let text = message.trim().to_ascii_lowercase();
-        if requires_verification(&text) {
+        let message = message.trim().to_ascii_lowercase();
+        if requires_verification(&message) {
             return Some(Refusal::Verification);
         }
-        let rejection = rejection(&text);
-        credentials |= matches!(
-            text.as_str(),
-            "access_token_expired"
-                | "auth_unauthorized"
-                | "auth_token_expired"
-                | "access_token_legacy_retired"
-        ) || rejection == Some(Evidence::Credentials);
-        denied |= matches!(
-            text.as_str(),
-            "access_token_scope_denied" | "insufficient permissions"
-        ) || text.contains("权限不足")
-            || text.contains("没有权限")
-            || text.starts_with("permission denied:")
-            || text.starts_with("access denied:")
-            || rejection == Some(Evidence::Denied);
+        // 同一条提示也可能同时说明验证通过和权限不足，分句核对独立的拒绝信号。
+        for text in message
+            .split([';', '；', ',', '，', '。', '\n'])
+            .flat_map(|clause| clause.split(" but "))
+            .map(str::trim)
+        {
+            let rejection = rejection(text);
+            credentials |= matches!(
+                text,
+                "access_token_expired"
+                    | "auth_unauthorized"
+                    | "auth_token_expired"
+                    | "access_token_legacy_retired"
+            ) || rejection == Some(Evidence::Credentials);
+            denied |= matches!(
+                text,
+                "access_token_scope_denied" | "insufficient permissions"
+            ) || text.contains("权限不足")
+                || text.contains("没有权限")
+                || text.starts_with("permission denied:")
+                || text.starts_with("access denied:")
+                || rejection == Some(Evidence::Denied);
+        }
     }
     if credentials {
         Some(Refusal::Credentials)
@@ -190,11 +220,7 @@ pub(super) fn read_denial(
 ) -> Option<super::CheckinServiceError> {
     // 沿用统一脱敏路径，保留 HTTP 状态和明确的拒绝提示。不把整段响应写入流水。
     let decision = match refusal(json)? {
-        Refusal::Verification => {
-            return Some(super::CheckinServiceError::Api(
-                "Cloudflare verification required".into(),
-            ));
-        }
+        Refusal::Verification => Evidence::Verification,
         Refusal::Credentials => Evidence::Credentials,
         Refusal::Denied if matches!(status.as_u16(), 401 | 403) => Evidence::Credentials,
         Refusal::Denied => Evidence::Denied,
@@ -294,6 +320,9 @@ pub(super) fn evidence(status: reqwest::StatusCode, json: &Value, duplicate: boo
             && number(&json["ret"]) != Some(0)
         {
             return Evidence::Unknown;
+        }
+        if refusal == Refusal::Verification && denied == Some(Evidence::Denied) {
+            return Evidence::Verification;
         }
     }
     if let Some(reason) = denied {

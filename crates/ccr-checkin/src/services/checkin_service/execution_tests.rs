@@ -604,6 +604,42 @@ async fn balance_limit_rejects_trigger_changes_after_save_and_delete() {
 }
 
 #[tokio::test]
+async fn completed_or_waived_turnstile_checks_are_not_rejections() {
+    for message in [
+        "Turnstile challenge passed",
+        "不需要人机验证",
+        "无需完成人机验证",
+        "Turnstile challenge not required",
+    ] {
+        let site = Site::new().await;
+        let client = site.client();
+        let body = serde_json::json!({
+            "success":true, "message":message,
+            "data":{"id":7,"nickname":"Turnstile token is empty","reward":"1 USD"}
+        })
+        .to_string();
+        let (result, requests) = site.execute(&client, &body, &body).await;
+        assert_eq!(requests, ["GET", "POST"], "{message}");
+        assert_eq!(result.reward.as_deref(), Some("1 USD"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn an_explicit_turnstile_rejection_after_submission_offers_verification() {
+    let site = Site::new().await;
+    let (result, requests) = site
+        .execute(
+            &site.client(),
+            READY,
+            r#"{"success":false,"message":"Turnstile token is empty"}"#,
+        )
+        .await;
+    assert_eq!(requests, ["GET", "POST"]);
+    assert_eq!(result.error_code.as_deref(), Some("cf_blocked"));
+    assert!(!result.retryable());
+}
+
+#[tokio::test]
 async fn explicit_refusal_overrides_a_successful_balance_sample() {
     let site = Site::new().await;
     let client = site.client();
@@ -611,6 +647,14 @@ async fn explicit_refusal_overrides_a_successful_balance_sample() {
     let saved = BalanceSnapshot::new(site.id.clone(), 12., 2., 10., "USD".into());
     checkin_repo::insert_balance(&db, &saved).unwrap();
     for (body, code) in [
+        (
+            r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7,"balance":0}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"data":{"id":7,"balance":0,"stats":{"msg":"Turnstile 令牌为空"}}}"#,
+            "cf_blocked",
+        ),
         (
             r#"{"code":200,"message":"Turnstile verification required","data":{"id":7,"balance":0}}"#,
             "cf_blocked",
@@ -658,6 +702,18 @@ async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
     let cookie = ccr_core::Secret::from(r#"{"session":"synthetic"}"#);
     for (body, expected) in [
         (
+            r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile 令牌为空","data":{"id":7}}"#,
+            None,
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed","data":{"id":7,"msg":"不需要人机验证"}}"#,
+            Some(7),
+        ),
+        (
             r#"{"success":true,"message":"Turnstile verification required","data":{"id":7}}"#,
             None,
         ),
@@ -686,6 +742,10 @@ async fn explicit_refusal_does_not_confirm_an_enrollment_or_connection() {
 #[tokio::test]
 async fn explicit_refusal_conflicting_with_submission_stays_pending() {
     for body in [
+        r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
+        r#"{"success":true,"message":"Turnstile 令牌为空","data":{"id":7}}"#,
+        r#"{"success":true,"message":"Turnstile challenge passed","data":{"msg":"Turnstile verification failed"}}"#,
+        r#"{"success":true,"message":"Turnstile challenge passed; permission denied"}"#,
         r#"{"code":200,"message":"Turnstile verification required"}"#,
         r#"{"code":"200","message":"权限不足"}"#,
         r#"{"code":"200","message":"permission denied"}"#,
@@ -1345,6 +1405,46 @@ async fn preflight_denials_stop_writes_and_only_unsubmitted_outages_allow_retry(
             "cookie_expired",
         ),
         ("403 Forbidden\nJust a moment", "cf_blocked"),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile token is empty\"}",
+            "cf_blocked",
+        ),
+        (
+            "503 Unavailable\n{\"message\":\"Turnstile 令牌为空\"}",
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile token is empty","data":{"id":7}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile 令牌为空","data":{"id":7}}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed; Turnstile token is empty"}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"不需要人机验证，但仍需要验证"}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"No verification required, Turnstile verification required"}"#,
+            "cf_blocked",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed; permission denied"}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile challenge passed but access denied"}"#,
+            "api_error",
+        ),
+        (
+            r#"{"success":true,"message":"Turnstile, please complete before submitting"}"#,
+            "cf_blocked",
+        ),
         (
             r#"{"code":200,"message":"Turnstile verification required","data":{"id":7}}"#,
             "cf_blocked",

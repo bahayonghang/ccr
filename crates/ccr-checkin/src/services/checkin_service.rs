@@ -444,8 +444,10 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
             CheckinOutcome::Unconfirmed
         };
     }
-    if matches!(signals, Evidence::Denied | Evidence::Credentials)
-        && probe.checked_in_today != Some(true)
+    if matches!(
+        signals,
+        Evidence::Denied | Evidence::Credentials | Evidence::Verification
+    ) && probe.checked_in_today != Some(true)
     {
         return CheckinOutcome::Failed {
             message: message.unwrap_or_else(|| "签到失败".to_string()),
