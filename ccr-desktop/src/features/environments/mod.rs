@@ -24,6 +24,7 @@ const NOTIFICATION_TAG: &str = "ccr-gpui-environment";
 
 pub struct EnvironmentView {
     pub(crate) diagnostics: bool,
+    pub(crate) tray_override: Option<CapabilityState>,
     services: Services,
     report: Option<EnvironmentReport>,
     generation: u64,
@@ -41,6 +42,7 @@ impl EnvironmentView {
         cx.set_app_identity("io.github.ccr.gpui", "CCR Desktop (GPUI)");
         Self {
             diagnostics: false,
+            tray_override: None,
             services,
             report: None,
             generation: 0,
@@ -522,7 +524,12 @@ impl Render for EnvironmentView {
                 .flex_col()
                 .gap(px(theme::SECTION_GAP));
             if let Some(report) = &self.report {
-                let shell = shell_lines(chinese, report.shell);
+                let mut capability = report.shell;
+                if let Some(status) = self.tray_override {
+                    capability.tray = status;
+                    capability.hide_restore = status;
+                }
+                let shell = shell_lines(chinese, capability);
                 column = column
                     .child(line("env-tray-status", shell[0].clone()))
                     .child(line("env-hide-status", shell[1].clone()))

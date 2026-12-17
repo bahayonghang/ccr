@@ -90,12 +90,27 @@ pub fn run() {
     if let Some(code) = runtime::jobs::fixture_child_mode(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
-    let mode = match runtime::LaunchMode::parse(std::env::args_os().skip(1)) {
+    let mut arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let autostart = cfg!(windows) && arguments.len() == 1 && arguments[0] == "--autostart";
+    if autostart {
+        arguments.clear();
+    }
+    let mode = match runtime::LaunchMode::parse(arguments) {
         Ok(mode) => mode,
         Err(message) => {
             eprintln!("{message}");
             std::process::exit(2);
         }
+    };
+    #[cfg(windows)]
+    let _instance = if matches!(mode, runtime::LaunchMode::App(runtime::ConfigSource::Local)) {
+        match shell::lifecycle::Instance::acquire() {
+            Some((guard, false)) => Some(guard),
+            _ if autostart => return,
+            other => other.map(|(guard, _)| guard),
+        }
+    } else {
+        None
     };
     let owner = match ccr_app::runtime::RuntimeOwner::new() {
         Ok(owner) => owner,

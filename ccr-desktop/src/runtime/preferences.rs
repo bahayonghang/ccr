@@ -109,6 +109,7 @@ pub struct DesktopPreferences {
     pub accent_follow_os: bool,
     pub language: Language,
     pub confirm_quit: bool,
+    pub close_to_tray: bool,
     pub window: Option<WindowPlacement>,
     pub typography: TypographyPreferences,
 }
@@ -138,6 +139,7 @@ impl Default for DesktopPreferences {
             accent_follow_os: false,
             language: Language::English,
             confirm_quit: true,
+            close_to_tray: false,
             window: None,
             typography: TypographyPreferences::default(),
         }
@@ -347,6 +349,10 @@ fn read(path: Option<&std::path::Path>) -> Result<DesktopPreferences, Preference
             .get("confirm_quit")
             .and_then(|v| v.as_bool())
             .ok_or(PreferencesError::Invalid)?,
+        close_to_tray: value
+            .get("close_to_tray")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         window: match value.get("window") {
             None | Some(serde_json::Value::Null) => None,
             Some(window) => {
@@ -449,6 +455,7 @@ fn write(
         "accent_follow_os": preferences.accent_follow_os,
         "language": match preferences.language { Language::English => "en", Language::Chinese => "zh" },
         "confirm_quit": preferences.confirm_quit,
+        "close_to_tray": preferences.close_to_tray,
         "ui_font": preferences.typography.ui_font,
         "mono_font": preferences.typography.mono_font,
         "ui_font_size": preferences.typography.ui_size,
@@ -525,6 +532,7 @@ mod tests {
             accent_follow_os: true,
             language: Language::Chinese,
             confirm_quit: false,
+            close_to_tray: true,
             window: Some(WindowPlacement {
                 x: 50.,
                 y: 75.,

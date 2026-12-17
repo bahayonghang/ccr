@@ -1,0 +1,318 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+use crate::runtime::{Services, preferences::DesktopPreferences, profiles::tests::fixture};
+use ccr_app::runtime::RuntimeOwner;
+use gpui_kit::{AppContext, TestAppContext, VisualTestContext, WindowOptions, test::TestWindowExt};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{Mutex, mpsc},
+    time::{Duration, Instant},
+};
+
+struct Login {
+    status: Mutex<Status>,
+    writes: Mutex<Vec<bool>>,
+    apply: bool,
+}
+impl Startup for Login {
+    fn read(&self) -> Status {
+        *self.status.lock().unwrap()
+    }
+    fn write(&self, enable: bool) -> bool {
+        self.writes.lock().unwrap().push(enable);
+        if self.apply {
+            *self.status.lock().unwrap() = if enable { Status::On } else { Status::Off };
+        }
+        true
+    }
+}
+impl Login {
+    fn new(apply: bool) -> Self {
+        Self {
+            status: Mutex::new(Status::Off),
+            writes: Mutex::new(vec![]),
+            apply,
+        }
+    }
+}
+
+#[test]
+fn login_is_verified_repeatable_and_does_not_replace_a_conflict() {
+    let backend = Login::new(true);
+    assert_eq!(register(&backend, None), Status::Off);
+    for desired in [true, true, false, false] {
+        assert_eq!(
+            register(&backend, Some(desired)),
+            if desired { Status::On } else { Status::Off }
+        );
+    }
+    *backend.status.lock().unwrap() = Status::Conflict;
+    assert_eq!(register(&backend, Some(false)), Status::Conflict);
+    assert_eq!(register(&backend, Some(true)), Status::Conflict);
+    assert_eq!(*backend.writes.lock().unwrap(), [true, false]);
+    assert_eq!(register(&Login::new(false), Some(true)), Status::Failed);
+}
+
+#[derive(Default)]
+struct FakeTray {
+    ready: Cell<bool>,
+    hidden: Cell<bool>,
+    restores: Cell<usize>,
+}
+impl Tray for Rc<FakeTray> {
+    fn install(&mut self, _: bool) -> bool {
+        self.ready.get()
+    }
+    fn hide(&mut self) -> bool {
+        self.hidden.set(self.ready.get());
+        self.hidden.get()
+    }
+    fn restore(&mut self) {
+        self.hidden.set(false);
+        self.restores.set(self.restores.get() + 1);
+    }
+    fn remove(&mut self) {
+        assert!(!self.hidden.get());
+    }
+}
+
+fn await_state(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    mut ready: impl FnMut(&mut Window) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if cx
+            .update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                ready(w)
+            })
+            .unwrap()
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline);
+        cx.executor().advance_clock(Duration::from_millis(10));
+        std::thread::yield_now();
+    }
+}
+
+#[gpui_kit::test]
+fn controls_are_independent_and_losing_recovery_keeps_the_window_open(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (root, source) = fixture();
+    let owner = RuntimeOwner::new().unwrap();
+    let (handle, shell) = cx.update(|cx| {
+        crate::init_ui(cx);
+        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    Services::new(owner.handle(), source),
+                    Ok(DesktopPreferences::default()),
+                    w,
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+    let tray = Rc::new(FakeTray::default());
+    let login = Arc::new(Login::new(true));
+    cx.update_window(handle, |_, w, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.lifecycle.tray = Some(Box::new(tray.clone()));
+            shell.lifecycle.tray_status = Status::Off;
+            shell.lifecycle.startup = Some(login.clone());
+            shell.update_startup(None, cx);
+        });
+        w.render_frame(cx);
+        w.click("nav-settings", cx);
+        w.render_frame(cx);
+        w.click("settings-nav-workbench", cx);
+        w.render_frame(cx);
+        w.click("close-to-tray", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("close-to-tray")
+                .label()
+                .unwrap()
+                .contains("Tray unavailable")
+        );
+        assert!(!tray.hidden.get());
+    })
+    .unwrap();
+    await_state(cx, handle, |w| {
+        w.find("start-at-login").disabled() != Some(true)
+    });
+    cx.update_window(handle, |_, w, cx| {
+        tray.ready.set(true);
+        for _ in 0..40 {
+            if w.find("close-to-tray").focused() == Some(true) {
+                break;
+            }
+            w.press("tab", cx);
+            w.render_frame(cx);
+        }
+        assert_eq!(w.find("close-to-tray").focused(), Some(true));
+        w.press("space", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("close-to-tray").checked(), Some(true));
+        assert_eq!(w.find("start-at-login").checked(), Some(false));
+        w.press("tab", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("start-at-login").focused(), Some(true));
+        w.press("enter", cx);
+    })
+    .unwrap();
+    await_state(cx, handle, |w| {
+        w.find("start-at-login").checked() == Some(true)
+            && w.try_find("preferences-status").is_none()
+    });
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.path().join("desktop-gpui/preferences.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["close_to_tray"], true);
+    assert_eq!(saved["confirm_quit"], true);
+    assert_eq!(login.read(), Status::On);
+    assert!(!VisualTestContext::from_window(handle, cx).simulate_close());
+    cx.run_until_parked();
+    assert!(tray.hidden.get());
+    cx.update_window(handle, |_, w, cx| {
+        shell.update(cx, |shell, cx| shell.tray_event(Event::Lost, w, cx));
+        w.render_frame(cx);
+        assert!(!tray.hidden.get());
+        assert_eq!(w.find("close-to-tray").checked(), Some(false));
+        assert_eq!(w.find("start-at-login").checked(), Some(true));
+        w.click("close-to-tray", cx);
+        tray.ready.set(false);
+    })
+    .unwrap();
+    assert!(!VisualTestContext::from_window(handle, cx).simulate_close());
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(!tray.hidden.get());
+        assert!(!shell.read(cx).preferences_closing);
+        assert!(w.try_find("dialog").is_none());
+        assert_eq!(w.find("close-to-tray").checked(), Some(false));
+        w.click("start-at-login", cx);
+    })
+    .unwrap();
+    await_state(cx, handle, |w| {
+        w.find("start-at-login").checked() == Some(false)
+    });
+    assert_eq!(*login.writes.lock().unwrap(), [true, false]);
+    cx.update_window(handle, |_, w, _| w.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn hiding_preserves_work_and_explicit_tray_quit_drains_in_flight_work(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, source) = fixture();
+    let owner = RuntimeOwner::new().unwrap();
+    let runtime = owner.handle();
+    let (handle, shell) = cx.update(|cx| {
+        crate::init_ui(cx);
+        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    Services::new(runtime.clone(), source),
+                    Ok(DesktopPreferences {
+                        confirm_quit: false,
+                        ..Default::default()
+                    }),
+                    w,
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+    let tray = Rc::new(FakeTray::default());
+    tray.ready.set(true);
+    cx.update_window(handle, |_, w, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.lifecycle.tray = Some(Box::new(tray.clone()));
+            shell.apply_tray(true, cx);
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    // GPUI 测试平台未实现 minimize；这里只验证失活与隐藏，真实最小化须另验。
+    VisualTestContext::from_window(handle, cx).deactivate_window();
+    let key = RequestKey {
+        environment: EnvironmentId::Local("controlled-job".into()),
+        platform: Platform::Claude,
+        generation: 0,
+        request_id: 1,
+    };
+    let (started, receive) = mpsc::channel();
+    let (finish, release) = mpsc::channel();
+    let (complete, joined) = mpsc::channel();
+    let _subscription = runtime
+        .job(key.clone(), move |cancel, _| {
+            started.send(cancel.clone()).unwrap();
+            release.recv_timeout(Duration::from_secs(15)).unwrap();
+            complete.send("completed").unwrap();
+            Completion::<_, ()>::Success(())
+        })
+        .unwrap();
+    let cancellation = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!VisualTestContext::from_window(handle, cx).simulate_close());
+    cx.run_until_parked();
+    assert!(tray.hidden.get());
+    assert!(!cancellation.is_cancelled());
+    let (sent, ran) = mpsc::channel();
+    let _next = runtime
+        .job(
+            RequestKey {
+                request_id: 2,
+                ..key.clone()
+            },
+            move |_, _| {
+                sent.send(()).unwrap();
+                Completion::<_, ()>::Success(())
+            },
+        )
+        .unwrap();
+    ran.recv_timeout(Duration::from_secs(5)).unwrap();
+    cx.update_window(handle, |_, w, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.tray_event(Event::Restore, w, cx);
+            assert!(!tray.hidden.get());
+            assert!(!shell.preferences_closing);
+            shell.window_close(w, cx);
+            assert!(tray.hidden.get());
+            shell.tray_event(Event::Quit, w, cx);
+        });
+    })
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cx.update_window(handle, |_, _, _| ()).is_ok() {
+        assert!(Instant::now() < deadline);
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(10));
+        std::thread::yield_now();
+    }
+    assert_eq!(tray.restores.get(), 2);
+    let shutdown = std::thread::spawn(move || owner.shutdown());
+    while !cancellation.is_cancelled() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(
+        runtime
+            .job(key, |_, _| Completion::<(), ()>::Success(()))
+            .is_err()
+    );
+    assert!(!shutdown.is_finished());
+    finish.send(()).unwrap();
+    shutdown.join().unwrap();
+    assert_eq!(joined.recv().unwrap(), "completed");
+}

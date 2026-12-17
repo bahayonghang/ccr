@@ -2,13 +2,13 @@
 
 use super::controls::{
     DROPDOWN_DEFAULT_WIDTH, DropdownHandlers, DropdownOption, DropdownState, SettingCardProps,
-    flat_dropdown, setting_card, should_wrap_card_control,
+    flat_dropdown, flat_switch, setting_card, should_wrap_card_control,
 };
 use super::search::SearchEntry;
 use crate::{
     locales::text,
     runtime::preferences::{DesktopPreferences, SettingsTab as Section},
-    shell::{Shell, semantics},
+    shell::{Shell, lifecycle::Status, semantics},
     theme,
 };
 use gpui_kit::{
@@ -54,6 +54,28 @@ pub fn search_entries(cx: &App) -> Vec<SearchEntry> {
             keywords: "close quit confirm_quit ask direct exit window 关闭 退出 询问 直接退出 窗口",
         },
         SearchEntry {
+            id: "workbench-tray",
+            target_id: "settings-card-tray",
+            tab: Section::Workbench,
+            parent_expander: None,
+            title: text(cx, "Close to tray", "关闭到托盘"),
+            summary: text(
+                cx,
+                "Keep CCR running when closing the window",
+                "关闭窗口时保持 CCR 运行",
+            ),
+            keywords: "tray hide restore close 托盘 隐藏 恢复 常驻",
+        },
+        SearchEntry {
+            id: "workbench-autostart",
+            target_id: "settings-card-autostart",
+            tab: Section::Workbench,
+            parent_expander: None,
+            title: text(cx, "Start at sign-in", "登录时自动启动"),
+            summary: text(cx, "Register CCR for this user", "为当前用户注册开机自启"),
+            keywords: "autostart startup login 开机 自启 登录",
+        },
+        SearchEntry {
             id: "workbench-preferences-file",
             target_id: "settings-card-preferences-file",
             tab: Section::Workbench,
@@ -85,7 +107,8 @@ pub fn search_entries(cx: &App) -> Vec<SearchEntry> {
 impl Shell {
     pub(super) fn workbench_page(&self, available_width: f32, cx: &mut Context<Self>) -> Div {
         let close_selected = usize::from(!self.close_guard.confirm.get());
-        let close_disabled = !self.preferences_loaded || self.preferences_closing;
+        let close_disabled =
+            !self.preferences_loaded || self.preferences_closing || self.lifecycle.hide_on_close();
         let close_dropdown = flat_dropdown(
             self,
             "settings-close-select",
@@ -234,8 +257,144 @@ impl Shell {
             .flex_col()
             .gap(px(theme::CONTROL_GAP))
             .child(close_card)
+            .child(self.integration_card(true, available_width, cx))
+            .child(self.integration_card(false, available_width, cx))
             .child(preferences_card)
             .child(quit_card)
+    }
+
+    fn integration_card(&self, tray: bool, width: f32, cx: &mut Context<Self>) -> Div {
+        let (id, control, title, status) = if tray {
+            (
+                "settings-card-tray",
+                "close-to-tray",
+                text(cx, "Close to tray", "关闭到托盘"),
+                self.lifecycle.tray_status,
+            )
+        } else {
+            (
+                "settings-card-autostart",
+                "start-at-login",
+                text(cx, "Start at sign-in", "登录时自动启动"),
+                self.lifecycle.login_status,
+            )
+        };
+        let busy = !tray && self.lifecycle.login_busy;
+        let description = integration_description(tray, status, busy, cx);
+        let checked = status == Status::On;
+        let disabled = busy
+            || self.preferences_closing
+            || !self.preferences_loaded
+            || status == Status::Unavailable;
+        let shell = cx.entity();
+        let props = SettingCardProps {
+            id,
+            icon: if tray {
+                IconName::Layers
+            } else {
+                IconName::Settings2
+            },
+            title: title.into(),
+            description: Some(description.into()),
+            wrap_control: should_wrap_card_control(width, 112.),
+            highlighted: self.settings_nav.is_highlighted(id),
+        };
+        let card = if !tray && matches!(status, Status::Failed | Status::Conflict) {
+            setting_card(
+                props,
+                semantics::button(
+                    Button::new("login-recheck")
+                        .label(text(cx, "Recheck", "重新核对"))
+                        .outline()
+                        .shadow_none()
+                        .on_click(cx.listener(|this, _, _, cx| this.update_startup(None, cx))),
+                    disabled,
+                    busy,
+                    cx,
+                ),
+                cx,
+            )
+        } else {
+            setting_card(
+                props,
+                flat_switch(
+                    control,
+                    format!("{title} · {description}"),
+                    checked,
+                    disabled,
+                    move |window, cx| {
+                        shell.update(cx, |this, cx| {
+                            if tray {
+                                this.apply_tray(!checked, cx);
+                                this.persist_preferences(this.preference_snapshot(cx), window, cx);
+                            } else {
+                                this.update_startup(Some(!checked), cx);
+                            }
+                        });
+                    },
+                    cx,
+                ),
+                cx,
+            )
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .children(self.settings_nav.scroll_reveal_marker(id))
+            .child(card)
+    }
+}
+
+fn integration_description(tray: bool, status: Status, busy: bool, cx: &App) -> &'static str {
+    if busy {
+        text(
+            cx,
+            "Checking Windows registration…",
+            "正在核对 Windows 注册状态…",
+        )
+    } else {
+        match (tray, status) {
+            (_, Status::Unavailable) => text(
+                cx,
+                "Unavailable on this platform or in demo mode.",
+                "此平台或演示模式下不可用。",
+            ),
+            (true, Status::On) => text(
+                cx,
+                "Tray ready. Closing keeps tasks running. Use the tray to restore or quit. Turn off to restore the close policy.",
+                "托盘已就绪。关闭窗口后任务继续，可从托盘恢复或退出。关闭此项恢复原关闭行为。",
+            ),
+            (true, Status::Off) => text(
+                cx,
+                "Off. Enable to keep CCR running after closing the window.",
+                "已关闭。开启后关闭窗口仍保持 CCR 运行。",
+            ),
+            (true, _) => text(
+                cx,
+                "Tray unavailable. The window stays accessible. Turn on to retry.",
+                "托盘失败，窗口保留在前台。重新开启可重试。",
+            ),
+            (false, Status::On) => text(
+                cx,
+                "Registered for this user. Windows may block launch. Turn off to unregister.",
+                "已为当前用户注册，实际启动仍受 Windows 策略限制。关闭此项可注销。",
+            ),
+            (false, Status::Off) => text(
+                cx,
+                "Not registered. Starts CCR in the foreground after you sign in.",
+                "未注册。开启后登录系统时在前台启动 CCR。",
+            ),
+            (false, Status::Conflict) => text(
+                cx,
+                "Another registration exists. It was left untouched. Review Windows startup settings.",
+                "检测到其他注册项，未改动。请核查 Windows 启动设置。",
+            ),
+            (false, Status::Failed) => text(
+                cx,
+                "Registration not verified. Check permissions and retry.",
+                "未能核实注册状态。请检查权限并重试。",
+            ),
+        }
     }
 }
 
@@ -323,6 +482,57 @@ mod tests {
             cx.executor().advance_clock(Duration::from_millis(10));
             std::thread::yield_now();
         }
+    }
+
+    #[gpui_kit::test]
+    fn fixture_never_enables_system_integrations(cx: &mut TestAppContext) {
+        use crate::{locales::Language, theme::Preference};
+        let (handle, shell, _root, owner) = open_workbench_settings(cx, 960., 640.);
+        wait_idle(cx, handle);
+        for (theme, language, unavailable, confirm) in [
+            (
+                Preference::Light,
+                Language::English,
+                "Unavailable",
+                "Ask before quitting",
+            ),
+            (Preference::Dark, Language::Chinese, "不可用", "退出前询问"),
+            (
+                Preference::Black,
+                Language::English,
+                "Unavailable",
+                "Ask before quitting",
+            ),
+        ] {
+            cx.update_window(handle, |_, window, cx| {
+                shell.update(cx, |shell, cx| {
+                    let mut prefs = shell.preference_snapshot(cx);
+                    prefs.theme = theme;
+                    prefs.language = language;
+                    prefs.typography.ui_size = 20;
+                    prefs.close_to_tray = true;
+                    shell.save_preferences(prefs, window, cx);
+                });
+            })
+            .unwrap();
+            wait_idle(cx, handle);
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let viewport = window.find("settings-body").bounds();
+                for id in ["close-to-tray", "start-at-login"] {
+                    let switch = window.find(id);
+                    assert_eq!(switch.disabled(), Some(true));
+                    assert_eq!(switch.checked(), Some(false));
+                    assert!(switch.label().unwrap().contains(unavailable));
+                    assert!(switch.bounds().right() <= viewport.right());
+                }
+                assert_eq!(window.find("settings-close-select").value(), Some(confirm));
+            })
+            .unwrap();
+        }
+        cx.update_window(handle, |_, w, _| w.remove_window())
+            .unwrap();
+        owner.shutdown();
     }
 
     #[gpui_kit::test]

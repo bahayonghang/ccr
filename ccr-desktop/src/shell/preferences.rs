@@ -105,7 +105,13 @@ impl Shell {
         self.settings_nav.active = value.settings_tab;
         self.typography = value.typography;
         self.close_guard.confirm.set(value.confirm_quit);
+        let language_changed = *cx.global::<Language>() != value.language;
         cx.set_global(value.language);
+        if value.close_to_tray != self.lifecycle.hide_on_close()
+            || (language_changed && value.close_to_tray)
+        {
+            self.apply_tray(value.close_to_tray, cx);
+        }
         theme::set_accent_preference(value.accent_preset, value.accent_follow_os, cx);
         theme::apply(value.theme, window, cx);
         // 只在解析结果变化时切换窗口背景；重装 token 链后再恢复字体与字号。
@@ -182,6 +188,7 @@ impl Shell {
             accent_follow_os: self.accent_follow_os,
             language: *cx.global::<Language>(),
             confirm_quit: self.close_guard.confirm.get(),
+            close_to_tray: self.lifecycle.hide_on_close(),
             window: self.window_placement,
             typography: self.typography.clone(),
         }

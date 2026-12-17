@@ -1,0 +1,228 @@
+//! Native desktop integrations are scoped to the original, non-fixture window.
+use super::Shell;
+use ccr_app::runtime::{Completion, EnvironmentId, Platform, RequestKey, RuntimeHandle, TaskEvent};
+use gpui_kit::{Context, Task, Window};
+use std::sync::Arc;
+
+#[cfg(test)]
+mod tests;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::Instance;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Status {
+    Unavailable,
+    Off,
+    On,
+    Failed,
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    Conflict,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+enum Event {
+    Restore,
+    Quit,
+    Lost,
+}
+
+trait Tray {
+    fn install(&mut self, chinese: bool) -> bool;
+    fn hide(&mut self) -> bool;
+    fn restore(&mut self);
+    fn remove(&mut self);
+}
+
+trait Startup: Send + Sync {
+    fn read(&self) -> Status;
+    fn write(&self, enable: bool) -> bool;
+}
+
+fn register(startup: &dyn Startup, desired: Option<bool>) -> Status {
+    let current = startup.read();
+    let Some(enable) = desired else {
+        return current;
+    };
+    let expected = if enable { Status::On } else { Status::Off };
+    if current == expected || !matches!(current, Status::On | Status::Off) {
+        return current;
+    }
+    // 不覆盖其他版本或其他程序的值；只有写后复核一致才报告成功。
+    if startup.write(enable) && startup.read() == expected {
+        expected
+    } else {
+        Status::Failed
+    }
+}
+
+pub(super) struct Lifecycle {
+    tray: Option<Box<dyn Tray>>,
+    startup: Option<Arc<dyn Startup>>,
+    runtime: RuntimeHandle,
+    pub(super) tray_status: Status,
+    pub(super) login_status: Status,
+    pub(super) login_busy: bool,
+    _events: Option<Task<()>>,
+    login_task: Option<Task<()>>,
+}
+
+impl Lifecycle {
+    pub(super) fn new(
+        services: &crate::runtime::Services,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) -> Self {
+        let mut state = Self {
+            tray: None,
+            startup: None,
+            runtime: services.executor.clone(),
+            tray_status: Status::Unavailable,
+            login_status: Status::Unavailable,
+            login_busy: false,
+            _events: None,
+            login_task: None,
+        };
+        #[cfg(windows)]
+        if !services.is_fixture() {
+            let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+            if let Some(native) = windows::NativeTray::new(window, send) {
+                state.tray = Some(Box::new(native));
+                state.tray_status = Status::Off;
+                state.startup = Some(Arc::new(windows::RunKey));
+                state._events = Some(cx.spawn_in(window, async move |weak, cx| {
+                    while let Some(event) = events.recv().await {
+                        if weak
+                            .update_in(cx, |shell, window, cx| shell.tray_event(event, window, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }));
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (window, cx, &mut state);
+        state
+    }
+
+    fn set_tray(&mut self, enable: bool, chinese: bool) {
+        let Some(tray) = &mut self.tray else {
+            return;
+        };
+        if enable && tray.install(chinese) {
+            self.tray_status = Status::On;
+        } else {
+            tray.remove();
+            self.tray_status = if enable { Status::Failed } else { Status::Off };
+        }
+    }
+
+    pub(super) fn hide_on_close(&self) -> bool {
+        self.tray_status == Status::On
+    }
+}
+
+impl Shell {
+    pub(super) fn apply_tray(&mut self, enable: bool, cx: &mut Context<Self>) {
+        self.lifecycle
+            .set_tray(enable, crate::locales::is_chinese(cx));
+        self.publish_tray_status(cx);
+    }
+
+    pub(super) fn publish_tray_status(&self, cx: &mut Context<Self>) {
+        use ccr_app::environments::CapabilityState;
+        let state = match self.lifecycle.tray_status {
+            Status::Unavailable => None,
+            Status::On => Some(CapabilityState::Available),
+            Status::Failed => Some(CapabilityState::NotConnected),
+            _ => Some(CapabilityState::NotRun),
+        };
+        self.environments.update(cx, |view, cx| {
+            view.tray_override = state;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(super) fn window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preferences_closing || self.close_guard.is_pending() {
+            return;
+        }
+        if self.lifecycle.hide_on_close() {
+            if self.lifecycle.tray.as_mut().is_some_and(|tray| tray.hide()) {
+                return;
+            }
+            // 恢复路径丢失时保留前台，不把一次隐藏请求解释成放弃未保存内容。
+            self.tray_event(Event::Lost, window, cx);
+            return;
+        }
+        self.close_guard.request(window, cx);
+    }
+
+    fn tray_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preferences_closing || !self.lifecycle.hide_on_close() {
+            return;
+        }
+        let Some(tray) = self.lifecycle.tray.as_mut() else {
+            return;
+        };
+        tray.restore();
+        window.activate_window();
+        match event {
+            Event::Lost => {
+                tray.remove();
+                self.lifecycle.tray_status = Status::Failed;
+                self.publish_tray_status(cx);
+            }
+            Event::Quit => self.close_guard.request(window, cx),
+            Event::Restore => self.focus_main(window, cx),
+        }
+    }
+
+    pub(super) fn update_startup(&mut self, desired: Option<bool>, cx: &mut Context<Self>) {
+        if self.lifecycle.login_busy || self.preferences_closing {
+            return;
+        }
+        let Some(startup) = self.lifecycle.startup.clone() else {
+            return;
+        };
+        let key = RequestKey {
+            environment: EnvironmentId::Local("desktop-login".into()),
+            platform: Platform::Claude,
+            generation: 0,
+            request_id: 0,
+        };
+        let Ok(mut subscription) = self.lifecycle.runtime.job(key, move |cancel, _| {
+            if cancel.is_cancelled() {
+                return Completion::Cancelled;
+            }
+            Completion::<Status, ()>::Success(register(startup.as_ref(), desired))
+        }) else {
+            self.lifecycle.login_status = Status::Failed;
+            cx.notify();
+            return;
+        };
+        self.lifecycle.login_busy = true;
+        self.lifecycle.login_task = Some(cx.spawn(async move |weak, cx| {
+            let mut status = Status::Failed;
+            while let Some(event) = subscription.next().await {
+                if let TaskEvent::Terminal(result) = event {
+                    if let Completion::Success(actual) = result.as_ref() {
+                        status = *actual;
+                    }
+                    break;
+                }
+            }
+            let _ = weak.update(cx, |shell, cx| {
+                shell.lifecycle.login_status = status;
+                shell.lifecycle.login_busy = false;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}

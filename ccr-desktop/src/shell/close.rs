@@ -43,8 +43,6 @@ pub(super) fn install(
         confirm: Rc::new(Cell::new(true)),
         finish: Rc::new(finish),
     };
-    let window_guard = guard.clone();
-    window.on_window_should_close(cx, move |window, cx| window_guard.should_close(window, cx));
     let action_guard = guard.clone();
     let handle = window.window_handle();
     cx.on_action(move |_: &Quit, cx| {
@@ -57,6 +55,10 @@ pub(super) fn install(
 }
 
 impl CloseGuard {
+    pub fn is_pending(&self) -> bool {
+        self.pending.get()
+    }
+
     pub fn request(&self, window: &mut Window, cx: &mut App) {
         if self.should_close(window, cx) {
             window.remove_window();
