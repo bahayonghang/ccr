@@ -277,6 +277,12 @@ For check-in changes, run:
 
 Manual enrollment in either desktop client and each imported account insert or overwrite verify the target provider in the same SQLite write transaction as the account write. Skipped conflicts do not move the existing account. Import receipts count each committed account individually. A stale account update cannot reassign an account to a provider deleted after an import moved it. Legacy rows already present remain readable.
 
+### Native legacy SQLite compatibility (#363)
+
+- `ccr_db::database::checkin_compat` projects missing v2/v8/v15 columns only on short-lived read-only connections. Never register those views on a writer. Unknown future migrations and conflicting markers are not empty data. A failed history query must not disable unrelated account reads.
+- First native write needing additive upgrades: `ccr_checkin::prepare_native_write` verifies existing ciphertext under `BEGIN IMMEDIATE`, takes a verified adjacent `checkin-pre-<UUID>.bak` snapshot including committed WAL via a second reader, and commits all missing columns and migration markers together. No unrelated schema or JSON migration, destructive v10 rewrite or implicit restore. Publish empty storage without replacement; do not expose the local pool globally until the full application migrations have completed.
+- When adding or replacing native account credentials, a correctly formatted but unrelated key must fail too. Metadata-only changes on an already compatible schema remain usable without the key. See `ccr-desktop/src/runtime/checkin/operations/compat_tests.rs` and the backup failure test in `checkin_compat.rs`.
+
 ### Existing encrypted accounts and missing keys
 
 - `AccountManager::get_info` and `get_cookies_json` are reads: use `CryptoManager::load_existing`, never initialize a missing key. Metadata-only updates likewise preserve encrypted bytes without requiring a key; cookie replacement requires the existing key.

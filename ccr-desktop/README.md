@@ -142,6 +142,14 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 `partial` 报告新增 2 条和 1 个来源错误，供核对部分更新及报表条件保留。普通 fixture
 仍禁用导入。
 
+### 签到旧库与恢复（#363）
+
+打开、重读、查看历史或预览导入不升级本机库。旧版 Tauri 数据库缺少 `extra_config`、`error_code` 或 `builtin_id` 时，读连接使用临时默认值。首次需要补列的写入会验证已有凭据和原设备密钥，在共享数据库旁创建并校验 `checkin-pre-<UUID>.bak`，再在同一写锁下事务补列。不会借此执行其他业务的升级或回填提供商身份。
+
+- 密钥不匹配时恢复原设备密钥，不要重新生成。版本不兼容时换用匹配的客户端。
+- 备份失败先检查磁盘和权限，升级失败先重读。仍不可读时关闭所有使用共享库的客户端，另存当前数据库及其 WAL 等附属文件，核对故障时间附近的备份、完整性和关联数据。备份含其他业务数据，整库恢复可能覆盖之后的变更，不自动回滚；原设备密钥须另行保管。
+- `runtime/checkin/operations/compat_tests.rs` 使用合成 SQLite、临时密钥及旧版 SQL 读写验证。未在真实用户库、原生窗口或真实站点操作。
+
 ### 签到工作台的本地提供商夹具
 
 在仓库根运行 `python ccr-desktop/scripts/checkin_fixture.py`，保持该终端开启。它在本次检出的
