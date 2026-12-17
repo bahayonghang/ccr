@@ -79,7 +79,7 @@ const mountTab = async (locale: 'en-US' | 'zh-CN' = 'en-US', accountList: Accoun
   )
 }
 
-const openAccountEditor = async (editLabel = 'Edit') => {
+const openAccountEditor = async () => {
   const trigger = document.body.querySelector<HTMLButtonElement>('.checkin-accounts-tab__menu-trigger')
   expect(trigger).not.toBeNull()
   fireEvent.pointerDown(trigger!, { button: 0, ctrlKey: false })
