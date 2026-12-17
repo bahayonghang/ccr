@@ -152,7 +152,9 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 复测首次开户时，从「签到总览」打开「自定义提供商」再取消，或从「导入配置」预览夹具文件再取消，两者都保留无库状态。也可搜索内置目录、叠加能力筛选并清除；目录标明的是声明，不代表站点经过实测。点击「添加」才保存站点并重读，随后打开该站点的账户表单。取消开户不会删除已添加的站点。已有站点可直接选择并开户，旧记录匹配目录不会回填标识。测试只使用本次夹具数据。
 
-`ccr-desktop` 下运行 `python scripts/desktop.py cargo test --locked --lib catalog_tests -- --skip export_bindings` 可复查 #359 的无库浏览、旧记录地址冲突、键盘添加与返回、账户归属、三主题及 960×640 大字号布局。使用 GPUI 测试窗口和临时 SQLite，不代表真实站点、Windows 原生像素或 IME 验收。
+开户前，请核对提供商名称旁的协议、主机和端口。目录会区分地址不符和多个本机记录指向同一站点两种情况。点击「查看提供商」可核对本机记录。地址不符的站点不能直接开户。若填写凭据期间站点发生变化，保存会被拒绝，请取消编辑并重新选站。添加期间会暂时锁定目录筛选，取消开户后焦点回到原按钮。
+
+在 `ccr-desktop` 下运行 `python scripts/desktop.py cargo test --locked --lib checkin -- --skip export_bindings` 可复查 #359 的无库浏览、首次写入失败与重试、旧记录地址冲突、并发改址和重复添加、键盘添加与返回、账户归属、三主题及 960×640 大字号布局。使用 GPUI 测试窗口、临时 SQLite 和回环服务，未覆盖真实站点、Windows 原生像素或 IME。
 
 - 清空筛选，先从 Ready 行刷新余额，再立即从页头刷新余额。Ready 的近期刷新应跳过，
   Today 有实测值，Expired 失败；Disabled 没有进入该批。再次手动刷新 Ready 会多一条 GET。
