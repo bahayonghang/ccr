@@ -665,30 +665,17 @@ impl CdkService {
                     };
                 }
 
-                // 解析奖励
-                let reward = if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
-                    let reward_str = json
-                        .get("reward")
-                        .or_else(|| json.get("data").and_then(|d| d.get("reward")))
-                        .or_else(|| json.get("prize"))
-                        .map(|v| {
-                            if let Some(s) = v.as_str() {
-                                s.to_string()
-                            } else {
-                                v.to_string()
-                            }
-                        });
-
-                    info!("[x666] Spin response received");
-                    reward_str
-                } else {
-                    Some(body.clone())
-                };
+                let reward = spin_reward(&body);
 
                 CdkTopupResult {
                     cdk_type: "x666".to_string(),
-                    success: true,
-                    message: "Spin completed, reward credited to account".to_string(),
+                    success: reward.is_some(),
+                    message: if reward.is_some() {
+                        "Reward confirmed"
+                    } else {
+                        "Reward unconfirmed"
+                    }
+                    .into(),
                     codes_found: vec![],
                     codes_redeemed: 0,
                     failed_codes: vec![],
@@ -860,6 +847,24 @@ impl CdkService {
 // ═══════════════════════════════════════════════════════════
 
 /// Cookie HashMap → header string
+fn spin_reward(body: &str) -> Option<String> {
+    let json = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    if super::checkin_service::explicitly_denied(&json) {
+        return None;
+    }
+    let reward = json
+        .get("reward")
+        .or_else(|| json["data"].get("reward"))
+        .or_else(|| json.get("prize"))?;
+    let value = reward
+        .as_str()
+        .map_or_else(|| reward.to_string(), str::to_owned);
+    value
+        .parse::<f64>()
+        .is_ok_and(|amount| amount.is_finite() && amount > 0.0)
+        .then_some(value)
+}
+
 fn cookie_header_string(cookies: &HashMap<String, String>) -> String {
     cookies
         .iter()
@@ -872,6 +877,9 @@ pub(super) fn confirmed_topup(body: &str) -> bool {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
         return false;
     };
+    if super::checkin_service::explicitly_denied(&json) {
+        return false;
+    }
     json["success"]
         .as_bool()
         .or_else(|| json["status"].as_bool())
@@ -921,6 +929,22 @@ mod tests {
             );
             assert!(!matches!(result, Ok(true)));
         }
+    }
+
+    #[test]
+    fn spin_only_confirms_a_positive_accepted_reward() {
+        for body in [
+            r#"{"success":false,"reward":1}"#,
+            r#"{"code":403,"data":{"reward":2}}"#,
+            r#"{"reward":0}"#,
+            r#"{"reward":"-1"}"#,
+        ] {
+            assert!(spin_reward(body).is_none());
+        }
+        assert_eq!(
+            spin_reward(r#"{"success":true,"data":{"reward":1}}"#).as_deref(),
+            Some("1")
+        );
     }
 
     #[test]
