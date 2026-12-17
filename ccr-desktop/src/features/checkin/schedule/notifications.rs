@@ -178,13 +178,15 @@ impl CheckinView {
         }
     }
 
-    fn notice_would_discard_draft(&self) -> bool {
+    fn notice_would_discard_draft(&self, cx: &App) -> bool {
         self.editor.is_some()
             || self.confirmation.is_some()
             || self.schedule_draft.is_some()
             || self.threshold.is_some()
             || self.cdk.is_some()
-            || self.extended.is_some()
+            || self.extended.as_ref().is_some_and(|editor| {
+                self.tab != CheckinTab::Transfer || editor.has_transfer_draft(cx)
+            })
     }
 
     pub(crate) fn activate_notice(
@@ -193,7 +195,7 @@ impl CheckinView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.notice_would_discard_draft() {
+        if self.notice_would_discard_draft(cx) {
             self.notices.deferred = Some(id);
             cx.notify();
             return;
@@ -208,7 +210,7 @@ impl CheckinView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let id = self.notices.deferred.clone()?;
-        let held = self.notice_would_discard_draft();
+        let held = self.notice_would_discard_draft(cx);
         Some(
             semantics::ghost_button(
                 Button::new("notice-pending")

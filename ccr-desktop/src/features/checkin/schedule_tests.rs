@@ -33,7 +33,7 @@ fn checkin_notifications_channel_fallback_and_activation(cx: &mut TestAppContext
         .earliest()
         .unwrap();
     service.set_checkin_at(start);
-    for n in 0..4 {
+    for n in 0..6 {
         let mut row = ccr_checkin::CheckinRecord::success(
             "measured".into(),
             Some("Cookie: session=private".into()),
@@ -68,6 +68,8 @@ fn checkin_notifications_channel_fallback_and_activation(cx: &mut TestAppContext
                     Delivery::Unavailable,
                     Delivery::Failed,
                     Delivery::Requested,
+                    Delivery::Requested,
+                    Delivery::Requested,
                 ]
                 .into(),
                 opened: opened.clone(),
@@ -86,22 +88,60 @@ fn checkin_notifications_channel_fallback_and_activation(cx: &mut TestAppContext
         "Unavailable",
         "Request failed",
         "Requested · delivery unverified",
+        "Requested · delivery unverified",
+        "Requested · delivery unverified",
     ]
     .iter()
     .enumerate()
     {
         service.set_checkin_at(start + chrono::Duration::days(n as i64 + 1));
         cx.executor().advance_clock(Duration::from_secs(61));
+        let date = format!("2099-01-{:02}", 5 + n);
         wait(cx, h, |w| {
-            labels(w).contains(status) && labels(w).contains(&format!("2099-01-0{}", 5 + n))
+            labels(w).contains(status) && labels(w).contains(&date)
         });
-    }
-    cx.update_window(h, |_, w, cx| w.click("nav-settings", cx))
+        if n < 3 {
+            continue;
+        }
+        cx.update_window(h, |_, w, cx| {
+            w.click(
+                if n == 3 {
+                    "nav-settings"
+                } else {
+                    "checkin-tab-transfer"
+                },
+                cx,
+            );
+            w.render_frame(cx);
+            if n == 5 {
+                w.click("checkin-transfer-path", cx);
+                w.input("x", cx);
+            }
+        })
         .unwrap();
-    opened.borrow_mut().take().unwrap().activate();
-    wait(cx, h, |w| {
-        w.try_find("notice-result-0").is_some() && labels(w).contains("2099-01-08")
-    });
+        opened.borrow_mut().take().unwrap().activate();
+        if n == 5 {
+            wait(cx, h, |w| {
+                w.try_find("checkin-transfer-path").is_some()
+                    && labels(w).contains("Finish editing")
+            });
+            cx.update_window(h, |_, w, cx| {
+                w.click("checkin-transfer-path", cx);
+                w.press("ctrl-a", cx);
+                w.press("backspace", cx);
+            })
+            .unwrap();
+            wait(cx, h, |w| labels(w).contains("Open pending message"));
+            cx.update_window(h, |_, w, cx| w.click("notice-pending", cx))
+                .unwrap();
+        }
+        wait(cx, h, |w| {
+            w.try_find("notice-result-0").is_some() && labels(w).contains(&date)
+        });
+        cx.update_window(h, |_, w, cx| w.click("notice-back", cx))
+            .unwrap();
+        wait(cx, h, |w| w.try_find("notice-daily").is_some());
+    }
     cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
     owner.shutdown();
 }
