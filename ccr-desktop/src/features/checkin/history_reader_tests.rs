@@ -358,7 +358,7 @@ fn account_history_preserves_evidence_across_units_and_gaps() {
         .unwrap();
     assert_eq!(history.days.len(), 30);
     assert!(history.days[0].checked);
-    assert!(history.days[0].reward.is_none());
+    assert!(history.days[0].attempts.reward.is_none());
     assert!(matches!(history.days[0].balance, DayBalance::Missing));
     assert!(
         matches!(&history.days[1].balance, DayBalance::Measured(n) if n.unit=="USD" && n.remaining==0.)
