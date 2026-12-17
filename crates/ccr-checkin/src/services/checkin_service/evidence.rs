@@ -31,11 +31,12 @@ fn number(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
-// 用户信息可平铺或放在 data 内。有多个标识时必须相互一致，且匹配本次请求。
+// 采纳签到提示的每一层都要同时核对身份，不能让另一用户的统计清除待确认。
 pub(super) fn response_user(json: &Value) -> super::Result<Option<String>> {
     let mut user = None;
-    for id in [json.get("id"), json["data"].get("id")]
+    for id in response_levels(json)
         .into_iter()
+        .flat_map(|object| [object.get("id"), object.get("user_id")])
         .flatten()
     {
         let actual = match id {

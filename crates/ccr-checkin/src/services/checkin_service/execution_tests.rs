@@ -241,6 +241,33 @@ async fn new_api_mismatched_status_does_not_authorize_submission() {
 }
 
 #[tokio::test]
+async fn new_api_cookie_conflicting_stats_cannot_clear_pending_or_record_a_duplicate() {
+    for body in [
+        r#"{"success":false,"data":{"stats":{"id":8,"is_checked_in":false,"message":"今日已签到"}}}"#,
+        r#"{"success":false,"message":"今日已签到","data":{"stats":{"id":8}}}"#,
+        r#"{"success":false,"message":"今日已签到","data":{"stats":{"user_id":8}}}"#,
+        r#"{"success":false,"message":"今日已签到","data":{"stats":{"checked_in_today":false}}}"#,
+        r#"{"success":false,"message":"今日已签到","data":{"stats":{"is_checked_in":false}}}"#,
+    ] {
+        let site = Site::new().await;
+        let client = site.client();
+        let (pending, requests) = site.execute(&client, READY, body).await;
+        assert_eq!(pending.error_code.as_deref(), Some("result_unknown"));
+        assert!(pending.reward.is_none());
+        assert_eq!(requests, ["GET", "POST", "GET"]);
+        for probe in [
+            r#"{"success":true,"data":{"id":7,"check_in_today":true,"stats":{"id":8}}}"#,
+            r#"{"success":true,"data":{"id":7,"check_in_today":true,"stats":{"checked_in_today":false}}}"#,
+            READY,
+        ] {
+            let (result, requests) = site.execute(&client, probe, SIGNED).await;
+            assert_eq!(requests, ["GET"]);
+            assert_eq!(result.error_code.as_deref(), Some("result_unknown"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn new_api_stats_denials_cannot_submit_or_confirm_pending_attempts() {
     let site = Site::new().await;
     let (client, id) = token_client(&site);

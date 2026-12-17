@@ -683,15 +683,17 @@ struct UserInfoProbe {
     quota: Option<f64>,
 }
 
-fn checked_status<'a>(
-    objects: impl IntoIterator<Item = &'a serde_json::Value>,
-    fields: &[&str],
-) -> Result<Option<bool>> {
+fn checked_status(json: &serde_json::Value) -> Result<Option<bool>> {
     let mut checked_in_today = None;
     let invalid = || CheckinServiceError::Api("Inconsistent check-in status".into());
-    // 同时检查外层和 data，互相矛盾或无法识别的状态不能证明已签或授权写入。
-    for object in objects {
-        for &key in fields {
+    // 与拒绝、重复和身份信号检查同一组对象，矛盾或无效的状态不能确认签到。
+    for object in evidence::response_levels(json) {
+        for key in [
+            "check_in_today",
+            "is_checked_in",
+            "checkin_status",
+            "checked_in_today",
+        ] {
             let Some(value) = object.get(key) else {
                 continue;
             };
@@ -711,11 +713,8 @@ fn checked_status<'a>(
     Ok(checked_in_today)
 }
 
-const CHECKIN_FLAGS: &[&str] = &["check_in_today", "is_checked_in", "checkin_status"];
-
 fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
-    let checked_in_today =
-        checked_status(std::iter::once(json).chain(json.get("data")), CHECKIN_FLAGS)?;
+    let checked_in_today = checked_status(json)?;
     Ok(UserInfoProbe {
         site_user: response_user(json)?,
         checked_in_today,

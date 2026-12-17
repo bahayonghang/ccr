@@ -164,10 +164,8 @@ impl Route {
 
     fn verify_status(self, json: &Value) -> Result<Option<bool>> {
         let objects = response_levels(json);
-        let legacy = checked_status(objects, CHECKIN_FLAGS).map_err(|_| self.unknown())?;
-        let current = checked_status(objects, &["checked_in_today"]).map_err(|_| self.unknown())?;
+        let checked = checked_status(json).map_err(|_| self.unknown())?;
         let duplicate = response_messages(json).any(is_already_checked_in_message);
-        let checked = legacy.or(current);
         if json["success"] == true
             && objects
                 .iter()
@@ -181,7 +179,6 @@ impl Route {
             .get("stats")
             .is_some_and(|stats| !stats.is_object())
             || (!matches!(self, Self::Profile) && json["data"]["status"].is_number())
-            || legacy.zip(current).is_some_and(|(a, b)| a != b)
             || (duplicate && checked == Some(false))
             || (matches!(self, Self::Submit)
                 && (duplicate || checked == Some(false) && json["success"] == true))
