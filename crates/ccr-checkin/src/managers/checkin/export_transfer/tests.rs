@@ -308,7 +308,7 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
     conn.execute_batch(database::schema::CREATE_TABLES_SQL)
         .unwrap();
     let local = CheckinProvider::new("Shared".into(), "https://old.invalid".into());
-    let foreign = CheckinProvider::new("Shared".into(), "https://new.invalid".into());
+    let mut foreign = CheckinProvider::new("Shared".into(), "https://new.invalid".into());
     let repo = ProviderManager::with_db(DbAccess::Pool(pool.clone()));
     ccr_db::database::repositories::checkin_repo::insert_provider(&conn, &local).unwrap();
     let account = ExportAccount {
@@ -322,6 +322,21 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
         created_at: chrono::Utc::now(),
     };
     let source = root.path().join("source.json");
+    std::fs::write(
+        &source,
+        serde_json::to_vec(&ExportData::new(
+            vec![foreign.clone()],
+            vec![account.clone()],
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        ExportManager::preview_file_at(&source, &db, &crypto),
+        Err(ExportError::AssociationRisk)
+    ));
+    assert!(!crypto.exists());
+    foreign.base_url.clone_from(&local.base_url);
     std::fs::write(
         &source,
         serde_json::to_vec(&ExportData::new(vec![foreign], vec![account])).unwrap(),
@@ -352,14 +367,7 @@ fn name_conflicts_keep_local_provider_identity_for_skip_and_overwrite() {
             assert!(saved.extra_config.contains("concurrent"));
             assert!(saved.last_checkin_at.is_some());
         }
-        assert_eq!(
-            repo.get(&local.id).unwrap().base_url,
-            if overwrite {
-                "https://new.invalid"
-            } else {
-                "https://old.invalid"
-            }
-        );
+        assert_eq!(repo.get(&local.id).unwrap().base_url, "https://old.invalid");
         assert_eq!(
             AccountManager::with_db(&crypto, DbAccess::Pool(pool.clone()))
                 .get("a")

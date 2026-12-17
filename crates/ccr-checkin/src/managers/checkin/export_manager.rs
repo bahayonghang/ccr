@@ -20,6 +20,8 @@ pub enum ExportError {
     Target(#[from] database::checkin_compat::CompatibilityError),
     #[error("Import source or local data changed; preview again")]
     Conflict,
+    #[error("Provider identity or credential destination requires review")]
+    AssociationRisk,
     #[error("The original local credential key is missing or unreadable")]
     ExistingKeyUnavailable,
     #[error("Export requires a new destination file")]

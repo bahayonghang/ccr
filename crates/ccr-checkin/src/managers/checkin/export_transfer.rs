@@ -125,6 +125,20 @@ fn read_target(path: &Path) -> Result<(Vec<CheckinProvider>, Vec<CheckinAccount>
     Ok(read_rows(&conn)?)
 }
 
+// 比较完整部署路径，不能仅凭名称、ID 或域名将凭据指向另一个站点。
+fn deployment(site: &CheckinProvider) -> Result<String> {
+    use crate::builtin_providers::{CatalogBinding, normalized_base_url};
+    let base = normalized_base_url(&site.base_url).ok_or(ExportError::AssociationRisk)?;
+    if CatalogBinding::inspect(site).requires_review()
+        || [&site.checkin_path, &site.balance_path, &site.user_info_path]
+            .into_iter()
+            .any(|path| !path.is_empty() && !path.starts_with('/'))
+    {
+        return Err(ExportError::AssociationRisk);
+    }
+    Ok(base)
+}
+
 /// Map foreign IDs to the reviewed local provider before importing associated accounts.
 fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result<()> {
     use std::collections::{HashMap, HashSet};
@@ -135,10 +149,12 @@ fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result
         let mut matching = existing
             .iter()
             .filter(|p| p.id == provider.id || p.name == provider.name);
-        let target = matching
-            .next()
-            .map(|p| p.id.clone())
-            .unwrap_or_else(|| provider.id.clone());
+        let address = deployment(provider)?;
+        let target = match matching.next() {
+            Some(saved) if deployment(saved)? == address => saved.id.clone(),
+            Some(_) => return Err(ExportError::AssociationRisk),
+            None => provider.id.clone(),
+        };
         if matching.next().is_some()
             || !targets.insert(target.clone())
             || !names.insert(provider.name.clone())
@@ -146,9 +162,7 @@ fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result
                 .insert(provider.id.clone(), target.clone())
                 .is_some()
         {
-            return Err(ExportError::ImportFailed(
-                "Ambiguous provider identities in configuration".into(),
-            ));
+            return Err(ExportError::AssociationRisk);
         }
         provider.id = target;
     }
@@ -161,10 +175,10 @@ fn bind_providers(data: &mut ExportData, existing: &[CheckinProvider]) -> Result
         }
         if let Some(target) = aliases.get(&account.provider_id) {
             account.provider_id.clone_from(target);
-        } else if !existing.iter().any(|p| p.id == account.provider_id) {
-            return Err(ExportError::ImportFailed(
-                "Account provider is missing from configuration".into(),
-            ));
+        } else if let Some(saved) = existing.iter().find(|p| p.id == account.provider_id) {
+            deployment(saved)?;
+        } else {
+            return Err(ExportError::AssociationRisk);
         }
     }
     Ok(())
