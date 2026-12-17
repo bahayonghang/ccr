@@ -702,14 +702,21 @@ mod tests {
         assert!(!key.exists());
     }
 
+    fn scoped_cookie_account(root: &TempDir, manager: &AccountManager) -> CheckinAccount {
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(manager.create(create_request("Fixture", "{}")).unwrap())
+        })
+        .unwrap()
+    }
+
     #[test]
     fn new_api_tokens_cannot_enter_cookie_accounts_or_editable_fields() {
-        let (_dir, manager) = manager_with_memory_db();
+        let (dir, manager) = manager_with_memory_db();
         let raw = format!("nap_{}", "b".repeat(43));
         let escaped = format!(r#"{{"session":"{}"}}"#, raw.replace('_', r#"\u005f"#));
         assert!(manager.create(create_request(&raw, "{}")).is_err());
         assert!(manager.create(create_request("Fixture", &escaped)).is_err());
-        let account = manager.create(create_request("Fixture", "{}")).unwrap();
+        let account = scoped_cookie_account(&dir, &manager);
         let update = || UpdateAccountRequest {
             name: None,
             cookies_json: None,
@@ -756,7 +763,7 @@ mod tests {
     fn new_api_legacy_metadata_is_masked_and_kept_out_of_configuration_exports() {
         let (dir, manager) = manager_with_memory_db();
         let raw = format!("nap_{}", "b".repeat(43));
-        let mut account = manager.create(create_request("Fixture", "{}")).unwrap();
+        let mut account = scoped_cookie_account(&dir, &manager);
         account.name = raw.clone();
         account.api_user = raw.clone();
         account.extra_config =

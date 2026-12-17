@@ -84,10 +84,24 @@ fn human_review_never_submits_and_discards_a_late_response(cx: &mut TestAppConte
     wait(cx, h, |w| w.try_find("human-recheck").is_some());
     assert_eq!(*seen.lock().unwrap(), [origin.clone(), origin]);
     assert!(listener.accept().is_err());
+    cx.executor().advance_clock(Duration::from_secs(600));
+    wait(cx, h, |w| w.try_find("human-expired").is_some());
+    cx.update_window(h, |_, w, _| assert!(w.try_find("human-recheck").is_none()))
+        .unwrap();
+    assert!(listener.accept().is_err());
+    click(cx, "human-open");
+    wait(cx, h, |w| w.try_find("human-recheck").is_some());
     for (response, notice) in [
         ("<!DOCTYPE html> Just a moment", "human-challenge"),
+        (
+            r#"{"success":false,"message":"Turnstile verification failed, please refresh and try again!"}"#,
+            "human-challenge",
+        ),
         (r#"{"success":false,"message":"expired"}"#, "human-expired"),
-        (r#"{"success":true,"data":{"id":7}}"#, "human-identity"),
+        (
+            r#"{"success":true,"data":{"id":7,"nickname":"turnstile"}}"#,
+            "human-identity",
+        ),
     ] {
         click(cx, "human-recheck");
         reply(expect_request(&listener, "GET /api/user/self "), response);
@@ -176,6 +190,33 @@ fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut Test
     let saved = account();
     assert!(ccr_checkin::access::uses_token(&saved));
     assert!(listener.accept().is_err());
+    cx.update_window(h, |_, w, cx| {
+        w.click("enroll-first-checkin", cx);
+        w.render_frame(cx);
+        w.click("checkin-entry-confirm", cx);
+    })
+    .unwrap();
+    let header = format!("authorization: Bearer {token}");
+    reply(
+        request(&listener, "GET /api/user/self ", &header),
+        r#"{"success":true,"data":{"id":123456}}"#,
+    );
+    let mut wallet = request(&listener, "GET /api/user/checkin ", &header);
+    let body = r#"{"success":false,"code":"ACCESS_TOKEN_SCOPE_DENIED","message":"private-reply"}"#;
+    write!(wallet,"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+    wait(cx, h, |w| labels(w).contains("wallet:read"));
+    cx.update_window(h, |_, w, _| {
+        let visible = labels(w);
+        assert!(!visible.contains("Credentials expired"));
+        for value in ["123456", "private-reply", token.as_str()] {
+            assert!(!visible.contains(value));
+        }
+    })
+    .unwrap();
+    assert!(listener.accept().is_err());
+    let records = checkin_repo::get_records_by_account(&db, &saved.id, 2).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].error_code.as_deref(), Some("wallet_read_denied"));
     cx.update_window(h, |_, w, cx| w.click(("checkin-edit-account", 0usize), cx))
         .unwrap();
     wait(cx, h, |w| {

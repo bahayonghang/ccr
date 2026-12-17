@@ -368,10 +368,15 @@ fn is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool {
 fn turnstile_challenge(value: &serde_json::Value) -> bool {
     response_messages(value).any(|message| {
         let normalized = message.trim().to_ascii_lowercase();
-        normalized.starts_with("turnstile verification ")
-            || normalized.starts_with("turnstile token is empty")
-            || normalized.starts_with("turnstile 验证")
-            || normalized.starts_with("turnstile 令牌为空")
+        [
+            "turnstile verification required",
+            "turnstile verification failed",
+            "turnstile token is empty",
+            "turnstile 验证失败",
+            "turnstile 令牌为空",
+        ]
+        .iter()
+        .any(|message| normalized.starts_with(message))
     })
 }
 
