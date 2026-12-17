@@ -12,6 +12,9 @@ use ccr_core::Secret;
 use ccr_db::database::{self, repositories::checkin_repo};
 use chrono::Utc;
 use std::path::{Path, PathBuf};
+#[path = "account_batch.rs"]
+mod batch;
+pub use batch::{AccountBatch, AccountChange, AccountIdentity, AccountVersion};
 
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
@@ -257,12 +260,29 @@ impl AccountManager {
         request: UpdateAccountRequest,
         is_current: impl FnOnce(&CheckinAccount, &crate::CheckinProvider) -> bool,
     ) -> Result<CheckinAccount> {
+        self.update_with_profile(id, request, None, is_current)
+    }
+
+    /// Patch display fields and credentials atomically against the reviewed account.
+    pub fn update_with_profile(
+        &self,
+        id: &str,
+        request: UpdateAccountRequest,
+        profile: Option<super::ProfileEdit>,
+        is_current: impl FnOnce(&CheckinAccount, &crate::CheckinProvider) -> bool,
+    ) -> Result<CheckinAccount> {
+        if profile.is_some() && request.extra_config.is_some() {
+            return Err(AccountError::InvalidConfig);
+        }
         let api_only = request.api_user.is_some() && request.cookies_json.is_none();
         self.update_if(id, request, |tx, account| {
             let provider = checkin_repo::get_provider_by_id(tx, &account.provider_id)?
                 .ok_or(AccountError::Changed)?;
             if !is_current(account, &provider) {
                 return Err(AccountError::Changed);
+            }
+            if let Some(patch) = profile {
+                account.extra_config = patch.apply(&account.extra_config)?;
             }
             if api_only {
                 verified_key(&self.checkin_dir, std::slice::from_ref(account))?;
@@ -275,7 +295,7 @@ impl AccountManager {
         &self,
         id: &str,
         request: UpdateAccountRequest,
-        validate: impl FnOnce(&rusqlite::Transaction<'_>, &CheckinAccount) -> Result<()>,
+        validate: impl FnOnce(&rusqlite::Transaction<'_>, &mut CheckinAccount) -> Result<()>,
     ) -> Result<CheckinAccount> {
         self.edit(id, |tx, account| {
             validate(tx, account)?;
@@ -363,16 +383,18 @@ impl AccountManager {
 
     /// 删除账号
     pub fn delete(&self, id: &str) -> Result<()> {
-        super::with_writer(&self.db, |transaction| {
-            if !checkin_repo::delete_account(transaction, id)? {
-                return Err(AccountError::NotFound(id.to_string()));
-            }
-            checkin_repo::delete_records_by_account(transaction, id)?;
-            checkin_repo::delete_balances_by_account(transaction, id)?;
-            Ok(())
-        })?;
+        super::with_writer(&self.db, |transaction| Self::delete_locked(transaction, id))?;
 
         tracing::info!("Deleted account: {}", id);
+        Ok(())
+    }
+
+    fn delete_locked(transaction: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
+        if !checkin_repo::delete_account(transaction, id)? {
+            return Err(AccountError::NotFound(id.to_string()));
+        }
+        checkin_repo::delete_records_by_account(transaction, id)?;
+        checkin_repo::delete_balances_by_account(transaction, id)?;
         Ok(())
     }
 
@@ -535,6 +557,105 @@ mod tests {
                 .is_err()
         );
         assert!(!key.exists());
+    }
+
+    #[test]
+    fn invalid_profile_array_refuses_group_edit_without_overwriting_the_account() {
+        let (_dir, manager) = manager_with_memory_db();
+        let mut account = CheckinAccount::new(
+            "provider-1".into(),
+            "Fixture".into(),
+            "encrypted".into(),
+            "7".into(),
+        );
+        account.extra_config = r#"{"ccr_account_profile":["[1, 2]","G",[]],"extra":true}"#.into();
+        let provider = manager
+            .db
+            .with_connection(|conn| {
+                checkin_repo::insert_account(conn, &account)?;
+                checkin_repo::get_provider_by_id(conn, &account.provider_id)
+            })
+            .unwrap()
+            .unwrap();
+        let previous = AccountVersion::capture(&account, Some(&provider));
+        let identity = previous.identity.clone();
+        let mut next = crate::AccountProfile::read(&account.extra_config);
+        next.group = "changed".into();
+        let result = manager.update_with_profile(
+            &account.id,
+            UpdateAccountRequest {
+                name: Some("must-not-save".into()),
+                cookies_json: None,
+                api_user: None,
+                enabled: None,
+                extra_config: None,
+            },
+            Some(crate::ProfileEdit { previous, next }),
+            |account, provider| identity.matches(account, provider),
+        );
+        assert!(matches!(result, Err(AccountError::InvalidConfig)));
+        assert_eq!(
+            crate::AccountProfile::read(&account.extra_config),
+            crate::AccountProfile::default()
+        );
+        let saved = manager.get(&account.id).unwrap();
+        assert_eq!(saved.extra_config, account.extra_config);
+        assert_eq!(saved.name, account.name);
+        assert_eq!(saved.updated_at, account.updated_at);
+    }
+
+    #[test]
+    fn future_schema_after_balance_admission_preserves_previous_sample() {
+        let (_dir, manager) = manager_with_memory_db();
+        let account = CheckinAccount::new(
+            "provider-1".into(),
+            "Fixture".into(),
+            "encrypted".into(),
+            "7".into(),
+        );
+        let provider = manager
+            .db
+            .with_connection(|conn| {
+                checkin_repo::insert_account(conn, &account)?;
+                checkin_repo::get_provider_by_id(conn, &account.provider_id)
+            })
+            .unwrap()
+            .unwrap();
+        let identity = AccountIdentity::capture(&account, Some(&provider));
+        let balances = crate::BalanceManager::with_db(manager.db.clone());
+        let sample = |remaining| {
+            crate::BalanceSnapshot::new(
+                account.id.clone(),
+                10.,
+                10. - remaining,
+                remaining,
+                "USD".into(),
+            )
+        };
+        let first = sample(6.);
+        balances.save_refresh(&first, Some(&identity)).unwrap();
+        manager
+            .db
+            .with_connection(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO migrations(version,name,applied_at)
+                     VALUES(999,'future',CURRENT_TIMESTAMP)",
+                )
+            })
+            .unwrap();
+        assert!(matches!(
+            balances.save_refresh(&sample(5.), Some(&identity)),
+            Err(database::checkin_compat::CompatibilityError::Incompatible)
+        ));
+        assert_eq!(
+            manager.get(&account.id).unwrap().last_balance_check_at,
+            Some(first.recorded_at)
+        );
+        assert_eq!(
+            balances.get_latest(&account.id).unwrap().unwrap().id,
+            first.id
+        );
+        assert_eq!(balances.list_by_account(&account.id).unwrap().len(), 1);
     }
 
     #[test]

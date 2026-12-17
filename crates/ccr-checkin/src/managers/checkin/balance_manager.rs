@@ -100,17 +100,25 @@ impl BalanceManager {
     }
 
     /// Persist the sample and its freshness timestamp together, including retention cleanup.
-    pub(crate) fn save_refresh(&self, snapshot: &BalanceSnapshot) -> Result<()> {
-        self.db.transaction(|tx| {
-            let mut account = checkin_repo::get_account_by_id(tx, &snapshot.account_id)?
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    pub(crate) fn save_refresh(
+        &self,
+        snapshot: &BalanceSnapshot,
+        identity: Option<&super::account_manager::AccountIdentity>,
+    ) -> std::result::Result<(), database::checkin_compat::CompatibilityError> {
+        super::with_writer(&self.db, |tx| {
+            let mut account = match identity {
+                Some(expected) => expected.checked(tx, &snapshot.account_id)?,
+                None => checkin_repo::get_account_by_id(tx, &snapshot.account_id)?
+                    .ok_or(rusqlite::Error::QueryReturnedNoRows)?,
+            };
             checkin_repo::insert_balance(tx, snapshot)?;
             account.last_balance_check_at = Some(snapshot.recorded_at);
-            checkin_repo::update_account(tx, &account)?;
+            if !checkin_repo::update_account(tx, &account)? {
+                return Err(rusqlite::Error::QueryReturnedNoRows.into());
+            }
             checkin_repo::delete_old_balances(tx, RETENTION_DAYS)?;
             Ok(())
-        })?;
-        Ok(())
+        })
     }
 
     /// 获取账号最新余额

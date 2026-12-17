@@ -1,6 +1,8 @@
 //! CheckIn 管理器子模块。
 
 pub mod account_manager;
+mod account_profile;
+pub use account_profile::{AccountProfile, ProfileEdit};
 pub mod balance_manager;
 pub mod builtin_providers;
 pub mod export_manager;

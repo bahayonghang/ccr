@@ -2,7 +2,7 @@ use super::*;
 use crate::runtime::checkin::{
     EnrollmentTarget, ExtendedCommand, ExtendedReport, Operation, OperationError, Outcome,
 };
-use ccr_checkin::protocol::ProviderTemplate;
+use ccr_checkin::{AccountProfile, protocol::ProviderTemplate};
 use ccr_core::Secret;
 use ccr_db::models::checkin::{
     CheckinStatus, CreateAccountRequest, CreateProviderRequest, UpdateAccountRequest,
@@ -25,6 +25,8 @@ pub(super) struct Editor {
     pub(super) fields: Vec<Entity<InputState>>,
     pub(super) initial_name: Option<String>,
     pub(super) reviewed_site: Option<EnrollmentTarget>,
+    pub(super) initial_account: Option<CheckinAccountRow>,
+    show_profile: bool,
     initial_enabled: bool,
     enabled: bool,
     pub(super) template: Option<ProviderTemplate>,
@@ -304,10 +306,8 @@ impl CheckinView {
             return;
         }
         self.scroll.set_offset(Default::default());
-        let count = match kind {
-            EditorKind::Provider(_) => 7,
-            EditorKind::Account(_) | EditorKind::AddAccount(_) => 4,
-        };
+        let provider = matches!(kind, EditorKind::Provider(_));
+        let mut initial_account = None;
         let mut account_name = None;
         let mut reviewed_site = None;
         let mut enabled = true;
@@ -318,6 +318,7 @@ impl CheckinView {
             EditorKind::Account(id) => {
                 if let Some(a) = self.rows().iter().find(|a| &a.id == id) {
                     account_name = Some(a.name.clone());
+                    initial_account = Some(a.clone());
                     enabled = a.enabled;
                     reviewed_site = self
                         .data()
@@ -336,11 +337,25 @@ impl CheckinView {
             initial_enabled: enabled,
             credentials: super::credentials::CredentialRead::default(),
             initial_name: account_name.clone(),
-            fields: (0..count)
+            fields: (0..7)
                 .map(|index| {
-                    cx.new(|cx| InputState::new(window, cx).masked(count == 4 && index != 0))
+                    let field = cx.new(|cx| {
+                        InputState::new(window, cx).masked(!provider && (1..=3).contains(&index))
+                    });
+                    if let Some(row) = &initial_account {
+                        let value = match index {
+                            4 => row.profile.note.clone(),
+                            5 => row.profile.group.clone(),
+                            6 => row.profile.tags.join(", "),
+                            _ => return field,
+                        };
+                        field.update(cx, |state, cx| state.set_value(value, window, cx));
+                    }
+                    field
                 })
                 .collect(),
+            initial_account,
+            show_profile: false,
         });
         if let Some(field) = self
             .editor
@@ -382,6 +397,7 @@ impl CheckinView {
             (!field.is_empty()).then_some(field)
         };
         let enabled = (editor.enabled != editor.initial_enabled).then_some(editor.enabled);
+        let profile = || AccountProfile::from_fields(&value(4), &value(5), &value(6));
         let operation = match &editor.kind {
             EditorKind::Provider(target) => {
                 let mut request = UpdateProviderRequest {
@@ -422,11 +438,11 @@ impl CheckinView {
                     name: value(0),
                     cookies_json: cookies.unwrap_or_else(|| Secret::new("")),
                     api_user: value(2),
-                    extra_config: "{}".into(),
+                    extra_config: profile().initial_config(),
                 },
                 target.clone(),
             ),
-            EditorKind::Account(id) => {
+            EditorKind::Account(_) => {
                 let request = UpdateAccountRequest {
                     name: optional(0).filter(|name| Some(name) != editor.initial_name.as_ref()),
                     cookies_json: cookies,
@@ -434,14 +450,36 @@ impl CheckinView {
                     enabled,
                     extra_config: None,
                 };
-                if request.cookies_json.is_some() || request.api_user.is_some() {
+                let Some(initial) = &editor.initial_account else {
+                    return;
+                };
+                let mut next = profile();
+                // 仅规范化改过的输入，保留旧备注的空格和含逗号的单个标签。
+                if value(4) == initial.profile.note {
+                    next.note.clone_from(&initial.profile.note);
+                }
+                if value(5) == initial.profile.group {
+                    next.group.clone_from(&initial.profile.group);
+                }
+                if value(6) == initial.profile.tags.join(", ") {
+                    next.tags.clone_from(&initial.profile.tags);
+                }
+                let revision = if request.cookies_json.is_some() || request.api_user.is_some() {
                     let Some(revision) = &editor.credentials.revision else {
                         return;
                     };
-                    Operation::EditCredentials(id.clone(), request, revision.clone())
+                    Some(revision.clone())
                 } else {
-                    Operation::UpdateAccount(id.clone(), request)
-                }
+                    None
+                };
+                Operation::EditAccount(
+                    request,
+                    Box::new(crate::runtime::checkin::AccountReview {
+                        initial: initial.clone(),
+                        revision,
+                        profile: (next != initial.profile).then_some(next),
+                    }),
+                )
             }
         };
         self.start(operation, cx);
@@ -470,20 +508,34 @@ impl CheckinView {
         }
         if locked {
             section=section.child(text(cx,"Operation running. You may leave this page; it will retain the result. Active provider calls cannot be cancelled.","操作正在运行。离开此页仍会保留结果；进行中的提供商请求无法取消。"));
-        } else if let Some(ExtendedReport::Deleted {
+        } else if let Some(ExtendedReport::Changed {
+            action,
+            backup,
             completed,
             failed,
             skipped,
         }) = self.operation.extended.as_deref()
         {
+            use crate::runtime::checkin::AccountChange;
+            let verb = match action {
+                AccountChange::Delete => text(cx, "Deleted", "已删除"),
+                AccountChange::Enabled(true) => text(cx, "Enabled", "已启用"),
+                AccountChange::Enabled(false) => text(cx, "Disabled", "已停用"),
+            };
             let mut summary = format!(
                 "{}: {}; {}: {}",
-                text(cx, "Deleted", "已删除"),
+                verb,
                 completed.len(),
                 text(cx, "Failed", "失败"),
                 failed.len()
             );
             let not_attempted = text(cx, "Not attempted", "未尝试");
+            if let Some(name) = backup {
+                summary.push_str(&format!(
+                    " · {} · backups/{name}",
+                    text(cx, "Verified database backup", "已验证数据库备份")
+                ));
+            }
             if let Some(Err(value)) = self.operation.result {
                 section = section.child(warning("checkin-operation-status", error(cx, value)));
                 summary = format!("{summary}; {not_attempted}: {}", skipped.len());
@@ -497,7 +549,7 @@ impl CheckinView {
                 .flex_col()
                 .child(summary);
             for (items, verb) in [
-                (completed, text(cx, "Deleted", "已删除")),
+                (completed, verb),
                 (failed, text(cx, "Failed", "失败")),
                 (skipped, not_attempted),
             ] {
@@ -626,7 +678,7 @@ impl CheckinView {
         {
             let id = a.id.clone();
             let delete = id.clone();
-            let toggle = id.clone();
+            let toggle = crate::runtime::checkin::ChangeTarget::from(a);
             let enabled = a.enabled;
             children.push(
                 (div()
@@ -646,16 +698,12 @@ impl CheckinView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.focus_control("toggle");
                                         this.start(
-                                            Operation::UpdateAccount(
-                                                toggle.clone(),
-                                                UpdateAccountRequest {
-                                                    name: None,
-                                                    cookies_json: None,
-                                                    api_user: None,
-                                                    enabled: Some(!enabled),
-                                                    extra_config: None,
-                                                },
-                                            ),
+                                            Operation::Extended(ExtendedCommand::Change(
+                                                crate::runtime::checkin::AccountChange::Enabled(
+                                                    !enabled,
+                                                ),
+                                                vec![toggle.clone()],
+                                            )),
                                             cx,
                                         );
                                     })),
@@ -681,18 +729,27 @@ impl CheckinView {
                             ),
                         ),
                     )
-                    .child(self.origin_control("account-delete",semantics::button(
-                        Button::new(("checkin-delete-account", index))
-                            .label(text(cx, "Delete account", "删除账户"))
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let message = text(cx,"Delete 1 account and its check-in records and balance history?","删除 1 个账户及其签到记录和余额历史？");
-                                this.confirm_account(&delete, Operation::Extended(ExtendedCommand::Delete(vec![delete.clone()])), message, "account-delete", cx);
-                            })),
-                        locked,
-                        false,
-                        cx,
-                    ))))
+                    .child(
+                        self.origin_control(
+                            "account-delete",
+                            semantics::button(
+                                Button::new(("checkin-delete-account", index))
+                                    .label(text(cx, "Delete account", "删除账户"))
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.confirm_change(
+                                            crate::runtime::checkin::AccountChange::Delete,
+                                            [delete.clone()].into(),
+                                            "account-delete",
+                                            cx,
+                                        );
+                                    })),
+                                locked,
+                                false,
+                                cx,
+                            ),
+                        ),
+                    ))
                 .into_any_element(),
             );
         }
@@ -736,6 +793,9 @@ impl CheckinView {
                     ("Cookies JSON", "Cookies JSON"),
                     ("API user", "API 用户标识"),
                     ("Session cookie", "Session Cookie"),
+                    ("Note", "备注"),
+                    ("Group", "分组"),
+                    ("Tags (comma separated)", "标签（逗号分隔）"),
                 ]
             };
             let mut form = div()
@@ -799,11 +859,33 @@ impl CheckinView {
             } else if provider {
                 &[0, 1, 2, 3, 4, 5, 6]
             } else if editor.credentials.advanced {
-                &[0, 1, 2]
+                &[0, 1, 2, 4, 5, 6]
             } else {
-                &[0, 3, 2]
+                &[0, 3, 2, 4, 5, 6]
             };
             for &index in order {
+                if !provider && index == 4 {
+                    form = form.child(semantics::disclosure(
+                        semantics::ghost_button(
+                            Button::new("checkin-edit-profile")
+                                .self_start()
+                                .label(text(cx, "Note, group and tags", "备注、分组和标签"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(editor) = this.editor.as_mut() {
+                                        editor.show_profile = !editor.show_profile;
+                                    }
+                                    cx.notify();
+                                })),
+                            locked,
+                            false,
+                            cx,
+                        ),
+                        editor.show_profile,
+                    ));
+                }
+                if !provider && index >= 4 && !editor.show_profile {
+                    continue;
+                }
                 let field = &editor.fields[index];
                 let label = text(cx, labels[index].0, labels[index].1);
                 form = form.child(
@@ -827,7 +909,8 @@ impl CheckinView {
                                     .id(format!("checkin-input-{index}"))
                                     .disabled(
                                         locked
-                                            || (index != 0 && editor.credentials_locked())
+                                            || ((1..=3).contains(&index)
+                                                && editor.credentials_locked())
                                             || (provider
                                                 && index != 0
                                                 && self.linked_accounts(editor) > 0),

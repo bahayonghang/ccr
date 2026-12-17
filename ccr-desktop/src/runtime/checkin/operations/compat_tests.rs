@@ -29,6 +29,124 @@ fn legacy(root: &Path) -> String {
 }
 
 #[test]
+fn deleting_next_account_refuses_history_not_in_the_verified_backup() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let source = source(root.path());
+    let owner = CheckinOperations::default();
+    let storage = owner.storage(&source).unwrap();
+    let manager = storage.accounts();
+    let other = Connection::open(root.path().join("checkin.db")).unwrap();
+    for id in ["b", "c", "d"] {
+        let mut row = manager.get("a").unwrap();
+        row.id = id.into();
+        checkin_repo::insert_account(&other, &row).unwrap();
+    }
+    let CheckinSnapshot::Accounts(data) = read_source(&source).unwrap() else {
+        panic!()
+    };
+    let mut batch = manager.reviewed_batch(AccountChange::Delete);
+    let mut delete = |id: &str| {
+        let target = data.accounts.iter().find(|r| r.id == id).unwrap();
+        batch.apply(id, &target.version)
+    };
+    delete("a").unwrap();
+    other.execute("INSERT INTO checkin_records(id,account_id,status,checked_in_at) VALUES('new','b','skipped',CURRENT_TIMESTAMP)",[]).unwrap();
+    let sample = BalanceSnapshot::new("c".into(), 10., 2., 8., "USD".into());
+    checkin_repo::insert_balance(&other, &sample).unwrap();
+    assert!(matches!(delete("b"), Err(AccountError::Changed)));
+    assert!(matches!(delete("c"), Err(AccountError::Changed)));
+    delete("d").unwrap();
+    assert_eq!(manager.load_all().unwrap().len(), 2);
+    assert!(
+        checkin_repo::get_latest_balance(&other, "c")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        other
+            .query_row(
+                "SELECT count(*) FROM checkin_records WHERE id='new'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn metadata_roundtrip_keeps_original_text_and_rejects_colliding_display_values() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path());
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path()));
+    let other = Connection::open(root.path().join("checkin.db")).unwrap();
+    other
+        .execute(
+            "UPDATE checkin_accounts SET name='[1, 2]',extra_config=?1",
+            [r#"{"ccr_account_profile":{"note":"[1, 2]","group":"A","tags":["[3, 4]"]}}"#],
+        )
+        .unwrap();
+    let edit = |rename: bool| {
+        let CheckinSnapshot::Accounts(data) = read_source(&services.source).unwrap() else {
+            panic!()
+        };
+        let initial = data.accounts[0].clone();
+        let mut profile = initial.profile.clone();
+        profile.group = "B".into();
+        Operation::EditAccount(
+            UpdateAccountRequest {
+                name: rename.then(|| "after".into()),
+                cookies_json: None,
+                api_user: None,
+                enabled: None,
+                extra_config: None,
+            },
+            Box::new(AccountReview {
+                initial,
+                revision: None,
+                profile: (!rename).then_some(profile),
+            }),
+        )
+    };
+    assert_eq!(
+        run(&services, edit(false), 1).result,
+        Some(Ok(Outcome::Saved))
+    );
+    let account = checkin_repo::get_account_by_id(&other, "a")
+        .unwrap()
+        .unwrap();
+    let extra: serde_json::Value = serde_json::from_str(&account.extra_config).unwrap();
+    assert_eq!(extra["ccr_account_profile"]["note"], "[1, 2]");
+    assert_eq!(extra["ccr_account_profile"]["tags"][0], "[3, 4]");
+    let pending = edit(true);
+    other
+        .execute("UPDATE checkin_accounts SET name='[1,2]'", [])
+        .unwrap();
+    assert_eq!(
+        run(&services, pending, 2).result,
+        Some(Err(OperationError::TargetsChanged))
+    );
+    let mut pending = edit(false);
+    let Operation::EditAccount(_, review) = &mut pending else {
+        panic!()
+    };
+    review.profile.as_mut().unwrap().group = "new".into();
+    other
+        .execute(
+            "UPDATE checkin_accounts SET extra_config=replace(extra_config, '[1, 2]','[1,2]')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        run(&services, pending, 3).result,
+        Some(Err(OperationError::TargetsChanged))
+    );
+    runtime.shutdown();
+}
+
+#[test]
 fn old_accounts_and_history_are_readable_without_a_key_or_migration() {
     let root = tempfile::tempdir().unwrap();
     legacy(root.path());
@@ -81,9 +199,10 @@ fn add_account(path: &Path) -> Operation {
     Operation::AddAccount(account("p".into()), EnrollmentTarget::capture(&provider))
 }
 
-fn rename(name: &str) -> Operation {
-    Operation::UpdateAccount(
-        "a".into(),
+fn rename(root: &Path, name: &str) -> Operation {
+    reviewed_edit(
+        &source(root),
+        "a",
         UpdateAccountRequest {
             name: Some(name.into()),
             cookies_json: None,
@@ -91,6 +210,7 @@ fn rename(name: &str) -> Operation {
             enabled: None,
             extra_config: None,
         },
+        None,
     )
 }
 
@@ -108,37 +228,32 @@ fn wrong_device_key_blocks_upgrade_and_later_credential_replacement() {
     let runtime = RuntimeOwner::new().unwrap();
     let services = Services::new(runtime.handle(), source(root.path()));
     assert_eq!(
-        run(&services, rename("blocked"), 1).result,
+        run(&services, rename(root.path(), "blocked"), 1).result,
         Some(Err(OperationError::CryptoKeyUnavailable))
     );
     assert!(std::fs::read(&path).unwrap() == before);
     assert!(backups(root.path()).is_empty());
     std::fs::write(&key, original).unwrap();
     assert_eq!(
-        run(&services, rename("migrated"), 2).result,
+        run(&services, rename(root.path(), "migrated"), 2).result,
         Some(Ok(Outcome::Saved))
     );
     std::fs::write(&key, &wrong_bytes).unwrap();
-    let Operation::UpdateAccount(id, mut request) = rename("blocked") else {
+    let Operation::EditAccount(mut request, mut review) = rename(root.path(), "blocked") else {
         panic!()
     };
     request.cookies_json = Some(Secret::new(r#"{"session":"new"}"#));
     let conn = Connection::open(&path).unwrap();
-    let revision = credentials::revision(
-        &checkin_repo::get_account_by_id(&conn, &id)
+    review.revision = Some(credentials::revision(
+        &checkin_repo::get_account_by_id(&conn, &review.initial.id)
             .unwrap()
             .unwrap(),
         &checkin_repo::get_provider_by_id(&conn, "p")
             .unwrap()
             .unwrap(),
-    );
+    ));
     assert_eq!(
-        run(
-            &services,
-            Operation::EditCredentials(id, request, revision),
-            3
-        )
-        .result,
+        run(&services, Operation::EditAccount(request, review), 3).result,
         Some(Err(OperationError::CryptoKeyUnavailable))
     );
     assert_eq!(
@@ -146,7 +261,7 @@ fn wrong_device_key_blocks_upgrade_and_later_credential_replacement() {
         Some(Err(OperationError::CryptoKeyUnavailable))
     );
     assert_eq!(
-        run(&services, rename("metadata only"), 5).result,
+        run(&services, rename(root.path(), "metadata only"), 5).result,
         Some(Ok(Outcome::Saved))
     );
     runtime.shutdown();
@@ -165,7 +280,7 @@ fn interrupted_upgrade_rolls_back_all_columns_and_markers() {
     let runtime = RuntimeOwner::new().unwrap();
     let services = Services::new(runtime.handle(), source(root.path()));
     assert_eq!(
-        run(&services, rename("blocked"), 1).result,
+        run(&services, rename(root.path(), "blocked"), 1).result,
         Some(Err(OperationError::MigrationFailed))
     );
     assert_eq!(backups(root.path()).len(), 1);
@@ -186,7 +301,7 @@ fn interrupted_upgrade_rolls_back_all_columns_and_markers() {
     );
     conn.execute_batch("DROP TRIGGER fail_midway").unwrap();
     assert_eq!(
-        run(&services, rename("retry"), 2).result,
+        run(&services, rename(root.path(), "retry"), 2).result,
         Some(Ok(Outcome::Saved))
     );
     runtime.shutdown();
@@ -285,6 +400,11 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
     let source = source(root.path());
     let owner = CheckinOperations::default();
     let storage = owner.storage(&source).unwrap();
+    let CheckinSnapshot::Accounts(data) = read_source(&source).unwrap() else {
+        panic!()
+    };
+    let account_target = ChangeTarget::from(&data.accounts[0]);
+    let pending_rename = rename(root.path(), "changed");
     let target = EnrollmentTarget::capture(&storage.providers().get("p").unwrap());
     let other = advance_schema(root.path());
     let version = || {
@@ -302,7 +422,7 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
             1,
         ),
         Operation::DeleteProvider(target.clone()),
-        rename("changed"),
+        pending_rename,
         Operation::Extended(ExtendedCommand::CdkCredentials {
             target: target.clone(),
             account: "a".into(),
@@ -312,9 +432,15 @@ async fn future_marker_after_admission_rejects_management_changes_without_writes
             provider: target.clone(),
             cookies: Secret::from(r#"{"cookie":"fixture"}"#),
         }),
-        Operation::Extended(ExtendedCommand::WafDelete(target.clone())),
-        Operation::Extended(ExtendedCommand::Delete(vec!["a".into()])),
-        Operation::DeleteAccount("a".into()),
+        Operation::Extended(ExtendedCommand::WafDelete(target)),
+        Operation::Extended(ExtendedCommand::Change(
+            AccountChange::Delete,
+            vec![account_target.clone()],
+        )),
+        Operation::Extended(ExtendedCommand::Change(
+            AccountChange::Enabled(false),
+            vec![account_target],
+        )),
     ];
     for (index, command) in commands.into_iter().enumerate() {
         assert_eq!(
@@ -443,6 +569,7 @@ fn future_database_cannot_be_mistaken_for_an_empty_or_writable_catalog() {
     legacy(root.path());
     let path = root.path().join("checkin.db");
     let pending = add_account(&path);
+    let pending_rename = rename(root.path(), "blocked");
     Connection::open(&path)
         .unwrap()
         .execute(
@@ -473,7 +600,7 @@ fn future_database_cannot_be_mistaken_for_an_empty_or_writable_catalog() {
         }
     });
     assert_eq!(
-        run(&services, rename("blocked"), 1).result,
+        run(&services, pending_rename, 1).result,
         Some(Err(OperationError::Incompatible))
     );
     assert_eq!(
@@ -548,25 +675,30 @@ fn rename_keeps_concurrent_tauri_credentials_and_extra_config() {
         [&encrypted],
     )
     .unwrap();
-    let Operation::UpdateAccount(id, request) = rename("new name") else {
+    let Operation::EditAccount(request, review) = rename(root.path(), "new name") else {
         panic!()
     };
     commit_ahead_of(tx, || {
-        manager.update(&id, request).unwrap();
+        let storage = Storage {
+            db: DbAccess::Pool(pool.clone()),
+            crypto: crypto.clone(),
+            locks: Some(root.path().join("checkin-locks")),
+        };
+        update_account(&storage, request, *review).unwrap();
     });
     let saved = manager.get("a").unwrap();
     assert_eq!(saved.name, "new name");
     assert_eq!(saved.extra_config, "{}");
     assert!(saved.cookies_json_encrypted == encrypted);
 
-    let Operation::UpdateAccount(id, mut unchecked) = rename("unreviewed") else {
+    let Operation::EditAccount(mut unchecked, review) = rename(root.path(), "unreviewed") else {
         panic!()
     };
     unchecked.api_user = Some("must stay out".into());
     let runtime = RuntimeOwner::new().unwrap();
     let services = Services::new(runtime.handle(), source(root.path()));
     assert_eq!(
-        run(&services, Operation::UpdateAccount(id, unchecked), 3).result,
+        run(&services, Operation::EditAccount(unchecked, review), 3).result,
         Some(Err(OperationError::TargetsChanged))
     );
     assert!(manager.get("a").unwrap().api_user == "7");
@@ -620,7 +752,7 @@ fn tauri_startup_and_legacy_inserts_survive_native_upgrade() {
     let runtime = RuntimeOwner::new().unwrap();
     let services = Services::new(runtime.handle(), source(root.path()));
     assert_eq!(
-        run(&services, rename("GPUI"), 1).result,
+        run(&services, rename(root.path(), "GPUI"), 1).result,
         Some(Ok(Outcome::Saved))
     );
     let home = root.path().join("empty-home");
@@ -655,7 +787,7 @@ fn tauri_startup_and_legacy_inserts_survive_native_upgrade() {
             .any(|row| row.id == "second-record" && row.error_code.is_none())
     );
     assert_eq!(
-        run(&services, rename("After Tauri"), 3).result,
+        run(&services, rename(root.path(), "After Tauri"), 3).result,
         Some(Ok(Outcome::Saved))
     );
     let original = old.get("a").unwrap();
@@ -676,7 +808,7 @@ fn first_write_preserves_the_old_client_and_one_verified_preimage() {
     for (index, name) in ["GPUI", "Again"].into_iter().enumerate() {
         let services = Services::new(runtime.handle(), source(root.path()));
         assert_eq!(
-            run(&services, rename(name), index as u64).result,
+            run(&services, rename(root.path(), name), index as u64).result,
             Some(Ok(Outcome::Saved))
         );
         let saved = checkin_repo::get_account_by_id(&conn, "a")

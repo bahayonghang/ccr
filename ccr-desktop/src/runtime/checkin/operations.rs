@@ -14,6 +14,7 @@ pub use jobs::{
 mod extended;
 use ccr_app::runtime::Completion;
 use ccr_checkin::account_manager::AccountError;
+pub use ccr_checkin::account_manager::{AccountChange, AccountIdentity, AccountVersion};
 use ccr_checkin::builtin_providers::get_builtin_provider_by_id;
 use ccr_checkin::protocol::{ProviderAction, ProviderCapabilities};
 use ccr_checkin::provider_manager::ProviderError;
@@ -22,7 +23,9 @@ use ccr_db::{
     database::{self, DbAccess},
     models::checkin::*,
 };
-pub use extended::{ExtendedCommand, ExtendedReport, InspectionCommand, InspectionReport};
+pub use extended::{
+    ChangeTarget, ExtendedCommand, ExtendedReport, InspectionCommand, InspectionReport,
+};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
@@ -35,11 +38,15 @@ pub enum Operation {
     UpdateProvider(EnrollmentTarget, Box<UpdateProviderRequest>, usize),
     DeleteProvider(EnrollmentTarget),
     AddAccount(CreateAccountRequest, EnrollmentTarget),
-    UpdateAccount(String, UpdateAccountRequest),
-    EditCredentials(String, UpdateAccountRequest, String),
-    DeleteAccount(String),
+    EditAccount(UpdateAccountRequest, Box<AccountReview>),
     Checkin(String),
     Balance(String),
+}
+
+pub struct AccountReview {
+    pub initial: CheckinAccountRow,
+    pub revision: Option<String>,
+    pub profile: Option<ccr_checkin::AccountProfile>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -494,8 +501,10 @@ impl Services {
 /// Check creation against the existing local database before opening a writer.
 fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(), OperationError> {
     match operation {
-        Operation::UpdateAccount(_, request)
-            if request.cookies_json.is_some() || request.api_user.is_some() =>
+        Operation::EditAccount(request, review)
+            if request.extra_config.is_some()
+                || (review.revision.is_none()
+                    && (request.cookies_json.is_some() || request.api_user.is_some())) =>
         {
             Err(OperationError::TargetsChanged)
         }
@@ -569,10 +578,11 @@ fn service_for_account(
     owner: &CheckinOperations,
     id: &str,
 ) -> Result<(CheckinService, EnrollmentTarget), OperationError> {
-    let (_, provider) = network_target(storage, source, id)?;
+    let (account, provider) = network_target(storage, source, id)?;
+    let identity = AccountIdentity::capture(&account, Some(&provider));
     let target = EnrollmentTarget::capture(&provider);
     Ok((
-        service_for_provider(storage, source, owner, provider)?,
+        service_for_provider(storage, source, owner, provider)?.with_account_identity(identity),
         target,
     ))
 }
@@ -626,34 +636,48 @@ fn service_for_provider(
 
 fn update_account(
     storage: &Storage,
-    id: &str,
     request: UpdateAccountRequest,
-    expected_revision: Option<String>,
+    review: AccountReview,
 ) -> Result<Outcome, OperationError> {
+    let AccountReview {
+        initial,
+        revision,
+        profile,
+    } = review;
     if request.name.as_deref().is_some_and(|s| s.trim().is_empty()) {
         return Err(OperationError::Invalid);
     }
     if let Some(secret) = &request.cookies_json {
         valid_cookies(secret)?;
     }
-    if expected_revision.is_none() && (request.cookies_json.is_some() || request.api_user.is_some())
+    if request.extra_config.is_some()
+        || revision.is_none() && (request.cookies_json.is_some() || request.api_user.is_some())
     {
         return Err(OperationError::TargetsChanged);
     }
     storage.scoped(|| {
         let manager = storage.accounts();
-        match expected_revision {
-            Some(expected) => manager.update_checked(id, request, |account, provider| {
-                credentials::revision(account, provider) == expected
-            }),
-            None => manager.update(id, request),
-        }
-        .map_err(|error| match error {
-            AccountError::Compatibility(error) => error.into(),
-            AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
-            AccountError::NotFound(_) | AccountError::Changed => OperationError::TargetsChanged,
-            _ => OperationError::Storage,
-        })
+        let patch = profile.map(|next| ccr_checkin::ProfileEdit {
+            previous: initial.version.clone(),
+            next,
+        });
+        let changed_name = request.name.is_some();
+        let changed_enabled = request.enabled.is_some();
+        manager
+            .update_with_profile(&initial.id, request, patch, |account, provider| {
+                account.created_at == initial.created
+                    && provider.id == initial.provider_id
+                    && (!changed_name || initial.version.matches_name(&account.name))
+                    && (!changed_enabled || account.enabled == initial.enabled)
+                    && revision
+                        .is_none_or(|expected| credentials::revision(account, provider) == expected)
+            })
+            .map_err(|error| match error {
+                AccountError::Compatibility(error) => error.into(),
+                AccountError::CryptoError(_) => OperationError::CryptoKeyUnavailable,
+                AccountError::NotFound(_) | AccountError::Changed => OperationError::TargetsChanged,
+                _ => OperationError::Storage,
+            })
     })?;
     Ok(Outcome::Saved)
 }
@@ -736,17 +760,7 @@ async fn execute(
                 .created_account = Some(account.id);
             Outcome::Saved
         }
-        Operation::UpdateAccount(id, request) => update_account(storage, &id, request, None)?,
-        Operation::EditCredentials(id, request, revision) => {
-            update_account(storage, &id, request, Some(revision))?
-        }
-        Operation::DeleteAccount(id) => {
-            accounts.delete(&id).map_err(|error| match error {
-                AccountError::Compatibility(error) => error.into(),
-                _ => OperationError::Storage,
-            })?;
-            Outcome::Deleted
-        }
+        Operation::EditAccount(request, review) => update_account(storage, request, *review)?,
         operation @ (Operation::Checkin(_) | Operation::Balance(_)) => {
             let (id, checkin) = match operation {
                 Operation::Checkin(id) => (id, true),
