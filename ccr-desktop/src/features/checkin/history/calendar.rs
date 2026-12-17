@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 fn balance_text(balance: &DayBalance, cx: &App) -> String {
     match balance {
         DayBalance::Missing => text(cx, "No balance sample", "缺少余额样本").into(),
+        DayBalance::Unavailable => text(cx, "Balance history unavailable", "余额历史不可用").into(),
         DayBalance::Unusable { source, unit } => format!(
             "{} · {} · {source}",
             text(cx, "Unusable sample", "样本不可用"),
@@ -45,8 +46,8 @@ fn day_text(day: &HistoryDay, cx: &App) -> String {
         day.date,
         balance_text(&day.balance, cx)
     );
-    if let Some(reward) = &day.reward {
-        line.push_str(&format!(" · {} {reward}", text(cx, "Reward", "奖励")));
+    if let Some((unit, amount)) = &day.attempts.reward {
+        line.push_str(&format!(" · {} {amount} {unit}", text(cx, "Reward", "奖励")));
     }
     line
 }
@@ -362,7 +363,7 @@ impl CheckinView {
                     .samples
                     .iter()
                     .rev()
-                    .filter(|(t, _)| t.date_naive() >= month)
+                    .filter(|(t, _)| t.with_timezone(&Local).date_naive() >= month)
                 {
                     count += 1;
                     panel = panel.child(format!(

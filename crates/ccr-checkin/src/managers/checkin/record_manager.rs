@@ -12,6 +12,19 @@ use ccr_db::database::{
 };
 use chrono::Utc;
 
+pub(crate) fn attempt_status(status: &str, code: Option<&str>) -> AttemptStatus {
+    match (status, code) {
+        ("success", _) => AttemptStatus::Success,
+        ("already_checked_in", _) => AttemptStatus::AlreadyCheckedIn,
+        ("skipped", _) => AttemptStatus::Skipped,
+        ("failed", Some("unknown" | "result_unknown" | "unconfirmed")) => {
+            AttemptStatus::Unconfirmed
+        }
+        ("failed", _) => AttemptStatus::Failed,
+        _ => AttemptStatus::Unconfirmed,
+    }
+}
+
 /// Keep unknown provider outcomes out of the failed and retryable buckets.
 pub fn history_page(
     conn: &rusqlite::Connection,
@@ -20,16 +33,7 @@ pub fn history_page(
     let mut page = database::repositories::checkin_history::read_page(
         conn,
         query,
-        |status, code| match (status, code) {
-            ("success", _) => AttemptStatus::Success,
-            ("already_checked_in", _) => AttemptStatus::AlreadyCheckedIn,
-            ("skipped", _) => AttemptStatus::Skipped,
-            ("failed", Some("unknown" | "result_unknown" | "unconfirmed")) => {
-                AttemptStatus::Unconfirmed
-            }
-            ("failed", _) => AttemptStatus::Failed,
-            _ => AttemptStatus::Unconfirmed,
-        },
+        attempt_status,
         crate::services::checkin_service::redact_provider_feedback,
     )?;
     // 旧版会把余额差推断写进 reward。只修改本次读取的投影，保留原始流水。

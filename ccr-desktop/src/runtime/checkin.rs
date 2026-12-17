@@ -12,7 +12,7 @@ mod operations;
 pub use operations::*;
 
 use ccr_checkin::overview::{Overview, SavedBalances};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

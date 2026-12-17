@@ -2,6 +2,85 @@ use super::*;
 use crate::runtime::checkin::history::{AttemptStatus, RecordProvider, RecordQuery, RecordTarget};
 
 #[test]
+fn calendar_accepts_only_the_first_verified_reward_per_local_day() {
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO checkin_records(id,account_id,status,reward,checked_in_at) VALUES
+        ('a','measured','success','+$8.00（余额差推断）','2025-05-01T15:01:00Z'),
+        ('b','measured','success','0 USD','2025-05-01T23:02:00+08:00'),
+        ('c','measured','success','5 EUR','2025-05-01 15:03:00'),
+        ('d','measured','already_checked_in','8 USD','2025-05-01T15:04:00Z'),
+        ('e','measured','already_checked_in','2 USD','2025-05-02T15:04:00Z'),
+        ('f','measured','success','+$8.00（余额差推断）','2025-05-03T15:04:00Z');",
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let date = at("2025-05-01T15:02:00Z")
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    let target = RecordTarget::read(&db, "measured").unwrap().unwrap();
+    let history = services(&owner, root.path())
+        .checkin_account_history(&target, date, 0)
+        .unwrap()
+        .unwrap();
+    let rewards: Vec<_> = history
+        .days
+        .iter()
+        .filter(|d| d.checked)
+        .map(|d| d.attempts.reward.clone())
+        .collect();
+    assert_eq!(rewards, [Some(("USD".into(), 0.)), None, None]);
+    owner.shutdown();
+}
+
+#[test]
+fn calendar_balance_stops_at_the_captured_instant_and_uses_local_days() {
+    use crate::runtime::checkin::history::DayBalance;
+    use chrono::{Local, TimeZone};
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let through = Local
+        .with_ymd_and_hms(2025, 5, 2, 12, 0, 0)
+        .single()
+        .unwrap();
+    for (stamp, unit, amount) in [
+        (
+            Local
+                .with_ymd_and_hms(2025, 4, 30, 23, 59, 59)
+                .single()
+                .unwrap(),
+            "USD",
+            9.,
+        ),
+        (through - chrono::Duration::hours(1), "CNY", 0.),
+        (through + chrono::Duration::hours(1), "EUR", 4.),
+    ] {
+        let mut sample = BalanceSnapshot::new("unmeasured".into(), amount, 0., amount, unit.into());
+        sample.recorded_at = stamp.to_utc();
+        checkin_repo::insert_balance(&db, &sample).unwrap();
+    }
+    let target = RecordTarget::read(&db, "unmeasured").unwrap().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let read = services(&owner, root.path());
+    let history = read
+        .checkin_account_history_at(&target, through.date_naive(), 0, through)
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&history.days[1].balance, DayBalance::Measured(n) if n.remaining == 0. && n.unit == "CNY")
+    );
+    assert!(
+        matches!(&history.days[0].balance, DayBalance::CarriedForward(n) if n.source.to_string() == "2025-04-30")
+    );
+    assert_eq!(history.samples.len(), 1);
+    assert!(matches!(history.days[2].balance, DayBalance::Missing));
+    owner.shutdown();
+}
+
+#[test]
 fn sqlite_utc_dates_preserve_the_ledger_target_order_and_local_day() {
     let root = tempfile::tempdir().unwrap();
     seed(root.path());

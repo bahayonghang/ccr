@@ -176,6 +176,7 @@ impl CheckinView {
 
     fn current_detail_query(&self) -> Option<HistoryQuery> {
         Some(HistoryQuery::Account {
+            through: self.data()?.overview.through(),
             target: self.record_target_for(self.selected.as_ref()?)?,
             month: self.history.month,
             trend_days: self.history.trend_days,
