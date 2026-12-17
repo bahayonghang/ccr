@@ -536,7 +536,11 @@ fn validate_first_save(source: &ConfigSource, operation: &Operation) -> Result<(
         Operation::AddProvider(request) => custom_provider(request.clone()).map(|_| ()),
         Operation::AddAccount(_, target) | Operation::AddToken(_, target) => {
             let provider_id = match operation {
-                Operation::AddAccount(request, _) if !request.name.trim().is_empty() => {
+                Operation::AddAccount(request, _)
+                    if !request.name.trim().is_empty()
+                        && !ccr_checkin::access::contains_token(&request.name)
+                        && !ccr_checkin::access::json_contains_token(&request.extra_config) =>
+                {
                     CheckinService::validate_enrollment(&request.cookies_json, &request.api_user)
                         .map_err(|_| OperationError::Invalid)?;
                     &request.provider_id
@@ -581,7 +585,7 @@ fn custom_provider(request: CreateProviderRequest) -> Result<CheckinProvider, Op
 }
 
 fn valid_cookies(secret: &ccr_core::Secret) -> Result<(), OperationError> {
-    if ccr_checkin::access::contains_token(secret.expose()) {
+    if ccr_checkin::access::json_contains_token(secret.expose()) {
         return Err(OperationError::TokenInvalid);
     }
     CookieCredentials::from_json(secret.expose(), String::new())
@@ -697,9 +701,16 @@ fn update_account(
         profile,
     } = review;
     if request
-        .api_user
+        .name
         .as_deref()
         .is_some_and(ccr_checkin::access::contains_token)
+        || profile
+            .as_ref()
+            .is_some_and(|p| ccr_checkin::access::json_contains_token(&p.initial_config()))
+        || request
+            .api_user
+            .as_deref()
+            .is_some_and(ccr_checkin::access::contains_token)
     {
         return Err(OperationError::TokenInvalid);
     }

@@ -358,6 +358,26 @@ async fn new_api_personal_tokens_do_not_enter_cookie_fields_or_visible_feedback(
     assert!(CheckinService::validate_enrollment(&misplaced.into(), "7").is_err());
     assert!(CheckinService::validate_enrollment(&r#"{"session":"any"}"#.into(), raw).is_err());
     assert!(!redact_provider_feedback(&format!("denied {raw}")).contains(raw));
+    for misplaced in [
+        format!(r#"{{"session":"{raw}"}}"#),
+        format!(r#"{{"{raw}":"value"}}"#),
+    ] {
+        let escaped = misplaced.replace('_', r#"\u005f"#);
+        assert!(CheckinService::validate_enrollment(&escaped.clone().into(), "7").is_err());
+        let mut account = checkin_repo::get_account_by_id(&site.connection(), &site.id)
+            .unwrap()
+            .unwrap();
+        account.cookies_json_encrypted = CryptoManager::load_existing(site.root.path())
+            .unwrap()
+            .encrypt(&escaped)
+            .unwrap();
+        checkin_repo::update_account(&site.connection(), &account).unwrap();
+        assert!(
+            site.exchange(site.client().test_connection(&site.id), &[])
+                .await
+                .is_err()
+        );
+    }
 }
 
 #[tokio::test]

@@ -60,6 +60,24 @@ pub struct ExportManager {
 }
 
 impl ExportManager {
+    fn check_account_fields(accounts: &[ExportAccount]) -> Result<()> {
+        for account in accounts {
+            if [
+                &account.id,
+                &account.provider_id,
+                &account.name,
+                &account.api_user,
+            ]
+            .into_iter()
+            .any(|s| crate::access::contains_token(s))
+                || crate::access::json_contains_token(account.cookies_json.expose())
+            {
+                return Err(ExportError::AssociationRisk);
+            }
+        }
+        Ok(())
+    }
+
     /// 创建新的导入/导出管理器
     pub fn new(checkin_dir: &Path) -> Self {
         Self::with_db(checkin_dir, database::DbAccess::Global)
@@ -151,11 +169,13 @@ impl ExportManager {
             });
         }
 
+        Self::check_account_fields(&export_accounts)?;
         Ok(export_accounts)
     }
 
     /// 预览导入
     pub fn preview_import(&self, data: &ExportData) -> Result<ImportPreviewResponse> {
+        Self::check_account_fields(&data.accounts)?;
         let provider_manager = ProviderManager::with_db(self.db.clone());
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
 
@@ -271,6 +291,7 @@ impl ExportManager {
 
     /// 执行导入
     pub fn import(&self, data: ExportData, options: &ImportOptions) -> Result<ImportResult> {
+        Self::check_account_fields(&data.accounts)?;
         let mut result = ImportResult::success("导入完成");
         let provider_manager = ProviderManager::with_db(self.db.clone());
         let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
@@ -324,6 +345,9 @@ impl ExportManager {
                 let cookies_json_encrypted = if export_account.cookies_json_encrypted {
                     // 尝试解密并重新加密（验证密钥是否匹配）
                     match crypto.decrypt(export_account.cookies_json.expose()) {
+                        Ok(plaintext) if crate::access::json_contains_token(plaintext.expose()) => {
+                            return Err(ExportError::AssociationRisk);
+                        }
                         Ok(plaintext) => crypto
                             .encrypt(plaintext.expose())
                             .map_err(|e| ExportError::CryptoError(e.to_string()))?,

@@ -62,7 +62,11 @@ impl Editor {
             return (target.token_supported && draft.valid()).then_some(Enrollment::Token(draft));
         }
         let cookies_json = self.cookie_patch(cx).ok()??;
-        if name.trim().is_empty() || name.chars().any(char::is_control) {
+        if name.trim().is_empty()
+            || name.chars().any(char::is_control)
+            || ccr_checkin::access::contains_token(&name)
+            || ccr_checkin::access::json_contains_token(&profile)
+        {
             return None;
         }
         ccr_checkin::CheckinService::validate_enrollment(&cookies_json, &api_user).ok()?;

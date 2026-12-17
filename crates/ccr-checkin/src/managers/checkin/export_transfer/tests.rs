@@ -820,6 +820,31 @@ fn plain_account(id: &str, provider: &str, user: &str) -> ExportAccount {
 }
 
 #[test]
+fn new_api_import_rejects_tokens_in_cookie_fields_and_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = format!("nap_{}", "x".repeat(43));
+    let cookie = format!(r#"{{"session":"{}"}}"#, raw.replace('_', r#"\u005f"#));
+    let clean = || plain_account("account", "site", "1");
+    for account in [
+        ExportAccount {
+            name: raw.clone(),
+            ..clean()
+        },
+        ExportAccount {
+            api_user: raw.clone(),
+            ..clean()
+        },
+        ExportAccount {
+            cookies_json: cookie.into(),
+            ..clean()
+        },
+    ] {
+        let source = ExportData::new(vec![], vec![account]);
+        assert!(ExportManager::validated_native_data(dir.path(), &source, &[]).is_err());
+    }
+}
+
+#[test]
 fn import_conflict_cannot_rebind_an_account_even_without_history_or_extensions() {
     use database::repositories::checkin_repo;
     let dir = tempfile::tempdir().unwrap();

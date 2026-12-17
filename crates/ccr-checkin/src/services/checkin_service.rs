@@ -42,11 +42,11 @@ pub(super) fn credentials_for(
     let credentials = CookieCredentials::from_json(cookies.expose(), account.api_user.clone())
         .map_err(|_| CheckinServiceError::InvalidCredentials)?;
     // 独立奖励服务会先取码，必须在此之前排除本地账号请求头错误。
+    let header = cookie_header_string(&credentials.cookies);
     if crate::access::contains_token(&credentials.api_user)
-        || crate::access::contains_token(cookies.expose())
+        || crate::access::contains_token(&header)
         || reqwest::header::HeaderValue::from_str(&credentials.api_user).is_err()
-        || reqwest::header::HeaderValue::from_str(&cookie_header_string(&credentials.cookies))
-            .is_err()
+        || reqwest::header::HeaderValue::from_str(&header).is_err()
     {
         return Err(CheckinServiceError::InvalidCredentials);
     }
@@ -1623,10 +1623,11 @@ impl CheckinService {
         // 保留站点用户标识的可选字符串格式，每个字段只能组成一个请求头值。
         if !api_user.bytes().all(|b| b.is_ascii_graphic())
             || crate::access::contains_token(api_user)
-            || crate::access::contains_token(cookies.expose())
             || values.cookies.is_empty()
             || values.cookies.iter().any(|(name, value)| {
-                reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err()
+                crate::access::contains_token(name)
+                    || crate::access::contains_token(value)
+                    || reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err()
                     || value.is_empty()
                     || !value.bytes().all(|b| b.is_ascii_graphic() && b != b';')
             })

@@ -412,6 +412,7 @@ impl ExportManager {
                 ExportError::ImportFailed("Each account requires a valid cookie JSON object".into())
             })?;
         }
+        Self::check_account_fields(&data.accounts)?;
         Ok((data, crypto))
     }
 

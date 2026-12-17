@@ -121,13 +121,20 @@ impl AccountManager {
 
     /// 用给定掩码组装账号信息
     fn build_account_info(account: &CheckinAccount, cookies_masked: String) -> AccountInfo {
+        let visible = |field: &str| {
+            if crate::access::contains_token(field) {
+                "****".to_owned()
+            } else {
+                field.to_owned()
+            }
+        };
         AccountInfo {
             id: account.id.clone(),
             provider_id: account.provider_id.clone(),
             provider_name: None, // 由 Service 层填充
-            name: account.name.clone(),
+            name: visible(&account.name),
             cookies_masked,
-            api_user: account.api_user.clone(),
+            api_user: visible(&account.api_user),
             enabled: account.enabled,
             created_at: account.created_at,
             last_checkin_at: account.last_checkin_at,
@@ -136,7 +143,11 @@ impl AccountManager {
             balance_currency: None,
             total_quota: None,    // 由 Service 层填充
             total_consumed: None, // 由 Service 层填充
-            extra_config: account.extra_config.clone(),
+            extra_config: if crate::access::json_contains_token(&account.extra_config) {
+                "{}".into()
+            } else {
+                account.extra_config.clone()
+            },
         }
     }
 
@@ -177,6 +188,9 @@ impl AccountManager {
     /// 仅做 JSON map 迭代 + 格式化；掩码算法本身由 [`Secret`] 的 Display
     /// 提供（全仓唯一实现 ccr_core::mask_sensitive），此处不携带第二套规则
     fn masked_cookies_display(plaintext: &Secret) -> String {
+        if crate::access::json_contains_token(plaintext.expose()) {
+            return "****".into();
+        }
         match serde_json::from_str::<std::collections::HashMap<String, String>>(plaintext.expose())
         {
             Ok(cookies) => cookies
@@ -211,6 +225,13 @@ impl AccountManager {
         request: CreateAccountRequest,
         matches: impl FnOnce(&CheckinProvider) -> bool,
     ) -> Result<CheckinAccount> {
+        if crate::access::contains_token(&request.name)
+            || crate::access::contains_token(&request.api_user)
+            || crate::access::json_contains_token(&request.extra_config)
+            || crate::access::json_contains_token(request.cookies_json.expose())
+        {
+            return Err(AccountError::InvalidConfig);
+        }
         let mut account = CheckinAccount::new(
             request.provider_id,
             request.name,
@@ -385,6 +406,25 @@ impl AccountManager {
         request: UpdateAccountRequest,
         validate: impl FnOnce(&rusqlite::Transaction<'_>, &mut CheckinAccount) -> Result<()>,
     ) -> Result<CheckinAccount> {
+        if request
+            .name
+            .as_deref()
+            .is_some_and(crate::access::contains_token)
+            || request
+                .api_user
+                .as_deref()
+                .is_some_and(crate::access::contains_token)
+            || request
+                .extra_config
+                .as_deref()
+                .is_some_and(crate::access::json_contains_token)
+            || request
+                .cookies_json
+                .as_ref()
+                .is_some_and(|v| crate::access::json_contains_token(v.expose()))
+        {
+            return Err(AccountError::InvalidConfig);
+        }
         self.edit(id, |tx, account| {
             validate(tx, account)?;
             if crate::access::uses_token(account)
@@ -540,6 +580,13 @@ impl AccountManager {
         mut account: CheckinAccount,
         overwrite: bool,
     ) -> Result<bool> {
+        if crate::access::uses_token(&account)
+            || crate::access::contains_token(&account.name)
+            || crate::access::contains_token(&account.api_user)
+            || crate::access::json_contains_token(&account.extra_config)
+        {
+            return Err(AccountError::InvalidConfig);
+        }
         let existing = checkin_repo::get_account_by_id(tx, &account.id)?;
         if existing.is_some() && !overwrite {
             return Ok(false);
@@ -653,6 +700,81 @@ mod tests {
                 .is_err()
         );
         assert!(!key.exists());
+    }
+
+    #[test]
+    fn new_api_tokens_cannot_enter_cookie_accounts_or_editable_fields() {
+        let (_dir, manager) = manager_with_memory_db();
+        let raw = format!("nap_{}", "b".repeat(43));
+        let escaped = format!(r#"{{"session":"{}"}}"#, raw.replace('_', r#"\u005f"#));
+        assert!(manager.create(create_request(&raw, "{}")).is_err());
+        assert!(manager.create(create_request("Fixture", &escaped)).is_err());
+        let account = manager.create(create_request("Fixture", "{}")).unwrap();
+        let update = || UpdateAccountRequest {
+            name: None,
+            cookies_json: None,
+            api_user: None,
+            enabled: None,
+            extra_config: None,
+        };
+        for patch in [
+            UpdateAccountRequest {
+                name: Some(raw.clone()),
+                ..update()
+            },
+            UpdateAccountRequest {
+                api_user: Some(raw.clone()),
+                ..update()
+            },
+            UpdateAccountRequest {
+                cookies_json: Some(escaped.clone().into()),
+                ..update()
+            },
+            UpdateAccountRequest {
+                extra_config: Some(escaped),
+                ..update()
+            },
+        ] {
+            assert!(manager.update(&account.id, patch).is_err());
+        }
+        let next = crate::AccountProfile::from_fields(&raw, &raw, &raw);
+        let previous = AccountVersion::capture(&account, None);
+        assert!(
+            manager
+                .update_with_profile(
+                    &account.id,
+                    update(),
+                    Some(crate::ProfileEdit { previous, next }),
+                    |_, _| true
+                )
+                .is_err()
+        );
+        assert_eq!(manager.get(&account.id).unwrap().extra_config, "{}");
+    }
+
+    #[test]
+    fn new_api_legacy_metadata_is_masked_and_kept_out_of_configuration_exports() {
+        let (dir, manager) = manager_with_memory_db();
+        let raw = format!("nap_{}", "b".repeat(43));
+        let mut account = manager.create(create_request("Fixture", "{}")).unwrap();
+        account.name = raw.clone();
+        account.api_user = raw.clone();
+        account.extra_config =
+            crate::AccountProfile::from_fields(&raw, &raw, &raw).initial_config();
+        manager
+            .db
+            .with_connection(|conn| checkin_repo::update_account(conn, &account))
+            .unwrap();
+        let shown = crate::AccountProfile::read(&account.extra_config);
+        assert!(!shown.initial_config().contains(&raw));
+        let info = manager.get_info(&account.id).unwrap();
+        assert!(
+            ![info.name, info.api_user, info.extra_config]
+                .join(" ")
+                .contains(&raw)
+        );
+        let transfer = crate::ExportManager::with_db(dir.path(), manager.db.clone());
+        assert!(transfer.export(&crate::ExportOptions::default()).is_err());
     }
 
     #[test]

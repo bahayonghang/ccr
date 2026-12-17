@@ -170,7 +170,16 @@ impl Services {
                     .map_err(|_| OperationError::CryptoKeyUnavailable)?
             };
             let revision = revision(&account, &provider);
-            let api_user = account.api_user;
+            let api_user = if ccr_checkin::access::contains_token(&account.api_user) {
+                String::new()
+            } else {
+                account.api_user
+            };
+            let cookies = if ccr_checkin::access::json_contains_token(cookies.expose()) {
+                Secret::from("")
+            } else {
+                cookies
+            };
             if cancel.is_cancelled() {
                 return Err(OperationError::Interrupted);
             }

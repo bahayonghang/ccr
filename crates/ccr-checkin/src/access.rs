@@ -21,7 +21,7 @@ impl TokenEnrollment {
         !self.name.trim().is_empty()
             && !self.name.chars().any(char::is_control)
             && !contains_token(&self.name)
-            && !contains_token(&self.profile)
+            && !json_contains_token(&self.profile)
             && valid_pair(&self.token, &self.user)
     }
 }
@@ -34,6 +34,22 @@ pub fn contains_token(value: &str) -> bool {
             .get(index + 4..index + 47)
             .is_some_and(|suffix| suffix.iter().copied().all(token_char))
     })
+}
+
+/// Reject a misplaced personal token even if its JSON key or value uses Unicode escapes.
+pub fn json_contains_token(text: &str) -> bool {
+    fn visit(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.iter().any(|(key, v)| contains_token(key) || visit(v))
+            }
+            serde_json::Value::Array(items) => items.iter().any(visit),
+            serde_json::Value::String(v) => contains_token(v),
+            _ => false,
+        }
+    }
+    contains_token(text)
+        || (text.contains(r#"\u"#) && serde_json::from_str(text).is_ok_and(|value| visit(&value)))
 }
 
 fn token_char(b: u8) -> bool {
