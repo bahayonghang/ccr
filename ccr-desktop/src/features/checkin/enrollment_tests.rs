@@ -449,7 +449,9 @@ fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut Test
     cx.update_window(h, |_, w, cx| w.click("checkin-save", cx))
         .unwrap();
     reply(replace(), r#"{"success":true,"data":{"id":123456}}"#);
-    wait(cx, h, |w| w.try_find("checkin-detail").is_some());
+    wait(cx, h, |w| {
+        w.try_find("checkin-editor").is_none() && w.try_find("checkin-detail").is_some()
+    });
     assert_ne!(
         account().cookies_json_encrypted,
         saved.cookies_json_encrypted

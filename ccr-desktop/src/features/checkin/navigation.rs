@@ -112,6 +112,11 @@ impl CheckinView {
             && self.navigation.target.starts_with("checkin-record-")
             && self.data().is_some()
             && self.history.waiting_for_records();
+        let modal_target = matches!(self.navigation.target.as_str(), "enroll-step" | "human");
+        if self.editor.is_some() && !modal_target {
+            self.navigation.mounted.set(false);
+            return;
+        }
         let panel = self.navigation.target == "job-toggle" && self.navigation.mounted.get();
         if self.navigation.pending
             && (panel || (!self.busy && !self.operation.busy && !reading_page))

@@ -310,11 +310,26 @@ impl CheckinView {
                     }
                 }
             }
+            let layers = theme::layers(cx);
+            let mode = cx.theme().mode;
+            let (avatar_bg, avatar_edge, avatar_ink) = if !p.target.available() {
+                let tone = theme::tone_colors(Tone::Warning, mode);
+                (tone.fill, tone.edge, tone.ink)
+            } else if p.enabled {
+                let tone = theme::tone_colors(Tone::Success, mode);
+                (tone.fill, tone.edge, tone.ink)
+            } else {
+                (
+                    layers.well.color(),
+                    layers.divider.color(),
+                    cx.theme().muted_foreground,
+                )
+            };
             let mut row = surface::surface_card(cx)
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .p(px(12.))
+                .gap(px(10.))
+                .p(px(16.))
                 .flex_shrink_0()
                 .child(
                     div()
@@ -322,15 +337,40 @@ impl CheckinView {
                         .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap(px(6.))
+                        .gap(px(8.))
                         .child(
                             div()
-                                .id(format!("checkin-provider-address-{index}"))
-                                .test_support()
-                                .role(gpui_kit::Role::Label)
-                                .aria_label(p.address_label(cx))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child(p.address_label(cx)),
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(theme::text_size(36.))
+                                        .rounded(px(8.))
+                                        .bg(avatar_bg)
+                                        .border_1()
+                                        .border_color(avatar_edge)
+                                        .text_color(avatar_ink)
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child(p.name.chars().take(1).collect::<String>()),
+                                )
+                                .child(
+                                    div()
+                                        .id(format!("checkin-provider-address-{index}"))
+                                        .test_support()
+                                        .role(gpui_kit::Role::Label)
+                                        .aria_label(p.address_label(cx))
+                                        .min_w_0()
+                                        .text_size(theme::text_size(theme::BODY_SIZE + 1.))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child(p.address_label(cx)),
+                                ),
                         )
                         .child(badges),
                 )
@@ -372,7 +412,7 @@ impl CheckinView {
             let locate = p.id.clone();
             let delete = p.target.clone();
             let expanded = self.provider_detail.as_ref() == Some(&p.id);
-            let controls = div()
+            let primary_controls = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -492,41 +532,52 @@ impl CheckinView {
                     false,
                     false,
                     cx,
-                ))
-                .child(
-                    self.origin_control(
-                        &format!("provider-delete-{}", p.id),
-                        surface::outlined_button(
-                            Button::new(("checkin-delete-provider", index))
-                                .label(text(cx, "Delete provider", "删除提供商"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let Some(provider) = this.data().and_then(|data| {
-                                        data.providers.iter().find(|p| p.target == delete)
-                                    }) else {
-                                        return;
-                                    };
-                                    let notice = format!(
-                                        "{} · {}",
-                                        provider.address_label(cx),
-                                        text(
-                                            cx,
-                                            "Delete this provider and its verification cache?",
-                                            "删除此提供商和验证缓存？"
-                                        )
-                                    );
-                                    this.confirm_entry(
-                                        Operation::DeleteProvider(delete.clone()),
-                                        notice,
-                                        &format!("provider-delete-{}", delete.id),
-                                        cx,
-                                    );
-                                })),
-                            locked || linked > 0,
-                            false,
+                ));
+            let delete_locked = locked || linked > 0;
+            let delete_button = Button::new(("checkin-delete-provider", index))
+                .label(text(cx, "Delete provider", "删除提供商"))
+                .text_color(if delete_locked {
+                    cx.theme().muted_foreground
+                } else {
+                    cx.theme().danger
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(provider) = this
+                        .data()
+                        .and_then(|data| data.providers.iter().find(|p| p.target == delete))
+                    else {
+                        return;
+                    };
+                    let notice = format!(
+                        "{} · {}",
+                        provider.address_label(cx),
+                        text(
                             cx,
-                        ),
-                    ),
-                );
+                            "Delete this provider and its verification cache?",
+                            "删除此提供商和验证缓存？"
+                        )
+                    );
+                    this.confirm_entry(
+                        Operation::DeleteProvider(delete.clone()),
+                        notice,
+                        &format!("provider-delete-{}", delete.id),
+                        cx,
+                    );
+                }));
+            let controls = div()
+                .pt(px(10.))
+                .border_t_1()
+                .border_color(layers.divider.color())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(primary_controls)
+                .child(self.origin_control(
+                    &format!("provider-delete-{}", p.id),
+                    surface::outlined_button(delete_button, delete_locked, false, cx),
+                ));
             row = row.child(controls);
             if linked > 0 {
                 row = row.child(

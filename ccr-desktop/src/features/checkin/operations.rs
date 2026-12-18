@@ -31,6 +31,16 @@ pub(super) struct Editor {
     pub(super) template: Option<ProviderTemplate>,
     pub(super) advanced_provider: bool,
     pub(super) credentials: super::credentials::CredentialRead,
+    pub(super) focus: FocusHandle,
+}
+
+/// Structured sections rendered inside the check-in setup modal dialog.
+pub(super) struct EditorModalParts {
+    pub(super) title: &'static str,
+    pub(super) subtitle: Option<gpui_kit::AnyElement>,
+    pub(super) steps: Option<gpui_kit::AnyElement>,
+    pub(super) body: gpui_kit::AnyElement,
+    pub(super) footer: gpui_kit::AnyElement,
 }
 pub(super) fn status(cx: &App, value: CheckinStatus) -> &'static str {
     match value {
@@ -400,7 +410,6 @@ impl CheckinView {
         if self.operation.busy {
             return;
         }
-        self.scroll.set_offset(Default::default());
         let provider = matches!(kind, EditorKind::Provider(_));
         let mut initial_account = None;
         let mut account_name = None;
@@ -454,6 +463,7 @@ impl CheckinView {
                 .collect(),
             initial_account,
             show_profile: false,
+            focus: cx.focus_handle().tab_stop(false),
         });
         if self.enrolling() {
             self.focus_control("enroll-step");
@@ -890,267 +900,398 @@ impl CheckinView {
             )
     }
 
-    pub(super) fn render_management_editor(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui_kit::AnyElement> {
-        let mut children = Vec::new();
-        if let Some(editor) = &self.editor {
-            let target = match &editor.kind {
-                EditorKind::AddAccount(target, _) => Some(target),
-                _ => editor.reviewed_site.as_ref(),
-            };
-            let enrollment = target.and_then(|target| {
-                self.data()
-                    .and_then(|data| data.providers.iter().find(|p| &p.target == target))
-            });
-            let adding_account = self.enrolling();
-            let locked = self.operation.busy
-                || editor.credentials.loading
-                || (self.tab == CheckinTab::Records && editor.credentials_locked())
-                || self.provider_review_pending(editor)
-                || (adding_account && enrollment.is_none());
-            let provider = matches!(editor.kind, EditorKind::Provider(_));
-            let labels = if provider {
-                vec![
-                    ("Name", "名称"),
-                    ("Base URL", "基础 URL"),
-                    ("Check-in path", "签到路径"),
-                    ("Balance path", "余额路径"),
-                    ("User info path", "用户信息路径"),
-                    ("Auth header", "认证头"),
-                    ("Auth prefix", "认证前缀"),
-                ]
-            } else {
-                vec![
-                    ("Account name", "账户名称"),
-                    ("Cookies JSON", "Cookies JSON"),
-                    ("API user", "API 用户标识"),
-                    if editor.token {
-                        ("Personal token", "用户访问令牌")
-                    } else {
-                        ("Session cookie", "Session Cookie")
-                    },
-                    ("Note", "备注"),
-                    ("Group", "分组"),
-                    ("Tags (comma separated)", "标签（逗号分隔）"),
-                ]
-            };
-            let mut form = div()
-                .id("checkin-editor")
-                .test_support()
-                .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" && !this.operation.foreground_busy() {
-                        this.close_editor();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }))
-                .flex()
-                .flex_col()
-                .gap(px(theme::CONTROL_GAP))
-                .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
-                .rounded(px(theme::INPUT_RADIUS))
-                .p(px(12.));
-            if editor.token && !adding_account {
-                form=form.child(text(cx,"Leave blank to keep the token. Saving a replacement checks the same site user online first and backs up the database.","留空保留令牌。保存新令牌前将联网核对此站点的原用户，并备份数据库。"));
-            } else if !provider && !adding_account {
-                form = form.child(text(cx,"For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.","编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。"));
+    pub(super) fn render_editor_modal(&self, cx: &mut Context<Self>) -> Option<EditorModalParts> {
+        // 副标题、表单、字段行与页脚各自放进不内联的函数：debug 构建下元素临时值只在
+        // 各自调用期间占栈，避免与开户步骤叠加后撑爆 Windows 主线程栈。
+        let editor = self.editor.as_ref()?;
+        let target = match &editor.kind {
+            EditorKind::AddAccount(target, _) => Some(target),
+            _ => editor.reviewed_site.as_ref(),
+        };
+        let enrollment = target.and_then(|target| {
+            self.data()
+                .and_then(|data| data.providers.iter().find(|p| &p.target == target))
+        });
+        let adding_account = self.enrolling();
+        let locked = self.operation.busy
+            || editor.credentials.loading
+            || (self.tab == CheckinTab::Records && editor.credentials_locked())
+            || self.provider_review_pending(editor)
+            || (adding_account && enrollment.is_none());
+        let provider = matches!(editor.kind, EditorKind::Provider(_));
+        let title = match &editor.kind {
+            EditorKind::Provider(None) => text(cx, "Custom provider", "自定义提供商"),
+            EditorKind::Provider(Some(_)) => text(cx, "Edit provider", "编辑提供商"),
+            EditorKind::Account(_) => text(cx, "Edit account", "编辑账户"),
+            EditorKind::AddAccount(..) => text(cx, "Add check-in account", "添加签到账户"),
+        };
+        let subtitle = (!provider && self.snapshot.is_some()).then(|| {
+            let label = enrollment
+                .map(|p| p.address_label(cx))
+                .unwrap_or_else(|| error(cx, OperationError::TargetsChanged).to_owned());
+            enrollment_target_label(label, cx)
+        });
+        let steps = match &editor.kind {
+            EditorKind::AddAccount(_, step) => {
+                Some(enrollment::step_indicator(step, cx).into_any_element())
             }
-            if !provider && self.snapshot.is_some() {
-                let label = enrollment
-                    .map(|p| p.address_label(cx))
-                    .unwrap_or_else(|| error(cx, OperationError::TargetsChanged).to_owned());
-                form = form.child(
-                    div()
-                        .id("checkin-enrollment-target")
-                        .test_support()
-                        .role(gpui_kit::Role::Label)
-                        .aria_label(label.clone())
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(label),
-                );
+            _ => None,
+        };
+        let (extra, footer) = match &editor.kind {
+            EditorKind::AddAccount(target, step) => {
+                let (extra, footer) = self.enrollment_modal_parts(target, step, locked, cx);
+                (Some(extra), footer)
             }
-            if editor.credentials.loading {
-                let status = text(
-                    cx,
-                    "Loading this account's saved credentials…",
-                    "正在读取此账户的已保存凭据…",
-                );
-                form = form.child(
-                    div()
-                        .id("checkin-credential-loading")
-                        .test_support()
-                        .role(gpui_kit::Role::Status)
-                        .aria_label(status)
-                        .child(status),
-                );
-            }
-            if let Some(error) = editor.credentials.failed {
-                form = form.child(super::credentials::read_error_notice(error, cx));
-            }
-            let order: &[usize] = if matches!(editor.kind, EditorKind::AddAccount(_, ref step) if !step.entering())
-            {
-                &[]
-            } else if provider
-                && (!editor.advanced_provider
-                    || editor.provider_template() == ProviderTemplate::Unknown)
-            {
-                &[0, 1]
-            } else if provider && editor.provider_template() == ProviderTemplate::BalanceOnly {
-                &[0, 1, 3, 4, 5, 6]
-            } else if provider {
-                &[0, 1, 2, 3, 4, 5, 6]
-            } else if editor.token && !adding_account {
-                &[0, 3, 4, 5, 6]
-            } else if editor.credentials.advanced {
-                &[0, 1, 2, 4, 5, 6]
-            } else {
-                &[0, 3, 2, 4, 5, 6]
-            };
-            for &index in order {
-                if !provider && index == 4 {
-                    form = form.child(semantics::disclosure(
-                        semantics::ghost_button(
-                            Button::new("checkin-edit-profile")
-                                .self_start()
-                                .label(text(cx, "Note, group and tags", "备注、分组和标签"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(editor) = this.editor.as_mut() {
-                                        editor.show_profile = !editor.show_profile;
-                                    }
-                                    cx.notify();
-                                })),
-                            locked,
-                            false,
-                            cx,
-                        ),
-                        editor.show_profile,
-                    ));
-                }
-                if !provider && index >= 4 && !editor.show_profile {
-                    continue;
-                }
-                let field = &editor.fields[index];
-                let label = text(cx, labels[index].0, labels[index].1);
-                form = form.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(theme::CONTROL_GAP))
-                        .child(
-                            div()
-                                .id(format!("checkin-caption-{index}"))
-                                .test_support()
-                                .role(gpui_kit::Role::Label)
-                                .aria_label(label)
-                                .flex_shrink_0()
-                                .w(theme::text_size(120.))
-                                .child(label),
-                        )
-                        .child(
-                            div().min_w_0().flex_1().child(
-                                Input::new(field)
-                                    .id(format!("checkin-input-{index}"))
-                                    .disabled(
-                                        locked
-                                            || ((1..=3).contains(&index)
-                                                && editor.credentials_locked())
-                                            || (provider
-                                                && index != 0
-                                                && self.linked_accounts(editor) > 0),
-                                    )
-                                    .aria_label(label)
-                                    .accessibility_id(format!("checkin-field-{index}")),
-                            ),
-                        ),
-                );
-                if provider && index == 1 {
-                    form = form.child(self.provider_settings(editor, locked, cx));
-                }
-            }
-            if order.contains(&3) && !editor.token && !provider && !editor.credentials.advanced {
-                form = form.child(semantics::button(
-                    Button::new("checkin-advanced-cookies")
-                        .self_start()
-                        .label(text(
-                            cx,
-                            "Edit all cookies (advanced)",
-                            "编辑全部 Cookie（高级）",
-                        ))
-                        .ghost()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.advanced_cookies(window, cx)),
-                        ),
-                    locked || editor.credentials_locked(),
-                    false,
-                    cx,
-                ));
-            }
-            if let EditorKind::AddAccount(target, step) = &editor.kind {
-                children.push(
-                    form.child(self.origin_control(
-                        "enroll-step",
-                        self.enrollment_controls(target, step, locked, cx),
-                    ))
-                    .into_any_element(),
-                );
-                return children;
-            }
-            if matches!(
-                editor.kind,
-                EditorKind::Account(_) | EditorKind::Provider(Some(_))
-            ) {
-                form = form.child(semantics::button(
-                    Button::new("checkin-editor-enabled")
-                        .self_start()
-                        .label(if editor.enabled {
-                            text(cx, "Enabled", "已启用")
-                        } else {
-                            text(cx, "Disabled", "已停用")
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(editor) = &mut this.editor {
-                                editor.enabled = !editor.enabled;
-                            }
-                            cx.notify();
-                        })),
-                    locked,
-                    false,
-                    cx,
-                ));
-            }
-            children.push(
-                (form.child(
-                    div()
-                        .flex()
-                        .gap(px(theme::CONTROL_GAP))
-                        .child(semantics::button(
-                            Button::new("checkin-save")
-                                .primary()
-                                .label(text(cx, "Save", "保存"))
-                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                            locked,
-                            false,
-                            cx,
-                        ))
-                        .child(semantics::button(
-                            Button::new("checkin-cancel-edit")
-                                .label(text(cx, "Cancel editing", "取消编辑"))
-                                .ghost()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_editor();
-                                    cx.notify();
-                                })),
-                            self.operation.foreground_busy(),
-                            false,
-                            cx,
-                        )),
-                ))
-                .into_any_element(),
-            );
-        }
-
-        children
+            _ => (None, self.editor_footer(editor, locked, cx)),
+        };
+        let body = self.editor_form(editor, adding_account, locked, extra, cx);
+        Some(EditorModalParts {
+            title,
+            subtitle,
+            steps,
+            body,
+            footer,
+        })
     }
+
+    /// 开户步骤的正文（追加在表单末尾）与页脚。
+    #[inline(never)]
+    fn enrollment_modal_parts(
+        &self,
+        target: &EnrollmentTarget,
+        step: &enrollment::Step,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> (gpui_kit::AnyElement, gpui_kit::AnyElement) {
+        let (enroll_body, enroll_footer) = self.enrollment_parts(target, step, locked, cx);
+        if matches!(step, enrollment::Step::Site) {
+            (
+                self.origin_control("enroll-step", enroll_body)
+                    .into_any_element(),
+                enroll_footer.into_any_element(),
+            )
+        } else {
+            (
+                enroll_body.into_any_element(),
+                self.origin_control("enroll-step", enroll_footer)
+                    .into_any_element(),
+            )
+        }
+    }
+
+    #[inline(never)]
+    fn editor_form(
+        &self,
+        editor: &Editor,
+        adding_account: bool,
+        locked: bool,
+        extra: Option<gpui_kit::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let provider = matches!(editor.kind, EditorKind::Provider(_));
+        let mut form = div()
+            .id("checkin-editor")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP + 4.))
+            .min_w_0();
+        if let Some(notice) = editor_notice(editor, provider, adding_account, cx) {
+            form = form.child(notice);
+        }
+        if editor.credentials.loading {
+            form = form.child(credential_loading(cx));
+        }
+        if let Some(error) = editor.credentials.failed {
+            form = form.child(super::credentials::read_error_notice(error, cx));
+        }
+        let order: &[usize] = if matches!(editor.kind, EditorKind::AddAccount(_, ref step) if !step.entering())
+        {
+            &[]
+        } else if provider
+            && (!editor.advanced_provider
+                || editor.provider_template() == ProviderTemplate::Unknown)
+        {
+            &[0, 1]
+        } else if provider && editor.provider_template() == ProviderTemplate::BalanceOnly {
+            &[0, 1, 3, 4, 5, 6]
+        } else if provider {
+            &[0, 1, 2, 3, 4, 5, 6]
+        } else if editor.token && !adding_account {
+            &[0, 3, 4, 5, 6]
+        } else if editor.credentials.advanced {
+            &[0, 1, 2, 4, 5, 6]
+        } else {
+            &[0, 3, 2, 4, 5, 6]
+        };
+        for &index in order {
+            if !provider && index == 4 {
+                form = form.child(self.profile_disclosure(editor, locked, cx));
+            }
+            if !provider && index >= 4 && !editor.show_profile {
+                continue;
+            }
+            form = form.child(self.editor_field_row(editor, index, provider, locked, cx));
+            if provider && index == 1 {
+                form = form.child(self.provider_settings(editor, locked, cx));
+            }
+        }
+        if order.contains(&3) && !editor.token && !provider && !editor.credentials.advanced {
+            form = form.child(self.advanced_cookies_button(editor, locked, cx));
+        }
+        form.children(extra).into_any_element()
+    }
+
+    #[inline(never)]
+    fn profile_disclosure(
+        &self,
+        editor: &Editor,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        semantics::disclosure(
+            semantics::ghost_button(
+                Button::new("checkin-edit-profile")
+                    .self_start()
+                    .label(text(cx, "Note, group and tags", "备注、分组和标签"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(editor) = this.editor.as_mut() {
+                            editor.show_profile = !editor.show_profile;
+                        }
+                        cx.notify();
+                    })),
+                locked,
+                false,
+                cx,
+            ),
+            editor.show_profile,
+        )
+        .into_any_element()
+    }
+
+    #[inline(never)]
+    fn editor_field_row(
+        &self,
+        editor: &Editor,
+        index: usize,
+        provider: bool,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let (en, zh) = field_label(index, provider, editor.token);
+        let label = text(cx, en, zh);
+        let field = &editor.fields[index];
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .min_w_0()
+            .child(
+                div()
+                    .id(format!("checkin-caption-{index}"))
+                    .test_support()
+                    .role(gpui_kit::Role::Label)
+                    .aria_label(label)
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .child(label),
+            )
+            .child(
+                div().min_w_0().w_full().child(
+                    Input::new(field)
+                        .id(format!("checkin-input-{index}"))
+                        .disabled(
+                            locked
+                                || ((1..=3).contains(&index) && editor.credentials_locked())
+                                || (provider && index != 0 && self.linked_accounts(editor) > 0),
+                        )
+                        .aria_label(label)
+                        .accessibility_id(format!("checkin-field-{index}")),
+                ),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn advanced_cookies_button(
+        &self,
+        editor: &Editor,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        semantics::button(
+            Button::new("checkin-advanced-cookies")
+                .self_start()
+                .label(text(
+                    cx,
+                    "Edit all cookies (advanced)",
+                    "编辑全部 Cookie（高级）",
+                ))
+                .ghost()
+                .on_click(cx.listener(|this, _, window, cx| this.advanced_cookies(window, cx))),
+            locked || editor.credentials_locked(),
+            false,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    #[inline(never)]
+    fn editor_footer(
+        &self,
+        editor: &Editor,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let mut footer_left = div().flex().items_center().gap(px(theme::CONTROL_GAP));
+        if matches!(
+            editor.kind,
+            EditorKind::Account(_) | EditorKind::Provider(Some(_))
+        ) {
+            footer_left = footer_left.child(surface::outlined_button(
+                Button::new("checkin-editor-enabled")
+                    .label(if editor.enabled {
+                        text(cx, "Enabled", "已启用")
+                    } else {
+                        text(cx, "Disabled", "已停用")
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(editor) = &mut this.editor {
+                            editor.enabled = !editor.enabled;
+                        }
+                        cx.notify();
+                    })),
+                locked,
+                false,
+                cx,
+            ));
+        }
+        let footer_right = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(theme::CONTROL_GAP))
+            .child(semantics::button(
+                Button::new("checkin-cancel-edit")
+                    .label(text(cx, "Cancel editing", "取消编辑"))
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_editor();
+                        cx.notify();
+                    })),
+                self.operation.foreground_busy(),
+                false,
+                cx,
+            ))
+            .child(semantics::button(
+                Button::new("checkin-save")
+                    .primary()
+                    .label(text(cx, "Save", "保存"))
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                locked,
+                false,
+                cx,
+            ));
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(theme::CONTROL_GAP))
+            .child(footer_left)
+            .child(footer_right)
+            .into_any_element()
+    }
+}
+
+/// 编辑器第 `index` 个输入框的中英文标签；顺序与 `Editor::fields` 一致。
+fn field_label(index: usize, provider: bool, token: bool) -> (&'static str, &'static str) {
+    const PROVIDER: [(&str, &str); 7] = [
+        ("Name", "名称"),
+        ("Base URL", "基础 URL"),
+        ("Check-in path", "签到路径"),
+        ("Balance path", "余额路径"),
+        ("User info path", "用户信息路径"),
+        ("Auth header", "认证头"),
+        ("Auth prefix", "认证前缀"),
+    ];
+    const ACCOUNT: [(&str, &str); 7] = [
+        ("Account name", "账户名称"),
+        ("Cookies JSON", "Cookies JSON"),
+        ("API user", "API 用户标识"),
+        ("Session cookie", "Session Cookie"),
+        ("Note", "备注"),
+        ("Group", "分组"),
+        ("Tags (comma separated)", "标签（逗号分隔）"),
+    ];
+    if provider {
+        PROVIDER[index]
+    } else if token && index == 3 {
+        ("Personal token", "用户访问令牌")
+    } else {
+        ACCOUNT[index]
+    }
+}
+
+#[inline(never)]
+fn enrollment_target_label(label: String, cx: &App) -> gpui_kit::AnyElement {
+    div()
+        .id("checkin-enrollment-target")
+        .test_support()
+        .role(gpui_kit::Role::Label)
+        .aria_label(label.clone())
+        .text_size(theme::text_size(theme::META_SIZE))
+        .text_color(cx.theme().muted_foreground)
+        .child(label)
+        .into_any_element()
+}
+
+#[inline(never)]
+fn editor_notice(
+    editor: &Editor,
+    provider: bool,
+    adding_account: bool,
+    cx: &App,
+) -> Option<gpui_kit::AnyElement> {
+    let message = if editor.token && !adding_account {
+        text(
+            cx,
+            "Leave blank to keep the token. Saving a replacement checks the same site user online first and backs up the database.",
+            "留空保留令牌。保存新令牌前将联网核对此站点的原用户，并备份数据库。",
+        )
+    } else if !provider && !adding_account {
+        text(
+            cx,
+            "For edits, blank fields retain saved values. Session changes keep other cookies. Credentials are encrypted before storage. Browser login is not available here.",
+            "编辑时留空保留原值。修改 Session 会保留其他 Cookie，凭据写入前会加密。此处尚不支持浏览器登录。",
+        )
+    } else {
+        return None;
+    };
+    Some(
+        div()
+            .text_size(theme::text_size(theme::META_SIZE))
+            .text_color(cx.theme().muted_foreground)
+            .child(message)
+            .into_any_element(),
+    )
+}
+
+#[inline(never)]
+fn credential_loading(cx: &App) -> gpui_kit::AnyElement {
+    let status = text(
+        cx,
+        "Loading this account's saved credentials…",
+        "正在读取此账户的已保存凭据…",
+    );
+    div()
+        .id("checkin-credential-loading")
+        .test_support()
+        .role(gpui_kit::Role::Status)
+        .aria_label(status)
+        .text_size(theme::text_size(theme::META_SIZE))
+        .text_color(cx.theme().muted_foreground)
+        .child(status)
+        .into_any_element()
 }

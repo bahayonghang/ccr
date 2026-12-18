@@ -1,8 +1,9 @@
 //! Local scope, first-use actions and navigation of the check-in workbench.
 use super::operations::EditorKind;
 use super::*;
-use crate::shell::{badge, page_header};
-use gpui_kit::component::{ActiveTheme, IconName, input::Input};
+use crate::shell::{badge, flat_tooltip, page_header};
+use gpui_kit::MouseButton;
+use gpui_kit::component::{ActiveTheme, FocusTrapElement, IconName, input::Input};
 use gpui_kit::prelude::FluentBuilder;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -255,6 +256,12 @@ impl CheckinView {
                     ))
                     .child(self.add_button(!has_provider, cx)),
             );
+        let card = surface::surface_card(cx)
+            .px(px(14.))
+            .py(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.));
         if let Some(data) = self.data().filter(|d| !d.providers.is_empty()) {
             let current = self.selected_provider().map(|p| &p.id);
             let mut options = div()
@@ -262,7 +269,12 @@ impl CheckinView {
                 .flex_wrap()
                 .items_center()
                 .gap(px(theme::CONTROL_GAP))
-                .child(text(cx, "Provider", "提供商"));
+                .child(
+                    div()
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text(cx, "Provider", "提供商")),
+                );
             for (index, p) in data.providers.iter().enumerate() {
                 let id = p.id.clone();
                 options = options.child(badge::filter_chip(
@@ -277,15 +289,9 @@ impl CheckinView {
                     cx,
                 ));
             }
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(theme::CONTROL_GAP))
-                .child(options)
-                .child(empty)
-                .into_any_element()
+            card.child(options).child(empty).into_any_element()
         } else {
-            empty.into_any_element()
+            card.child(empty).into_any_element()
         }
     }
 
@@ -294,6 +300,10 @@ impl CheckinView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        let modal_open = self.editor.is_some();
+        let modal_human = modal_open && self.human.is_some();
+        let viewport_width = window.viewport_size().width;
+        let viewport_height = window.viewport_size().height;
         let mut page = div()
             .id("checkin-page")
             .test_support()
@@ -302,7 +312,7 @@ impl CheckinView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .p(px(theme::content_padding(window.viewport_size().width)));
+            .p(px(theme::content_padding(viewport_width)));
         let scope = text(cx, "Local check-ins", "本机签到");
         let show_jobs = !matches!(
             self.tab,
@@ -310,25 +320,35 @@ impl CheckinView {
         ) && !self.enrolling()
             && self.human.is_none()
             && self.schedule_draft.is_none();
+        let reload_label = if self.busy {
+            text(cx, "Reading…", "读取中…")
+        } else if self.message.is_some() {
+            text(cx, "Retry local read", "重读本机数据")
+        } else {
+            text(cx, "Reload", "重新读取")
+        };
+        let reload_disabled = self.busy || self.human.is_some();
+        let mut header_reload = surface::outlined_button(
+            Button::new(if modal_open {
+                "checkin-read-bg"
+            } else {
+                "checkin-read"
+            })
+            .label(reload_label)
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            modal_open || reload_disabled,
+            self.busy,
+            cx,
+        );
+        if modal_open {
+            header_reload = header_reload.tab_stop(false);
+        }
         let right_actions = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(theme::CONTROL_GAP))
-            .child(surface::outlined_button(
-                Button::new("checkin-read")
-                    .label(if self.busy {
-                        text(cx, "Reading…", "读取中…")
-                    } else if self.message.is_some() {
-                        text(cx, "Retry local read", "重读本机数据")
-                    } else {
-                        text(cx, "Reload", "重新读取")
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                self.busy || self.human.is_some(),
-                self.busy,
-                cx,
-            ))
+            .child(header_reload)
             .when(
                 show_jobs && !self.first_checkin_available() && self.extended.is_none(),
                 |actions| actions.children(self.header_job_actions(cx)),
@@ -372,29 +392,16 @@ impl CheckinView {
             .flex_col()
             .gap(px(theme::SECTION_GAP))
             .child(header);
-        if let Some(error) = self.admission_error {
-            body = body.child(super::operations::warning(
-                "checkin-admission-error",
-                super::operations::error(cx, error),
-            ));
-        }
-        if self.busy || self.message.is_some() {
-            let status = self
-                .message
-                .map(|m| service_error(cx, m))
-                .unwrap_or_else(|| text(cx, "Reading saved accounts…", "正在读取签到账户…"));
-            body = if self.message.is_some() {
-                body.child(super::operations::warning("checkin-status", status))
-            } else {
-                body.child(
-                    div()
-                        .id("checkin-status")
-                        .test_support()
-                        .role(gpui_kit::Role::Status)
-                        .aria_label(status)
-                        .child(status),
-                )
-            };
+        if !modal_open {
+            if let Some(error) = self.admission_error {
+                body = body.child(super::operations::warning(
+                    "checkin-admission-error",
+                    super::operations::error(cx, error),
+                ));
+            }
+            if self.busy || self.message.is_some() {
+                body = body.child(self.read_status_banner(cx));
+            }
         }
         if show_jobs && let Some(data) = self.data().filter(|d| !d.accounts.is_empty()) {
             if self.tab == CheckinTab::Accounts {
@@ -472,32 +479,27 @@ impl CheckinView {
         {
             body = body.children(self.job_report(cx));
         }
-        if let Some(review) = &self.human {
-            body = body.child(self.human_panel(review, cx));
+        if let Some(review) = &self.human
+            && !modal_open
+        {
+            body = body.child(self.human_panel(review, false, cx));
         } else if let Some(draft) = &self.schedule_draft {
             body = body.child(self.schedule_editor(draft, window, cx));
         } else if self.confirmation.is_some() {
             body = body.child(self.entry_confirmation(cx));
-        } else if self.editor.is_some() {
-            if !self.enrolling()
-                || self.operation.busy
-                || matches!(self.operation.result, Some(Err(_)))
-            {
-                body = body.child(self.render_operation_result(cx));
-            }
-            body = body.children(self.render_management_editor(cx));
         } else if let Some(id) = &self.selected
             && self.data().is_some()
         {
-            if self.operation.busy
-                || (!self.detail_replaced()
-                    && self.detail_operation.as_ref().is_some_and(|(target, _)| {
-                        self.record_target_for(id).as_ref() == Some(target)
-                    }))
+            if !modal_open
+                && (self.operation.busy
+                    || (!self.detail_replaced()
+                        && self.detail_operation.as_ref().is_some_and(|(target, _)| {
+                            self.record_target_for(id).as_ref() == Some(target)
+                        })))
             {
                 body = body.child(self.render_operation_result(cx));
             }
-            let wide = window.viewport_size().width >= px(1150.)
+            let wide = viewport_width >= px(1150.)
                 && matches!(self.tab, CheckinTab::Accounts | CheckinTab::Records)
                 && self.extended.is_none();
             let detail = self.detail_panel(cx);
@@ -525,20 +527,26 @@ impl CheckinView {
                 body = body.child(detail);
             }
         } else if self.extended.is_some() {
-            body = body
-                .child(self.render_operation_result(cx))
-                .child(self.render_extended(window, cx));
+            if !modal_open {
+                body = body.child(self.render_operation_result(cx));
+            }
+            body = body.child(self.render_extended(window, cx));
         } else if self.snapshot.is_some() {
-            body = body.child(self.render_operation_result(cx));
+            if modal_open {
+                // 保持与未弹窗时相同的子项槽位，避免开关弹窗时背景内容产生 SECTION_GAP 位移。
+                body = body.child(div().flex_shrink_0());
+            } else {
+                body = body.child(self.render_operation_result(cx));
+            }
             match self.tab {
                 CheckinTab::Overview => body = body.child(self.overview_panel(window, cx)),
                 CheckinTab::Accounts => {
                     if self.show_overview {
                         body = body
                             .child(self.first_use(cx))
-                            .child(self.builtin_catalog(cx));
+                            .child(self.builtin_catalog(viewport_width, cx));
                     } else {
-                        let width = window.viewport_size().width;
+                        let width = viewport_width;
                         let compact = width < theme::data_row_height(1180., cx);
                         let wide = !compact && width >= theme::data_row_height(1400., cx);
                         body = body.child(self.accounts_panel(compact, wide, cx));
@@ -552,25 +560,329 @@ impl CheckinView {
                     } else {
                         body = body.child(self.first_use(cx));
                     }
-                    body = body.child(self.builtin_catalog(cx));
+                    body = body.child(self.builtin_catalog(viewport_width, cx));
                 }
                 CheckinTab::Records => {
-                    let wide = window.viewport_size().width >= theme::data_row_height(1280., cx);
+                    let wide = viewport_width >= theme::data_row_height(1280., cx);
                     body = body.child(self.records_panel(wide, cx));
                 }
                 CheckinTab::Schedule => body = body.child(self.schedule_panel(window, cx)),
                 CheckinTab::Transfer => {}
             }
-        } else if matches!(
-            self.operation.extended.as_deref(),
-            Some(crate::runtime::checkin::ExtendedReport::Changed { .. })
-        ) {
+        } else if !modal_open
+            && matches!(
+                self.operation.extended.as_deref(),
+                Some(crate::runtime::checkin::ExtendedReport::Changed { .. })
+            )
+        {
             // 重读失败时，关闭工具或返回页面仍能核对已经提交的删除。
             body = body.child(self.render_operation_result(cx));
         }
-        self.restore_control(window, cx);
         page = page.child(body);
-        page.into_any_element()
+        let modal = if modal_open {
+            let max_dialog_h = (f32::from(viewport_height) - 32.) * 0.88;
+            Some(self.render_editor_overlay(
+                modal_human,
+                reload_label,
+                reload_disabled,
+                px(max_dialog_h.max(240.)),
+                cx,
+            ))
+        } else {
+            None
+        };
+        self.restore_control(window, cx);
+        div()
+            .id("checkin-root")
+            .relative()
+            .size_full()
+            .child(page)
+            .children(modal)
+            .into_any_element()
+    }
+
+    fn read_status_banner(&self, cx: &App) -> gpui_kit::AnyElement {
+        let status = self
+            .message
+            .map(|m| service_error(cx, m))
+            .unwrap_or_else(|| text(cx, "Reading saved accounts…", "正在读取签到账户…"));
+        if self.message.is_some() {
+            super::operations::warning("checkin-status", status)
+        } else {
+            div()
+                .id("checkin-status")
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .aria_label(status)
+                .child(status)
+                .into_any_element()
+        }
+    }
+
+    fn render_editor_overlay(
+        &self,
+        modal_human: bool,
+        reload_label: &'static str,
+        reload_disabled: bool,
+        max_dialog_h: Pixels,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        // 只做编排：内容、页头、滚动正文与弹窗外壳各自在不内联的函数里构建，
+        // 使本帧在调用开户步骤渲染时不再占用大块栈。
+        let Some(parts) = self.modal_content(modal_human, cx) else {
+            return div().into_any_element();
+        };
+        let title = parts.title;
+        let header = self.modal_header(
+            title,
+            parts.subtitle,
+            parts.steps,
+            reload_label,
+            reload_disabled,
+            cx,
+        );
+        let body = self.modal_scroll_body(modal_human, parts.body, cx);
+        self.modal_frame(title, header, body, parts.footer, max_dialog_h, cx)
+    }
+
+    #[inline(never)]
+    fn modal_content(&self, modal_human: bool, cx: &mut Context<Self>) -> Option<ModalContent> {
+        if modal_human && let Some(review) = &self.human {
+            return Some(ModalContent {
+                title: text(cx, "Manual verification", "人工验证"),
+                subtitle: None,
+                steps: None,
+                body: self.human_panel(review, true, cx).into_any_element(),
+                footer: None,
+            });
+        }
+        let parts = self.render_editor_modal(cx)?;
+        Some(ModalContent {
+            title: parts.title,
+            subtitle: parts.subtitle,
+            steps: parts.steps,
+            body: parts.body,
+            footer: Some(parts.footer),
+        })
+    }
+
+    #[inline(never)]
+    fn modal_header(
+        &self,
+        title: &'static str,
+        subtitle: Option<gpui_kit::AnyElement>,
+        steps: Option<gpui_kit::AnyElement>,
+        reload_label: &'static str,
+        reload_disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let layers = theme::layers(cx);
+        let busy = self.operation.foreground_busy();
+        let close_label = text(cx, "Close", "关闭");
+        let reload_btn = div()
+            .id("checkin-read-tip")
+            .tooltip(flat_tooltip::flat(reload_label))
+            .child(semantics::ghost_button(
+                Button::new("checkin-read")
+                    .icon(IconName::RefreshCw)
+                    .accessibility_label(reload_label)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                reload_disabled,
+                self.busy,
+                cx,
+            ));
+        let close_btn = div()
+            .id("checkin-modal-close-tip")
+            .tooltip(flat_tooltip::flat(close_label))
+            .child(semantics::ghost_button(
+                Button::new("checkin-modal-close")
+                    .icon(IconName::Close)
+                    .accessibility_label(close_label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.human.is_some() {
+                            this.end_human(cx);
+                        } else if !this.operation.foreground_busy() {
+                            this.close_editor();
+                            cx.notify();
+                        }
+                    })),
+                busy,
+                false,
+                cx,
+            ));
+        div()
+            .flex_shrink_0()
+            .px(px(20.))
+            .py(px(14.))
+            .border_b_1()
+            .border_color(layers.divider.color())
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .id("checkin-modal-title")
+                                    .role(gpui_kit::Role::Heading)
+                                    .aria_level(2)
+                                    .text_size(theme::text_size(theme::SECTION_TITLE_SIZE))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .children(subtitle),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(reload_btn)
+                            .child(close_btn),
+                    ),
+            )
+            .children(steps)
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn modal_scroll_body(
+        &self,
+        modal_human: bool,
+        content: gpui_kit::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let mut scroll_body = div()
+            .id("checkin-modal-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(20.))
+            .py(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP + 2.));
+        if let Some(error) = self.admission_error {
+            scroll_body = scroll_body.child(super::operations::warning(
+                "checkin-admission-error",
+                super::operations::error(cx, error),
+            ));
+        }
+        if self.busy || self.message.is_some() {
+            scroll_body = scroll_body.child(self.read_status_banner(cx));
+        }
+        if !modal_human
+            && (!self.enrolling()
+                || self.operation.busy
+                || matches!(self.operation.result, Some(Err(_))))
+        {
+            scroll_body = scroll_body.child(self.render_operation_result(cx));
+        }
+        scroll_body.child(content).into_any_element()
+    }
+
+    #[inline(never)]
+    fn modal_frame(
+        &self,
+        title: &'static str,
+        header: gpui_kit::AnyElement,
+        body: gpui_kit::AnyElement,
+        footer: Option<gpui_kit::AnyElement>,
+        max_dialog_h: Pixels,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let layers = theme::layers(cx);
+        let editor_focus = self
+            .editor
+            .as_ref()
+            .map(|e| e.focus.clone())
+            .unwrap_or_else(|| self.focus.clone());
+        let dialog_surface = div()
+            .id("checkin-modal-dialog")
+            .test_support()
+            .role(gpui_kit::Role::Dialog)
+            .aria_label(title)
+            .w_full()
+            .max_h(max_dialog_h)
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(layers.flyout.color())
+            .border_1()
+            .border_color(layers.stroke_strong.color())
+            .rounded(px(theme::INPUT_RADIUS))
+            .shadow(theme::modal_shadow(cx))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    if this.human.is_some() {
+                        this.end_human(cx);
+                        cx.stop_propagation();
+                    } else if !this.operation.foreground_busy() {
+                        this.close_editor();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }
+            }))
+            .child(header)
+            .child(body)
+            .when_some(footer, |d, footer| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(20.))
+                        .py(px(12.))
+                        .border_t_1()
+                        .border_color(layers.divider.color())
+                        .child(footer),
+                )
+            });
+        let dialog = div()
+            .w(px(560.))
+            .max_w_full()
+            .child(dialog_surface)
+            .focus_trap("checkin-modal-trap", &editor_focus);
+        div()
+            .id("checkin-modal-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(theme::modal_backdrop(cx))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(16.))
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if !this.operation.foreground_busy() {
+                        if this.human.is_some() {
+                            this.end_human(cx);
+                        } else {
+                            this.close_editor();
+                            cx.notify();
+                        }
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .child(dialog)
+            .into_any_element()
     }
 
     fn accounts_panel(
@@ -784,4 +1096,13 @@ impl CheckinView {
         }
         panel.into_any_element()
     }
+}
+
+/// 设置弹窗的内容部分：编辑器或人工验证面板。
+struct ModalContent {
+    title: &'static str,
+    subtitle: Option<gpui_kit::AnyElement>,
+    steps: Option<gpui_kit::AnyElement>,
+    body: gpui_kit::AnyElement,
+    footer: Option<gpui_kit::AnyElement>,
 }

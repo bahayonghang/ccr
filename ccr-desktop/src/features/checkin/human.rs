@@ -170,14 +170,18 @@ impl CheckinView {
             result: None,
             pending: None,
         });
-        self.scroll.set_offset(Default::default());
+        if self.editor.is_none() {
+            self.scroll.set_offset(Default::default());
+        }
         self.focus_control("human");
         cx.notify();
     }
 
-    fn end_human(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn end_human(&mut self, cx: &mut Context<Self>) {
         if let Some(review) = self.human.take() {
-            self.scroll.set_offset(review.offset);
+            if self.editor.is_none() {
+                self.scroll.set_offset(review.offset);
+            }
             self.focus_control(&review.source);
             cx.notify();
         }
@@ -325,6 +329,7 @@ impl CheckinView {
     pub(super) fn human_panel(
         &self,
         review: &Review,
+        in_modal: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let locked = review.pending.is_some() || self.busy || self.operation.busy;
@@ -479,10 +484,14 @@ impl CheckinView {
                 },
                 cx,
             ));
-        surface::surface_card(cx)
+        let container = if in_modal {
+            div().min_w_0()
+        } else {
+            surface::surface_card(cx).p(px(14.))
+        };
+        container
             .flex()
             .flex_col()
-            .p(px(14.))
             .gap(px(theme::CONTROL_GAP))
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {

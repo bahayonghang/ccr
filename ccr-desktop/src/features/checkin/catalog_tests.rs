@@ -644,3 +644,85 @@ fn first_run_explores_declared_capabilities_without_creating_storage(cx: &mut Te
     assert!(columns[0] > 0 && columns[1] > columns[0]);
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+fn catalog_grid_keeps_equal_column_widths_on_incomplete_last_row(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 800.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, _| {
+        let providers = ccr_checkin::builtin_providers::get_builtin_providers();
+        let first = w.find(format!("catalog-{}", providers[0].id)).bounds();
+        let last = w
+            .find(format!("catalog-{}", providers.last().unwrap().id))
+            .bounds();
+        assert!(
+            (f32::from(first.size.width) - f32::from(last.size.width)).abs() <= 1.0,
+            "last row card stretched: first={first:?} last={last:?}"
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn provider_setup_opens_as_modal_preserving_catalog_and_focus(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    drop(configured(
+        root.path(),
+        &CheckinProvider::new("AnyRouter".into(), "https://anyrouter.top".into()),
+    ));
+    let h = open_size(cx, &owner, root.path(), 1280., 800.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    let action = "catalog-action-builtin-anyrouter";
+    cx.update_window(h, |_, w, cx| {
+        let card_before = w.find("catalog-builtin-anyrouter").bounds();
+        w.click(action, cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-modal-backdrop").is_some());
+        assert!(w.try_find("checkin-modal-dialog").is_some());
+        assert!(w.try_find("checkin-editor").is_some());
+        // 底层目录卡片仍保持挂载在原位，不被整页替换。
+        let card_during = w.find("catalog-builtin-anyrouter").bounds();
+        assert_eq!(card_during.origin.y, card_before.origin.y);
+        // Tab 焦点留在弹窗内，不泄漏回侧边栏。
+        for _ in 0..8 {
+            w.press("tab", cx);
+            w.render_frame(cx);
+            assert_ne!(w.find("nav-dashboard").focused(), Some(true));
+        }
+        w.press("escape", cx);
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-modal-dialog").is_none());
+        assert_eq!(w.find(action).focused(), Some(true));
+        // 点击关闭按钮同样退出弹窗。
+        w.press("enter", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-modal-dialog").is_some());
+        w.click("checkin-modal-close", cx);
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-modal-dialog").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}

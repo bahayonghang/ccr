@@ -500,8 +500,14 @@ mod tests {
         })
         .unwrap();
         click_control(cx, handle, "checkin-save");
-        cx.wait_for(handle, timeout, |w, _| w.try_find(source).is_some())
-            .await;
+        cx.wait_for(handle, timeout, |w, cx| {
+            let v = view.read(cx);
+            !v.busy
+                && !v.operation.busy
+                && w.try_find("checkin-editor").is_none()
+                && w.try_find(source).is_some()
+        })
+        .await;
         assert_ne!(accounts.get(&id).unwrap().cookies_json_encrypted, previous);
         assert_eq!(accounts.get(&id).unwrap().name, name);
         cx.update_window(handle, |_, w, cx| {
