@@ -608,7 +608,11 @@ fn unit_chart(
             }
         })
         .collect();
-    let heading = format!("{label} · {unit} · {min} – {max}");
+    let heading = format!(
+        "{label} · {unit} · {} – {}",
+        balances::amount(min, cx),
+        balances::amount(max, cx)
+    );
     let chart = surface::line_chart(
         format!("checkin-{}-chart-{unit}", metric.id()),
         heading.clone(),

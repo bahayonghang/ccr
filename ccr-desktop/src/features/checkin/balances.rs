@@ -110,7 +110,7 @@ pub(super) fn summary(
         let mode = cx.theme().mode;
         let mut metrics = div()
             .flex_1()
-            .min_w(px(320.))
+            .min_w(px(340.))
             .flex()
             .flex_wrap()
             .gap(px(theme::CONTROL_GAP))

@@ -524,3 +524,54 @@ fn wide_account_table_keeps_status_tags_and_accessible_balance_text(cx: &mut Tes
     .unwrap();
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+fn default_viewport_tables_keep_primary_columns_and_actions_unclipped(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+         VALUES('bounds-rec-1','measured','success',?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open_size(cx, &owner, root.path(), 1280., 800.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, handle);
+    wait(cx, handle, |w| w.try_find("checkin-account-1").is_some());
+    cx.update_window(handle, |_, w, cx| {
+        let page_right = w.find("checkin-page").bounds().right();
+        let sort_name_top = w.find("checkin-sort-name").bounds().top();
+        let sort_balance_top = w.find("checkin-sort-balance").bounds().top();
+        assert!((sort_name_top - sort_balance_top).abs() < px(2.));
+        let account_bounds = w.find("checkin-account-0").bounds();
+        assert!(account_bounds.size.width >= px(600.));
+        assert!(account_bounds.right() <= page_right);
+        assert!(w.find("checkin-row-measured").bounds().right() <= page_right);
+        w.click("checkin-tab-records", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| {
+        w.try_find("checkin-record-row-bounds-rec-1").is_some()
+    });
+    cx.update_window(handle, |_, w, _| {
+        let page_right = w.find("checkin-page").bounds().right();
+        assert!(w.find("checkin-record-row-bounds-rec-1").bounds().right() <= page_right);
+        assert!(
+            w.find("checkin-record-detail-bounds-rec-1")
+                .bounds()
+                .right()
+                <= page_right
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}

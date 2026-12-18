@@ -248,7 +248,7 @@ impl CheckinView {
         let mut header = div()
             .flex()
             .items_center()
-            .flex_wrap()
+            .when(compact, |h| h.flex_wrap())
             .pl(px(36.))
             .py(px(2.))
             .gap(px(6.))
@@ -286,21 +286,21 @@ impl CheckinView {
                 Column::Provider,
                 "provider",
                 text(cx, "Provider", "提供商"),
-                112.,
+                104.,
                 false,
             ),
             (
                 Column::Today,
                 "today",
                 text(cx, "Today", "今日状态"),
-                148.,
+                140.,
                 false,
             ),
             (
                 Column::Balance,
                 "balance",
                 text(cx, "Balance", "余额"),
-                112.,
+                96.,
                 true,
             ),
         ] {
@@ -321,24 +321,24 @@ impl CheckinView {
         }
         if !compact && wide {
             cells = cells
-                .child(div().w(theme::text_size(84.)).text_right().child(text(
+                .child(div().w(theme::text_size(78.)).text_right().child(text(
                     cx,
                     "Total",
                     "总额度",
                 )))
-                .child(div().w(theme::text_size(84.)).text_right().child(text(
+                .child(div().w(theme::text_size(78.)).text_right().child(text(
                     cx,
                     "Used",
                     "已消耗",
                 )))
                 .child(
                     div()
-                        .w(theme::text_size(96.))
+                        .w(theme::text_size(86.))
                         .child(text(cx, "Last check-in", "上次签到")),
                 );
         }
         if !compact {
-            cells = cells.child(div().w(theme::text_size(96.)).child(text(
+            cells = cells.child(div().w(theme::text_size(84.)).child(text(
                 cx,
                 "Auto check-in",
                 "自动签到",
@@ -532,19 +532,19 @@ impl CheckinView {
             let mut row_line = line()
                 .w_full()
                 .child(name)
-                .child(div().w(theme::text_size(112.)).truncate().child(provider))
+                .child(div().w(theme::text_size(104.)).truncate().child(provider))
                 .child(
                     div()
-                        .w(theme::text_size(148.))
+                        .w(theme::text_size(140.))
                         .overflow_hidden()
                         .child(status),
                 )
-                .child(div().w(theme::text_size(112.)).child(amount));
+                .child(div().w(theme::text_size(96.)).child(amount));
             if wide {
                 row_line = row_line
                     .child(
                         div()
-                            .w(theme::text_size(84.))
+                            .w(theme::text_size(78.))
                             .truncate()
                             .text_right()
                             .font_features(theme::tabular_figures())
@@ -557,7 +557,7 @@ impl CheckinView {
                     )
                     .child(
                         div()
-                            .w(theme::text_size(84.))
+                            .w(theme::text_size(78.))
                             .truncate()
                             .text_right()
                             .font_features(theme::tabular_figures())
@@ -570,12 +570,12 @@ impl CheckinView {
                     )
                     .child(
                         muted()
-                            .w(theme::text_size(96.))
+                            .w(theme::text_size(86.))
                             .font_features(theme::tabular_figures())
                             .child(last_vis),
                     );
             }
-            row_line.child(muted().w(theme::text_size(96.)).child(auto))
+            row_line.child(muted().w(theme::text_size(84.)).child(auto))
         };
         let details = Button::new(format!("checkin-account-{index}"))
             .w_full()

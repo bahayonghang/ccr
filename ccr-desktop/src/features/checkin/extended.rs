@@ -175,6 +175,7 @@ impl CheckinView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.tab == CheckinTab::Providers {
                             this.extended = None;
+                            this.admission_error = None;
                             this.close_editor();
                             cx.notify();
                         } else {

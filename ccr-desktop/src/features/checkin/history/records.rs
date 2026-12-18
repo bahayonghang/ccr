@@ -531,15 +531,26 @@ impl CheckinView {
                     .border_color(layers.divider.color())
                     .text_size(theme::text_size(theme::META_SIZE))
                     .text_color(cx.theme().muted_foreground)
-                    .child(div().w(px(184.)).child(text(cx, "Time", "时间")))
-                    .child(div().w(px(180.)).child(text(cx, "Account", "账户")))
-                    .child(div().w(px(140.)).child(text(cx, "Status", "状态")))
                     .child(
                         div()
-                            .w(px(156.))
-                            .text_right()
-                            .child(text(cx, "Amounts", "奖励与余额")),
+                            .w(theme::text_size(164.))
+                            .child(text(cx, "Time", "时间")),
                     )
+                    .child(
+                        div()
+                            .w(theme::text_size(156.))
+                            .child(text(cx, "Account", "账户")),
+                    )
+                    .child(
+                        div()
+                            .w(theme::text_size(168.))
+                            .child(text(cx, "Status", "状态")),
+                    )
+                    .child(div().w(theme::text_size(144.)).text_right().child(text(
+                        cx,
+                        "Amounts",
+                        "奖励与余额",
+                    )))
                     .child(
                         div()
                             .flex_1()
@@ -548,7 +559,7 @@ impl CheckinView {
                     )
                     .child(
                         div()
-                            .w(px(148.))
+                            .w(theme::text_size(148.))
                             .text_right()
                             .child(text(cx, "Actions", "操作")),
                     ),
@@ -609,10 +620,16 @@ impl CheckinView {
             })
             .map_or_else(|| account.to_owned(), |index| indexed(index, account));
         let status_tone = Self::attempt_tone(row.status);
+        // 徽章内使用短文案防止水平裁剪；完整状态说明保留在整行 `aria_label` 中。
+        let pill_label = if row.status == AttemptStatus::Unconfirmed {
+            text(cx, "Unconfirmed", "待确认")
+        } else {
+            status
+        };
         let status_tag = badge::icon_tag(
             SharedString::from(format!("checkin-record-tag-{control_id}")),
             icon,
-            status,
+            pill_label,
             status_tone,
             cx,
         );
@@ -779,7 +796,7 @@ impl CheckinView {
                 .test_support()
                 .role(gpui_kit::Role::Label)
                 .aria_label(title)
-                .w(px(184.))
+                .w(theme::text_size(164.))
                 .truncate()
                 .text_size(theme::text_size(theme::META_SIZE))
                 .text_color(cx.theme().muted_foreground)
@@ -804,7 +821,7 @@ impl CheckinView {
                 .child(time_cell)
                 .child(
                     div()
-                        .w(px(180.))
+                        .w(theme::text_size(156.))
                         .min_w_0()
                         .flex()
                         .flex_col()
@@ -822,14 +839,19 @@ impl CheckinView {
                                 .child(provider_name.to_owned()),
                         ),
                 )
-                .child(div().w(px(140.)).overflow_hidden().child(status_tag))
-                .child(div().w(px(156.)).text_right().child(
+                .child(
+                    div()
+                        .w(theme::text_size(168.))
+                        .overflow_hidden()
+                        .child(status_tag),
+                )
+                .child(div().w(theme::text_size(144.)).text_right().child(
                     amounts_node.unwrap_or_else(|| {
                         div().text_color(cx.theme().muted_foreground).child("—")
                     }),
                 ))
                 .child(details_col)
-                .child(div().w(px(148.)).child(action_node));
+                .child(div().w(theme::text_size(148.)).child(action_node));
         }
         div()
             .flex()

@@ -540,7 +540,7 @@ impl CheckinView {
                     } else {
                         let width = window.viewport_size().width;
                         let compact = width < theme::data_row_height(1180., cx);
-                        let wide = !compact && width >= px(1220.);
+                        let wide = !compact && width >= theme::data_row_height(1400., cx);
                         body = body.child(self.accounts_panel(compact, wide, cx));
                     }
                 }
@@ -555,7 +555,7 @@ impl CheckinView {
                     body = body.child(self.builtin_catalog(cx));
                 }
                 CheckinTab::Records => {
-                    let wide = window.viewport_size().width >= px(1080.);
+                    let wide = window.viewport_size().width >= theme::data_row_height(1280., cx);
                     body = body.child(self.records_panel(wide, cx));
                 }
                 CheckinTab::Schedule => body = body.child(self.schedule_panel(window, cx)),
