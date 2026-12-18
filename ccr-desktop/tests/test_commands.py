@@ -253,6 +253,45 @@ class CommandContract(unittest.TestCase):
             self.assertEqual(desktop.main(), 23)
             self.assertEqual(run.call_args.args[0], ["resolved-cargo", "build", "--locked"])
 
+    def test_stack_budget_builds_with_default_stack_then_limits_only_the_tests(self):
+        with tempfile.TemporaryDirectory() as fixture:
+            binary = Path(fixture) / ("ccr_gpui.exe" if os.name == "nt" else "ccr_gpui")
+            binary.write_bytes(b"fixture test binary")
+            events = "\n".join(json.dumps(event) for event in (
+                {"reason": "compiler-artifact", "profile": {"test": False}, "executable": None},
+                {"reason": "compiler-artifact", "profile": {"test": True}, "executable": str(binary)},
+                {"reason": "build-finished", "success": True},
+            ))
+            with (
+                mock.patch.object(desktop, "metadata", return_value={}),
+                mock.patch.object(desktop, "isolated_target", return_value=ROOT / "target"),
+                mock.patch.object(desktop, "resolve_cargo", return_value="fixture-cargo"),
+                mock.patch.object(desktop, "cargo_environment", return_value=None),
+                mock.patch.dict(os.environ, {"RUST_MIN_STACK": "67108864"}),
+                mock.patch.object(desktop.subprocess, "run", side_effect=[
+                    subprocess.CompletedProcess([], 0, events),
+                    subprocess.CompletedProcess([], 0),
+                ]) as run,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(desktop.stack_budget(), 0)
+                build, tests = run.call_args_list
+                self.assertEqual(build.args[0][:5], ["fixture-cargo", "test", "--locked", "--lib", "--no-run"])
+                # rustc must not inherit either the caller's or the budget's stack override.
+                self.assertNotIn("RUST_MIN_STACK", build.kwargs["env"])
+                self.assertEqual(tests.args[0], [str(binary), desktop.STACK_BUDGET_SCOPE, "--skip", "export_bindings"])
+                self.assertEqual(tests.kwargs["env"]["RUST_MIN_STACK"], str(1024 * 1024))
+            with (
+                mock.patch.object(desktop, "metadata", return_value={}),
+                mock.patch.object(desktop, "isolated_target", return_value=ROOT / "target"),
+                mock.patch.object(desktop, "resolve_cargo", return_value="fixture-cargo"),
+                mock.patch.object(desktop.subprocess, "run",
+                                  return_value=subprocess.CompletedProcess([], 23, "")) as run,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(desktop.stack_budget(), 23)
+                self.assertEqual(run.call_count, 1)
+
     def test_linux_doctor_rejects_missing_xkbcommon_x11_development_package(self):
         cargo_metadata = {"workspace_root": str(ROOT), "target_directory": str(ROOT / "target")}
 

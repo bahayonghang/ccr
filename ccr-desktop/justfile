@@ -54,6 +54,7 @@ desktop-test:
     {{python}} -m unittest discover -s tests -p "test_*.py"{{native_exit}}
     {{python}} scripts/test_accesskit_patch.py{{native_exit}}
     {{python}} scripts/desktop.py cargo test --locked -- --skip export_bindings{{native_exit}}
+    {{python}} scripts/desktop.py stack-budget{{native_exit}}
 
 # Real GPUI controls in Kit's headless test harness; native pixels/IME require a display.
 desktop-test-ui:

@@ -13,6 +13,10 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+# Former 1 MiB Windows main-thread default. Check-in modal render chains must fit
+# it in unoptimized builds; the shipped binaries reserve 8 MiB (build.rs).
+STACK_BUDGET = 1024 * 1024
+STACK_BUDGET_SCOPE = "features::checkin"
 
 
 def resolve_cargo() -> str:
@@ -181,6 +185,37 @@ def file_sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def stack_budget() -> int:
+    """Run the check-in UI suite inside the former 1 MiB Windows main-thread stack."""
+    target = isolated_target(metadata())
+    print(f"Verified workspace-local target: {target}", flush=True)
+    cargo = resolve_cargo()
+    env = cargo_environment(cargo)
+    base = dict(os.environ if env is None else env)
+    base.pop("RUST_MIN_STACK", None)
+    # rustc also honours RUST_MIN_STACK: build with defaults, then tighten only the test process.
+    result = subprocess.run(
+        [cargo, "test", "--locked", "--lib", "--no-run", "--message-format=json-render-diagnostics"],
+        cwd=ROOT, env=base, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    if result.returncode:
+        return result.returncode
+    executables = []
+    for line in result.stdout.splitlines():
+        event = json.loads(line)
+        if (event.get("reason") == "compiler-artifact"
+                and event.get("profile", {}).get("test")
+                and event.get("executable")):
+            executables.append(Path(event["executable"]))
+    if len(executables) != 1 or not executables[0].is_file():
+        raise ValueError("Expected exactly one library test executable for the stack budget")
+    print(f"Stack budget: {STACK_BUDGET} bytes for {STACK_BUDGET_SCOPE}", flush=True)
+    return subprocess.run(
+        [str(executables[0]), STACK_BUDGET_SCOPE, "--skip", "export_bindings"],
+        cwd=ROOT, env={**base, "RUST_MIN_STACK": str(STACK_BUDGET)},
+    ).returncode
+
+
 def package() -> int:
     """Build a matching CLI and bind its hash into the portable desktop."""
     info = metadata()
@@ -263,6 +298,8 @@ def main() -> int:
         return doctor()
     if sys.argv[1:] == ["package"]:
         return package()
+    if sys.argv[1:] == ["stack-budget"]:
+        return stack_budget()
     if sys.argv[1:] == ["clean"]:
         target = isolated_target(metadata())
         print(f"Verified workspace-local target: {target}")
@@ -279,7 +316,7 @@ def main() -> int:
             print("Verified mbx shim bypass; matching toolchain preserves workspace-local target", flush=True)
         return subprocess.run([cargo, *sys.argv[2:]], cwd=ROOT,
                               env=env).returncode
-    print("Usage: desktop.py verify|doctor|clean|package|cargo <args>", file=sys.stderr)
+    print("Usage: desktop.py verify|doctor|clean|package|stack-budget|cargo <args>", file=sys.stderr)
     return 2
 
 

@@ -65,6 +65,12 @@ release 编译子进程；包内并排提供两个可执行文件、LICENSE 和�
 `gpui-test-ui` 使用 GPUI Kit 的真实控件和 headless window，不能替代操作系统
 IME、屏幕阅读器、DPI 或原生截图验收。所有新入口在 Windows / Unix 都保留失败退出码。
 
+**栈预算。** debug 构建下 GPUI 元素构建链每帧可达数百 KB。Windows 可执行文件由
+`build.rs` 预留 8 MiB 主线程栈（MSVC 默认仅 1 MiB）。`gpui-test` 末尾的
+`desktop.py stack-budget` 先以默认栈构建，再以 `RUST_MIN_STACK=1 MiB` 运行签到测试，
+确保弹窗渲染链不依赖那 8 MiB 余量。新增大型渲染函数时按区块拆成 `#[inline(never)]`
+辅助函数，避免与调用方的帧叠加。
+
 ## 平台先决条件
 
 - Windows：MSVC C++ Build Tools、Windows SDK、DirectX 11 GPU / 驱动。
