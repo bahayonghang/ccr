@@ -1157,12 +1157,16 @@ fn documented_fixture_tracks_checked_in_state_and_repairs_expired_account() {
             let _ = self.0.wait();
         }
     }
-    struct CleanupDir(PathBuf);
-    impl Drop for CleanupDir {
+    #[derive(Default)]
+    struct CleanupDirs(std::cell::RefCell<Vec<PathBuf>>);
+    impl Drop for CleanupDirs {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            for dir in self.0.get_mut().iter().rev() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
     }
+    let cleanup = CleanupDirs::default();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/checkin_fixture.py");
     let python = if cfg!(windows) { "python" } else { "python3" };
     let mut server = Server(
@@ -1183,7 +1187,7 @@ fn documented_fixture_tracks_checked_in_state_and_repairs_expired_account() {
     output.read_line(&mut line).unwrap();
     let file = PathBuf::from(line.trim().strip_prefix("Import: ").unwrap());
     let root = file.parent().unwrap().to_path_buf();
-    let _cleanup = CleanupDir(root.clone());
+    cleanup.0.borrow_mut().push(root.clone());
 
     let import_accounts = |services: &Services, import_file: &PathBuf, base_key: u64| {
         let mut preview = services
@@ -1312,7 +1316,7 @@ fn documented_fixture_tracks_checked_in_state_and_repairs_expired_account() {
         root.file_name().unwrap().to_string_lossy()
     ));
     std::fs::create_dir(&second_root).unwrap();
-    let _second_cleanup = CleanupDir(second_root.clone());
+    cleanup.0.borrow_mut().push(second_root.clone());
     std::fs::write(second_root.join("config.toml"), "").unwrap();
     std::fs::write(second_root.join("profiles.toml"), "").unwrap();
     std::fs::write(

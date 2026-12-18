@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 
 OUTPUTS = Path(__file__).resolve().parents[2] / "outputs" / "desktop"
@@ -44,6 +45,22 @@ def parse_cookies(header):
     return cookies
 
 
+def parse_cookie_headers(headers):
+    """Parse all Cookie headers together, rejecting empty, malformed, or duplicate entries."""
+    if not headers:
+        return None
+    cookies = {}
+    for header in headers:
+        parsed = parse_cookies(header)
+        if not parsed:
+            return None
+        for key, value in parsed.items():
+            if key in cookies:
+                return None
+            cookies[key] = value
+    return cookies
+
+
 def prepare(root, port):
     now = datetime.now(timezone.utc).isoformat()
     base = f"http://127.0.0.1:{port}"
@@ -73,6 +90,27 @@ class FixtureServer(HTTPServer):
         self.count = 0
         self.checked_in = set(INITIAL_CHECKED_IN)
         self.output = output
+        self.lock = threading.Lock()
+
+    def is_checked_in(self, state_key):
+        with self.lock:
+            return state_key in self.checked_in
+
+    def try_checkin(self, state_key):
+        with self.lock:
+            if state_key in self.checked_in:
+                return False
+            self.checked_in.add(state_key)
+            return True
+
+    def record_journal(self, method, name, status):
+        with self.lock:
+            self.count += 1
+            print(
+                f"{self.count} {method} {name or 'unknown'} {status}",
+                file=sys.stdout if self.output is None else self.output,
+                flush=True,
+            )
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -87,22 +125,21 @@ class Handler(BaseHTTPRequestHandler):
             status, body = 404, {"message": "Unknown fixture request"}
         else:
             prefix, endpoint = route
-            cookies = parse_cookies(self.headers.get("Cookie"))
+            cookies = parse_cookie_headers(self.headers.get_all("Cookie"))
             state_key = (prefix, user)
             if not cookies or cookies.get("session") != expected_session(user):
                 status, body = 401, {"success": False, "message": "Unauthorized"}
             elif self.command == "POST" and endpoint == "checkin":
-                if state_key in self.server.checked_in:
+                if not self.server.try_checkin(state_key):
                     status, body = 200, {"success": False, "message": "Already checked in today"}
                 else:
-                    self.server.checked_in.add(state_key)
                     status, body = 200, {"success": True, "message": "Fixture check-in saved", "data": {"reward": "1 USD"}}
             elif self.command == "GET" and endpoint == "self":
                 status, body = 200, {
                     "success": True,
                     "data": {
                         "id": user,
-                        "check_in_today": state_key in self.server.checked_in,
+                        "check_in_today": self.server.is_checked_in(state_key),
                         "quota": 500000,
                         "used_quota": 100000,
                     },
@@ -111,17 +148,12 @@ class Handler(BaseHTTPRequestHandler):
                 status, body = 405, {"message": "Unexpected method"}
         time.sleep(self.server.delay)
         payload = json.dumps(body).encode()
+        self.server.record_journal(self.command, name, status)
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
-        self.server.count += 1
-        print(
-            f"{self.server.count} {self.command} {name or 'unknown'} {status}",
-            file=self.server.output or sys.stdout,
-            flush=True,
-        )
 
     do_GET = respond
     do_POST = respond

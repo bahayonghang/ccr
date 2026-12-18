@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +49,8 @@ class RunningFixture:
             conn.close()
 
     def journal(self):
-        return [line for line in self.stdout.getvalue().splitlines() if line]
+        with self.server.lock:
+            return [line for line in self.stdout.getvalue().splitlines() if line]
 
 
 class CheckinFixtureContract(unittest.TestCase):
@@ -211,6 +213,68 @@ class CheckinFixtureContract(unittest.TestCase):
             self.assertFalse(body["data"]["check_in_today"])
             self.assertEqual(second.journal(), ["1 GET Ready 200"])
 
+    def test_journal_is_flushed_before_http_response_returns(self):
+        class DelayedOutput(io.StringIO):
+            def write(self, text):
+                time.sleep(0.05)
+                return super().write(text)
+
+        output = DelayedOutput()
+        server = checkin_fixture.FixtureServer(("127.0.0.1", 0), delay_ms=0, output=output)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                conn.request(
+                    "GET",
+                    "/demo/api/user/self",
+                    headers={"new-api-user": "101", "Cookie": "session=synthetic-101"},
+                )
+                response = conn.getresponse()
+                response.read()
+                with server.lock:
+                    journal = output.getvalue()
+            finally:
+                conn.close()
+            self.assertIn("1 GET Ready 200", journal)
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+            server.server_close()
+
+    def test_split_cookie_headers_reject_duplicates_and_malformed_entries(self):
+        repaired = f"session={checkin_fixture.REPAIRED_EXPIRED_SESSION}"
+
+        def send_split(fixture, cookies):
+            conn = http.client.HTTPConnection("127.0.0.1", fixture.server.server_port, timeout=5)
+            try:
+                conn.putrequest("GET", "/demo/api/user/self")
+                conn.putheader("new-api-user", "103")
+                for cookie in cookies:
+                    conn.putheader("Cookie", cookie)
+                conn.endheaders()
+                response = conn.getresponse()
+                body = json.loads(response.read().decode("utf-8"))
+                return response.status, body
+            finally:
+                conn.close()
+
+        with RunningFixture() as fixture:
+            for cookies in (
+                [repaired, "session=wrong"],
+                [repaired, "not-a-cookie"],
+                [repaired, ""],
+            ):
+                with self.subTest(cookies=cookies):
+                    status, body = send_split(fixture, cookies)
+                    self.assertEqual(status, 401)
+                    self.assertFalse(body["success"])
+
+            status, body = send_split(fixture, ["other=1", repaired])
+            self.assertEqual(status, 200)
+            self.assertFalse(body["data"]["check_in_today"])
+
     def test_cli_startup_preserves_stdout_header_and_prints_repair_hint_on_stderr(self):
         proc = subprocess.Popen(
             [sys.executable, "-B", str(ROOT / "scripts/checkin_fixture.py"), "--delay-ms", "0"],
@@ -223,10 +287,11 @@ class CheckinFixtureContract(unittest.TestCase):
         try:
             launch = proc.stdout.readline().strip()
             imported = proc.stdout.readline().strip()
+            if imported.startswith("Import: "):
+                root = Path(imported.removeprefix("Import: ")).parent
             self.assertIn("--fixture-checkin-loopback", launch)
             self.assertTrue(imported.startswith("Import: "))
             accounts_path = Path(imported.removeprefix("Import: "))
-            root = accounts_path.parent
             self.assertTrue(accounts_path.is_file())
             exported = json.loads(accounts_path.read_text(encoding="utf-8"))
             base_url = exported["providers"][0]["base_url"]
@@ -235,7 +300,9 @@ class CheckinFixtureContract(unittest.TestCase):
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             try:
                 conn.request("GET", "/demo/api/user/self", headers={"new-api-user": "101", "Cookie": "session=synthetic-101"})
-                conn.getresponse().read()
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 200)
             finally:
                 conn.close()
             proc.terminate()
@@ -245,6 +312,10 @@ class CheckinFixtureContract(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+            if proc.stdout is not None and not proc.stdout.closed:
+                proc.stdout.close()
+            if proc.stderr is not None and not proc.stderr.closed:
+                proc.stderr.close()
             if root is not None and root.exists():
                 shutil.rmtree(root)
 
