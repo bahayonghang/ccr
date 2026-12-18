@@ -298,10 +298,10 @@ fn safe_file(path: &Path) -> Result<()> {
             "An absolute file path is required".into(),
         ));
     }
-    if path
-        .components()
-        .any(|part| part == std::path::Component::ParentDir)
-    {
+    if path.components().any(|part| {
+        part == std::path::Component::ParentDir
+            || matches!(part, std::path::Component::Normal(s) if s == "..")
+    }) {
         return Err(ExportError::ImportFailed(
             "Parent-directory components are not supported".into(),
         ));

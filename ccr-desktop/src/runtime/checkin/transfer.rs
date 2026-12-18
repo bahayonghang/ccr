@@ -187,7 +187,9 @@ mod tests {
     #[test]
     fn write_csv_export_is_noclobber_and_rejects_traversal() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let root = sub.canonicalize().unwrap();
         let source = ConfigSource::Fixture {
             profiles: root.join("profiles.toml"),
             registry: root.join("registry.toml"),
@@ -205,10 +207,15 @@ mod tests {
         assert!(
             write_csv_export(
                 &ConfigSource::Local,
-                &root.join("..").join("escape.csv"),
+                &sub.join("..").join("escape.csv"),
                 "x"
             )
             .is_err()
+        );
+        let mut verbatim_parent = root.into_os_string();
+        verbatim_parent.push(format!("{0}..{0}escape2.csv", std::path::MAIN_SEPARATOR));
+        assert!(
+            write_csv_export(&ConfigSource::Local, &PathBuf::from(verbatim_parent), "x").is_err()
         );
     }
 }
