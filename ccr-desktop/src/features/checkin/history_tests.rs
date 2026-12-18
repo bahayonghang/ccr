@@ -1274,3 +1274,39 @@ fn records_read_error_retries_to_an_empty_database_without_initializing_it(
     cx.update_window(h, |_, w, _| w.remove_window()).unwrap();
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+fn records_export_button_tracks_filtered_row_availability(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "INSERT INTO checkin_records(id,account_id,status,checked_in_at)
+         VALUES('exp-rec-1','measured','success',?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 900.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    click_control(cx, h, "checkin-tab-records");
+    wait_ui(cx, h, |w| w.try_find("checkin-record-count").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert_ne!(w.find("checkin-records-export").disabled(), Some(true));
+    })
+    .unwrap();
+    click_control(cx, h, "checkin-filter-failed");
+    wait_ui(cx, h, |w| w.try_find("checkin-record-no-match").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert_eq!(w.find("checkin-records-export").disabled(), Some(true));
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}

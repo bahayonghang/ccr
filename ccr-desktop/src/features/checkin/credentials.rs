@@ -40,7 +40,7 @@ impl operations::Editor {
         }
         let value = self.fields[3].read(cx).value();
         let trimmed = value.trim();
-        if !(trimmed.starts_with('{') || trimmed.contains('=')) {
+        if !ccr_checkin::credential_parse::looks_like_structured_credentials(trimmed) {
             return None;
         }
         ccr_checkin::credential_parse::parse_credentials_input(trimmed, false)
@@ -82,7 +82,7 @@ impl operations::Editor {
         })
         .map_err(|_| crate::runtime::checkin::OperationError::Invalid)?;
         let trimmed = value.trim();
-        if trimmed.starts_with('{') || trimmed.contains('=') {
+        if ccr_checkin::credential_parse::looks_like_structured_credentials(trimmed) {
             let parsed = ccr_checkin::credential_parse::parse_credentials_input(trimmed, false)
                 .map_err(|_| crate::runtime::checkin::OperationError::Invalid)?;
             let original_map = cookies.clone();

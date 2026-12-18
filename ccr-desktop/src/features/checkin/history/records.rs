@@ -270,7 +270,7 @@ impl CheckinView {
             ))
             .child(surface::outlined_button(
                 Button::new("checkin-records-export")
-                    .label(text(cx, "Export CSV", "导出 CSV"))
+                    .label(text(cx, "Export page CSV", "导出本页 CSV"))
                     .on_click(cx.listener(|this, _, w, cx| this.export_records_csv(w, cx))),
                 export_disabled,
                 self.history.export_task.is_some(),
@@ -373,10 +373,10 @@ impl CheckinView {
             match result {
                 Ok(count) => {
                     let message = if is_chinese(cx) {
-                        format!("已导出 {count} 条签到记录到 CSV。")
+                        format!("已导出本页 {count} 条签到记录到 CSV。")
                     } else {
                         format!(
-                            "Exported {count} check-in record{} to CSV.",
+                            "Exported {count} check-in record{} from this page to CSV.",
                             if count == 1 { "" } else { "s" }
                         )
                     };

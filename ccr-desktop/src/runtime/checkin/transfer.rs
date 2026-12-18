@@ -73,6 +73,13 @@ pub(super) fn write_csv_export(
     csv: &str,
 ) -> Result<(), OperationError> {
     extended::validate_transfer_path(source, path)?;
+    let Some(parent) = path.parent() else {
+        return Err(OperationError::ExportFailed);
+    };
+    if !parent.is_dir() {
+        return Err(OperationError::ExportFailed);
+    }
+    reject_links(parent)?;
     reject_links(path)?;
     if path.exists() {
         return Err(OperationError::ExportDestinationExists);

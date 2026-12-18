@@ -322,6 +322,33 @@ fn parse_header_or_cookie_lines(raw: &str) -> Result<ParsedCredentials, Credenti
     Ok(ParsedCredentials { cookies, api_user })
 }
 
+/// Return `true` when `raw` looks like JSON, multi-line headers, a `Cookie:`
+/// header, or a `key=value` cookie pair rather than a bare (possibly
+/// base64-padded) session value such as `MTcyNjAw==`.
+pub fn looks_like_structured_credentials(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('{')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+        || trimmed.contains(';')
+        || trimmed
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("cookie:"))
+    {
+        return true;
+    }
+    if let Some((key, val)) = trimmed.split_once('=') {
+        let val = val.trim();
+        return is_valid_cookie_name(key.trim())
+            && !val.is_empty()
+            && !val.chars().all(|c| c == '=');
+    }
+    false
+}
+
 /// Parse pasted check-in credentials from JSON, `Cookie:` / `document.cookie`,
 /// multi-line HTTP headers (with optional `New-Api-User:`), or an optional bare
 /// session value when `allow_bare_session` is true.
@@ -495,5 +522,24 @@ mod tests {
             parse_credentials_input(r#"{"cookies":"a=1","extra":"x"}"#, false),
             Err(CredentialParseError::InvalidFormat)
         );
+    }
+
+    #[test]
+    fn distinguishes_base64_padded_sessions_from_structured_credentials() {
+        assert!(!looks_like_structured_credentials(""));
+        assert!(!looks_like_structured_credentials("bare-session"));
+        assert!(!looks_like_structured_credentials("MTcyNjAw="));
+        assert!(!looks_like_structured_credentials("MTcyNjAw=="));
+        assert!(!looks_like_structured_credentials("你好世界="));
+        assert!(looks_like_structured_credentials("session=MTcyNjAw=="));
+        assert!(looks_like_structured_credentials("Cookie: session=abc"));
+        assert!(looks_like_structured_credentials("cookie: session=abc"));
+        assert!(looks_like_structured_credentials(
+            "session=a; cf_clearance=b"
+        ));
+        assert!(looks_like_structured_credentials(r#"{"session":"a"}"#));
+        assert!(looks_like_structured_credentials(
+            "New-Api-User: 7\nCookie: session=a"
+        ));
     }
 }
