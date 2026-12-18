@@ -102,7 +102,7 @@ GPUI 栈为 `gpui-kit 0.12.0`（精确解析 `gpui-pre` / `gpui-pre-windows 0.3.
 
 `src/shell/lifecycle/tests.rs` 和 `src/shell/settings/workbench.rs` 使用能力替身、隔离偏好、受控任务和 GPUI 测试窗口，覆盖图标丢失、连续恢复失败后的草稿保留与退出选择、偏好保留和撤销、注册项被替换、两种启动顺序、手动多开、退出观察者与在途终态，以及三主题下启动失败、冲突和重新核对时的键盘焦点。测试窗口支持模拟失活，不支持真实最小化。Windows 图标、系统提示框、菜单操作、隐藏与聚焦、最小化、注册表事务、登录启动和实例去重须另行授权实测，记录并恢复原设置。实际签到联验另行进行。
 
-按用户 2026-10-18 指令，本轮只验证核心导航、读取筛选、错误重试、取消/退出、中英文、主题和输入。窗口尺寸/缩放/DPI 矩阵明确 user-deferred，未计通过。原生中文 IME、系统字体 fallback、屏幕阅读器与其他 OS 仍分别以实际证据为准。
+按用户 2026-10-18 指令（早期 01/02/03 基线，非 `#358/#377` 范围），该轮只验证核心导航、读取筛选、错误重试、取消/退出、中英文、主题和输入。窗口尺寸/缩放/DPI 矩阵明确 user-deferred，未计通过。原生中文 IME、系统字体 fallback、屏幕阅读器与其他 OS 仍分别以实际证据为准。
 性能比较必须先采集同机 Tauri release 基线，再测 GPUI release；空探针不代表完整迁移性能。
 提供上文的本机便携打包入口；签名、安装器和发布仍未提供。
 
@@ -419,7 +419,7 @@ just gpui-dev --fixture-sync-loopback --fixture-profiles <fixture>/profiles.toml
 
 同步工作台先显示当前执行环境及 WebDAV 状态。本地重读和资产盘点与显式远端探测独立。五项配置资产可按单项或全部选择方向，核对目标与后果后再确认。敏感新写入使用 v2，只有显式允许且实际下载时才可导入明文 v1。普通文件夹按所选或全部已启用项独立传输。最近操作按执行环境恢复，显示逐项结果和可读取的备份。[同步 Windows 原生验收](../.trellis/research/archive/2026-11/gpui-sync-234/native.md)
 
-从侧栏进入「签到管理」，页头标出「本机签到」。即使在状态栏选中 SSH 主机，签到仍使用本机保存的提供商、签到账户和记录。已有账户时，按币种查看余额、总额度和已消耗，搜索账户或提供商，再选择单个、勾选的或全部启用账户执行作业。离页后可返回逐项结果，从凭据错误项进入对应账户。账户详情还提供连接诊断、适用的 CDK、月历与趋势，「提供商」保留手工 WAF 管理与校验。内嵌浏览器 WAF 登录仍受 WebView 依赖限制。主工作台支持手动开户，签到 OAuth 待提供商公开协议核实。[Windows 原生验收](../.trellis/research/archive/2026-11/gpui-checkin-245/native.md) · [OAuth #251](https://github.com/bahayonghang/ccr/issues/251)
+从侧栏进入「签到管理」，页头标出「本机签到」。即使在状态栏选中 SSH 主机，签到仍使用本机保存的提供商、签到账户和记录。已有账户时，按币种查看余额、总额度和已消耗，搜索账户或提供商，再选择单个、勾选的或全部启用账户执行作业。离页后可返回逐项结果，从凭据错误项进入对应账户。账户详情还提供连接诊断、适用的 CDK、月历与趋势，「提供商」保留手工 WAF 管理与校验。GPUI 签到 2.0 不依赖嵌入式 WebView、不读取浏览器凭据库，[OAuth #251](https://github.com/bahayonghang/ccr/issues/251) 已按 `not planned` 关闭（未交付 OAuth）；主工作台支持手动开户，仅支持 Cookie 与文档化 New API 个人访问令牌（`nap_`）及系统浏览器人工验证返回。历史记录：[1.0 Windows 原生验收](../.trellis/research/archive/2026-11/gpui-checkin-245/native.md)。`#377` 已于 `2026-12-18` 在隔离 Windows 原生窗口（`127.0.0.1` 回环夹具、`--fixture-checkin-loopback`）完成 7/7 核心交互验收（空库首屏与 23 内置提供商目录、隔离导入与 6 分段、余额刷新与 30 秒去重、混合批量与离页返回、`Expired (103)` 修复重试与防重、自动签到默认关闭/记录筛选脱敏/加密导出与冲突预览、正常退出与 SQLite/导出 0 明文泄漏复核）；多分辨率/DPI/浅深 OLED 主题矩阵、`slop_check.mjs`（纯 Rust 无可扫描文件）与 `#378` 真实提供商兼容性验证仍为 `NOT_PROVEN` / 待人工验收。
 
 SSH 同步读取该主机的 `~/.ccr/sync_folders.toml`，四个固定文件资产（Claude settings / CLAUDE.md、Codex config / AGENTS.md）通过私有暂存复用 `ccr-sync` 的 HTTPS、冲突和加密协议，再以 SFTP 版本比较、备份、原子替换写回该主机。普通文件夹限定在捕获的远程 HOME 内：portable 路径、最多 128 节点/12 层、每文件 2MiB/总计 16MiB。多文件发布保留已写文件的远端备份，失败会报告部分完成；不承诺跨文件事务。远端 `ccr-platforms` 以及包含 SQLite 数据库或 sidecar 的文件夹明确拒绝，缺少远端数据库事务 owner 时不覆盖活跃 `profiles.db`。SSH 下解绑 WebDAV/清理旧凭据尚不可用；新建纯空目标目录不支持。空来源目录可上传。以上限制不改变本地同步能力。
 
