@@ -498,3 +498,29 @@ async fn organize_with_missing_key_keeps_credentials_and_unknown_fields(cx: &mut
     assert!(!root.path().join("checkin-crypto/crypto.key").exists());
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+fn wide_account_table_keeps_status_tags_and_accessible_balance_text(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open_size(cx, &owner, root.path(), 1440., 900.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, handle);
+    wait(cx, handle, |w| w.try_find("checkin-account-1").is_some());
+    cx.update_window(handle, |_, w, _| {
+        let text = labels(w);
+        assert!(text.contains("No stored balance."));
+        assert!(text.contains("Last check-in time was not recorded."));
+        assert!(text.contains("7.5 USD"));
+        assert!(!text.contains(" / "));
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}

@@ -508,9 +508,9 @@ impl CheckinView {
                         .gap(px(theme::SECTION_GAP))
                         .child(div().flex_basis(px(0.)).flex_grow(3.).min_w_0().child(
                             if self.tab == CheckinTab::Records {
-                                self.records_panel(cx)
+                                self.records_panel(false, cx)
                             } else {
-                                self.accounts_panel(true, cx)
+                                self.accounts_panel(true, false, cx)
                             },
                         ))
                         .child(
@@ -538,10 +538,10 @@ impl CheckinView {
                             .child(self.first_use(cx))
                             .child(self.builtin_catalog(cx));
                     } else {
-                        body = body.child(self.accounts_panel(
-                            window.viewport_size().width < theme::data_row_height(1180., cx),
-                            cx,
-                        ));
+                        let width = window.viewport_size().width;
+                        let compact = width < theme::data_row_height(1180., cx);
+                        let wide = !compact && width >= px(1220.);
+                        body = body.child(self.accounts_panel(compact, wide, cx));
                     }
                 }
                 CheckinTab::Providers => {
@@ -555,7 +555,8 @@ impl CheckinView {
                     body = body.child(self.builtin_catalog(cx));
                 }
                 CheckinTab::Records => {
-                    body = body.child(self.records_panel(cx));
+                    let wide = window.viewport_size().width >= px(1080.);
+                    body = body.child(self.records_panel(wide, cx));
                 }
                 CheckinTab::Schedule => body = body.child(self.schedule_panel(window, cx)),
                 CheckinTab::Transfer => {}
@@ -572,7 +573,7 @@ impl CheckinView {
         page.into_any_element()
     }
 
-    fn accounts_panel(&self, compact: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn accounts_panel(&self, compact: bool, wide: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let mut panel = div().flex().flex_col().gap(px(theme::CONTROL_GAP));
         let search = badge::search_field(
             Input::new(&self.search)
@@ -685,7 +686,7 @@ impl CheckinView {
                 .test_support(),
             );
         } else {
-            panel = panel.child(self.account_table(rows, compact, cx));
+            panel = panel.child(self.account_table(rows, compact, wide, cx));
         }
         panel.into_any_element()
     }

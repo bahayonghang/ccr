@@ -3,7 +3,9 @@ use crate::runtime::checkin::{
     AttemptStatus, HistoryRecord, RECORDS_PER_PAGE, RecordProvider, RecordTarget,
 };
 use crate::shell::badge;
-use gpui_kit::component::{ActiveTheme, Icon, IconName};
+use crate::theme::Tone;
+use gpui_kit::component::{ActiveTheme, IconName};
+use gpui_kit::prelude::FluentBuilder;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pick {
@@ -27,6 +29,7 @@ fn indexed(index: usize, name: &str) -> String {
 impl CheckinView {
     pub(in crate::features::checkin) fn records_panel(
         &self,
+        wide: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let mut panel = div()
@@ -172,7 +175,15 @@ impl CheckinView {
                 ),
             );
         }
-        panel = panel.child(tools).child(dates).child(status);
+        let mut filter_card = surface::surface_card(cx)
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(6.))
+            .child(tools)
+            .child(dates)
+            .child(status);
         if let (Some(kind), Some(data)) = (self.history.picker, self.data()) {
             let mut choices = div().flex().flex_wrap().gap(px(4.));
             let (all, items): (_, Vec<_>) = match kind {
@@ -231,8 +242,9 @@ impl CheckinView {
                     cx,
                 ));
             }
-            panel = panel.child(choices);
+            filter_card = filter_card.child(choices);
         }
+        panel = panel.child(filter_card);
         if self.history.invalid_dates {
             return panel
                 .child(operations::warning(
@@ -345,16 +357,44 @@ impl CheckinView {
             ));
         }
         panel = panel.child(pages);
-        panel
-            .child(
+        let layers = theme::layers(cx);
+        let mut table = surface::surface_card(cx)
+            .flex()
+            .flex_col()
+            .overflow_hidden();
+        if wide {
+            table = table.child(
                 div()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
-                    .rounded(px(theme::INPUT_RADIUS))
-                    .children(page.rows.iter().map(|row| self.record_row(row, cx))),
-            )
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .bg(layers.well.color())
+                    .border_b_1()
+                    .border_color(layers.divider.color())
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().w(px(184.)).child(text(cx, "Time", "时间")))
+                    .child(div().w(px(180.)).child(text(cx, "Account", "账户")))
+                    .child(div().w(px(140.)).child(text(cx, "Status", "状态")))
+                    .child(
+                        div()
+                            .w(px(156.))
+                            .text_right()
+                            .child(text(cx, "Amounts", "奖励与余额")),
+                    )
+                    .child(div().flex_1().min_w_0().child(text(cx, "Details", "原因与明细")))
+                    .child(
+                        div()
+                            .w(px(148.))
+                            .text_right()
+                            .child(text(cx, "Actions", "操作")),
+                    ),
+            );
+        }
+        panel
+            .child(table.children(page.rows.iter().map(|row| self.record_row(row, wide, cx))))
             .into_any_element()
     }
 
@@ -377,7 +417,22 @@ impl CheckinView {
         }
     }
 
-    fn record_row(&self, row: &HistoryRecord, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn attempt_tone(status: AttemptStatus) -> Tone {
+        match status {
+            AttemptStatus::Success => Tone::Success,
+            AttemptStatus::AlreadyCheckedIn => Tone::Info,
+            AttemptStatus::Failed => Tone::Danger,
+            AttemptStatus::Unconfirmed => Tone::Warning,
+            AttemptStatus::Skipped => Tone::Neutral,
+        }
+    }
+
+    fn record_row(
+        &self,
+        row: &HistoryRecord,
+        wide: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let control_id = account_control_id(&row.id);
         let (icon, status) = Self::attempt_label(row.status, cx);
         let account = row
@@ -392,41 +447,19 @@ impl CheckinView {
                     && row.target.as_ref().is_some_and(|t| t.created == a.created)
             })
             .map_or_else(|| account.to_owned(), |index| indexed(index, account));
-        let title = format!(
-            "{} · {account} · {} · {status}",
-            row.at,
-            row.provider
-                .as_deref()
-                .unwrap_or(text(cx, "Unknown provider", "未知提供商")),
+        let status_tone = Self::attempt_tone(row.status);
+        let status_tag = badge::icon_tag(
+            SharedString::from(format!("checkin-record-tag-{control_id}")),
+            icon,
+            status,
+            status_tone,
+            cx,
         );
-        let mut result = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .py(px(8.))
-            .px(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .items_start()
-                    .child(Icon::new(icon).size(px(theme::NAV_ICON_SIZE)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .child(note(format!("checkin-record-row-{control_id}"), title)),
-                    ),
-            );
-        if row.status != AttemptStatus::Unconfirmed
-            && let Some(message) = status::advice(row.error_code.as_deref(), cx)
-        {
-            result = result.child(note(
-                format!("checkin-advice-{control_id}"),
-                message.to_owned(),
-            ));
-        }
+        let provider_name = row
+            .provider
+            .as_deref()
+            .unwrap_or(text(cx, "Unknown provider", "未知提供商"));
+        let title = format!("{} · {account} · {provider_name} · {status}", row.at);
         let mut fields = Vec::new();
         for (label, value) in [
             (text(cx, "Reward", "奖励"), row.reward.as_ref()),
@@ -436,17 +469,6 @@ impl CheckinView {
             if let Some(v) = value {
                 fields.push(format!("{label} {v}"));
             }
-        }
-        if !fields.is_empty() {
-            result = result.child(
-                div()
-                    .text_right()
-                    .font_features(theme::tabular_figures())
-                    .child(note(
-                        format!("checkin-record-amounts-{control_id}"),
-                        fields.join(" · "),
-                    )),
-            );
         }
         // 旧回执中的“今日”是记录当日。仅转换固定文案，保留站点自定义原因。
         let message = match (row.status, row.reason.as_deref()) {
@@ -469,11 +491,11 @@ impl CheckinView {
                 reason.push(format!("{label} {value}"));
             }
         }
-        if !reason.is_empty()
+        let reason_node = if !reason.is_empty()
             && let Some(focus) = self.history.reasons.get(&row.id)
         {
             let label = reason.join(" · ");
-            result = result.child(
+            Some(
                 div()
                     .id(format!("checkin-record-fields-{control_id}"))
                     .test_support()
@@ -482,14 +504,46 @@ impl CheckinView {
                     .role(gpui_kit::Role::Label)
                     .aria_label(label.clone())
                     .min_w_0()
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
                     .border_2()
                     .border_color(gpui_kit::transparent_black())
                     .focus_visible(|style| style.border_color(cx.theme().ring))
                     .child(label),
-            );
-        }
-        if let Some(target) = &row.target {
-            let mut actions = div().flex().flex_wrap().gap(px(8.));
+            )
+        } else {
+            None
+        };
+        let advice_node = if row.status != AttemptStatus::Unconfirmed
+            && let Some(message) = status::advice(row.error_code.as_deref(), cx)
+        {
+            Some(note(
+                format!("checkin-advice-{control_id}"),
+                message.to_owned(),
+            ))
+        } else {
+            None
+        };
+        let amounts_node = if !fields.is_empty() {
+            Some(
+                div()
+                    .text_right()
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .font_features(theme::tabular_figures())
+                    .child(note(
+                        format!("checkin-record-amounts-{control_id}"),
+                        fields.join(" · "),
+                    )),
+            )
+        } else {
+            None
+        };
+        let action_node = if let Some(target) = &row.target {
+            let mut actions = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .when(wide, |d| d.justify_end());
             for repair in [false, true] {
                 if repair
                     && (!row.needs_credentials()
@@ -504,7 +558,7 @@ impl CheckinView {
                 actions = actions.child(
                     self.origin_control(
                         &key,
-                        semantics::ghost_button(
+                        surface::outlined_button(
                             Button::new(key.clone())
                                 .label(if repair {
                                     text(cx, "Repair credentials", "修复凭据")
@@ -535,7 +589,7 @@ impl CheckinView {
                     cx,
                 ));
             }
-            result = result.child(actions);
+            actions.into_any_element()
         } else {
             let key = format!("checkin-record-unavailable-{control_id}");
             let label = text(
@@ -543,20 +597,108 @@ impl CheckinView {
                 "The account or provider changed or is unavailable. Reload to review it.",
                 "账户或提供商已变化或不可用，请重新读取后核对。",
             );
-            result = result.child(
-                self.origin_control(
-                    &key,
+            self.origin_control(
+                &key,
+                div()
+                    .id(key.clone())
+                    .test_support()
+                    .focusable()
+                    .tab_stop(true)
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(label)
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label),
+            )
+            .into_any_element()
+        };
+        if wide {
+            let time_cell = div()
+                .id(format!("checkin-record-row-{control_id}"))
+                .test_support()
+                .role(gpui_kit::Role::Label)
+                .aria_label(title)
+                .w(px(184.))
+                .truncate()
+                .text_size(theme::text_size(theme::META_SIZE))
+                .text_color(cx.theme().muted_foreground)
+                .font_features(theme::tabular_figures())
+                .child(row.at.clone());
+            let details_col = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(advice_node)
+                .children(reason_node);
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(theme::layers(cx).divider.color())
+                .py(px(6.))
+                .px(px(12.))
+                .child(time_cell)
+                .child(
                     div()
-                        .id(key.clone())
-                        .test_support()
-                        .focusable()
-                        .tab_stop(true)
-                        .role(gpui_kit::Role::Status)
-                        .aria_label(label)
-                        .child(label),
-                ),
-            );
+                        .w(px(180.))
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(account),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(theme::text_size(theme::META_SIZE))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(provider_name.to_owned()),
+                        ),
+                )
+                .child(div().w(px(140.)).overflow_hidden().child(status_tag))
+                .child(
+                    div()
+                        .w(px(156.))
+                        .text_right()
+                        .child(amounts_node.unwrap_or_else(|| {
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("—")
+                        })),
+                )
+                .child(details_col)
+                .child(div().w(px(148.)).child(action_node));
         }
-        result
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .border_b_1()
+            .border_color(theme::layers(cx).divider.color())
+            .py(px(8.))
+            .px(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(status_tag)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(note(format!("checkin-record-row-{control_id}"), title)),
+                    ),
+            )
+            .children(advice_node)
+            .children(amounts_node)
+            .children(reason_node)
+            .child(action_node)
     }
 }
