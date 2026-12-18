@@ -509,11 +509,7 @@ impl CheckinView {
         } else {
             IconName::Check
         };
-        let mut chips = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.));
+        let mut chips = div().flex().flex_wrap().items_center().gap(px(6.));
         if report.action == JobAction::Balance {
             for (key, n, en, zh, tone) in [
                 ("ok", counts.success, "updated", "已更新", Tone::Success),
@@ -533,9 +529,21 @@ impl CheckinView {
             for (key, n, en, zh, tone) in [
                 ("ok", counts.success, "success", "成功", Tone::Success),
                 ("already", counts.already, "already", "已签到", Tone::Info),
-                ("pending", counts.pending, "to verify", "待确认", Tone::Warning),
+                (
+                    "pending",
+                    counts.pending,
+                    "to verify",
+                    "待确认",
+                    Tone::Warning,
+                ),
                 ("fail", counts.failed, "failed", "失败", Tone::Danger),
-                ("skip", counts.disabled + counts.not_run, "skipped", "跳过", Tone::Neutral),
+                (
+                    "skip",
+                    counts.disabled + counts.not_run,
+                    "skipped",
+                    "跳过",
+                    Tone::Neutral,
+                ),
             ] {
                 if n > 0 {
                     chips = chips.child(badge::tag(
@@ -705,14 +713,17 @@ impl CheckinView {
         let tone = if matches!(item.balance, Some(BalanceRefresh::Failed(_))) {
             Tone::Warning
         } else {
-            item.checkin_outcome().map(status::tone).unwrap_or(match item.status {
-                JobStatus::Failed => Tone::Danger,
-                JobStatus::Updated => Tone::Success,
-                JobStatus::Queued | JobStatus::Checking | JobStatus::Submitted | JobStatus::Recent => {
-                    Tone::Info
-                }
-                JobStatus::NotRun | JobStatus::Checked(_) => Tone::Neutral,
-            })
+            item.checkin_outcome()
+                .map(status::tone)
+                .unwrap_or(match item.status {
+                    JobStatus::Failed => Tone::Danger,
+                    JobStatus::Updated => Tone::Success,
+                    JobStatus::Queued
+                    | JobStatus::Checking
+                    | JobStatus::Submitted
+                    | JobStatus::Recent => Tone::Info,
+                    JobStatus::NotRun | JobStatus::Checked(_) => Tone::Neutral,
+                })
         };
         let colors = theme::tone_colors(tone, cx.theme().mode);
         let status_text = receipt_status_label(item, cx);
@@ -803,15 +814,16 @@ impl CheckinView {
                         }
                     }
                 }));
-            let mut row_actions = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(theme::CONTROL_GAP))
-                .child(self.origin_control(
-                    &source,
-                    surface::outlined_button(action, false, false, cx),
-                ));
+            let mut row_actions =
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(self.origin_control(
+                        &source,
+                        surface::outlined_button(action, false, false, cx),
+                    ));
             if item.recovery.is_some() && item.recovery == account.recovery {
                 row_actions = row_actions.children(self.recovery_action(
                     account,

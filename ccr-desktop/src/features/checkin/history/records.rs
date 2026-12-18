@@ -384,7 +384,12 @@ impl CheckinView {
                             .text_right()
                             .child(text(cx, "Amounts", "奖励与余额")),
                     )
-                    .child(div().flex_1().min_w_0().child(text(cx, "Details", "原因与明细")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(text(cx, "Details", "原因与明细")),
+                    )
                     .child(
                         div()
                             .w(px(148.))
@@ -455,10 +460,10 @@ impl CheckinView {
             status_tone,
             cx,
         );
-        let provider_name = row
-            .provider
-            .as_deref()
-            .unwrap_or(text(cx, "Unknown provider", "未知提供商"));
+        let provider_name =
+            row.provider
+                .as_deref()
+                .unwrap_or(text(cx, "Unknown provider", "未知提供商"));
         let title = format!("{} · {account} · {provider_name} · {status}", row.at);
         let mut fields = Vec::new();
         for (label, value) in [
@@ -662,16 +667,11 @@ impl CheckinView {
                         ),
                 )
                 .child(div().w(px(140.)).overflow_hidden().child(status_tag))
-                .child(
-                    div()
-                        .w(px(156.))
-                        .text_right()
-                        .child(amounts_node.unwrap_or_else(|| {
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("—")
-                        })),
-                )
+                .child(div().w(px(156.)).text_right().child(
+                    amounts_node.unwrap_or_else(|| {
+                        div().text_color(cx.theme().muted_foreground).child("—")
+                    }),
+                ))
                 .child(details_col)
                 .child(div().w(px(148.)).child(action_node));
         }

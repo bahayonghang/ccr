@@ -573,7 +573,12 @@ impl CheckinView {
         page.into_any_element()
     }
 
-    fn accounts_panel(&self, compact: bool, wide: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn accounts_panel(
+        &self,
+        compact: bool,
+        wide: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         let mut panel = div().flex().flex_col().gap(px(theme::CONTROL_GAP));
         let search = badge::search_field(
             Input::new(&self.search)

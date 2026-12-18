@@ -257,26 +257,28 @@ impl CheckinView {
             .border_color(layers.divider.color())
             .text_size(theme::text_size(theme::META_SIZE))
             .text_color(cx.theme().muted_foreground);
-        let sort_btn = |column: Column, key: &'static str, label: &'static str, cx: &mut Context<Self>| {
-            let text_label = if Some(column) == self.table.sort {
-                format!("{label} {}", if self.table.reverse { "↓" } else { "↑" })
-            } else {
-                label.to_owned()
+        let sort_btn =
+            |column: Column, key: &'static str, label: &'static str, cx: &mut Context<Self>| {
+                let text_label = if Some(column) == self.table.sort {
+                    format!("{label} {}", if self.table.reverse { "↓" } else { "↑" })
+                } else {
+                    label.to_owned()
+                };
+                semantics::ghost_button(
+                    Button::new(format!("checkin-sort-{key}"))
+                        .label(text_label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.table.reverse =
+                                this.table.sort == Some(column) && !this.table.reverse;
+                            this.table.sort = Some(column);
+                            this.table.rewind();
+                            cx.notify();
+                        })),
+                    false,
+                    false,
+                    cx,
+                )
             };
-            semantics::ghost_button(
-                Button::new(format!("checkin-sort-{key}"))
-                    .label(text_label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.table.reverse = this.table.sort == Some(column) && !this.table.reverse;
-                        this.table.sort = Some(column);
-                        this.table.rewind();
-                        cx.notify();
-                    })),
-                false,
-                false,
-                cx,
-            )
-        };
         let mut cells = div().flex_1().min_w_0().flex().items_center().gap(px(6.));
         for (column, key, label, width, right) in [
             (Column::Name, "name", text(cx, "Name", "名称"), 0., false),
@@ -319,18 +321,16 @@ impl CheckinView {
         }
         if !compact && wide {
             cells = cells
-                .child(
-                    div()
-                        .w(theme::text_size(84.))
-                        .text_right()
-                        .child(text(cx, "Total", "总额度")),
-                )
-                .child(
-                    div()
-                        .w(theme::text_size(84.))
-                        .text_right()
-                        .child(text(cx, "Used", "已消耗")),
-                )
+                .child(div().w(theme::text_size(84.)).text_right().child(text(
+                    cx,
+                    "Total",
+                    "总额度",
+                )))
+                .child(div().w(theme::text_size(84.)).text_right().child(text(
+                    cx,
+                    "Used",
+                    "已消耗",
+                )))
                 .child(
                     div()
                         .w(theme::text_size(96.))
@@ -338,11 +338,11 @@ impl CheckinView {
                 );
         }
         if !compact {
-            cells = cells.child(
-                div()
-                    .w(theme::text_size(96.))
-                    .child(text(cx, "Auto check-in", "自动签到")),
-            );
+            cells = cells.child(div().w(theme::text_size(96.)).child(text(
+                cx,
+                "Auto check-in",
+                "自动签到",
+            )));
         }
         header = header.child(cells);
         if !compact {

@@ -122,7 +122,11 @@ pub(super) fn summary(
                 group.remaining,
                 theme::tone_colors(Tone::Success, mode).ink,
             ),
-            (text(cx, "Total quota", "总额度"), group.total, cx.theme().primary),
+            (
+                text(cx, "Total quota", "总额度"),
+                group.total,
+                cx.theme().primary,
+            ),
             (
                 text(cx, "Used", "已消耗"),
                 group.used,
