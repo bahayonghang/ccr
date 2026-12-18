@@ -459,7 +459,9 @@ impl ExportManager {
             .map_err(|e| ExportError::ExportFailed(e.to_string()))?;
         self.write_new_export(path, &bytes)
     }
-    fn write_new_export(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+    /// Write a brand-new owner-only export file atomically without clobbering
+    /// an existing destination or traversing parent-dir or linked ancestors.
+    pub fn write_new_export_file(path: &Path, bytes: &[u8]) -> Result<()> {
         safe_file(path)
             .map_err(|_| ExportError::ExportFailed("Select a supported destination".into()))?;
         let parent = path
@@ -481,6 +483,9 @@ impl ExportManager {
             }
         })?;
         Ok(())
+    }
+    fn write_new_export(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        Self::write_new_export_file(path, bytes)
     }
     fn read_import(path: &Path) -> Result<(ExportData, String)> {
         safe_file(path)?;

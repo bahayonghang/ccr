@@ -73,21 +73,7 @@ pub(super) fn write_csv_export(
     csv: &str,
 ) -> Result<(), OperationError> {
     extended::validate_transfer_path(source, path)?;
-    let Some(parent) = path.parent() else {
-        return Err(OperationError::ExportFailed);
-    };
-    if !parent.is_dir() {
-        return Err(OperationError::ExportFailed);
-    }
-    reject_links(parent)?;
-    reject_links(path)?;
-    if path.exists() {
-        return Err(OperationError::ExportDestinationExists);
-    }
-    ccr_core::core::atomic_writer::AtomicWriter::new(path)
-        .secret(true)
-        .write_string(csv)
-        .map_err(|_| OperationError::ExportFailed)
+    ExportManager::write_new_export_file(path, csv.as_bytes()).map_err(extended::import_error)
 }
 
 impl Services {
@@ -190,5 +176,39 @@ impl CheckinOperations {
             }
             Err(error) => Err(admission_error.unwrap_or_else(|| extended::import_error(error))),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_csv_export_is_noclobber_and_rejects_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let source = ConfigSource::Fixture {
+            profiles: root.join("profiles.toml"),
+            registry: root.join("registry.toml"),
+            delay: std::time::Duration::ZERO,
+        };
+        let target = root.join("records.csv");
+        assert_eq!(write_csv_export(&source, &target, "a,b\n1,2\n"), Ok(()));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "a,b\n1,2\n");
+        assert_eq!(
+            write_csv_export(&source, &target, "overwrite"),
+            Err(OperationError::ExportDestinationExists)
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "a,b\n1,2\n");
+        assert!(write_csv_export(&source, &root.join("..").join("escape.csv"), "x").is_err());
+        assert!(
+            write_csv_export(
+                &ConfigSource::Local,
+                &root.join("..").join("escape.csv"),
+                "x"
+            )
+            .is_err()
+        );
     }
 }

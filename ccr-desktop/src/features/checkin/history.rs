@@ -145,6 +145,9 @@ impl HistoryUi {
         self.detail = None;
         self.active = None;
         self.task = None;
+        self.export_request += 1;
+        self.export_task = None;
+        self.export_status = None;
     }
 
     pub(super) fn waiting_for_records(&self) -> bool {

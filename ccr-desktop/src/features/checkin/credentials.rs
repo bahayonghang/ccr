@@ -127,6 +127,9 @@ impl CheckinView {
         }
         match editor.cookie_patch(cx) {
             Ok(cookies) => {
+                if let Some(api_user) = editor.extracted_api_user(cx) {
+                    editor.fields[2].update(cx, |state, cx| state.set_value(api_user, window, cx));
+                }
                 if let Some(cookies) = cookies {
                     editor.fields[1].update(cx, |state, cx| {
                         state.set_value(cookies.expose().to_owned(), window, cx)

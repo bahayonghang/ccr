@@ -11,10 +11,20 @@ use std::fmt;
 const DUP_KEY_MARKER: &str = "__ccr_duplicate_key__";
 
 /// Normalized credential payload parsed from user-supplied text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ParsedCredentials {
     pub cookies: BTreeMap<String, String>,
     pub api_user: Option<String>,
+}
+
+impl fmt::Debug for ParsedCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys: Vec<&str> = self.cookies.keys().map(String::as_str).collect();
+        f.debug_struct("ParsedCredentials")
+            .field("cookie_keys", &keys)
+            .field("has_api_user", &self.api_user.is_some())
+            .finish()
+    }
 }
 
 /// Safe parse error that never exposes the raw credential input.
@@ -363,7 +373,7 @@ pub fn parse_credentials_input(
     if trimmed.starts_with('{') {
         return parse_json_input(trimmed);
     }
-    if trimmed.contains('=') || trimmed.contains('\n') || trimmed.contains('\r') {
+    if looks_like_structured_credentials(trimmed) {
         return parse_header_or_cookie_lines(trimmed);
     }
     if allow_bare_session {
@@ -541,5 +551,34 @@ mod tests {
         assert!(looks_like_structured_credentials(
             "New-Api-User: 7\nCookie: session=a"
         ));
+        let bare2 = parse_credentials_input("MTcyNjAw==", true).unwrap();
+        assert_eq!(
+            bare2.cookies.get("session").map(String::as_str),
+            Some("MTcyNjAw==")
+        );
+        let bare1 = parse_credentials_input("MTcyNjAw=", true).unwrap();
+        assert_eq!(
+            bare1.cookies.get("session").map(String::as_str),
+            Some("MTcyNjAw=")
+        );
+        assert_eq!(
+            parse_waf_cookies_input("MTcyNjAw=="),
+            Err(CredentialParseError::InvalidFormat)
+        );
+    }
+
+    #[test]
+    fn debug_output_redacts_cookie_values_and_api_user() {
+        let parsed = parse_credentials_input(
+            r#"{"session":"super-secret","cf_clearance":"cf-val","api_user":"998877"}"#,
+            false,
+        )
+        .unwrap();
+        let rendered = format!("{parsed:?}");
+        assert!(rendered.contains("session"));
+        assert!(rendered.contains("cf_clearance"));
+        assert!(!rendered.contains("super-secret"));
+        assert!(!rendered.contains("cf-val"));
+        assert!(!rendered.contains("998877"));
     }
 }

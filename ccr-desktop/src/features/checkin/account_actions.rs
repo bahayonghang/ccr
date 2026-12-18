@@ -20,9 +20,21 @@ fn format_cdk_patch_input(cdk_type: &str, raw: &str) -> String {
     if trimmed.is_empty() || trimmed.starts_with('{') {
         return raw.to_owned();
     }
-    match cdk_field_key(cdk_type) {
-        Some(key) => serde_json::json!({ key: trimmed }).to_string(),
-        None => raw.to_owned(),
+    match cdk_type {
+        "runawaytime" | "b4u" => {
+            let Some(key) = cdk_field_key(cdk_type) else {
+                return raw.to_owned();
+            };
+            match ccr_checkin::credential_parse::parse_credentials_input(trimmed, false) {
+                Ok(parsed) if parsed.api_user.is_none() && !parsed.cookies.is_empty() => {
+                    serde_json::json!({ key: parsed.cookies }).to_string()
+                }
+                // 无法解析为 Cookie 键值对时原样透传，交由后端 `update_account_credentials` 统一拒绝并报错。
+                _ => raw.to_owned(),
+            }
+        }
+        "x666" => serde_json::json!({ "x666_access_token": trimmed }).to_string(),
+        _ => raw.to_owned(),
     }
 }
 
@@ -545,23 +557,38 @@ mod tests {
 
     #[test]
     fn cdk_patch_wraps_plain_text_and_preserves_json() {
+        let fuli = format_cdk_patch_input("runawaytime", "session=abc; cf=1");
+        let parsed: ccr_checkin::CdkExtraConfig = serde_json::from_str(&fuli).unwrap();
+        let map = parsed.fuli_cookies.unwrap();
+        assert_eq!(map.get("session").map(String::as_str), Some("abc"));
+        assert_eq!(map.get("cf").map(String::as_str), Some("1"));
+
+        let b4u = format_cdk_patch_input("b4u", "Cookie: sid=123");
+        let parsed: ccr_checkin::CdkExtraConfig = serde_json::from_str(&b4u).unwrap();
         assert_eq!(
-            format_cdk_patch_input("runawaytime", "session=abc"),
-            r#"{"fuli_cookies":"session=abc"}"#
+            parsed
+                .b4u_cdk_cookies
+                .unwrap()
+                .get("sid")
+                .map(String::as_str),
+            Some("123")
         );
+
+        let x666 = format_cdk_patch_input("x666", "  jwt-token  ");
+        let parsed: ccr_checkin::CdkExtraConfig = serde_json::from_str(&x666).unwrap();
+        assert_eq!(parsed.x666_access_token.as_deref(), Some("jwt-token"));
+
+        let raw_json = r#"{"fuli_cookies":{"sid":"raw"}}"#;
+        assert_eq!(format_cdk_patch_input("runawaytime", raw_json), raw_json);
+        let parsed: ccr_checkin::CdkExtraConfig = serde_json::from_str(raw_json).unwrap();
         assert_eq!(
-            format_cdk_patch_input("b4u", "  sid=123  "),
-            r#"{"b4u_cdk_cookies":"sid=123"}"#
+            parsed.fuli_cookies.unwrap().get("sid").map(String::as_str),
+            Some("raw")
         );
-        assert_eq!(
-            format_cdk_patch_input("x666", "jwt-token"),
-            r#"{"x666_access_token":"jwt-token"}"#
-        );
-        assert_eq!(
-            format_cdk_patch_input("x666", r#"{"x666_access_token":"raw"}"#),
-            r#"{"x666_access_token":"raw"}"#
-        );
+
         assert_eq!(format_cdk_patch_input("runawaytime", "   "), "   ");
+        let bad = format_cdk_patch_input("runawaytime", "not-a-cookie");
+        assert!(serde_json::from_str::<ccr_checkin::CdkExtraConfig>(&bad).is_err());
         assert_eq!(format_cdk_patch_input("unknown", "plain"), "plain");
     }
 }

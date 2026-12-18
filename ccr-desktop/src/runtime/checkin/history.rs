@@ -102,8 +102,13 @@ fn csv_status_label(status: AttemptStatus) -> &'static str {
 }
 
 fn csv_cell(raw: &str, numeric: bool) -> String {
-    // 非数值列中和表格公式前缀，防止导出 CSV 在电子表格中触发公式注入。
-    let neutralized = if !numeric && raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    // 仅当数值列确实为有限数字时免前缀；否则对前导空格后的公式符号同样中和，防表格公式注入。
+    let is_safe_number = numeric && raw.trim().parse::<f64>().is_ok_and(f64::is_finite);
+    let leading = raw.trim_start_matches(' ');
+    let neutralized = if !is_safe_number
+        && (raw.starts_with(['=', '+', '-', '@', '\t', '\r'])
+            || leading.starts_with(['=', '+', '-', '@', '\t', '\r']))
+    {
         format!("'{raw}")
     } else {
         raw.to_owned()
@@ -304,5 +309,15 @@ mod csv_tests {
     #[test]
     fn empty_rows_emit_header_only() {
         assert_eq!(format_records_csv(&[]), format!("{RECORDS_CSV_HEADER}\n"));
+    }
+
+    #[test]
+    fn neutralizes_leading_space_and_non_numeric_balance_formulas() {
+        let mut row = sample_row();
+        row.reason = Some(" =1+1".into());
+        row.before = Some("=SUM(A1)".into());
+        let csv = format_records_csv(&[row]);
+        assert!(csv.contains("' =1+1"));
+        assert!(csv.contains(",'=SUM(A1),"));
     }
 }
