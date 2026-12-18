@@ -40,6 +40,7 @@ pub(super) struct Dashboard {
     pub scope_changed: bool,
     pub report: Report,
     period: i64,
+    pub(super) trend_days: i64,
     day: Option<NaiveDate>,
     expanded: bool,
     more: bool,

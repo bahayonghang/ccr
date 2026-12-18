@@ -1,34 +1,64 @@
 use super::*;
+use crate::theme::Tone;
 use std::collections::BTreeSet;
 
 fn reading_surface(cx: &App) -> gpui_kit::Div {
-    div()
+    surface::surface_card(cx)
         .flex()
         .flex_col()
         .w_full()
-        .min_w_0()
         .gap(px(theme::CONTROL_GAP))
         .p(px(12.))
-        .rounded(px(theme::INPUT_RADIUS))
-        .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
         .font_features(theme::tabular_figures())
 }
 
 impl Dashboard {
-    pub(super) fn trend(&self, cx: &App) -> gpui_kit::Div {
+    pub(super) fn trend(&self, cx: &mut Context<CheckinView>) -> gpui_kit::Div {
         let today = self.report.today;
-        let first = self.report.trend_start();
+        let window_days = if self.trend_days == 0 {
+            30
+        } else {
+            self.trend_days
+        };
+        let first = (today - Duration::days(window_days - 1)).max(self.report.trend_start());
         let days = &self.report.days;
         let units: BTreeSet<_> = days
             .range(first..=today)
             .flat_map(|(_, d)| d.trend.keys())
             .collect();
-        let mut panel = reading_surface(cx)
-            .child(badge::section_heading(
-                text(cx, "Balance · 30 days", "余额趋势 · 近 30 天"),
-                None,
+        let mut switcher = div().flex().items_center().gap(px(4.));
+        for n in [7_i64, 14, 30] {
+            switcher = switcher.child(badge::filter_chip(
+                Button::new(format!("overview-trend-window-{n}"))
+                    .label(format!("{n}{}", text(cx, "d", "天")))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dashboard.trend_days = n;
+                        cx.notify();
+                    })),
+                window_days == n,
+                false,
                 cx,
-            ))
+            ));
+        }
+        let mut panel = reading_surface(cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(badge::section_heading(
+                        if is_chinese(cx) {
+                            format!("余额趋势 · 近 {window_days} 天")
+                        } else {
+                            format!("Balance · {window_days} days")
+                        },
+                        None,
+                        cx,
+                    ))
+                    .child(switcher),
+            )
             .child(
                 div()
                     .text_size(theme::text_size(theme::META_SIZE))
@@ -45,61 +75,53 @@ impl Dashboard {
         if units.is_empty() {
             return panel.child(text(cx, "No usable balance samples", "暂无可用的余额样本"));
         }
+        let ink = cx.theme().primary;
+        let total_slots = (today - first).num_days() + 1;
         for unit in units {
-            let sample = |date| {
-                days.get(&date)?
-                    .trend
-                    .get(unit)
-                    .filter(|b| b.remaining.is_finite())
-            };
-            let (min, max) = days
-                .range(first..=today)
-                .filter_map(|(_, day)| day.trend.get(unit))
-                .map(|b| b.remaining)
-                .filter(|v| v.is_finite())
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                    (lo.min(v), hi.max(v))
-                });
-            let mut plot = div()
-                .id(format!("overview-trend-{unit}"))
-                .test_support()
-                .flex()
-                .items_end()
-                .w_full()
-                .h(px(64.))
-                .bg(cx.theme().secondary);
-            for offset in 0..30 {
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            let mut points = Vec::with_capacity(total_slots as usize);
+            for offset in 0..total_slots {
                 let date = first + Duration::days(offset);
-                let mut column = div().flex_1().h_full().relative();
-                if let Some(b) = sample(date) {
-                    let ratio = if min == max {
-                        0.5
-                    } else {
-                        let scale = min.abs().max(max.abs());
-                        ((b.remaining / scale - min / scale) / (max / scale - min / scale))
-                            .clamp(0., 1.)
-                    };
-                    column = column.child(
-                        div()
-                            .id(format!("overview-point-{unit}-{date}"))
-                            .test_support()
-                            .absolute()
-                            .bottom(px((60. * ratio) as f32))
-                            .left_0()
-                            .w_full()
-                            .h(px(4.))
-                            .bg(cx.theme().primary)
-                            .aria_label(self.day_text(date, cx)),
-                    );
+                let value = days
+                    .get(&date)
+                    .and_then(|d| d.trend.get(unit))
+                    .map(|b| b.remaining)
+                    .filter(|v| v.is_finite());
+                if let Some(v) = value {
+                    min = min.min(v);
+                    max = max.max(v);
                 }
-                plot = plot.child(column);
+                points.push(surface::PlotPoint {
+                    id: format!("overview-point-{unit}-{date}"),
+                    date_label: date.format("%m-%d").to_string(),
+                    tooltip: self.day_text(date, cx),
+                    value,
+                    dot_color: ink,
+                });
             }
             let range = format!(
                 "{unit} · {} – {}",
                 balances::amount(min, cx),
                 balances::amount(max, cx)
             );
-            panel = panel.child(div().text_right().child(range)).child(plot);
+            let chart = surface::line_chart(
+                format!("overview-trend-{unit}"),
+                range.clone(),
+                points,
+                80.,
+                ink,
+                cx,
+            );
+            panel = panel
+                .child(
+                    div()
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .text_color(cx.theme().muted_foreground)
+                        .text_right()
+                        .child(range),
+                )
+                .child(chart);
         }
         panel
     }
@@ -215,7 +237,12 @@ impl Dashboard {
                                 this.dashboard.day = Some(date);
                                 cx.notify();
                             }));
-                        cell = cell.child(badge::filter_chip(button, date == selected, false, cx));
+                        let mut chip = badge::filter_chip(button, date == selected, false, cx);
+                        if completed && date != selected {
+                            let ok = theme::tone_colors(Tone::Success, cx.theme().mode);
+                            chip = chip.bg(ok.fill).border_color(ok.edge).text_color(ok.ink);
+                        }
+                        cell = cell.child(chip);
                     } else {
                         cell = cell.text_color(cx.theme().muted_foreground).child(label);
                     }

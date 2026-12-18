@@ -7,6 +7,7 @@ use crate::{
 };
 use ccr_checkin::builtin_providers::{BuiltinProvider, get_builtin_providers};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, input::Input};
+use gpui_kit::prelude::FluentBuilder;
 use std::sync::LazyLock;
 
 static PROVIDERS: LazyLock<Vec<BuiltinProvider>> = LazyLock::new(get_builtin_providers);
@@ -325,35 +326,68 @@ impl CheckinView {
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap(px(8.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .size(theme::text_size(32.))
-                            .rounded(px(8.))
-                            .bg(layers.well.color())
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(p.name.chars().take(1).collect::<String>()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
+                            .gap(px(8.))
                             .child(
                                 div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(theme::text_size(32.))
+                                    .rounded(px(8.))
+                                    .bg(layers.well.color())
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child(p.name.clone()),
+                                    .child(p.name.chars().take(1).collect::<String>()),
                             )
                             .child(
                                 div()
-                                    .text_size(theme::text_size(theme::META_SIZE))
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(p.domain.clone()),
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .child(p.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(theme::text_size(theme::META_SIZE))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(p.domain.clone()),
+                                    ),
                             ),
-                    ),
+                    )
+                    .when(!review, |header| {
+                        header.child(
+                            self.origin_control(
+                                &key,
+                                surface::outlined_button(
+                                    Button::new(key.clone())
+                                        .label(action)
+                                        .accessibility_label(format!(
+                                            "{action} {} · {}",
+                                            p.name, p.domain
+                                        ))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.choose_site(&p.id, window, cx)
+                                        })),
+                                    self.operation.busy,
+                                    false,
+                                    cx,
+                                ),
+                            ),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -371,41 +405,37 @@ impl CheckinView {
                     )
                     .child(div().min_w_0().flex_1().child(details)),
             )
-            .child(if review {
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(theme::text_size(theme::META_SIZE))
-                    .child(action)
-                    .child(semantics::ghost_button(
-                        Button::new(format!("catalog-review-{}", p.id))
-                            .label(text(cx, "View providers", "查看提供商"))
-                            .accessibility_label(format!("{action} · {}", p.name))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.choose_site(&p.id, window, cx)
-                            })),
-                        self.operation.busy,
-                        false,
-                        cx,
-                    ))
-            } else {
-                div().flex().child(
-                    self.origin_control(
-                        &key,
-                        semantics::ghost_button(
-                            Button::new(key.clone())
-                                .label(action)
-                                .accessibility_label(format!("{action} {} · {}", p.name, p.domain))
+            .when(!p.description.is_empty(), |card| {
+                card.child(
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(p.description.clone()),
+                )
+            })
+            .when(review, |card| {
+                card.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .child(action)
+                        .child(surface::outlined_button(
+                            Button::new(format!("catalog-review-{}", p.id))
+                                .label(text(cx, "View providers", "查看提供商"))
+                                .accessibility_label(format!("{action} · {}", p.name))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.choose_site(&p.id, window, cx)
                                 })),
                             self.operation.busy,
                             false,
                             cx,
-                        ),
-                    ),
+                        )),
                 )
             })
     }

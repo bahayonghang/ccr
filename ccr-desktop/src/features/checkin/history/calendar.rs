@@ -238,13 +238,80 @@ impl CheckinView {
             .filter(|d| d.date.year() == month.year() && d.date.month() == month.month())
             .collect();
         let checked = days.iter().filter(|d| d.checked).count();
+        let rate = if days.is_empty() {
+            0.0
+        } else {
+            checked as f64 / days.len() as f64 * 100.0
+        };
         let summary = format!(
             "{}: {checked} · {}: {}",
             text(cx, "Checked days", "签到天数"),
             text(cx, "Current streak", "当前连续签到"),
             history.current_streak
         );
-        panel = panel.child(note("checkin-calendar-summary", summary));
+        let streak_strip = {
+            let layers = theme::layers(cx);
+            let mode = cx.theme().mode;
+            let mut strip = div()
+                .id("checkin-streak-stats")
+                .test_support()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.));
+            for (label, value, ink) in [
+                (
+                    text(cx, "Current streak", "当前连续"),
+                    format!("{}", history.current_streak),
+                    theme::tone_colors(theme::Tone::Success, mode).ink,
+                ),
+                (
+                    text(cx, "Longest streak", "最长连续"),
+                    format!("{}", history.longest_streak),
+                    cx.theme().primary,
+                ),
+                (
+                    text(cx, "Total days", "总签到天数"),
+                    format!("{}", history.total_checked_days),
+                    cx.theme().foreground,
+                ),
+                (
+                    text(cx, "Month rate", "本月签到率"),
+                    format!("{rate:.1}%"),
+                    theme::tone_colors(theme::Tone::Info, mode).ink,
+                ),
+            ] {
+                strip = strip.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(88.))
+                        .flex()
+                        .flex_col()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(theme::INPUT_RADIUS))
+                        .bg(layers.well.color())
+                        .border_1()
+                        .border_color(layers.divider.color())
+                        .child(
+                            div()
+                                .text_size(theme::text_size(theme::META_SIZE))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .font_features(theme::tabular_figures())
+                                .text_color(ink)
+                                .child(value),
+                        ),
+                );
+            }
+            strip
+        };
+        panel = panel
+            .child(note("checkin-calendar-summary", summary))
+            .child(streak_strip);
         let offset = month.weekday().num_days_from_monday() as usize;
         let mut headings = div().flex().gap(px(4.));
         for (en, zh) in [
@@ -522,50 +589,44 @@ fn unit_chart(
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), v| {
             (min.min(v), max.max(v))
         });
-    let mut plot = div()
-        .flex()
-        .items_end()
-        .w_full()
-        .h(px(48.))
-        .bg(cx.theme().secondary);
-    for day in days {
-        let mut col = div().flex_1().min_w_0().h_full().relative();
-        if let Some(v) = value(day) {
-            let position = if min == max {
-                0.5
-            } else {
-                let scale = min.abs().max(max.abs());
-                ((v / scale - min / scale) / (max / scale - min / scale)).clamp(0., 1.)
-            };
-            let color = if matches!(metric, Metric::Reward)
+    let points: Vec<surface::PlotPoint> = days
+        .iter()
+        .map(|day| {
+            let dot_color = if matches!(metric, Metric::Reward)
                 || matches!(day.balance, DayBalance::Measured(_))
             {
                 cx.theme().primary
             } else {
                 cx.theme().muted_foreground
             };
-            col = col.child(
-                div()
-                    .id(format!("checkin-{}-point-{unit}-{}", metric.id(), day.date))
-                    .test_support()
-                    .aria_label(day_text(day, cx))
-                    .absolute()
-                    .bottom(px((position * 43.) as f32))
-                    .left_0()
-                    .w_full()
-                    .h(px(4.))
-                    .bg(color),
-            );
-        }
-        plot = plot.child(col);
-    }
+            surface::PlotPoint {
+                id: format!("checkin-{}-point-{unit}-{}", metric.id(), day.date),
+                date_label: day.date.format("%m-%d").to_string(),
+                tooltip: day_text(day, cx),
+                value: value(day),
+                dot_color,
+            }
+        })
+        .collect();
+    let heading = format!("{label} · {unit} · {min} – {max}");
+    let chart = surface::line_chart(
+        format!("checkin-{}-chart-{unit}", metric.id()),
+        heading.clone(),
+        points,
+        64.,
+        cx.theme().primary,
+        cx,
+    );
     div()
         .flex()
         .flex_col()
+        .gap(px(2.))
         .child(
             div()
+                .text_size(theme::text_size(theme::META_SIZE))
+                .text_color(cx.theme().muted_foreground)
                 .text_right()
-                .child(format!("{label} · {unit} · {min} – {max}")),
+                .child(heading),
         )
-        .child(plot)
+        .child(chart)
 }

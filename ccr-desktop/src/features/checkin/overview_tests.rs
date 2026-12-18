@@ -437,3 +437,35 @@ fn overview_filters_daily_details_and_returns_by_id_without_changing_batch_scope
     assert_eq!(std::fs::read(db_path).unwrap(), before);
     assert!(!root.path().join("checkin-crypto").exists());
 }
+
+#[gpui_kit::test]
+fn overview_trend_window_and_detail_streak_strip_render(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let owner = RuntimeOwner::new().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1440., 900.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("overview-trend-window-30").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("overview-trend-window-7", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("overview-trend-window-14").is_some());
+        w.click("overview-trend-window-30", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    super::history_tests::click_control(cx, h, "overview-open-measured");
+    wait(cx, h, |w| w.try_find("checkin-streak-stats").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(w.try_find("checkin-calendar-summary").is_some());
+        assert!(w.try_find("checkin-streak-stats").is_some());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
