@@ -6,6 +6,26 @@ use crate::runtime::checkin::{
 };
 use gpui_kit::component::input::Input;
 
+fn cdk_field_key(cdk_type: &str) -> Option<&'static str> {
+    match cdk_type {
+        "runawaytime" => Some("fuli_cookies"),
+        "b4u" => Some("b4u_cdk_cookies"),
+        "x666" => Some("x666_access_token"),
+        _ => None,
+    }
+}
+
+fn format_cdk_patch_input(cdk_type: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('{') {
+        return raw.to_owned();
+    }
+    match cdk_field_key(cdk_type) {
+        Some(key) => serde_json::json!({ key: trimmed }).to_string(),
+        None => raw.to_owned(),
+    }
+}
+
 pub(super) struct CdkDraft {
     target: crate::runtime::checkin::EnrollmentTarget,
     account: CredentialTarget,
@@ -366,6 +386,7 @@ impl CheckinView {
         }) && let Some(config) = config
         {
             let accepts_code = config.topup_path.is_some();
+            let cdk_type = config.cdk_type.clone();
             let source = config.cdk_source_url;
             let target = draft.target.clone();
             let save_target = target.clone();
@@ -403,13 +424,16 @@ impl CheckinView {
                         cx,
                     );
                 }));
+            let save_cdk_type = cdk_type.clone();
             let save = Button::new("checkin-cdk-save")
                 .label(text(cx, "Save CDK credentials", "保存 CDK 凭据"))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    let formatted =
+                        format_cdk_patch_input(&save_cdk_type, patch.read(cx).value().as_str());
                     let command = ExtendedCommand::CdkCredentials {
                         target: save_target.clone(),
                         account: save_account.clone(),
-                        patch: patch.read(cx).value().to_string().into(),
+                        patch: formatted.into(),
                     };
                     let message = text(
                         cx,
@@ -429,28 +453,50 @@ impl CheckinView {
                 "Recharge code (leave blank to use the external reward service)",
                 "充值码（留空将使用独立奖励服务）",
             );
-            let patch_label = text(
-                cx,
-                "CDK credential patch (JSON). Supported fields: fuli_cookies, b4u_cdk_cookies, x666_access_token. Omitted fields retain saved values.",
-                "CDK 凭据补丁（JSON）。支持 fuli_cookies、b4u_cdk_cookies、x666_access_token，省略字段保留已有值。",
-            );
+            let patch_label = match cdk_type.as_str() {
+                "runawaytime" => text(
+                    cx,
+                    "Fuli CDK cookies (paste raw cookie string or JSON patch)",
+                    "Fuli CDK Cookies（可直接粘贴 Cookie 串或 JSON 补丁）",
+                ),
+                "b4u" => text(
+                    cx,
+                    "B4U CDK cookies (paste raw cookie string or JSON patch)",
+                    "B4U CDK Cookies（可直接粘贴 Cookie 串或 JSON 补丁）",
+                ),
+                "x666" => text(
+                    cx,
+                    "X666 access token (paste raw token or JSON patch)",
+                    "X666 访问令牌（可直接粘贴令牌或 JSON 补丁）",
+                ),
+                _ => text(
+                    cx,
+                    "CDK credential patch (JSON). Supported fields: fuli_cookies, b4u_cdk_cookies, x666_access_token. Omitted fields retain saved values.",
+                    "CDK 凭据补丁（JSON）。支持 fuli_cookies、b4u_cdk_cookies、x666_access_token，省略字段保留已有值。",
+                ),
+            };
+            let mut cdk_card = surface::surface_card(cx)
+                .p(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(theme::CONTROL_GAP));
             if accepts_code {
-                panel = panel.child(code_label).child(
+                cdk_card = cdk_card.child(code_label).child(
                     Input::new(&draft.code)
                         .id("checkin-cdk-code")
                         .aria_label(code_label),
                 );
             } else {
-                panel = panel.child(text(
+                cdk_card = cdk_card.child(text(
                     cx,
                     "Direct rewards only. This site cannot redeem a code.",
                     "该站点仅支持直接领取奖励，不支持输入兑换码。",
                 ));
             }
-            panel = panel
+            cdk_card = cdk_card
                 .child(self.origin_control(
                     "recharge",
-                    semantics::button(recharge, self.operation.busy, false, cx),
+                    surface::outlined_button(recharge, self.operation.busy, false, cx),
                 ))
                 .child(patch_label)
                 .child(
@@ -460,8 +506,9 @@ impl CheckinView {
                 )
                 .child(self.origin_control(
                     "save-cdk",
-                    semantics::button(save, self.operation.busy, false, cx),
+                    surface::outlined_button(save, self.operation.busy, false, cx),
                 ));
+            panel = panel.child(cdk_card);
         }
         if let Some(ExtendedReport::Inspection(report)) = self.operation.extended.as_deref()
             && matches!(report.as_ref(), InspectionReport::Connection { account: saved, .. } if saved.id == account.id)
@@ -489,5 +536,32 @@ impl CheckinView {
             panel = panel.child(operations::feedback("checkin-cdk-saved", message, true));
         }
         panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cdk_patch_wraps_plain_text_and_preserves_json() {
+        assert_eq!(
+            format_cdk_patch_input("runawaytime", "session=abc"),
+            r#"{"fuli_cookies":"session=abc"}"#
+        );
+        assert_eq!(
+            format_cdk_patch_input("b4u", "  sid=123  "),
+            r#"{"b4u_cdk_cookies":"sid=123"}"#
+        );
+        assert_eq!(
+            format_cdk_patch_input("x666", "jwt-token"),
+            r#"{"x666_access_token":"jwt-token"}"#
+        );
+        assert_eq!(
+            format_cdk_patch_input("x666", r#"{"x666_access_token":"raw"}"#),
+            r#"{"x666_access_token":"raw"}"#
+        );
+        assert_eq!(format_cdk_patch_input("runawaytime", "   "), "   ");
+        assert_eq!(format_cdk_patch_input("unknown", "plain"), "plain");
     }
 }

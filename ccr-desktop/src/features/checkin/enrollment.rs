@@ -4,10 +4,14 @@ use crate::runtime::checkin::{
     AccountIdentity, Enrollment, EnrollmentTarget, Operation, OperationError, Outcome,
 };
 use crate::runtime::checkin::{JobAction, JobItem, JobScope, JobStatus};
+use crate::shell::badge;
+use crate::theme::Tone;
 use ccr_checkin::record_manager::AccountDay;
 use ccr_db::models::checkin::CheckinStatus;
 use ccr_db::models::checkin::CreateAccountRequest;
 use gpui_kit::Focusable;
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::prelude::FluentBuilder;
 use operations::{EditorKind, feedback, warning};
 
 pub(super) enum Step {
@@ -468,7 +472,11 @@ impl CheckinView {
         locked: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
-        let mut body = div().flex().flex_col().gap(px(theme::CONTROL_GAP));
+        let mut body = surface::surface_card(cx)
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP));
         let mut actions = div().flex().flex_wrap().gap(px(theme::CONTROL_GAP));
         let token = self.editor.as_ref().is_some_and(|e| e.token);
         let token_available = target.enabled && target.token_supported;
@@ -549,8 +557,8 @@ impl CheckinView {
                         }
                         OperationError::Invalid => text(
                             cx,
-                            "Enter the required fields. Use a session value or a JSON object of cookie strings. The optional API user must not contain spaces.",
-                            "请填写账户名称和 Session 值，或使用字符串键值对的 Cookie JSON。可选的 API 用户标识不能含空格。",
+                            "Enter the required fields. Use a session value, Cookie header/string, or JSON object of cookie strings. The optional API user must not contain spaces.",
+                            "请填写账户名称和 Session 值、Cookie 串/请求头，或字符串键值对的 Cookie JSON。可选的 API 用户标识不能含空格。",
                         ),
                         OperationError::Credentials => text(
                             cx,
@@ -588,6 +596,71 @@ impl CheckinView {
                             cx,
                         ));
                     }
+                }
+                if !token {
+                    let oauth = self
+                        .data()
+                        .and_then(|d| d.providers.iter().find(|p| p.id == target.id))
+                        .and_then(|p| p.builtin_id.as_deref())
+                        .and_then(ccr_checkin::builtin_providers::get_builtin_provider_by_id)
+                        .and_then(|p| p.oauth_config);
+                    let has_github = oauth.as_ref().is_some_and(|o| {
+                        o.github_client_id.as_deref().is_some_and(|s| !s.is_empty())
+                    });
+                    let has_linuxdo = oauth.as_ref().is_some_and(|o| {
+                        o.linuxdo_client_id
+                            .as_deref()
+                            .is_some_and(|s| !s.is_empty())
+                    });
+                    let layers = theme::layers(cx);
+                    let open_target = target.clone();
+                    let guide = div()
+                        .id("enroll-browser-guide")
+                        .test_support()
+                        .rounded(px(theme::INPUT_RADIUS))
+                        .bg(layers.well.color())
+                        .border_1()
+                        .border_color(layers.divider.color())
+                        .px(px(10.))
+                        .py(px(6.))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(theme::text_size(theme::META_SIZE))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(text(
+                                    cx,
+                                    "Sign in via your system browser (including site OAuth if offered), then paste the Cookie string or JSON above. No automatic OAuth callback.",
+                                    "在系统浏览器中登录（支持该站自带 OAuth），再将 Cookie 串或 JSON 粘贴到上方。不会自动回调或读取浏览器 Cookie。",
+                                ))
+                                .when(has_github, |d| {
+                                    d.child(badge::tag("enroll-oauth-github", "GitHub", Tone::Neutral, cx))
+                                })
+                                .when(has_linuxdo, |d| {
+                                    d.child(badge::tag("enroll-oauth-linuxdo", "LinuxDO", Tone::Neutral, cx))
+                                }),
+                        )
+                        .child(surface::outlined_button(
+                            Button::new("enroll-open-site")
+                                .label(text(cx, "Open login page", "打开登录页"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_site_in_browser(open_target.clone(), cx);
+                                })),
+                            locked || !target.available() || !target.enabled,
+                            false,
+                            cx,
+                        ));
+                    body = body.child(guide);
                 }
                 if target.enabled && target.capabilities.identity.available() {
                     actions = actions.child(semantics::button(

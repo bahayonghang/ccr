@@ -61,6 +61,38 @@ impl Services {
         self
     }
 
+    pub fn checkin_open_site(
+        &self,
+        key: RequestKey,
+        site: EnrollmentTarget,
+    ) -> Result<TaskSubscription<(), OperationError>, AdmissionError> {
+        let local = EnvironmentPolicy::Independent
+            .admit(&key.environment)
+            .is_ok();
+        let source = self.source.clone();
+        let owner = self.checkin_operations.clone();
+        self.executor.read(key, move |cancel, _| {
+            if !local || source.is_benchmark() || !site.available() || !site.enabled {
+                return Err(OperationError::ProviderUnavailable);
+            }
+            if cancel.is_cancelled() {
+                return Err(OperationError::Interrupted);
+            }
+            let path = database_path(&source)?.ok_or(OperationError::TargetsChanged)?;
+            let conn = open_reader(&path)?;
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|_| OperationError::Storage)?;
+            checkin_repo::get_provider_by_id(&tx, &site.id)
+                .map_err(|_| OperationError::Storage)?
+                .filter(|p| EnrollmentTarget::capture(p) == site)
+                .ok_or(OperationError::TargetsChanged)?;
+            drop(tx);
+            let origin = site.origin.as_deref().ok_or(OperationError::Invalid)?;
+            open_browser(&owner, &source, origin)
+        })
+    }
+
     pub fn checkin_human_review(
         &self,
         key: RequestKey,

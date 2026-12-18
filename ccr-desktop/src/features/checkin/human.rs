@@ -99,6 +99,45 @@ impl CheckinView {
         .into_any_element()
     }
 
+    pub(super) fn open_site_in_browser(&mut self, site: EnrollmentTarget, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let request = self.generation;
+        let key = RequestKey {
+            environment: EnvironmentId::Local("application".into()),
+            platform: Platform::Claude,
+            generation: request,
+            request_id: request,
+        };
+        match self.services.checkin_open_site(key, site) {
+            Ok(mut subscription) => {
+                self.admission_error = None;
+                cx.spawn(async move |weak, cx| {
+                    while let Some(event) = subscription.next().await {
+                        if let TaskEvent::Terminal(result) = event {
+                            let _ = weak.update(cx, |this, cx| {
+                                match result.as_ref() {
+                                    Completion::Success(()) => (),
+                                    Completion::Failed(error)
+                                    | Completion::CleanupFailed(error) => {
+                                        this.admission_error = Some(*error);
+                                    }
+                                    _ => this.admission_error = Some(OperationError::Interrupted),
+                                }
+                                cx.notify();
+                            });
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(_) => {
+                self.admission_error = Some(OperationError::Interrupted);
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn begin_human(
         &mut self,
         site: EnrollmentTarget,
