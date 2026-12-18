@@ -378,11 +378,17 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
   Today 有实测值，Expired 失败，Disabled 没有进入该批。30 秒内再次手动刷新 Ready 仍会跳过，满 30 秒后才会新增一次 GET。
 - 搜索 Ready 后点「一键签到」，确认仍列出四个启用账户和各自的提供商。确认后切到其他页面再返回，
   核对 Ready 成功、Today 今日已签到、Expired 凭据错误、Paused provider 因提供商停用而跳过。
+  夹具按 `(提供商前缀, 用户 ID)` 记住本次运行期已签到的账户（`Today` 初始已签到）；Ready 签到成功后，
+  后续 `GET /demo/api/user/self` 返回 `check_in_today: true`，重复 `POST /demo/api/user/checkin`
+  返回 `{"success": false, "message": "Already checked in today"}`，不会再次成功。
   若 Ready 和 Today 的余额都在 30 秒内刷新过，本批分别记录 2、1、1、0 次请求。缺少近期采样时，Ready 和 Today 各多一次余额 GET。Expired 预查收到 401 后停止。需要观察忙碌状态时，用 `--delay-ms 1000` 启动脚本。
 - 清除搜索，选择 Disabled 与 Expired，确认「签到所选」只含两者。Disabled 跳过且没有请求。
-  从 Expired 的结果项编辑凭据，取消或保存后回到该项。提供商始终对这个合成 ID 返回 401。
+  从 Expired 的结果项编辑凭据，取消或保存后回到该项。初始导出的 `session=synthetic-103` 以及其他无效或错配凭据仍返回 401；
+  将 Expired（`api_user = 103`）的 Session 替换为启动终端 stderr 提示的受控合成值 `synthetic-103-repaired` 后，
+  仅重试 Expired 即可完成 `GET`→`POST`→`GET` 签到并转为当日已签，随后再次签到不再重复 `POST`。
 - 进入、重读、筛选与取消确认不会在服务端增加请求。余额按保存的币种、时间和账户重读；
-  每轮请求编号会打印在服务终端，失败后已有快照及上次成功时间保留。
+  每轮请求编号以 `{序号} {方法} {账户名} {状态码}` 打印在服务终端 stdout，失败后已有快照及上次成功时间保留。
+  夹具测试仅覆盖本地回环与隔离数据库，不替代真实站点或原生窗口验收。
 
 开发入口需要 Cargo feature `native-checkin-fixture`、开关 `--fixture-checkin-loopback`、
 同目录的 `profiles.toml` 与 `config.toml`，以及内容为 `ccr-gpui-checkin-fixture-v1`
