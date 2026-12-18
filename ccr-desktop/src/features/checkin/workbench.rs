@@ -310,35 +310,12 @@ impl CheckinView {
         ) && !self.enrolling()
             && self.human.is_none()
             && self.schedule_draft.is_none();
-        let header = div()
+        let right_actions = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .justify_between()
             .gap(px(theme::CONTROL_GAP))
-            .child(
-                div()
-                    .id("checkin-scope")
-                    .test_support()
-                    .role(gpui_kit::Role::Group)
-                    .aria_label(scope)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(theme::CONTROL_GAP))
-                    .child(
-                        div()
-                            .id("checkin-heading")
-                            .test_support()
-                            .role(gpui_kit::Role::Heading)
-                            .aria_level(1)
-                            .text_size(theme::text_size(theme::TITLE_SIZE))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(text(cx, "Check-ins", "签到管理")),
-                    )
-                    .child(div().text_color(cx.theme().muted_foreground).child(scope)),
-            )
-            .child(semantics::ghost_button(
+            .child(surface::outlined_button(
                 Button::new("checkin-read")
                     .label(if self.busy {
                         text(cx, "Reading…", "读取中…")
@@ -354,8 +331,42 @@ impl CheckinView {
             ))
             .when(
                 show_jobs && !self.first_checkin_available() && self.extended.is_none(),
-                |header| header.children(self.header_job_actions(cx)),
+                |actions| actions.children(self.header_job_actions(cx)),
             );
+        let header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(theme::CONTROL_GAP + 4.))
+            .child(
+                div()
+                    .id("checkin-scope")
+                    .test_support()
+                    .role(gpui_kit::Role::Group)
+                    .aria_label(scope)
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(
+                        div()
+                            .id("checkin-heading")
+                            .test_support()
+                            .role(gpui_kit::Role::Heading)
+                            .aria_level(1)
+                            .text_size(theme::text_size(theme::TITLE_SIZE))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(text(cx, "Check-ins", "签到管理")),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::text_size(theme::META_SIZE))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(scope),
+                    ),
+            )
+            .child(right_actions);
         let mut body = div()
             .flex()
             .flex_col()
@@ -582,7 +593,7 @@ impl CheckinView {
                     .flex_wrap()
                     .gap(px(theme::CONTROL_GAP))
                     .child(self.add_button(false, cx))
-                    .child(semantics::ghost_button(
+                    .child(surface::outlined_button(
                         Button::new("checkin-tools-open")
                             .label(text(cx, "Account tools", "账户工具"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -594,7 +605,6 @@ impl CheckinView {
                         cx,
                     )),
             );
-        panel = panel.child(toolbar).children(self.selection_actions(cx));
         let all = badge::filter_chip(
             Button::new("checkin-provider-filter-all")
                 .label(text(cx, "All providers", "全部提供商"))
@@ -631,9 +641,18 @@ impl CheckinView {
                 ));
             }
         }
-        panel = panel
+        let controls_card = surface::surface_card(cx)
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(6.))
+            .child(toolbar)
             .child(filters.child(self.filters_toggle(cx)))
             .children(self.account_filters(cx));
+        panel = panel
+            .child(controls_card)
+            .children(self.selection_actions(cx));
         let rows = self.visible_accounts();
         if rows.is_empty() {
             let clear = semantics::ghost_button(
@@ -718,17 +737,16 @@ impl CheckinView {
                 "凭据已遮蔽，查看详情不会联系提供商。",
             );
             let label = format!("{} {} {privacy}", identity.join(" "), balance.join(" "));
-            let detail = div()
+            let detail = surface::surface_card(cx)
                 .id("checkin-detail")
                 .test_support()
                 .aria_label(SharedString::from(label))
                 .flex()
                 .flex_col()
                 .w_full()
-                .min_w_0()
-                .p(px(12.))
-                .gap(px(theme::CONTROL_GAP))
-                .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(6.))
                 .font_features(theme::tabular_figures())
                 .child(badge::section_heading(
                     text(cx, "Connection and credentials", "连接与凭据"),

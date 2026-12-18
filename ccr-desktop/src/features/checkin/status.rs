@@ -31,6 +31,20 @@ pub(super) fn icon(day: AccountDay) -> IconName {
     }
 }
 
+pub(super) fn tone(day: AccountDay) -> theme::Tone {
+    match day {
+        AccountDay::Completed => theme::Tone::Success,
+        AccountDay::Failed | AccountDay::Credentials => theme::Tone::Danger,
+        AccountDay::Temporary | AccountDay::Verification | AccountDay::PendingConfirmation => {
+            theme::Tone::Warning
+        }
+        AccountDay::NoRecord | AccountDay::Unknown => theme::Tone::Info,
+        AccountDay::Skipped | AccountDay::Unsupported | AccountDay::Disabled => {
+            theme::Tone::Neutral
+        }
+    }
+}
+
 pub(super) fn advice(code: Option<&str>, cx: &App) -> Option<&'static str> {
     Some(match code? {
         "attempt_changed" => text(

@@ -3,6 +3,8 @@ use crate::runtime::checkin::{
     AccountJob, BalanceRefresh, JobAction, JobCounts, JobItem, JobReport, JobScope, JobStatus,
     Operation, OperationError,
 };
+use crate::shell::badge;
+use crate::theme::Tone;
 use ccr_checkin::record_manager::AccountDay;
 use ccr_checkin::services::checkin_service::redact_provider_feedback;
 use ccr_db::models::checkin::CheckinStatus;
@@ -101,7 +103,7 @@ impl CheckinView {
                 .is_some_and(|editor| editor.blocks_jobs())
             || !scope.can_start(action, self.rows());
         let source = key.to_owned();
-        let mut button = Button::new(key.to_owned())
+        let button = Button::new(key.to_owned())
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 let Some(data) = this.data() else { return };
@@ -131,13 +133,12 @@ impl CheckinView {
                 );
                 this.confirm_entry(Operation::Job(job), notice, &source, cx);
             }));
-        if primary && !blocked {
-            button = button.primary();
+        let styled = if primary && !blocked {
+            semantics::button(button.primary(), blocked, false, cx)
         } else {
-            button = button.ghost();
-        }
-        self.origin_control(key, semantics::button(button, blocked, false, cx))
-            .into_any_element()
+            surface::outlined_button(button, blocked, false, cx)
+        };
+        self.origin_control(key, styled).into_any_element()
     }
 
     pub(super) fn header_job_actions(
@@ -508,24 +509,53 @@ impl CheckinView {
         } else {
             IconName::Check
         };
-        let mut header = div()
+        let mut chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.));
+        if report.action == JobAction::Balance {
+            for (key, n, en, zh, tone) in [
+                ("ok", counts.success, "updated", "已更新", Tone::Success),
+                ("fail", counts.failed, "failed", "失败", Tone::Danger),
+                ("recent", counts.recent, "recent", "近期已刷", Tone::Info),
+            ] {
+                if n > 0 {
+                    chips = chips.child(badge::tag(
+                        SharedString::from(format!("checkin-job-chip-{key}")),
+                        format!("{n} {}", text(cx, en, zh)),
+                        tone,
+                        cx,
+                    ));
+                }
+            }
+        } else {
+            for (key, n, en, zh, tone) in [
+                ("ok", counts.success, "success", "成功", Tone::Success),
+                ("already", counts.already, "already", "已签到", Tone::Info),
+                ("pending", counts.pending, "to verify", "待确认", Tone::Warning),
+                ("fail", counts.failed, "failed", "失败", Tone::Danger),
+                ("skip", counts.disabled + counts.not_run, "skipped", "跳过", Tone::Neutral),
+            ] {
+                if n > 0 {
+                    chips = chips.child(badge::tag(
+                        SharedString::from(format!("checkin-job-chip-{key}")),
+                        format!("{n} {}", text(cx, en, zh)),
+                        tone,
+                        cx,
+                    ));
+                }
+            }
+        }
+        let mut header_actions = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(theme::CONTROL_GAP))
-            .child(Icon::new(icon).size(px(16.)))
-            .child(
-                div()
-                    .id("checkin-job-progress")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(progress.clone())
-                    .child(progress.clone()),
-            )
             .child(
                 self.origin_control(
                     "job-toggle",
-                    semantics::ghost_button(
+                    surface::outlined_button(
                         Button::new("checkin-job-toggle")
                             .label(if self.job_panel.collapsed {
                                 text(cx, "Show results", "展开任务")
@@ -544,7 +574,7 @@ impl CheckinView {
             );
         if running && !report.stopping() {
             let active = Arc::clone(report);
-            header = header.child(semantics::ghost_button(
+            header_actions = header_actions.child(surface::outlined_button(
                 Button::new("checkin-job-stop")
                     .label(text(cx, "Stop remaining", "停止后续任务"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -560,16 +590,70 @@ impl CheckinView {
                 cx,
             ));
         }
-        let mut list = div()
+        let header_tone = if counts.failed > 0 {
+            Tone::Danger
+        } else if counts.pending > 0 {
+            Tone::Warning
+        } else if running {
+            Tone::Info
+        } else if counts.success + counts.already > 0 {
+            Tone::Success
+        } else {
+            Tone::Neutral
+        };
+        let progress_count = format!("{}/{}", counts.completed, report.items.len());
+        let stopping = if running && report.stopping() {
+            text(cx, "Stopping · ", "正在停止 · ")
+        } else {
+            ""
+        };
+        let action_title = if report.action == JobAction::Balance {
+            text(cx, "Balances", "余额刷新")
+        } else {
+            text(cx, "Check-ins", "签到")
+        };
+        let short_progress = format!("{stopping}{action_title} {progress_count}");
+        let header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(theme::CONTROL_GAP))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(
+                        Icon::new(icon)
+                            .size(px(16.))
+                            .text_color(theme::tone_colors(header_tone, cx.theme().mode).ink),
+                    )
+                    .child(
+                        div()
+                            .id("checkin-job-progress")
+                            .test_support()
+                            .role(gpui_kit::Role::Status)
+                            .aria_label(progress.clone())
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(short_progress),
+                    )
+                    .child(chips),
+            )
+            .child(header_actions);
+        let mut list = surface::surface_card(cx)
             .id("checkin-job-results")
             .test_support()
             .role(gpui_kit::Role::Group)
             .aria_label(progress)
-            .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
-            .p(px(12.))
+            .px(px(10.))
+            .py(px(6.))
             .flex()
             .flex_col()
-            .gap(px(theme::CONTROL_GAP))
+            .gap(px(4.))
             .children(self.report_tabs(selected, cx))
             .child(header);
         if self.job_panel.collapsed {
@@ -618,17 +702,55 @@ impl CheckinView {
                 format!("masked-{prefix}-{index}")
             }
         };
+        let tone = if matches!(item.balance, Some(BalanceRefresh::Failed(_))) {
+            Tone::Warning
+        } else {
+            item.checkin_outcome().map(status::tone).unwrap_or(match item.status {
+                JobStatus::Failed => Tone::Danger,
+                JobStatus::Updated => Tone::Success,
+                JobStatus::Queued | JobStatus::Checking | JobStatus::Submitted | JobStatus::Recent => {
+                    Tone::Info
+                }
+                JobStatus::NotRun | JobStatus::Checked(_) => Tone::Neutral,
+            })
+        };
+        let colors = theme::tone_colors(tone, cx.theme().mode);
+        let status_text = receipt_status_label(item, cx);
+        let prefix = format!("{status_text} · ");
+        let visible_line = line.strip_prefix(&prefix).unwrap_or(&line).to_owned();
         let mut row = div()
             .id(control_id("checkin-result"))
             .test_support()
             .role(gpui_kit::Role::Group)
-            .aria_label(line.clone())
+            .aria_label(line)
             .flex()
             .flex_wrap()
             .items_center()
+            .justify_between()
             .gap(px(theme::CONTROL_GAP))
-            .child(Icon::new(icon).size(px(16.)))
-            .child(line);
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(theme::INPUT_RADIUS))
+            .border_1()
+            .border_color(colors.edge)
+            .bg(colors.fill)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(badge::icon_tag(
+                        SharedString::from(format!("checkin-result-tag-{index}")),
+                        icon,
+                        status_text,
+                        tone,
+                        cx,
+                    ))
+                    .child(div().min_w_0().flex_1().child(visible_line)),
+            );
         if !self.operation.busy
             && let Some(account) = self.rows().iter().find(|r| {
                 r.id == target.id
@@ -681,17 +803,24 @@ impl CheckinView {
                         }
                     }
                 }));
-            row = row.child(
-                self.origin_control(&source, semantics::ghost_button(action, false, false, cx)),
-            );
+            let mut row_actions = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(theme::CONTROL_GAP))
+                .child(self.origin_control(
+                    &source,
+                    surface::outlined_button(action, false, false, cx),
+                ));
             if item.recovery.is_some() && item.recovery == account.recovery {
-                row = row.children(self.recovery_action(
+                row_actions = row_actions.children(self.recovery_action(
                     account,
                     "result",
                     &account_control_id(&account.id),
                     cx,
                 ));
             }
+            row = row.child(row_actions);
         } else if !self.operation.busy
             && let Some(focus) = self.receipt_focus(&control_id("checkin-result"))
         {
@@ -706,10 +835,10 @@ impl CheckinView {
     }
 }
 
-fn receipt_label(item: &JobItem, display_id: &str, cx: &App) -> String {
+fn receipt_status_label(item: &JobItem, cx: &App) -> &'static str {
     let code = item.error_code.as_deref().or(item.skip_reason.as_deref());
     let day = item.checkin_outcome();
-    let status = match item.status {
+    match item.status {
         JobStatus::Queued => text(cx, "Queued", "排队中"),
         JobStatus::Checking => text(cx, "Checking", "核对中"),
         JobStatus::Submitted => text(cx, "Submitted · awaiting result", "已提交 · 等待结果"),
@@ -733,7 +862,12 @@ fn receipt_label(item: &JobItem, display_id: &str, cx: &App) -> String {
             "Skipped · refreshed within 30 seconds",
             "跳过 · 30 秒内已刷新",
         ),
-    };
+    }
+}
+
+fn receipt_label(item: &JobItem, display_id: &str, cx: &App) -> String {
+    let code = item.error_code.as_deref().or(item.skip_reason.as_deref());
+    let status = receipt_status_label(item, cx);
     let mut line = format!(
         "{status} · {} · {} ({display_id})",
         item.target.name, item.target.provider

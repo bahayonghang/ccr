@@ -1,5 +1,6 @@
 use super::*;
 use crate::shell::badge;
+use crate::theme::Tone;
 use gpui_kit::component::ActiveTheme;
 
 pub(super) fn amount(value: f64, cx: &App) -> String {
@@ -37,15 +38,14 @@ pub(super) fn summary(
         None => (&data.balances, data.accounts.len()),
     };
     let mut labels = Vec::new();
-    let mut panel = div()
+    let mut panel = surface::surface_card(cx)
         .id("checkin-balance-summary")
         .test_support()
         .flex()
         .flex_col()
-        .gap(px(theme::CONTROL_GAP))
-        .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
-        .rounded(px(theme::INPUT_RADIUS))
-        .p(px(theme::SECTION_GAP));
+        .gap(px(4.))
+        .px(px(12.))
+        .py(px(6.));
     if let Some(d) = dashboard {
         let progress = d.progress(cx);
         let reward = d.reward_line(cx);
@@ -92,12 +92,6 @@ pub(super) fn summary(
             labels.push(empty.into());
             panel = panel.child(empty);
         }
-    } else if !balances.groups.is_empty() {
-        panel = panel.child(badge::section_heading(
-            text(cx, "Saved balances", "已保存余额"),
-            None,
-            cx,
-        ));
     }
     for (currency, group) in &balances.groups {
         let from = group.from.format("%Y-%m-%d %H:%M:%S");
@@ -113,38 +107,31 @@ pub(super) fn summary(
             count,
             text(cx, "accounts", "个账户")
         );
+        let mode = cx.theme().mode;
         let mut metrics = div()
+            .flex_1()
+            .min_w(px(320.))
             .flex()
             .flex_wrap()
-            .gap(px(theme::SECTION_GAP))
-            .items_baseline();
+            .gap(px(theme::CONTROL_GAP))
+            .items_stretch();
         labels.push(format!("{currency} · {coverage}"));
-        for (label, value) in [
-            (text(cx, "Balance", "余额"), group.remaining),
-            (text(cx, "Total quota", "总额度"), group.total),
-            (text(cx, "Used", "已用"), group.used),
+        for (label, value, ink) in [
+            (
+                text(cx, "Balance", "当前余额"),
+                group.remaining,
+                theme::tone_colors(Tone::Success, mode).ink,
+            ),
+            (text(cx, "Total quota", "总额度"), group.total, cx.theme().primary),
+            (
+                text(cx, "Used", "已消耗"),
+                group.used,
+                theme::tone_colors(Tone::Warning, mode).ink,
+            ),
         ] {
             let value = amount(value, cx);
             labels.push(format!("{label} {value}"));
-            metrics = metrics.child(
-                div()
-                    .min_w(px(88.))
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .child(
-                        div()
-                            .text_size(theme::text_size(theme::META_SIZE))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .font_features(theme::tabular_figures())
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(value),
-                    ),
-            );
+            metrics = metrics.child(surface::kpi_tile(label, value, ink, cx));
         }
         panel = panel.child(
             div()
@@ -152,15 +139,25 @@ pub(super) fn summary(
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(theme::CONTROL_GAP))
+                .gap(px(theme::CONTROL_GAP + 4.))
                 .child(
-                    div().flex().flex_col().child(currency.clone()).child(
-                        div()
-                            .text_size(theme::text_size(theme::META_SIZE))
-                            .text_color(cx.theme().muted_foreground)
-                            .font_features(theme::tabular_figures())
-                            .child(coverage),
-                    ),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(badge::tag(
+                            SharedString::from(format!("checkin-currency-{currency}")),
+                            currency.clone(),
+                            Tone::Neutral,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_size(theme::text_size(theme::META_SIZE))
+                                .text_color(cx.theme().muted_foreground)
+                                .font_features(theme::tabular_figures())
+                                .child(coverage),
+                        ),
                 )
                 .child(metrics),
         );

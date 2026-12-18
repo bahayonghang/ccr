@@ -17,6 +17,7 @@ mod recovery;
 mod sampling;
 mod schedule;
 mod status;
+mod surface;
 mod workbench;
 use crate::runtime::checkin::OperationState;
 use account_actions::{CdkDraft, Confirmation};
