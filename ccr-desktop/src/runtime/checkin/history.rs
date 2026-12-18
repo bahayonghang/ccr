@@ -88,6 +88,81 @@ impl HistoryRecord {
     }
 }
 
+const RECORDS_CSV_HEADER: &str =
+    "checked_in_at,account,provider,status,reward,balance_before,balance_after,error_code,reason";
+
+fn csv_status_label(status: AttemptStatus) -> &'static str {
+    match status {
+        AttemptStatus::Success => "success",
+        AttemptStatus::AlreadyCheckedIn => "already_checked_in",
+        AttemptStatus::Skipped => "skipped",
+        AttemptStatus::Failed => "failed",
+        AttemptStatus::Unconfirmed => "unconfirmed",
+    }
+}
+
+fn csv_cell(raw: &str, numeric: bool) -> String {
+    // 非数值列中和表格公式前缀，防止导出 CSV 在电子表格中触发公式注入。
+    let neutralized = if !numeric && raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{raw}")
+    } else {
+        raw.to_owned()
+    };
+    if neutralized.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
+    } else {
+        neutralized
+    }
+}
+
+fn redact_csv_field(raw: &str) -> String {
+    ccr_checkin::access::display_label(&redact_provider_feedback(raw))
+}
+
+/// Format check-in history records as RFC 4180 CSV with secret redaction and
+/// spreadsheet formula-injection neutralization on non-numeric string cells.
+pub fn format_records_csv(rows: &[HistoryRecord]) -> String {
+    let mut out = String::from(RECORDS_CSV_HEADER);
+    out.push('\n');
+    for row in rows {
+        let account = redact_csv_field(row.account.as_deref().unwrap_or(&row.account_id));
+        let provider = row
+            .provider
+            .as_deref()
+            .map(redact_csv_field)
+            .unwrap_or_default();
+        let reward = row
+            .reward
+            .as_deref()
+            .map(redact_csv_field)
+            .unwrap_or_default();
+        let error_code = row
+            .error_code
+            .as_deref()
+            .map(redact_csv_field)
+            .unwrap_or_default();
+        let reason = row
+            .reason
+            .as_deref()
+            .map(redact_csv_field)
+            .unwrap_or_default();
+        let fields = [
+            csv_cell(&row.at, false),
+            csv_cell(&account, false),
+            csv_cell(&provider, false),
+            csv_cell(csv_status_label(row.status), false),
+            csv_cell(&reward, false),
+            csv_cell(row.before.as_deref().unwrap_or(""), true),
+            csv_cell(row.after.as_deref().unwrap_or(""), true),
+            csv_cell(&error_code, false),
+            csv_cell(&reason, false),
+        ];
+        out.push_str(&fields.join(","));
+        out.push('\n');
+    }
+    out
+}
+
 #[derive(Clone, Debug)]
 pub struct RecordPage {
     pub rows: Vec<HistoryRecord>,
@@ -188,5 +263,46 @@ impl Services {
                     .map(HistoryResult::Account),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod csv_tests {
+    use super::*;
+
+    fn sample_row() -> HistoryRecord {
+        HistoryRecord {
+            recorded_at: chrono::Utc::now(),
+            target: None,
+            id: "r1".into(),
+            account_id: "a1".into(),
+            account: Some("alice".into()),
+            provider: Some("Acme, \"Inc\"".into()),
+            status: AttemptStatus::Failed,
+            at: "2026-01-02 03:04:05 +00:00".into(),
+            reason: Some("=CMD|'/C calc'!A0\nline2".into()),
+            error_code: Some("cookie_expired".into()),
+            reward: Some("+1.5".into()),
+            before: Some("-2.5".into()),
+            after: Some("10.0".into()),
+        }
+    }
+
+    #[test]
+    fn formats_csv_with_redaction_quoting_and_formula_neutralization() {
+        let mut row = sample_row();
+        row.account = Some("Desk session=secret-val".into());
+        let csv = format_records_csv(&[row]);
+        assert!(csv.starts_with(RECORDS_CSV_HEADER));
+        assert!(!csv.contains("secret-val"));
+        assert!(csv.contains("\"Acme, \"\"Inc\"\"\""));
+        assert!(csv.contains("'+1.5"));
+        assert!(csv.contains(",-2.5,10.0,"));
+        assert!(csv.contains("\"'=CMD|'/C calc'!A0\nline2\""));
+    }
+
+    #[test]
+    fn empty_rows_emit_header_only() {
+        assert_eq!(format_records_csv(&[]), format!("{RECORDS_CSV_HEADER}\n"));
     }
 }

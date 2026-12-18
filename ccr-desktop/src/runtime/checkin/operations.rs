@@ -356,6 +356,27 @@ impl Storage {
         })
     }
 }
+pub fn checkin_export_records_csv(
+    services: &Services,
+    key: RequestKey,
+    path: PathBuf,
+    csv: String,
+) -> Result<TaskSubscription<(), OperationError>, AdmissionError> {
+    let local = EnvironmentPolicy::Independent
+        .admit(&key.environment)
+        .is_ok();
+    let source = services.source.clone();
+    services.executor.read(key, move |cancel, _| {
+        if !local {
+            return Err(OperationError::Unsupported);
+        }
+        if cancel.is_cancelled() {
+            return Err(OperationError::Interrupted);
+        }
+        transfer::write_csv_export(&source, &path, &csv)
+    })
+}
+
 fn reject_links(path: &Path) -> Result<(), OperationError> {
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {

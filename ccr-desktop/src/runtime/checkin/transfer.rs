@@ -67,6 +67,22 @@ pub(super) fn existing_export_storage(source: &ConfigSource) -> Result<Storage, 
     })
 }
 
+pub(super) fn write_csv_export(
+    source: &ConfigSource,
+    path: &Path,
+    csv: &str,
+) -> Result<(), OperationError> {
+    extended::validate_transfer_path(source, path)?;
+    reject_links(path)?;
+    if path.exists() {
+        return Err(OperationError::ExportDestinationExists);
+    }
+    ccr_core::core::atomic_writer::AtomicWriter::new(path)
+        .secret(true)
+        .write_string(csv)
+        .map_err(|_| OperationError::ExportFailed)
+}
+
 impl Services {
     fn read_transfer<T: Send + Sync + 'static>(
         &self,

@@ -36,6 +36,9 @@ pub(super) struct HistoryUi {
     navigation: Option<Task<()>>,
     navigation_failed: bool,
     reasons: std::collections::HashMap<String, FocusHandle>,
+    export_request: u64,
+    export_task: Option<Task<()>>,
+    export_status: Option<Result<usize, crate::runtime::checkin::OperationError>>,
 }
 
 fn record_search_hint(cx: &App) -> &'static str {
@@ -97,6 +100,9 @@ impl HistoryUi {
             navigation: None,
             navigation_failed: false,
             reasons: Default::default(),
+            export_request: 0,
+            export_task: None,
+            export_status: None,
         }
     }
 
@@ -173,6 +179,7 @@ impl CheckinView {
         self.history.picker = None;
         self.history.filter = RecordQuery::default();
         self.history.invalid_dates = false;
+        self.history.export_status = None;
         for field in [
             &self.history.keyword,
             &self.history.dates[0],

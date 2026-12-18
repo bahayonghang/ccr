@@ -1,10 +1,11 @@
 use super::*;
 use crate::runtime::checkin::{
-    AttemptStatus, HistoryRecord, RECORDS_PER_PAGE, RecordProvider, RecordTarget,
+    AttemptStatus, HistoryRecord, OperationError, RECORDS_PER_PAGE, RecordProvider, RecordTarget,
+    format_records_csv,
 };
 use crate::shell::badge;
 use crate::theme::Tone;
-use gpui_kit::component::{ActiveTheme, IconName};
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,110 @@ fn indexed(index: usize, name: &str) -> String {
 }
 
 impl CheckinView {
+    fn export_records_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.operation.busy || self.history.export_task.is_some() {
+            return;
+        }
+        let rows = self
+            .history
+            .records
+            .as_ref()
+            .filter(|(q, _)| q == &self.history.filter)
+            .and_then(|(_, v)| v.as_ref().ok())
+            .and_then(|v| v.as_ref())
+            .map(|p| p.rows.clone())
+            .unwrap_or_default();
+        if rows.is_empty() {
+            return;
+        }
+        let Some(dir) = self.services.profile_export_directory() else {
+            self.history.export_status = Some(Err(OperationError::PickerUnavailable));
+            cx.notify();
+            return;
+        };
+        let count = rows.len();
+        let csv = format_records_csv(&rows);
+        self.history.export_request += 1;
+        let request = self.history.export_request;
+        self.history.export_status = None;
+        let dialog = cx.prompt_for_new_path(&dir, Some("checkin-records.csv"));
+        self.history.export_task = Some(cx.spawn_in(window, async move |weak, cx| {
+            let selected = dialog.await.ok().and_then(|r| r.ok());
+            let path = match selected {
+                Some(Some(path)) => path,
+                Some(None) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.history.export_request == request {
+                            this.history.export_task = None;
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+                None => {
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.history.export_request == request {
+                            this.history.export_task = None;
+                            this.history.export_status =
+                                Some(Err(OperationError::PickerUnavailable));
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+            let subscription = weak
+                .update(cx, |this, _| {
+                    if this.history.export_request != request {
+                        return None;
+                    }
+                    this.generation += 1;
+                    let key = RequestKey {
+                        environment: EnvironmentId::Local("application".into()),
+                        platform: Platform::Claude,
+                        generation: this.generation,
+                        request_id: this.generation,
+                    };
+                    Some(crate::runtime::checkin::checkin_export_records_csv(
+                        &this.services,
+                        key,
+                        path,
+                        csv,
+                    ))
+                })
+                .ok()
+                .flatten();
+            let outcome = match subscription {
+                Some(Ok(mut sub)) => {
+                    let mut final_res = Err(OperationError::Interrupted);
+                    while let Some(event) = sub.next().await {
+                        if let TaskEvent::Terminal(result) = event {
+                            final_res = match result.as_ref() {
+                                Completion::Success(()) => Ok(count),
+                                Completion::Failed(err) | Completion::CleanupFailed(err) => {
+                                    Err(*err)
+                                }
+                                _ => Err(OperationError::Interrupted),
+                            };
+                            break;
+                        }
+                    }
+                    final_res
+                }
+                Some(Err(_)) => Err(OperationError::Interrupted),
+                None => return,
+            };
+            let _ = weak.update(cx, |this, cx| {
+                if this.history.export_request == request {
+                    this.history.export_task = None;
+                    this.history.export_status = Some(outcome);
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
     pub(in crate::features::checkin) fn records_panel(
         &self,
         wide: bool,
@@ -144,14 +249,33 @@ impl CheckinView {
                 cx,
             ));
         }
-        tools = tools.child(semantics::ghost_button(
-            Button::new("checkin-record-clear")
-                .label(text(cx, "Clear filters", "清除筛选"))
-                .on_click(cx.listener(|this, _, w, cx| this.clear_record_filters(w, cx))),
-            !filter.filtered() && !self.history.invalid_dates,
-            false,
-            cx,
-        ));
+        let has_rows = self
+            .history
+            .records
+            .as_ref()
+            .filter(|(q, _)| q == filter)
+            .and_then(|(_, v)| v.as_ref().ok())
+            .and_then(|v| v.as_ref())
+            .is_some_and(|p| !p.rows.is_empty());
+        let export_disabled =
+            !has_rows || self.operation.busy || self.history.export_task.is_some();
+        tools = tools
+            .child(semantics::ghost_button(
+                Button::new("checkin-record-clear")
+                    .label(text(cx, "Clear filters", "清除筛选"))
+                    .on_click(cx.listener(|this, _, w, cx| this.clear_record_filters(w, cx))),
+                !filter.filtered() && !self.history.invalid_dates,
+                false,
+                cx,
+            ))
+            .child(surface::outlined_button(
+                Button::new("checkin-records-export")
+                    .label(text(cx, "Export CSV", "导出 CSV"))
+                    .on_click(cx.listener(|this, _, w, cx| this.export_records_csv(w, cx))),
+                export_disabled,
+                self.history.export_task.is_some(),
+                cx,
+            ));
         let mut dates = div().flex().flex_wrap().items_center().gap(px(8.));
         for (id, label, input) in [
             (
@@ -245,6 +369,38 @@ impl CheckinView {
             filter_card = filter_card.child(choices);
         }
         panel = panel.child(filter_card);
+        if let Some(result) = self.history.export_status {
+            match result {
+                Ok(count) => {
+                    let message = if is_chinese(cx) {
+                        format!("已导出 {count} 条签到记录到 CSV。")
+                    } else {
+                        format!(
+                            "Exported {count} check-in record{} to CSV.",
+                            if count == 1 { "" } else { "s" }
+                        )
+                    };
+                    panel = panel.child(
+                        div()
+                            .id("checkin-records-exported")
+                            .test_support()
+                            .role(gpui_kit::Role::Status)
+                            .aria_label(message.clone())
+                            .flex()
+                            .items_center()
+                            .gap(px(theme::CONTROL_GAP))
+                            .child(Icon::new(IconName::Info).size(px(theme::NAV_ICON_SIZE)))
+                            .child(div().min_w_0().child(message)),
+                    );
+                }
+                Err(err) => {
+                    panel = panel.child(operations::warning(
+                        "checkin-records-exported",
+                        operations::error(cx, err),
+                    ));
+                }
+            }
+        }
         if self.history.invalid_dates {
             return panel
                 .child(operations::warning(
