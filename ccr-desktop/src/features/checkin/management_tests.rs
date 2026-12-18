@@ -768,3 +768,55 @@ async fn token_account_disables_waf_validation_and_redacts_missing_provider_conf
     .unwrap();
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+async fn account_tools_hides_header_batch_actions_and_blocks_job_button_while_pending(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "UPDATE checkin_providers SET base_url='https://batch-site.example' WHERE id='provider-1'",
+        [],
+    )
+    .unwrap();
+
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open_size(cx, &owner, root.path(), 1280., 1600.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, handle);
+    wait(cx, handle, |w| {
+        w.try_find("checkin-account-0").is_some() && w.try_find("checkin-all").is_some()
+    });
+    cx.update_window(handle, |_, w, cx| {
+        w.click("checkin-tools-open", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-all").is_none());
+        w.click("checkin-select-0", cx);
+        w.render_frame(cx);
+        assert_ne!(w.find("checkin-batch-run").disabled(), Some(true));
+        w.click("checkin-waf-provider-0", cx);
+        w.render_frame(cx);
+        w.click("checkin-waf-delete", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-tools-confirm").is_some());
+        assert!(w.try_find("checkin-all").is_none());
+        // editor.pending 活跃时 render_extended 提前返回确认页，面板内批量按钮不可见也不可触发。
+        assert!(w.try_find("checkin-batch-run").is_none());
+        w.click("checkin-tools-cancel", cx);
+        w.render_frame(cx);
+        assert_ne!(w.find("checkin-batch-run").disabled(), Some(true));
+        w.click("checkin-tools-close", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-all").is_some());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}

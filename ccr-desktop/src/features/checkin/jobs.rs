@@ -95,6 +95,10 @@ impl CheckinView {
             || self.operation.busy
             || self.confirmation.is_some()
             || self.editor.is_some()
+            || self
+                .extended
+                .as_ref()
+                .is_some_and(|editor| editor.blocks_jobs())
             || !scope.can_start(action, self.rows());
         let source = key.to_owned();
         let mut button = Button::new(key.to_owned())

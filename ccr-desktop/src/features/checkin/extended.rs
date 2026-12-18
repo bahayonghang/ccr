@@ -45,6 +45,10 @@ impl ExtendedUi {
             || self.preview.session.is_some()
             || !self.path.read(cx).value().is_empty()
     }
+
+    pub(super) fn blocks_jobs(&self) -> bool {
+        self.pending.is_some() || self.preview.request.is_some()
+    }
 }
 
 impl CheckinView {
