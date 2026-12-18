@@ -544,7 +544,8 @@ impl CheckinView {
                 let request = UpdateAccountRequest {
                     name: optional(0).filter(|name| Some(name) != editor.initial_name.as_ref()),
                     cookies_json: cookies,
-                    api_user: editor.api_user_patch(optional(2)),
+                    api_user: editor
+                        .api_user_patch(optional(2).or_else(|| editor.extracted_api_user(cx))),
                     enabled,
                     extra_config: None,
                 };

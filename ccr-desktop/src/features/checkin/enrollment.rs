@@ -52,7 +52,14 @@ impl Editor {
         }
         let value = |index: usize| self.fields[index].read(cx).value().to_string();
         let name = value(0);
-        let api_user = value(2);
+        let api_user = {
+            let entered = value(2);
+            if entered.is_empty() {
+                self.extracted_api_user(cx).unwrap_or_default()
+            } else {
+                entered
+            }
+        };
         let profile = ccr_checkin::AccountProfile::from_fields(&value(4), &value(5), &value(6))
             .initial_config();
         if self.token {

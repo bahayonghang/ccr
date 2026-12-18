@@ -34,6 +34,20 @@ impl operations::Editor {
         })
     }
 
+    pub(super) fn extracted_api_user(&self, cx: &App) -> Option<String> {
+        if self.token || self.credentials.advanced || !self.fields[2].read(cx).value().is_empty() {
+            return None;
+        }
+        let value = self.fields[3].read(cx).value();
+        let trimmed = value.trim();
+        if !(trimmed.starts_with('{') || trimmed.contains('=')) {
+            return None;
+        }
+        ccr_checkin::credential_parse::parse_credentials_input(trimmed, false)
+            .ok()
+            .and_then(|parsed| parsed.api_user)
+    }
+
     pub(super) fn cookie_patch(
         &self,
         cx: &App,
@@ -67,6 +81,22 @@ impl operations::Editor {
             original.as_str()
         })
         .map_err(|_| crate::runtime::checkin::OperationError::Invalid)?;
+        let trimmed = value.trim();
+        if trimmed.starts_with('{') || trimmed.contains('=') {
+            let parsed = ccr_checkin::credential_parse::parse_credentials_input(trimmed, false)
+                .map_err(|_| crate::runtime::checkin::OperationError::Invalid)?;
+            let original_map = cookies.clone();
+            let map = cookies
+                .as_object_mut()
+                .ok_or(crate::runtime::checkin::OperationError::Invalid)?;
+            for (k, v) in parsed.cookies {
+                map.insert(k, serde_json::Value::String(v));
+            }
+            if matches!(self.kind, operations::EditorKind::Account(_)) && cookies == original_map {
+                return Ok(None);
+            }
+            return Ok(Some(cookies.to_string().into()));
+        }
         if matches!(self.kind, operations::EditorKind::Account(_))
             && cookies.get("session").and_then(serde_json::Value::as_str) == Some(value.as_str())
         {

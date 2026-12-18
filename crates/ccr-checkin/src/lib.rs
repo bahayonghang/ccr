@@ -4,6 +4,7 @@
 
 pub mod access;
 pub mod core;
+pub mod credential_parse;
 pub mod managers;
 pub mod protocol;
 pub mod services;
