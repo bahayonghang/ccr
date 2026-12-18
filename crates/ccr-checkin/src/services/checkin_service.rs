@@ -1813,6 +1813,11 @@ impl CheckinService {
         account_id: &str,
     ) -> Result<WafCookieValidationResult> {
         let (account, provider) = self.request_target(account_id)?;
+        if crate::access::uses_token(&account) {
+            return Err(CheckinServiceError::Provider(
+                "Cached WAF validation requires cookie credentials".into(),
+            ));
+        }
 
         if !provider.enabled
             || !crate::protocol::ProviderCapabilities::inspect(&provider)

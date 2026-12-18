@@ -694,3 +694,77 @@ async fn provider_detail_reads_cf_cache_for_its_own_provider(cx: &mut TestAppCon
     .unwrap();
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+async fn token_account_disables_waf_validation_and_redacts_missing_provider_confirm(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "UPDATE checkin_providers SET base_url='https://token-site.example' WHERE id='provider-1'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE checkin_accounts SET cookies_json_encrypted='!new-api-pat-v1:sealed' WHERE id='measured'",
+        [],
+    )
+    .unwrap();
+    db.execute("PRAGMA foreign_keys = OFF", []).unwrap();
+    db.execute(
+        "UPDATE checkin_accounts SET provider_id='cf_clearance=legacy-site-value', cookies_json_encrypted='!new-api-pat-v1:sealed' WHERE id='unmeasured'",
+        [],
+    )
+    .unwrap();
+
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open(cx, &owner, root.path());
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, handle);
+    wait(cx, handle, |w| w.try_find("checkin-account-1").is_some());
+    cx.update_window(handle, |_, w, cx| {
+        let orphan_row = if w
+            .find("checkin-account-0")
+            .label()
+            .is_some_and(|l| l.contains("Unmeasured account"))
+        {
+            "checkin-account-0"
+        } else {
+            "checkin-account-1"
+        };
+        w.click("checkin-tools-open", cx);
+        w.render_frame(cx);
+        let token_select = if w
+            .find("checkin-select-0")
+            .label()
+            .is_some_and(|l| l.contains("Desk account"))
+        {
+            "checkin-select-0"
+        } else {
+            "checkin-select-1"
+        };
+        w.click(token_select, cx);
+        w.render_frame(cx);
+        assert_ne!(w.find("checkin-test-connection").disabled(), Some(true));
+        assert_eq!(w.find("checkin-validate-waf").disabled(), Some(true));
+        w.click("checkin-tools-close", cx);
+        w.render_frame(cx);
+        w.click(orphan_row, cx);
+        w.render_frame(cx);
+        w.click("checkin-forget-token", cx);
+        w.render_frame(cx);
+        let visible = labels(w);
+        assert!(visible.contains("Unmeasured account"), "{visible}");
+        assert!(!visible.contains("legacy-site-value"), "{visible}");
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}

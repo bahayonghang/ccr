@@ -97,9 +97,11 @@ impl CheckinView {
             .and_then(|data| data.providers.iter().find(|p| p.id == row.provider_id))
             .map(|p| p.address_label(cx))
             .unwrap_or_else(|| {
-                row.provider_name
-                    .clone()
-                    .unwrap_or_else(|| row.provider_id.clone())
+                row.provider_name.clone().unwrap_or_else(|| {
+                    ccr_checkin::services::checkin_service::redact_provider_feedback(
+                        &row.provider_id,
+                    )
+                })
             });
         let target = format!("{} · {site} · {message}", row.name);
         self.confirm_entry(operation, target, source, cx);
@@ -243,6 +245,9 @@ impl CheckinView {
     ) -> impl IntoElement + use<> {
         let target = self.data().and_then(|data| {
             let row = data.accounts.iter().find(|r| r.id == account)?;
+            if waf && row.version.uses_token {
+                return None;
+            }
             data.providers
                 .iter()
                 .find(|p| p.id == row.provider_id)

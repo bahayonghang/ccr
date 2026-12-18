@@ -3153,3 +3153,31 @@ async fn writer_wait_rechecks_the_day_and_the_device_key_before_post() {
         assert!(client.get_all_records(None).unwrap().records.is_empty());
     }
 }
+
+#[tokio::test]
+async fn validate_cached_waf_access_rejects_personal_token_accounts() {
+    let site = Site::new().await;
+    let (client, account_id) = token_client(&site);
+    let now = chrono::Utc::now();
+    checkin_repo::upsert_waf_cookies(
+        &site.connection(),
+        &CheckinService::cf_cache_key(&site.provider.id),
+        r#"{"cf_clearance":"cached"}"#,
+        now,
+        now + ChronoDuration::hours(1),
+    )
+    .unwrap();
+
+    let result = tokio::select! {
+        _ = site.listener.accept() => panic!("token account must not contact provider"),
+        result = client.validate_cached_waf_access(&account_id) => result,
+    };
+    assert!(
+        matches!(result, Err(CheckinServiceError::Provider(_))),
+        "expected Provider error for personal token account, got {result:?}"
+    );
+    assert!(
+        !matches!(result, Err(CheckinServiceError::Crypto(_))),
+        "must not surface misleading Crypto error"
+    );
+}
