@@ -886,14 +886,44 @@ pub fn content_padding(viewport_width: Pixels) -> f32 {
     }
 }
 
-/// Start-side top corner of the content `sheet`; the window itself is the frame.
-pub const SHEET_RADIUS: f32 = 8.;
-/// 1px `sheet-edge` on the top and start side of the content sheet.
+/// 1px `sheet-edge` on the top of the shell surface and between sidebar and workspace.
 pub const SHEET_EDGE: f32 = 1.;
-/// Background corner of a full-bleed reading panel touching the sheet's
-/// rounded corner: GPUI clips children with a rectangular mask, so the child
-/// repeats the inner radius itself.
-pub const SHEET_CONTENT_RADIUS: f32 = SHEET_RADIUS - SHEET_EDGE;
+
+/// Translucent dimming veil behind workspace-scoped setup modals (e.g. check-in
+/// provider/account configuration), keeping the underlying page recognizable
+/// without altering the opaque full-window `layers.scrim` / `cx.theme().overlay`.
+pub fn modal_backdrop(cx: &App) -> Hsla {
+    match color_scheme(cx) {
+        ColorScheme::Oled => Tint::new(0x000000, 0.65).color(),
+        ColorScheme::Dark => Tint::new(0x000000, 0.48).color(),
+        ColorScheme::Light => Tint::new(0x000000, 0.28).color(),
+    }
+}
+
+/// Subtle two-layer elevation shadow reserved for modal dialog surfaces.
+pub fn modal_shadow(cx: &App) -> Vec<gpui_kit::BoxShadow> {
+    let (near, far) = if color_scheme(cx).is_dark() {
+        (0.36, 0.24)
+    } else {
+        (0.14, 0.08)
+    };
+    vec![
+        gpui_kit::BoxShadow {
+            color: Tint::new(0x000000, near).color(),
+            offset: gpui_kit::point(px(0.), px(10.)),
+            blur_radius: px(28.),
+            spread_radius: px(-4.),
+            inset: false,
+        },
+        gpui_kit::BoxShadow {
+            color: Tint::new(0x000000, far).color(),
+            offset: gpui_kit::point(px(0.), px(2.)),
+            blur_radius: px(8.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ]
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preference {
@@ -1019,7 +1049,8 @@ pub fn install_chain(cx: &mut App) {
 /// | `scrim` | `overlay` |
 /// | `sheet-edge` | `border`, `sidebar_border`, `title_bar_border`, `status_bar_border` |
 /// | `control-edge` | `input` |
-/// | transparent (on the material) | `sidebar`, `title_bar`, `status_bar` |
+/// | `sheet` | `sidebar` |
+/// | transparent (on the material) | `title_bar`, `status_bar` |
 fn apply_palette(cx: &mut App) {
     font_catalog(cx);
     let font_family = native_font(cx);
@@ -1087,7 +1118,7 @@ fn apply_palette(cx: &mut App) {
         c.secondary_active = l.press.color();
         c.accent = l.hover.color();
         c.accent_foreground = color(p.text);
-        c.sidebar = clear;
+        c.sidebar = l.sheet.color();
         c.sidebar_foreground = color(p.text);
         c.sidebar_border = l.sheet_edge.color();
         c.sidebar_accent = l.hover.color();
@@ -1739,6 +1770,7 @@ mod tests {
                     assert_eq!(kit.popover.a, 1., "{label}");
                     assert_eq!(kit.muted, expected.well.color(), "{label}");
                     assert_eq!(kit.border, expected.sheet_edge.color(), "{label}");
+                    assert_eq!(kit.sidebar, expected.sheet.color(), "{label}");
                     assert_eq!(kit.input, expected.control_edge.color(), "{label}");
                     assert_eq!(kit.secondary_hover, expected.hover.color(), "{label}");
                     assert!(!Theme::global(cx).shadow, "{label}: no component shadows");
@@ -1772,6 +1804,20 @@ mod tests {
                         }
                     }
                 }
+            }
+            for (scheme, expected_alpha) in [
+                (ColorScheme::Light, 0.28_f32),
+                (ColorScheme::Dark, 0.48_f32),
+                (ColorScheme::Oled, 0.65_f32),
+            ] {
+                let mut state = current_theme_state(cx);
+                state.scheme = scheme;
+                cx.set_global(state);
+                assert!(
+                    (modal_backdrop(cx).a - expected_alpha).abs() < 1e-3,
+                    "{scheme:?}: modal_backdrop alpha"
+                );
+                assert_eq!(modal_shadow(cx).len(), 2, "{scheme:?}: modal_shadow layers");
             }
         });
     }

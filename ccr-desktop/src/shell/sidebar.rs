@@ -81,8 +81,10 @@ impl Render for SidebarView {
             .flex()
             .flex_col()
             .p(px(theme::NAV_PADDING))
-            // 侧栏不铺底色：直接坐在窗口材质（Mica 或不透明 window-bg）上，
-            // 与内容区的分隔由 sheet 起始侧细线承担。
+            // 侧栏与主内容区共用 sheet 雾面层，顶部以 1px sheet-edge 与标题栏分隔。
+            .bg(theme::layers(cx).sheet.color())
+            .border_t(px(theme::SHEET_EDGE))
+            .border_color(cx.theme().border)
             .gap(px(theme::NAV_ROW_GAP));
         if !diag.skip_chrome {
             navigation = navigation.child(brand_header(self.brand.clone(), fixture, cx));

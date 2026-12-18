@@ -1177,10 +1177,8 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // 内容区 sheet 贴到窗口右下边缘：只有起始侧顶角圆 8px，
-            // 顶边与起始边各 1px sheet-edge 细线；不画阴影。
+            // 内容区 sheet 与侧栏共用雾面层，顶边与起始边各 1px sheet-edge 细线；顶角齐平，不画阴影。
             .bg(sheet_bg)
-            .rounded_tl(px(theme::SHEET_RADIUS))
             .border_t(px(theme::SHEET_EDGE))
             .border_l(px(theme::SHEET_EDGE))
             .border_color(cx.theme().border)

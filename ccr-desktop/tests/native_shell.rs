@@ -840,30 +840,30 @@ fn sheet_keeps_its_start_corner_beside_a_transparent_sidebar(cx: &mut TestAppCon
                 let quads = window.painted_quads();
                 let scale = window.scale_factor();
                 let layers = ccr_gpui::theme::layers(cx);
-                let radius = ccr_gpui::theme::SHEET_RADIUS * scale;
                 let paper = shaped_quad(&quads, |quad| {
                     quad.background == gpui_kit::Background::from(layers.sheet.color())
                         && quad.bounds.size.width.as_f32() > 500. * scale
                         && quad.bounds.size.height.as_f32() > 100. * scale
                 })
                 .unwrap_or_else(|| panic!("painted sheet on {page}"));
-                // 内容区 sheet 贴到窗口右下：只有起始侧顶角为 8px，其余直角。
-                assert_eq!(paper.corner_radii.top_left.as_f32(), radius, "{page}");
+                // 侧栏与内容区顶角齐平，不留 8px 暗角缺口。
+                assert_eq!(paper.corner_radii.top_left.as_f32(), 0., "{page}");
                 assert_eq!(paper.corner_radii.top_right.as_f32(), 0., "{page}");
                 assert_eq!(paper.corner_radii.bottom_left.as_f32(), 0., "{page}");
                 assert_eq!(paper.corner_radii.bottom_right.as_f32(), 0., "{page}");
                 // 拆分后的边框条带保留整块 bounds、由 content mask 限定可见区域。
                 let visible =
                     |quad: &gpui_kit::Quad| quad.bounds.intersect(&quad.content_mask.bounds);
-                // 侧栏不铺底色：sheet 起始侧之外没有整列填充。
+                // 侧栏与内容区共用相同的 sheet 雾面层填充。
                 assert!(
-                    !quads.iter().any(|quad| {
+                    quads.iter().any(|quad| {
                         let shown = visible(quad);
-                        shown.right().as_f32() <= paper.bounds.left().as_f32() + scale
+                        quad.background == gpui_kit::Background::from(layers.sheet.color())
+                            && shown.right().as_f32() <= paper.bounds.left().as_f32() + scale
                             && shown.size.height.as_f32() > 100. * scale
                             && shown.size.width.as_f32() > 100. * scale
                     }),
-                    "sidebar paints a fill on {page}"
+                    "sidebar missing unified sheet fill on {page}"
                 );
                 // 状态栏不画底色：sheet 底部只有 1px 顶边细线，没有横贯的实色条。
                 assert!(
@@ -878,17 +878,6 @@ fn sheet_keeps_its_start_corner_beside_a_transparent_sidebar(cx: &mut TestAppCon
                     }),
                     "status background covers the sheet bottom on {page}"
                 );
-                if page == "nav-claude-code" {
-                    let reading = shaped_quad(&quads, |quad| {
-                        quad.background == gpui_kit::Background::from(Theme::global(cx).background)
-                            && quad.bounds.size.width.as_f32() > 500. * scale
-                            && quad.bounds.size.height.as_f32() > 100. * scale
-                            && quad.bounds.origin.x >= paper.bounds.origin.x
-                    })
-                    .unwrap_or_else(|| panic!("painted configurations"));
-                    // 全宽阅读面在起始侧顶角重复内圆角，避免盖住 sheet 圆角。
-                    assert!(reading.corner_radii.top_left.as_f32() > 0.);
-                }
             }
         }
         window.remove_window();
