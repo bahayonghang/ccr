@@ -1144,6 +1144,279 @@ fn documented_fixture_imports_via_preview_and_runs_the_marked_custom_provider() 
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(feature = "native-checkin-fixture")]
+#[test]
+fn documented_fixture_tracks_checked_in_state_and_repairs_expired_account() {
+    use crate::runtime::LaunchMode;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+    struct Server(Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/checkin_fixture.py");
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let mut server = Server(
+        Command::new(python)
+            .arg("-B")
+            .arg(script)
+            .args(["--delay-ms", "0"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut output = BufReader::new(server.0.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert!(line.contains("--fixture-checkin-loopback"));
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    let file = PathBuf::from(line.trim().strip_prefix("Import: ").unwrap());
+    let root = file.parent().unwrap().to_path_buf();
+    let _cleanup = CleanupDir(root.clone());
+
+    let import_accounts = |services: &Services, import_file: &PathBuf, base_key: u64| {
+        let mut preview = services
+            .checkin_import_preview(key(base_key), import_file.clone())
+            .unwrap();
+        let session = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            loop {
+                if let Some(ccr_app::runtime::TaskEvent::Terminal(result)) = preview.next().await {
+                    if let Completion::Success(session) = result.as_ref() {
+                        break session.clone();
+                    }
+                    panic!("fixture import preview failed");
+                }
+            }
+        });
+        let imported = run(
+            services,
+            Operation::Extended(ExtendedCommand::Import {
+                session,
+                overwrite: false,
+            }),
+            base_key + 1,
+        );
+        assert_eq!(imported.result, Some(Ok(Outcome::Extended)));
+    };
+    let status_by_id = |state: &Arc<OperationState>| -> BTreeMap<String, JobStatus> {
+        state
+            .last_job
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .map(|item| (item.target.id.clone(), item.status))
+            .collect()
+    };
+
+    let args = vec![
+        "--fixture-checkin-loopback".into(),
+        "--fixture-profiles".into(),
+        root.join("profiles.toml").into_os_string(),
+        "--fixture-registry".into(),
+        root.join("config.toml").into_os_string(),
+    ];
+    let LaunchMode::CheckinFixture(fixture_source) = LaunchMode::parse(args).unwrap() else {
+        panic!("expected check-in fixture");
+    };
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), fixture_source).with_checkin_loopback_fixture();
+    import_accounts(&services, &file, 1);
+
+    // 1. 首次批量签到：Ready 成功、Today 已签、Expired 401 失败、Paused 跳过。
+    let first = run(
+        &services,
+        Operation::Job(plan(&services, JobAction::Checkin, JobScope::AllEnabled)),
+        3,
+    );
+    let first_statuses = status_by_id(&first);
+    assert_eq!(
+        first_statuses.get("fixture-101"),
+        Some(&JobStatus::Checked(CheckinStatus::Success))
+    );
+    assert_eq!(
+        first_statuses.get("fixture-102"),
+        Some(&JobStatus::Checked(CheckinStatus::AlreadyCheckedIn))
+    );
+    assert_eq!(
+        first_statuses.get("fixture-103"),
+        Some(&JobStatus::Checked(CheckinStatus::Failed))
+    );
+    assert_eq!(
+        first_statuses.get("fixture-105"),
+        Some(&JobStatus::Checked(CheckinStatus::Skipped))
+    );
+
+    let repair_expired = |services: &Services, key_id: u64| {
+        let storage = services
+            .checkin_operations
+            .storage(&services.source)
+            .unwrap();
+        let account = storage.accounts().get("fixture-103").unwrap();
+        let provider = storage.providers().get(&account.provider_id).unwrap();
+        let edit = UpdateAccountRequest {
+            name: None,
+            cookies_json: Some(Secret::new(r#"{"session":"synthetic-103-repaired"}"#)),
+            api_user: None,
+            enabled: None,
+            extra_config: None,
+        };
+        assert_eq!(
+            run(
+                services,
+                reviewed_edit(
+                    &services.source,
+                    "fixture-103",
+                    edit,
+                    Some(credentials::revision(&account, &provider)),
+                ),
+                key_id,
+            )
+            .result,
+            Some(Ok(Outcome::Saved))
+        );
+    };
+
+    // 2. 修复 Expired 凭据为受控替换值，并仅重试 Expired。
+    repair_expired(&services, 4);
+    let retry_expired = run(
+        &services,
+        Operation::Job(plan(
+            &services,
+            JobAction::Checkin,
+            JobScope::Selected(BTreeSet::from(["fixture-103".to_string()])),
+        )),
+        5,
+    );
+    let retry_statuses = status_by_id(&retry_expired);
+    assert_eq!(retry_statuses.len(), 1);
+    assert_eq!(
+        retry_statuses.get("fixture-103"),
+        Some(&JobStatus::Checked(CheckinStatus::Success))
+    );
+
+    // 3. 使用全新本地库连接同一运行中的夹具服务，核对服务端状态记忆避免重复 POST。
+    let second_root = root.parent().unwrap().join(format!(
+        "{}-second",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::create_dir(&second_root).unwrap();
+    let _second_cleanup = CleanupDir(second_root.clone());
+    std::fs::write(second_root.join("config.toml"), "").unwrap();
+    std::fs::write(second_root.join("profiles.toml"), "").unwrap();
+    std::fs::write(
+        second_root.join(".ccr-gpui-checkin-fixture"),
+        b"ccr-gpui-checkin-fixture-v1",
+    )
+    .unwrap();
+    let second_file = second_root.join("accounts.json");
+    std::fs::copy(&file, &second_file).unwrap();
+    let second_args = vec![
+        "--fixture-checkin-loopback".into(),
+        "--fixture-profiles".into(),
+        second_root.join("profiles.toml").into_os_string(),
+        "--fixture-registry".into(),
+        second_root.join("config.toml").into_os_string(),
+    ];
+    let LaunchMode::CheckinFixture(second_source) = LaunchMode::parse(second_args).unwrap() else {
+        panic!("expected second check-in fixture");
+    };
+    let second_services =
+        Services::new(runtime.handle(), second_source).with_checkin_loopback_fixture();
+    import_accounts(&second_services, &second_file, 10);
+    let second_batch = run(
+        &second_services,
+        Operation::Job(plan(
+            &second_services,
+            JobAction::Checkin,
+            JobScope::AllEnabled,
+        )),
+        12,
+    );
+    let second_statuses = status_by_id(&second_batch);
+    assert_eq!(
+        second_statuses.get("fixture-101"),
+        Some(&JobStatus::Checked(CheckinStatus::AlreadyCheckedIn))
+    );
+    assert_eq!(
+        second_statuses.get("fixture-102"),
+        Some(&JobStatus::Checked(CheckinStatus::AlreadyCheckedIn))
+    );
+    assert_eq!(
+        second_statuses.get("fixture-103"),
+        Some(&JobStatus::Checked(CheckinStatus::Failed))
+    );
+    assert_eq!(
+        second_statuses.get("fixture-105"),
+        Some(&JobStatus::Checked(CheckinStatus::Skipped))
+    );
+
+    // 修复第二个会话里的 Expired，服务端应回报 check_in_today=true，不再触发第二次 POST。
+    repair_expired(&second_services, 13);
+    let second_expired = run(
+        &second_services,
+        Operation::Job(plan(
+            &second_services,
+            JobAction::Checkin,
+            JobScope::Selected(BTreeSet::from(["fixture-103".to_string()])),
+        )),
+        14,
+    );
+    let second_expired_statuses = status_by_id(&second_expired);
+    assert_eq!(second_expired_statuses.len(), 1);
+    assert_eq!(
+        second_expired_statuses.get("fixture-103"),
+        Some(&JobStatus::Checked(CheckinStatus::AlreadyCheckedIn))
+    );
+
+    drop(server);
+    let journal: Vec<_> = output.lines().collect::<Result<_, _>>().unwrap();
+    let requests = |name: &str| {
+        journal
+            .iter()
+            .filter(|line| line.contains(name))
+            .filter_map(|line| line.split_whitespace().nth(1))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(requests("Ready"), ["GET", "POST", "GET", "GET", "GET"]);
+    assert_eq!(requests("Today"), ["GET", "GET", "GET", "GET"]);
+    assert_eq!(
+        requests("Expired"),
+        ["GET", "GET", "POST", "GET", "GET", "GET", "GET"]
+    );
+    assert!(requests("Paused provider").is_empty());
+    assert!(requests("Disabled").is_empty());
+    assert_eq!(journal.len(), 16);
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|line| line.ends_with("GET Expired 401"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|line| line.ends_with("POST Expired 200"))
+            .count(),
+        1
+    );
+    drop(second_services);
+    drop(services);
+    runtime.shutdown();
+}
+
 #[test]
 fn credentials_changed_after_service_admission_cannot_be_used_for_either_request() {
     let root = tempfile::tempdir().unwrap();

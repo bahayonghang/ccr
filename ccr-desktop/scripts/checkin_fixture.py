@@ -4,11 +4,44 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+import sys
 import tempfile
 import time
 
 OUTPUTS = Path(__file__).resolve().parents[2] / "outputs" / "desktop"
 USERS = {"101": "Ready", "102": "Today", "103": "Expired", "104": "Disabled", "105": "Paused provider"}
+REPAIRED_EXPIRED_SESSION = "synthetic-103-repaired"
+INITIAL_CHECKED_IN = frozenset({("demo", "102")})
+ROUTES = {
+    f"/{prefix}/api/user/{end}": (prefix, end)
+    for prefix in ("demo", "paused")
+    for end in ("self", "checkin")
+}
+
+
+def expected_session(user):
+    """Return the accepted synthetic session value for a fixture user."""
+    if user == "103":
+        return REPAIRED_EXPIRED_SESSION
+    return f"synthetic-{user}"
+
+
+def parse_cookies(header):
+    """Parse a Cookie header into unique key/value pairs, or None if malformed."""
+    if not header:
+        return None
+    cookies = {}
+    for segment in header.split(";"):
+        item = segment.strip()
+        if not item or "=" not in item:
+            return None
+        key, value = item.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key or key in cookies:
+            return None
+        cookies[key] = value
+    return cookies
 
 
 def prepare(root, port):
@@ -31,6 +64,17 @@ def prepare(root, port):
     (root / "accounts.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
 
 
+class FixtureServer(HTTPServer):
+    """Loopback HTTP server holding per-instance synthetic check-in state."""
+
+    def __init__(self, server_address=("127.0.0.1", 0), delay_ms=0, output=None):
+        super().__init__(server_address, Handler)
+        self.delay = delay_ms / 1000
+        self.count = 0
+        self.checked_in = set(INITIAL_CHECKED_IN)
+        self.output = output
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -38,17 +82,33 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self):
         user = self.headers.get("new-api-user")
         name = USERS.get(user)
-        paths = [f"/{prefix}/api/user/{end}" for prefix in ("demo", "paused") for end in ("self", "checkin")]
-        if self.path not in paths or not name:
+        route = ROUTES.get(self.path)
+        if route is None or not name:
             status, body = 404, {"message": "Unknown fixture request"}
-        elif self.headers.get("Cookie") != f"session=synthetic-{user}" or user == "103":
-            status, body = 401, {"success": False, "message": "Unauthorized"}
-        elif self.command == "POST" and self.path.endswith("/checkin"):
-            status, body = 200, {"success": True, "message": "Fixture check-in saved", "data": {"reward": "1 USD"}}
-        elif self.command == "GET" and self.path.endswith("/self"):
-            status, body = 200, {"success": True, "data": {"id": user, "check_in_today": user == "102", "quota": 500000, "used_quota": 100000}}
         else:
-            status, body = 405, {"message": "Unexpected method"}
+            prefix, endpoint = route
+            cookies = parse_cookies(self.headers.get("Cookie"))
+            state_key = (prefix, user)
+            if not cookies or cookies.get("session") != expected_session(user):
+                status, body = 401, {"success": False, "message": "Unauthorized"}
+            elif self.command == "POST" and endpoint == "checkin":
+                if state_key in self.server.checked_in:
+                    status, body = 200, {"success": False, "message": "Already checked in today"}
+                else:
+                    self.server.checked_in.add(state_key)
+                    status, body = 200, {"success": True, "message": "Fixture check-in saved", "data": {"reward": "1 USD"}}
+            elif self.command == "GET" and endpoint == "self":
+                status, body = 200, {
+                    "success": True,
+                    "data": {
+                        "id": user,
+                        "check_in_today": state_key in self.server.checked_in,
+                        "quota": 500000,
+                        "used_quota": 100000,
+                    },
+                }
+            else:
+                status, body = 405, {"message": "Unexpected method"}
         time.sleep(self.server.delay)
         payload = json.dumps(body).encode()
         self.send_response(status)
@@ -57,7 +117,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
         self.server.count += 1
-        print(f"{self.server.count} {self.command} {name or 'unknown'} {status}", flush=True)
+        print(
+            f"{self.server.count} {self.command} {name or 'unknown'} {status}",
+            file=self.server.output or sys.stdout,
+            flush=True,
+        )
 
     do_GET = respond
     do_POST = respond
@@ -70,13 +134,12 @@ def main():
     OUTPUTS.mkdir(parents=True, exist_ok=True)
     if OUTPUTS.resolve() != OUTPUTS:
         raise ValueError("outputs/desktop must be inside this checkout")
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+    with FixtureServer(("127.0.0.1", 0), delay_ms=args.delay_ms) as server:
         root = Path(tempfile.mkdtemp(prefix="checkin-", dir=OUTPUTS))
         prepare(root, server.server_port)
-        server.delay = args.delay_ms / 1000
-        server.count = 0
         print(f'just gpui-dev --fixture-checkin-loopback --fixture-profiles "{root / "profiles.toml"}" --fixture-registry "{root / "config.toml"}"', flush=True)
         print(f'Import: {root / "accounts.json"}', flush=True)
+        print(f"Repair Expired (103) session: {REPAIRED_EXPIRED_SESSION}", file=sys.stderr, flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
