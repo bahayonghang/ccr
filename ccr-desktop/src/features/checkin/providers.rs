@@ -5,8 +5,10 @@ use ccr_checkin::managers::checkin::builtin_providers::get_builtin_provider_by_i
 use operations::EditorKind;
 
 use crate::runtime::checkin::CheckinProviderRow;
+use crate::shell::badge;
+use crate::theme::Tone;
 use ccr_checkin::protocol::{Capability, ProviderTemplate};
-use gpui_kit::component::{Icon, IconName};
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
 
 impl Editor {
     pub(super) fn provider_template(&self) -> ProviderTemplate {
@@ -178,7 +180,6 @@ impl CheckinView {
     ) -> Vec<gpui_kit::AnyElement> {
         let mut children = Vec::new();
         let locked = self.operation.busy;
-        let layers = theme::layers(cx);
         for (index, p) in snapshot.providers.iter().enumerate() {
             let linked = account_count(snapshot, &p.id);
             let policy = p.builtin_id.as_deref().and_then(get_builtin_provider_by_id);
@@ -230,24 +231,108 @@ impl CheckinView {
                     )
                 }
             );
-            let mut row = div()
+            let mut badges = div().flex().flex_wrap().items_center().gap(px(4.)).child(
+                badge::icon_tag(
+                    format!("checkin-provider-enabled-{index}"),
+                    if p.enabled {
+                        IconName::Check
+                    } else {
+                        IconName::TriangleAlert
+                    },
+                    enabled,
+                    if p.enabled {
+                        Tone::Success
+                    } else {
+                        Tone::Neutral
+                    },
+                    cx,
+                )
+                .test_support(),
+            );
+            if !p.target.available() {
+                badges = badges.child(
+                    badge::icon_tag(
+                        format!("checkin-provider-review-{index}"),
+                        IconName::TriangleAlert,
+                        text(cx, "Review address", "需核对地址"),
+                        Tone::Warning,
+                        cx,
+                    )
+                    .test_support(),
+                );
+            } else {
+                for (name, key, cached, required) in [
+                    (
+                        "WAF",
+                        "waf",
+                        p.waf_cached,
+                        policy.as_ref().is_some_and(|b| b.requires_waf_bypass),
+                    ),
+                    (
+                        "CF",
+                        "cf",
+                        p.cf_cached,
+                        policy.as_ref().is_some_and(|b| b.requires_cf_clearance),
+                    ),
+                ] {
+                    if cached || required {
+                        let (icon, label, tone) = if cached {
+                            (
+                                IconName::Check,
+                                if is_chinese(cx) {
+                                    format!("{name} 已缓存")
+                                } else {
+                                    format!("{name} cached")
+                                },
+                                Tone::Success,
+                            )
+                        } else {
+                            (
+                                IconName::TriangleAlert,
+                                if is_chinese(cx) {
+                                    format!("{name} 缺失")
+                                } else {
+                                    format!("{name} missing")
+                                },
+                                Tone::Warning,
+                            )
+                        };
+                        badges = badges.child(
+                            badge::icon_tag(
+                                format!("checkin-provider-{key}-badge-{index}"),
+                                icon,
+                                label,
+                                tone,
+                                cx,
+                            )
+                            .test_support(),
+                        );
+                    }
+                }
+            }
+            let mut row = surface::surface_card(cx)
                 .flex()
                 .flex_col()
                 .gap(px(8.))
                 .p(px(12.))
-                .min_w_0()
                 .flex_shrink_0()
-                .border_b_1()
-                .border_color(layers.divider.color())
-                .bg(layers.sheet_solid.color())
                 .child(
                     div()
-                        .id(format!("checkin-provider-address-{index}"))
-                        .test_support()
-                        .role(gpui_kit::Role::Label)
-                        .aria_label(p.address_label(cx))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(p.address_label(cx)),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .id(format!("checkin-provider-address-{index}"))
+                                .test_support()
+                                .role(gpui_kit::Role::Label)
+                                .aria_label(p.address_label(cx))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(p.address_label(cx)),
+                        )
+                        .child(badges),
                 )
                 .child(
                     div()
@@ -258,6 +343,7 @@ impl CheckinView {
                         .flex()
                         .gap(px(4.))
                         .text_size(theme::text_size(theme::META_SIZE))
+                        .text_color(cx.theme().muted_foreground)
                         .child(
                             Icon::new(if !p.enabled || !p.target.available() {
                                 IconName::TriangleAlert
@@ -294,7 +380,7 @@ impl CheckinView {
                 .child(
                     self.origin_control(
                         &format!("provider-add-{}", p.id),
-                        semantics::ghost_button(
+                        surface::outlined_button(
                             Button::new(format!("checkin-provider-add-{index}"))
                                 .label(text(cx, "Add account", "添加账户"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -317,7 +403,7 @@ impl CheckinView {
                         ),
                     ),
                 )
-                .child(semantics::ghost_button(
+                .child(surface::outlined_button(
                     Button::new(format!("checkin-provider-accounts-{index}"))
                         .label(text(cx, "View associated accounts", "查看关联账户"))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -337,7 +423,7 @@ impl CheckinView {
                 .child(
                     self.origin_control(
                         &format!("provider-{}", p.id),
-                        semantics::ghost_button(
+                        surface::outlined_button(
                             Button::new(("checkin-edit-provider", index))
                                 .label(text(cx, "Edit provider", "编辑提供商"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -353,7 +439,7 @@ impl CheckinView {
                 .child(
                     self.origin_control(
                         &format!("provider-toggle-{}", p.id),
-                        semantics::ghost_button(
+                        surface::outlined_button(
                             Button::new(format!("checkin-provider-toggle-{index}"))
                                 .label(if p.enabled {
                                     text(cx, "Disable", "停用")
@@ -393,7 +479,7 @@ impl CheckinView {
                         ),
                     ),
                 )
-                .child(semantics::ghost_button(
+                .child(surface::outlined_button(
                     semantics::disclosure(
                         Button::new(format!("checkin-provider-info-{index}"))
                             .label(text(cx, "Capabilities", "站点能力"))
@@ -410,7 +496,7 @@ impl CheckinView {
                 .child(
                     self.origin_control(
                         &format!("provider-delete-{}", p.id),
-                        semantics::ghost_button(
+                        surface::outlined_button(
                             Button::new(("checkin-delete-provider", index))
                                 .label(text(cx, "Delete provider", "删除提供商"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -477,7 +563,7 @@ impl CheckinView {
                 row = row.child(
                     self.origin_control(
                         &format!("provider-waf-{}", p.id),
-                        semantics::ghost_button(
+                        surface::outlined_button(
                             Button::new(format!("checkin-provider-waf-{index}"))
                                 .label(text(cx, "Manage verification cookies", "管理验证 Cookie"))
                                 .on_click(cx.listener(move |this, _, window, cx| {

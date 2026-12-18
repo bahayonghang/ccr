@@ -820,3 +820,99 @@ async fn account_tools_hides_header_batch_actions_and_blocks_job_button_while_pe
     .unwrap();
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+fn waf_recovery_supports_cookie_string_badges_and_blocked_retry(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db_path = root.path().join("checkin.db");
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute(
+        "UPDATE checkin_providers SET base_url='https://waf-site.example' WHERE id='provider-1'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO checkin_records(id,account_id,status,error_code,checked_in_at)
+         VALUES('waf-rec-1','measured','failed','cf_blocked',?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )
+    .unwrap();
+    drop(db);
+
+    let owner = RuntimeOwner::new().unwrap();
+    let handle = open_size(cx, &owner, root.path(), 1280., 1600.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, handle);
+    wait(cx, handle, |w| w.try_find("checkin-account-0").is_some());
+
+    // Providers 卡片应显示启用徽章，此时尚未缓存 CF。
+    cx.update_window(handle, |_, w, cx| {
+        w.click("checkin-tab-providers", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-provider-enabled-0").is_some());
+        assert!(w.try_find("checkin-provider-cf-badge-0").is_none());
+        w.click("checkin-provider-info-0", cx);
+        w.render_frame(cx);
+        w.click("checkin-provider-waf-0", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-waf-open-site").is_some());
+        assert!(w.try_find("checkin-waf-retry-blocked").is_none());
+        // 包含 session 凭据的 Cookie 串必须被拒绝。
+        w.click("checkin-waf-cookies", cx);
+        w.input("Cookie: session=stolen-secret; cf_clearance=ok123", cx);
+        w.render_frame(cx);
+        w.click("checkin-waf-save", cx);
+        w.render_frame(cx);
+        w.click("checkin-tools-confirm", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| {
+        w.try_find("checkin-operation-status").is_some()
+            || w.try_find("checkin-tools-error").is_some()
+            || labels(w).contains("session credentials")
+    });
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    let count: i64 = db
+        .query_row("SELECT COUNT(*) FROM checkin_waf_cookies", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    drop(db);
+
+    // 仅含 cf_clearance 的原始 Cookie 串应保存成功，并出现受阻账户重试按钮（需先确认）。
+    cx.update_window(handle, |_, w, cx| {
+        w.click("checkin-waf-provider-0", cx);
+        w.render_frame(cx);
+        w.click("checkin-waf-cookies", cx);
+        w.input("Cookie: cf_clearance=valid_cf_123", cx);
+        w.render_frame(cx);
+        w.click("checkin-waf-save", cx);
+        w.render_frame(cx);
+        w.click("checkin-tools-confirm", cx);
+    })
+    .unwrap();
+    wait(cx, handle, |w| {
+        w.try_find("checkin-waf-updated").is_some()
+            && w.try_find("checkin-waf-retry-blocked").is_some()
+    });
+    cx.update_window(handle, |_, w, cx| {
+        assert!(!labels(w).contains("valid_cf_123"));
+        assert!(!labels(w).contains("stolen-secret"));
+        w.click("checkin-waf-retry-blocked", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-confirmation").is_some());
+        w.press("escape", cx);
+        w.render_frame(cx);
+        w.click("checkin-tools-close", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-provider-cf-badge-0").is_some());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}

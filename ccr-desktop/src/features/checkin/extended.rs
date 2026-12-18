@@ -701,8 +701,8 @@ impl CheckinView {
                     site.address_label(cx),
                     text(
                         cx,
-                        "Challenge cookie JSON only. Exclude session credentials",
-                        "仅填写验证 Cookie JSON，请勿填写会话凭据"
+                        "Challenge cookie string or JSON only. Exclude session credentials",
+                        "仅填写验证 Cookie 串或 JSON，请勿填写会话凭据"
                     )
                 )
                 .into_any_element(),
@@ -711,52 +711,85 @@ impl CheckinView {
         children.push(
             (Input::new(&cookies)
                 .id("checkin-waf-cookies")
-                .aria_label(text(cx, "WAF cookies JSON", "WAF Cookies JSON"))
+                .aria_label(text(
+                    cx,
+                    "WAF cookies (Cookie string or JSON)",
+                    "WAF Cookies（Cookie 串或 JSON）",
+                ))
                 .disabled(blocked))
             .into_any_element(),
         );
-        if let Some(id) = provider.filter(|p| p.available() && site.is_some()) {
+        if let Some(site) = site
+            && let Some(id) = provider.filter(|p| p.available())
+        {
             let delete = id.clone();
-            children.push(
-                (div()
-                    .flex()
-                    .gap(px(theme::CONTROL_GAP))
-                    .child(semantics::button(
-                        Button::new("checkin-waf-save")
-                            .label(text(cx, "Save verification cookies", "保存验证 Cookie"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(editor) = &this.extended {
-                                    let value = ccr_core::Secret::new(
-                                        editor.cookies.read(cx).value().to_string(),
-                                    );
-                                    this.propose_extended(
-                                        ExtendedCommand::WafSave {
-                                            provider: id.clone(),
-                                            cookies: value,
-                                        },
-                                        cx,
-                                    );
-                                }
-                            })),
-                        blocked,
-                        false,
-                        cx,
-                    ))
-                    .child(semantics::button(
-                        Button::new("checkin-waf-delete")
-                            .label(text(cx, "Clear verification caches", "清除验证缓存"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+            let open_id = id.clone();
+            let blocked_ids: BTreeSet<String> = snapshot
+                .accounts
+                .iter()
+                .filter(|a| {
+                    a.provider_id == site.id
+                        && a.enabled
+                        && a.today == ccr_checkin::record_manager::AccountDay::Verification
+                })
+                .map(|a| a.id.clone())
+                .collect();
+            let mut action_row = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(theme::CONTROL_GAP))
+                .child(surface::outlined_button(
+                    Button::new("checkin-waf-save")
+                        .label(text(cx, "Save verification cookies", "保存验证 Cookie"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(editor) = &this.extended {
+                                let value = ccr_core::Secret::new(
+                                    editor.cookies.read(cx).value().to_string(),
+                                );
                                 this.propose_extended(
-                                    ExtendedCommand::WafDelete(delete.clone()),
+                                    ExtendedCommand::WafSave {
+                                        provider: id.clone(),
+                                        cookies: value,
+                                    },
                                     cx,
-                                )
-                            })),
-                        blocked,
-                        false,
-                        cx,
-                    )))
-                .into_any_element(),
-            );
+                                );
+                            }
+                        })),
+                    blocked,
+                    false,
+                    cx,
+                ))
+                .child(surface::outlined_button(
+                    Button::new("checkin-waf-open-site")
+                        .label(text(cx, "Open site in browser", "在浏览器打开站点"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_site_in_browser(open_id.clone(), cx);
+                        })),
+                    blocked || !site.enabled,
+                    false,
+                    cx,
+                ))
+                .child(surface::outlined_button(
+                    Button::new("checkin-waf-delete")
+                        .label(text(cx, "Clear verification caches", "清除验证缓存"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.propose_extended(ExtendedCommand::WafDelete(delete.clone()), cx)
+                        })),
+                    blocked,
+                    false,
+                    cx,
+                ));
+            if (site.waf_cached || site.cf_cached) && !blocked_ids.is_empty() {
+                action_row = action_row.child(self.job_button(
+                    "checkin-waf-retry-blocked",
+                    text(cx, "Retry blocked accounts", "重试受阻账户"),
+                    crate::runtime::checkin::JobAction::Checkin,
+                    crate::runtime::checkin::JobScope::Selected(blocked_ids),
+                    false,
+                    cx,
+                ));
+            }
+            children.push(action_row.into_any_element());
         }
 
         if self.tab == CheckinTab::Providers
@@ -789,7 +822,15 @@ impl CheckinView {
             }
             children.push(accounts.into_any_element());
         }
-        children
+        vec![
+            surface::surface_card(cx)
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(theme::CONTROL_GAP))
+                .children(children)
+                .into_any_element(),
+        ]
     }
 
     fn render_transfer_controls(&self, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {

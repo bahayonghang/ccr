@@ -3,7 +3,8 @@ use super::*;
 use crate::runtime::checkin::{
     AccountJob, CredentialTarget, EnrollmentTarget, JobAction, JobScope, Operation, OperationError,
 };
-use gpui_kit::component::ActiveTheme;
+use crate::shell::badge;
+use crate::theme::Tone;
 use operations::{feedback, warning};
 use std::time::{Duration, Instant};
 
@@ -432,14 +433,13 @@ impl CheckinView {
             let open = Button::new("human-open")
                 .label(text(cx, "Open site in browser", "在浏览器打开站点"))
                 .on_click(cx.listener(|this, _, window, cx| this.human_action(false, window, cx)));
-            actions = actions.child(semantics::button(
-                if opened { open.ghost() } else { open.primary() },
-                locked,
-                false,
-                cx,
-            ));
+            actions = actions.child(if opened {
+                surface::outlined_button(open, locked, false, cx)
+            } else {
+                semantics::button(open.primary(), locked, false, cx)
+            });
         }
-        actions = actions.child(semantics::ghost_button(
+        actions = actions.child(surface::outlined_button(
             Button::new("human-cancel")
                 .label(text(cx, "Back", "返回"))
                 .on_click(cx.listener(|this, _, _, cx| this.end_human(cx))),
@@ -447,12 +447,43 @@ impl CheckinView {
             false,
             cx,
         ));
-        div()
+        let verified = review.result == Some(Ok(()));
+        let steps = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .child(badge::tag(
+                "human-step-open",
+                text(cx, "1. Open site", "1. 打开站点"),
+                if opened { Tone::Success } else { Tone::Neutral },
+                cx,
+            ))
+            .child(badge::tag(
+                "human-step-verify",
+                text(cx, "2. Complete check", "2. 完成验证"),
+                if verified {
+                    Tone::Success
+                } else {
+                    Tone::Neutral
+                },
+                cx,
+            ))
+            .child(badge::tag(
+                "human-step-recheck",
+                text(cx, "3. Recheck", "3. 返回复查"),
+                if verified {
+                    Tone::Success
+                } else {
+                    Tone::Neutral
+                },
+                cx,
+            ));
+        surface::surface_card(cx)
             .flex()
             .flex_col()
-            .p(px(12.))
+            .p(px(14.))
             .gap(px(theme::CONTROL_GAP))
-            .bg(gpui_kit::rgb(theme::palette(cx.theme().mode).surface))
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.end_human(cx);
@@ -468,6 +499,7 @@ impl CheckinView {
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(origin),
             )
+            .child(steps)
             .child(state)
             .child(self.origin_control("human", actions))
     }
