@@ -98,6 +98,8 @@ pub struct AccountHistory {
     pub trend_from: NaiveDate,
     pub trend_to: NaiveDate,
     pub current_streak: usize,
+    pub longest_streak: usize,
+    pub total_checked_days: usize,
     pub samples: Vec<BalanceSample>,
 }
 
@@ -201,6 +203,23 @@ pub fn read<T: TimeZone>(
         }
         count
     });
+    let mut total_checked_days = 0usize;
+    let mut longest_streak = 0usize;
+    let mut running_streak = 0usize;
+    let mut prev_completed: Option<NaiveDate> = None;
+    for (&date, day) in &attempts {
+        if !day.completed() {
+            continue;
+        }
+        total_checked_days += 1;
+        if prev_completed.and_then(|d| d.succ_opt()) == Some(date) {
+            running_streak += 1;
+        } else {
+            running_streak = 1;
+        }
+        longest_streak = longest_streak.max(running_streak);
+        prev_completed = Some(date);
+    }
     let mut days = Vec::new();
     for date in first.iter_days().take_while(|date| *date < until) {
         let balance = if unavailable {
@@ -230,6 +249,8 @@ pub fn read<T: TimeZone>(
         trend_from,
         trend_to,
         current_streak,
+        longest_streak,
+        total_checked_days,
         samples,
     }))
 }

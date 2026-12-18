@@ -349,3 +349,43 @@ fn corrupt_record_is_not_a_completion_and_malformed_units_never_merge_or_leak() 
     assert!(!format!("{overview:?}").contains("SecretSentinel"));
     assert!(report.balances.groups.is_empty());
 }
+
+#[test]
+fn account_history_computes_longest_streak_and_total_checked_days() {
+    use ccr_db::database::repositories::checkin_history::RecordTarget;
+    let (db, _accounts, _providers) = fixture();
+    let now = DateTime::parse_from_rfc3339("2026-05-10T12:00:00Z").unwrap();
+    let target_b = RecordTarget::read(&db, "b").unwrap().unwrap();
+    let empty = ccr_checkin::overview::calendar::read(&db, &target_b, now.date_naive(), 30, now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            empty.current_streak,
+            empty.longest_streak,
+            empty.total_checked_days
+        ),
+        (0, 0, 0)
+    );
+
+    db.execute_batch(
+        "INSERT INTO checkin_records(id, account_id, status, checked_in_at) VALUES
+        ('r1','a','success','2026-05-01 09:00:00'),
+        ('r2','a','already_checked_in','2026-05-02 09:00:00'),
+        ('r3','a','success','2026-05-03 09:00:00'),
+        ('r3b','a','already_checked_in','2026-05-03 10:00:00'),
+        ('r4','a','success','2026-05-04 09:00:00'),
+        ('r5','a','failed','2026-05-05 09:00:00'),
+        ('r6','a','skipped','2026-05-06 09:00:00'),
+        ('r7','a','success','2026-05-09 09:00:00'),
+        ('r8','a','success','2026-05-10 09:00:00');",
+    )
+    .unwrap();
+    let target_a = RecordTarget::read(&db, "a").unwrap().unwrap();
+    let history = ccr_checkin::overview::calendar::read(&db, &target_a, now.date_naive(), 30, now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(history.current_streak, 2);
+    assert_eq!(history.longest_streak, 4);
+    assert_eq!(history.total_checked_days, 6);
+}
