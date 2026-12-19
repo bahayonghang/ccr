@@ -611,7 +611,7 @@ export default {
         unspecified: '未标注',
       },
       maintenance: {
-        active: '维护中',
+        active: '正常',
         degraded: '状态降级',
         maintenance: '维护暂停',
         migrated: '已迁移',

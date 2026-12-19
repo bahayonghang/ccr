@@ -124,6 +124,54 @@ describe('providers catalog schema validation', () => {
     const badUpdatedAt = cloneCatalog()
     ;(badUpdatedAt.providers[0] as Record<string, unknown>).catalogUpdatedAt = '2026-12-18 bad'
     expect(() => parseProvidersCatalog(badUpdatedAt)).toThrowError(/catalogUpdatedAt/)
+
+    const badDateCalendar = cloneCatalog()
+    ;(badDateCalendar.providers[0] as Record<string, unknown>).catalogUpdatedAt = '2026-02-30'
+    expect(() => parseProvidersCatalog(badDateCalendar)).toThrowError(/catalogUpdatedAt/)
+
+    const blankName = cloneCatalog()
+    ;(blankName.providers[0] as Record<string, unknown>).name = '   '
+    expect(() => parseProvidersCatalog(blankName)).toThrowError(/\.name/)
+
+    const unsafeId = cloneCatalog()
+    ;(unsafeId.providers[0] as Record<string, unknown>).id = 'builtin-bad/id'
+    expect(() => parseProvidersCatalog(unsafeId)).toThrowError(/\.id/)
+
+    const longId = cloneCatalog()
+    ;(longId.providers[0] as Record<string, unknown>).id = `builtin-${'a'.repeat(125)}`
+    expect(() => parseProvidersCatalog(longId)).toThrowError(/\.id/)
+
+    const ctrlUrl = cloneCatalog()
+    ;(ctrlUrl.providers[0] as { checkin: { baseUrl: string } }).checkin.baseUrl =
+      'https://demo.invalid\u0007'
+    expect(() => parseProvidersCatalog(ctrlUrl)).toThrowError(/baseUrl/)
+
+    const ctrlPath = cloneCatalog()
+    ;(ctrlPath.providers[0] as { checkin: { balancePath: string } }).checkin.balancePath =
+      '/api/user\u0000/self'
+    expect(() => parseProvidersCatalog(ctrlPath)).toThrowError(/balancePath/)
+
+    const badCdk = cloneCatalog()
+    ;(badCdk.providers[0] as { checkin: Record<string, unknown> }).checkin.cdk = {
+      cdkType: 'b4u',
+      cdkSourceUrl: 'http://insecure.invalid',
+      topupPath: '/api/../evil',
+      requiresCdkCookies: false,
+      requiresAccessToken: false,
+    }
+    expect(() => parseProvidersCatalog(badCdk)).toThrowError(/cdkSourceUrl/)
+
+    const badOauth = cloneCatalog()
+    ;(badOauth.providers[0] as { checkin: Record<string, unknown> }).checkin.oauth = {
+      oauthStatePath: 'api/oauth/state',
+    }
+    expect(() => parseProvidersCatalog(badOauth)).toThrowError(/oauthStatePath/)
+
+    const badPlatformUrl = cloneCatalog()
+    ;(badPlatformUrl.providers[0] as Record<string, unknown>).platforms = {
+      claude: { baseUrl: 'http://insecure.invalid' },
+    }
+    expect(() => parseProvidersCatalog(badPlatformUrl)).toThrowError(/platforms\.claude\.baseUrl/)
   })
 
   it('keeps a single providers-catalog.json source of truth outside ccr-ui', () => {

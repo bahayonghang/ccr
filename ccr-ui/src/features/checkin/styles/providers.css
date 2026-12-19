@@ -84,6 +84,12 @@
   cursor: pointer;
 }
 
+.checkin-providers__search-box:focus-within,
+.checkin-providers__clear-filters:focus-visible {
+  outline: 0.125rem solid var(--color-accent-primary);
+  outline-offset: 0.125rem;
+}
+
 .checkin-providers__dialect-filters {
   display: flex;
   flex-wrap: wrap;

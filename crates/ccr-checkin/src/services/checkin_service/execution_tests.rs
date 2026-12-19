@@ -3722,6 +3722,51 @@ async fn veloera_rejects_inconsistent_or_non_boolean_check_in_status() {
     assert_eq!(res.status, CheckinStatus::Failed);
 }
 
+#[tokio::test]
+async fn veloera_maps_non_2xx_and_success_false_status_errors() {
+    for (http_status, body, expected_code) in [
+        (
+            "503 Service Unavailable",
+            r#"{"message":"busy"}"#,
+            "temporary",
+        ),
+        (
+            "429 Too Many Requests",
+            r#"{"message":"rate limited"}"#,
+            "temporary",
+        ),
+        ("404 Not Found", r#"{"message":"missing"}"#, "api_error"),
+        (
+            "200 OK",
+            r#"{"success":false,"message":"denied"}"#,
+            "api_error",
+        ),
+    ] {
+        let site = veloera_site().await;
+        let client = site.client();
+        let (res, ()) = tokio::join!(client.checkin(&site.id), async {
+            let (_, s) = site.headers().await;
+            reply(s, r#"{"success":true,"data":{"check_in_enabled":true}}"#).await;
+            let (_, s) = site.headers().await;
+            reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+            let (h, mut s) = site.headers().await;
+            assert!(h.starts_with("GET /api/user/check_in_status "), "{h}");
+            let raw = format!(
+                "HTTP/1.1 {http_status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(raw.as_bytes()).await.unwrap();
+        });
+        let res = res.unwrap();
+        assert_eq!(res.status, CheckinStatus::Failed, "{http_status} {body}");
+        assert_eq!(
+            res.error_code.as_deref(),
+            Some(expected_code),
+            "{http_status} {body}"
+        );
+    }
+}
+
 async fn probe_wong_dialect(site: &Site, client: &CheckinService) {
     let creds = credentials_for(
         site.root.path(),

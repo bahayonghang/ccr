@@ -53,8 +53,44 @@ const REQUIRED_CHECKIN_FLAGS = [
 export const isCatalogRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
+const hasControlChars = (raw: string): boolean => {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+const isValidDateOnly = (raw: string): boolean => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw)
+  if (!match) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const dt = new Date(Date.UTC(year, month - 1, day))
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  )
+}
+
+const isValidRfc3339 = (raw: string): boolean => {
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(raw)
+  if (!match) return false
+  if (!isValidDateOnly(`${match[1]}-${match[2]}-${match[3]}`)) return false
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  if (hour > 23 || minute > 59 || second > 60) return false
+  return !Number.isNaN(Date.parse(raw))
+}
+
+const PLATFORM_URL_KEYS = ['baseUrl', 'baseURL', 'websiteUrl', 'apiKeyUrl'] as const
+
 const assertString = (value: unknown, path: string) => {
-  if (typeof value !== 'string' || value.length === 0) {
+  if (typeof value !== 'string' || value.trim().length === 0) {
     throw new Error(`providers-catalog.json 解析失败: ${path} 必须是非空字符串`)
   }
 }
@@ -88,15 +124,16 @@ const assertOptionalSourceRepo = (value: unknown, path: string) => {
 const assertOptionalTimestamp = (value: unknown, path: string) => {
   if (value === undefined) return
   assertString(value, path)
-  if (/\s/.test(value as string)) {
-    throw new Error(`providers-catalog.json 解析失败: ${path} 不能包含空白字符`)
+  const raw = value as string
+  if (hasControlChars(raw) || /\s/.test(raw) || !(isValidDateOnly(raw) || isValidRfc3339(raw))) {
+    throw new Error(`providers-catalog.json 解析失败: ${path} 必须为 YYYY-MM-DD 或 RFC3339 时间`)
   }
 }
 
 const assertCatalogUrl = (value: unknown, path: string) => {
   assertString(value, path)
   const raw = value as string
-  if (raw.endsWith('/') || raw.includes('\\') || /\s/.test(raw)) {
+  if (raw.endsWith('/') || raw.includes('\\') || /\s/.test(raw) || hasControlChars(raw)) {
     throw new Error(`providers-catalog.json 解析失败: ${path} 格式非法`)
   }
   let parsed: URL
@@ -124,6 +161,7 @@ const assertCatalogPath = (value: unknown, path: string) => {
     raw.startsWith('//') ||
     /[\\?#%]/.test(raw) ||
     /\s/.test(raw) ||
+    hasControlChars(raw) ||
     raw.split('/').some((seg) => seg === '.' || seg === '..')
   ) {
     throw new Error(`providers-catalog.json 解析失败: ${path} 路径格式非法`)
@@ -177,6 +215,40 @@ const assertCatalogCheckin = (checkin: unknown, path: string) => {
   for (const key of REQUIRED_CHECKIN_FLAGS) {
     assertBoolean(checkin[key], `${path}.checkin.${key}`)
   }
+  if (checkin.cdk !== undefined) {
+    if (!isCatalogRecord(checkin.cdk)) {
+      throw new Error(`providers-catalog.json 解析失败: ${path}.checkin.cdk 必须是对象`)
+    }
+    assertCatalogUrl(checkin.cdk.cdkSourceUrl, `${path}.checkin.cdk.cdkSourceUrl`)
+    if (checkin.cdk.topupPath !== undefined && checkin.cdk.topupPath !== null) {
+      assertCatalogPath(checkin.cdk.topupPath, `${path}.checkin.cdk.topupPath`)
+    }
+  }
+  if (checkin.oauth !== undefined) {
+    if (!isCatalogRecord(checkin.oauth)) {
+      throw new Error(`providers-catalog.json 解析失败: ${path}.checkin.oauth 必须是对象`)
+    }
+    assertCatalogPath(checkin.oauth.oauthStatePath, `${path}.checkin.oauth.oauthStatePath`)
+  }
+}
+
+const assertOverrideUrls = (override: unknown, path: string) => {
+  if (!isCatalogRecord(override)) return
+  for (const urlKey of PLATFORM_URL_KEYS) {
+    if (typeof override[urlKey] === 'string') {
+      assertCatalogUrl(override[urlKey], `${path}.${urlKey}`)
+    }
+  }
+}
+
+const assertCatalogPlatforms = (platforms: unknown, path: string) => {
+  if (platforms === undefined) return
+  if (!isCatalogRecord(platforms)) {
+    throw new Error(`providers-catalog.json 解析失败: ${path}.platforms 必须是对象`)
+  }
+  for (const [platformKey, override] of Object.entries(platforms)) {
+    assertOverrideUrls(override, `${path}.platforms.${platformKey}`)
+  }
 }
 
 /** 逐条目结构校验（与 Rust parse_and_validate_providers_catalog 对齐，抓住双端漂移） */
@@ -189,8 +261,10 @@ export const assertCatalogEntry = (entry: unknown, index: number, seenIds: Set<s
     assertString(entry[key], `${path}.${key}`)
   }
   const id = entry.id as string
-  if (!id.startsWith('builtin-')) {
-    throw new Error(`providers-catalog.json 解析失败: ${path}.id 必须以 builtin- 开头`)
+  if (!id.startsWith('builtin-') || id.length > 128 || !/^[A-Za-z0-9_-]+$/.test(id)) {
+    throw new Error(
+      `providers-catalog.json 解析失败: ${path}.id 必须以 builtin- 开头、仅含安全 ASCII 字符且不超过 128 字节`
+    )
   }
   if (seenIds.has(id)) {
     throw new Error(`providers-catalog.json 解析失败: 存在重复 ID ${id}`)
@@ -213,7 +287,5 @@ export const assertCatalogEntry = (entry: unknown, index: number, seenIds: Set<s
   if (entry.checkin !== undefined) {
     assertCatalogCheckin(entry.checkin, path)
   }
-  if (entry.platforms !== undefined && !isCatalogRecord(entry.platforms)) {
-    throw new Error(`providers-catalog.json 解析失败: ${path}.platforms 必须是对象`)
-  }
+  assertCatalogPlatforms(entry.platforms, path)
 }

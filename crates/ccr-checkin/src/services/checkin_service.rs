@@ -1548,17 +1548,34 @@ impl CheckinService {
                 cookies,
             ));
         }
-        if !reply.status.is_success() {
-            return Ok(None);
+        if reply.status.is_server_error() || matches!(reply.status.as_u16(), 408 | 429) {
+            return Err(CheckinServiceError::ProviderResponse {
+                code: "temporary",
+                message: "Veloera check-in status temporarily unavailable.".into(),
+            });
         }
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&reply.body) else {
-            return Ok(None);
-        };
+        if !reply.status.is_success() {
+            return Err(provider_response_error(
+                reply.status,
+                "Veloera check-in status request failed",
+                cookies,
+            ));
+        }
+        let json = serde_json::from_str::<serde_json::Value>(&reply.body).map_err(|_| {
+            CheckinServiceError::Api("Invalid Veloera check-in status response".into())
+        })?;
         if let Some(site_user) = response_user(&json)?
             && credentials.has_api_user()
             && site_user != credentials.api_user
         {
             return Err(CheckinServiceError::InvalidCredentials);
+        }
+        if json["success"] == false {
+            return Err(provider_response_error(
+                reply.status,
+                response_message(&json).unwrap_or("Veloera check-in status denied"),
+                cookies,
+            ));
         }
         veloera_checked_status(&json)
     }

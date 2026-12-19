@@ -263,9 +263,27 @@ describe('CheckinProvidersTab catalog sync smoke', () => {
     const cards = Array.from(container.querySelectorAll('.checkin-providers__provider-card'))
     expect(cards).toHaveLength(2)
     expect(cards[0].textContent).toContain('Sub2API')
-    expect(cards[0].textContent).toContain('维护中')
+    expect(cards[0].textContent).toContain('正常')
     expect(cards[0].textContent).toContain('example/catalog')
     expect(cards[1].textContent).not.toContain('Sub2API')
     expect(cards[1].textContent).not.toContain('example/catalog')
+  })
+
+  it('shows CF badge for requires_cf_clearance and deduplicates repeated tags', async () => {
+    await setLocale('zh-CN')
+    const cfBuiltin = makeBuiltin({
+      id: 'builtin-cf-site',
+      name: 'CF Protected',
+      requires_cf_clearance: true,
+      tags: ['relay', 'relay', 'cf'],
+    })
+    const { container } = render(
+      <CheckinProvidersTab providers={[]} builtinProviders={[cfBuiltin]} />,
+    )
+
+    const card = container.querySelector('[data-provider-id="builtin-cf-site"]')
+    expect(card).not.toBeNull()
+    expect(card?.querySelector('[data-requires-cf-clearance="true"]')?.textContent).toBe('CF')
+    expect(card?.querySelectorAll('.checkin-providers__chip')).toHaveLength(2)
   })
 })

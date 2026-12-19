@@ -173,6 +173,24 @@ fn sanitize_reason(raw: &str) -> String {
     }
 }
 
+const MAX_PROBE_RESPONSE_BYTES: usize = 64 * 1024;
+
+fn is_loopback_host(host: &str) -> bool {
+    let normalized = host.trim_matches(['[', ']']);
+    normalized.eq_ignore_ascii_case("localhost")
+        || normalized
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn should_bypass_proxy(target: &str, allow_loopback_http: bool) -> bool {
+    allow_loopback_http
+        && Url::parse(target)
+            .ok()
+            .and_then(|url| url.host_str().map(is_loopback_host))
+            .unwrap_or(false)
+}
+
 /// Validate and normalize a target base URL for unauthenticated probing.
 pub fn validate_probe_url(
     raw: &str,
@@ -210,8 +228,7 @@ pub fn validate_probe_url(
         .map(|h| h.trim_matches(['[', ']']))
         .filter(|h| !h.is_empty())
         .ok_or_else(|| (ProbeFailure::InvalidUrl, "站址缺少有效主机名".into()))?;
-    let is_loopback = host.eq_ignore_ascii_case("localhost")
-        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let is_loopback = is_loopback_host(host);
     match url.scheme() {
         "https" => {}
         "http" if allow_loopback_http && is_loopback => {}
@@ -253,7 +270,7 @@ pub async fn probe_site_protocol_with_options(
         .redirect(reqwest::redirect::Policy::none())
         .cookie_store(false)
         .timeout(options.timeout);
-    if options.allow_loopback_http {
+    if should_bypass_proxy(&target, options.allow_loopback_http) {
         builder = builder.no_proxy();
     }
     let Ok(client) = builder.build() else {
@@ -349,16 +366,40 @@ async fn get_public_endpoint(
             msg,
         )));
     }
-    let bytes = match response.bytes().await {
-        Ok(b) => b,
-        Err(_) => {
-            return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
-                target.to_owned(),
-                ProbeFailure::Unreachable,
-                "读取公开状态响应中断",
-            )));
+    let mut response = response;
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_PROBE_RESPONSE_BYTES as u64)
+    {
+        return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
+            target.to_owned(),
+            ProbeFailure::InvalidJson,
+            "公开状态响应体超出大小上限",
+        )));
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > MAX_PROBE_RESPONSE_BYTES {
+                    return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
+                        target.to_owned(),
+                        ProbeFailure::InvalidJson,
+                        "公开状态响应体超出大小上限",
+                    )));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => {
+                return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
+                    target.to_owned(),
+                    ProbeFailure::Unreachable,
+                    "读取公开状态响应中断",
+                )));
+            }
         }
-    };
+    }
     let body = String::from_utf8_lossy(&bytes).into_owned();
     if is_waf_challenge_response(status, &headers, &body) {
         return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
@@ -1151,5 +1192,53 @@ mod tests {
                 .unwrap_or_default()
                 .contains("leak=1")
         );
+    }
+
+    #[test]
+    fn no_proxy_only_applies_to_loopback_targets() {
+        assert!(should_bypass_proxy("http://127.0.0.1:8080", true));
+        assert!(should_bypass_proxy("http://localhost:8080", true));
+        assert!(should_bypass_proxy("http://LOCALHOST:8080", true));
+        assert!(should_bypass_proxy("http://[::1]:8080", true));
+        assert!(!should_bypass_proxy("http://127.0.0.1:8080", false));
+        assert!(!should_bypass_proxy("https://example.com", true));
+        assert!(!should_bypass_proxy("https://127.0.0.1.example.com", true));
+    }
+
+    #[tokio::test]
+    async fn oversized_probe_responses_are_rejected() {
+        let oversized = "x".repeat(MAX_PROBE_RESPONSE_BYTES + 1);
+        let server = StubServer::start().await;
+        let url = server.base_url.clone();
+        let body = oversized.clone();
+        let task = tokio::spawn(server.serve_map(vec![(
+            "/api/status",
+            "200 OK",
+            "application/json",
+            Box::leak(body.into_boxed_str()),
+        )]));
+        let report = probe_site_protocol_with_options(&url, &loopback_opts()).await;
+        task.abort();
+        assert_eq!(report.failure, Some(ProbeFailure::InvalidJson));
+
+        // 无 Content-Length 的分块超限响应同样中止并拒绝
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chunked_url = format!("http://{}", listener.local_addr().unwrap());
+        let chunked_task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                raw.push(stream.read_u8().await.unwrap());
+            }
+            let payload = "a".repeat(MAX_PROBE_RESPONSE_BYTES + 64);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{payload}\r\n0\r\n\r\n",
+                payload.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+        let report = probe_site_protocol_with_options(&chunked_url, &loopback_opts()).await;
+        let _ = chunked_task.await;
+        assert_eq!(report.failure, Some(ProbeFailure::InvalidJson));
     }
 }

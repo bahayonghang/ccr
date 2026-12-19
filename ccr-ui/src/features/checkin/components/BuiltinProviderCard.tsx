@@ -55,6 +55,11 @@ export const BuiltinCatalogBadges = memo(function BuiltinCatalogBadges({
       {builtin.requires_waf_bypass ? (
         <Badge tone="warning">{tLabel('checkin.providers.requiresWafBypass')}</Badge>
       ) : null}
+      {builtin.requires_cf_clearance ? (
+        <Badge tone="warning" data-requires-cf-clearance="true">
+          CF
+        </Badge>
+      ) : null}
     </div>
   )
 })
@@ -102,7 +107,7 @@ export const BuiltinProviderCard = memo(function BuiltinProviderCard({
   const safeWebsiteUrl = getSafeCatalogHttpsUrl(provider.website_url)
   const sourceText = provider.source_repo || tLabel('checkin.providers.sourceBuiltin')
   const aliases = provider.aliases ?? []
-  const tags = provider.tags ?? []
+  const tags = Array.from(new Set(provider.tags ?? []))
 
   return (
     <div className="checkin-providers__builtin-card" data-provider-id={provider.id}>

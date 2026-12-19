@@ -436,7 +436,7 @@ fn validate_catalog_url(raw: &str, field: &str, allow_loopback: bool) -> Result<
         .host_str()
         .ok_or_else(|| format!("providers-catalog.json {field} 缺少主机名"))?
         .trim_matches(['[', ']']);
-    let is_loopback = host == "localhost"
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback());
@@ -495,6 +495,25 @@ fn validate_no_sensitive_keys(value: &serde_json::Value, path: &str) -> Result<(
     Ok(())
 }
 
+fn validate_no_sensitive_value(raw: &str, field: &str) -> Result<(), String> {
+    if crate::access::contains_token(raw) {
+        return Err(format!("providers-catalog.json {field} 检测到疑似令牌内容"));
+    }
+    let has_secret_prefix = raw
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        .any(|tok| {
+            (tok.starts_with("eyJ") && tok.len() >= 12)
+                || (tok.starts_with("sk-") && tok.len() >= 8)
+                || (tok.starts_with("nap_") && tok.len() >= 8)
+        });
+    if has_secret_prefix {
+        return Err(format!(
+            "providers-catalog.json {field} 检测到疑似凭据或密钥前缀"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_catalog_timestamp(raw: &str, field: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     let is_date = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok();
@@ -545,9 +564,16 @@ pub fn parse_and_validate_providers_catalog(
     let mut seen_ids = std::collections::HashSet::new();
     for (idx, entry) in catalog.providers.iter().enumerate() {
         let prefix = format!("providers[{idx}]");
-        if entry.id.trim().is_empty() || !entry.id.starts_with("builtin-") {
+        if entry.id.trim().is_empty()
+            || !entry.id.starts_with("builtin-")
+            || entry.id.len() > 128
+            || !entry
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
             return Err(format!(
-                "providers-catalog.json {prefix}.id 必须以 builtin- 开头且非空"
+                "providers-catalog.json {prefix}.id 必须以 builtin- 开头、仅含安全 ASCII 字符且不超过 128 字节"
             ));
         }
         if !seen_ids.insert(entry.id.as_str()) {
@@ -560,6 +586,19 @@ pub fn parse_and_validate_providers_catalog(
             || entry.biz_category.trim().is_empty()
         {
             return Err(format!("providers-catalog.json {prefix} 存在空的必填字段"));
+        }
+        validate_no_sensitive_value(&entry.name, &format!("{prefix}.name"))?;
+        validate_no_sensitive_value(&entry.description, &format!("{prefix}.description"))?;
+        validate_no_sensitive_value(&entry.domain, &format!("{prefix}.domain"))?;
+        if let Some(aliases) = &entry.aliases {
+            for (alias_idx, alias) in aliases.iter().enumerate() {
+                validate_no_sensitive_value(alias, &format!("{prefix}.aliases[{alias_idx}]"))?;
+            }
+        }
+        if let Some(tags) = &entry.tags {
+            for (tag_idx, tag) in tags.iter().enumerate() {
+                validate_no_sensitive_value(tag, &format!("{prefix}.tags[{tag_idx}]"))?;
+            }
         }
         if let Some(website) = &entry.website_url {
             validate_catalog_url(website, &format!("{prefix}.websiteUrl"), allow_loopback)?;
@@ -576,11 +615,14 @@ pub fn parse_and_validate_providers_catalog(
         }
         if let Some(repo) = &entry.source_repo {
             let valid_repo = repo.split_once('/').is_some_and(|(owner, name)| {
-                !owner.is_empty() && !name.is_empty() && !name.contains('/')
+                !owner.is_empty()
+                    && !name.is_empty()
+                    && !name.contains('/')
+                    && !repo.chars().any(char::is_whitespace)
             });
             if !valid_repo {
                 return Err(format!(
-                    "providers-catalog.json {prefix}.sourceRepo 必须为 owner/repo 格式"
+                    "providers-catalog.json {prefix}.sourceRepo 必须为不含空白字符的 owner/repo 格式"
                 ));
             }
         }
@@ -616,6 +658,14 @@ pub fn parse_and_validate_providers_catalog(
                 return Err(format!(
                     "providers-catalog.json {prefix}.checkin.dialect 不受支持: {dialect}"
                 ));
+            }
+            if let Some(names) = &checkin.waf_cookie_names {
+                for (name_idx, name) in names.iter().enumerate() {
+                    validate_no_sensitive_value(
+                        name,
+                        &format!("{prefix}.checkin.wafCookieNames[{name_idx}]"),
+                    )?;
+                }
             }
             if let Some(cdk) = &checkin.cdk {
                 validate_catalog_url(
@@ -1539,10 +1589,43 @@ mod tests {
         // 重复 ID
         let dup = format!(r#"{{"schemaVersion":1,"providers":[{valid_entry},{valid_entry}]}}"#);
         assert!(parse_and_validate_providers_catalog(&dup, false).is_err());
-        // 仅在 allow_loopback=true 时放行回环 HTTP
+        // 仅在 allow_loopback=true 时放行回环 HTTP（主机名大小写不敏感）
         let loopback = valid_entry.replace("https://demo.invalid", "http://127.0.0.1:9999");
         assert!(parse_and_validate_providers_catalog(&base(&loopback), false).is_err());
         assert!(parse_and_validate_providers_catalog(&base(&loopback), true).is_ok());
+        let upper_loopback = valid_entry.replace("https://demo.invalid", "http://LOCALHOST:9999");
+        assert!(parse_and_validate_providers_catalog(&base(&upper_loopback), false).is_err());
+        assert!(parse_and_validate_providers_catalog(&base(&upper_loopback), true).is_ok());
+        // sourceRepo 拒绝空白字符
+        let spaced_repo = valid_entry.replace("owner/repo", "owner /repo");
+        assert!(parse_and_validate_providers_catalog(&base(&spaced_repo), false).is_err());
+        // entry.id 拒绝非法字符与超长 ID
+        let bad_id = valid_entry.replace("builtin-demo", "builtin-bad/id");
+        assert!(parse_and_validate_providers_catalog(&base(&bad_id), false).is_err());
+        let long_id = format!("builtin-{}", "a".repeat(125));
+        let long_id_entry = valid_entry.replace("builtin-demo", &long_id);
+        assert!(parse_and_validate_providers_catalog(&base(&long_id_entry), false).is_err());
+        // 非敏感值扫描：拒绝 nap_、eyJ JWT 前缀、sk- 密钥前缀
+        let nap_desc = valid_entry.replace("Desc", "leak nap_1234567890");
+        assert!(parse_and_validate_providers_catalog(&base(&nap_desc), false).is_err());
+        let jwt_tag = valid_entry.replace(
+            r#""name":"Demo""#,
+            r#""name":"Demo","tags":["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"]"#,
+        );
+        assert!(parse_and_validate_providers_catalog(&base(&jwt_tag), false).is_err());
+        let sk_alias = valid_entry.replace(
+            r#""name":"Demo""#,
+            r#""name":"Demo","aliases":["sk-proj-123456"]"#,
+        );
+        assert!(parse_and_validate_providers_catalog(&base(&sk_alias), false).is_err());
+        let sk_waf = valid_entry.replace(
+            r#""requiresWafBypass":false"#,
+            r#""requiresWafBypass":false,"wafCookieNames":["sk-secret999"]"#,
+        );
+        assert!(parse_and_validate_providers_catalog(&base(&sk_waf), false).is_err());
+        // 普通英文词如 task-runner 不误报
+        let safe_desc = valid_entry.replace("Desc", "A task-runner relay");
+        assert!(parse_and_validate_providers_catalog(&base(&safe_desc), false).is_ok());
     }
 
     #[test]

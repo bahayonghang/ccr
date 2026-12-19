@@ -16,6 +16,43 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 /// Default public settings endpoint for Sub2API deployments.
+const MAX_SUB2API_RESPONSE_BYTES: usize = 256 * 1024;
+
+async fn read_response_text_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    is_submit: bool,
+) -> Result<String> {
+    let oversize = || {
+        if is_submit {
+            denied(
+                "result_unknown",
+                "Sub2API 签到响应体超出大小上限，请核对站点状态。",
+            )
+        } else {
+            denied("api_error", "Sub2API 响应体超出大小上限。")
+        }
+    };
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(oversize());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| CheckinServiceError::Network("Sub2API response interrupted".into()))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(oversize());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 pub const DEFAULT_STATUS_PATH: &str = "/api/v1/settings/public";
 
 /// Default authenticated identity and USD balance endpoint for Sub2API deployments.
@@ -711,10 +748,7 @@ impl Sub2ApiSession {
         })?;
         let status = response.status();
         let headers = response.headers().clone();
-        let body = response
-            .text()
-            .await
-            .map_err(|_| CheckinServiceError::Network("Sub2API response interrupted".into()))?;
+        let body = read_response_text_limited(response, MAX_SUB2API_RESPONSE_BYTES, false).await?;
         Ok((status, headers, body))
     }
 
@@ -992,10 +1026,7 @@ impl Sub2ApiSession {
             .map_err(|_| CheckinServiceError::Network("Sub2API connection failed".into()))?;
         let status = response.status();
         let headers = response.headers().clone();
-        let body = response
-            .text()
-            .await
-            .map_err(|_| CheckinServiceError::Network("Sub2API response interrupted".into()))?;
+        let body = read_response_text_limited(response, MAX_SUB2API_RESPONSE_BYTES, true).await?;
 
         if status.is_redirection() {
             return Err(denied(
@@ -1375,5 +1406,86 @@ mod tests {
             let routes = resolve_routes(&provider).unwrap();
             assert_eq!(routes.checkin_status_candidates, expected, "{checkin}");
         }
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_sub2api_get_and_submit_responses() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let spawn_reply = |raw_response: String| async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    req.push(stream.read_u8().await.unwrap());
+                }
+                let header_text = String::from_utf8_lossy(&req);
+                if let Some(len) = header_text
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .filter(|len| *len > 0)
+                {
+                    let mut body_buf = vec![0u8; len];
+                    let _ = stream.read_exact(&mut body_buf).await;
+                }
+                let _ = stream.write_all(raw_response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+            (base, task)
+        };
+
+        let make_client = |base: String| {
+            let mut provider = CheckinProvider::new("Sub2".into(), base);
+            provider.balance_path = DEFAULT_AUTH_ME_PATH.into();
+            provider.user_info_path = DEFAULT_AUTH_ME_PATH.into();
+            provider.checkin_path = PRO_CHECKIN_PATH.into();
+            provider.auth_header = "Authorization".into();
+            provider.auth_prefix = "Bearer".into();
+            let routes = resolve_routes(&provider).unwrap();
+            let client = Client::builder().no_proxy().build().unwrap();
+            Sub2ApiSession {
+                client,
+                provider,
+                routes,
+                token: Secret::new("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"),
+                api_user: "1".into(),
+                challenge_cookie: None,
+            }
+        };
+
+        // 1. send_get 拦截 Content-Length 超限响应
+        let oversized = "x".repeat(MAX_SUB2API_RESPONSE_BYTES + 1);
+        let (base, task) = spawn_reply(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{oversized}",
+            oversized.len()
+        ))
+        .await;
+        let client = make_client(base.clone());
+        let err = client
+            .send_get(&format!("{base}{DEFAULT_AUTH_ME_PATH}"), false)
+            .await
+            .unwrap_err();
+        let _ = task.await;
+        assert_eq!(err.error_code(), "api_error");
+
+        // 2. submit 拦截分块超限响应并返回 result_unknown
+        let chunk = "y".repeat(MAX_SUB2API_RESPONSE_BYTES + 16);
+        let (base, task) = spawn_reply(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{chunk}\r\n0\r\n\r\n",
+            chunk.len()
+        ))
+        .await;
+        let client = make_client(base);
+        let err = client.submit(Some("1"), || Ok(())).await.unwrap_err();
+        let _ = task.await;
+        assert_eq!(err.error_code(), "result_unknown");
     }
 }
