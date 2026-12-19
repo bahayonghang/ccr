@@ -1021,6 +1021,10 @@ fn catalog_detail_drawer_shows_metadata_unchecked_probe_and_restores_focus_and_f
         );
         assert!(drawer_text.contains("Active"), "missing maintenance status");
         assert!(
+            w.try_find("catalog-drawer-kv-checkin-status").is_some(),
+            "missing checkin_status_path field"
+        );
+        assert!(
             w.find("catalog-drawer-probe")
                 .label()
                 .unwrap()

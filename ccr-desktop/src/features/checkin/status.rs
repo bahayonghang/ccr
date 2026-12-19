@@ -141,7 +141,11 @@ pub(super) fn summary(
         )
         .into();
     }
-    let pending = eligible - done - failed - uncertain - skipped;
+    let pending = eligible
+        .saturating_sub(done)
+        .saturating_sub(failed)
+        .saturating_sub(uncertain)
+        .saturating_sub(skipped);
     let details = breakdown(cx, pending, uncertain, failed, skipped);
     if is_chinese(cx) {
         format!("今日 · 可签到 {eligible} · 已签到 {done} · {details}")

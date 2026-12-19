@@ -128,14 +128,15 @@ pub fn apply_probe_non_destructive(
         "auth_header",
     );
 
-    outcome.suggested_template =
-        if report.supports_checkin == Some(false) || report.panel == DetectedPanel::Sub2Api {
-            Some(ProviderTemplate::BalanceOnly)
-        } else if report.checkin_path.is_some() {
-            Some(ProviderTemplate::NewApi)
-        } else {
-            None
-        };
+    outcome.suggested_template = if report.supports_checkin == Some(false)
+        || (report.panel == DetectedPanel::Sub2Api && report.supports_checkin != Some(true))
+    {
+        Some(ProviderTemplate::BalanceOnly)
+    } else if report.checkin_path.is_some() && report.panel != DetectedPanel::Sub2Api {
+        Some(ProviderTemplate::NewApi)
+    } else {
+        None
+    };
 
     outcome
 }
@@ -216,6 +217,37 @@ mod tests {
         assert_eq!(outcome.checkin_path, None);
         assert_eq!(outcome.balance_path.as_deref(), Some("/api/v1/auth/me"));
         assert_eq!(
+            outcome.suggested_template,
+            Some(ProviderTemplate::BalanceOnly)
+        );
+    }
+
+    #[test]
+    fn sub2api_with_checkin_enabled_preserves_checkin_path_and_avoids_balance_only() {
+        let report = ProtocolProbeReport {
+            target_origin: "https://sub2-checkin.invalid".into(),
+            panel: DetectedPanel::Sub2Api,
+            dialect: Some("sub2api".into()),
+            login_path: Some("/login".into()),
+            status_path: Some("/api/v1/settings/public".into()),
+            checkin_path: Some("/api/v1/redeem/checkin".into()),
+            checkin_status_path: Some("/api/v1/redeem/checkin/status".into()),
+            balance_path: Some("/api/v1/auth/me".into()),
+            user_info_path: Some("/api/v1/auth/me".into()),
+            auth_header: None,
+            supports_checkin: Some(true),
+            quota_per_unit: None,
+            confidence: ProbeConfidence::High,
+            source: ProbeSource::AutoProbed,
+            failure: None,
+            reason: None,
+        };
+        let outcome = apply_probe_non_destructive(&ProviderDraftFields::default(), &report);
+        assert_eq!(
+            outcome.checkin_path.as_deref(),
+            Some("/api/v1/redeem/checkin")
+        );
+        assert_ne!(
             outcome.suggested_template,
             Some(ProviderTemplate::BalanceOnly)
         );

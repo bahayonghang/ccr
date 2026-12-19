@@ -324,7 +324,11 @@ pub(super) fn summary(
             "{}/{} {} · {range}",
             group.accounts,
             count,
-            text(cx, "accounts", "个账户")
+            if count == 1 {
+                text(cx, "account", "个账户")
+            } else {
+                text(cx, "accounts", "个账户")
+            }
         );
         labels.push(format!("{currency} · {coverage}"));
 

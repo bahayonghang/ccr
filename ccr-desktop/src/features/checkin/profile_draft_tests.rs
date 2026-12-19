@@ -489,6 +489,11 @@ fn configured_provider_rows_gate_draft_actions_by_declaration_and_safety(cx: &mu
             reason.contains("Review provider address"),
             "reason={reason}"
         );
+        // 相同禁用原因按原因去重，不在同一提供商卡片内重复渲染两行警告
+        assert!(
+            w.try_find(format!("checkin-provider-draft-reason-codex-{invalid_idx}"))
+                .is_none()
+        );
 
         assert!(
             w.try_find(format!("checkin-provider-draft-claude-{custom_idx}"))

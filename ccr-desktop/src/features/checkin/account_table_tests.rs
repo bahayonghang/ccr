@@ -645,6 +645,7 @@ fn account_table_displays_dialect_and_status_source_across_viewports(cx: &mut Te
             w.find("checkin-account-source-measured").label(),
             Some("目录声明")
         );
+        assert!(w.try_find("checkin-sort-name").is_none());
         assert!(w.find("checkin-row-measured").bounds().right() <= page_right);
         w.remove_window();
     })

@@ -110,6 +110,7 @@ pub struct ProfileTools {
     return_focus: Option<FocusHandle>,
     pub refresh_version: u64,
     pub message: Option<String>,
+    message_from_status: bool,
     failed: bool,
     draft_conflict: bool,
     pending_content: Option<String>,
@@ -196,6 +197,7 @@ impl ProfileTools {
             return_focus: None,
             refresh_version: 0,
             message: None,
+            message_from_status: false,
             failed: false,
             draft_conflict: false,
             pending_content: None,
@@ -226,6 +228,7 @@ impl ProfileTools {
         self.history_mode = false;
         self.confirmation = None;
         self.message = None;
+        self.message_from_status = false;
         self.failed = false;
         self.draft_conflict = false;
         self.grok_recovery = None;
@@ -388,6 +391,7 @@ impl ProfileTools {
         }
         if self.platform != platform {
             self.message = None;
+            self.message_from_status = false;
             self.failed = false;
             self.draft_conflict = false;
             self.grok_recovery = None;
@@ -406,6 +410,7 @@ impl ProfileTools {
         }
         if self.draft_conflict {
             self.message = None;
+            self.message_from_status = false;
             self.failed = false;
             self.draft_conflict = false;
         }
@@ -819,6 +824,7 @@ impl ProfileTools {
                 }
                 _ => None,
             };
+            self.message_from_status = false;
             self.failed = false;
             self.draft_conflict = false;
         }
@@ -839,6 +845,7 @@ impl ProfileTools {
                                             this.draft_conflict = !is_status
                                                 && *error == ProfileError::Conflict
                                                 && this.mode != Mode::Closed;
+                                            this.message_from_status = is_status;
                                             this.message = Some(match &apply_target {
                                                 Some(name) => format!("{name} · {}", crate::locales::service_error(cx, error.message())),
                                                 None => error.message().into(),
@@ -850,7 +857,10 @@ impl ProfileTools {
                                     }
                                     Completion::WorkerFailed => {
                                         this.failed = true;
-                                        if !is_status || this.message.is_none() { this.message = Some("Worker stopped. Inspect state before retrying. / 工作线程已停止，请先检查实际状态".into()); }
+                                        if !is_status || this.message.is_none() {
+                                            this.message_from_status = is_status;
+                                            this.message = Some("Worker stopped. Inspect state before retrying. / 工作线程已停止，请先检查实际状态".into());
+                                        }
                                     }
                                 }
                                 cx.notify();
@@ -864,6 +874,7 @@ impl ProfileTools {
                 self.busy = false;
                 self.failed = true;
                 if !is_status || self.message.is_none() {
+                    self.message_from_status = is_status;
                     self.message = Some("Queue busy or application stopping. Retry. / 队列繁忙或应用正在退出，请重试".into());
                 }
             }

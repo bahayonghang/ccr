@@ -159,7 +159,11 @@ impl CheckinView {
             let label = local.map(|row| row.address_label(cx)).unwrap_or_default();
             let impact = format!(
                 "{label} · {linked} {} · {}",
-                text(cx, "accounts", "个关联账户"),
+                if linked == 1 {
+                    text(cx, "account", "个关联账户")
+                } else {
+                    text(cx, "accounts", "个关联账户")
+                },
                 if linked > 0 {
                     text(
                         cx,
@@ -595,7 +599,14 @@ impl CheckinView {
             } else {
                 text(cx, "Disabled", "已停用")
             };
-            let count = format!("{linked} {}", text(cx, "accounts", "个关联账户"));
+            let count = format!(
+                "{linked} {}",
+                if linked == 1 {
+                    text(cx, "account", "个关联账户")
+                } else {
+                    text(cx, "accounts", "个关联账户")
+                }
+            );
             let summary = format!("{enabled} · {count} · {connection} · {status}");
             let action = if p.enabled {
                 text(cx, "Disable", "停用")
@@ -829,7 +840,8 @@ impl CheckinView {
                         .gap(px(8.))
                         .child(
                             div()
-                                .min_w_0()
+                                .min_w(px(240.))
+                                .max_w_full()
                                 .flex_1()
                                 .flex()
                                 .items_center()
@@ -1109,7 +1121,12 @@ impl CheckinView {
                                     cx,
                                 )),
                         );
-                        blocked_notes.push((key, reason));
+                        if !blocked_notes
+                            .iter()
+                            .any(|(_, existing)| existing == &reason)
+                        {
+                            blocked_notes.push((key, reason));
+                        }
                     }
                 }
             }

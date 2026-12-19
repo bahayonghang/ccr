@@ -381,36 +381,55 @@ impl CatalogSourcesController {
         )
     }
 
-    /// Probes one catalog target with zero credentials and stores the result.
-    pub async fn probe_one(&self, target: CatalogProbeTarget) -> CatalogProbeResult {
-        let (token, _guard) = self.begin_probe();
-        let result = probe_target(&target, &self.inner.probe_options, &token).await;
-        let mut state = self
+    fn record_probe_cancelled(&self, run_id: u64, cancelled: bool) {
+        let active = self
             .inner
-            .state
+            .active_cancel
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let is_current = active.as_ref().is_some_and(|entry| entry.run_id == run_id);
+        if is_current {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            state.last_probe_cancelled = cancelled;
+        }
+    }
+
+    /// Probes one catalog target with zero credentials and stores the result.
+    pub async fn probe_one(&self, target: CatalogProbeTarget) -> CatalogProbeResult {
+        let (token, guard) = self.begin_probe();
+        let run_id = guard.run_id;
+        let result = probe_target(&target, &self.inner.probe_options, &token).await;
         if result.status != CatalogProbeStatus::Unchecked {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             state
                 .probe_results
                 .insert(result.id.clone(), result.clone());
         } else if token.is_cancelled() {
-            state.last_probe_cancelled = true;
+            self.record_probe_cancelled(run_id, true);
         }
         result
     }
 
     /// Probes a filtered batch of catalog targets with bounded concurrency and cancellation.
     pub async fn probe_batch(&self, targets: Vec<CatalogProbeTarget>) -> CatalogProbeBatchReport {
-        let (token, _guard) = self.begin_probe();
+        let (token, guard) = self.begin_probe();
+        let run_id = guard.run_id;
         let report = probe_targets(&targets, &self.inner.probe_options, &token).await;
+        self.record_probe_cancelled(run_id, report.cancelled);
+        // 取消时保留既有的已检测结果，不以 Unchecked 覆盖历史状态
         let mut state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        state.last_probe_cancelled = report.cancelled;
-        // 取消时保留既有的已检测结果，不以 Unchecked 覆盖历史状态
         for item in &report.results {
             if item.status != CatalogProbeStatus::Unchecked {
                 state.probe_results.insert(item.id.clone(), item.clone());
@@ -660,5 +679,26 @@ mod tests {
         let after_remove = controller.merged_catalog(&[local]);
         assert!(after_remove.iter().any(|e| e.id == "local-1"));
         assert!(after_remove.iter().all(|e| e.id != "builtin-runtime-site"));
+    }
+
+    #[test]
+    fn stale_cancelled_probe_run_does_not_overwrite_newer_run_status() {
+        let dir = TempDir::new().unwrap();
+        let controller = CatalogSourcesController::new(dir.path().to_path_buf());
+        let (old_token, old_guard) = controller.begin_probe();
+        let old_id = old_guard.run_id;
+        let (_new_token, _new_guard) = controller.begin_probe();
+        assert!(old_token.is_cancelled());
+
+        controller.record_probe_cancelled(old_id, true);
+        assert!(
+            !controller.snapshot().last_probe_cancelled,
+            "stale cancelled run must not clobber newer run state"
+        );
+        drop(old_guard);
+        assert!(
+            controller.snapshot().probing,
+            "dropping stale guard must leave newer run active"
+        );
     }
 }

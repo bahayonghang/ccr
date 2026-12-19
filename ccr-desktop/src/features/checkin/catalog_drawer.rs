@@ -1,7 +1,7 @@
 //! Provider catalog metadata projection, multi-dimensional search helpers, and detail drawer.
 //!
 //! 抽屉保持无阴影、实色 `sheet-solid` 阅读面，并与 `modal_frame` 共用相同的遮罩与 Esc 关闭语义。
-use super::catalog::{MergedCatalogItem, Site, placeholder};
+use super::catalog::{MergedCatalogItem, Site};
 use super::*;
 use crate::{
     runtime::checkin::CheckinData,
@@ -50,7 +50,7 @@ pub(super) fn dialect_label(key: &str, cx: &App) -> &'static str {
 /// Display text, tone, and icon for a catalog entry's maintenance status.
 pub(super) fn maintenance_meta(status: Option<&str>, cx: &App) -> (&'static str, Tone, IconName) {
     match status {
-        Some("active") => (text(cx, "Active", "维护中"), Tone::Success, IconName::Check),
+        Some("active") => (text(cx, "Active", "正常"), Tone::Success, IconName::Check),
         Some("degraded") => (
             text(cx, "Degraded", "状态降级"),
             Tone::Warning,
@@ -548,6 +548,15 @@ fn capabilities_section(p: &BuiltinProvider, cx: &App) -> gpui_kit::Div {
     let none = || text(cx, "None", "无").to_owned();
     let d_key = dialect_key(p);
     let d_label = dialect_label(d_key, cx);
+    let d_badge_label = if d_key == "unspecified" {
+        if is_chinese(cx) {
+            format!("方言：{d_label}")
+        } else {
+            format!("Dialect: {d_label}")
+        }
+    } else {
+        d_label.to_owned()
+    };
     let checkin_state = if p.checkin_bugged {
         text(cx, "Known issue", "签到异常")
     } else if p.supports_checkin {
@@ -566,7 +575,7 @@ fn capabilities_section(p: &BuiltinProvider, cx: &App) -> gpui_kit::Div {
                 .items_center()
                 .gap(px(6.))
                 .child(
-                    badge::tag("catalog-drawer-dialect", d_label, Tone::Neutral, cx)
+                    badge::tag("catalog-drawer-dialect", d_badge_label, Tone::Neutral, cx)
                         .gap(px(4.))
                         .child(
                             Icon::new(gpui_kit::assets::IconName::GitBranch)
@@ -617,6 +626,13 @@ fn capabilities_section(p: &BuiltinProvider, cx: &App) -> gpui_kit::Div {
                     "catalog-drawer-kv-checkin",
                     text(cx, "Check-in path", "签到路径"),
                     p.checkin_path.clone().unwrap_or_else(none),
+                    true,
+                    cx,
+                ))
+                .child(kv_row(
+                    "catalog-drawer-kv-checkin-status",
+                    text(cx, "Check-in status path", "签到状态路径"),
+                    p.checkin_status_path.clone().unwrap_or_else(none),
                     true,
                     cx,
                 ))
@@ -700,6 +716,16 @@ fn metadata_section(
 ) -> gpui_kit::Div {
     let (maint_label, maint_tone, maint_icon) =
         maintenance_meta(p.maintenance_status.as_deref(), cx);
+    let maint_badge_label = if matches!(
+        p.maintenance_status.as_deref(),
+        Some("active" | "degraded" | "maintenance" | "migrated")
+    ) {
+        maint_label.to_owned()
+    } else if is_chinese(cx) {
+        format!("维护状态：{maint_label}")
+    } else {
+        format!("Maintenance: {maint_label}")
+    };
     let (origin_label, origin_tone, origin_icon) = origin_meta(origin, cx);
     let source = source_name
         .map(redact_provider_feedback)
@@ -733,7 +759,7 @@ fn metadata_section(
                     badge::icon_tag(
                         "catalog-drawer-maintenance",
                         maint_icon,
-                        maint_label,
+                        maint_badge_label,
                         maint_tone,
                         cx,
                     )
@@ -1159,10 +1185,4 @@ impl CheckinView {
             .child(drawer_el)
             .into_any_element()
     }
-}
-
-/// Read-only search placeholder accessor reused by drawer tests if needed.
-#[allow(dead_code)]
-pub(super) fn search_hint(cx: &App) -> &'static str {
-    placeholder(cx)
 }

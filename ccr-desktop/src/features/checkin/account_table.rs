@@ -389,7 +389,9 @@ impl CheckinView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(self.account_header(compact, wide, cx))
+            .when(!compact, |table| {
+                table.child(self.account_header(compact, wide, cx))
+            })
             .child(list)
             .into_any_element()
     }
@@ -584,11 +586,7 @@ impl CheckinView {
             col
         };
         let contents = if compact {
-            let mut meta_line = line()
-                .flex_wrap()
-                .justify_between()
-                .gap(px(4.))
-                .child(status);
+            let mut meta_line = line().flex_wrap().justify_start().gap(px(6.)).child(status);
             if let Some(m) = &meta {
                 meta_line = meta_line
                     .child(

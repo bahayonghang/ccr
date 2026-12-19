@@ -885,7 +885,6 @@ impl CheckinView {
             .border_1()
             .border_color(layers.stroke_strong.color())
             .rounded(px(theme::INPUT_RADIUS))
-            .shadow(theme::modal_shadow(cx))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {

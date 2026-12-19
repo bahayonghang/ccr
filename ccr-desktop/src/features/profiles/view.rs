@@ -327,6 +327,10 @@ impl Render for ProfileTools {
             }
             root = root.child(bar);
         }
+        let hide_duplicate_status_error = self.mode == Mode::Edit
+            && self.prefilled_draft.is_some()
+            && self.failed
+            && self.message_from_status;
         if self.mode != Mode::Closed {
             let header_note = if self.prefilled_draft.is_some() {
                 text(
@@ -341,36 +345,32 @@ impl Render for ProfileTools {
                     "草稿绑定原始版本，未修改字段和凭据保留。",
                 )
             };
-            root = root.flex_1().child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(semantics::ghost_button(
-                        Button::new("profile-editor-cancel")
-                            .label(text(cx, "Cancel / back", "取消/返回"))
-                            .ghost()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.request_close(window, cx)),
-                            ),
-                        self.busy || self.confirmation.is_some(),
-                        self.busy,
-                        cx,
-                    ))
-                    .child(div().child(header_note)),
-            );
+            let mut header_row = div()
+                .flex_shrink_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(semantics::ghost_button(
+                    Button::new("profile-editor-cancel")
+                        .label(text(cx, "Cancel / back", "取消/返回"))
+                        .ghost()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.request_close(window, cx)),
+                        ),
+                    self.busy || self.confirmation.is_some(),
+                    self.busy,
+                    cx,
+                ));
             if self.mode != Mode::Output {
-                root = root.child(semantics::button(
+                header_row = header_row.child(semantics::button(
                     Button::new("profile-save")
                         .label(if self.busy {
                             text(cx, "Saving", "保存中")
+                        } else if self.mode == Mode::Import {
+                            text(cx, "Preview import", "预览导入")
                         } else {
-                            if self.mode == Mode::Import {
-                                text(cx, "Preview import", "预览导入")
-                            } else {
-                                text(cx, "Save", "保存")
-                            }
+                            text(cx, "Save", "保存")
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     self.busy || self.confirmation.is_some(),
@@ -378,6 +378,15 @@ impl Render for ProfileTools {
                     cx,
                 ));
             }
+            header_row = header_row.child(
+                div()
+                    .flex_1()
+                    .min_w(px(200.))
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(header_note),
+            );
+            root = root.flex_1().child(header_row);
             if self.mode == Mode::Output {
                 root = root.child(semantics::button(
                     Button::new("profile-export-save-file")
@@ -456,7 +465,11 @@ impl Render for ProfileTools {
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap(px(theme::CONTROL_GAP));
+                .gap(px(if self.prefilled_draft.is_some() {
+                    6.
+                } else {
+                    theme::CONTROL_GAP
+                }));
             if self.mode == Mode::Import
                 && let Some(preview) = self.import_preview.clone()
             {
@@ -514,15 +527,17 @@ impl Render for ProfileTools {
             {
                 let layers = theme::layers(cx);
                 let title = if crate::locales::is_chinese(cx) {
-                    format!(
-                        "未保存配置方案草稿 · 来源：{} · 当前执行环境：{}",
-                        draft.source_provider_name, draft.environment_label
-                    )
+                    format!("未保存配置方案草稿 · 来源：{}", draft.source_provider_name)
                 } else {
                     format!(
-                        "Unsaved profile draft · Source: {} · Active environment: {}",
-                        draft.source_provider_name, draft.environment_label
+                        "Unsaved profile draft · Source: {}",
+                        draft.source_provider_name
                     )
+                };
+                let env_text = if crate::locales::is_chinese(cx) {
+                    format!("当前执行环境：{}", draft.environment_label)
+                } else {
+                    format!("Active environment: {}", draft.environment_label)
                 };
                 let note = text(
                     cx,
@@ -534,33 +549,42 @@ impl Render for ProfileTools {
                         .id("profile-prefilled-draft-banner")
                         .test_support()
                         .role(gpui_kit::Role::Status)
-                        .aria_label(format!("{title} · {note}"))
-                        .p(px(12.))
+                        .aria_label(format!("{title} · {env_text} · {note}"))
+                        .p(px(10.))
                         .rounded(px(theme::PANEL_RADIUS))
                         .bg(layers.well.color())
                         .border_1()
                         .border_color(layers.divider.color())
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(px(3.))
                         .child(
                             div()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .id("profile-prefilled-draft-env")
-                                .test_support()
-                                .role(gpui_kit::Role::Label)
-                                .aria_label(draft.environment_label.clone())
-                                .text_size(theme::text_size(theme::META_SIZE))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "{} · {}",
-                                    text(cx, "Active environment", "当前执行环境"),
-                                    draft.environment_label
-                                )),
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(theme::text_size(theme::META_SIZE))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("·"),
+                                )
+                                .child(
+                                    div()
+                                        .id("profile-prefilled-draft-env")
+                                        .test_support()
+                                        .role(gpui_kit::Role::Label)
+                                        .aria_label(draft.environment_label.clone())
+                                        .text_size(theme::text_size(theme::META_SIZE))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(env_text),
+                                ),
                         )
                         .child(
                             div()
@@ -713,7 +737,7 @@ impl Render for ProfileTools {
                         ),
                 );
             }
-            if self.mode == Mode::Edit && self.failed {
+            if self.mode == Mode::Edit && self.failed && !hide_duplicate_status_error {
                 fields = fields.child(semantics::ghost_button(
                     Button::new("profile-draft-reload")
                         .label(text(cx, "Reload and discard draft", "重读并丢弃草稿"))
@@ -773,7 +797,11 @@ impl Render for ProfileTools {
                 ));
             }
         }
-        root.children(self.feedback(cx))
+        if hide_duplicate_status_error {
+            root
+        } else {
+            root.children(self.feedback(cx))
+        }
     }
 }
 
