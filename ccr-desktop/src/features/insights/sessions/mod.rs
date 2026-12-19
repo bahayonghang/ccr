@@ -5,6 +5,8 @@
 mod header;
 #[cfg(test)]
 pub(crate) mod heavy_fixture;
+mod index;
+mod index_status;
 mod list;
 mod pane;
 mod providers;

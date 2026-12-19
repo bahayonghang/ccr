@@ -5,6 +5,7 @@ use ccr_app::runtime::EnvironmentId;
 pub mod capabilities;
 pub mod claude_workbench;
 pub mod import;
+pub(crate) mod index;
 pub mod observer;
 pub mod policies;
 pub mod remote;
@@ -365,7 +366,10 @@ pub enum InsightsSnapshot {
     Logs(LogsPage, Option<UsageRecordContext>),
     Sessions {
         page: SessionPage,
+        /// Known provider readings only. A missing reading is unknown, not zero.
         statuses: Vec<AgentSessionProviderStatus>,
+        /// A compatible, initialized archive exists, even if it has no summaries yet.
+        archive_present: bool,
         /// False means the archive has no indexed summaries. An empty page is not a measured zero.
         indexed: bool,
     },
@@ -381,27 +385,12 @@ pub enum RefreshStatus {
     /// The queued/started runner did not publish a result. No success/cancellation is inferred.
     Interrupted(u64),
 }
-struct RefreshRun {
-    status: Arc<Mutex<RefreshStatus>>,
-    request_id: u64,
-}
-impl Drop for RefreshRun {
-    fn drop(&mut self) {
-        let mut status = self
-            .status
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if matches!(*status, RefreshStatus::Running(id) if id == self.request_id) {
-            *status = RefreshStatus::Interrupted(self.request_id);
-        }
-    }
-}
 #[derive(Clone)]
 pub struct InsightsRequests {
     services: Services,
     paths: Option<InsightsPaths>,
     archive: Arc<Mutex<Option<DbPool>>>,
-    refresh: Arc<Mutex<RefreshStatus>>,
+    remote_index: Arc<index::Owner>,
     session_operations: Arc<session_operations::Owner>,
     remote: Arc<Mutex<Option<Arc<sessions::remote::SessionSnapshot>>>>,
 }
@@ -428,7 +417,7 @@ impl InsightsRequests {
             services: services.clone(),
             paths: services.insights_paths(),
             archive: Default::default(),
-            refresh: Arc::new(Mutex::new(RefreshStatus::Idle)),
+            remote_index: Default::default(),
             session_operations: Default::default(),
             remote: Default::default(),
         }
@@ -440,74 +429,6 @@ impl InsightsRequests {
         matches!(self.environment(), ccr_app::runtime::EnvironmentId::Ssh(_))
             || self.paths.is_some()
     }
-    pub fn refresh_status(&self) -> RefreshStatus {
-        self.refresh
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-    /// Refresh mutates only CCR's archive. The app owns the runner after view detachment.
-    /// Existing archive refresh has no cancellation API; do not invent a cancelled terminal.
-    pub fn refresh_archive(
-        &self,
-        key: RequestKey,
-    ) -> Result<
-        Option<TaskSubscription<Arc<sessions::refresh::RefreshReport>, InsightsError>>,
-        AdmissionError,
-    > {
-        let mut status = self
-            .refresh
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if matches!(*status, RefreshStatus::Running(_)) {
-            return Ok(None);
-        }
-        let request_id = key.request_id;
-        *status = RefreshStatus::Running(request_id);
-        let run = RefreshRun {
-            status: self.refresh.clone(),
-            request_id,
-        };
-        drop(status);
-        let requests = self.clone();
-        let local = EnvironmentPolicy::LocalOnly.admit(&key.environment).is_ok();
-        let remote = (!local).then(|| requests.services.remote_configuration_io(&key.environment));
-        self.services
-            .executor
-            .job(key, move |cancel, _| {
-                let result = (|| {
-                    if !local {
-                        let snapshot = requests.capture_remote(
-                            remote.ok_or(InsightsError::Remote)?,
-                            cancel,
-                            true,
-                        )?;
-                        return Ok(Arc::new(snapshot.report.clone()));
-                    }
-                    let paths = requests.paths.as_ref().ok_or(InsightsError::Unconfigured)?;
-                    let pool = requests.archive_pool(paths)?;
-                    let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())
-                        .without_environment_overrides();
-                    sessions::refresh::refresh_archive_with_registry(&pool, &registry)
-                        .map(Arc::new)
-                        .map_err(|_| InsightsError::Archive)
-                })();
-                let mut status = run
-                    .status
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *status = match &result {
-                    Ok(report) => RefreshStatus::Finished(request_id, report.clone()),
-                    Err(error) => RefreshStatus::Failed(request_id, *error),
-                };
-                drop(status);
-                match result {
-                    Ok(report) => Completion::Success(report),
-                    Err(error) => Completion::Failed(error),
-                }
-            })
-            .map(Some)
-    }
     fn read_sessions(
         &self,
         paths: &InsightsPaths,
@@ -515,15 +436,20 @@ impl InsightsRequests {
     ) -> Result<InsightsSnapshot, InsightsError> {
         let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())
             .without_environment_overrides();
-        let statuses = registry.provider_statuses();
+        let statuses = self.local_provider_readings(&registry);
         let empty = SessionPage {
             items: Vec::new(),
             next_cursor: None,
         };
-        if !paths.archive_db.is_file() {
+        if !paths
+            .archive_db
+            .try_exists()
+            .map_err(|_| InsightsError::Archive)?
+        {
             return Ok(InsightsSnapshot::Sessions {
                 page: empty,
                 statuses,
+                archive_present: false,
                 indexed: false,
             });
         }
@@ -537,6 +463,7 @@ impl InsightsRequests {
             return Ok(InsightsSnapshot::Sessions {
                 page: empty,
                 statuses,
+                archive_present: true,
                 indexed: false,
             });
         }
@@ -544,6 +471,7 @@ impl InsightsRequests {
         Ok(InsightsSnapshot::Sessions {
             page,
             statuses,
+            archive_present: true,
             indexed: true,
         })
     }
@@ -557,8 +485,8 @@ impl InsightsRequests {
         if !paths.archive_db.is_file() {
             return Err(InsightsError::Archive);
         }
-        let pool =
-            database::create_pool(&paths.archive_db, None).map_err(|_| InsightsError::Archive)?;
+        let pool = ccr_core::core::sqlite::open_existing_sqlite_pool(&paths.archive_db)
+            .map_err(|_| InsightsError::Archive)?;
         *cached = Some(pool.clone());
         Ok(pool)
     }

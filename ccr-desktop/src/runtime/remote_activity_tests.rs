@@ -8,6 +8,9 @@ use ccr_app::{
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+#[path = "remote_index_tests.rs"]
+mod remote_index;
+
 struct Fixture {
     root: tempfile::TempDir,
     owner: RuntimeOwner,

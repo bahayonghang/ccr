@@ -315,6 +315,7 @@ pub struct Services {
     pub(super) platform_scope: Option<ccr_app::runtime::Platform>,
     ui_state_cache: ui_state::ManagerCache,
     insights_paths: Option<insights::InsightsPaths>,
+    session_index: Arc<insights::index::Owner>,
     local_delivery_root: Option<PathBuf>,
     pub(super) usage_report_latency: Arc<std::sync::Mutex<ccr_app::monitoring::LatencyWindow>>,
     pub(super) platform_oauth: Arc<ccr_cli::application::codex_oauth::NativeSession>,
@@ -385,6 +386,7 @@ impl Services {
             platform_scope: None,
             ui_state_cache: Default::default(),
             insights_paths: None,
+            session_index: Default::default(),
             local_delivery_root,
             usage_report_latency: Default::default(),
             platform_oauth: Default::default(),
@@ -420,6 +422,7 @@ impl Services {
         self.insights_paths = Some(paths);
         if previous != self.insights_paths() {
             self.usage_report_latency = Default::default();
+            self.session_index = Default::default();
         }
         self
     }

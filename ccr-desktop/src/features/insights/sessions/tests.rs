@@ -18,6 +18,8 @@ use gpui_kit::{
 use std::sync::Arc;
 use std::time::Duration;
 
+#[path = "background_index_tests.rs"]
+mod background_index;
 #[path = "history_paging_tests.rs"]
 mod history_paging;
 
@@ -160,6 +162,7 @@ fn inject(
     view.snapshot = Some(Arc::new(InsightsSnapshot::Sessions {
         page: SessionPage { items, next_cursor },
         statuses,
+        archive_present: true,
         indexed: true,
     }));
 }

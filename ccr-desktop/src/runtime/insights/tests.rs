@@ -573,6 +573,7 @@ async fn missing_archive_is_unindexed_and_creates_nothing(cx: &mut gpui_kit::Tes
     let InsightsSnapshot::Sessions {
         page,
         statuses,
+        archive_present: false,
         indexed,
     } = snapshot.as_ref()
     else {
