@@ -460,10 +460,34 @@ impl AgentSessionProviderRegistry {
         agent: AgentSessionAgentId,
         skipped_containers: &HashSet<PathBuf>,
     ) -> Result<Vec<AgentSessionSourceRef>> {
+        Self::discover_roots(agent, skipped_containers, self.roots(agent))
+    }
+
+    /// Scan provider-owned variants independently so a failed root cannot hide healthy siblings.
+    pub fn discover_variants_for_refresh<'a>(
+        &self,
+        agent: AgentSessionAgentId,
+        skipped_containers: &'a HashSet<PathBuf>,
+    ) -> impl Iterator<Item = (String, Result<Vec<AgentSessionSourceRef>>)> + 'a {
+        self.roots(agent).into_iter().map(move |(variant, root)| {
+            let result = Self::discover_roots(agent, skipped_containers, [(variant.clone(), root)]);
+            (variant, result)
+        })
+    }
+
+    fn discover_roots(
+        agent: AgentSessionAgentId,
+        skipped_containers: &HashSet<PathBuf>,
+        roots: impl IntoIterator<Item = (String, PathBuf)>,
+    ) -> Result<Vec<AgentSessionSourceRef>> {
         let mut sources = Vec::new();
-        for (variant, root) in self.roots(agent) {
-            if !root.is_dir() {
-                continue;
+        for (variant, root) in roots {
+            // 只有确实不存在才是空来源；权限或类型错误不能触发缺失清算。
+            match root.metadata() {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => return Err(CcrError::ConfigError("invalid session root".into())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(CcrError::IoError(error)),
             }
             match agent {
                 AgentSessionAgentId::Claude
@@ -529,7 +553,7 @@ impl AgentSessionProviderRegistry {
                 AgentSessionAgentId::OpenCode => {
                     if variant == "opencode-storage" {
                         let storage_root = root.join("storage").join("session");
-                        if storage_root.is_dir() {
+                        if storage_root.try_exists().map_err(CcrError::IoError)? {
                             for path in walk_regular_files(&storage_root, 4)? {
                                 if path.extension().and_then(|value| value.to_str()) == Some("json")
                                 {
@@ -545,7 +569,9 @@ impl AgentSessionProviderRegistry {
                         }
                     } else {
                         let db = root.join("opencode.db");
-                        if db.is_file() && !skipped_containers.contains(&db) {
+                        if !skipped_containers.contains(&db)
+                            && db.try_exists().map_err(CcrError::IoError)?
+                        {
                             for member in sqlite_session_ids(&db)? {
                                 let mut item = source(
                                     agent,
@@ -1086,7 +1112,7 @@ fn walk_regular_files(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>> {
         }
         Ok(())
     }
-    if !root.is_dir() {
+    if !root.try_exists().map_err(CcrError::IoError)? {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
@@ -1336,14 +1362,27 @@ fn native_source_key(source: &AgentSessionSourceRef) -> String {
 fn read_jsonl_values(path: &Path) -> Result<Vec<Value>> {
     let file = File::open(path).map_err(CcrError::IoError)?;
     let mut values = Vec::new();
+    let mut malformed = false;
     for line in BufReader::new(file).lines() {
-        let Ok(line) = line else { continue };
+        let line = match line {
+            Ok(line) => line,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                malformed = true;
+                continue;
+            }
+            Err(error) => return Err(CcrError::IoError(error)),
+        };
         if line.trim().is_empty() {
             continue;
         }
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            values.push(value);
+        match serde_json::from_str::<Value>(&line) {
+            Ok(value) => values.push(value),
+            Err(_) => malformed = true,
         }
+    }
+    // 可恢复的坏行仍走部分记录；完全损坏不能以文件修改时间覆盖上次活动。
+    if malformed && values.is_empty() {
+        return Err(CcrError::ConfigError("invalid session JSONL".into()));
     }
     Ok(values)
 }

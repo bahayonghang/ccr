@@ -14,6 +14,161 @@ fn utc(text: &str) -> DateTime<Utc> {
 }
 
 #[test]
+fn wholly_malformed_transcript_cannot_replace_good_activity_or_block_a_partial_peer() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let archive = pool(root);
+    let registry = AgentSessionProviderRegistry::new(root.into()).without_environment_overrides();
+    let data = r#"{"type":"message","timestamp":"2026-11-05T00:00:00Z","message":{"role":"user","content":"fixture"}}"#;
+    let source = write(root, ".pi/agent/sessions/project/old.jsonl", data);
+    refresh_index(&archive, &registry).unwrap();
+    fs::write(&source, "{broken").unwrap();
+    write(
+        root,
+        ".pi/agent/sessions/project/partial.jsonl",
+        &format!("{data}\n{{broken"),
+    );
+    let stats = refresh_index(&archive, &registry).unwrap().total;
+    assert_eq!((stats.errors, stats.upserted, stats.partial), (1, 1, 1));
+    let page = list_sessions(&archive, Default::default()).unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(
+        page.items
+            .iter()
+            .all(|row| row.source_state == UsageSourceState::Live
+                && row.updated_at == utc("2026-11-05T00:00:00Z"))
+    );
+    fs::write(source, data).unwrap();
+    assert_eq!(refresh_index(&archive, &registry).unwrap().total.errors, 0);
+}
+
+#[test]
+fn unreadable_root_is_not_an_authoritative_empty_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let archive = pool(root);
+    let registry = AgentSessionProviderRegistry::new(root.into()).without_environment_overrides();
+    let data = r#"{"type":"response_item","timestamp":"2026-11-05T00:00:00Z","payload":{"type":"message","role":"user","content":"fixture"}}"#;
+    write(root, ".codex/sessions/rollout-live.jsonl", data);
+    let gone = write(root, ".codex/archived_sessions/rollout-gone.jsonl", data);
+    refresh_index(&archive, &registry).unwrap();
+    let blocked = root.join(".codex/sessions");
+    fs::rename(&blocked, root.join("held")).unwrap();
+    fs::write(&blocked, "not a directory").unwrap();
+    fs::remove_file(gone).unwrap();
+    let stats = refresh_index(&archive, &registry).unwrap().total;
+    let page = list_sessions(
+        &archive,
+        SessionListRequest {
+            source_state: Some("live".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].session_id, "rollout-live");
+    assert_eq!((stats.errors, stats.discovered), (1, 0));
+}
+
+#[test]
+fn failed_discovery_preserves_its_rows_and_does_not_block_healthy_variants() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let archive = pool(root);
+    let registry = AgentSessionProviderRegistry::new(root.into()).without_environment_overrides();
+    let db = root.join(".local/share/opencode/opencode.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    rusqlite::Connection::open(&db).unwrap().execute_batch(
+        "CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_updated INTEGER);
+         CREATE TABLE message(id TEXT, session_id TEXT, data TEXT, time_created INTEGER);
+         CREATE TABLE part(id TEXT, session_id TEXT, message_id TEXT, data TEXT, time_created INTEGER);
+         INSERT INTO session VALUES('cached','fixture','',1);"
+    ).unwrap();
+    assert_eq!(
+        refresh_index(&archive, &registry).unwrap().total.upserted,
+        1
+    );
+    fs::write(&db, b"invalid sqlite fixture").unwrap();
+    write(
+        root,
+        ".local/share/opencode/storage/session/project/healthy.json",
+        r#"{"id":"healthy","title":"fixture"}"#,
+    );
+    write(
+        root,
+        ".pi/agent/sessions/project/peer.jsonl",
+        r#"{"type":"message","message":{"role":"user","content":"fixture"}}"#,
+    );
+    let stats = refresh_index(&archive, &registry).unwrap().total;
+    assert_eq!(stats.errors, 1);
+    let page = list_sessions(
+        &archive,
+        SessionListRequest {
+            source_state: Some("live".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut ids = page
+        .items
+        .iter()
+        .map(|r| r.session_id.as_str())
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    assert_eq!(ids, ["cached", "healthy", "peer"]);
+    assert!(fs::read(db).unwrap() == b"invalid sqlite fixture");
+}
+
+#[test]
+fn missing_deleted_and_restored_sources_keep_their_last_message_time() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let archive = pool(root);
+    let registry = AgentSessionProviderRegistry::new(root.into()).without_environment_overrides();
+    let data = r#"{"type":"message","timestamp":"2026-11-05T00:00:00Z","message":{"role":"user","content":"fixture"}}"#;
+    let missing = write(root, ".pi/agent/sessions/a.jsonl", data);
+    let deleted = write(root, ".pi/agent/sessions/b.jsonl", data);
+    refresh_index(&archive, &registry).unwrap();
+    let before = list_sessions(&archive, Default::default()).unwrap();
+    let stored = registry.discover(AgentSessionAgentId::Pi).unwrap();
+    let original = stored.iter().find(|s| s.physical_path == deleted).unwrap();
+    fs::rename(&missing, root.join("held")).unwrap();
+    fs::rename(&deleted, root.join("trash")).unwrap();
+    assert_eq!(
+        usage_repo::mark_session_archive_deleted_by_path(
+            &archive.get().unwrap(),
+            "pi",
+            &original.physical_path.to_string_lossy(),
+        )
+        .unwrap(),
+        1
+    );
+    refresh_index(&archive, &registry).unwrap();
+    let page = list_sessions(&archive, Default::default()).unwrap();
+    assert_eq!(page.items.len(), 2);
+    for row in &page.items {
+        let expected = if row.session_id == "a" {
+            UsageSourceState::Missing
+        } else {
+            UsageSourceState::DeletedByUser
+        };
+        assert_eq!(row.source_state, expected);
+        assert_eq!(row.updated_at, utc("2026-11-05T00:00:00Z"));
+    }
+    fs::rename(root.join("held"), missing).unwrap();
+    assert_eq!(refresh_index(&archive, &registry).unwrap().total.parsed, 1);
+    let restored = list_sessions(&archive, Default::default()).unwrap();
+    for (old, new) in before.items.iter().zip(&restored.items) {
+        assert_eq!(new.archive_id, old.archive_id);
+        assert_eq!(new.updated_at, old.updated_at);
+        assert_eq!(
+            new.source_state == UsageSourceState::Live,
+            new.session_id == "a"
+        );
+    }
+}
+
+#[test]
 fn invalid_message_clocks_fall_back_to_source_mtime_not_index_or_session_time() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

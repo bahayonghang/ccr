@@ -107,7 +107,6 @@ pub fn refresh_archive_with_registry(
     let mut pending_entries = Vec::new();
     let mut pending_states = Vec::new();
     let mut seen_by_agent = HashMap::<String, Vec<(String, String)>>::new();
-    let mut authoritative_agents = HashSet::<String>::new();
 
     for agent in AgentSessionAgentId::ALL {
         let mut counters = RefreshCounters::default();
@@ -143,34 +142,36 @@ pub fn refresh_archive_with_registry(
             skipped_members.extend(archived_members);
             skipped_containers.insert(container.physical_path);
         }
-        let sources = match registry.discover_for_refresh(agent, &skipped_containers) {
-            Ok(sources) => {
-                authoritative_agents.insert(agent.as_str().to_string());
-                sources
+        let seen = seen_by_agent.entry(agent.as_str().to_string()).or_default();
+        let mut sources = Vec::new();
+        for (variant, result) in registry.discover_variants_for_refresh(agent, &skipped_containers)
+        {
+            match result {
+                Ok(found) => sources.extend(found),
+                Err(_) => {
+                    counters.errors += 1;
+                    // 扫描失败不等于来源消失；旧身份只参与缺失保护，不计作本次发现。
+                    seen.extend(
+                        archive_map
+                            .values()
+                            .filter(|row| {
+                                row.platform == agent.as_str() && row.source_variant == variant
+                            })
+                            .map(|row| (row.file_path.clone(), row.source_member_id.clone())),
+                    );
+                }
             }
-            Err(_) => {
-                counters.errors = 1;
-                accumulate(&mut report.total, &counters);
-                report.providers.push(ProviderRefresh { agent, counters });
-                continue;
-            }
-        };
+        }
         counters.discovered = (sources.len() + skipped_members.len()) as u64;
         counters.unchanged = skipped_members.len() as u64;
-        seen_by_agent
-            .entry(agent.as_str().to_string())
-            .or_default()
-            .extend(skipped_members);
+        seen.extend(skipped_members);
         let mut groups =
             HashMap::<(PathBuf, AgentSessionSourceKind), Vec<AgentSessionSourceRef>>::new();
         for source in sources {
-            seen_by_agent
-                .entry(agent.as_str().to_string())
-                .or_default()
-                .push((
-                    source.physical_path.to_string_lossy().to_string(),
-                    source.member_id.clone().unwrap_or_default(),
-                ));
+            seen.push((
+                source.physical_path.to_string_lossy().to_string(),
+                source.member_id.clone().unwrap_or_default(),
+            ));
             groups
                 .entry((source.physical_path.clone(), source.kind))
                 .or_default()
@@ -286,19 +287,9 @@ pub fn refresh_archive_with_registry(
         usage_repo::upsert_agent_session_source_state(&tx, state)
             .map_err(|error| format!("agent_session_state_upsert_failed:{error}"))?;
     }
-    for agent in AgentSessionAgentId::ALL {
-        if !authoritative_agents.contains(agent.as_str()) {
-            continue;
-        }
-        usage_repo::mark_agent_session_archive_missing_by_identity(
-            &tx,
-            agent.as_str(),
-            seen_by_agent
-                .get(agent.as_str())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-        )
-        .map_err(|error| format!("agent_session_reconcile_failed:{error}"))?;
+    for (agent, seen) in seen_by_agent {
+        usage_repo::mark_agent_session_archive_missing_by_identity(&tx, &agent, &seen)
+            .map_err(|error| format!("agent_session_reconcile_failed:{error}"))?;
     }
     tx.commit()
         .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;

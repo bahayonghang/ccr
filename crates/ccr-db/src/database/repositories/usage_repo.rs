@@ -1193,8 +1193,8 @@ pub fn mark_session_archive_missing_by_platform(
         }
         changed += tx.execute(
             "UPDATE usage_session_archive
-             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1), updated_at = ?1
-             WHERE platform = ?2 AND file_path = ?3",
+             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1)
+             WHERE platform = ?2 AND file_path = ?3 AND source_state = 'live'",
             params![now, platform, row],
         )?;
     }
@@ -1230,8 +1230,7 @@ pub fn mark_agent_session_archive_missing_by_identity(
         }
         changed += conn.execute(
             "UPDATE usage_session_archive
-             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1),
-                 updated_at = ?1
+             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1)
              WHERE platform = ?2 AND file_path = ?3 AND source_member_id = ?4",
             params![now, platform, path, member],
         )?;
@@ -1247,7 +1246,7 @@ pub fn mark_session_archive_deleted_by_path(
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "UPDATE usage_session_archive
-         SET source_state = 'deleted_by_user', raw_deleted_at = COALESCE(raw_deleted_at, ?1), updated_at = ?1
+         SET source_state = 'deleted_by_user', raw_deleted_at = COALESCE(raw_deleted_at, ?1)
          WHERE platform = ?2 AND file_path = ?3",
         params![now, platform, file_path],
     )
