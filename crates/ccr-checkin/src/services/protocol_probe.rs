@@ -289,7 +289,7 @@ fn contains_brand_token(text: &str, brand: &str) -> bool {
 
 enum FetchOutcome {
     Reply { status: StatusCode, body: String },
-    Stop(ProtocolProbeReport),
+    Stop(Box<ProtocolProbeReport>),
 }
 
 async fn get_public_endpoint(
@@ -306,11 +306,11 @@ async fn get_public_endpoint(
     {
         Ok(req) => req,
         Err(_) => {
-            return FetchOutcome::Stop(ProtocolProbeReport::failed(
+            return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
                 target.to_owned(),
                 ProbeFailure::InvalidUrl,
                 "无法构造只读探测请求",
-            ));
+            )));
         }
     };
     let response = match client.execute(request).await {
@@ -321,11 +321,11 @@ async fn get_public_endpoint(
             } else {
                 "站点不可达，请检查站址与网络连通性"
             };
-            return FetchOutcome::Stop(ProtocolProbeReport::failed(
+            return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
                 target.to_owned(),
                 ProbeFailure::Unreachable,
                 reason,
-            ));
+            )));
         }
     };
     let status = response.status();
@@ -343,36 +343,36 @@ async fn get_public_endpoint(
         } else {
             "已拦截重定向响应，请填写最终站址"
         };
-        return FetchOutcome::Stop(ProtocolProbeReport::failed(
+        return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
             target.to_owned(),
             ProbeFailure::RedirectBlocked,
             msg,
-        ));
+        )));
     }
     let bytes = match response.bytes().await {
         Ok(b) => b,
         Err(_) => {
-            return FetchOutcome::Stop(ProtocolProbeReport::failed(
+            return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
                 target.to_owned(),
                 ProbeFailure::Unreachable,
                 "读取公开状态响应中断",
-            ));
+            )));
         }
     };
     let body = String::from_utf8_lossy(&bytes).into_owned();
     if is_waf_challenge_response(status, &headers, &body) {
-        return FetchOutcome::Stop(ProtocolProbeReport::failed(
+        return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
             target.to_owned(),
             ProbeFailure::ChallengeDetected,
             "检测到 WAF 挑战页面，请手动配置或在浏览器核实站点",
-        ));
+        )));
     }
     if is_cf_challenge(status, &body) {
-        return FetchOutcome::Stop(ProtocolProbeReport::failed(
+        return FetchOutcome::Stop(Box::new(ProtocolProbeReport::failed(
             target.to_owned(),
             ProbeFailure::ChallengeDetected,
             "检测到 Cloudflare 挑战页面，请手动配置或在浏览器核实站点",
-        ));
+        )));
     }
     FetchOutcome::Reply { status, body }
 }
@@ -400,11 +400,10 @@ fn is_sub2api_public_settings(json: &serde_json::Value) -> bool {
     if !has_marker {
         return false;
     }
-    let envelope_ok = json.get("code").is_none_or(|c| c.as_i64() == Some(0))
+    json.get("code").is_none_or(|c| c.as_i64() == Some(0))
         && json
             .get("success")
-            .is_none_or(|s| s.as_bool() == Some(true));
-    envelope_ok
+            .is_none_or(|s| s.as_bool() == Some(true))
 }
 
 fn is_sub2api_unauthorized(status: StatusCode, json: &serde_json::Value) -> bool {
@@ -494,7 +493,7 @@ pub async fn probe_site_protocol_with_client(
 
     // 1. 公开 /api/status：覆盖 Veloera / Wong / New API v1 / New API 兼容版
     match get_public_endpoint(client, &target, "/api/status", options).await {
-        FetchOutcome::Stop(report) => return report,
+        FetchOutcome::Stop(report) => return *report,
         FetchOutcome::Reply { status, body, .. } if status.is_success() => {
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
                 if let Some(report) = classify_new_api_status(client, &target, &json, options).await
@@ -510,7 +509,7 @@ pub async fn probe_site_protocol_with_client(
 
     // 2. 公开 /api/v1/settings/public：Sub2API 公开设置
     match get_public_endpoint(client, &target, "/api/v1/settings/public", options).await {
-        FetchOutcome::Stop(report) => return report,
+        FetchOutcome::Stop(report) => return *report,
         FetchOutcome::Reply { status, body, .. } if status.is_success() => {
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
                 if is_sub2api_public_settings(&json) {
@@ -525,7 +524,7 @@ pub async fn probe_site_protocol_with_client(
 
     // 3. 无凭据 /api/v1/auth/me：仅用于识别 Sub2API 的 401 JSON 特征
     match get_public_endpoint(client, &target, "/api/v1/auth/me", options).await {
-        FetchOutcome::Stop(report) => return report,
+        FetchOutcome::Stop(report) => return *report,
         FetchOutcome::Reply { status, body, .. } => {
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body)
                 && is_sub2api_unauthorized(status, &json)
@@ -690,7 +689,7 @@ async fn classify_new_api_status(
 
     let (panel, dialect, checkin_path, checkin_status_path, confidence, reason) =
         match get_public_endpoint(client, target, "/api/user/checkin", options).await {
-            FetchOutcome::Stop(report) => return Some(report),
+            FetchOutcome::Stop(report) => return Some(*report),
             FetchOutcome::Reply { status, body, .. } if status.is_success() => {
                 if let Ok(body_json) = serde_json::from_str::<serde_json::Value>(&body) {
                     if body_json["data"]["stats"].is_object() {
@@ -740,21 +739,17 @@ async fn classify_new_api_status(
                 ProbeConfidence::Medium,
                 "检测到 /api/user/checkin 需鉴权路由（推断为 New API v1）",
             ),
-            FetchOutcome::Reply { status, .. }
-                if matches!(
-                    status,
-                    StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
-                ) =>
-            {
-                (
-                    DetectedPanel::NewApiLegacy,
-                    crate::builtin_providers::NEW_API_LEGACY,
-                    (checkin_toggle != Some(false)).then(|| "/api/user/sign_in".to_owned()),
-                    None,
-                    ProbeConfidence::Medium,
-                    "未发现 v1 签到路由，推断为 New API 兼容版",
-                )
-            }
+            FetchOutcome::Reply {
+                status: StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED,
+                ..
+            } => (
+                DetectedPanel::NewApiLegacy,
+                crate::builtin_providers::NEW_API_LEGACY,
+                (checkin_toggle != Some(false)).then(|| "/api/user/sign_in".to_owned()),
+                None,
+                ProbeConfidence::Medium,
+                "未发现 v1 签到路由，推断为 New API 兼容版",
+            ),
             FetchOutcome::Reply { .. } => (
                 DetectedPanel::NewApiLegacy,
                 crate::builtin_providers::NEW_API_LEGACY,

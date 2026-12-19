@@ -23,7 +23,7 @@ use std::collections::HashMap;
 enum ProbeUiStatus {
     Probing,
     Done {
-        report: ProtocolProbeReport,
+        report: Box<ProtocolProbeReport>,
         filled: Vec<&'static str>,
         kept: Vec<&'static str>,
     },
@@ -409,7 +409,7 @@ impl CheckinView {
                         && slot.request_id == request_id
                     {
                         slot.status = Some(ProbeUiStatus::Done {
-                            report,
+                            report: Box::new(report),
                             filled: prefill.filled,
                             kept: prefill.kept,
                         });
@@ -490,7 +490,7 @@ fn render_probe_status(status: &ProbeUiStatus, cx: &App) -> gpui_kit::AnyElement
                     DetectedPanel::Unknown => text(cx, "Unknown", "未知"),
                 };
                 let mut parts = vec![
-                    format!("{panel_label}"),
+                    panel_label.to_string(),
                     text(
                         cx,
                         "Auto-probed · not verified with account",
@@ -551,253 +551,6 @@ fn render_probe_status(status: &ProbeUiStatus, cx: &App) -> gpui_kit::AnyElement
         .child(Icon::new(icon).size(px(14.)))
         .child(div().min_w_0().flex_1().child(summary))
         .into_any_element()
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod probe_tests {
-    use super::*;
-    use crate::runtime::ConfigSource;
-    use crate::shell::Shell;
-    use ccr_app::runtime::RuntimeOwner;
-    use ccr_db::database::repositories::checkin_repo;
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, WindowBounds, WindowOptions, size};
-    use std::time::Duration;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    fn open_size(
-        cx: &mut TestAppContext,
-        owner: &RuntimeOwner,
-        root: &std::path::Path,
-        width: f32,
-        height: f32,
-    ) -> gpui_kit::AnyWindowHandle {
-        let services = Services::new(
-            owner.handle(),
-            ConfigSource::Fixture {
-                profiles: root.join("profiles.toml"),
-                registry: root.join("registry.toml"),
-                delay: Duration::ZERO,
-            },
-        );
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                        None,
-                        size(px(width), px(height)),
-                        cx,
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
-                    })
-                },
-            )
-            .unwrap()
-            .0
-        })
-    }
-
-    #[track_caller]
-    fn wait(
-        cx: &mut TestAppContext,
-        handle: gpui_kit::AnyWindowHandle,
-        mut ready: impl FnMut(&mut Window) -> bool,
-    ) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            cx.run_until_parked();
-            if cx
-                .update_window(handle, |_, window, cx| {
-                    window.render_frame(cx);
-                    ready(window)
-                })
-                .unwrap()
-            {
-                cx.run_until_parked();
-                return;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "protocol probe UI did not reach expected state"
-            );
-            cx.executor().advance_clock(Duration::from_millis(10));
-            std::thread::yield_now();
-        }
-    }
-
-    struct LoopbackGuard;
-    impl LoopbackGuard {
-        fn enable() -> Self {
-            TEST_ALLOW_LOOPBACK.with(|flag| flag.set(true));
-            Self
-        }
-    }
-    impl Drop for LoopbackGuard {
-        fn drop(&mut self) {
-            TEST_ALLOW_LOOPBACK.with(|flag| flag.set(false));
-        }
-    }
-
-    async fn spawn_status_server(
-        status: &'static str,
-        body: &'static str,
-    ) -> (String, tokio::task::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let handle = tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let mut raw = Vec::new();
-                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
-                    let Ok(byte) = stream.read_u8().await else {
-                        return;
-                    };
-                    raw.push(byte);
-                }
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-            }
-        });
-        (url, handle)
-    }
-
-    #[gpui_kit::test]
-    fn probe_prefills_empty_fields_keeps_manual_and_invalidates_on_url_change(
-        cx: &mut TestAppContext,
-    ) {
-        let _guard = LoopbackGuard::enable();
-        cx.executor().allow_parking();
-        let http = tokio::runtime::Runtime::new().unwrap();
-        let (url, server) = http.block_on(spawn_status_server(
-            "200 OK",
-            r#"{"success":true,"data":{"check_in_enabled":true,"quota_per_unit":500000}}"#,
-        ));
-        let owner = RuntimeOwner::new().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let h = open_size(cx, &owner, root.path(), 960., 700.);
-        cx.update_window(h, |_, w, cx| {
-            w.render_frame(cx);
-            w.click("nav-checkin", cx);
-        })
-        .unwrap();
-        wait(cx, h, |w| w.try_find("catalog-summary").is_some());
-        cx.update_window(h, |_, w, cx| {
-            w.click("checkin-tab-providers", cx);
-            w.render_frame(cx);
-            w.click("checkin-new-provider", cx);
-            w.render_frame(cx);
-            w.click("checkin-provider-advanced", cx);
-            w.render_frame(cx);
-            // 通过真实控件焦点手填 name / base_url / checkin_path
-            w.input("Custom Veloera", cx);
-            w.press("tab", cx);
-            w.input(&url, cx);
-            w.render_frame(cx);
-            w.click("checkin-input-2", cx);
-            w.input("/manual/checkin", cx);
-            w.render_frame(cx);
-            w.click("checkin-probe-protocol", cx);
-        })
-        .unwrap();
-        wait(cx, h, |w| {
-            w.try_find("checkin-probe-status")
-                .is_some_and(|node| node.label().is_some_and(|label| label.contains("Veloera")))
-        });
-        cx.update_window(h, |_, w, cx| {
-            let label = w.find("checkin-probe-status").label().unwrap().to_owned();
-            assert!(label.contains("Veloera"), "{label}");
-            assert!(label.contains("500000"), "{label}");
-            assert!(label.contains("not verified"), "{label}");
-            assert!(label.contains("Kept manual"), "{label}");
-            assert!(label.contains("checkin_path"), "{label}");
-            // 变更站址后旧探测结论立即失效
-            w.click("checkin-input-1", cx);
-            w.input("/changed", cx);
-            w.render_frame(cx);
-            assert!(w.try_find("checkin-probe-status").is_none());
-            // 恢复原站址再探测并保存，验证真实落盘结果保留手填且预填空字段
-            w.press("backspace", cx);
-            for _ in 0..7 {
-                w.press("backspace", cx);
-            }
-            w.render_frame(cx);
-            w.click("checkin-probe-protocol", cx);
-        })
-        .unwrap();
-        wait(cx, h, |w| {
-            w.try_find("checkin-probe-status")
-                .is_some_and(|node| node.label().is_some_and(|label| label.contains("Veloera")))
-        });
-        cx.update_window(h, |_, w, cx| {
-            w.click("checkin-save", cx);
-        })
-        .unwrap();
-        wait(cx, h, |w| {
-            w.try_find("checkin-provider-summary-0").is_some()
-        });
-        let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
-        let row = &checkin_repo::get_all_providers(&db).unwrap()[0];
-        assert_eq!(row.checkin_path, "/manual/checkin");
-        assert_eq!(row.balance_path, "/api/user/self");
-        assert_eq!(row.user_info_path, "/api/user/self");
-        assert_eq!(row.auth_header, "Veloera-User");
-        cx.update_window(h, |_, w, _| {
-            w.remove_window();
-        })
-        .unwrap();
-        server.abort();
-        owner.shutdown();
-    }
-
-    #[gpui_kit::test]
-    fn probe_reports_unreachable_without_touching_fields(cx: &mut TestAppContext) {
-        let _guard = LoopbackGuard::enable();
-        cx.executor().allow_parking();
-        let owner = RuntimeOwner::new().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let h = open_size(cx, &owner, root.path(), 960., 700.);
-        cx.update_window(h, |_, w, cx| {
-            w.render_frame(cx);
-            w.click("nav-checkin", cx);
-        })
-        .unwrap();
-        wait(cx, h, |w| w.try_find("catalog-summary").is_some());
-        cx.update_window(h, |_, w, cx| {
-            w.click("checkin-tab-providers", cx);
-            w.render_frame(cx);
-            w.click("checkin-new-provider", cx);
-            w.render_frame(cx);
-            w.input("Bad URL", cx);
-            w.press("tab", cx);
-            w.input("http://example.invalid", cx);
-            w.click("checkin-probe-protocol", cx);
-        })
-        .unwrap();
-        wait(cx, h, |w| {
-            w.try_find("checkin-probe-status")
-                .is_some_and(|node| node.label().is_some_and(|label| label.contains("HTTPS")))
-        });
-        cx.update_window(h, |_, w, _| {
-            let label = w.find("checkin-probe-status").label().unwrap().to_owned();
-            assert!(label.contains("HTTPS"), "{label}");
-            w.remove_window();
-        })
-        .unwrap();
-        owner.shutdown();
-    }
 }
 
 fn account_count(data: &CheckinData, id: &str) -> usize {
@@ -1594,4 +1347,251 @@ fn cache_status(
         .into();
     }
     states.join(" · ")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod probe_tests {
+    use super::*;
+    use crate::runtime::ConfigSource;
+    use crate::shell::Shell;
+    use ccr_app::runtime::RuntimeOwner;
+    use ccr_db::database::repositories::checkin_repo;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, WindowBounds, WindowOptions, size};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn open_size(
+        cx: &mut TestAppContext,
+        owner: &RuntimeOwner,
+        root: &std::path::Path,
+        width: f32,
+        height: f32,
+    ) -> gpui_kit::AnyWindowHandle {
+        let services = Services::new(
+            owner.handle(),
+            ConfigSource::Fixture {
+                profiles: root.join("profiles.toml"),
+                registry: root.join("registry.toml"),
+                delay: Duration::ZERO,
+            },
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
+                        None,
+                        size(px(width), px(height)),
+                        cx,
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
+                    })
+                },
+            )
+            .unwrap()
+            .0
+        })
+    }
+
+    #[track_caller]
+    fn wait(
+        cx: &mut TestAppContext,
+        handle: gpui_kit::AnyWindowHandle,
+        mut ready: impl FnMut(&mut Window) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if cx
+                .update_window(handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    ready(window)
+                })
+                .unwrap()
+            {
+                cx.run_until_parked();
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "protocol probe UI did not reach expected state"
+            );
+            cx.executor().advance_clock(Duration::from_millis(10));
+            std::thread::yield_now();
+        }
+    }
+
+    struct LoopbackGuard;
+    impl LoopbackGuard {
+        fn enable() -> Self {
+            TEST_ALLOW_LOOPBACK.with(|flag| flag.set(true));
+            Self
+        }
+    }
+    impl Drop for LoopbackGuard {
+        fn drop(&mut self) {
+            TEST_ALLOW_LOOPBACK.with(|flag| flag.set(false));
+        }
+    }
+
+    async fn spawn_status_server(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut raw = Vec::new();
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let Ok(byte) = stream.read_u8().await else {
+                        return;
+                    };
+                    raw.push(byte);
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        (url, handle)
+    }
+
+    #[gpui_kit::test]
+    fn probe_prefills_empty_fields_keeps_manual_and_invalidates_on_url_change(
+        cx: &mut TestAppContext,
+    ) {
+        let _guard = LoopbackGuard::enable();
+        cx.executor().allow_parking();
+        let http = tokio::runtime::Runtime::new().unwrap();
+        let (url, server) = http.block_on(spawn_status_server(
+            "200 OK",
+            r#"{"success":true,"data":{"check_in_enabled":true,"quota_per_unit":500000}}"#,
+        ));
+        let owner = RuntimeOwner::new().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let h = open_size(cx, &owner, root.path(), 960., 700.);
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("nav-checkin", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+        cx.update_window(h, |_, w, cx| {
+            w.click("checkin-tab-providers", cx);
+            w.render_frame(cx);
+            w.click("checkin-new-provider", cx);
+            w.render_frame(cx);
+            w.click("checkin-provider-advanced", cx);
+            w.render_frame(cx);
+            // 通过真实控件焦点手填 name / base_url / checkin_path
+            w.input("Custom Veloera", cx);
+            w.press("tab", cx);
+            w.input(&url, cx);
+            w.render_frame(cx);
+            w.click("checkin-input-2", cx);
+            w.input("/manual/checkin", cx);
+            w.render_frame(cx);
+            w.click("checkin-probe-protocol", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| {
+            w.try_find("checkin-probe-status")
+                .is_some_and(|node| node.label().is_some_and(|label| label.contains("Veloera")))
+        });
+        cx.update_window(h, |_, w, cx| {
+            let label = w.find("checkin-probe-status").label().unwrap().to_owned();
+            assert!(label.contains("Veloera"), "{label}");
+            assert!(label.contains("500000"), "{label}");
+            assert!(label.contains("not verified"), "{label}");
+            assert!(label.contains("Kept manual"), "{label}");
+            assert!(label.contains("checkin_path"), "{label}");
+            // 变更站址后旧探测结论立即失效
+            w.click("checkin-input-1", cx);
+            w.input("/changed", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("checkin-probe-status").is_none());
+            // 恢复原站址再探测并保存，验证真实落盘结果保留手填且预填空字段
+            w.press("backspace", cx);
+            for _ in 0..7 {
+                w.press("backspace", cx);
+            }
+            w.render_frame(cx);
+            w.click("checkin-probe-protocol", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| {
+            w.try_find("checkin-probe-status")
+                .is_some_and(|node| node.label().is_some_and(|label| label.contains("Veloera")))
+        });
+        cx.update_window(h, |_, w, cx| {
+            w.click("checkin-save", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| {
+            w.try_find("checkin-provider-summary-0").is_some()
+        });
+        let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+        let row = &checkin_repo::get_all_providers(&db).unwrap()[0];
+        assert_eq!(row.checkin_path, "/manual/checkin");
+        assert_eq!(row.balance_path, "/api/user/self");
+        assert_eq!(row.user_info_path, "/api/user/self");
+        assert_eq!(row.auth_header, "Veloera-User");
+        cx.update_window(h, |_, w, _| {
+            w.remove_window();
+        })
+        .unwrap();
+        server.abort();
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn probe_reports_unreachable_without_touching_fields(cx: &mut TestAppContext) {
+        let _guard = LoopbackGuard::enable();
+        cx.executor().allow_parking();
+        let owner = RuntimeOwner::new().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let h = open_size(cx, &owner, root.path(), 960., 700.);
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("nav-checkin", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+        cx.update_window(h, |_, w, cx| {
+            w.click("checkin-tab-providers", cx);
+            w.render_frame(cx);
+            w.click("checkin-new-provider", cx);
+            w.render_frame(cx);
+            w.input("Bad URL", cx);
+            w.press("tab", cx);
+            w.input("http://example.invalid", cx);
+            w.click("checkin-probe-protocol", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| {
+            w.try_find("checkin-probe-status")
+                .is_some_and(|node| node.label().is_some_and(|label| label.contains("HTTPS")))
+        });
+        cx.update_window(h, |_, w, _| {
+            let label = w.find("checkin-probe-status").label().unwrap().to_owned();
+            assert!(label.contains("HTTPS"), "{label}");
+            w.remove_window();
+        })
+        .unwrap();
+        owner.shutdown();
+    }
 }

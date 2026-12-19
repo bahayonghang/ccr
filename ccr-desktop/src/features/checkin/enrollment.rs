@@ -799,7 +799,7 @@ impl CheckinView {
                 true,
             )),
             Step::Review(review) | Step::Saving(review) => {
-                self.enroll_review_step(step, review, token, sub2api, locked, &mut parts, cx)
+                self.enroll_review_step(step, review, (token, sub2api, locked), &mut parts, cx)
             }
         }
         // 选择类步骤把焦点交给正文首个选项，其余步骤交给页脚首个主操作，而非「上一步」。
@@ -861,11 +861,11 @@ impl CheckinView {
                                         editor.credentials.advanced = false;
                                     }
                                     this.attach_editor_subscriptions(window, cx);
-                                } else if !token_choice(&choice) {
-                                    if let Some(editor) = &mut this.editor {
-                                        editor.token = false;
-                                        editor.credentials.advanced = false;
-                                    }
+                                } else if !token_choice(&choice)
+                                    && let Some(editor) = &mut this.editor
+                                {
+                                    editor.token = false;
+                                    editor.credentials.advanced = false;
                                 }
                             }
                             this.enrollment_step(auth_step(&choice), window, cx);
@@ -1361,9 +1361,7 @@ impl CheckinView {
         &self,
         step: &Step,
         review: &Review,
-        token: bool,
-        sub2api: bool,
-        locked: bool,
+        (token, sub2api, locked): (bool, bool, bool),
         parts: &mut StepParts,
         cx: &mut Context<Self>,
     ) {

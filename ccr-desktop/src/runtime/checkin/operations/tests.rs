@@ -1259,12 +1259,11 @@ fn checkin_open_site_prefers_safe_catalog_login_path() {
     let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = opened.clone();
     let runtime = RuntimeOwner::new().unwrap();
-    let services = Services::new(runtime.handle(), source(root.path())).with_checkin_browser(
-        move |url| {
+    let services =
+        Services::new(runtime.handle(), source(root.path())).with_checkin_browser(move |url| {
             seen.lock().unwrap().push(url.to_owned());
             true
-        },
-    );
+        });
     let rt = tokio::runtime::Runtime::new().unwrap();
     for (idx, site) in [&anyrouter, &custom].into_iter().enumerate() {
         let mut sub = services

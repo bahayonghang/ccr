@@ -853,7 +853,7 @@ impl CheckinView {
         let review = matches!(site, Site::Review { .. });
         let remote_only = matches!(site, Site::New) && get_catalog_entry_by_id(&p.id).is_none();
         let favorite = self.directory.is_favorite(&p.id);
-        let width_f = f32::from(viewport_width).min(460.).max(320.);
+        let width_f = f32::from(viewport_width).clamp(320., 460.);
         let entry = Some(&item.entry);
         let platform_drafts = collect_platform_drafts(entry, &p.name, !review);
         let probe_result = self.catalog_probe_result(&p.id);

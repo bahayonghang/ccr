@@ -241,8 +241,8 @@ mod tests {
 
     #[test]
     fn supported_allows_bound_v1_builtin_and_rejects_unbound_moved_or_legacy() {
-        let builtin = crate::builtin_providers::get_builtin_provider_by_id("builtin-anyrouter")
-            .unwrap();
+        let builtin =
+            crate::builtin_providers::get_builtin_provider_by_id("builtin-anyrouter").unwrap();
         let bound = builtin.to_checkin_provider();
         assert!(supported(&bound));
 

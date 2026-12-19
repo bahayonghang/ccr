@@ -313,9 +313,7 @@ fn read_connection_in_dir(
         .map(|dir| {
             accounts
                 .iter()
-                .filter(|account| {
-                    ccr_checkin::CheckinService::is_session_renewed(dir, account)
-                })
+                .filter(|account| ccr_checkin::CheckinService::is_session_renewed(dir, account))
                 .map(|account| account.id.clone())
                 .collect()
         })
