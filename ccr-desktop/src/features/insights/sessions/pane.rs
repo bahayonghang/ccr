@@ -170,7 +170,6 @@ fn detail_heading(view: &mut InsightsView, cx: &mut Context<InsightsView>) -> An
             view.detail.archive_id.clone().unwrap_or_default(),
         ),
     };
-    let tip: SharedString = title.clone().into();
     let variant = view
         .session_detail()
         .map(|detail| format!("{} · {}", agent_name(detail.agent), detail.variant));
@@ -205,12 +204,12 @@ fn detail_heading(view: &mut InsightsView, cx: &mut Context<InsightsView>) -> An
                 .id("session-detail-title")
                 .test_support()
                 .role(Role::Heading)
+                .aria_label(text(cx, "Session title", "会话标题"))
                 .aria_level(2)
                 .min_w_0()
                 .truncate()
                 .text_size(crate::theme::text_size(theme::SECTION_TITLE_SIZE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(title),
         )
         .child(ident);

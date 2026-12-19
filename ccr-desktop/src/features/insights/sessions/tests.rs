@@ -18,6 +18,8 @@ use gpui_kit::{
 use std::sync::Arc;
 use std::time::Duration;
 
+mod title_readings;
+
 /// Services whose archive does not exist: list reads fail, so tests inject snapshots.
 fn empty_services(owner: &RuntimeOwner, root: &std::path::Path) -> Services {
     Services::new(
@@ -215,7 +217,7 @@ fn provider_chips_toggle_several_agents_into_the_request(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn not_installed_and_unreadable_provider_chips_cannot_be_selected(cx: &mut TestAppContext) {
+fn unavailable_providers_can_still_filter_archived_sessions(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap();
     let root = tempfile::tempdir().unwrap();
@@ -226,7 +228,6 @@ fn not_installed_and_unreadable_provider_chips_cannot_be_selected(cx: &mut TestA
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let generation = view.read(cx).generation;
         assert_eq!(
             window.find("session-provider-grok").label(),
             Some("Grok · not installed")
@@ -235,14 +236,19 @@ fn not_installed_and_unreadable_provider_chips_cannot_be_selected(cx: &mut TestA
             window.find("session-provider-kimi").label(),
             Some("Kimi · unreadable")
         );
-        // 禁用的 chip 没有焦点绑定，激活也不会改筛选或发起读取。
-        for id in ["session-provider-grok", "session-provider-kimi"] {
-            assert_eq!(window.find(id).focused(), None);
-            assert_eq!(window.find(id).checked(), Some(false));
+        for (id, agent) in [
+            ("session-provider-grok", AgentSessionAgentId::Grok),
+            ("session-provider-kimi", AgentSessionAgentId::Kimi),
+        ] {
+            assert_eq!(window.find(id).focused(), Some(false));
             window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(id).checked(), Some(true));
+            assert_eq!(requested_agents(&view, cx), Some(vec![agent]));
+            window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(requested_agents(&view, cx), None);
         }
-        assert_eq!(view.read(cx).generation, generation);
-        assert_eq!(requested_agents(&view, cx), None);
         assert_eq!(window.find("session-provider-codex").focused(), Some(false));
         window.remove_window();
     })
@@ -267,7 +273,7 @@ fn platform_scope_locks_the_provider_and_states_it_in_one_line(cx: &mut TestAppC
         assert!(window.try_find("session-providers").is_none());
         assert_eq!(
             window.find("session-providers-locked").label(),
-            Some("Showing Claude sessions")
+            Some("Showing Claude sessions · Source scan: no files")
         );
         assert_eq!(
             requested_agents(&view, cx),

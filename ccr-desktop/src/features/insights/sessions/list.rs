@@ -51,12 +51,15 @@ pub(super) fn toolbar(view: &InsightsView, cx: &mut Context<InsightsView>) -> An
             .aria_label(placeholder(cx)),
         cx,
     );
-    let filters = div()
-        .min_w_0()
+    div()
+        .id("session-toolbar")
+        .test_support()
+        .flex_shrink_0()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(px(theme::CONTROL_GAP))
+        .child(search)
         .child(choice_capsule(
             "session-fidelity",
             &state::FIDELITIES,
@@ -70,27 +73,8 @@ pub(super) fn toolbar(view: &InsightsView, cx: &mut Context<InsightsView>) -> An
             view.source_state,
             Choice::SourceState,
             cx,
-        ));
-    div()
-        .id("session-toolbar")
-        .test_support()
-        .flex_shrink_0()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(theme::CONTROL_GAP))
-        .child(search)
-        .child(
-            div()
-                .min_w_0()
-                .flex()
-                .flex_1()
-                .items_center()
-                .justify_between()
-                .gap(px(theme::CONTROL_GAP))
-                .child(filters)
-                .child(page_count(view, cx)),
-        )
+        ))
+        .child(page_count(view, cx))
         .into_any_element()
 }
 
@@ -176,7 +160,7 @@ fn choice_tab(
     )
 }
 
-/// `100 on this page · older available`; reading state while a list request runs.
+// 归档游标不能证明总数，也不能与探测到的来源数相加或比较。
 fn page_count(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement {
     let line = if view.loading {
         text(cx, "Reading the archive…", "正在读取归档…").to_string()
@@ -190,25 +174,47 @@ fn page_count(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
                 ..
             }) => {
                 let count = page.items.len();
-                match (is_chinese(cx), page.next_cursor.is_some()) {
-                    (true, true) => format!("本页 {count} 条 · 还有更早的"),
-                    (true, false) => format!("本页 {count} 条"),
-                    (false, true) => format!("{count} on this page · older available"),
-                    (false, false) => format!("{count} on this page"),
+                if is_chinese(cx) {
+                    format!("本页 {count} 条会话 · 索引总数未知")
+                } else if count == 1 {
+                    "1 session on this page · Indexed total unknown".into()
+                } else {
+                    format!("{count} sessions on this page · Indexed total unknown")
                 }
             }
             _ => String::new(),
         }
     };
+    let order = text(
+        cx,
+        "Latest activity first · Local time",
+        "最近活动优先 · 本地时间",
+    );
     div()
-        .id("session-page-count")
-        .test_support()
-        .aria_label(line.clone())
-        .flex_shrink_0()
-        .text_size(crate::theme::text_size(theme::META_SIZE))
+        .flex_1()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(theme::CONTROL_GAP))
+        .text_size(theme::text_size(theme::META_SIZE))
         .text_color(cx.theme().muted_foreground)
         .font_features(theme::tabular_figures())
-        .child(line)
+        .child(
+            div()
+                .id("session-page-count")
+                .test_support()
+                .whitespace_nowrap()
+                .aria_label(line.clone())
+                .child(line),
+        )
+        .child(
+            div()
+                .id("session-activity-order")
+                .test_support()
+                .whitespace_nowrap()
+                .aria_label(order)
+                .child(order),
+        )
         .into_any_element()
 }
 
@@ -235,6 +241,14 @@ pub(super) fn list_column(
 
 // 没有行时的原因：读取中、读取失败、未索引、筛选无匹配。都不铺假 0。
 fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement {
+    if view.loading {
+        return reading_panel("session-list", cx)
+            .p(px(theme::SECTION_GAP))
+            .text_size(theme::text_size(theme::META_SIZE))
+            .text_color(cx.theme().muted_foreground)
+            .child(text(cx, "Reading the archive…", "正在读取归档…"))
+            .into_any_element();
+    }
     if let Some(error) = view.error {
         return badge::empty_panel(
             "session-list-empty",
@@ -264,8 +278,8 @@ fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
                 text(cx, "Sessions are not indexed.", "会话尚未索引。"),
                 text(
                     cx,
-                    "Refresh index reads local transcripts into summaries. Nothing is shown until then.",
-                    "刷新索引会把本机记录读成摘要；在此之前这里不显示任何会话。",
+                    "Source discovery is separate from indexing. No summaries are available in the archive yet.",
+                    "来源探测不等于已索引。归档中暂时没有可显示的摘要。",
                 ),
                 Some(refresh.into_any_element()),
                 cx,
@@ -296,15 +310,23 @@ fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
             badge::empty_panel(
                 "session-list-empty",
                 IconName::Search,
+                if filtered {
+                    text(
+                        cx,
+                        "No indexed sessions match these filters.",
+                        "没有已索引会话匹配这些筛选。",
+                    )
+                } else {
+                    text(
+                        cx,
+                        "No indexed sessions on this page.",
+                        "本页没有已索引会话。",
+                    )
+                },
                 text(
                     cx,
-                    "No indexed sessions match these filters.",
-                    "没有已索引会话匹配这些筛选。",
-                ),
-                text(
-                    cx,
-                    "This is not proof that a provider has no sessions; refresh the index to read new transcripts.",
-                    "这不代表提供方没有会话；刷新索引可读取新的记录。",
+                    "Only the archive is searched. The provider may have other sessions.",
+                    "这里只检索归档，不代表提供方没有其他会话。",
                 ),
                 clear,
                 cx,
@@ -316,11 +338,11 @@ fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
             .p(px(theme::SECTION_GAP))
             .text_size(crate::theme::text_size(theme::META_SIZE))
             .text_color(cx.theme().muted_foreground)
-            .child(if view.loading {
-                text(cx, "Reading the archive.", "正在读取归档。")
-            } else {
-                text(cx, "The archive has not been read.", "还没有读取归档。")
-            })
+            .child(text(
+                cx,
+                "The archive has not been read.",
+                "还没有读取归档。",
+            ))
             .into_any_element(),
     }
 }
@@ -349,7 +371,8 @@ fn rows(view: &mut InsightsView, cx: &mut Context<InsightsView>) -> AnyElement {
     .test_support()
     .flex_1()
     .min_h_0();
-    let desired_height = count as f32 * theme::TWO_LINE_ROW_HEIGHT + 2. * theme::SELECTION_RADIUS;
+    let row_height = theme::data_row_height(theme::TWO_LINE_ROW_HEIGHT, cx);
+    let desired_height = count as f32 * f32::from(row_height) + 2. * theme::SELECTION_RADIUS;
     let list_scroll = view.scroll.clone();
     let listbox = div()
         .id("session-listbox")
@@ -454,9 +477,11 @@ pub(super) fn fidelity_label(value: &str, cx: &App) -> &'static str {
 }
 
 pub(super) fn session_title(row: &AgentSessionArchiveRow) -> String {
+    // 首次刷新之前或来源已缺失时，旧启动标题也不应暴露上下文路径。
     row.title
-        .clone()
-        .filter(|title| !title.trim().is_empty())
+        .as_deref()
+        .and_then(ccr_store::sessions::providers::session_title_line)
+        .map(str::to_owned)
         .unwrap_or_else(|| row.session_id.clone())
 }
 
@@ -485,7 +510,7 @@ pub(super) fn counts_line(row: &AgentSessionArchiveRow, cx: &App) -> String {
     line
 }
 
-// 一行 60px：身份圆点 | 标题（单行省略 + tooltip）与时间 / 摘要、路径与异常标签。
+// 标题可能来自用户正文，只在阅读面展示；辅助标签用摘要和活动时间区分各行。
 fn session_row(
     index: usize,
     total: usize,
@@ -499,10 +524,11 @@ fn session_row(
     let when = row
         .updated_at
         .with_timezone(&chrono::Local)
-        .format("%m-%d %H:%M")
+        .format("%Y-%m-%d %H:%M:%S")
         .to_string();
     let summary = summary_line(row, cx);
-    let label = format!("{title} · {summary} · {when}");
+    let activity = text(cx, "Last activity (local)", "最近活动（本地时间）");
+    let label = format!("{summary} · {activity} {when}");
     let weak = cx.weak_entity();
     let content = div()
         .flex_1()
@@ -570,7 +596,6 @@ fn session_row(
 }
 
 fn title_line(row: &AgentSessionArchiveRow, title: String, when: String, cx: &App) -> Div {
-    let tip: SharedString = title.clone().into();
     div()
         .w_full()
         .min_w_0()
@@ -588,14 +613,19 @@ fn title_line(row: &AgentSessionArchiveRow, title: String, when: String, cx: &Ap
                 .min_w_0()
                 .truncate()
                 .text_size(crate::theme::text_size(theme::BODY_SIZE))
-                .line_height(px(20.))
+                .line_height(theme::text_size(20.))
                 .font_weight(FontWeight::MEDIUM)
-                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(title),
         )
         .child(
             div()
+                .id(SharedString::from(format!(
+                    "session-row-activity:{}",
+                    row.archive_id
+                )))
+                .test_support()
                 .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_size(crate::theme::text_size(theme::META_SIZE))
                 .text_color(cx.theme().muted_foreground)
                 .font_features(theme::tabular_figures())

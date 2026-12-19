@@ -1,7 +1,4 @@
-//! Provider chips: one toggleable filter per session family, stating what the index read.
-//!
-//! 状态只陈述提供方扫描给出的结果：可读时写来源数，无文件、未安装、不可读照实写；
-//! 不编造会话数，也不推断“运行中”。未安装与不可读的 chip 不可选。
+//! Provider chips show discovery results but filter the archive independently.
 use crate::features::insights::{InsightsSnapshot, InsightsView};
 use crate::{
     locales::text,
@@ -37,8 +34,14 @@ pub(super) fn providers(
 ) -> AnyElement {
     // 平台作用域锁定提供方：不渲染 chip，只写一行说明。
     if let Some(agent) = view.locked_agent() {
-        let line = text(cx, "Showing {name} sessions", "只显示 {name} 会话")
+        let mut line = text(cx, "Showing {name} sessions", "只显示 {name} 会话")
             .replace("{name}", agent_name(agent));
+        if let Some(InsightsSnapshot::Sessions { statuses, .. }) = view.snapshot.as_deref()
+            && let Some(status) = statuses.iter().find(|status| status.agent == agent)
+        {
+            line.push_str(text(cx, " · Source scan: ", " · 来源探测："));
+            line.push_str(&reading(status, cx));
+        }
         return div()
             .id("session-providers-locked")
             .test_support()
@@ -53,15 +56,23 @@ pub(super) fn providers(
     let Some(InsightsSnapshot::Sessions { statuses, .. }) = view.snapshot.as_deref() else {
         return div().into_any_element();
     };
+    let scope = text(cx, "Source scan · Filter archive", "来源探测 · 筛选归档");
     let mut row = div()
         .id("session-providers")
         .test_support()
         .role(Role::Group)
-        .aria_label(text(cx, "Session providers", "会话提供方"))
+        .aria_label(scope)
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(theme::CONTROL_GAP));
+        .gap(px(theme::CONTROL_GAP))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(theme::text_size(theme::META_SIZE))
+                .text_color(cx.theme().muted_foreground)
+                .child(scope),
+        );
     if narrow {
         row = row.overflow_x_scroll().restrict_scroll_to_axis();
     } else {
@@ -74,21 +85,19 @@ pub(super) fn providers(
     row.into_any_element()
 }
 
-/// `(selectable, short state)` for one provider status.
-fn reading(status: &AgentSessionProviderStatus, cx: &App) -> (bool, String) {
+fn reading(status: &AgentSessionProviderStatus, cx: &App) -> String {
     match status.availability {
         ProviderAvailability::Available => {
             let count = status.source_count;
-            let short = if count == 1 {
+            if count == 1 {
                 text(cx, "1 source", "1 个来源").to_string()
             } else {
                 text(cx, "{n} sources", "{n} 个来源").replace("{n}", &count.to_string())
-            };
-            (true, short)
+            }
         }
-        ProviderAvailability::NoData => (true, text(cx, "no files", "无文件").into()),
-        ProviderAvailability::NotInstalled => (false, text(cx, "not installed", "未安装").into()),
-        ProviderAvailability::Error => (false, text(cx, "unreadable", "不可读").into()),
+        ProviderAvailability::NoData => text(cx, "no files", "无文件").into(),
+        ProviderAvailability::NotInstalled => text(cx, "not installed", "未安装").into(),
+        ProviderAvailability::Error => text(cx, "unreadable", "不可读").into(),
     }
 }
 
@@ -100,7 +109,7 @@ fn provider_chip(
 ) -> AnyElement {
     let agent = status.agent;
     let name = agent_name(agent);
-    let (selectable, short) = reading(status, cx);
+    let short = reading(status, cx);
     let mode = cx.theme().mode;
     let label = format!("{name} · {short}");
     let indicator: AnyElement = match status.availability {
@@ -116,11 +125,12 @@ fn provider_chip(
             .text_color(theme::tone_colors(Tone::Danger, mode).ink)
             .into_any_element(),
     };
-    let mut button = Button::new(SharedString::from(format!(
+    let button = Button::new(SharedString::from(format!(
         "session-provider-{}",
         agent.as_str()
     )))
     .accessibility_label(label.clone())
+    .on_click(cx.listener(move |this, _, _, cx| this.toggle_session_agent(agent, cx)))
     .child(
         div()
             .flex()
@@ -131,27 +141,8 @@ fn provider_chip(
             .child(indicator)
             .child(label),
     );
-    // 不可读时 tooltip 给出提供方报告的错误类别，不含路径或正文；挂在外层包装上，禁用时也可见。
-    let error_tip = (status.availability == ProviderAvailability::Error).then(|| {
-        status
-            .error_category
-            .clone()
-            .unwrap_or_else(|| text(cx, "Unknown error", "未知错误").into())
-    });
-    if selectable {
-        let agent_id = agent;
-        button = button
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_session_agent(agent_id, cx)));
-    }
-    let chip = badge::filter_chip(button, pressed && selectable, !selectable, cx);
-    if let Some(category) = error_tip {
-        return crate::shell::flat_tooltip::button(
-            SharedString::from(format!("session-provider-tip-{}", agent.as_str())),
-            chip,
-            category,
-        )
-        .into_any_element();
-    }
+    // 未安装或不可读只说明本次探测结果，归档中仍可能有历史摘要。
+    let chip = badge::filter_chip(button, pressed, false, cx);
     if status.availability == ProviderAvailability::NotInstalled {
         chip.border_dashed()
             .border_color(rgb(theme::palette(mode).subtle))
