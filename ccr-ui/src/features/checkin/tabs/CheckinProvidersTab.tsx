@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import {
   createCheckinProvider,
   updateCheckinProvider,
@@ -17,9 +17,14 @@ import type {
 import { logger } from '@/utils/logger'
 import { BaseModal, SIcon, buttonClass } from '@/ui'
 import {
+  countBuiltinProviderDialects,
   filterAvailableBuiltinProviders,
+  filterBuiltinProviders,
   resolveBuiltinProvider,
+  type CatalogDialectFilter,
 } from '../lib/builtinProviderLookup'
+import { BuiltinCatalogToolbar } from '../components/BuiltinCatalogToolbar'
+import { BuiltinCatalogBadges, BuiltinProviderCard } from '../components/BuiltinProviderCard'
 import { getProviderLoginUrl } from '../lib/checkinFormat'
 import { checkinNotify } from '../lib/checkinNotify'
 import { formatWafCookieRecoveryFailure } from '../lib/wafFormat'
@@ -53,40 +58,6 @@ const emptyProviderForm = (): ProviderFormValues => ({
   auth_prefix: 'Bearer ',
 })
 
-const BuiltinCard = memo(function BuiltinCard({
-  provider,
-  onAdd,
-  addLabel,
-  builtInLabel,
-}: {
-  provider: BuiltinProvider
-  onAdd: (id: string) => void
-  addLabel: string
-  builtInLabel: string
-}) {
-  const handleAdd = useCallback(() => {
-    onAdd(provider.id)
-  }, [onAdd, provider.id])
-  return (
-    <div className="checkin-providers__builtin-card">
-      <div className="checkin-providers__builtin-card-header">
-        <div className="checkin-providers__builtin-card-main">
-          <span>{provider.icon}</span>
-          <div>
-            <h3>{provider.name}</h3>
-            <span className="checkin-providers__builtin-badge checkin-badge-pill">{builtInLabel}</span>
-            <p>{provider.domain}</p>
-          </div>
-        </div>
-        <button type="button" className={buttonClass({ variant: 'primary', className: 'checkin-providers__primary-button' })} onClick={handleAdd}>
-          {addLabel}
-        </button>
-      </div>
-      <p>{provider.description}</p>
-    </div>
-  )
-})
-
 export function CheckinProvidersTab({
   providers,
   builtinProviders,
@@ -94,12 +65,30 @@ export function CheckinProvidersTab({
   onRefresh,
 }: CheckinProvidersTabProps) {
   const t = useCheckinT()
-  const available = filterAvailableBuiltinProviders(builtinProviders, providers)
+  const available = useMemo(
+    () => filterAvailableBuiltinProviders(builtinProviders, providers),
+    [builtinProviders, providers],
+  )
+  const searchForm = useForm<{ query: string }>({ defaultValues: { query: '' } })
+  const searchQuery = useWatch({ control: searchForm.control, name: 'query', defaultValue: '' })
+  const [dialectFilter, setDialectFilter] = useState<CatalogDialectFilter>('all')
+  const dialectCounts = useMemo(() => countBuiltinProviderDialects(available), [available])
+  const filteredAvailable = useMemo(
+    () => filterBuiltinProviders(available, { query: searchQuery, dialect: dialectFilter }),
+    [available, dialectFilter, searchQuery],
+  )
+  const hasQuery = searchQuery.trim().length > 0
+  const isFiltered = hasQuery || dialectFilter !== 'all'
   const [wafStatusMap, setWafStatusMap] = useState<Record<string, WafCookieStatus | undefined>>({})
   const [wafLoadingMap, setWafLoadingMap] = useState<Record<string, boolean>>({})
   const [showModal, setShowModal] = useState(false)
   const [editing, setEditing] = useState<CheckinProvider | null>(null)
   const form = useForm<ProviderFormValues>({ defaultValues: emptyProviderForm() })
+
+  const clearCatalogFilters = useCallback(() => {
+    searchForm.reset({ query: '' })
+    setDialectFilter('all')
+  }, [searchForm])
 
   const loadWafStatus = useCallback(async (providerId: string) => {
     try {
@@ -213,20 +202,46 @@ export function CheckinProvidersTab({
       {available.length > 0 ? (
         <div>
           <div className="checkin-providers__section-header">
-            <h2 className="checkin-providers__section-title">{t('checkin.providers.builtinTitle')}</h2>
-            <span>({available.length})</span>
+            <div className="checkin-providers__section-heading">
+              <h2 className="checkin-providers__section-title">{t('checkin.providers.builtinTitle')}</h2>
+              <span className="checkin-providers__section-count">
+                {isFiltered ? `(${filteredAvailable.length} / ${available.length})` : `(${available.length})`}
+              </span>
+            </div>
           </div>
-          <div className="checkin-providers__builtin-grid">
-            {available.map((provider) => (
-              <BuiltinCard
-                key={provider.id}
-                provider={provider}
-                onAdd={handleAddBuiltin}
-                addLabel={t('common.add')}
-                builtInLabel={t('checkin.providers.builtInBadge')}
-              />
-            ))}
-          </div>
+          <BuiltinCatalogToolbar
+            hasQuery={hasQuery}
+            dialect={dialectFilter}
+            totalCount={available.length}
+            dialectCounts={dialectCounts}
+            searchInputProps={searchForm.register('query')}
+            tLabel={t}
+            onDialectChange={setDialectFilter}
+            onClearFilters={clearCatalogFilters}
+          />
+          {filteredAvailable.length === 0 ? (
+            <div className="checkin-providers__empty-state">
+              <p>{t('checkin.providers.filteredEmpty')}</p>
+              <button
+                type="button"
+                className="checkin-providers__clear-filters"
+                onClick={clearCatalogFilters}
+              >
+                {t('checkin.providers.clearFilters')}
+              </button>
+            </div>
+          ) : (
+            <div className="checkin-providers__builtin-grid">
+              {filteredAvailable.map((provider) => (
+                <BuiltinProviderCard
+                  key={provider.id}
+                  provider={provider}
+                  onAdd={handleAddBuiltin}
+                  tLabel={t}
+                />
+              ))}
+            </div>
+          )}
         </div>
       ) : null}
 
@@ -241,21 +256,23 @@ export function CheckinProvidersTab({
           <div className="checkin-providers__empty-state">{t('checkin.providers.emptyTitle')}</div>
         ) : (
           <div className="checkin-providers__provider-grid">
-            {providers.map((provider) => (
-              <AddedProviderCard
-                key={provider.id}
-                provider={provider}
-                requiresWaf={
-                  resolveBuiltinProvider(builtinProviders, provider)?.requires_waf_bypass === true
-                }
-                hasCookie={wafStatusMap[provider.id]?.has_cookie === true}
-                loading={wafLoadingMap[provider.id] === true}
-                tLabel={t}
-                onEdit={openEdit}
-                onDelete={deleteProvider}
-                onWaf={startWafLogin}
-              />
-            ))}
+            {providers.map((provider) => {
+              const matchedBuiltin = resolveBuiltinProvider(builtinProviders, provider)
+              return (
+                <AddedProviderCard
+                  key={provider.id}
+                  provider={provider}
+                  matchedBuiltin={matchedBuiltin}
+                  requiresWaf={matchedBuiltin?.requires_waf_bypass === true}
+                  hasCookie={wafStatusMap[provider.id]?.has_cookie === true}
+                  loading={wafLoadingMap[provider.id] === true}
+                  tLabel={t}
+                  onEdit={openEdit}
+                  onDelete={deleteProvider}
+                  onWaf={startWafLogin}
+                />
+              )
+            })}
           </div>
         )}
       </div>
@@ -292,6 +309,7 @@ export function CheckinProvidersTab({
 
 const AddedProviderCard = memo(function AddedProviderCard({
   provider,
+  matchedBuiltin,
   requiresWaf,
   hasCookie,
   loading,
@@ -301,6 +319,7 @@ const AddedProviderCard = memo(function AddedProviderCard({
   onWaf,
 }: {
   provider: CheckinProvider
+  matchedBuiltin?: BuiltinProvider
   requiresWaf: boolean
   hasCookie: boolean
   loading: boolean
@@ -312,6 +331,9 @@ const AddedProviderCard = memo(function AddedProviderCard({
   const handleEdit = useCallback(() => onEdit(provider), [onEdit, provider])
   const handleDelete = useCallback(() => onDelete(provider.id), [onDelete, provider.id])
   const handleWaf = useCallback(() => onWaf(provider), [onWaf, provider])
+  const matchedSource = matchedBuiltin
+    ? matchedBuiltin.source_repo || tLabel('checkin.providers.sourceBuiltin')
+    : undefined
   return (
     <div
       className={`checkin-providers__provider-card ${
@@ -334,6 +356,14 @@ const AddedProviderCard = memo(function AddedProviderCard({
           </button>
         </div>
       </div>
+      {matchedBuiltin ? (
+        <div className="checkin-providers__provider-meta">
+          <BuiltinCatalogBadges builtin={matchedBuiltin} tLabel={tLabel} />
+          <p className="checkin-providers__meta-line">
+            {`${tLabel('checkin.providers.sourceLabel')}: ${matchedSource}`}
+          </p>
+        </div>
+      ) : null}
       {requiresWaf ? (
         <div className="checkin-providers__waf-card">
           <p>{tLabel('checkin.providers.wafTitle')}</p>

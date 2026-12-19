@@ -65,6 +65,34 @@ const assertBoolean = (value: unknown, path: string) => {
   }
 }
 
+const assertOptionalStringList = (value: unknown, path: string) => {
+  if (value === undefined) return
+  if (!Array.isArray(value)) {
+    throw new Error(`providers-catalog.json 解析失败: ${path} 必须是字符串数组`)
+  }
+  const hasInvalid = value.some((item) => typeof item !== 'string' || item.trim().length === 0)
+  if (hasInvalid) {
+    throw new Error(`providers-catalog.json 解析失败: ${path} 必须是非空字符串数组`)
+  }
+}
+
+const assertOptionalSourceRepo = (value: unknown, path: string) => {
+  if (value === undefined) return
+  assertString(value, path)
+  const segments = (value as string).split('/')
+  if (segments.length !== 2 || !segments[0] || !segments[1] || /\s/.test(value as string)) {
+    throw new Error(`providers-catalog.json 解析失败: ${path} 必须为 owner/repo 格式`)
+  }
+}
+
+const assertOptionalTimestamp = (value: unknown, path: string) => {
+  if (value === undefined) return
+  assertString(value, path)
+  if (/\s/.test(value as string)) {
+    throw new Error(`providers-catalog.json 解析失败: ${path} 不能包含空白字符`)
+  }
+}
+
 const assertCatalogUrl = (value: unknown, path: string) => {
   assertString(value, path)
   const raw = value as string
@@ -172,6 +200,10 @@ export const assertCatalogEntry = (entry: unknown, index: number, seenIds: Set<s
   if (entry.websiteUrl !== undefined) {
     assertCatalogUrl(entry.websiteUrl, `${path}.websiteUrl`)
   }
+  assertOptionalStringList(entry.aliases, `${path}.aliases`)
+  assertOptionalStringList(entry.tags, `${path}.tags`)
+  assertOptionalSourceRepo(entry.sourceRepo, `${path}.sourceRepo`)
+  assertOptionalTimestamp(entry.catalogUpdatedAt, `${path}.catalogUpdatedAt`)
   if (
     entry.maintenanceStatus !== undefined &&
     !(KNOWN_MAINTENANCE_STATUSES as readonly string[]).includes(String(entry.maintenanceStatus))
