@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use ccr_core::core::error::{CcrError, Result};
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, TimeZone, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -2481,10 +2481,16 @@ fn number_at(value: &Value, path: &[&str]) -> Option<i64> {
         .or_else(|| current.as_u64().and_then(|value| i64::try_from(value).ok()))
 }
 
+// chrono 可表示扩展年份，但归档及游标的 RFC 3339 只接受四位 UTC 年份。
+fn archive_clock(time: &DateTime<Utc>) -> bool {
+    (0..=9999).contains(&time.year())
+}
+
 fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .ok()
         .map(|value| value.with_timezone(&Utc))
+        .filter(archive_clock)
         .or_else(|| value.parse::<i64>().ok().and_then(parse_unix_timestamp))
 }
 
@@ -2494,6 +2500,7 @@ fn parse_unix_timestamp(value: i64) -> Option<DateTime<Utc>> {
     } else {
         Utc.timestamp_opt(value, 0).single()
     }
+    .filter(archive_clock)
 }
 
 fn clip_utf8(value: &str, max_bytes: usize) -> (String, bool) {

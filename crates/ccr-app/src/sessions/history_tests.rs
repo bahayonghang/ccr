@@ -169,6 +169,34 @@ fn missing_deleted_and_restored_sources_keep_their_last_message_time() {
 }
 
 #[test]
+fn out_of_range_message_clock_cannot_poison_archive_paging() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let archive = pool(root);
+    let registry = AgentSessionProviderRegistry::new(root.into()).without_environment_overrides();
+    write(
+        root,
+        ".pi/agent/sessions/project/bad-clock.jsonl",
+        concat!(
+            r#"{"type":"message","timestamp":"2026-11-05T00:00:00Z","message":{"role":"user","content":"fixture"}}"#,
+            "\n",
+            r#"{"type":"message","message":{"role":"assistant","timestamp":1798934400000000,"content":"fixture"}}"#
+        ),
+    );
+    write(
+        root,
+        ".omp/agent/sessions/project/healthy.jsonl",
+        r#"{"type":"message","timestamp":1798934400,"message":{"role":"user","content":"fixture"}}"#,
+    );
+    refresh_index(&archive, &registry).unwrap();
+    let page = list_sessions(&archive, Default::default()).unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].session_id, "healthy");
+    assert_eq!(page.items[0].updated_at, utc("2027-01-03T00:00:00Z"));
+    assert_eq!(page.items[1].updated_at, utc("2026-11-05T00:00:00Z"));
+}
+
+#[test]
 fn invalid_message_clocks_fall_back_to_source_mtime_not_index_or_session_time() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
