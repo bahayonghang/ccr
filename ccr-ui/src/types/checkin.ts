@@ -40,6 +40,14 @@ export interface BuiltinProvider {
   checkin_path?: string
   dialect?: string
   login_path?: string
+  status_path?: string
+  checkin_status_path?: string
+  website_url?: string
+  aliases?: string[]
+  tags?: string[]
+  source_repo?: string
+  catalog_updated_at?: string
+  maintenance_status?: string
   balance_path: string
   user_info_path: string
   auth_header: string

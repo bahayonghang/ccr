@@ -13,15 +13,25 @@ import type {
   ProviderTemplateCategory,
 } from '@/types/providerTemplates'
 
-/** 前端支持的 catalog schema 版本（与 Rust 侧 PROVIDERS_CATALOG_SCHEMA_VERSION 对齐） */
-export const PROVIDERS_CATALOG_SCHEMA_VERSION = 1
+import {
+  assertCatalogEntry,
+  assertNoSensitiveKeys,
+  isCatalogRecord,
+  KNOWN_CATALOG_DIALECTS,
+  KNOWN_MAINTENANCE_STATUSES,
+  PROVIDERS_CATALOG_SCHEMA_VERSION,
+} from './providersCatalogValidation'
 
-// ═══════════════════════════════════════════════════════════
-// catalog 类型（camelCase，镜像 Rust builtin_providers.rs 中的 Catalog* 结构）
-// ═══════════════════════════════════════════════════════════
+export {
+  KNOWN_CATALOG_DIALECTS,
+  KNOWN_MAINTENANCE_STATUSES,
+  PROVIDERS_CATALOG_SCHEMA_VERSION,
+}
 
 export interface ProvidersCatalog {
   schemaVersion: number
+  catalogUpdatedAt?: string
+  catalogSource?: string
   providers: CatalogProviderEntry[]
 }
 
@@ -38,6 +48,9 @@ export interface CatalogProviderEntry {
   checkinCategory?: string
   aliases?: string[]
   tags?: string[]
+  sourceRepo?: string
+  catalogUpdatedAt?: string
+  maintenanceStatus?: string
   checkin?: CatalogCheckinCapability
   /** 平台 override 块，结构对齐 ProviderTemplate.platforms（投影时按白名单提取） */
   platforms?: CatalogPlatformsBlock
@@ -48,6 +61,8 @@ export interface CatalogCheckinCapability {
   checkinPath?: string | null
   dialect?: string
   loginPath?: string
+  statusPath?: string
+  checkinStatusPath?: string
   balancePath: string
   userInfoPath: string
   authHeader: string
@@ -85,69 +100,16 @@ export interface CatalogPlatformsBlock {
 // 解析与校验
 // ═══════════════════════════════════════════════════════════
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-
-const assertString = (value: unknown, path: string) => {
-  if (typeof value !== 'string' || value.length === 0) {
-    throw new Error(`providers-catalog.json 解析失败: ${path} 必须是非空字符串`)
-  }
-}
-
-const assertBoolean = (value: unknown, path: string) => {
-  if (typeof value !== 'boolean') {
-    throw new Error(`providers-catalog.json 解析失败: ${path} 必须是布尔值`)
-  }
-}
-
-/** 逐条目结构校验（与 Rust serde 必填字段对齐，抓住双端漂移） */
-const assertCatalogEntry = (entry: unknown, index: number) => {
-  const path = `providers[${index}]`
-  if (!isRecord(entry)) {
-    throw new Error(`providers-catalog.json 解析失败: ${path} 必须是对象`)
-  }
-
-  for (const key of ['id', 'name', 'description', 'domain', 'icon', 'bizCategory'] as const) {
-    assertString(entry[key], `${path}.${key}`)
-  }
-
-  if (entry.checkin !== undefined) {
-    const checkin = entry.checkin
-    if (!isRecord(checkin)) {
-      throw new Error(`providers-catalog.json 解析失败: ${path}.checkin 必须是对象`)
-    }
-    for (const key of [
-      'baseUrl',
-      'balancePath',
-      'userInfoPath',
-      'authHeader',
-      'authPrefix',
-    ] as const) {
-      assertString(checkin[key], `${path}.checkin.${key}`)
-    }
-    for (const key of [
-      'supportsCheckin',
-      'requiresWafBypass',
-      'requiresCfClearance',
-      'checkinBugged',
-    ] as const) {
-      assertBoolean(checkin[key], `${path}.checkin.${key}`)
-    }
-  }
-
-  if (entry.platforms !== undefined && !isRecord(entry.platforms)) {
-    throw new Error(`providers-catalog.json 解析失败: ${path}.platforms 必须是对象`)
-  }
-}
-
 /**
  * 解析 catalog 并校验 schemaVersion（失败时抛出显式错误，
- * 行为对齐 Rust 侧 parse_providers_catalog）
+ * 行为对齐 Rust 侧 parse_and_validate_providers_catalog）
  */
 export function parseProvidersCatalog(raw: unknown): ProvidersCatalog {
-  if (!isRecord(raw)) {
+  if (!isCatalogRecord(raw)) {
     throw new Error('providers-catalog.json 解析失败: 根节点必须是对象')
   }
+
+  assertNoSensitiveKeys(raw, 'root')
 
   if (raw.schemaVersion !== PROVIDERS_CATALOG_SCHEMA_VERSION) {
     throw new Error(
@@ -158,7 +120,8 @@ export function parseProvidersCatalog(raw: unknown): ProvidersCatalog {
   if (!Array.isArray(raw.providers)) {
     throw new Error('providers-catalog.json 解析失败: providers 必须是数组')
   }
-  raw.providers.forEach(assertCatalogEntry)
+  const seenIds = new Set<string>()
+  raw.providers.forEach((entry, index) => assertCatalogEntry(entry, index, seenIds))
 
   return raw as unknown as ProvidersCatalog
 }

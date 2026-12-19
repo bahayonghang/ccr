@@ -32,13 +32,36 @@ const camelToSnake = (key: string) => key.replace(/[A-Z]/g, (ch) => `_${ch.toLow
 describe('providers catalog schema validation', () => {
   it('parses the bundled catalog with schemaVersion 1', () => {
     expect(PROVIDERS_CATALOG.schemaVersion).toBe(PROVIDERS_CATALOG_SCHEMA_VERSION)
-    expect(PROVIDERS_CATALOG.providers.length).toBeGreaterThan(0)
+    expect(PROVIDERS_CATALOG.providers.length).toBeGreaterThanOrEqual(70)
+    const sub2apiCount = PROVIDERS_CATALOG.providers.filter(
+      (entry) => entry.checkin?.dialect === 'sub2api'
+    ).length
+    expect(sub2apiCount).toBeGreaterThanOrEqual(10)
 
     const ids = PROVIDERS_CATALOG.providers.map((entry) => entry.id)
     expect(new Set(ids).size).toBe(ids.length)
     for (const entry of PROVIDERS_CATALOG.providers) {
       expect(entry.id.startsWith('builtin-'), `id ${entry.id} must keep builtin- prefix`).toBe(true)
     }
+  })
+
+  it('rejects unsafe URLs, unknown dialects, duplicate IDs and sensitive keys', () => {
+    const httpCatalog = cloneCatalog()
+    ;(httpCatalog.providers[0] as { checkin: { baseUrl: string } }).checkin.baseUrl =
+      'http://insecure.invalid'
+    expect(() => parseProvidersCatalog(httpCatalog)).toThrowError(/HTTPS/)
+
+    const badDialect = cloneCatalog()
+    ;(badDialect.providers[0] as { checkin: { dialect: string } }).checkin.dialect = 'bad_proto'
+    expect(() => parseProvidersCatalog(badDialect)).toThrowError(/dialect/)
+
+    const dup = cloneCatalog()
+    dup.providers.push(dup.providers[0])
+    expect(() => parseProvidersCatalog(dup)).toThrowError(/重复 ID/)
+
+    const secret = cloneCatalog()
+    ;(secret.providers[0] as Record<string, unknown>).apiKey = 'nope'
+    expect(() => parseProvidersCatalog(secret)).toThrowError(/key/)
   })
 
   it('rejects a tampered schemaVersion with an explicit error', () => {
@@ -141,6 +164,14 @@ describe('BuiltinProvider mirror consistency with the catalog', () => {
     checkin_path: true,
     dialect: true,
     login_path: true,
+    status_path: true,
+    checkin_status_path: true,
+    website_url: true,
+    aliases: true,
+    tags: true,
+    source_repo: true,
+    catalog_updated_at: true,
+    maintenance_status: true,
     balance_path: true,
     user_info_path: true,
     auth_header: true,
@@ -176,6 +207,8 @@ describe('BuiltinProvider mirror consistency with the catalog', () => {
     checkinPath: 'checkin_path',
     dialect: 'dialect',
     loginPath: 'login_path',
+    statusPath: 'status_path',
+    checkinStatusPath: 'checkin_status_path',
     balancePath: 'balance_path',
     userInfoPath: 'user_info_path',
     authHeader: 'auth_header',
@@ -191,7 +224,20 @@ describe('BuiltinProvider mirror consistency with the catalog', () => {
   }
 
   // BuiltinProvider 上来自条目通用元数据的 wire 字段（catalog 顶层 → Rust 投影）
-  const METADATA_WIRE_KEYS = ['id', 'name', 'description', 'domain', 'icon', 'category']
+  const METADATA_WIRE_KEYS = [
+    'id',
+    'name',
+    'description',
+    'domain',
+    'icon',
+    'category',
+    'website_url',
+    'aliases',
+    'tags',
+    'source_repo',
+    'catalog_updated_at',
+    'maintenance_status',
+  ]
 
   const collectKeys = (objects: Array<Record<string, unknown> | undefined>) => {
     const keys = new Set<string>()
