@@ -121,6 +121,7 @@ pub struct InsightsView {
     /// 搜索防抖的 token；每次输入或离页都前进，过期的定时器到期后不执行。
     search_generation: u64,
     search_task: Option<Task<()>>,
+    submitted_session_search: Option<String>,
     _search: Subscription,
     /// 会话列表（listbox）、详情 pane 与转录区的焦点锚点，用于窄窗 drill-in、返回与键盘滚动。
     session_list_focus: FocusHandle,
@@ -193,6 +194,7 @@ impl InsightsView {
             source_state: None,
             search_generation: 0,
             search_task: None,
+            submitted_session_search: None,
             _search: search,
             session_list_focus: cx.focus_handle(),
             session_pane_focus: cx.focus_handle().tab_stop(false),
@@ -244,6 +246,7 @@ impl InsightsView {
             ..Default::default()
         };
         self.search_task = None;
+        self.submitted_session_search = None;
         self.search_generation += 1;
         cx.notify();
     }
@@ -533,6 +536,9 @@ impl InsightsView {
                 return;
             }
         };
+        if let InsightsQuery::Sessions(request) = &query {
+            self.submitted_session_search.clone_from(&request.query);
+        }
         let same_usage_report = matches!(&query, InsightsQuery::UsagePage { filter, .. }
             if self.submitted_usage.as_ref() == Some(filter)
                 && matches!(self.snapshot.as_deref(), Some(InsightsSnapshot::Usage(_))));
@@ -624,6 +630,11 @@ impl InsightsView {
         // Sessions 产品面的“更早的会话”只翻列表，详情槽保留；详情翻页另走
         // `older_session_messages`。
         if self.surface == Surface::Sessions {
+            // 输入可能已变而 Change 事件尚未送达；旧页游标只适用于已提交的关键词。
+            if self.session_search_changed(cx) {
+                self.apply_session_filters(cx);
+                return;
+            }
             if let Some(InsightsSnapshot::Sessions { page, .. }) = self.snapshot.as_deref()
                 && let Some(cursor) = page.next_cursor.clone()
             {

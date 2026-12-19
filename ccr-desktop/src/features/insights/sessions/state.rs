@@ -363,6 +363,11 @@ impl InsightsView {
         self.apply_session_filters(cx);
     }
 
+    pub(in crate::features::insights) fn session_search_changed(&self, cx: &Context<Self>) -> bool {
+        self.fields[6].read(cx).value().trim()
+            != self.submitted_session_search.as_deref().unwrap_or_default()
+    }
+
     /// 输入变化后防抖查询；带 generation token，过期的 token 到期后不执行。
     pub(in crate::features::insights) fn schedule_session_search(
         &mut self,
@@ -372,6 +377,10 @@ impl InsightsView {
             return;
         }
         self.search_generation += 1;
+        if !self.session_search_changed(cx) {
+            self.search_task = None;
+            return;
+        }
         let token = self.search_generation;
         self.search_task = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(SEARCH_DEBOUNCE).await;
@@ -394,6 +403,10 @@ impl InsightsView {
     /// Back to the newest list page; the opened detail stays.
     pub(in crate::features::insights) fn first_session_page(&mut self, cx: &mut Context<Self>) {
         if self.cursor.is_none() {
+            return;
+        }
+        if self.session_search_changed(cx) {
+            self.apply_session_filters(cx);
             return;
         }
         self.cursor = None;

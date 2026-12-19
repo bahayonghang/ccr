@@ -18,6 +18,9 @@ use gpui_kit::{
 use std::sync::Arc;
 use std::time::Duration;
 
+#[path = "history_paging_tests.rs"]
+mod history_paging;
+
 /// Services whose archive does not exist: list reads fail, so tests inject snapshots.
 fn empty_services(owner: &RuntimeOwner, root: &std::path::Path) -> Services {
     Services::new(
