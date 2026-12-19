@@ -48,7 +48,7 @@ pub fn refresh_archive_with_registry(
         .map_err(|error| format!("agent_session_db_unavailable:{error}"))?;
     let source_states = usage_repo::get_agent_session_source_states(&conn)
         .map_err(|error| format!("agent_session_state_lookup_failed:{error}"))?;
-    let archives = usage_repo::get_all_agent_session_archive_sources(&conn)
+    let archives = usage_repo::get_agent_session_refresh_rows(&conn)
         .map_err(|error| format!("agent_session_archive_lookup_failed:{error}"))?;
     let state_map: HashMap<(String, String, String), AgentSessionSourceState> = source_states
         .into_iter()
@@ -63,9 +63,18 @@ pub fn refresh_archive_with_registry(
             )
         })
         .collect();
+    let mut legacy_titles = HashMap::new();
     let archive_map: HashMap<(String, String, String), AgentSessionArchiveSource> = archives
         .into_iter()
-        .map(|row| {
+        .map(|(row, title)| {
+            if row.source_state == UsageSourceState::Live
+                && title
+                    .as_deref()
+                    .and_then(ccr_store::sessions::providers::session_title_line)
+                    .is_none()
+            {
+                legacy_titles.insert(row.archive_id.clone(), title);
+            }
             (
                 (
                     row.platform.clone(),
@@ -76,11 +85,13 @@ pub fn refresh_archive_with_registry(
             )
         })
         .collect();
-    // Restored rollouts retain their original mtime and bytes. An unchanged
-    // fingerprint alone cannot turn a missing/deleted projection back to live.
-    let non_live_containers = archive_map
+    // 恢复的原件和待升级标题都可能命中旧指纹。只放行相关容器，组内仍按成员判断。
+    let revisit_containers = archive_map
         .values()
-        .filter(|row| row.source_state != UsageSourceState::Live)
+        .filter(|row| {
+            row.source_state != UsageSourceState::Live
+                || legacy_titles.contains_key(&row.archive_id)
+        })
         .map(|row| (row.platform.clone(), row.file_path.clone()))
         .collect::<HashSet<_>>();
     drop(conn);
@@ -89,6 +100,7 @@ pub fn refresh_archive_with_registry(
         providers: Vec::new(),
     };
     let mut pending_entries = Vec::new();
+    let mut pending_titles = Vec::new();
     let mut pending_states = Vec::new();
     let mut seen_by_agent = HashMap::<String, Vec<(String, String)>>::new();
     let mut authoritative_agents = HashSet::<String>::new();
@@ -107,7 +119,7 @@ pub fn refresh_archive_with_registry(
             let Ok(container_hash) = registry.container_fingerprint(&container) else {
                 continue;
             };
-            if non_live_containers.contains(&(agent.as_str().to_string(), path.clone()))
+            if revisit_containers.contains(&(agent.as_str().to_string(), path.clone()))
                 || !state_map.get(&state_key).is_some_and(|state| {
                     state.source_stat_hash == container_hash && state.last_error_code.is_none()
                 })
@@ -174,7 +186,7 @@ pub fn refresh_archive_with_registry(
                 path.to_string_lossy().to_string(),
                 kind.as_str().to_string(),
             );
-            if !non_live_containers.contains(&(
+            if !revisit_containers.contains(&(
                 agent.as_str().to_string(),
                 path.to_string_lossy().to_string(),
             )) && members.iter().all(|source| {
@@ -206,13 +218,25 @@ pub fn refresh_archive_with_registry(
                     source.physical_path.to_string_lossy().to_string(),
                     source.member_id.clone().unwrap_or_default(),
                 );
-                if archive_map
-                    .get(&identity)
-                    .filter(|row| row.source_state == UsageSourceState::Live)
-                    .and_then(|row| row.source_stat_hash.as_deref())
-                    == Some(fingerprint.as_str())
-                {
-                    counters.unchanged += 1;
+                if let Some(row) = archive_map.get(&identity).filter(|row| {
+                    row.source_state == UsageSourceState::Live
+                        && row.source_stat_hash.as_deref() == Some(fingerprint.as_str())
+                }) {
+                    if let Some(previous) = legacy_titles.get(&row.archive_id) {
+                        counters.parsed += 1;
+                        match registry
+                            .parse_summary(source)
+                            .ok()
+                            .and_then(|summary| summary.title)
+                        {
+                            Some(title) => {
+                                pending_titles.push((&row.archive_id, fingerprint, previous, title))
+                            }
+                            None => counters.errors += 1,
+                        }
+                    } else {
+                        counters.unchanged += 1;
+                    }
                     continue;
                 }
                 counters.parsed += 1;
@@ -261,6 +285,16 @@ pub fn refresh_archive_with_registry(
     let tx = conn
         .unchecked_transaction()
         .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
+    for (archive_id, fingerprint, previous, title) in pending_titles {
+        usage_repo::upgrade_agent_session_title(
+            &tx,
+            archive_id,
+            &fingerprint,
+            previous.as_deref(),
+            &title,
+        )
+        .map_err(|_| "agent_session_title_upgrade_failed".to_string())?;
+    }
     for entry in &pending_entries {
         usage_repo::upsert_session_archive_entry(&tx, entry)
             .map_err(|error| format!("agent_session_upsert_failed:{error}"))?;

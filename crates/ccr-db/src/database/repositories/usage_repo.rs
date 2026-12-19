@@ -993,7 +993,11 @@ pub fn get_agent_session_archive_page(
             "(session_id LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR cwd LIKE ? ESCAPE '\\')"
                 .into(),
         );
-        let pattern = format!("%{}%", search.replace('%', "\\%").replace('_', "\\_"));
+        let escaped = search
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("%{escaped}%");
         values.push(Box::new(pattern.clone()));
         values.push(Box::new(pattern.clone()));
         values.push(Box::new(pattern));
@@ -1098,13 +1102,23 @@ pub fn get_agent_session_archive_source(
 pub fn get_all_agent_session_archive_sources(
     conn: &Connection,
 ) -> Result<Vec<AgentSessionArchiveSource>, rusqlite::Error> {
+    Ok(get_agent_session_refresh_rows(conn)?
+        .into_iter()
+        .map(|(source, _)| source)
+        .collect())
+}
+
+/// Read source identities and cached titles together for incremental refresh.
+pub fn get_agent_session_refresh_rows(
+    conn: &Connection,
+) -> Result<Vec<(AgentSessionArchiveSource, Option<String>)>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT archive_id, platform, source_variant, source_kind, file_path,
-                source_member_id, source_fidelity, source_stat_hash, source_state
+                source_member_id, source_fidelity, source_stat_hash, source_state, title
          FROM usage_session_archive",
     )?;
     let rows = stmt.query_map([], |row| {
-        Ok(AgentSessionArchiveSource {
+        let source = AgentSessionArchiveSource {
             archive_id: row.get(0)?,
             platform: row.get(1)?,
             source_variant: row.get(2)?,
@@ -1114,9 +1128,25 @@ pub fn get_all_agent_session_archive_sources(
             source_fidelity: row.get(6)?,
             source_stat_hash: row.get(7)?,
             source_state: UsageSourceState::from_raw(&row.get::<_, String>(8)?),
-        })
+        };
+        Ok((source, row.get(9)?))
     })?;
     rows.collect()
+}
+
+/// Replace a legacy title only while the same live source and title are still current.
+pub fn upgrade_agent_session_title(
+    conn: &Connection,
+    archive_id: &str,
+    fingerprint: &str,
+    previous: Option<&str>,
+    title: &str,
+) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "UPDATE usage_session_archive SET title = ?1
+         WHERE archive_id = ?2 AND source_stat_hash = ?3 AND title IS ?4 AND source_state = 'live'",
+        params![title, archive_id, fingerprint, previous],
+    )
 }
 
 pub fn get_agent_session_source_states(

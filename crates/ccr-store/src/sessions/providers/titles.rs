@@ -1,0 +1,93 @@
+use super::{AgentSessionAgentId, normalize_message};
+use serde_json::Value;
+
+fn instructions_header(line: &str, rest: &str) -> bool {
+    if line == "# AGENTS.md instructions" {
+        return true;
+    }
+    let Some(path) = line.strip_prefix("# AGENTS.md instructions for ") else {
+        return false;
+    };
+    // 旧标题往往只剩路径行。带相同前缀的自然语言问题不视为启动指令。
+    rest.starts_with("<INSTRUCTIONS>")
+        || (!path.ends_with(['?', '？'])
+            && (path.starts_with(['/', '\\', '~', '.'])
+                || matches!(path.as_bytes(), [_, b':', b'/' | b'\\', ..])
+                || !path.contains(char::is_whitespace)))
+}
+
+/// Return the first usable title line, excluding recognized startup context.
+pub fn session_title_line(mut content: &str) -> Option<&str> {
+    const REQUEST: &str = "## My request for Codex:";
+    const BLOCKS: &[(&str, &str)] = &[
+        ("<INSTRUCTIONS>", "</INSTRUCTIONS>"),
+        ("<user_instructions>", "</user_instructions>"),
+        ("<environment_context>", "</environment_context>"),
+        ("<turn_aborted>", "</turn_aborted>"),
+        ("<ide_opened_file>", "</ide_opened_file>"),
+    ];
+    loop {
+        content = content.trim_start();
+        let line = content.lines().next()?.trim_end();
+        let rest = content[line.len()..].trim_start();
+        if instructions_header(line, rest) {
+            if !rest.starts_with("<INSTRUCTIONS>") {
+                return None;
+            }
+            content = rest;
+        } else if let Some((_, end)) = BLOCKS.iter().find(|(start, _)| content.starts_with(start)) {
+            content = content.split_once(end)?.1;
+        } else if line == "# Context from my IDE setup:" {
+            while content.lines().next()?.trim() != REQUEST {
+                content = content.split_once('\n')?.1;
+            }
+        } else if line == REQUEST {
+            content = rest;
+        } else {
+            return Some(line);
+        }
+    }
+}
+
+pub(super) fn request(content: &str) -> Option<String> {
+    session_title_line(content).map(|line| line.chars().take(120).collect())
+}
+
+// Codex 的用户事件和 response_item 可同时存在，按源顺序取首个请求，不更改消息流。
+pub(super) fn codex_request(value: &Value) -> Option<String> {
+    if value["type"] == "event_msg" && value["payload"]["type"] == "user_message" {
+        return request(value["payload"]["message"].as_str()?);
+    }
+    let message = normalize_message(value, AgentSessionAgentId::Codex)?;
+    if message.role == "user" {
+        request(&message.content)
+    } else {
+        None
+    }
+}
+
+pub(super) fn explicit(content: &str) -> Option<String> {
+    session_title_line(content).map(str::to_owned)
+}
+
+pub(super) fn metadata(value: &Value) -> Option<String> {
+    let specific = match value.get("type").and_then(Value::as_str) {
+        Some("session_meta") => value.pointer("/payload/title"),
+        Some("custom-title") => value.get("customTitle"),
+        Some("session_info") => value.get("name"),
+        Some(
+            "user" | "assistant" | "message" | "tool_result" | "tool_use" | "response_item"
+            | "event_msg",
+        ) => return None,
+        _ if value.get("role").is_some() => return None,
+        _ => None,
+    };
+    [
+        specific,
+        value.get("title"),
+        value.pointer("/session/title"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|field| explicit(field.as_str()?))
+}

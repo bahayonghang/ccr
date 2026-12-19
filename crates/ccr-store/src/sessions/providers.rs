@@ -712,7 +712,8 @@ impl AgentSessionProviderRegistry {
             native_session_id: id,
             agent: source.agent,
             variant: source.variant.clone(),
-            title,
+            // 回退与正常标题一同入索引，不将文件名或路径用作展示标题。
+            title: title.or_else(|| Some(format!("#{}", &native_source_key(source)[..10]))),
             cwd: cwd
                 .or_else(|| source.project_hint.clone())
                 .unwrap_or_default(),
@@ -2355,16 +2356,19 @@ fn collect_messages_recursive(
     }
 }
 
+mod titles;
+pub use titles::session_title_line;
+
 fn summary_metadata(
     source: &AgentSessionSourceRef,
     messages: &[AgentSessionMessage],
 ) -> Result<(Option<String>, Option<String>)> {
-    let first_user = messages
-        .iter()
-        .find(|message| message.role == "user")
-        .map(|message| message.content.lines().next().unwrap_or_default().trim())
-        .filter(|value| !value.is_empty())
-        .map(|value| value.chars().take(120).collect());
+    let first_user = || {
+        messages
+            .iter()
+            .filter(|message| message.role == "user")
+            .find_map(|message| titles::request(&message.content))
+    };
     match source.agent {
         AgentSessionAgentId::Grok | AgentSessionAgentId::OpenCode
             if source.kind != AgentSessionSourceKind::SqliteMember =>
@@ -2374,7 +2378,7 @@ fn summary_metadata(
             )
             .unwrap_or(Value::Null);
             Ok((
-                string_at(&value, &["title"]).or(first_user),
+                titles::metadata(&value).or_else(first_user),
                 string_at(&value, &["cwd"]).or_else(|| string_at(&value, &["directory"])),
             ))
         }
@@ -2400,7 +2404,7 @@ fn summary_metadata(
                     ))
                 })?;
             Ok((
-                (!value.0.is_empty()).then_some(value.0).or(first_user),
+                titles::explicit(&value.0).or_else(first_user),
                 (!value.1.is_empty()).then_some(value.1),
             ))
         }
@@ -2415,12 +2419,13 @@ fn summary_metadata(
             } else {
                 Vec::new()
             };
-            let title = values
-                .iter()
-                .find_map(|value| {
-                    string_at(value, &["title"]).or_else(|| string_at(value, &["session", "title"]))
-                })
-                .or(first_user);
+            let title = values.iter().rev().find_map(titles::metadata).or_else(|| {
+                if source.agent == AgentSessionAgentId::Codex {
+                    values.iter().find_map(titles::codex_request)
+                } else {
+                    first_user()
+                }
+            });
             let cwd = values.iter().find_map(|value| {
                 string_at(value, &["cwd"]).or_else(|| string_at(value, &["session", "cwd"]))
             });

@@ -1,0 +1,315 @@
+#![allow(clippy::unwrap_used)]
+
+use ccr_app::sessions::{
+    SessionListRequest, get_detail_with_registry, list_sessions,
+    refresh::refresh_archive_with_registry,
+};
+use ccr_db::database::{DbPool, create_pool, migrations::run_all_migrations};
+use ccr_store::sessions::AgentSessionProviderRegistry;
+use serde_json::json;
+use std::{fs, path::Path};
+
+fn archive(home: &Path) -> (DbPool, AgentSessionProviderRegistry) {
+    let pool = create_pool(&home.join("archive.db"), None).unwrap();
+    run_all_migrations(&pool.get().unwrap(), home).unwrap();
+    let registry =
+        AgentSessionProviderRegistry::new(home.to_owned()).without_environment_overrides();
+    (pool, registry)
+}
+
+fn codex(home: &Path, name: &str, prompts: &[&str]) {
+    codex_with_header(home, name, "", prompts);
+}
+
+fn codex_with_header(home: &Path, name: &str, header: &str, prompts: &[&str]) {
+    let root = home.join(".codex/sessions");
+    fs::create_dir_all(&root).unwrap();
+    let mut records = header.to_owned();
+    for prompt in prompts {
+        records.push_str(
+            &json!({"type":"response_item", "payload":{
+                "type":"message", "role":"user", "content":[{"type":"input_text", "text":prompt}]
+            }})
+            .to_string(),
+        );
+        records.push('\n');
+    }
+    fs::write(root.join(format!("{name}.jsonl")), records).unwrap();
+}
+
+#[test]
+fn explicit_session_titles_beat_prompts_but_empty_or_injected_metadata_does_not() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    for (name, header) in [
+        (
+            "named",
+            json!({"type":"session_meta", "payload":{"title":"项目 AGENTS.md"}}),
+        ),
+        (
+            "nested",
+            json!({"title":"  ", "session":{"title":"手动命名"}}),
+        ),
+        (
+            "injected",
+            json!({"title":"# AGENTS.md instructions for /fixture"}),
+        ),
+    ] {
+        codex_with_header(home.path(), name, &format!("{header}\n"), &["任务正文"]);
+    }
+    let claude = home.path().join(".claude/projects/example");
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(
+        claude.join("renamed.jsonl"),
+        concat!(
+            "{\"type\":\"user\",\"message\":{\"content\":\"任务正文\"}}\n",
+            "{\"type\":\"custom-title\",\"customTitle\":\"旧名\"}\n",
+            "{\"type\":\"custom-title\",\"customTitle\":\"新名\"}\n"
+        ),
+    )
+    .unwrap();
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let rows = list_sessions(&pool, SessionListRequest::default())
+        .unwrap()
+        .items;
+    for (id, title) in [
+        ("named", "项目 AGENTS.md"),
+        ("nested", "手动命名"),
+        ("injected", "任务正文"),
+        ("renamed", "新名"),
+    ] {
+        let row = rows.iter().find(|r| r.session_id == id).unwrap();
+        assert_eq!(row.title.as_deref(), Some(title));
+    }
+}
+
+#[test]
+fn template_only_and_untitled_sessions_have_distinct_searchable_fallbacks() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    codex(
+        home.path(),
+        "private-name",
+        &[
+            "# AGENTS.md instructions for /private-folder",
+            "<environment_context>fixture</environment_context>",
+        ],
+    );
+    codex(home.path(), "private-empty", &[]);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let rows = list_sessions(&pool, SessionListRequest::default())
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0].title, rows[1].title);
+    for row in rows {
+        let title = row.title.unwrap();
+        assert!(title.starts_with('#') && title.len() == 11);
+        assert!(title[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+        let hits = list_sessions(
+            &pool,
+            SessionListRequest {
+                query: Some(title),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(hits.items.len(), 1);
+        assert_eq!(hits.items[0].archive_id, row.archive_id);
+    }
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+            .unchanged,
+        2
+    );
+}
+
+#[test]
+fn a_shared_prefix_is_not_proof_of_injection_or_a_session_rename() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    let question = "# AGENTS.md instructions for Windows 是否有效？";
+    codex(home.path(), "question", &[question, "later"]);
+    let meta = json!({"type":"session_meta", "payload":{"title":"保留标题"}});
+    let tool = json!({"type":"tool_result", "title":"工具输出标题"});
+    codex_with_header(
+        home.path(),
+        "named",
+        &format!("{meta}\n{tool}\n"),
+        &["request"],
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let rows = list_sessions(&pool, SessionListRequest::default())
+        .unwrap()
+        .items;
+    for (id, title) in [("question", question), ("named", "保留标题")] {
+        let row = rows.iter().find(|r| r.session_id == id).unwrap();
+        assert_eq!(row.title.as_deref(), Some(title));
+    }
+}
+
+#[test]
+fn mixed_startup_blocks_leave_the_actual_request_and_bound_unicode_titles() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    let long = "测🙂".repeat(500);
+    codex(
+        home.path(),
+        "mixed",
+        &[
+            "<user_instructions>setup</user_instructions>",
+            "<turn_aborted>interrupted</turn_aborted>",
+            &format!(
+                "# AGENTS.md instructions for /fixture\n<INSTRUCTIONS>setup</INSTRUCTIONS>\n<environment_context>context</environment_context>\n# Context from my IDE setup:\n## Active file: /fixture\n## My request for Codex:\n\n{long}"
+            ),
+            "later",
+        ],
+    );
+    codex(
+        home.path(),
+        "question",
+        &["# AGENTS.md instructions 是做什么的？", "later"],
+    );
+    let event = json!({"type":"event_msg","payload":{"type":"user_message","message":"真实问题"}});
+    codex_with_header(home.path(), "event", &format!("{event}\n"), &["later"]);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let rows = list_sessions(&pool, SessionListRequest::default())
+        .unwrap()
+        .items;
+    for (id, title) in [
+        ("mixed", "测🙂".repeat(60)),
+        ("question", "# AGENTS.md instructions 是做什么的？".into()),
+        ("event", "真实问题".into()),
+    ] {
+        let row = rows.iter().find(|r| r.session_id == id).unwrap();
+        assert_eq!(row.title.as_ref(), Some(&title));
+    }
+}
+
+#[test]
+fn unchanged_legacy_titles_upgrade_once_without_reindexing_valid_neighbors() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    for name in ["legacy", "blank", "neighbor"] {
+        codex_with_header(
+            home.path(),
+            name,
+            "{\"cwd\":\"/test-area\"}\n",
+            &["# AGENTS.md instructions", "核对筛选"],
+        );
+    }
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    // 仅构造旧版快照，保留提供方原件与两层指纹；所有断言走共享服务。
+    pool.get()
+        .unwrap()
+        .execute_batch(
+            "UPDATE usage_session_archive SET title = CASE session_id
+        WHEN 'legacy' THEN '# AGENTS.md instructions for /fixture'
+        WHEN 'blank' THEN NULL ELSE '早已命名' END;",
+        )
+        .unwrap();
+    let query = |q: &str| {
+        list_sessions(
+            &pool,
+            SessionListRequest {
+                query: Some(q.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .items
+    };
+    let before = query("legacy").remove(0);
+    let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+    let upgraded = query("核对筛选");
+    assert_eq!(upgraded.len(), 2);
+    assert_eq!(report.total.parsed, 2);
+    assert_eq!(report.total.unchanged, 1);
+    let after = query("legacy").remove(0);
+    assert_eq!(before.archive_id, after.archive_id);
+    assert_eq!(before.updated_at, after.updated_at);
+    assert_eq!(query("test-area").len(), 3);
+    assert_eq!(query("早已命名")[0].session_id, "neighbor");
+    assert!(query("instructions").is_empty());
+    let steady = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(steady.total.unchanged, 3);
+    assert_eq!(steady.total.parsed, 0);
+}
+
+#[test]
+fn literal_title_search_keeps_backslashes_wildcards_ids_and_paths_distinct() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    let header = json!({"cwd": r"D:\test_area\demo"});
+    codex_with_header(
+        home.path(),
+        "first_id",
+        &format!("{header}\n"),
+        &[r"检查 a\b_%"],
+    );
+    codex(home.path(), "firstXid", &["检查 abXX"]);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    for query in [r"a\b_%", "first_id", r"test_area\demo"] {
+        let rows = list_sessions(
+            &pool,
+            SessionListRequest {
+                query: Some(query.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .items;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session_id, "first_id");
+    }
+}
+
+#[test]
+fn codex_task_is_searchable_without_rewriting_the_transcript() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    let prompts = [
+        "# AGENTS.md instructions for /fixture\n\n<INSTRUCTIONS>one</INSTRUCTIONS>",
+        "# AGENTS.md instructions\n<INSTRUCTIONS>two</INSTRUCTIONS>",
+        "<environment_context>\n  <cwd>/fixture</cwd>\n</environment_context>",
+        "\n  如何验证 AGENTS.md 的作用域？\n细节留在正文",
+        "下一个任务",
+    ];
+    codex(home.path(), "task", &prompts);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let rows = list_sessions(&pool, SessionListRequest::default())
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].title.as_deref(),
+        Some("如何验证 AGENTS.md 的作用域？")
+    );
+    let matches = list_sessions(
+        &pool,
+        SessionListRequest {
+            query: Some("作用域".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(matches.items[0].archive_id, rows[0].archive_id);
+    let detail =
+        get_detail_with_registry(&pool, &registry, &rows[0].archive_id, None, None).unwrap();
+    assert!(
+        detail
+            .page
+            .messages
+            .iter()
+            .any(|m| m.content.contains("<INSTRUCTIONS>one"))
+    );
+    assert!(
+        detail
+            .page
+            .messages
+            .iter()
+            .any(|m| m.content.contains("细节留在正文"))
+    );
+}
