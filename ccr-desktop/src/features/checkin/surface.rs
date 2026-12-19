@@ -9,8 +9,8 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{ActiveTheme, button::Button};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, Canvas, Div, Hsla, InteractiveElement, ParentElement, PathBuilder, Role,
-    SharedString, StatefulInteractiveElement, Styled, canvas, div, point, px, relative,
+    App, Canvas, Div, Hsla, InteractiveElement, ParentElement, PathBuilder, Role, SharedString,
+    StatefulInteractiveElement, Styled, canvas, div, point, px, relative,
 };
 
 /// Opaque flat reading card with 1px `divider` border and `PANEL_RADIUS`.
