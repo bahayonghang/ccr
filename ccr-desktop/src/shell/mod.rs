@@ -131,12 +131,15 @@ pub struct Shell {
     _environment_request: Subscription,
     _remote_observation: Subscription,
     _configuration_observation: Subscription,
+    _checkin_preferences: Subscription,
     destination: Destination,
     lens: Lens,
     settings_nav: settings::Navigation,
     preference: Preference,
     accent_preset: theme::AccentPreset,
     accent_follow_os: bool,
+    checkin_favorites: Vec<String>,
+    checkin_catalog_view: crate::runtime::preferences::CheckinCatalogView,
     typography: crate::runtime::preferences::TypographyPreferences,
     close_guard: close::CloseGuard,
     lifecycle: lifecycle::Lifecycle,
@@ -327,6 +330,22 @@ impl Shell {
         );
         let overview =
             cx.new(|cx| crate::features::overview::OverviewView::new(services.clone(), cx));
+        let checkin =
+            cx.new(|cx| crate::features::checkin::CheckinView::new(services.clone(), window, cx));
+        let checkin_preferences = cx.subscribe_in(
+            &checkin,
+            window,
+            |this, _, event: &crate::features::checkin::CatalogPreferencesChanged, window, cx| {
+                if this.checkin_favorites == event.favorites
+                    && this.checkin_catalog_view == event.view
+                {
+                    return;
+                }
+                this.checkin_favorites = event.favorites.clone();
+                this.checkin_catalog_view = event.view;
+                this.save_preferences(this.preference_snapshot(cx), window, cx);
+            },
+        );
         let mut shell = Self {
             active_environment: environment::ActiveEnvironment::new(services.clone(), window, cx),
             _environment_request: environment_request,
@@ -353,8 +372,8 @@ impl Shell {
             monitoring: cx.new(|cx| {
                 crate::features::monitoring::MonitoringView::new(services.clone(), window, cx)
             }),
-            checkin: cx
-                .new(|cx| crate::features::checkin::CheckinView::new(services.clone(), window, cx)),
+            checkin,
+            _checkin_preferences: checkin_preferences,
             sync: cx.new(|cx| crate::features::sync::SyncView::new(services.clone(), window, cx)),
             overview,
             workbench: cx
@@ -368,6 +387,8 @@ impl Shell {
             preference: Preference::Light,
             accent_preset: theme::AccentPreset::Default,
             accent_follow_os: false,
+            checkin_favorites: Vec::new(),
+            checkin_catalog_view: crate::runtime::preferences::CheckinCatalogView::Grid,
             typography: Default::default(),
             close_guard,
             lifecycle: lifecycle::Lifecycle::new(&services, window, cx),

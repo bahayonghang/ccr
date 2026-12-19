@@ -502,13 +502,17 @@ fn large_text_keeps_the_directory_inside_the_narrow_reading_surface(cx: &mut Tes
         (
             Preference::Light,
             Language::English,
-            "Search name or domain",
+            "Search name, domain, alias or tag",
         ),
-        (Preference::Dark, Language::Chinese, "搜索名称或域名"),
+        (
+            Preference::Dark,
+            Language::Chinese,
+            "搜索名称、域名、别名或标签",
+        ),
         (
             Preference::Black,
             Language::English,
-            "Search name or domain",
+            "Search name, domain, alias or tag",
         ),
     ] {
         let prefs = DesktopPreferences {
@@ -595,10 +599,20 @@ fn first_run_explores_declared_capabilities_without_creating_storage(cx: &mut Te
         cx.update_window(h, |_, w, cx| {
             let visible = labels(w);
             assert!(visible.contains("Choose a provider → Add an account → First check-in"));
+            let cards = ccr_checkin::builtin_providers::get_builtin_providers();
+            let total = cards.len();
+            let declared = cards.iter().filter(|p| p.supports_checkin).count();
+            let issues = cards
+                .iter()
+                .filter(|p| p.supports_checkin && p.checkin_bugged)
+                .count();
+            let expected_issues =
+                format!("{issues} known issue{}", if issues == 1 { "" } else { "s" });
             assert!(
-                visible.contains("23 providers")
-                    && visible.contains("19 declare check-in")
-                    && visible.contains("1 known issue")
+                visible.contains(&format!("{total} providers"))
+                    && visible.contains(&format!("{declared} declare check-in"))
+                    && visible.contains(&expected_issues),
+                "summary mismatch: {visible}"
             );
             assert!(w.find("catalog-builtin-anyrouter").visible());
             assert!(
@@ -613,7 +627,6 @@ fn first_run_explores_declared_capabilities_without_creating_storage(cx: &mut Te
                     .unwrap()
                     .contains("CDK")
             );
-            let cards = ccr_checkin::builtin_providers::get_builtin_providers();
             let top = w.find("catalog-builtin-anyrouter").bounds().origin.y;
             columns.push(
                 cards
@@ -721,6 +734,300 @@ fn provider_setup_opens_as_modal_preserving_catalog_and_focus(cx: &mut TestAppCo
         w.simulate_next_frame(cx);
         w.render_frame(cx);
         assert!(w.try_find("checkin-modal-dialog").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn onboarding_keeps_custom_provider_and_import_reachable_across_all_three_states(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+
+    // 状态 1：无库
+    let root_absent = tempfile::tempdir().unwrap();
+    let h = open_size(cx, &owner, root_absent.path(), 960., 640.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-absent").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(w.find("checkin-import-config").visible());
+        assert!(w.find("checkin-new-provider").visible());
+        assert!(w.try_find("checkin-new-account").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+
+    // 状态 2：空库无站点
+    let root_empty = tempfile::tempdir().unwrap();
+    {
+        let conn = rusqlite::Connection::open(root_empty.path().join("checkin.db")).unwrap();
+        let migrations = tempfile::tempdir().unwrap();
+        database::migrations::run_all_migrations(&conn, migrations.path()).unwrap();
+    }
+    let h = open_size(cx, &owner, root_empty.path(), 960., 640.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-empty").is_some());
+    cx.update_window(h, |_, w, _| {
+        assert!(w.find("checkin-import-config").visible());
+        assert!(w.find("checkin-new-provider").visible());
+        assert!(w.try_find("checkin-new-account").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+
+    // 状态 3：有站无账户
+    let root_providers = tempfile::tempdir().unwrap();
+    drop(configured(
+        root_providers.path(),
+        &CheckinProvider::new("Fixture site".into(), "https://example.invalid".into()),
+    ));
+    let h = open_size(cx, &owner, root_providers.path(), 960., 640.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+    cx.update_window(h, |_, w, _| {
+        let page = w.find("checkin-page").bounds();
+        for id in [
+            "checkin-import-config",
+            "checkin-new-provider",
+            "checkin-new-account",
+        ] {
+            let node = w.find(id);
+            let b = node.bounds();
+            assert!(node.visible(), "{id} should be visible");
+            assert!(
+                b.origin.x >= page.origin.x && b.right() <= page.right(),
+                "{id}: {b:?} outside {page:?}"
+            );
+        }
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn search_matches_aliases_tags_description_and_stacks_with_dialect_and_state_filters(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let db = configured(
+        root.path(),
+        &CheckinProvider::new("AnyRouter".into(), "https://anyrouter.top".into()),
+    );
+    let anyrouter = checkin_repo::get_all_providers(&db)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let mut account = CheckinAccount::new(anyrouter.id, "Main".into(), "enc".into(), String::new());
+    account.enabled = true;
+    checkin_repo::insert_account(&db, &account).unwrap();
+
+    let h = open_size(cx, &owner, root.path(), 1280., 800.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-tab-providers").is_some());
+    cx.update_window(h, |_, w, cx| {
+        // 有账户时默认打开总览，切到「提供商」页浏览目录。
+        w.click("checkin-tab-providers", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-summary").is_some());
+        // 卡片诚实展示已配置关联账户数，且不重复渲染底栏同类提示文案。
+        let card_node = w.find("catalog-builtin-anyrouter");
+        let card_label = card_node.label().unwrap();
+        assert!(card_label.contains("1 account"), "card_label={card_label}");
+        assert!(
+            !card_label.contains("Standard site") && !card_label.contains("WAF bypass"),
+            "redundant hint in card_label={card_label}"
+        );
+
+        // 1. 按别名搜索（jarvis -> builtin-jarvisai）
+        w.click("catalog-search", cx);
+        w.input("jarvis", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-builtin-jarvisai").is_some());
+        assert!(w.try_find("catalog-builtin-anyrouter").is_none());
+
+        // 2. 按标签搜索（GPT-6.1 Sol -> builtin-jarvisai）
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        w.click("catalog-search", cx);
+        w.input("GPT-6.1 Sol", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-builtin-jarvisai").is_some());
+        assert!(w.try_find("catalog-builtin-anyrouter").is_none());
+
+        // 3. 按描述搜索
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        w.click("catalog-search", cx);
+        w.input("支持多模型，需要 WAF 验证", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-builtin-anyrouter").is_some());
+
+        // 4. 协议方言筛选（wong -> builtin-wzw）
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        w.click("catalog-dialect-wong", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-builtin-wzw").is_some());
+        assert!(w.try_find("catalog-builtin-anyrouter").is_none());
+
+        // 5. 已配置快速筛选（仅 builtin-anyrouter）
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        w.click("catalog-filter-configured", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-builtin-anyrouter").is_some());
+        assert!(w.try_find("catalog-builtin-jarvisai").is_none());
+
+        // 6. 一键清除恢复完整目录
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-builtin-jarvisai").is_some());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn favorites_pin_providers_switch_grid_table_and_persist_to_preferences(cx: &mut TestAppContext) {
+    use crate::runtime::preferences::{CheckinCatalogView, DesktopPreferences};
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 800.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
+        // 先筛到靠后的 builtin-wzw 并收藏，清除筛选后验证它自动置顶至 builtin-anyrouter 之上。
+        let before_y = w.find("catalog-builtin-anyrouter").bounds().origin.y;
+        w.click("catalog-dialect-wong", cx);
+        w.render_frame(cx);
+        w.click("catalog-fav-builtin-wzw", cx);
+        w.render_frame(cx);
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("catalog-builtin-wzw").bounds().origin.y <= before_y,
+            "favorite site should pin to top"
+        );
+        // 开启收藏筛选只留 builtin-wzw。
+        w.click("catalog-filter-favorites", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-builtin-wzw").is_some());
+        assert!(w.try_find("catalog-builtin-anyrouter").is_none());
+        // 切换表格视图。
+        w.click("catalog-view-table", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-table").is_some());
+        assert!(w.try_find("catalog-row-builtin-wzw").is_some());
+        w.remove_window();
+    })
+    .unwrap();
+
+    // 以已保存的偏好重新开窗，验证收藏与表格视图生效（偏好持久化恢复）。
+    let reloaded = DesktopPreferences {
+        checkin_favorites: vec!["builtin-wzw".into()],
+        checkin_catalog_view: CheckinCatalogView::Table,
+        ..DesktopPreferences::default()
+    };
+    let h2 = open_preferences(cx, services(&owner, root.path()), 960., 640., reloaded);
+    cx.update_window(h2, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h2, |w| w.try_find("catalog-table").is_some());
+    cx.update_window(h2, |_, w, _| {
+        let page = w.find("checkin-page").bounds();
+        let table = w.find("catalog-table").bounds();
+        assert!(
+            table.origin.x >= page.origin.x && table.right() <= page.right(),
+            "narrow table overflow: table={table:?} page={page:?}"
+        );
+        let first_y = w.find("catalog-row-builtin-wzw").bounds().origin.y;
+        let second_y = w.find("catalog-row-builtin-anyrouter").bounds().origin.y;
+        assert!(first_y < second_y, "persisted favorite must stay pinned");
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn catalog_detail_drawer_shows_metadata_unchecked_probe_and_restores_focus_and_filters(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let h = open_size(cx, &owner, root.path(), 1280., 800.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("catalog-search", cx);
+        w.input("jarvis", cx);
+        w.render_frame(cx);
+        w.click("catalog-detail-builtin-jarvisai", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-drawer").is_some());
+        let drawer_text = labels(w);
+        assert!(drawer_text.contains("Sub2API"), "missing dialect");
+        assert!(
+            drawer_text.contains("panxunying/anyrouter-auto-checkin"),
+            "missing source_repo"
+        );
+        assert!(drawer_text.contains("Active"), "missing maintenance status");
+        assert!(
+            w.find("catalog-drawer-probe")
+                .label()
+                .unwrap()
+                .contains("Unchecked"),
+            "probe slot must honestly say Unchecked"
+        );
+        assert!(w.try_find("catalog-drawer-action").is_some());
+        // 按 Escape 关闭抽屉，恢复原筛选与入口焦点。
+        w.press("escape", cx);
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-drawer").is_none());
+        assert!(w.try_find("catalog-builtin-jarvisai").is_some());
+        assert!(w.try_find("catalog-builtin-anyrouter").is_none());
+        assert_eq!(
+            w.find("catalog-detail-builtin-jarvisai").focused(),
+            Some(true)
+        );
         w.remove_window();
     })
     .unwrap();

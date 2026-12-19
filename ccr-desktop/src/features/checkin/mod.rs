@@ -3,6 +3,8 @@ mod account_actions;
 mod account_table;
 mod balances;
 mod catalog;
+pub use catalog::CatalogPreferencesChanged;
+mod catalog_drawer;
 mod credentials;
 mod enrollment;
 mod extended;
@@ -219,6 +221,7 @@ impl CheckinView {
         self.enrollment_receipt = None;
         self.extended = None;
         self.directory.pending = None;
+        self.directory.clear_drawer();
         self.provider_detail = None;
         self.tab = if self.operation.busy {
             self.job_tab

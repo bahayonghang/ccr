@@ -35,6 +35,7 @@ impl CheckinView {
         self.schedule_draft = None;
         self.enrollment_receipt = None;
         self.directory.pending = None;
+        self.directory.clear_drawer();
         self.scroll.set_offset(Default::default());
         self.confirmation = None;
         self.cdk = None;
@@ -130,44 +131,50 @@ impl CheckinView {
         })
     }
 
-    fn add_button(&self, provider: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn add_button(
+        &self,
+        provider: bool,
+        primary: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (id, en, zh) = if provider {
             ("checkin-new-provider", "Custom provider", "自定义提供商")
         } else {
             ("checkin-new-account", "Add account", "添加账户")
         };
-        self.origin_control(
-            id,
-            semantics::button(
-                Button::new(id)
-                    .label(text(cx, en, zh))
-                    .when(
-                        self.show_overview || self.tab == CheckinTab::Providers,
-                        |b| b.primary(),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let kind = if provider {
-                            EditorKind::Provider(None)
-                        } else if let Some(p) = this.selected_provider() {
-                            EditorKind::AddAccount(p.target.clone(), enrollment::Step::Site)
-                        } else {
-                            return;
-                        };
-                        this.remember_editor_source(id);
-                        this.edit(kind, window, cx)
-                    })),
-                self.operation.busy || (!provider && self.selected_provider().is_none()),
-                false,
-                cx,
-            ),
-        )
+        let disabled = self.operation.busy || (!provider && self.selected_provider().is_none());
+        let raw = Button::new(id)
+            .label(text(cx, en, zh))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let kind = if provider {
+                    EditorKind::Provider(None)
+                } else if let Some(p) = this.selected_provider() {
+                    EditorKind::AddAccount(p.target.clone(), enrollment::Step::Site)
+                } else {
+                    return;
+                };
+                this.remember_editor_source(id);
+                this.edit(kind, window, cx)
+            }));
+        let button = if primary {
+            semantics::button(raw.primary(), disabled, false, cx)
+        } else {
+            surface::outlined_button(raw, disabled, false, cx)
+        };
+        self.origin_control(id, button)
     }
 
+    #[inline(never)]
     fn first_use(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let has_provider = self.data().is_some_and(|data| !data.providers.is_empty());
-        let (id, title, body) = if matches!(self.snapshot, Some(CheckinSnapshot::NoDatabase)) {
+        let (id, state_badge, tone, title, body) = if matches!(
+            self.snapshot,
+            Some(CheckinSnapshot::NoDatabase)
+        ) {
             (
                 "checkin-absent",
+                text(cx, "No database", "无本地库"),
+                crate::theme::Tone::Neutral,
                 text(
                     cx,
                     "No local check-in database was found.",
@@ -175,23 +182,27 @@ impl CheckinView {
                 ),
                 text(
                     cx,
-                    "Browsing does not create a database. Add a provider to get started.",
-                    "浏览不会创建数据库。添加提供商即可开始。",
+                    "Browsing does not create a database. Add a built-in or custom provider to get started.",
+                    "浏览不会创建数据库。选择内置站点或添加自定义提供商即可开始。",
                 ),
             )
         } else if has_provider {
             (
                 "checkin-empty",
+                text(cx, "Ready for account", "待添加账户"),
+                crate::theme::Tone::Info,
                 text(cx, "No saved check-in accounts.", "尚无签到账户。"),
                 text(
                     cx,
-                    "Add an account using one of your configured providers.",
-                    "选择已配置的提供商，添加第一个账户。",
+                    "Pick a configured provider above or browse the catalog below.",
+                    "在上方已配置站点或下方目录中选择提供商以继续。",
                 ),
             )
         } else {
             (
                 "checkin-empty",
+                text(cx, "No providers", "无已配站点"),
+                crate::theme::Tone::Neutral,
                 text(
                     cx,
                     "No providers configured in the local database.",
@@ -209,6 +220,27 @@ impl CheckinView {
             "Choose a provider → Add an account → First check-in",
             "选择提供商 → 添加账户 → 首次签到",
         );
+        // 每视图最多一个高强调主按钮：有站点时主按钮为「添加账户」，无库/空库时为「自定义提供商」。
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(theme::CONTROL_GAP))
+            .child(semantics::ghost_button(
+                Button::new("checkin-import-config")
+                    .icon(IconName::Folder)
+                    .label(text(cx, "Import configuration", "导入配置"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_tab(CheckinTab::Transfer, window, cx)
+                    })),
+                self.operation.busy,
+                false,
+                cx,
+            ))
+            .child(self.add_button(true, !has_provider, cx));
+        if has_provider {
+            actions = actions.child(self.add_button(false, true, cx));
+        }
         let empty = div()
             .id(id)
             .test_support()
@@ -218,18 +250,34 @@ impl CheckinView {
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(12.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .flex_basis(theme::text_size(360.))
+                    .gap(px(2.))
+                    .flex_basis(theme::text_size(320.))
                     .flex_grow(1.)
+                    .min_w_0()
                     .child(
                         div()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(steps),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(badge::icon_tag(
+                                "checkin-onboarding-state",
+                                IconName::Info,
+                                state_badge,
+                                tone,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(theme::text_size(theme::BODY_SIZE))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child(steps),
+                            ),
                     )
                     .child(
                         div()
@@ -238,30 +286,13 @@ impl CheckinView {
                             .child(format!("{title} {body}")),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(theme::CONTROL_GAP))
-                    .child(semantics::ghost_button(
-                        Button::new("checkin-import-config")
-                            .icon(IconName::Folder)
-                            .label(text(cx, "Import configuration", "导入配置"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.switch_tab(CheckinTab::Transfer, window, cx)
-                            })),
-                        self.operation.busy,
-                        false,
-                        cx,
-                    ))
-                    .child(self.add_button(!has_provider, cx)),
-            );
+            .child(actions);
         let card = surface::surface_card(cx)
-            .px(px(14.))
-            .py(px(10.))
+            .px(px(12.))
+            .py(px(8.))
             .flex()
             .flex_col()
-            .gap(px(8.));
+            .gap(px(6.));
         if let Some(data) = self.data().filter(|d| !d.providers.is_empty()) {
             let current = self.selected_provider().map(|p| &p.id);
             let mut options = div()
@@ -273,7 +304,7 @@ impl CheckinView {
                     div()
                         .text_size(theme::text_size(theme::META_SIZE))
                         .text_color(cx.theme().muted_foreground)
-                        .child(text(cx, "Provider", "提供商")),
+                        .child(text(cx, "Configured", "已配置")),
                 );
             for (index, p) in data.providers.iter().enumerate() {
                 let id = p.id.clone();
@@ -289,7 +320,7 @@ impl CheckinView {
                     cx,
                 ));
             }
-            card.child(options).child(empty).into_any_element()
+            card.child(empty).child(options).into_any_element()
         } else {
             card.child(empty).into_any_element()
         }
@@ -555,7 +586,12 @@ impl CheckinView {
                 CheckinTab::Providers => {
                     if let Some(data) = self.data().filter(|d| !d.providers.is_empty()) {
                         body = body
-                            .child(div().flex().items_start().child(self.add_button(true, cx)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .child(self.add_button(true, true, cx)),
+                            )
                             .children(self.render_provider_rows(data, cx));
                     } else {
                         body = body.child(self.first_use(cx));
@@ -591,12 +627,21 @@ impl CheckinView {
         } else {
             None
         };
-        self.restore_control(window, cx);
+        let drawer = if !modal_open {
+            self.active_drawer_provider()
+                .map(|p| self.render_catalog_drawer(p, viewport_width, modal_open, cx))
+        } else {
+            None
+        };
+        if drawer.is_none() {
+            self.restore_control(window, cx);
+        }
         div()
             .id("checkin-root")
             .relative()
             .size_full()
             .child(page)
+            .children(drawer)
             .children(modal)
             .into_any_element()
     }
@@ -910,7 +955,7 @@ impl CheckinView {
                     .flex()
                     .flex_wrap()
                     .gap(px(theme::CONTROL_GAP))
-                    .child(self.add_button(false, cx))
+                    .child(self.add_button(false, false, cx))
                     .child(surface::outlined_button(
                         Button::new("checkin-tools-open")
                             .label(text(cx, "Account tools", "账户工具"))
