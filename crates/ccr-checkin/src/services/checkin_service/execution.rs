@@ -277,14 +277,49 @@ impl CheckinService {
             false
         };
         let credentials = self.execution_auth(&account, &provider)?;
+        // New API v1 站点的刷新 Cookie 先换取访问会话，之后与个人令牌走同一套
+        // GET 状态 → POST 签到 → 复查流程。
+        let (credentials, refresh_source) = match credentials {
+            token::ExecutionAuth::Cookies(cookies) => match self
+                .refresh_session(&account, &provider, &cookies)
+                .await?
+            {
+                Some(session) => (token::ExecutionAuth::Token(Box::new(session)), Some(cookies)),
+                None => (token::ExecutionAuth::Cookies(cookies), None),
+            },
+            token => (token, None),
+        };
         let date = if self.clock.reset(&provider.id).is_some() {
             start.date_naive()
         } else {
             now.date_naive()
         };
-        let probe = credentials
+        let first_probe = credentials
             .probe(self, &account, &provider, date, false)
             .await;
+        // 缓存的访问 JWT 在只读预查阶段遇 401 时，驱逐并刷新重试一次；绝不重试写请求。
+        let (credentials, probe) = match (first_probe, &credentials, refresh_source.as_ref()) {
+            (
+                Err(error),
+                token::ExecutionAuth::Token(session),
+                Some(cookies),
+            ) if session.from_cache && error.error_code() == "token_invalid" => {
+                refresh::evict_cached_jwt(&self.checkin_dir, &account);
+                match self
+                    .refresh_session(&account, &provider, cookies)
+                    .await
+                {
+                    Ok(Some(fresh)) => {
+                        let fresh = token::ExecutionAuth::Token(Box::new(fresh));
+                        let retried = fresh.probe(self, &account, &provider, date, false).await;
+                        (fresh, retried)
+                    }
+                    Ok(None) => (credentials, Err(error)),
+                    Err(refresh_error) => (credentials, Err(refresh_error)),
+                }
+            }
+            (probe, _, _) => (credentials, probe),
+        };
         let submitted = self.clock.now();
         if !current(submitted)? {
             return Ok(receipt(stale()));

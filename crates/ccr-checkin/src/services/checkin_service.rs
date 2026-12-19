@@ -23,6 +23,7 @@ use std::time::Duration;
 
 mod evidence;
 mod execution;
+mod refresh;
 mod token;
 use evidence::{Evidence, evidence, response_message, response_messages, response_user};
 #[cfg(test)]
@@ -155,6 +156,7 @@ fn response_content_kind(body: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn response_challenge_classification(status: reqwest::StatusCode, body: &str) -> &'static str {
     if is_waf_challenge(body) {
         "waf"
@@ -163,6 +165,94 @@ fn response_challenge_classification(status: reqwest::StatusCode, body: &str) ->
     } else {
         "none"
     }
+}
+
+fn response_challenge_classification_with_headers(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+) -> &'static str {
+    if is_waf_challenge_response(status, headers, body) {
+        "waf"
+    } else if is_cf_challenge(status, body) {
+        "cf"
+    } else {
+        "none"
+    }
+}
+
+/// Captured HTTP response metadata used for header-aware challenge detection.
+pub(super) struct HttpReply {
+    pub(super) status: reqwest::StatusCode,
+    pub(super) headers: reqwest::header::HeaderMap,
+    pub(super) body: String,
+}
+
+/// Protocol dialect detected or declared for a provider deployment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteDialect {
+    /// Upstream New API v1 (`GET`/`POST /api/user/checkin`).
+    NewApiV1,
+    /// Legacy New API / One API (`POST /api/user/sign_in`).
+    NewApiLegacy,
+    /// Veloera (`GET /api/user/check_in_status`, `POST /api/user/check_in`).
+    Veloera,
+    /// Deployments that check in when querying `/api/user/self`.
+    SelfAuto,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SiteStatusHint {
+    quota_per_unit: Option<f64>,
+    dialect: Option<SiteDialect>,
+}
+
+fn site_status_cache() -> &'static std::sync::RwLock<HashMap<String, SiteStatusHint>> {
+    static CACHE: std::sync::OnceLock<std::sync::RwLock<HashMap<String, SiteStatusHint>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
+}
+
+fn site_cache_key(base_url: &str) -> String {
+    base_url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn positive_finite(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .filter(|rate| rate.is_finite() && *rate > 0.0)
+}
+
+/// Return the cached `quota_per_unit` for `base_url` discovered via `/api/status`.
+pub fn cached_quota_per_unit(base_url: &str) -> Option<f64> {
+    let cache = site_status_cache()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.get(&site_cache_key(base_url))?.quota_per_unit
+}
+
+fn cached_site_dialect(base_url: &str) -> Option<SiteDialect> {
+    let cache = site_status_cache()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.get(&site_cache_key(base_url))?.dialect
+}
+
+fn store_site_status_hint(base_url: &str, update: impl FnOnce(&mut SiteStatusHint)) {
+    let mut cache = site_status_cache()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    update(cache.entry(site_cache_key(base_url)).or_default());
+}
+
+/// Compute a bounded exponential backoff delay for transient HTTP failures (429 / 5xx).
+pub fn backoff_delay(attempt: u32, retry_after_secs: Option<u64>) -> Duration {
+    const MAX_BACKOFF_SECS: u64 = 60;
+    if let Some(secs) = retry_after_secs {
+        return Duration::from_secs(secs.clamp(1, MAX_BACKOFF_SECS));
+    }
+    let exp = attempt.min(6);
+    Duration::from_secs((1u64 << exp).min(MAX_BACKOFF_SECS))
 }
 
 /// 默认 User-Agent
@@ -326,6 +416,39 @@ fn is_waf_challenge(text: &str) -> bool {
         || text.contains("acw_tc")
 }
 
+fn is_esa_server_header(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get_all(reqwest::header::SERVER)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(|ch: char| !ch.is_ascii_alphanumeric()))
+        .any(|token| token.eq_ignore_ascii_case("esa") || token.eq_ignore_ascii_case("aliyunesa"))
+}
+
+fn is_html_reply(headers: &reqwest::header::HeaderMap, body: &str) -> bool {
+    headers
+        .get_all(reqwest::header::CONTENT_TYPE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.to_ascii_lowercase().contains("text/html"))
+        || response_content_kind(body) == "html"
+}
+
+/// Detect Aliyun / ESA WAF challenges from either response body markers or headers.
+pub(super) fn is_waf_challenge_response(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+) -> bool {
+    if is_waf_challenge(body) {
+        return true;
+    }
+    serde_json::from_str::<serde_json::Value>(body.trim()).is_err()
+        && (headers.contains_key("x-tengine-error")
+            || (is_esa_server_header(headers)
+                && (is_html_reply(headers, body) || !status.is_success())))
+}
+
 /// 检测 Cloudflare 挑战页面。
 ///
 /// 综合 Newapi-checkin 四签名 + 既有标记，对所有站点的每个响应运行时生效
@@ -372,11 +495,15 @@ fn is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool {
 }
 
 // 身份请求只采信明确挑战信号，昵称或设置中的同名字段不是验证要求。
-fn identity_challenge(status: reqwest::StatusCode, body: &str) -> Result<()> {
+fn identity_challenge_response(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+) -> Result<()> {
     let cf = match serde_json::from_str::<serde_json::Value>(body) {
         // 即使带成功标志，明确的验证要求也只能提示人工处理，不能确认身份。
         Ok(json) => evidence::refusal(&json) == Some(evidence::Refusal::Verification),
-        Err(_) if is_waf_challenge(body) => {
+        Err(_) if is_waf_challenge_response(status, headers, body) => {
             return Err(CheckinServiceError::Api("WAF challenge".into()));
         }
         Err(_) => {
@@ -450,7 +577,16 @@ struct CheckinSuccessOutcome {
 /// 成功 = `success == true || status == "success" || ret == 1 || code == 0 || code == 200`；
 /// 支持 message、msg、字符串 data 和 error，优先保留明确拒绝或重复提示；
 /// 明确的重复签到提示兼容旧站点的 HTTP 400 响应，不能覆盖授权失败。
+#[cfg(test)]
 fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value) -> CheckinOutcome {
+    interpret_checkin_json_with_rate(status, data, QUOTA_TOKENS_PER_USD)
+}
+
+fn interpret_checkin_json_with_rate(
+    status: reqwest::StatusCode,
+    data: &serde_json::Value,
+    quota_per_unit: f64,
+) -> CheckinOutcome {
     let message = response_message(data).map(str::to_owned);
 
     let Ok(probe) = parse_user_info_probe(data) else {
@@ -486,10 +622,20 @@ fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value)
                 Some(reward_str.to_string())
             } else if let Some(serde_json::Value::Number(amount)) = d.get("reward") {
                 Some(amount.to_string())
+            } else if let Some(quota) = d.get("quota_awarded").and_then(|v| v.as_u64()) {
+                let rate = if quota_per_unit.is_finite() && quota_per_unit > 0.0 {
+                    quota_per_unit
+                } else {
+                    QUOTA_TOKENS_PER_USD
+                };
+                let usd = (quota as f64 / rate * 100.0).round() / 100.0;
+                Some(format!("+${usd:.2}"))
+            } else if let Some(points) = d.get("points_awarded").and_then(|v| v.as_i64()) {
+                Some(format!("+{points} 积分"))
             } else {
                 d.get("points")
                     .and_then(|v| v.as_i64())
-                    .map(|points| format!("+{} 积分", points))
+                    .map(|points| format!("+{points} 积分"))
             }
         });
         CheckinOutcome::Success {
@@ -1009,13 +1155,158 @@ impl CheckinService {
             .map_err(|e| CheckinServiceError::Balance(e.to_string()))
     }
 
+    /// Whether a rotated `new_api_refresh` cookie bound to this account exists on disk.
+    pub fn is_session_renewed(
+        checkin_dir: &std::path::Path,
+        account: &crate::CheckinAccount,
+    ) -> bool {
+        refresh::is_session_renewed(checkin_dir, account)
+    }
+
+    /// Fetch public `/api/status` once to cache the site's `quota_per_unit` conversion factor.
+    pub async fn probe_site_status(&self, provider: &CheckinProvider) -> Result<Option<f64>> {
+        let url = provider.endpoint_url("/api/status");
+        let domain = provider.base_url.trim_end_matches('/');
+        let request = apply_browser_headers(self.client.get(&url), domain)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .build()
+            .map_err(|_| CheckinServiceError::InvalidCredentials)?;
+        let response = self
+            .client
+            .execute(request)
+            .await
+            .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
+        if is_waf_challenge_response(status, &headers, &body) {
+            return Err(CheckinServiceError::Api("WAF verification required".into()));
+        }
+        if is_cf_challenge(status, &body) {
+            return Err(CheckinServiceError::Api(
+                "Cloudflare verification required".into(),
+            ));
+        }
+        if !status.is_success() {
+            return Ok(None);
+        }
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
+            return Ok(None);
+        };
+        let rate = positive_finite(&json["data"]["quota_per_unit"])
+            .or_else(|| positive_finite(&json["quota_per_unit"]));
+        if let Some(rate) = rate {
+            store_site_status_hint(&provider.base_url, |hint| hint.quota_per_unit = Some(rate));
+        }
+        Ok(rate)
+    }
+
+    /// Read-only probe determining whether a deployment speaks New API v1 or legacy routes.
+    pub async fn probe_site_dialect(
+        &self,
+        provider: &CheckinProvider,
+        credentials: &CookieCredentials,
+    ) -> Result<SiteDialect> {
+        if let Some(builtin) = crate::builtin_providers::resolve_builtin_for_provider(provider) {
+            if builtin.is_new_api_v1()
+                && crate::builtin_providers::new_api_v1_site(provider).is_some()
+            {
+                store_site_status_hint(&provider.base_url, |hint| {
+                    hint.dialect = Some(SiteDialect::NewApiV1);
+                });
+                return Ok(SiteDialect::NewApiV1);
+            }
+            if builtin.dialect.as_deref() == Some(crate::builtin_providers::SELF_AUTO) {
+                store_site_status_hint(&provider.base_url, |hint| {
+                    hint.dialect = Some(SiteDialect::SelfAuto);
+                });
+                return Ok(SiteDialect::SelfAuto);
+            }
+        }
+        if crate::builtin_providers::effective_checkin_path(provider) == "/api/user/check_in" {
+            store_site_status_hint(&provider.base_url, |hint| {
+                hint.dialect = Some(SiteDialect::Veloera);
+            });
+            return Ok(SiteDialect::Veloera);
+        }
+        if let Some(cached) = cached_site_dialect(&provider.base_url) {
+            return Ok(cached);
+        }
+        let cookies = self.request_cookies(provider, credentials)?;
+        let reply = self
+            .send_balance_request(
+                &provider.endpoint_url("/api/user/checkin"),
+                provider.base_url.trim_end_matches('/'),
+                credentials,
+                &cookie_header_string(&cookies),
+            )
+            .await?;
+        if is_waf_challenge_response(reply.status, &reply.headers, &reply.body) {
+            return Err(CheckinServiceError::Api("WAF verification required".into()));
+        }
+        if is_cf_challenge(reply.status, &reply.body) {
+            return Err(CheckinServiceError::Api(
+                "Cloudflare verification required".into(),
+            ));
+        }
+        let dialect = if matches!(reply.status.as_u16(), 404 | 405) {
+            SiteDialect::NewApiLegacy
+        } else if reply.status.is_success()
+            && serde_json::from_str::<serde_json::Value>(&reply.body)
+                .is_ok_and(|json| json["data"]["stats"].is_object())
+        {
+            SiteDialect::NewApiV1
+        } else {
+            return Err(CheckinServiceError::Api(format!(
+                "HTTP {}: Could not determine check-in dialect.",
+                reply.status.as_u16()
+            )));
+        };
+        store_site_status_hint(&provider.base_url, |hint| hint.dialect = Some(dialect));
+        Ok(dialect)
+    }
+
+    async fn fetch_veloera_status(
+        &self,
+        provider: &CheckinProvider,
+        credentials: &CookieCredentials,
+        cookies: &HashMap<String, String>,
+    ) -> Result<Option<bool>> {
+        let reply = self
+            .send_balance_request(
+                &provider.endpoint_url("/api/user/check_in_status"),
+                provider.base_url.trim_end_matches('/'),
+                credentials,
+                &cookie_header_string(cookies),
+            )
+            .await?;
+        if is_waf_challenge_response(reply.status, &reply.headers, &reply.body) {
+            return Err(CheckinServiceError::Api("WAF verification required".into()));
+        }
+        if is_cf_challenge(reply.status, &reply.body) {
+            return Err(CheckinServiceError::Api(
+                "Cloudflare verification required".into(),
+            ));
+        }
+        if !reply.status.is_success() {
+            return Ok(None);
+        }
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&reply.body) else {
+            return Ok(None);
+        };
+        checked_status(&json)
+    }
+
     async fn send_balance_request(
         &self,
         url: &str,
         domain: &str,
         credentials: &CookieCredentials,
         cookie_string: &str,
-    ) -> Result<(reqwest::StatusCode, String)> {
+    ) -> Result<HttpReply> {
         let request = build_balance_request(&self.client, url, domain, credentials, cookie_string);
 
         let request = request
@@ -1028,6 +1319,7 @@ impl CheckinService {
             .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
 
         let status = response.status();
+        let headers = response.headers().clone();
         let body_bytes = response.bytes().await.map_err(|error| {
             interrupted_read_denial(status)
                 .map(CheckinServiceError::Api)
@@ -1035,7 +1327,11 @@ impl CheckinService {
         })?;
         let body = String::from_utf8_lossy(&body_bytes).to_string();
 
-        Ok((status, body))
+        Ok(HttpReply {
+            status,
+            headers,
+            body,
+        })
     }
 
     async fn send_checkin_request(
@@ -1045,7 +1341,7 @@ impl CheckinService {
         credentials: &CookieCredentials,
         cookie_string: &str,
         before_post: impl FnOnce() -> Result<()>,
-    ) -> Result<(reqwest::StatusCode, String)> {
+    ) -> Result<HttpReply> {
         let request = build_checkin_request(&self.client, url, domain, credentials, cookie_string);
 
         let request = request
@@ -1059,13 +1355,18 @@ impl CheckinService {
             .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
 
         let status = response.status();
+        let headers = response.headers().clone();
         let body_bytes = response
             .bytes()
             .await
             .map_err(|e| CheckinServiceError::Network(e.to_string()))?;
         let body = String::from_utf8_lossy(&body_bytes).to_string();
 
-        Ok((status, body))
+        Ok(HttpReply {
+            status,
+            headers,
+            body,
+        })
     }
 
     async fn fetch_user_info_probe(
@@ -1086,7 +1387,7 @@ impl CheckinService {
             code: "temporary",
             message: "Preflight unavailable. No check-in submitted.".into(),
         };
-        let (status, body) = self
+        let reply = self
             .send_balance_request(&url, domain, credentials, &cookie_header_string(&cookies))
             .await
             .map_err(|e| {
@@ -1096,20 +1397,31 @@ impl CheckinService {
                     e
                 }
             })?;
-        if is_waf_challenge(&body) {
+        if is_waf_challenge_response(reply.status, &reply.headers, &reply.body) {
             return Err(CheckinServiceError::Api("WAF verification required".into()));
         }
-        if is_cf_challenge(status, &body) {
+        if is_cf_challenge(reply.status, &reply.body) {
             return Err(CheckinServiceError::Api(
                 "Cloudflare verification required".into(),
             ));
         }
-        let json = serde_json::from_str::<serde_json::Value>(&body)
-            .unwrap_or(serde_json::Value::String(body));
-        if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
-            return Err(evidence::read_denial(status, &json, &cookies).unwrap_or_else(temporary));
+        let json = serde_json::from_str::<serde_json::Value>(&reply.body)
+            .unwrap_or(serde_json::Value::String(reply.body));
+        if reply.status.is_server_error() || matches!(reply.status.as_u16(), 408 | 429) {
+            return Err(
+                evidence::read_denial(reply.status, &json, &cookies).unwrap_or_else(temporary),
+            );
         }
-        Self::validated_user_info(status, &json, credentials, &cookies).map(Some)
+        let mut probe = Self::validated_user_info(reply.status, &json, credentials, &cookies)?;
+        if probe.checked_in_today.is_none()
+            && crate::builtin_providers::effective_checkin_path(provider) == "/api/user/check_in"
+            && let Ok(Some(checked)) = self
+                .fetch_veloera_status(provider, credentials, &cookies)
+                .await
+        {
+            probe.checked_in_today = Some(checked);
+        }
+        Ok(Some(probe))
     }
 
     fn validated_user_info(
@@ -1161,16 +1473,18 @@ impl CheckinService {
         account_name: &str,
         before_post: impl FnOnce() -> Result<()>,
     ) -> Result<CheckinSuccessOutcome> {
-        let url = provider.checkin_url();
+        let url = crate::builtin_providers::effective_checkin_url(provider);
 
         let domain = provider.base_url.trim_end_matches('/');
 
         let cookies = self.request_cookies(provider, credentials)?;
         let cookie_string = cookie_header_string(&cookies);
 
-        let (status, body) = self
+        let reply = self
             .send_checkin_request(&url, domain, credentials, &cookie_string, before_post)
             .await?;
+        let status = reply.status;
+        let body = reply.body;
 
         tracing::info!(
             provider_id = %redact_provider_feedback(&provider.id),
@@ -1178,7 +1492,7 @@ impl CheckinService {
             account_name = %redact_provider_feedback(account_name),
             status = %status.as_u16(),
             content_kind = response_content_kind(&body),
-            challenge = response_challenge_classification(status, &body),
+            challenge = response_challenge_classification_with_headers(status, &reply.headers, &body),
             body_chars = response_body_chars(&body),
             "签到响应已接收"
         );
@@ -1200,7 +1514,9 @@ impl CheckinService {
             {
                 return Err(unknown());
             }
-            return match interpret_checkin_json(status, &data) {
+            let rate =
+                cached_quota_per_unit(&provider.base_url).unwrap_or(QUOTA_TOKENS_PER_USD);
+            return match interpret_checkin_json_with_rate(status, &data, rate) {
                 CheckinOutcome::Success { message, reward } => Ok(CheckinSuccessOutcome {
                     status: CheckinStatus::Success,
                     message: safe_response_text(&message, &cookies),
@@ -1217,7 +1533,7 @@ impl CheckinService {
                 CheckinOutcome::Unconfirmed => Err(unknown()),
             };
         }
-        if is_waf_challenge(&body) {
+        if is_waf_challenge_response(status, &reply.headers, &body) {
             return Err(CheckinServiceError::Api("WAF verification required".into()));
         }
         if is_cf_challenge(status, &body) {
@@ -1290,14 +1606,36 @@ impl CheckinService {
                 .await?
         } else {
             let credentials = credentials_for(&self.checkin_dir, &account)?;
-            self.do_query_balance(
-                &provider,
-                &credentials,
-                identity,
-                account_id,
-                &redact_provider_feedback(&account.name),
-            )
-            .await?
+            match self
+                .refresh_session(&account, &provider, &credentials)
+                .await?
+            {
+                // New API v1 会话走 Bearer 路由，余额沿用令牌的原始额度单位。
+                // 缓存 JWT 遇到 401 时仅驱逐并刷新重试这一次只读查询。
+                Some(session) => match session.balance(account_id).await {
+                    Err(error) if session.from_cache && error.error_code() == "token_invalid" => {
+                        refresh::evict_cached_jwt(&self.checkin_dir, &account);
+                        match self
+                            .refresh_session(&account, &provider, &credentials)
+                            .await?
+                        {
+                            Some(fresh) => fresh.balance(account_id).await?,
+                            None => return Err(error),
+                        }
+                    }
+                    result => result?,
+                },
+                None => {
+                    self.do_query_balance(
+                        &provider,
+                        &credentials,
+                        identity,
+                        account_id,
+                        &redact_provider_feedback(&account.name),
+                    )
+                    .await?
+                }
+            }
         };
 
         balance_manager
@@ -1333,9 +1671,12 @@ impl CheckinService {
         }
         let cookie_string = cookie_header_string(&cookies);
 
-        let (status, body) = self
+        let reply = self
             .send_balance_request(&url, domain, credentials, &cookie_string)
             .await?;
+        let status = reply.status;
+        let headers = reply.headers;
+        let body = reply.body;
 
         tracing::info!(
             provider_id = %logged_provider,
@@ -1343,7 +1684,7 @@ impl CheckinService {
             account_name,
             status = %status.as_u16(),
             content_kind = response_content_kind(&body),
-            challenge = response_challenge_classification(status, &body),
+            challenge = response_challenge_classification_with_headers(status, &headers, &body),
             body_chars = response_body_chars(&body),
             "余额响应已接收"
         );
@@ -1352,7 +1693,7 @@ impl CheckinService {
         // 此处仅复用已合并的缓存 cookie 直连，挑战仍在则下方映射为错误。
 
         if !status.is_success() {
-            if is_waf_challenge(&body) {
+            if is_waf_challenge_response(status, &headers, &body) {
                 return Err(CheckinServiceError::Api(
                     "检测到 WAF 挑战页面，已尝试自动获取 WAF cookies 但仍失败。请检查代理/出口是否一致，或稍后重试。"
                         .to_string(),
@@ -1371,7 +1712,7 @@ impl CheckinService {
             )));
         }
 
-        if is_waf_challenge(&body) {
+        if is_waf_challenge_response(status, &headers, &body) {
             return Err(CheckinServiceError::Api(
                 "检测到 WAF 挑战页面，已尝试自动获取 WAF cookies 但仍失败。请检查代理/出口是否一致，或稍后重试。"
                     .to_string(),
@@ -1393,7 +1734,7 @@ impl CheckinService {
                 account_name,
                 status = %status.as_u16(),
                 content_kind = response_content_kind(&body),
-                challenge = response_challenge_classification(status, &body),
+                challenge = response_challenge_classification_with_headers(status, &headers, &body),
                 body_chars = response_body_chars(&body),
                 error = %e,
                 "余额响应不是合法 JSON"
@@ -1449,9 +1790,13 @@ impl CheckinService {
             if currency != "USD" {
                 return Err(BalanceUnitError::Conversion.into());
             }
+            let rate = positive_finite(&data["data"]["quota_per_unit"])
+                .or_else(|| positive_finite(&data["quota_per_unit"]))
+                .or_else(|| cached_quota_per_unit(&provider.base_url))
+                .unwrap_or(QUOTA_TOKENS_PER_USD);
             // 阈值比较和快照保留原始换算精度，仅展示时才按需舍入。
-            let current_balance = quota / QUOTA_TOKENS_PER_USD;
-            let total_consumed = used_quota / QUOTA_TOKENS_PER_USD;
+            let current_balance = quota / rate;
+            let total_consumed = used_quota / rate;
             let total_quota = current_balance + total_consumed;
 
             tracing::debug!(
@@ -1503,15 +1848,25 @@ impl CheckinService {
         ))
     }
 
-    /// 批量签到（并发执行，最多 5 个同时）
+    /// 批量签到（同站点串行，异站点并发，最多 5 个同时）
     pub async fn batch_checkin(&self, account_ids: &[String]) -> Vec<CheckinExecutionResult> {
         use std::sync::Arc;
-        use tokio::sync::Semaphore;
+        use tokio::sync::{Mutex, Semaphore};
 
         let semaphore = Arc::new(Semaphore::new(5));
+        let account_manager = AccountManager::with_db(&self.checkin_dir, self.db.clone());
+        let mut site_locks: HashMap<String, Arc<Mutex<()>>> = HashMap::new();
         let futures: Vec<_> = account_ids
             .iter()
             .map(|account_id| {
+                let site_key = account_manager
+                    .get(account_id)
+                    .map(|account| account.provider_id)
+                    .unwrap_or_else(|_| account_id.clone());
+                let site_lock = site_locks
+                    .entry(site_key)
+                    .or_insert_with(|| Arc::new(Mutex::new(())))
+                    .clone();
                 let sem = semaphore.clone();
                 let id = account_id.clone();
                 let client = self.client.clone();
@@ -1519,6 +1874,8 @@ impl CheckinService {
                 let proxy_url = self.proxy_url.clone();
                 let db = self.db.clone();
                 async move {
+                    // 先拿同站锁再占全局槽位，避免同站多账号堵死其他站点的并发度。
+                    let _site_guard = site_lock.lock().await;
                     let _permit = sem.acquire().await.expect("semaphore closed");
                     let svc = CheckinService {
                         db,
@@ -1731,7 +2088,13 @@ impl CheckinService {
             })
             .ok_or_else(|| CheckinServiceError::Provider("Identity test unavailable".into()))?;
         let credentials = Self::enrollment_credentials(cookies, api_user)?;
-        let (status, body) = self
+        // 刷新 Cookie 每次使用都会轮换；未保存时测试会让待保存的值作废。
+        if refresh::has_refresh(&credentials) {
+            return Err(CheckinServiceError::Provider(
+                "Identity test unavailable for refresh sessions".into(),
+            ));
+        }
+        let reply = self
             .send_balance_request(
                 &provider.user_info_url(),
                 provider.base_url.trim_end_matches('/'),
@@ -1739,14 +2102,18 @@ impl CheckinService {
                 &cookie_header_string(&credentials.cookies),
             )
             .await?;
-        identity_challenge(status, &body)?;
-        if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+        identity_challenge_response(reply.status, &reply.headers, &reply.body)?;
+        if reply.status.is_server_error() || matches!(reply.status.as_u16(), 408 | 429) {
             return Err(CheckinServiceError::ProviderResponse {
                 code: "temporary",
                 message: "Identity test temporarily unavailable.".into(),
             });
         }
-        Ok(Self::confirmed_user(status, &body, &credentials))
+        Ok(Self::confirmed_user(
+            reply.status,
+            &reply.body,
+            &credentials,
+        ))
     }
 
     /// 测试账号连接
@@ -1777,6 +2144,29 @@ impl CheckinService {
             return Ok(true);
         }
         let credentials = credentials_for(&self.checkin_dir, &account)?;
+        if let Some(session) = self
+            .refresh_session(&account, &provider, &credentials)
+            .await?
+        {
+            let user = match session.profile().await {
+                Ok(_) => session.user.clone(),
+                Err(error) if session.from_cache && error.error_code() == "token_invalid" => {
+                    refresh::evict_cached_jwt(&self.checkin_dir, &account);
+                    let fresh = self
+                        .refresh_session(&account, &provider, &credentials)
+                        .await?
+                        .ok_or(error)?;
+                    fresh.profile().await?;
+                    fresh.user.clone()
+                }
+                Err(error) => return Err(error),
+            };
+            self.request_target(account_id)?;
+            return Ok(recovery.is_none_or(|attempt| {
+                let identity = AccountIdentity::capture(&account, Some(&provider));
+                attempt.review_cookie_user(&identity, &user)
+            }));
+        }
 
         let url = provider.user_info_url();
 
@@ -1791,12 +2181,12 @@ impl CheckinService {
         }
         let cookie_string = cookie_header_string(&cookies);
 
-        let (status, body) = self
+        let reply = self
             .send_balance_request(&url, domain, &credentials, &cookie_string)
             .await?;
 
-        identity_challenge(status, &body)?;
-        let Some(user) = Self::confirmed_user(status, &body, &credentials) else {
+        identity_challenge_response(reply.status, &reply.headers, &reply.body)?;
+        let Some(user) = Self::confirmed_user(reply.status, &reply.body, &credentials) else {
             return Ok(false);
         };
         Ok(recovery.is_none_or(|attempt| {
@@ -1861,13 +2251,16 @@ impl CheckinService {
         }
         let cookie_string = cookie_header_string(&cookies);
 
-        let (status, body) = self
+        let reply = self
             .send_balance_request(&url, domain, &credentials, &cookie_string)
             .await?;
+        let status = reply.status;
+        let headers = reply.headers;
+        let body = reply.body;
 
-        let challenge = response_challenge_classification(status, &body);
+        let challenge = response_challenge_classification_with_headers(status, &headers, &body);
         let success = status.is_success()
-            && !is_waf_challenge(&body)
+            && !is_waf_challenge_response(status, &headers, &body)
             && !is_cf_challenge(status, &body)
             && serde_json::from_str::<serde_json::Value>(&body)
                 .is_ok_and(|json| json["success"] == true && !explicitly_denied(&json));
@@ -3435,5 +3828,47 @@ mod tests {
         assert_eq!(result.skip_reason.as_deref(), Some("account_disabled"));
 
         cleanup_checkin_tables();
+    }
+
+    #[test]
+    fn interpret_checkin_json_extracts_quota_and_points_awarded() {
+        let quota = serde_json::json!({"success": true, "data": {"quota_awarded": 250000}});
+        assert_eq!(
+            interpret_checkin_json(reqwest::StatusCode::OK, &quota),
+            CheckinOutcome::Success {
+                message: "签到成功".to_string(),
+                reward: Some("+$0.50".to_string()),
+            }
+        );
+        let custom_rate = interpret_checkin_json_with_rate(
+            reqwest::StatusCode::OK,
+            &quota,
+            1_000_000.0,
+        );
+        assert_eq!(
+            custom_rate,
+            CheckinOutcome::Success {
+                message: "签到成功".to_string(),
+                reward: Some("+$0.25".to_string()),
+            }
+        );
+        let points = serde_json::json!({"success": true, "data": {"points_awarded": 40}});
+        assert_eq!(
+            interpret_checkin_json(reqwest::StatusCode::OK, &points),
+            CheckinOutcome::Success {
+                message: "签到成功".to_string(),
+                reward: Some("+40 积分".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn backoff_delay_bounds_exponential_and_retry_after() {
+        assert_eq!(backoff_delay(0, None), Duration::from_secs(1));
+        assert_eq!(backoff_delay(3, None), Duration::from_secs(8));
+        assert_eq!(backoff_delay(20, None), Duration::from_secs(60));
+        assert_eq!(backoff_delay(0, Some(0)), Duration::from_secs(1));
+        assert_eq!(backoff_delay(0, Some(15)), Duration::from_secs(15));
+        assert_eq!(backoff_delay(0, Some(999)), Duration::from_secs(60));
     }
 }

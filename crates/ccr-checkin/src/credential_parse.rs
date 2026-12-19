@@ -390,6 +390,61 @@ pub fn parse_credentials_input(
     Err(CredentialParseError::InvalidFormat)
 }
 
+/// Credential family inferred from pasted user input without echoing secrets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectedCredentialKind {
+    /// New API v1 personal access token (`nap_...` or `Authorization: Bearer nap_...`).
+    PersonalToken,
+    /// Cookie payload carrying a non-empty `new_api_refresh` session cookie.
+    RefreshCookie,
+    /// Standard cookie payload or bare session value.
+    LegacyCookie,
+}
+
+/// Detect which credential flow matches `raw`, or `None` when empty/invalid.
+pub fn detect_credential_kind(raw: &str) -> Option<DetectedCredentialKind> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = trimmed
+        .split_once(':')
+        .filter(|(header, _)| header.trim().eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.trim())
+        .unwrap_or(trimmed);
+    let bearer = candidate
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        .map(|_| candidate[7..].trim())
+        .unwrap_or(candidate);
+    if bearer.starts_with("nap_")
+        && !bearer.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Some(DetectedCredentialKind::PersonalToken);
+    }
+    // 拦截 `key=` 这类空值赋值，避免被 allow_bare_session 当作裸 session。
+    if !trimmed.starts_with('{')
+        && !trimmed.contains('\n')
+        && !trimmed.contains('\r')
+        && !trimmed.contains(';')
+        && let Some((key, value)) = trimmed.split_once('=')
+        && is_valid_cookie_name(key.trim())
+        && value.trim().is_empty()
+    {
+        return None;
+    }
+    let parsed = parse_credentials_input(trimmed, true).ok()?;
+    if parsed
+        .cookies
+        .get("new_api_refresh")
+        .is_some_and(|value| !value.is_empty())
+    {
+        Some(DetectedCredentialKind::RefreshCookie)
+    } else {
+        Some(DetectedCredentialKind::LegacyCookie)
+    }
+}
+
 /// Parse pasted WAF verification cookies from JSON or a `Cookie:` string.
 /// Bare session tokens and `api_user` wrapper fields are rejected.
 pub fn parse_waf_cookies_input(raw: &str) -> Result<HashMap<String, String>, CredentialParseError> {
@@ -580,5 +635,35 @@ mod tests {
         assert!(!rendered.contains("super-secret"));
         assert!(!rendered.contains("cf-val"));
         assert!(!rendered.contains("998877"));
+    }
+
+    #[test]
+    fn detects_credential_kind_without_false_positives() {
+        assert_eq!(
+            detect_credential_kind("nap_example_token_123456"),
+            Some(DetectedCredentialKind::PersonalToken)
+        );
+        assert_eq!(
+            detect_credential_kind("Authorization: Bearer nap_example_token_123456"),
+            Some(DetectedCredentialKind::PersonalToken)
+        );
+        assert_eq!(
+            detect_credential_kind("new_api_refresh=rot1; acw_tc=ok"),
+            Some(DetectedCredentialKind::RefreshCookie)
+        );
+        assert_eq!(
+            detect_credential_kind(r#"{"new_api_refresh":"rot1"}"#),
+            Some(DetectedCredentialKind::RefreshCookie)
+        );
+        assert_eq!(
+            detect_credential_kind("session=legacy_val"),
+            Some(DetectedCredentialKind::LegacyCookie)
+        );
+        assert_eq!(
+            detect_credential_kind("bare-session-token"),
+            Some(DetectedCredentialKind::LegacyCookie)
+        );
+        assert_eq!(detect_credential_kind("   "), None);
+        assert_eq!(detect_credential_kind("new_api_refresh="), None);
     }
 }

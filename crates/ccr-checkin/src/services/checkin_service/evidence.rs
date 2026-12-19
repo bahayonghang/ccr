@@ -217,7 +217,12 @@ pub(super) fn refusal(json: &Value) -> Option<Refusal> {
                 ) || rejection == Some(Evidence::Credentials);
                 denied |= matches!(
                     text,
-                    "access_token_scope_denied" | "insufficient permissions"
+                    "access_token_scope_denied"
+                        | "insufficient permissions"
+                        | "auth_origin_forbidden"
+                        | "checkin_disabled"
+                        | "check-in feature is not enabled"
+                        | "签到功能未启用"
                 ) || text.contains("权限不足")
                     || text.contains("没有权限")
                     || text.starts_with("permission denied:")

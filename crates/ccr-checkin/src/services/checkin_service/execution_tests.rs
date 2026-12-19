@@ -3181,3 +3181,377 @@ async fn validate_cached_waf_access_rejects_personal_token_accounts() {
         "must not surface misleading Crypto error"
     );
 }
+
+async fn reply_with_headers(mut stream: TcpStream, status: &str, headers: &[(&str, &str)], body: &str) {
+    let mut head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    head.push_str(body);
+    stream.write_all(head.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn refresh_session_rotates_caches_jwt_omits_user_header_and_retries_read_on_401() {
+    let site = Site::new().await;
+    let encrypted = CryptoManager::load_existing(site.root.path())
+        .unwrap()
+        .encrypt(r#"{"new_api_refresh":"refresh-v1"}"#)
+        .unwrap();
+    site.connection()
+        .execute(
+            "UPDATE checkin_accounts SET cookies_json_encrypted=?1 WHERE id=?2",
+            [&encrypted, &site.id],
+        )
+        .unwrap();
+    let account = AccountManager::with_db(site.root.path(), site.client().db)
+        .get(&site.id)
+        .unwrap();
+    assert!(!CheckinService::is_session_renewed(site.root.path(), &account));
+    let client = site
+        .client()
+        .with_account_identity(AccountIdentity::capture(&account, Some(&site.provider)))
+        .with_fixture_day(
+            || "2099-12-17T10:00:00Z".parse().unwrap(),
+            Some(chrono::NaiveTime::MIN),
+        );
+    let jwt_1 = "aGVhZA.Ym9keTE.c2lnMQ";
+    let jwt_2 = "aGVhZA.Ym9keTI.c2lnMg";
+    let refresh_body = |jwt: &str| {
+        let expires = (chrono::Utc::now() + ChronoDuration::minutes(15)).timestamp();
+        format!(
+            r#"{{"success":true,"data":{{"access_token":"{jwt}","access_expires_at":{expires},"user":{{"id":7}}}}}}"#
+        )
+    };
+    let refresh_resp = refresh_body(jwt_1);
+    let server = async {
+        // 1. 刷新换 JWT：先消费请求体避免 Windows 关闭 socket 时发 RST，再核验请求头并回包。
+        let (h, mut s) = site.headers().await;
+        let lower = h.to_ascii_lowercase();
+        assert!(h.starts_with("POST /api/user/auth/refresh "));
+        assert!(lower.contains("new_api_refresh=refresh-v1"));
+        assert!(lower.contains(&format!("\r\norigin: {}\r\n", site.provider.base_url)));
+        if let Some(len) = lower.lines().find_map(|line| {
+            line.strip_prefix("content-length: ")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        }) {
+            let mut body = vec![0u8; len];
+            s.read_exact(&mut body).await.unwrap();
+        }
+        reply_with_headers(
+            s,
+            "200 OK",
+            &[(
+                "Set-Cookie",
+                "new_api_refresh=refresh-v2; Path=/api/user/auth; HttpOnly; SameSite=Strict",
+            )],
+            &refresh_resp,
+        )
+        .await;
+        // 2-4. 后续 Bearer 请求省略 New-Api-User，走 GET self -> GET checkin -> POST checkin。
+        for (expected, body) in [
+            (
+                "GET /api/user/self ",
+                r#"{"success":true,"data":{"id":7,"quota":100,"used_quota":20}}"#,
+            ),
+            (
+                "GET /api/user/checkin ",
+                r#"{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":false}}}"#,
+            ),
+            (
+                "POST /api/user/checkin ",
+                r#"{"success":true,"data":{"checkin_date":"2099-12-17","quota_awarded":50}}"#,
+            ),
+        ] {
+            let (h, s) = site.headers().await;
+            let lower = h.to_ascii_lowercase();
+            assert!(h.starts_with(expected), "expected {expected}, got {h}");
+            assert!(lower.contains(&format!("\r\nauthorization: bearer {}\r\n", jwt_1.to_ascii_lowercase())));
+            assert!(!lower.contains("\r\nnew-api-user:"));
+            reply(s, body).await;
+        }
+    };
+    let checkin_result = {
+        let mut call = Box::pin(client.checkin(&site.id));
+        let mut server = Box::pin(server);
+        let mut server_done = false;
+        loop {
+            tokio::select! {
+                res = &mut call => break res,
+                () = &mut server, if !server_done => server_done = true,
+            }
+        }
+    };
+    let checkin_result = checkin_result.expect("checkin failed");
+    assert_eq!(checkin_result.status, CheckinStatus::Success, "{checkin_result:?}");
+    assert!(CheckinService::is_session_renewed(site.root.path(), &account));
+
+    // 紧接余额查询应直接命中内存 JWT 缓存，不再调 /api/user/auth/refresh。
+    let bal_result = {
+        let mut call = Box::pin(client.query_balance(&site.id));
+        let mut server = Box::pin(async {
+            let (h, s) = site.headers().await;
+            assert!(h.starts_with("GET /api/user/self "));
+            assert!(h.to_ascii_lowercase().contains(&format!("bearer {}", jwt_1.to_ascii_lowercase())));
+            reply(
+                s,
+                r#"{"success":true,"data":{"id":7,"quota":150,"used_quota":20}}"#,
+            )
+            .await;
+        });
+        let mut server_done = false;
+        loop {
+            tokio::select! {
+                res = &mut call => break res,
+                () = &mut server, if !server_done => server_done = true,
+            }
+        }
+    };
+    bal_result.expect("balance failed");
+
+    // 缓存 JWT 遇 401 时驱逐并自动用轮换后的 refresh-v2 刷新重试一次。
+    let refresh_resp_2 = refresh_body(jwt_2);
+    let retry_result = {
+        let mut call = Box::pin(client.test_connection(&site.id));
+        let mut server = Box::pin(async {
+            let (h, s) = site.headers().await;
+            assert!(h.starts_with("GET /api/user/self "));
+            assert!(h.to_ascii_lowercase().contains(&format!("bearer {}", jwt_1.to_ascii_lowercase())));
+            reply(
+                s,
+                "401 Unauthorized\n{\"success\":false,\"code\":\"AUTH_UNAUTHORIZED\",\"message\":\"expired\"}",
+            )
+            .await;
+            let (h, mut s) = site.headers().await;
+            assert!(h.starts_with("POST /api/user/auth/refresh "));
+            let lower = h.to_ascii_lowercase();
+            assert!(lower.contains("new_api_refresh=refresh-v2"));
+            if let Some(len) = lower.lines().find_map(|line| {
+                line.strip_prefix("content-length: ")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+            }) {
+                let mut body = vec![0u8; len];
+                s.read_exact(&mut body).await.unwrap();
+            }
+            reply_with_headers(s, "200 OK", &[], &refresh_resp_2).await;
+            let (h, s) = site.headers().await;
+            assert!(h.starts_with("GET /api/user/self "));
+            assert!(h.to_ascii_lowercase().contains(&format!("bearer {}", jwt_2.to_ascii_lowercase())));
+            reply(
+                s,
+                r#"{"success":true,"data":{"id":7,"quota":150,"used_quota":20}}"#,
+            )
+            .await;
+        });
+        let mut server_done = false;
+        loop {
+            tokio::select! {
+                res = &mut call => break res,
+                () = &mut server, if !server_done => server_done = true,
+            }
+        }
+    };
+    assert!(retry_result.expect("retry failed"));
+}
+
+#[tokio::test]
+async fn esa_waf_headers_and_new_api_v1_error_codes_are_classified() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    // 200 text/html + Server: ESA + X-Tengine-Error 应识别为 WAF（映射到 waf_blocked）。
+    let (waf_res, ()) = tokio::join!(client.query_balance(&id), async {
+        let (_, s) = site.headers().await;
+        reply_with_headers(
+            s,
+            "200 OK",
+            &[
+                ("Content-Type", "text/html; charset=utf-8"),
+                ("Server", "ESA"),
+                ("X-Tengine-Error", "denied by http_custom"),
+            ],
+            "<html><body>blocked</body></html>",
+        )
+        .await;
+    });
+    assert_eq!(waf_res.unwrap_err().error_code(), "waf_blocked");
+
+    // AUTH_ORIGIN_FORBIDDEN 与签到功能未启用应归类为 api_error，而非凭据过期或待确认。
+    for body in [
+        "403 Forbidden\n{\"success\":false,\"code\":\"AUTH_ORIGIN_FORBIDDEN\",\"message\":\"origin forbidden\"}",
+        r#"{"success":false,"message":"Check-in feature is not enabled"}"#,
+        r#"{"success":false,"message":"签到功能未启用"}"#,
+    ] {
+        let result = site
+            .exchange(client.checkin(&id), &[ME, WALLET, (SUBMIT, body)])
+            .await
+            .unwrap();
+        assert_eq!(result.status, CheckinStatus::Failed);
+        assert_eq!(result.error_code.as_deref(), Some("api_error"), "{body}");
+    }
+
+    // Cookie 路径遇到 ESA 响应头同样归类为 waf_blocked。
+    let cookie_client = site.client();
+    let (cookie_waf, ()) = tokio::join!(cookie_client.query_balance(&site.id), async {
+        let (_, s) = site.headers().await;
+        reply_with_headers(
+            s,
+            "200 OK",
+            &[("Content-Type", "text/html"), ("Server", "ESA")],
+            "<html>challenge</html>",
+        )
+        .await;
+    });
+    assert_eq!(cookie_waf.unwrap_err().error_code(), "waf_blocked");
+
+    // points_awarded 在缺少 quota_awarded 时也可作为奖励确认。
+    let points_receipt =
+        r#"{"success":true,"data":{"checkin_date":"2099-12-17","points_awarded":30}}"#;
+    let points_res = site
+        .exchange(client.checkin(&id), &[ME, WALLET, (SUBMIT, points_receipt)])
+        .await
+        .unwrap();
+    assert_eq!(points_res.status, CheckinStatus::Success);
+    assert_eq!(points_res.reward.as_deref(), Some("+30 积分"));
+}
+
+#[tokio::test]
+async fn pat_session_attaches_cached_waf_cookies_only() {
+    let site = Site::new().await;
+    let (client, id) = token_client(&site);
+    let now = chrono::Utc::now();
+    checkin_repo::upsert_waf_cookies(
+        &site.connection(),
+        &site.provider.id,
+        r#"{"acw_tc":"waf-1","session":"must-not-leak"}"#,
+        now,
+        now + ChronoDuration::hours(1),
+    )
+    .unwrap();
+    checkin_repo::upsert_waf_cookies(
+        &site.connection(),
+        &CheckinService::cf_cache_key(&site.provider.id),
+        r#"{"cf_clearance":"cf-ok"}"#,
+        now,
+        now + ChronoDuration::hours(1),
+    )
+    .unwrap();
+    let (res, ()) = tokio::join!(client.query_balance(&id), async {
+        let (h, s) = site.headers().await;
+        let lower = h.to_ascii_lowercase();
+        assert!(lower.contains("authorization: bearer nap_"));
+        assert!(lower.contains("cf_clearance=cf-ok"));
+        assert!(!lower.contains("must-not-leak"));
+        reply(
+            s,
+            r#"{"success":true,"data":{"id":7,"quota":100,"used_quota":10}}"#,
+        )
+        .await;
+    });
+    assert!(res.is_ok());
+}
+
+#[tokio::test]
+async fn probe_site_status_and_dialect_cache_hints_per_origin() {
+    let site = Site::new().await;
+    let client = site.client();
+    let (rate, ()) = tokio::join!(client.probe_site_status(&site.provider), async {
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("GET /api/status "));
+        reply(s, r#"{"success":true,"data":{"quota_per_unit":1000000}}"#).await;
+    });
+    assert_eq!(rate.unwrap(), Some(1_000_000.0));
+    assert_eq!(
+        cached_quota_per_unit(&site.provider.base_url),
+        Some(1_000_000.0)
+    );
+    let (bal, ()) = tokio::join!(client.query_balance(&site.id), async {
+        let (_, s) = site.headers().await;
+        reply(
+            s,
+            r#"{"success":true,"data":{"id":7,"quota":2000000,"used_quota":500000}}"#,
+        )
+        .await;
+    });
+    let bal = bal.unwrap();
+    assert!((bal.remaining_quota - 2.0).abs() < 1e-6);
+    assert!((bal.used_quota - 0.5).abs() < 1e-6);
+
+    let creds = credentials_for(site.root.path(), &AccountManager::with_db(site.root.path(), client.db.clone()).get(&site.id).unwrap()).unwrap();
+    let (dialect, ()) = tokio::join!(client.probe_site_dialect(&site.provider, &creds), async {
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("GET /api/user/checkin "));
+        reply(
+            s,
+            r#"{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":false}}}"#,
+        )
+        .await;
+    });
+    assert_eq!(dialect.unwrap(), SiteDialect::NewApiV1);
+
+    let legacy_site = Site::new().await;
+    let legacy_client = legacy_site.client();
+    let legacy_creds = credentials_for(
+        legacy_site.root.path(),
+        &AccountManager::with_db(legacy_site.root.path(), legacy_client.db.clone())
+            .get(&legacy_site.id)
+            .unwrap(),
+    )
+    .unwrap();
+    let (legacy_dialect, ()) = tokio::join!(
+        legacy_client.probe_site_dialect(&legacy_site.provider, &legacy_creds),
+        async {
+            let (_, s) = legacy_site.headers().await;
+            reply(s, "404 Not Found\n{\"message\":\"Invalid URL\"}").await;
+        }
+    );
+    assert_eq!(legacy_dialect.unwrap(), SiteDialect::NewApiLegacy);
+}
+
+#[tokio::test]
+async fn batch_checkin_serializes_accounts_on_the_same_site() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let site = Site::new().await;
+    let second_encrypted = CryptoManager::load_existing(site.root.path())
+        .unwrap()
+        .encrypt(r#"{"session":"second-credential"}"#)
+        .unwrap();
+    let mut second = crate::CheckinAccount::new(
+        site.provider.id.clone(),
+        "B".into(),
+        second_encrypted,
+        "8".into(),
+    );
+    second.id = "account-b".into();
+    second.created_at = chrono::DateTime::UNIX_EPOCH;
+    checkin_repo::insert_account(&site.connection(), &second).unwrap();
+
+    let in_flight = std::sync::Arc::new(AtomicUsize::new(0));
+    let peak = std::sync::Arc::new(AtomicUsize::new(0));
+    let client = site.client();
+    let ids = vec![site.id.clone(), second.id.clone()];
+    let in_flight_srv = in_flight.clone();
+    let peak_srv = peak.clone();
+    let (results, ()) = tokio::join!(client.batch_checkin(&ids), async {
+        // 每个账户依次发 GET /api/user/self -> POST /api/user/checkin。
+        for _ in 0..2 {
+            let (h, s) = site.headers().await;
+            assert!(h.starts_with("GET /api/user/self "));
+            let now = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_srv.fetch_max(now, Ordering::SeqCst);
+            let uid = if h.contains("new-api-user: 8") { 8 } else { 7 };
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            reply(
+                s,
+                &format!(r#"{{"success":true,"data":{{"id":{uid},"checked_in_today":false}}}}"#),
+            )
+            .await;
+            let (h, s) = site.headers().await;
+            assert!(h.starts_with("POST /api/user/checkin "));
+            reply(s, r#"{"success":true,"data":{"reward":"1 USD"}}"#).await;
+            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
+        }
+    });
+    assert_eq!(results.len(), 2);
+    assert_eq!(peak.load(Ordering::SeqCst), 1);
+}

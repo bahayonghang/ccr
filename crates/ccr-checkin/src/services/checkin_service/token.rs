@@ -43,7 +43,13 @@ impl ExecutionAuth {
                 Route::Profile.verify_date(&profile, expected_date)?;
                 service.request_target(&account.id)?;
                 // 等待身份响应时，账户、站点或密钥都可能已经变化。
-                let current = service.token_session(account, site)?;
+                // 刷新所得的会话不绑定令牌密文，沿用同一会话；账户变化由上方 request_target 拦截。
+                let current = if session.refreshed {
+                    None
+                } else {
+                    Some(service.token_session(account, site)?)
+                };
+                let current = current.as_ref().unwrap_or(session);
                 // 令牌额外需要一次独立的状态读取，等待身份响应期间定时授权可能已被撤回。
                 if !service.authorized(&account.id, follow_up)? {
                     return Ok(Probe::PolicyChanged);
@@ -127,10 +133,32 @@ impl CheckinService {
         }
         Ok(Session {
             client: builder.build().map_err(|_| transport())?,
+            cookie: self.challenge_cookie_header(site)?,
             site: site.clone(),
             token,
             user: user.to_owned(),
+            refreshed: false,
+            from_cache: false,
         })
+    }
+
+    /// Cached WAF / Cloudflare challenge cookies for Bearer sessions.
+    ///
+    /// 仅携带通过 `safe_challenge` 的挑战 Cookie（如 AnyRouter 的 `acw_tc`），从不附带登录会话。
+    pub(super) fn challenge_cookie_header(&self, site: &CheckinProvider) -> Result<Option<String>> {
+        let mut cookies = HashMap::new();
+        if let Some(waf) = self.get_cached_waf_cookies(site)? {
+            cookies = merge_cookies(&cookies, &waf);
+        }
+        if let Some(cf) = self.get_cached_cf_cookies(&site.id)? {
+            cookies = merge_cookies(&cookies, &cf);
+        }
+        let header = cookie_header_string(&cookies);
+        if header.is_empty() {
+            return Ok(None);
+        }
+        reqwest::header::HeaderValue::from_str(&header).map_err(|_| invalid())?;
+        Ok(Some(header))
     }
 }
 
@@ -151,10 +179,16 @@ fn denied(code: &'static str, message: &str) -> CheckinServiceError {
 }
 
 pub(super) struct Session {
-    client: Client,
-    site: CheckinProvider,
-    token: Secret,
-    user: String,
+    pub(super) client: Client,
+    pub(super) site: CheckinProvider,
+    pub(super) token: Secret,
+    pub(super) user: String,
+    /// Challenge cookies (WAF / Cloudflare) sent alongside the Bearer token.
+    pub(super) cookie: Option<String>,
+    /// The token is a short-lived access JWT exchanged from a `new_api_refresh` cookie.
+    pub(super) refreshed: bool,
+    /// The JWT was loaded from the in-memory cache and may be refreshed once on 401.
+    pub(super) from_cache: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -232,23 +266,29 @@ impl Session {
         preflight: bool,
         before_send: impl FnOnce() -> Result<()>,
     ) -> Result<Value> {
+        let checkin_url = crate::builtin_providers::effective_checkin_url(&self.site);
         let request = match route {
             Route::Profile => self.client.get(self.site.user_info_url()),
-            _ if self.site.checkin_path.is_empty() => {
+            _ if crate::builtin_providers::effective_checkin_path(&self.site).is_empty() => {
                 return Err(CheckinServiceError::Provider("Check-in unavailable".into()));
             }
-            Route::Status => self.client.get(self.site.checkin_url()),
+            Route::Status => self.client.get(&checkin_url),
             Route::Submit => self
                 .client
-                .post(self.site.checkin_url())
+                .post(&checkin_url)
                 .header("Content-Type", "application/json"),
         };
-        let request = apply_browser_headers(request, self.site.base_url.trim_end_matches('/'))
+        let mut request = apply_browser_headers(request, self.site.base_url.trim_end_matches('/'))
             .header("X-Requested-With", "XMLHttpRequest")
-            .bearer_auth(self.token.expose())
-            .header("New-Api-User", &self.user)
-            .build()
-            .map_err(|_| invalid())?;
+            .bearer_auth(self.token.expose());
+        // v1 会话（JWT）不再使用用户标识头；个人令牌保留以兼容旧部署。
+        if !self.refreshed {
+            request = request.header("New-Api-User", &self.user);
+        }
+        if let Some(cookie) = &self.cookie {
+            request = request.header("Cookie", cookie);
+        }
+        let request = request.build().map_err(|_| invalid())?;
         before_send()?;
         // 只有签到前的只读探测超时能进入定时重试。POST 超时仍须先核对结果。
         let failed = |error: reqwest::Error| {
@@ -260,6 +300,7 @@ impl Session {
         };
         let response = self.client.execute(request).await.map_err(failed)?;
         let status = response.status();
+        let headers = response.headers().clone();
         let body = response.text().await.map_err(|error| {
             if !matches!(route, Route::Submit)
                 && let Some(message) = interrupted_read_denial(status)
@@ -268,10 +309,16 @@ impl Session {
             }
             failed(error)
         })?;
-        self.interpret(route, status, &body)
+        self.interpret(route, status, &headers, &body)
     }
 
-    fn interpret(&self, route: Route, status: reqwest::StatusCode, body: &str) -> Result<Value> {
+    fn interpret(
+        &self,
+        route: Route,
+        status: reqwest::StatusCode,
+        headers: &reqwest::header::HeaderMap,
+        body: &str,
+    ) -> Result<Value> {
         if status.is_redirection() {
             return Err(route.unknown());
         }
@@ -287,13 +334,13 @@ impl Session {
                 Some(Refusal::Credentials) => invalid(),
                 Some(Refusal::Denied) => denied("api_error", "The site declined this operation."),
                 None => {
-                    identity_challenge(status, body)?;
+                    identity_challenge_response(status, headers, body)?;
                     denied("temporary", "Site temporarily unavailable.")
                 }
             });
         }
         let Ok(mut json) = serde_json::from_str::<Value>(body) else {
-            identity_challenge(status, body)?;
+            identity_challenge_response(status, headers, body)?;
             return Err(route.unknown());
         };
         // 只读请求保留人工验证入口。提交后的冲突回执仍须保留待确认。
@@ -319,6 +366,7 @@ impl Session {
         }
         route.verify_status(&json)?;
         let scope = status == 403 && json["code"] == "ACCESS_TOKEN_SCOPE_DENIED";
+        let origin_forbidden = status == 403 && json["code"] == "AUTH_ORIGIN_FORBIDDEN";
         let credentials = status == 401
             && matches!(
                 json["code"].as_str(),
@@ -329,7 +377,7 @@ impl Session {
                         | "ACCESS_TOKEN_LEGACY_RETIRED"
                 )
             );
-        if scope || credentials {
+        if scope || origin_forbidden || credentials {
             // 通用证据解析器只识别数值 code。已验证的协议码另行区分。
             if let Some(object) = json.as_object_mut() {
                 object.remove("code");
@@ -344,18 +392,27 @@ impl Session {
         {
             if response_levels(&json).into_iter().any(|object| {
                 object.get("quota_awarded").is_some() || object.get("checkin_date").is_some()
-            }) || (challenge && (scope || credentials))
+            }) || (challenge && (scope || origin_forbidden || credentials))
             {
                 return Err(route.unknown());
             }
             if challenge {
                 return Err(denied("cf_blocked", "Complete verification on the site."));
             }
+            if origin_forbidden {
+                return Err(denied("api_error", "The site rejected the request origin."));
+            }
             if scope {
                 return Err(route.refused());
             }
             if status == 401 {
                 return Err(invalid());
+            }
+            if response_messages(&json).any(|msg| {
+                let lower = msg.to_ascii_lowercase();
+                lower.contains("not enabled") || msg.contains("未启用")
+            }) {
+                return Err(denied("api_error", "Check-in is unavailable on this site."));
             }
             return Err(denied("api_error", "The site declined this operation."));
         }
@@ -416,22 +473,38 @@ impl Session {
         before_post: impl FnOnce() -> Result<()>,
     ) -> Result<CheckinSuccessOutcome> {
         let response = self.request(Route::Submit, false, before_post).await?;
-        let amount = response["data"]["quota_awarded"]
-            .as_u64()
-            .ok_or_else(|| Route::Submit.unknown())?;
         Route::Submit.verify_date(&response, expected_date)?;
-        if response["data"].get("checkin_date").is_none()
-            || response_levels(&response)
+        if response["data"].get("checkin_date").is_none() {
+            return Err(Route::Submit.unknown());
+        }
+        if let Some(amount) = response["data"]["quota_awarded"].as_u64() {
+            if response_levels(&response)
                 .into_iter()
                 .filter_map(|o| o.get("quota_awarded"))
                 .any(|quota| quota.as_u64() != Some(amount))
-        {
-            return Err(Route::Submit.unknown());
+            {
+                return Err(Route::Submit.unknown());
+            }
+            return Ok(CheckinSuccessOutcome {
+                status: CheckinStatus::Success,
+                message: "Check-in confirmed.".into(),
+                reward: Some(format!("{amount} {}", access::quota_unit(&self.site))),
+            });
         }
-        Ok(CheckinSuccessOutcome {
-            status: CheckinStatus::Success,
-            message: "Check-in confirmed.".into(),
-            reward: Some(format!("{amount} {}", access::quota_unit(&self.site))),
-        })
+        if let Some(points) = response["data"]["points_awarded"].as_u64() {
+            if response_levels(&response)
+                .into_iter()
+                .filter_map(|o| o.get("points_awarded"))
+                .any(|value| value.as_u64() != Some(points))
+            {
+                return Err(Route::Submit.unknown());
+            }
+            return Ok(CheckinSuccessOutcome {
+                status: CheckinStatus::Success,
+                message: "Check-in confirmed.".into(),
+                reward: Some(format!("+{points} 积分")),
+            });
+        }
+        Err(Route::Submit.unknown())
     }
 }
