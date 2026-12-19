@@ -1,8 +1,7 @@
 //! Sessions surface state: the list snapshot and a separate detail slot.
 //!
 //! 只有 `Surface::Sessions` 使用这里的状态；Workbench 与 Usage 仍走单 snapshot 路径。
-//! 列表与详情各有自己的 gate 与 generation（RequestKey environment 分别为
-//! `insights-explicit` / `insights-detail`），晚到的旧响应会被丢弃。
+//! 列表与详情分别捕获当前环境和平台，各有自己的 gate 与 generation，丢弃晚到的旧响应。
 use crate::features::insights::{InsightsPage, InsightsView, Surface};
 use crate::runtime::insights::{InsightsError, InsightsQuery, InsightsSnapshot};
 use ccr_app::runtime::{AdmissionError, Completion, Platform, RequestKey, ResponseGate, TaskEvent};
@@ -183,6 +182,8 @@ pub(in crate::features::insights) struct SessionDetailSlot {
     /// The list row that opened this session: title, ids and counts for the pane
     /// heading. `SessionDetail` itself carries no title.
     pub(in crate::features::insights) row: Option<AgentSessionArchiveRow>,
+    /// Last committed index at which this selection was positively identified.
+    pub(in crate::features::insights) source_revision: u64,
     pub(in crate::features::insights) before: Option<u32>,
     /// Always an `InsightsSnapshot::Detail`; kept as the loaded `Arc` to avoid a copy.
     pub(in crate::features::insights) detail: Option<Arc<InsightsSnapshot>>,
@@ -204,6 +205,7 @@ impl Default for SessionDetailSlot {
         Self {
             archive_id: None,
             row: None,
+            source_revision: 0,
             before: None,
             detail: None,
             messages: Vec::new(),
@@ -363,6 +365,11 @@ impl InsightsView {
         self.apply_session_filters(cx);
     }
 
+    pub(in crate::features::insights) fn session_search_changed(&self, cx: &Context<Self>) -> bool {
+        self.fields[6].read(cx).value().trim()
+            != self.submitted_session_search.as_deref().unwrap_or_default()
+    }
+
     /// 输入变化后防抖查询；带 generation token，过期的 token 到期后不执行。
     pub(in crate::features::insights) fn schedule_session_search(
         &mut self,
@@ -372,6 +379,10 @@ impl InsightsView {
             return;
         }
         self.search_generation += 1;
+        if !self.session_search_changed(cx) {
+            self.search_task = None;
+            return;
+        }
         let token = self.search_generation;
         self.search_task = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(SEARCH_DEBOUNCE).await;
@@ -394,6 +405,10 @@ impl InsightsView {
     /// Back to the newest list page; the opened detail stays.
     pub(in crate::features::insights) fn first_session_page(&mut self, cx: &mut Context<Self>) {
         if self.cursor.is_none() {
+            return;
+        }
+        if self.session_search_changed(cx) {
+            self.apply_session_filters(cx);
             return;
         }
         self.cursor = None;
@@ -427,7 +442,7 @@ impl InsightsView {
         self.detail.error = None;
         let key = RequestKey {
             environment: self.requests.environment(),
-            platform: Platform::Claude,
+            platform: self.platform_scope.unwrap_or(Platform::Claude),
             generation: self.detail.generation,
             request_id: self.detail.generation,
         };
@@ -437,13 +452,15 @@ impl InsightsView {
             archive_id,
             before: self.detail.before,
         };
-        match self.requests.load(key.clone(), query) {
+        match self.requests.load_for_view(key.clone(), query) {
             Ok(mut subscription) => {
                 self.detail.task = Some(cx.spawn(async move |weak, cx| {
                     while let Some(event) = subscription.next().await {
                         if let TaskEvent::Terminal(result) = event {
                             let _ = weak.update(cx, |this, cx| {
-                                if !this.detail.gate.accepts(&key) {
+                                if !this.detail.gate.accepts(&key)
+                                    || this.requests.environment() != key.environment
+                                {
                                     return;
                                 }
                                 this.detail.loading = false;
@@ -577,12 +594,12 @@ impl InsightsView {
         if window.viewport_size().width >= px(crate::theme::SPLIT_WIDTH) {
             return;
         }
-        let guard = (self.generation, self.detail.generation);
+        // 离页、重置详情或换会话都会推进详情代次，后台重读列表不应取消焦点转移。
+        let guard = self.detail.generation;
         let view = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = view.update(cx, |this, cx| {
-                // 离页、刷新或又打开了别的会话：延迟回调不再抢焦点。
-                if (this.generation, this.detail.generation) != guard {
+                if this.detail.generation != guard {
                     return;
                 }
                 window.focus(&this.session_pane_focus, cx);
@@ -600,11 +617,11 @@ impl InsightsView {
         let row = self.detail.archive_id.clone();
         self.reset_session_detail();
         self.selected = row;
-        let guard = (self.generation, self.detail.generation);
+        let guard = self.detail.generation;
         let view = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = view.update(cx, |this, cx| {
-                if (this.generation, this.detail.generation) != guard {
+                if this.detail.generation != guard {
                     return;
                 }
                 window.focus(&this.session_list_focus, cx);

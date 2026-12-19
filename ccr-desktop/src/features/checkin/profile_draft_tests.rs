@@ -6,7 +6,7 @@ use super::super::super::{
     validate_platform_base_url,
 };
 use super::super::{labels, wait};
-use super::configured;
+use super::{configured, open_configured_catalog};
 use crate::runtime::ConfigSource;
 use crate::shell::Shell;
 use ccr_app::runtime::{Platform, RuntimeOwner};
@@ -252,17 +252,10 @@ fn catalog_drawer_hands_off_claude_and_codex_drafts_without_writes_or_leaks(
         })
     });
 
-    cx.update_window(h, |_, w, cx| {
-        w.render_frame(cx);
-        w.click("nav-checkin", cx);
-    })
-    .unwrap();
-    wait(cx, h, |w| w.try_find("checkin-tab-providers").is_some());
+    open_configured_catalog(cx, h);
 
     // 未声明平台接口地址的站点不展示带入按钮，并在抽屉内明确说明原因。
     cx.update_window(h, |_, w, cx| {
-        w.click("checkin-tab-providers", cx);
-        w.render_frame(cx);
         w.click("catalog-search", cx);
         w.input("anyrouter", cx);
         w.render_frame(cx);
@@ -349,24 +342,11 @@ fn catalog_drawer_hands_off_claude_and_codex_drafts_without_writes_or_leaks(
     })
     .unwrap();
 
-    // 再从抽屉带入 Codex 配置方案。
+    // 返回后沿用原筛选，直接从抽屉带入 Codex 配置方案。
+    open_configured_catalog(cx, h);
     cx.update_window(h, |_, w, cx| {
-        w.click("nav-checkin", cx);
-        w.render_frame(cx);
-    })
-    .unwrap();
-    wait(cx, h, |w| w.try_find("checkin-tab-providers").is_some());
-    cx.update_window(h, |_, w, cx| {
-        w.click("checkin-tab-providers", cx);
-        w.render_frame(cx);
-        // suspend() 保留原有筛选词，可直接打开或先清除后重新搜索。
-        if w.try_find("catalog-detail-builtin-codex-cab").is_none() {
-            w.click("catalog-clear", cx);
-            w.render_frame(cx);
-            w.click("catalog-search", cx);
-            w.input("codex", cx);
-            w.render_frame(cx);
-        }
+        assert!(w.try_find("catalog-clear").is_some());
+        assert!(w.try_find("catalog-detail-builtin-anyrouter").is_none());
         w.click("catalog-detail-builtin-codex-cab", cx);
         w.render_frame(cx);
         w.click("catalog-drawer-draft-codex", cx);
@@ -440,20 +420,7 @@ fn configured_provider_rows_gate_draft_actions_by_declaration_and_safety(cx: &mu
     checkin_repo::insert_provider(&db, &custom).unwrap();
 
     let (h, shell) = open_shell_with_source(cx, &owner, source.clone(), 1280., 800.);
-    cx.update_window(h, |_, w, cx| {
-        w.render_frame(cx);
-        w.click("nav-checkin", cx);
-    })
-    .unwrap();
-    wait(cx, h, |w| w.try_find("checkin-tab-providers").is_some());
-    cx.update_window(h, |_, w, cx| {
-        w.click("checkin-tab-providers", cx);
-        w.render_frame(cx);
-    })
-    .unwrap();
-    wait(cx, h, |w| {
-        w.try_find("checkin-provider-address-0").is_some()
-    });
+    open_configured_catalog(cx, h);
     cx.update_window(h, |_, w, cx| {
         let valid_idx = provider_row_index(w, "Valid CodexCab");
         let invalid_idx = provider_row_index(w, "Invalid CodexCab");

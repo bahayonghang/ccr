@@ -975,6 +975,19 @@ pub fn get_agent_session_archive_page(
     conn: &Connection,
     query: &AgentSessionArchiveQuery,
 ) -> Result<Vec<AgentSessionArchiveRow>, rusqlite::Error> {
+    use rusqlite::functions::FunctionFlags;
+
+    // 旧归档可混用 Z、偏移量和不同精度；SQLite 内建日期函数会丢失亚毫秒精度。
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DIRECTONLY
+        | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("ccr_session_instant", 1, flags, |ctx| {
+        let time = DateTime::parse_from_rfc3339(&ctx.get::<String>(0)?)
+            .map_err(|err| rusqlite::Error::UserFunctionError(Box::new(err)))?;
+        Ok(time
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+    })?;
     let mut clauses = Vec::<String>::new();
     let mut values = Vec::<Box<dyn rusqlite::types::ToSql>>::new();
     if !query.platforms.is_empty() {
@@ -988,29 +1001,31 @@ pub fn get_agent_session_archive_page(
             values.push(Box::new(platform.clone()));
         }
     }
+    let escape_like = |text: &str| {
+        text.replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    };
     if let Some(search) = query.query.as_deref() {
         clauses.push(
             "(session_id LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR cwd LIKE ? ESCAPE '\\')"
                 .into(),
         );
-        let pattern = format!("%{}%", search.replace('%', "\\%").replace('_', "\\_"));
+        let pattern = format!("%{}%", escape_like(search));
         values.push(Box::new(pattern.clone()));
         values.push(Box::new(pattern.clone()));
         values.push(Box::new(pattern));
     }
     if let Some(prefix) = query.cwd_prefix.as_deref() {
         clauses.push("cwd LIKE ? ESCAPE '\\'".into());
-        values.push(Box::new(format!(
-            "{}%",
-            prefix.replace('%', "\\%").replace('_', "\\_")
-        )));
+        values.push(Box::new(format!("{}%", escape_like(prefix))));
     }
     if let Some(start) = query.started_at.as_deref() {
-        clauses.push("updated_at >= ?".into());
+        clauses.push("ccr_session_instant(updated_at) >= ccr_session_instant(?)".into());
         values.push(Box::new(start.to_string()));
     }
     if let Some(end) = query.ended_at.as_deref() {
-        clauses.push("updated_at <= ?".into());
+        clauses.push("ccr_session_instant(updated_at) <= ccr_session_instant(?)".into());
         values.push(Box::new(end.to_string()));
     }
     if let Some(state) = query.source_state.as_deref() {
@@ -1025,8 +1040,9 @@ pub fn get_agent_session_archive_page(
         query.cursor_updated_at.as_deref(),
         query.cursor_archive_id.as_deref(),
     ) {
-        clauses.push("(updated_at < ? OR (updated_at = ? AND archive_id < ?))".into());
-        values.push(Box::new(updated_at.to_string()));
+        clauses.push(
+            "(ccr_session_instant(updated_at), archive_id) < (ccr_session_instant(?), ?)".into(),
+        );
         values.push(Box::new(updated_at.to_string()));
         values.push(Box::new(archive_id.to_string()));
     }
@@ -1035,13 +1051,15 @@ pub fn get_agent_session_archive_page(
     } else {
         format!(" WHERE {}", clauses.join(" AND "))
     };
-    values.push(Box::new(query.limit.clamp(1, 200) as i64));
+    // 列表最多返回 200 条，给共享服务留一条前瞻记录。
+    values.push(Box::new(query.limit.clamp(1, 201) as i64));
     let sql = format!(
         "SELECT archive_id, session_id, platform, source_variant, title, cwd,
                 message_count, user_message_count, assistant_message_count,
-                tool_use_count, created_at, updated_at, source_state, source_fidelity
+                tool_use_count, created_at, ccr_session_instant(updated_at) AS activity,
+                source_state, source_fidelity
          FROM usage_session_archive{where_sql}
-         ORDER BY updated_at DESC, archive_id DESC LIMIT ?"
+         ORDER BY activity DESC, archive_id DESC LIMIT ?"
     );
     let parameters: Vec<&dyn rusqlite::types::ToSql> =
         values.iter().map(|value| value.as_ref()).collect();
@@ -1193,8 +1211,8 @@ pub fn mark_session_archive_missing_by_platform(
         }
         changed += tx.execute(
             "UPDATE usage_session_archive
-             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1), updated_at = ?1
-             WHERE platform = ?2 AND file_path = ?3",
+             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1)
+             WHERE platform = ?2 AND file_path = ?3 AND source_state = 'live'",
             params![now, platform, row],
         )?;
     }
@@ -1230,8 +1248,7 @@ pub fn mark_agent_session_archive_missing_by_identity(
         }
         changed += conn.execute(
             "UPDATE usage_session_archive
-             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1),
-                 updated_at = ?1
+             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1)
              WHERE platform = ?2 AND file_path = ?3 AND source_member_id = ?4",
             params![now, platform, path, member],
         )?;
@@ -1247,7 +1264,7 @@ pub fn mark_session_archive_deleted_by_path(
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "UPDATE usage_session_archive
-         SET source_state = 'deleted_by_user', raw_deleted_at = COALESCE(raw_deleted_at, ?1), updated_at = ?1
+         SET source_state = 'deleted_by_user', raw_deleted_at = COALESCE(raw_deleted_at, ?1)
          WHERE platform = ?2 AND file_path = ?3",
         params![now, platform, file_path],
     )

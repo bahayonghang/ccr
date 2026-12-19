@@ -1,0 +1,265 @@
+//! App-owned archive runner with a replayable terminal state for returning views.
+use super::{InsightsError, InsightsRequests, RefreshStatus};
+use ccr_app::{
+    runtime::{AdmissionError, Completion, EnvironmentId, RequestKey, TaskSubscription},
+    sessions::{
+        refresh::{RefreshIssue, RefreshReport, refresh_archive_with_registry},
+        remote::SessionSnapshot,
+    },
+};
+use ccr_store::sessions::{
+    AgentSessionAgentId, AgentSessionProviderRegistry, AgentSessionProviderStatus,
+    ProviderAvailability,
+};
+use chrono::{DateTime, Utc};
+use std::sync::{Arc, Weak};
+use tokio::sync::watch;
+
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    pub status: RefreshStatus,
+    pub last_success: Option<DateTime<Utc>>,
+    // 即使观察者合并了 Finished → Running，也要重读已经提交的那次结果。
+    pub committed: u64,
+    pub attempt: u64,
+    // 新任务启动或失败不丢弃上次已提交的来源读数和失败标记。
+    report: Option<Arc<RefreshReport>>,
+    // 不延长远程快照生命周期。重连即使主机标识相同，也不得沿用原连接的成功时间。
+    remote: Option<Weak<SessionSnapshot>>,
+}
+
+impl Snapshot {
+    pub(crate) fn codex_unverified(&self) -> bool {
+        self.report.as_ref().is_some_and(|report| {
+            report
+                .providers
+                .iter()
+                .any(|p| p.agent == AgentSessionAgentId::Codex && p.counters.errors > 0)
+        })
+    }
+
+    fn stale(&self, environment: &EnvironmentId) -> bool {
+        self.remote.as_ref().is_some_and(|weak| {
+            weak.upgrade().is_none_or(|snapshot| {
+                snapshot.io().environment() != environment
+                    || snapshot.io().check_authority().is_err()
+            })
+        })
+    }
+}
+
+pub(crate) struct Owner(watch::Sender<Snapshot>);
+
+impl Default for Owner {
+    fn default() -> Self {
+        Self(
+            watch::channel(Snapshot {
+                status: RefreshStatus::Idle,
+                last_success: None,
+                committed: 0,
+                attempt: 0,
+                report: None,
+                remote: None,
+            })
+            .0,
+        )
+    }
+}
+
+struct Run {
+    owner: Arc<Owner>,
+    id: u64,
+}
+
+impl Run {
+    fn finish(&self, status: RefreshStatus, remote: Option<Weak<SessionSnapshot>>) {
+        self.owner.0.send_if_modified(|state| {
+            if !matches!(state.status, RefreshStatus::Running(id) if id == self.id) {
+                return false;
+            }
+            if let RefreshStatus::Finished(_, report) = &status {
+                state.committed = self.id;
+                state.remote = remote;
+                state.report = Some(report.clone());
+                if report.total.errors == 0 {
+                    state.last_success = Some(Utc::now());
+                }
+            }
+            state.status = status;
+            true
+        });
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        // 未获准、排队时取消或 worker 提前退出，均不能遗留正在索引的假象。
+        self.finish(RefreshStatus::Interrupted(self.id), None);
+    }
+}
+
+type RefreshTask = TaskSubscription<Arc<RefreshReport>, InsightsError>;
+
+impl InsightsRequests {
+    fn index_owner(&self, environment: &EnvironmentId) -> &Arc<Owner> {
+        if matches!(environment, EnvironmentId::Local(_)) {
+            &self.services.session_index
+        } else {
+            &self.remote_index
+        }
+    }
+
+    pub(crate) fn observe_index(&self) -> watch::Receiver<Snapshot> {
+        self.index_owner(&self.environment()).0.subscribe()
+    }
+
+    pub(crate) fn index_snapshot(&self) -> Snapshot {
+        let environment = self.environment();
+        let mut snapshot = self.index_owner(&environment).0.borrow().clone();
+        if snapshot.stale(&environment) {
+            snapshot.last_success = None;
+            snapshot.committed = 0;
+            snapshot.report = None;
+            if !matches!(snapshot.status, RefreshStatus::Running(_)) {
+                snapshot.status = RefreshStatus::Idle;
+            }
+        }
+        snapshot
+    }
+
+    pub fn refresh_status(&self) -> RefreshStatus {
+        self.index_snapshot().status
+    }
+
+    /// Refresh only CCR summaries. Dropping the subscription leaves the runner attached to the app.
+    pub fn refresh_archive(&self, key: RequestKey) -> Result<Option<RefreshTask>, AdmissionError> {
+        self.try_refresh_archive(key, None)
+    }
+
+    pub(crate) fn try_refresh_archive(
+        &self,
+        key: RequestKey,
+        expected: Option<u64>,
+    ) -> Result<Option<RefreshTask>, AdmissionError> {
+        let environment = self.environment();
+        let local = match (&environment, &key.environment) {
+            (EnvironmentId::Local(_), EnvironmentId::Local(_)) => true,
+            (EnvironmentId::Ssh(active), EnvironmentId::Ssh(requested))
+                if expected.is_none() && active == requested =>
+            {
+                false
+            }
+            _ => return Ok(None),
+        };
+        let owner = self.index_owner(&environment).clone();
+        let mut id = 0;
+        if !owner.0.send_if_modified(|state| {
+            if matches!(state.status, RefreshStatus::Running(_))
+                || expected.is_some_and(|n| n != state.attempt)
+            {
+                return false;
+            }
+            if state.stale(&environment) {
+                state.remote = None;
+                state.last_success = None;
+                state.committed = 0;
+                state.report = None;
+            }
+            state.attempt += 1;
+            id = state.attempt;
+            state.status = RefreshStatus::Running(id);
+            true
+        }) {
+            return Ok(None);
+        }
+        let run = Run { owner, id };
+        let requests = self.clone();
+        let remote = (!local).then(|| self.services.remote_configuration_io(&key.environment));
+        self.services
+            .executor
+            .job(key, move |cancel, _| {
+                let result = if let Some(remote) = remote {
+                    requests
+                        .capture_remote(remote, cancel, true)
+                        .map(|snapshot| {
+                            (
+                                Arc::new(snapshot.report.clone()),
+                                Some(Arc::downgrade(&snapshot)),
+                            )
+                        })
+                } else {
+                    requests
+                        .refresh_local()
+                        .map(|report| (Arc::new(report), None))
+                };
+                match result {
+                    Ok((report, authority)) => {
+                        run.finish(RefreshStatus::Finished(id, report.clone()), authority);
+                        Completion::Success(report)
+                    }
+                    Err(error) => {
+                        run.finish(RefreshStatus::Failed(id, error), None);
+                        Completion::Failed(error)
+                    }
+                }
+            })
+            .map(Some)
+    }
+
+    pub(super) fn local_provider_readings(
+        &self,
+        registry: &AgentSessionProviderRegistry,
+    ) -> Vec<AgentSessionProviderStatus> {
+        let report = self.services.session_index.0.borrow().report.clone();
+        provider_readings(registry, report.as_deref())
+    }
+
+    fn refresh_local(&self) -> Result<RefreshReport, InsightsError> {
+        let paths = self.paths.as_ref().ok_or(InsightsError::Unconfigured)?;
+        let pool = self.archive_pool(paths)?;
+        let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())
+            .without_environment_overrides();
+        refresh_archive_with_registry(&pool, &registry).map_err(|_| InsightsError::Archive)
+    }
+}
+
+// 列表只复用索引任务的发现结果。首次索引前只能判断根目录是否存在，不能编造零来源。
+pub(super) fn provider_readings(
+    registry: &AgentSessionProviderRegistry,
+    report: Option<&RefreshReport>,
+) -> Vec<AgentSessionProviderStatus> {
+    AgentSessionProviderRegistry::definitions()
+        .into_iter()
+        .filter_map(|definition| {
+            let agent = definition.agent;
+            let reading = report.and_then(|r| r.providers.iter().find(|p| p.agent == agent));
+            let count = reading.map_or(0, |p| p.counters.discovered as usize);
+            let availability =
+                if reading.is_some_and(|p| p.issues.contains(&RefreshIssue::Discovery)) {
+                    ProviderAvailability::Error
+                } else if count > 0 {
+                    ProviderAvailability::Available
+                } else {
+                    match registry.has_provider_root(agent) {
+                        Err(_) => ProviderAvailability::Error,
+                        Ok(false) => ProviderAvailability::NotInstalled,
+                        Ok(true) if reading.is_some() => ProviderAvailability::NoData,
+                        Ok(true) => return None,
+                    }
+                };
+            Some(AgentSessionProviderStatus {
+                agent,
+                availability,
+                variants: definition
+                    .variants
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                source_count: count,
+                fidelity: None,
+                error_category: (availability == ProviderAvailability::Error)
+                    .then(|| "discovery_failed".into()),
+            })
+        })
+        .collect()
+}

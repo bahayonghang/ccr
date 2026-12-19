@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use ccr_core::core::error::{CcrError, Result};
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, TimeZone, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -391,6 +391,16 @@ impl AgentSessionProviderRegistry {
         ]
     }
 
+    /// Check configured root presence without walking directories or opening session files.
+    pub fn has_provider_root(&self, agent: AgentSessionAgentId) -> Result<bool> {
+        for (_, root) in self.roots(agent) {
+            if root.try_exists()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn provider_statuses(&self) -> Vec<AgentSessionProviderStatus> {
         Self::definitions()
             .into_iter()
@@ -460,10 +470,34 @@ impl AgentSessionProviderRegistry {
         agent: AgentSessionAgentId,
         skipped_containers: &HashSet<PathBuf>,
     ) -> Result<Vec<AgentSessionSourceRef>> {
+        Self::discover_roots(agent, skipped_containers, self.roots(agent))
+    }
+
+    /// Scan provider-owned variants independently so a failed root cannot hide healthy siblings.
+    pub fn discover_variants_for_refresh<'a>(
+        &self,
+        agent: AgentSessionAgentId,
+        skipped_containers: &'a HashSet<PathBuf>,
+    ) -> impl Iterator<Item = (String, Result<Vec<AgentSessionSourceRef>>)> + 'a {
+        self.roots(agent).into_iter().map(move |(variant, root)| {
+            let result = Self::discover_roots(agent, skipped_containers, [(variant.clone(), root)]);
+            (variant, result)
+        })
+    }
+
+    fn discover_roots(
+        agent: AgentSessionAgentId,
+        skipped_containers: &HashSet<PathBuf>,
+        roots: impl IntoIterator<Item = (String, PathBuf)>,
+    ) -> Result<Vec<AgentSessionSourceRef>> {
         let mut sources = Vec::new();
-        for (variant, root) in self.roots(agent) {
-            if !root.is_dir() {
-                continue;
+        for (variant, root) in roots {
+            // 只有确实不存在才是空来源；权限或类型错误不能触发缺失清算。
+            match root.metadata() {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => return Err(CcrError::ConfigError("invalid session root".into())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(CcrError::IoError(error)),
             }
             match agent {
                 AgentSessionAgentId::Claude
@@ -529,7 +563,7 @@ impl AgentSessionProviderRegistry {
                 AgentSessionAgentId::OpenCode => {
                     if variant == "opencode-storage" {
                         let storage_root = root.join("storage").join("session");
-                        if storage_root.is_dir() {
+                        if storage_root.try_exists().map_err(CcrError::IoError)? {
                             for path in walk_regular_files(&storage_root, 4)? {
                                 if path.extension().and_then(|value| value.to_str()) == Some("json")
                                 {
@@ -545,7 +579,9 @@ impl AgentSessionProviderRegistry {
                         }
                     } else {
                         let db = root.join("opencode.db");
-                        if db.is_file() && !skipped_containers.contains(&db) {
+                        if !skipped_containers.contains(&db)
+                            && db.try_exists().map_err(CcrError::IoError)?
+                        {
                             for member in sqlite_session_ids(&db)? {
                                 let mut item = source(
                                     agent,
@@ -674,18 +710,22 @@ impl AgentSessionProviderRegistry {
 
     pub fn parse_summary(&self, source: &AgentSessionSourceRef) -> Result<AgentSessionSummary> {
         let (messages, fidelity) = self.read_all_messages(source)?;
-        let metadata = metadata_for(source)?;
-        let id = native_session_id(source, &metadata);
-        let created_at = messages
-            .iter()
-            .filter_map(|message| message.timestamp)
-            .min()
-            .unwrap_or(metadata.modified);
-        let updated_at = messages
-            .iter()
-            .filter_map(|message| message.timestamp)
-            .max()
-            .unwrap_or(metadata.modified);
+        let id = native_session_id(source);
+        let mut times = messages.iter().filter_map(|message| message.timestamp);
+        let (created_at, updated_at) = if let Some(first) = times.next() {
+            times.fold((first, first), |(start, end), time| {
+                (start.min(time), end.max(time))
+            })
+        } else {
+            // 不用刷新时刻伪造活动时间；无法取得回退值时保留原归档。
+            let modified = source
+                .physical_path
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .map(DateTime::<Utc>::from)
+                .map_err(CcrError::IoError)?;
+            (modified, modified)
+        };
         let user_message_count = u32::try_from(
             messages
                 .iter()
@@ -1022,11 +1062,6 @@ impl AgentSessionProviderRegistry {
     }
 }
 
-#[derive(Debug)]
-struct SourceMetadata {
-    modified: DateTime<Utc>,
-}
-
 fn source(
     agent: AgentSessionAgentId,
     variant: impl Into<String>,
@@ -1087,7 +1122,7 @@ fn walk_regular_files(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>> {
         }
         Ok(())
     }
-    if !root.is_dir() {
+    if !root.try_exists().map_err(CcrError::IoError)? {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
@@ -1309,16 +1344,7 @@ fn append_stat(output: &mut String, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn metadata_for(source: &AgentSessionSourceRef) -> Result<SourceMetadata> {
-    let metadata = source.physical_path.metadata().map_err(CcrError::IoError)?;
-    let modified = metadata
-        .modified()
-        .map(DateTime::<Utc>::from)
-        .unwrap_or_else(|_| Utc::now());
-    Ok(SourceMetadata { modified })
-}
-
-fn native_session_id(source: &AgentSessionSourceRef, _metadata: &SourceMetadata) -> String {
+fn native_session_id(source: &AgentSessionSourceRef) -> String {
     source
         .member_id
         .clone()
@@ -1346,14 +1372,27 @@ fn native_source_key(source: &AgentSessionSourceRef) -> String {
 fn read_jsonl_values(path: &Path) -> Result<Vec<Value>> {
     let file = File::open(path).map_err(CcrError::IoError)?;
     let mut values = Vec::new();
+    let mut malformed = false;
     for line in BufReader::new(file).lines() {
-        let Ok(line) = line else { continue };
+        let line = match line {
+            Ok(line) => line,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                malformed = true;
+                continue;
+            }
+            Err(error) => return Err(CcrError::IoError(error)),
+        };
         if line.trim().is_empty() {
             continue;
         }
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            values.push(value);
+        match serde_json::from_str::<Value>(&line) {
+            Ok(value) => values.push(value),
+            Err(_) => malformed = true,
         }
+    }
+    // 可恢复的坏行仍走部分记录；完全损坏不能以文件修改时间覆盖上次活动。
+    if malformed && values.is_empty() {
+        return Err(CcrError::ConfigError("invalid session JSONL".into()));
     }
     Ok(values)
 }
@@ -1486,9 +1525,14 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         return None;
     }
     let (content, clipped) = clip_utf8(&content, MAX_MESSAGE_BYTES);
-    let timestamp = string_at(value, &["timestamp"])
-        .or_else(|| string_at(payload, &["timestamp"]))
-        .and_then(|value| parse_timestamp(&value))
+    // 保留事件时间优先级；缺失或无效时再读 Pi/OMP 消息和 Codex 载荷。
+    let timestamp = [value, nested, payload]
+        .into_iter()
+        .filter_map(|record| record.get("timestamp"))
+        .find_map(|time| match time {
+            Value::String(text) => parse_timestamp(text),
+            _ => time.as_i64().and_then(parse_unix_timestamp),
+        })
         .or_else(|| number_at(value, &["time", "created"]).and_then(parse_unix_timestamp));
     Some(AgentSessionMessage {
         key: String::new(),
@@ -2447,19 +2491,26 @@ fn number_at(value: &Value, path: &[&str]) -> Option<i64> {
         .or_else(|| current.as_u64().and_then(|value| i64::try_from(value).ok()))
 }
 
+// chrono 可表示扩展年份，但归档及游标的 RFC 3339 只接受四位 UTC 年份。
+fn archive_clock(time: &DateTime<Utc>) -> bool {
+    (0..=9999).contains(&time.year())
+}
+
 fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .ok()
         .map(|value| value.with_timezone(&Utc))
+        .filter(archive_clock)
         .or_else(|| value.parse::<i64>().ok().and_then(parse_unix_timestamp))
 }
 
 fn parse_unix_timestamp(value: i64) -> Option<DateTime<Utc>> {
-    if value.abs() > 10_000_000_000 {
+    if value.unsigned_abs() > 10_000_000_000 {
         Utc.timestamp_millis_opt(value).single()
     } else {
         Utc.timestamp_opt(value, 0).single()
     }
+    .filter(archive_clock)
 }
 
 fn clip_utf8(value: &str, max_bytes: usize) -> (String, bool) {

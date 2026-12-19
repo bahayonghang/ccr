@@ -97,6 +97,8 @@ pub struct InsightsView {
     gate: ResponseGate,
     task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
+    index_on_entry: Option<u64>,
+    list_revision: u64,
     import_task: Option<Task<()>>,
     import_error: Option<crate::runtime::insights::import::Failure>,
     import_scope: import::Scope,
@@ -121,6 +123,7 @@ pub struct InsightsView {
     /// 搜索防抖的 token；每次输入或离页都前进，过期的定时器到期后不执行。
     search_generation: u64,
     search_task: Option<Task<()>>,
+    submitted_session_search: Option<String>,
     _search: Subscription,
     /// 会话列表（listbox）、详情 pane 与转录区的焦点锚点，用于窄窗 drill-in、返回与键盘滚动。
     session_list_focus: FocusHandle,
@@ -175,6 +178,8 @@ impl InsightsView {
             gate: ResponseGate::default(),
             task: None,
             refresh_task: None,
+            index_on_entry: None,
+            list_revision: 0,
             import_task: None,
             import_error: None,
             import_scope: Default::default(),
@@ -193,6 +198,7 @@ impl InsightsView {
             source_state: None,
             search_generation: 0,
             search_task: None,
+            submitted_session_search: None,
             _search: search,
             session_list_focus: cx.focus_handle(),
             session_pane_focus: cx.focus_handle().tab_stop(false),
@@ -211,6 +217,7 @@ impl InsightsView {
     }
     pub fn clear_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.suspend(cx);
+        self.requests.clear_remote_index();
         self.policies
             .update(cx, |v, cx| v.clear_environment(window, cx));
         self.observer
@@ -222,6 +229,7 @@ impl InsightsView {
         self.observer.update(cx, |this, cx| this.suspend(cx));
         self.task = None;
         self.refresh_task = None;
+        self.index_on_entry = None;
         self.import_task = None;
         self.import_error = None;
         self.session_ops = Default::default();
@@ -244,6 +252,7 @@ impl InsightsView {
             ..Default::default()
         };
         self.search_task = None;
+        self.submitted_session_search = None;
         self.search_generation += 1;
         cx.notify();
     }
@@ -331,7 +340,9 @@ impl InsightsView {
             });
             return;
         }
-        // Refresh writes archive summaries. Opening the page only reads what is already indexed.
+        if page == InsightsPage::Sessions {
+            self.observe_archive(cx);
+        }
         self.refresh(cx);
         if page == InsightsPage::Usage {
             self.observe_import(cx);
@@ -354,45 +365,7 @@ impl InsightsView {
         if self.surface == Surface::Sessions {
             self.reset_session_detail();
         }
-        self.submit_query(new_usage, cx);
-    }
-    fn start_archive_refresh(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
-        let generation = self.generation;
-        let key = RequestKey {
-            environment: self.requests.environment(),
-            platform: Platform::Claude,
-            generation: self.generation,
-            request_id: self.generation,
-        };
-        match self.requests.refresh_archive(key) {
-            Ok(Some(mut subscription)) => {
-                self.refresh_task = Some(cx.spawn(async move |weak, cx| {
-                    while let Some(event) = subscription.next().await {
-                        if let TaskEvent::Terminal(_) = event {
-                            let _ = weak.update(cx, |this, cx| {
-                                if this.page == InsightsPage::Sessions
-                                    && this.opened_session().is_none()
-                                    && this.generation == generation
-                                {
-                                    this.refresh(cx);
-                                }
-                                cx.notify();
-                            });
-                            break;
-                        }
-                    }
-                }));
-            }
-            Ok(None) => {}
-            Err(error) => {
-                self.error = Some(match error {
-                    AdmissionError::Full => "Refresh queue busy. Retry. / 刷新队列繁忙，请重试",
-                    AdmissionError::Stopped => "Application is shutting down / 应用正在退出",
-                });
-            }
-        }
-        cx.notify();
+        self.submit_query(new_usage, false, cx);
     }
     fn filter(&self, cx: &Context<Self>) -> Result<QueryFilter, InsightsError> {
         let value = |i: usize| self.fields[i].read(cx).value().trim().to_string();
@@ -497,12 +470,13 @@ impl InsightsView {
         }
     }
     fn submit(&mut self, cx: &mut Context<Self>) {
-        self.submit_query(None, cx);
+        self.submit_query(None, false, cx);
     }
 
     fn submit_query(
         &mut self,
         new_usage: Option<(QueryFilter, chrono::DateTime<chrono::Utc>)>,
+        index_update: bool,
         cx: &mut Context<Self>,
     ) {
         // Sessions 产品面：列表请求不碰详情槽与会话操作；旧页保留到新页到达，
@@ -514,14 +488,16 @@ impl InsightsView {
         self.task = None;
         self.gate.clear();
         self.generation += 1;
-        self.selected = if sessions {
-            self.detail.archive_id.clone()
-        } else {
-            None
-        };
+        if !index_update {
+            self.selected = if sessions {
+                self.detail.archive_id.clone()
+            } else {
+                None
+            };
+        }
         self.detail_open = false;
         self.error = None;
-        let query = match self.query(new_usage, cx) {
+        let mut query = match self.query(new_usage, cx) {
             Ok(query) => query,
             Err(error) => {
                 if !sessions {
@@ -533,6 +509,14 @@ impl InsightsView {
                 return;
             }
         };
+        if let InsightsQuery::Sessions(request) = &mut query {
+            if index_update {
+                // 防抖中的新关键词尚未提交，当前游标只能配原查询。
+                request.query.clone_from(&self.submitted_session_search);
+            } else {
+                self.submitted_session_search.clone_from(&request.query);
+            }
+        }
         let same_usage_report = matches!(&query, InsightsQuery::UsagePage { filter, .. }
             if self.submitted_usage.as_ref() == Some(filter)
                 && matches!(self.snapshot.as_deref(), Some(InsightsSnapshot::Usage(_))));
@@ -557,15 +541,26 @@ impl InsightsView {
             generation: self.generation,
             request_id: self.generation,
         };
+        let revision = self.requests.index_snapshot().committed;
+        if self.page == InsightsPage::Sessions
+            && matches!(key.environment, ccr_app::runtime::EnvironmentId::Ssh(_))
+            && revision == 0
+        {
+            self.loading = false;
+            cx.notify();
+            return;
+        }
         self.gate.replace(key.clone());
         self.loading = true;
-        match self.requests.load(key.clone(), query) {
+        match self.requests.load_for_view(key.clone(), query) {
             Ok(mut subscription) => {
                 self.task = Some(cx.spawn(async move |weak, cx| {
                     while let Some(event) = subscription.next().await {
                         if let TaskEvent::Terminal(result) = event {
                             let _ = weak.update(cx, |this, cx| {
-                                if !this.gate.accepts(&key) {
+                                if !this.gate.accepts(&key)
+                                    || this.requests.environment() != key.environment
+                                {
                                     return;
                                 }
                                 this.loading = false;
@@ -578,7 +573,13 @@ impl InsightsView {
                                             this.usage_controls.update_capabilities(report);
                                             this.usage_trend.read_composition(report);
                                         }
-                                        this.snapshot = Some(snapshot.clone())
+                                        this.snapshot = Some(snapshot.clone());
+                                        if let InsightsSnapshot::Sessions {
+                                            archive_present, ..
+                                        } = snapshot.as_ref()
+                                        {
+                                            this.index_after_cache(*archive_present, revision, cx);
+                                        }
                                     }
                                     Completion::Failed(error)
                                     | Completion::CleanupFailed(error) => {
@@ -602,7 +603,9 @@ impl InsightsView {
                                         )
                                     }
                                 }
-                                this.scroll.scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
+                                if !index_update {
+                                    this.scroll.scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
+                                }
                                 cx.notify();
                             });
                             break;
@@ -624,6 +627,11 @@ impl InsightsView {
         // Sessions 产品面的“更早的会话”只翻列表，详情槽保留；详情翻页另走
         // `older_session_messages`。
         if self.surface == Surface::Sessions {
+            // 输入可能已变而 Change 事件尚未送达；旧页游标只适用于已提交的关键词。
+            if self.session_search_changed(cx) {
+                self.apply_session_filters(cx);
+                return;
+            }
             if let Some(InsightsSnapshot::Sessions { page, .. }) = self.snapshot.as_deref()
                 && let Some(cursor) = page.next_cursor.clone()
             {
@@ -669,6 +677,7 @@ impl InsightsView {
             };
             self.selected = Some(row.archive_id.clone());
             self.detail.archive_id = Some(row.archive_id.clone());
+            self.detail.source_revision = self.list_revision;
             self.detail.row = Some(row);
             self.detail.before = None;
             self.submit_detail(cx);

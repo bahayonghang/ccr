@@ -277,7 +277,7 @@ MCP 管理页自上而下：
 Agent 会话页自上而下：
 
 1. **页头一行**：左侧直接是唯一 h1“Agent 会话 / Agent sessions”和一句 12px muted 描述。右侧依次是索引状态标签、“CCR 废纸篓”（仅 Codex 不是 NotInstalled 时显示；ghost，inbox）和“刷新索引”（primary，refresh-cw）。两颗按钮都是默认尺寸、图标加文字，与 MCP 管理页页头一致；空间不足时整组换行。
-   - 索引状态标签是 `badge::tag`，带 `role=Status`。Running 用 info 语调，写“Indexing…”；Finished 用 success 语调，写“Indexed · parsed X / upserted Y”；Failed 和 Interrupted 用 danger 语调，并写出原因。Idle 不显示标签。
+   - 索引状态与时间见下文「Agent 会话后台索引」。
 2. **提供方 chip**：每个会话家族一个 `badge::filter_chip`，可多选；窗口宽度低于 1200 时单行横向滚动，宽窗可换行。最近一次成功读取的提供方状态保留到下一次成功读取，列表失败不隐藏筛选。没有选中任何 chip 时表示全部提供方。chip 内容是“指示符 + 名称 · 读数”，完整句子同时作为 aria label：
    - Available：平台身份圆点，读数是来源数（tnum），比如“Codex · 3 sources”。
    - NoData：muted 实心圆点，写“no files”。可选。
@@ -291,18 +291,18 @@ Agent 会话页自上而下：
 5. **主体**：窗口宽度 ≥ `SPLIT_WIDTH`（1200）时，列表与 pane 按 3:2 并排，间距 16，列表 ≥ `LIST_MIN_WIDTH`（360），pane ≥ `DETAIL_MIN_WIDTH`（320）。外层列只负责尺寸，不带内边距和描边，实色阅读面板放在列内，列表与空态按内容收紧、长列表限制在列高内，实际内容 pane 填满，原因同 MCP 管理页。1280×800 下列表约 576px、pane 约 384px。
    - pane 的内容按优先级决定：废纸篓 > 打开的会话 > 空态。宽窗未打开会话时，pane 是虚线空态，只汇总本页列出的行数。不自动打开第一行。
    - 没有可列出的会话、也没有打开的内容时，宽窗只放列表列，不并排一块空 pane。
-   - 窄窗：打开会话时只保留页头和 pane（drill-in），不渲染提供方 chip 和工具栏，pane 顶部是“返回列表”；返回后 chip 和工具栏恢复。焦点在下一帧移到 pane 的第一个控件，返回后焦点回到列表，选中行不变。离页、刷新或又打开别的会话后，延迟的焦点回调不再执行。
+   - 窄窗：打开会话时只保留页头和 pane（drill-in），不渲染提供方 chip 和工具栏，pane 顶部是“返回列表”；返回后 chip 和工具栏恢复。焦点在下一帧移到 pane 的第一个控件，返回后焦点回到列表，选中行不变。离页、重置详情或又打开别的会话后，延迟的焦点回调不再执行。
    - 窄窗打开废纸篓时，废纸篓按内容高度排在列表上方，列表保留 320px，整页纵向滚动。搜索框在工具栏里，废纸篓打开时宽窗与窄窗都可见、可点。
 6. **列表**：`uniform_list` 放在 12px 实色面板内，行高 60px（`TWO_LINE_ROW_HEIGHT`），行底 hairline。列表容器是 `role=ListBox`，获得焦点后上下键移动选中，Enter 打开；点击直接打开。行是 `role=ListBoxOption`，带 `aria_selected`、位置与总数；行 id 仍是 `insights-row:{archive_id}`。
    - 第一行：平台身份圆点；14/500 标题，单行省略并带 tooltip（无标题时用 session id）；右侧 12px tnum 更新时间 `MM-DD HH:mm`。
    - 第二行：12px muted。“平台 · 变体 · N messages · N tools”（无工具调用时省略工具数）不收缩、不省略；其后的“· 项目路径”是唯一可伸缩的部分（mono，单行省略，带 tooltip），摘要放不下时路径整段让出。
    - 标签只在异常时出现：Partial / Locked 用 warning 语调，未知完整度用 neutral 语调；来源 Missing 用 warning，Deleted 用 neutral。完整记录与现存来源不加标签。
-   - 底部翻页条：有 `next_cursor` 时显示 `insights-next`“Older sessions / 更早的会话”；不在第一页时显示“Newest sessions / 最新的会话”。两者都不适用时不渲染翻页条。翻页保留已打开的会话。
+   - 底部翻页条：当前作用域与筛选下按最后活动、归档标识依次倒序。仅确认还有匹配项（有 `next_cursor`）时显示 `insights-next`“Older sessions / 更早的会话”，末页即使满页也不显示；不在第一页时显示“Newest sessions / 最新的会话”。两者都不适用时不渲染翻页条。翻页保留已打开的会话；返回最新页或改变筛选从页首读起，搜索防抖期间不沿用旧关键词的游标。
    - 没有行时用虚线空态陈述原因：读取失败写原因；未索引给出“刷新索引”；筛选无匹配写“这不代表提供方没有会话”，并在有筛选时给出“清除搜索与筛选”。不铺 0。
 7. **会话 pane**：
    - 结构拆分为**上方固定决策区**与**下方虚拟化消息列表**；`session-pane` 在详情态不再整体滚动，由下方虚拟化消息列表填满剩余高度并独占转录滚动。
    - **固定决策区（始终挂载，不随消息列表滚动）**：窄窗 drill-in 的“返回列表”按钮；头部（16/600 标题，单行省略并带 tooltip；下面是 mono session id 和“平台 · 变体” neutral 标签；右侧是 Codex 活跃会话的“导出 Markdown / 克隆会话 / 移入 CCR 废纸篓”，可换行；其他提供方不给操作）；克隆与移入的确认区（保留初始焦点进入取消、Tab 陷阱与 Esc 关闭合同）；完整度为 partial 或 locked 时的 warning 提示条（triangle-alert）；导出预览（保存与复制，预览框保留 `240px` 最大高度上限，打开时仅预览框在上限内按可用高度收缩，保证确认区与翻页按钮不落到折叠线以下、也不与转录区重叠）；读取状态与“显示 X / Y 条消息 · Z 次工具 / X of Y messages shown · Z tools”（不重复平台与变体），后跟“Earlier messages / 更早的消息”。
-   - **虚拟化消息列表与正文共享**：消息列表使用 GPUI 可变高度 `list` + `ListState`，只挂载可见附近条目，条目稳定 id 为 `session-message:{ordinal}`。打开新会话、点击“更早的消息”翻页或刷新时重置 `ListState` 并回到顶部；同页普通重渲染保持当前滚动位置。详情到达时，视图侧一次性将消息正文转为 `SharedString`，render 仅克隆引用计数，不改动存储层公开类型。
+   - **虚拟化消息列表与正文共享**：消息列表使用 GPUI 可变高度 `list` + `ListState`，只挂载可见附近条目，条目稳定 id 为 `session-message:{ordinal}`。打开新会话、点击“更早的消息”翻页或重载详情时重置 `ListState` 并回到顶部；同页普通重渲染保持当前滚动位置。下一条中的“刷新”仅指重载会话详情。索引更新后只重读会话列表，保留消息的展开状态和滚动锚点。详情到达时，视图侧一次性将消息正文转为 `SharedString`，render 仅克隆引用计数，不改动存储层公开类型。
    - **超长消息默认折叠与展开锚点**：单条消息超过阈值（按显式行数与字节数取先命中者：**`> 24` 行或 `> 4 KiB`**，依据 #257/#258 实测数据确定）时默认折叠，详情到达时一次性预计算折叠预览 `SharedString`（前 **`≤ 12` 行且 `≤ 1 KiB`**，在安全 UTF-8 字符边界截断并附省略号）、总行数与大小文本，render 零切分与零正文分配。折叠态在正文下方给出稳定 id `session-message-toggle:{ordinal}` 的小型 ghost 披露按钮（中英文「展开全文 · N 行 · X KiB / Expand full message · N lines · X KiB」↔「收起 · N 行 · X KiB / Collapse · N lines · X KiB」），支持 Tab / Enter / Space 键盘操作、可见焦点环与 `expanded` 语义，按钮的 `aria_label` 只描述动作与规模（行/大小），消息正文绝不进入 aria label、tooltip 或日志。展开状态按 `ordinal` 保存在视图侧：同页普通重渲染保留，切换会话、点击“更早的消息”翻页、刷新、变更筛选或离页（`suspend`）时清空。展开或收起时仅在 `ListState` 中重新测量该条目（`remeasure_items`），不改变远端条目的虚拟化挂载范围；在当前视口内原地展开保持顶部锚点不变，从展开后的超长消息内部滚到底部点击“收起”时将锚点对回该条顶部，始终停留在当前消息附近而不跳回列表顶部。归档已截断（`clipped == true`）的超长消息同时保留头部 warning 墨色的“Clipped in archive / 归档中已截断”提示，并在折叠按钮旁附 muted 说明“Expands archived copy only / 仅展开归档保留部分”，清晰区分存储层截断与视图层折叠。
    - **视觉、滚动所有权与键盘导航**：最新页内按原序单列正读，不配对、不合并。首条直接起排，角色行与正文相距 4px，消息间距 12px；非用户消息之后再出现用户提问时留 24px，不逐条画分隔线。用户（user 图标）用低强调主色底、8px 内距，无描边或阴影；助手（bot）直接在阅读面排正文，保留原段落。两者角色名半粗，正文用界面正文字号、1.6 倍行高。工具（square-terminal）与系统（info）用次要墨色、较紧行距，未知角色（book-open）保留原标识。角色名中英文随界面切换；mono 工具名是附加信息，不改变助手身份。时间用等宽数字，缺失时写 `#序号`。时间在右侧保留完整宽度，左侧图标与角色成组，长角色和工具名在剩余宽度内换行，不挤占正文；归档截断时单列 warning 墨色的“Clipped in archive / 归档中已截断”。[混合角色与重型场景](src/features/insights/sessions/heavy_fixture.rs)可通过 `CCR_HEAVY_FIXTURE_ROLES=1` 随 `prepare_native_heavy_session_fixture` 一并生成，`fixture.json` 中的 `mixed_archive_id` 指向合成 OpenCode 会话。内层可滚动区域（虚拟化转录列表、可滚动的左侧会话列表、导出预览框与宽窗非空废纸篓）在滚轮冒泡时停止传播，外层 `session-page` 仅在内容确实溢出时滚动，不形成双层滚动链。转录区为 `role=List`，可经 Tab 获得焦点并带可见焦点环，支持 `PageUp` / `PageDown` / 方向键 / `Home` / `End` 滚动；条目为 `role=ListItem`，仅角色、工具名、截断状态与时间/`#序号`进入无障碍标签，消息正文绝不进入 aria label 或 tooltip。
 8. **CCR 废纸篓**：由页头“CCR 废纸篓”打开或重新读取，宽窗占据 pane。面板标题“CCR trash (Codex)”，右侧是 `session-trash-close`“关闭”；关闭后 pane 回到打开的会话或空态。
@@ -311,7 +311,13 @@ Agent 会话页自上而下：
 9. **诚实与掩码**：
    - 只陈述索引给出的数据：不编造会话数，不显示 Running 一类推断出的进程状态；完整度只用索引里的 full / partial / locked。
    - 会话正文只在 pane 内渲染，不进入 aria label、tooltip 或日志。离页时清除正文、导出预览、在途列表与详情请求和搜索防抖。
-   - 列表与详情是两条请求，`RequestKey.environment` 分别为 `insights-explicit` 与 `insights-detail`，各自带 gate 与 generation：快速连续打开两行时只显示后一行；列表刷新或筛选变化会丢弃在途的详情请求。Workbench 渲染器与用量页仍走单 snapshot 路径。
+   - 列表与详情分别捕获环境、平台，各自带 gate 与 generation：快速连续打开两行时只显示后一行；筛选变化会丢弃在途的详情请求。Workbench 渲染器与用量页仍走单 snapshot 路径。
+
+### Agent 会话后台索引（#394）
+
+- 全局和平台入口先读本机归档，只有现有归档可后台增量索引。进入 SSH 不扫描，显式刷新仍须当前授权。离页解除观察，不取消已受理任务。翻页、筛选、重绘和索引结束后的列表重读都不启动扫描。提供方来源数复用最近已提交的发现结果；首次索引前仅检查根目录是否存在，有目录但尚无读数时写「未知 / unknown」，允许筛选缓存，不显示假零。
+- 页头保留一个高强调「刷新索引」入口，索引中不可重复提交，失败后可原位重试。`role=Status` 短标签区分未索引、正在索引、已更新、无变化、部分失败、失败和中断；部分失败用 warning 而非成功色。紧邻的 12px 辅助文字注明当前环境上次完整成功时间（UTC，未记录写未知），异常写提供方与安全类别，不显示路径、原始错误或正文。沿用主题间距，窄时换行，不另加卡片。
+- 索引完成只重读当前筛选和游标。旧页即使读空也可回最新页。列表选择按归档身份维持；不替换正在读的详情快照，不抢焦点、不重置转录锚点、展开项和操作草稿。失效来源不能提交操作。
 
 ### 用量分析（分阶段实施）
 

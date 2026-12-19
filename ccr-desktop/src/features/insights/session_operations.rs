@@ -153,7 +153,7 @@ impl InsightsView {
         self.detail.generation == generation && self.opened_session() == Some(id)
     }
     fn prepare_session_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.session_ops_active() || self.detail.loading {
+        if self.session_ops_active() || self.detail.loading || !self.session_source_valid() {
             return;
         }
         let Some((id, generation)) = self.session_scope() else {
@@ -201,7 +201,7 @@ impl InsightsView {
         cx.notify();
     }
     fn export_selected_session(&mut self, cx: &mut Context<Self>) {
-        if self.session_ops_active() || self.detail.loading {
+        if self.session_ops_active() || self.detail.loading || !self.session_source_valid() {
             return;
         }
         let Some((id, generation)) = self.session_scope() else {
@@ -287,8 +287,8 @@ impl InsightsView {
             .child(div().flex().gap(px(theme::CONTROL_GAP)).tab_group().tab_stop(false)
                 .child(semantics::button(Button::new("session-action-cancel").label(text(cx,"Cancel","取消")).ghost().on_click(cx.listener(|this,_,_,cx|{this.session_ops.pending=None;cx.notify();})),false,false,cx))
                 .child(semantics::button(Button::new("session-action-confirm").label(text(cx,"Confirm","确认")).on_click(cx.listener(|this,_,_,cx|{
-                    if let Some((action,prepared))=this.session_ops.pending.take(){this.session_ops.error=this.requests.start_session_operation(this.session_key(),prepared,action).err();this.observe_session_operations(cx);}cx.notify();
-                })),false,false,cx)).focus_trap("session-action-trap",&focus)).into_any_element())
+                    if this.session_source_valid() && let Some((action,prepared))=this.session_ops.pending.take(){this.session_ops.error=this.requests.start_session_operation(this.session_key(),prepared,action).err();this.observe_session_operations(cx);}cx.notify();
+                })),!self.session_source_valid(),false,cx)).focus_trap("session-action-trap",&focus)).into_any_element())
     }
     /// Export, clone and trash for a live Codex session; nothing for other providers.
     pub(super) fn render_session_actions(
@@ -300,6 +300,23 @@ impl InsightsView {
         });
         if !supported {
             return None;
+        }
+        if !self.session_source_valid() {
+            let message = text(
+                cx,
+                "Source not verified. Reopen the session before taking action.",
+                "未能确认来源，请重新打开会话后再操作。",
+            );
+            return Some(
+                div()
+                    .id("session-stale-source")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(message)
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .child(message)
+                    .into_any_element(),
+            );
         }
         let active = self.session_ops_active() || self.detail.loading;
         Some(

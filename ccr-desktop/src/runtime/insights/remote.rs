@@ -113,7 +113,7 @@ impl InsightsRequests {
         {
             return Ok(snapshot.clone());
         }
-        *cached = None;
+        // 新快照通过权限检查前保留可用旧快照，读取时仍须重验授权。
         let handle = tokio::runtime::Handle::try_current().map_err(|_| InsightsError::Remote)?;
         let snapshot = handle
             .block_on(sessions::remote::SessionSnapshot::capture(
@@ -178,6 +178,61 @@ impl InsightsRequests {
             return result;
         }
         let snapshot = self.capture_remote(io, cancel, false)?;
+        self.read_remote_session(&snapshot, query)
+    }
+
+    pub(crate) fn clear_remote_index(&mut self) {
+        self.remote_index = Default::default();
+        self.remote = Default::default();
+    }
+
+    /// Page navigation may reuse a reviewed remote snapshot but must never create one.
+    pub(crate) fn load_for_view(
+        &self,
+        key: RequestKey,
+        query: InsightsQuery,
+    ) -> Result<TaskSubscription<Arc<InsightsSnapshot>, InsightsError>, AdmissionError> {
+        if !matches!(key.environment, ccr_app::runtime::EnvironmentId::Ssh(_))
+            || !matches!(
+                query,
+                InsightsQuery::Sessions(_) | InsightsQuery::Detail { .. }
+            )
+        {
+            return self.load(key, query);
+        }
+        let requests = self.clone();
+        let environment = key.environment.clone();
+        self.services.executor.read(key, move |cancel, _| {
+            let snapshot = requests
+                .remote
+                .lock()
+                .map_err(|_| InsightsError::Remote)?
+                .clone()
+                .ok_or(InsightsError::Remote)?;
+            if snapshot.io().environment() != &environment || cancel.is_cancelled() {
+                return Err(InsightsError::Remote);
+            }
+            snapshot
+                .io()
+                .check_authority()
+                .map_err(|_| InsightsError::Remote)?;
+            let result = requests.read_remote_session(&snapshot, query)?;
+            snapshot
+                .io()
+                .check_authority()
+                .map_err(|_| InsightsError::Remote)?;
+            if cancel.is_cancelled() || requests.environment() != environment {
+                return Err(InsightsError::Remote);
+            }
+            Ok(Arc::new(result))
+        })
+    }
+
+    fn read_remote_session(
+        &self,
+        snapshot: &sessions::remote::SessionSnapshot,
+        query: InsightsQuery,
+    ) -> Result<InsightsSnapshot, InsightsError> {
         match query {
             InsightsQuery::Sessions(request) => {
                 if let Some(platform) = self.services.platform_scope {
@@ -198,7 +253,8 @@ impl InsightsRequests {
                     .map_err(InsightsError::Session)?;
                 Ok(InsightsSnapshot::Sessions {
                     page,
-                    statuses: snapshot.registry.provider_statuses(),
+                    statuses: index::provider_readings(&snapshot.registry, Some(&snapshot.report)),
+                    archive_present: true,
                     indexed: true,
                 })
             }

@@ -3,7 +3,9 @@
 // 使用 SQLite 统一存储（替代 JSON 文件）
 // WAF 策略数据（required cookie 名单）来自 providers-catalog.json 的 wafCookieNames 字段
 
-use super::builtin_providers::{CatalogProviderEntry, get_providers_catalog};
+use super::builtin_providers::{
+    CatalogProviderEntry, bundled_checkin_entries, get_providers_catalog,
+};
 use crate::core::error::DbError;
 use crate::models::checkin::CheckinProvider;
 use ccr_db::database::{self, repositories::checkin_repo};
@@ -114,11 +116,9 @@ impl WafCookieManager {
             return Self::policy_for_builtin_id(provider_id);
         }
         let address = crate::protocol::normalized_address(base_url)?;
-        get_providers_catalog().providers.iter().find_map(|entry| {
-            let config = entry.checkin.as_ref()?;
-            (super::builtin_providers::normalized_base_url(&config.base_url)? == address)
-                .then(|| policy_from_catalog_entry(entry))?
-        })
+        bundled_checkin_entries()
+            .filter(|(_, base)| *base == Some(address.as_str()))
+            .find_map(|(entry, _)| policy_from_catalog_entry(entry))
     }
 
     pub fn parse_cookie_pairs(cookie_str: &str) -> HashMap<String, String> {
