@@ -50,3 +50,17 @@ Applies to Claude Code, Codex, Grok Build, Kimi Code, and OMP (`docs/agents/harn
 - Keep pre-approval read-only reviewer separate from execution roles. Task creation approval is not implementation approval. Trellis check may write and self-fix within approved files after implementation approval.
 - Keep repository-delivered files, locally generated integration, and verified native loading/trust separate; a fresh checkout needs separate initialization and trust checks.
 - Strong-model review owns root cause, security, permission boundaries, and final acceptance.
+
+## Agent skills
+
+### Issue tracker
+
+Issues, specs, and tickets are tracked in GitHub Issues for `bahayonghang/ccr` via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Five canonical triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`) are mapped 1:1. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context layout (`GLOSSARY.md` and `docs/adr/` at repo root, with `ccr-desktop/CONTEXT.md` owning GPUI UI wording). See `docs/agents/domain.md`.
