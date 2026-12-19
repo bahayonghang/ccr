@@ -472,6 +472,9 @@ fn identity_lines(cx: &App, account: &CheckinAccountRow) -> Vec<String> {
         "ID · {}",
         ccr_checkin::services::checkin_service::redact_provider_feedback(&account.id)
     ));
+    if account.session_renewed {
+        lines.push(text(cx, "Session auto-renewed", "凭据已自动续期").to_owned());
+    }
     for (label, value) in [
         (text(cx, "Note", "备注"), account.profile.note.clone()),
         (text(cx, "Group", "分组"), account.profile.group.clone()),

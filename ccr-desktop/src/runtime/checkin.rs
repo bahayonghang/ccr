@@ -78,6 +78,7 @@ pub struct CheckinAccountRow {
     pub enabled: bool,
     pub last_checkin_at: Option<String>,
     pub last_balance_check_at: Option<String>,
+    pub session_renewed: bool,
     pub balance: StoredBalance,
 }
 
@@ -272,6 +273,7 @@ fn project_data(
                     .last_balance_check_at
                     .filter(|t| *t >= since)
                     .map(|time| time.to_rfc3339()),
+                session_renewed: false,
                 balance,
             }
         })
@@ -292,10 +294,30 @@ fn read_connection(
     conn: &rusqlite::Connection,
     now: chrono::DateTime<chrono::Local>,
 ) -> Result<CheckinSnapshot, CheckinError> {
+    read_connection_in_dir(conn, now, None)
+}
+
+fn read_connection_in_dir(
+    conn: &rusqlite::Connection,
+    now: chrono::DateTime<chrono::Local>,
+    checkin_dir: Option<&Path>,
+) -> Result<CheckinSnapshot, CheckinError> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|_| CheckinError::Storage)?;
     let accounts = checkin_repo::get_all_accounts(&tx).map_err(|_| CheckinError::Storage)?;
+    let renewed: std::collections::HashSet<String> = checkin_dir
+        .filter(|dir| dir.is_dir())
+        .map(|dir| {
+            accounts
+                .iter()
+                .filter(|account| {
+                    ccr_checkin::CheckinService::is_session_renewed(dir, account)
+                })
+                .map(|account| account.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
     let providers = checkin_repo::get_all_providers(&tx).map_err(|_| CheckinError::Storage)?;
     let overview =
         Overview::read(&tx, now, &accounts, &providers).map_err(|_| CheckinError::Storage)?;
@@ -318,6 +340,9 @@ fn read_connection(
     let cached = checkin_repo::valid_waf_provider_ids(&tx).map_err(|_| CheckinError::Storage)?;
     tx.commit().map_err(|_| CheckinError::Storage)?;
     let mut data = project_data(accounts, providers, balances, &cached.into_iter().collect());
+    for account in &mut data.accounts {
+        account.session_renewed = renewed.contains(&account.id);
+    }
     data.overview = std::sync::Arc::new(overview);
     data.balance_policy = policy.map(std::sync::Arc::new);
     data.balance_plan = plan;
@@ -390,7 +415,12 @@ fn read_source_at(
     let Some(path) = database_path(source)? else {
         return Ok(CheckinSnapshot::NoDatabase);
     };
-    read_connection(&open_reader(&path)?, now)
+    let checkin_dir = match source {
+        ConfigSource::Local => ccr_checkin::CheckinService::default_checkin_dir().ok(),
+        ConfigSource::Benchmark(layout) => Some(layout.path("crypto/checkin")),
+        ConfigSource::Fixture { .. } => path.parent().map(|root| root.join("checkin-crypto")),
+    };
+    read_connection_in_dir(&open_reader(&path)?, now, checkin_dir.as_deref())
 }
 
 impl Services {

@@ -1601,6 +1601,7 @@ fn selected_balance_limit_counts_only_eligible_existing_accounts() {
             enabled: i < 1000,
             last_checkin_at: None,
             last_balance_check_at: None,
+            session_renewed: false,
             balance: StoredBalance::Missing,
         });
     }

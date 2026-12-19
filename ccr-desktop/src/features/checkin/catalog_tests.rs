@@ -269,8 +269,8 @@ fn enrollment_waits_for_a_verified_snapshot_before_reporting_changes(cx: &mut Te
     cx.update_window(h, |_, w, cx| {
         w.click("catalog-action-builtin-anyrouter", cx);
         w.render_frame(cx);
-        w.click("enroll-cookie", cx);
-        w.render_frame(cx);
+        assert!(w.try_find("enroll-cookie").is_none());
+        assert!(w.find("enroll-browser-guide").visible());
         w.input("Test account", cx);
         w.press("tab", cx);
         w.input("synthetic-session-359", cx);
@@ -339,8 +339,8 @@ fn stale_enrollment_cannot_bind_a_cookie_to_a_replaced_address(cx: &mut TestAppC
                 .unwrap()
                 .contains("https://anyrouter.top")
         );
-        w.click("enroll-cookie", cx);
-        w.render_frame(cx);
+        assert!(w.try_find("enroll-cookie").is_none());
+        assert!(w.find("enroll-browser-guide").visible());
         w.input("Test account", cx);
         w.press("tab", cx);
         w.input("synthetic-session-359", cx);

@@ -1240,3 +1240,51 @@ fn concurrent_provider_changes_do_not_orphan_accounts_or_duplicate_sites() {
         owner.shutdown();
     }
 }
+
+#[test]
+fn checkin_open_site_prefers_safe_catalog_login_path() {
+    use ccr_app::runtime::{Completion, TaskEvent};
+    let root = tempfile::tempdir().unwrap();
+    let conn = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    let migrations = tempfile::tempdir().unwrap();
+    database::migrations::run_all_migrations(&conn, migrations.path()).unwrap();
+    let anyrouter = ccr_checkin::builtin_providers::get_builtin_provider_by_id("builtin-anyrouter")
+        .unwrap()
+        .to_checkin_provider();
+    let custom = CheckinProvider::new("Custom".into(), "https://example.invalid".into());
+    checkin_repo::insert_provider(&conn, &anyrouter).unwrap();
+    checkin_repo::insert_provider(&conn, &custom).unwrap();
+    drop(conn);
+
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = opened.clone();
+    let runtime = RuntimeOwner::new().unwrap();
+    let services = Services::new(runtime.handle(), source(root.path())).with_checkin_browser(
+        move |url| {
+            seen.lock().unwrap().push(url.to_owned());
+            true
+        },
+    );
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for (idx, site) in [&anyrouter, &custom].into_iter().enumerate() {
+        let mut sub = services
+            .checkin_open_site(key(idx as u64 + 1), EnrollmentTarget::capture(site))
+            .unwrap();
+        let outcome = rt.block_on(async {
+            loop {
+                if let TaskEvent::Terminal(result) = sub.next().await.unwrap() {
+                    break result;
+                }
+            }
+        });
+        assert!(matches!(outcome.as_ref(), Completion::Success(())));
+    }
+    assert_eq!(
+        *opened.lock().unwrap(),
+        vec![
+            "https://anyrouter.top/sign-in".to_owned(),
+            "https://example.invalid".to_owned()
+        ]
+    );
+    runtime.shutdown();
+}

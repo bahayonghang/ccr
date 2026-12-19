@@ -89,7 +89,7 @@ pub(super) fn feedback(
                     .size(px(theme::NAV_ICON_SIZE)),
                 ),
         )
-        .child(div().min_w_0().child(message))
+        .child(div().min_w_0().flex_1().child(message))
         .into_any_element()
 }
 
@@ -410,6 +410,15 @@ impl CheckinView {
         if self.operation.busy {
             return;
         }
+        // 站点只有一种认证方式时直接进入填写凭据。
+        let kind = match kind {
+            EditorKind::AddAccount(target, enrollment::Step::Method)
+                if !enrollment::token_choice(&target) =>
+            {
+                EditorKind::AddAccount(target, enrollment::Step::Credentials)
+            }
+            kind => kind,
+        };
         let provider = matches!(kind, EditorKind::Provider(_));
         let mut initial_account = None;
         let mut account_name = None;
@@ -466,7 +475,15 @@ impl CheckinView {
             focus: cx.focus_handle().tab_stop(false),
         });
         if self.enrolling() {
-            self.focus_control("enroll-step");
+            let entering = self.editor.as_ref().is_some_and(|editor| {
+                matches!(&editor.kind, EditorKind::AddAccount(_, step) if step.entering())
+            });
+            if entering && let Some(field) = self.editor.as_ref().and_then(|e| e.fields.first()) {
+                use gpui_kit::Focusable;
+                window.focus(&field.read(cx).focus_handle(cx), cx);
+            } else {
+                self.focus_control("enroll-step");
+            }
             self.enrollment_receipt = None;
             Arc::make_mut(&mut self.operation).result = None;
         } else if let Some(field) = self
@@ -932,8 +949,8 @@ impl CheckinView {
             enrollment_target_label(label, cx)
         });
         let steps = match &editor.kind {
-            EditorKind::AddAccount(_, step) => {
-                Some(enrollment::step_indicator(step, cx).into_any_element())
+            EditorKind::AddAccount(target, step) => {
+                Some(enrollment::step_indicator(step, target, cx).into_any_element())
             }
             _ => None,
         };
@@ -963,20 +980,9 @@ impl CheckinView {
         locked: bool,
         cx: &mut Context<Self>,
     ) -> (gpui_kit::AnyElement, gpui_kit::AnyElement) {
+        // 焦点锚点由 enrollment_parts 按步骤放在正文或页脚主操作上。
         let (enroll_body, enroll_footer) = self.enrollment_parts(target, step, locked, cx);
-        if matches!(step, enrollment::Step::Site) {
-            (
-                self.origin_control("enroll-step", enroll_body)
-                    .into_any_element(),
-                enroll_footer.into_any_element(),
-            )
-        } else {
-            (
-                enroll_body.into_any_element(),
-                self.origin_control("enroll-step", enroll_footer)
-                    .into_any_element(),
-            )
-        }
+        (enroll_body.into_any_element(), enroll_footer.into_any_element())
     }
 
     #[inline(never)]
@@ -1271,6 +1277,8 @@ fn editor_notice(
     };
     Some(
         div()
+            .w_full()
+            .min_w_0()
             .text_size(theme::text_size(theme::META_SIZE))
             .text_color(cx.theme().muted_foreground)
             .child(message)

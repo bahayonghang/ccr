@@ -1132,3 +1132,187 @@ fn enrollment_auth_failure_timeout_correction_and_concurrent_deletion_keep_the_d
     assert!(!root.path().join("checkin-crypto").exists());
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+fn auth_method_step_explains_options_and_guide_text_never_overlaps_the_button(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let site = CheckinProvider::new("Custom".into(), "https://example.invalid".into());
+    let _db = catalog_tests::configured(root.path(), &site);
+    for width in [760., 1280.] {
+        let h = open_size(cx, &owner, root.path(), width, 800.);
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("nav-checkin", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+        cx.update_window(h, |_, w, cx| {
+            w.click("checkin-new-account", cx);
+            w.render_frame(cx);
+            w.click(("checkin-provider-choice", 0usize), cx);
+            w.render_frame(cx);
+            w.simulate_next_frame(cx);
+            w.render_frame(cx);
+            // 未选择前不提前给出令牌警告；两种方式都在正文里以带说明的选项呈现。
+            assert!(w.try_find("enroll-no-token").is_none());
+            assert!(w.try_find("enroll-token-info").is_none());
+            assert!(w.find("enroll-token-option").visible());
+            assert!(w.find("enroll-cookie-option").visible());
+            assert_ne!(w.find("enroll-token").disabled(), Some(true));
+            // 焦点落在首个选项上，而不是页脚的「上一步」。
+            assert_eq!(w.find("enroll-token").focused(), Some(true));
+            assert_ne!(w.find("enroll-back").focused(), Some(true));
+            w.click("enroll-cookie", cx);
+            w.render_frame(cx);
+            let text = w.find("enroll-browser-guide-text").bounds();
+            let button = w.find("enroll-open-site").bounds();
+            assert!(
+                !text.intersects(&button),
+                "{width}: guide text {text:?} overlaps button {button:?}"
+            );
+            w.remove_window();
+        })
+        .unwrap();
+    }
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn single_auth_option_skips_the_method_step_both_ways(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let site = ccr_checkin::builtin_providers::get_builtin_provider_by_id("builtin-codex-cab")
+        .unwrap()
+        .to_checkin_provider();
+    let _db = catalog_tests::configured(root.path(), &site);
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-new-account", cx);
+        w.render_frame(cx);
+        w.click(("checkin-provider-choice", 0usize), cx);
+        w.render_frame(cx);
+        // 只有 Cookie 可用：直接进入填写凭据，不再显示认证方式选项。
+        assert!(w.try_find("enroll-cookie").is_none());
+        assert!(w.try_find("enroll-token").is_none());
+        assert!(w.find("enroll-browser-guide").visible());
+        assert!(
+            w.find("enroll-step-method")
+                .label()
+                .is_some_and(|label| label.contains("Auth (Cookie)"))
+        );
+        w.click("enroll-back", cx);
+        w.render_frame(cx);
+        assert!(w.try_find(("checkin-provider-choice", 0usize)).is_some());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn pat_credentials_guide_does_not_overlap_and_refresh_cookie_hides_test(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let site = CheckinProvider::new("Custom".into(), "https://example.invalid".into());
+    let _db = catalog_tests::configured(root.path(), &site);
+    for width in [760., 1280.] {
+        let h = open_size(cx, &owner, root.path(), width, 800.);
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("nav-checkin", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+        cx.update_window(h, |_, w, cx| {
+            w.click("checkin-new-account", cx);
+            w.render_frame(cx);
+            w.click(("checkin-provider-choice", 0usize), cx);
+            w.render_frame(cx);
+            w.click("enroll-token", cx);
+            w.render_frame(cx);
+            let guide = w.find("enroll-token-guide-text").bounds();
+            let button = w.find("enroll-open-site").bounds();
+            assert!(
+                !guide.intersects(&button),
+                "{width}: token guide text {guide:?} overlaps button {button:?}"
+            );
+            w.click("enroll-back", cx);
+            w.render_frame(cx);
+            w.click("enroll-cookie", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("enroll-test").is_some());
+            assert!(w.try_find("enroll-refresh-note").is_none());
+            w.click("checkin-input-3", cx);
+            w.input("new_api_refresh=fixture-refresh-val", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("enroll-test").is_none());
+            assert!(w.find("enroll-refresh-note").visible());
+            w.remove_window();
+        })
+        .unwrap();
+    }
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn renewed_refresh_session_shows_badge_in_account_detail(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let site = CheckinProvider::new("Custom".into(), "https://example.invalid".into());
+    let db = catalog_tests::configured(root.path(), &site);
+    let crypto_dir = root.path().join("checkin-crypto");
+    let key =
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(ccr_checkin::CryptoManager::new(&crypto_dir).unwrap())
+        })
+        .unwrap();
+    let encrypted = key.encrypt(r#"{"new_api_refresh":"initial"}"#).unwrap();
+    let account = CheckinAccount::new(site.id.clone(), "Renewed".into(), encrypted, "7".into());
+    checkin_repo::insert_account(&db, &account).unwrap();
+    let token = ccr_core::core::guarded_write::content_version_token(account.id.as_bytes());
+    let binding = ccr_core::core::guarded_write::content_version_token(
+        format!(
+            "refresh-v1:{}:{}",
+            account.id, account.cookies_json_encrypted
+        )
+        .as_bytes(),
+    );
+    std::fs::write(
+        crypto_dir.join(format!("refresh-{token}.json")),
+        serde_json::json!({"binding": binding, "sealed": "sealed-fixture"}).to_string(),
+    )
+    .unwrap();
+    let h = open(cx, &owner, root.path());
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, h);
+    wait(cx, h, |w| w.try_find("checkin-account-0").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-account-0", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("checkin-detail")
+                .label()
+                .is_some_and(|label| label.contains("Session auto-renewed"))
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}

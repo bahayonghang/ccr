@@ -83,13 +83,15 @@ impl Services {
             let tx = conn
                 .unchecked_transaction()
                 .map_err(|_| OperationError::Storage)?;
-            checkin_repo::get_provider_by_id(&tx, &site.id)
+            let provider = checkin_repo::get_provider_by_id(&tx, &site.id)
                 .map_err(|_| OperationError::Storage)?
                 .filter(|p| EnrollmentTarget::capture(p) == site)
                 .ok_or(OperationError::TargetsChanged)?;
             drop(tx);
-            let origin = site.origin.as_deref().ok_or(OperationError::Invalid)?;
-            open_browser(&owner, &source, origin)
+            let target_url = ccr_checkin::builtin_providers::safe_login_url(&provider)
+                .or_else(|| site.origin.clone())
+                .ok_or(OperationError::Invalid)?;
+            open_browser(&owner, &source, &target_url)
         })
     }
 

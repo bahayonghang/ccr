@@ -40,6 +40,20 @@ impl Step {
     }
 }
 
+/// 站点是否提供令牌这一可选认证方式。
+pub(super) fn token_choice(target: &EnrollmentTarget) -> bool {
+    target.enabled && target.token_supported
+}
+
+/// 只有一种认证方式时跳过「认证方式」步骤，直接填写凭据。
+pub(super) fn auth_step(target: &EnrollmentTarget) -> Step {
+    if token_choice(target) {
+        Step::Method
+    } else {
+        Step::Credentials
+    }
+}
+
 pub(super) struct Receipt {
     identity: AccountIdentity,
     verified: bool,
@@ -47,6 +61,20 @@ pub(super) struct Receipt {
 }
 
 impl Editor {
+    /// 凭据中带 New API v1 刷新 Cookie；它每次使用都会轮换，不能在保存前测试。
+    fn has_refresh_cookie(&self, cx: &App) -> bool {
+        self.cookie_patch(cx)
+            .ok()
+            .flatten()
+            .and_then(|secret| serde_json::from_str::<serde_json::Value>(secret.expose()).ok())
+            .is_some_and(|cookies| {
+                cookies
+                    .get("new_api_refresh")
+                    .and_then(|value| value.as_str())
+                    .is_some_and(|value| !value.is_empty())
+            })
+    }
+
     fn enrollment_request(&self, cx: &App) -> Option<Enrollment> {
         let EditorKind::AddAccount(target, step) = &self.kind else {
             return None;
@@ -475,7 +503,8 @@ impl CheckinView {
         // 避免整条弹窗渲染链叠加数百 KB 栈帧撑爆 Windows 主线程栈。
         let mut parts = StepParts::default();
         let token = self.editor.as_ref().is_some_and(|e| e.token);
-        if matches!(step, Step::Method) || token && !matches!(step, Step::Site) {
+        // 令牌说明只跟随已选的令牌方式出现，未选择前不提前警告。
+        if token && !matches!(step, Step::Site | Step::Method) {
             parts.body.push(token_notice(target, cx));
         }
         match step {
@@ -493,13 +522,22 @@ impl CheckinView {
                 self.enroll_review_step(step, review, token, locked, &mut parts, cx)
             }
         }
-        let footer = self.enrollment_footer(step, parts.actions, cx);
+        // 选择类步骤把焦点交给正文首个选项，其余步骤交给页脚首个主操作，而非「上一步」。
+        let choosing = matches!(step, Step::Site | Step::Method);
+        let footer = self.enrollment_footer(step, parts.actions, !choosing, cx);
         let body = div()
             .flex()
             .flex_col()
             .gap(px(theme::CONTROL_GAP + 2.))
             .min_w_0()
             .children(parts.body);
+        let body = if choosing {
+            div()
+                .min_w_0()
+                .child(self.origin_control("enroll-step", body))
+        } else {
+            body
+        };
         (body, footer)
     }
 
@@ -529,15 +567,21 @@ impl CheckinView {
                             if let Some(editor) = &mut this.editor
                                 && let EditorKind::AddAccount(current, Step::Site) =
                                     &mut editor.kind
-                                && current != &choice
                             {
-                                *current = choice.clone();
-                                // 换站时重建凭据输入框，撤销也不能恢复原站凭据。
-                                for field in &mut editor.fields[1..=3] {
-                                    *field = cx.new(|cx| InputState::new(window, cx).masked(true));
+                                if current != &choice {
+                                    *current = choice.clone();
+                                    // 换站时重建凭据输入框，撤销也不能恢复原站凭据。
+                                    for field in &mut editor.fields[1..=3] {
+                                        *field =
+                                            cx.new(|cx| InputState::new(window, cx).masked(true));
+                                    }
+                                }
+                                if !token_choice(&choice) {
+                                    editor.token = false;
+                                    editor.credentials.advanced = false;
                                 }
                             }
-                            this.enrollment_step(Step::Method, window, cx);
+                            this.enrollment_step(auth_step(&choice), window, cx);
                         })),
                     self.operation.busy || !p.target.available(),
                     false,
@@ -556,41 +600,109 @@ impl CheckinView {
         parts: &mut StepParts,
         cx: &mut Context<Self>,
     ) {
-        let token_available = target.enabled && target.token_supported;
+        let token_available = token_choice(target);
+        parts.body.push(
+            text(
+                cx,
+                "Choose how CCR signs in to this site",
+                "选择 CCR 登录该站点的方式",
+            )
+            .into_any_element(),
+        );
+        // 选项放在正文；页脚只保留上一步与取消。可用令牌时推荐令牌（新版 New API 不再接受旧会话）。
         parts
             .body
-            .push(text(cx, "Choose how to sign in", "选择认证方式").into_any_element());
-        parts.actions.push(
-            semantics::button(
-                Button::new("enroll-cookie")
-                    .primary()
-                    .label(text(cx, "Use cookies", "使用 Cookie"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.choose_auth(false, window, cx)),
-                    ),
-                locked,
-                false,
-                cx,
-            )
-            .into_any_element(),
-        );
-        parts.actions.push(
-            semantics::ghost_button(
-                Button::new("enroll-token")
-                    .label(text(
+            .push(self.auth_option(true, token_available, !token_available, locked, cx));
+        parts
+            .body
+            .push(self.auth_option(false, !token_available, false, locked, cx));
+    }
+
+    #[inline(never)]
+    fn auth_option(
+        &self,
+        token: bool,
+        recommended: bool,
+        unavailable: bool,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let (id, label, detail) = if token {
+            (
+                "enroll-token",
+                text(cx, "Use a New API access token", "使用 New API 访问令牌"),
+                if unavailable {
+                    text(
                         cx,
-                        "Use New API personal token",
-                        "使用 New API 用户令牌",
-                    ))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.choose_auth(true, window, cx)),
-                    ),
-                locked || !token_available,
-                false,
-                cx,
+                        "This site does not declare the New API v1 token routes.",
+                        "该站点未声明 New API v1 令牌接口，暂不可用。",
+                    )
+                } else {
+                    text(
+                        cx,
+                        "Create one in the site's personal settings with profile:read, wallet:read and wallet:write.",
+                        "在站点个人设置中创建，勾选 profile:read、wallet:read、wallet:write。",
+                    )
+                },
             )
-            .into_any_element(),
-        );
+        } else {
+            (
+                "enroll-cookie",
+                text(cx, "Use browser cookies", "使用浏览器 Cookie"),
+                text(
+                    cx,
+                    "Sign in on the site, then paste its cookies. New API v1 sites need new_api_refresh, which CCR renews automatically.",
+                    "在浏览器登录站点后粘贴 Cookie。新版 New API 需包含 new_api_refresh，CCR 会自动续期。",
+                ),
+            )
+        };
+        let button = Button::new(id)
+            .label(label)
+            .on_click(cx.listener(move |this, _, window, cx| this.choose_auth(token, window, cx)));
+        let button = if recommended {
+            semantics::button(button.primary(), locked || unavailable, false, cx)
+        } else {
+            surface::outlined_button(button, locked || unavailable, false, cx)
+        };
+        let layers = theme::layers(cx);
+        div()
+            .id(format!("{id}-option"))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .rounded(px(theme::INPUT_RADIUS))
+            .border_1()
+            .border_color(layers.divider.color())
+            .px(px(12.))
+            .py(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(button)
+                    .when(recommended && !unavailable, |row| {
+                        row.child(badge::tag(
+                            format!("{id}-recommended"),
+                            text(cx, "Recommended", "推荐"),
+                            Tone::Info,
+                            cx,
+                        ))
+                    }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(detail),
+            )
+            .into_any_element()
     }
 
     #[inline(never)]
@@ -624,12 +736,29 @@ impl CheckinView {
                 );
             }
         }
-        if !token {
+        if token {
+            parts.body.push(self.enroll_token_guide(target, locked, cx));
+        } else {
             parts
                 .body
                 .push(self.enroll_browser_guide(target, locked, cx));
         }
-        if target.enabled && target.capabilities.identity.available() {
+        let refresh = !token
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.has_refresh_cookie(cx));
+        if refresh {
+            parts.body.push(feedback(
+                "enroll-refresh-note",
+                text(
+                    cx,
+                    "This refresh cookie rotates on every use, so it is not tested before saving. Run the first check-in to verify it.",
+                    "刷新 Cookie 每次使用都会轮换，保存前不做测试；保存后用「首次签到」验证。",
+                ),
+                true,
+            ));
+        } else if target.enabled && target.capabilities.identity.available() {
             parts.actions.push(
                 semantics::button(
                     Button::new("enroll-test")
@@ -688,52 +817,135 @@ impl CheckinView {
         });
         let layers = theme::layers(cx);
         let open_target = target.clone();
+        // 两行结构：说明独占整行并可换行；OAuth 标签与按钮另起一行，按钮不再压住文字。
         div()
             .id("enroll-browser-guide")
             .test_support()
+            .w_full()
+            .min_w_0()
             .rounded(px(theme::INPUT_RADIUS))
             .bg(layers.well.color())
             .border_1()
             .border_color(layers.divider.color())
             .px(px(10.))
-            .py(px(6.))
+            .py(px(8.))
             .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
+            .flex_col()
             .gap(px(6.))
             .child(
                 div()
+                    .id("enroll-browser-guide-text")
+                    .test_support()
+                    .w_full()
                     .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(4.))
                     .text_size(theme::text_size(theme::META_SIZE))
                     .text_color(cx.theme().muted_foreground)
                     .child(text(
                         cx,
-                        "Sign in via your system browser (including site OAuth if offered), then paste the Cookie string or JSON above. No automatic OAuth callback.",
-                        "在系统浏览器中登录（支持该站自带 OAuth），再将 Cookie 串或 JSON 粘贴到上方。不会自动回调或读取浏览器 Cookie。",
-                    ))
-                    .when(has_github, |d| {
-                        d.child(badge::tag("enroll-oauth-github", "GitHub", Tone::Neutral, cx))
-                    })
-                    .when(has_linuxdo, |d| {
-                        d.child(badge::tag("enroll-oauth-linuxdo", "LinuxDO", Tone::Neutral, cx))
-                    }),
+                        "Sign in with your browser (site OAuth works too), then paste the Cookie string or JSON above. CCR never reads browser cookies.",
+                        "在浏览器中登录（可用站点自带 OAuth），再把 Cookie 串或 JSON 粘贴到上方。CCR 不会读取浏览器 Cookie。",
+                    )),
             )
-            .child(surface::outlined_button(
-                Button::new("enroll-open-site")
-                    .label(text(cx, "Open login page", "打开登录页"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_site_in_browser(open_target.clone(), cx);
-                    })),
-                locked || !target.available() || !target.enabled,
-                false,
-                cx,
-            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .when(has_github, |d| {
+                                d.child(badge::tag(
+                                    "enroll-oauth-github",
+                                    "GitHub",
+                                    Tone::Neutral,
+                                    cx,
+                                ))
+                            })
+                            .when(has_linuxdo, |d| {
+                                d.child(badge::tag(
+                                    "enroll-oauth-linuxdo",
+                                    "LinuxDO",
+                                    Tone::Neutral,
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .child(div().flex_none().child(surface::outlined_button(
+                        Button::new("enroll-open-site")
+                            .label(text(cx, "Open login page", "打开登录页"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_site_in_browser(open_target.clone(), cx);
+                            })),
+                        locked || !target.available() || !target.enabled,
+                        false,
+                        cx,
+                    ))),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn enroll_token_guide(
+        &self,
+        target: &EnrollmentTarget,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let layers = theme::layers(cx);
+        let open_target = target.clone();
+        // 与 Cookie 引导一致的两行结构：scope 说明独占整行，打开站点按钮单独一行靠右。
+        div()
+            .id("enroll-token-guide")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .rounded(px(theme::INPUT_RADIUS))
+            .bg(layers.well.color())
+            .border_1()
+            .border_color(layers.divider.color())
+            .px(px(10.))
+            .py(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("enroll-token-guide-text")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text(
+                        cx,
+                        "Create a personal access token in your account settings with profile:read, wallet:read and wallet:write scopes, then paste it above.",
+                        "在站点个人设置中创建用户访问令牌，勾选 profile:read、wallet:read 与 wallet:write 权限后粘贴到上方。",
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .child(div().flex_none().child(surface::outlined_button(
+                        Button::new("enroll-open-site")
+                            .label(text(cx, "Open site", "打开站点"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_site_in_browser(open_target.clone(), cx);
+                            })),
+                        locked || !target.available() || !target.enabled,
+                        false,
+                        cx,
+                    ))),
+            )
             .into_any_element()
     }
 
@@ -807,6 +1019,7 @@ impl CheckinView {
         &self,
         step: &Step,
         actions: Vec<gpui_kit::AnyElement>,
+        anchor_actions: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let mut footer_left = div().flex().items_center().gap(px(theme::CONTROL_GAP));
@@ -817,8 +1030,13 @@ impl CheckinView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         let next = match this.editor.as_ref().map(|e| &e.kind) {
                             Some(EditorKind::AddAccount(_, Step::Method)) => Step::Site,
-                            Some(EditorKind::AddAccount(_, step)) if step.entering() => {
-                                Step::Method
+                            // 认证方式被自动跳过时，上一步直接回到选择站点。
+                            Some(EditorKind::AddAccount(site, step)) if step.entering() => {
+                                if token_choice(site) {
+                                    Step::Method
+                                } else {
+                                    Step::Site
+                                }
                             }
                             _ => Step::Credentials,
                         };
@@ -846,6 +1064,11 @@ impl CheckinView {
                 false,
                 cx,
             ));
+        let footer_right = if anchor_actions {
+            div().child(self.origin_control("enroll-step", footer_right))
+        } else {
+            footer_right
+        };
         div()
             .w_full()
             .flex()
@@ -872,8 +1095,8 @@ fn token_notice(target: &EnrollmentTarget, cx: &App) -> gpui_kit::AnyElement {
             "enroll-token-info",
             text(
                 cx,
-                "Only choose this for a trusted New API v1.0.0-rc.52 site. Identity and quota need profile:read. Status needs wallet:read. Check-in needs wallet:write and may require verification.",
-                "仅限你信任的 New API v1.0.0-rc.52 站点。身份与额度需 profile:read，查询签到状态需 wallet:read，提交需 wallet:write，可能另需人工验证。",
+                "New API v1 (rc.41+) personal token: grant profile:read, wallet:read and wallet:write. Site verification may still be required.",
+                "New API v1（rc.41+）个人令牌：需勾选 profile:read、wallet:read、wallet:write；站点启用验证时可能仍需人工验证。",
             ),
             true,
         )
@@ -921,17 +1144,23 @@ fn failure_message(error: OperationError, token: bool, cx: &App) -> &'static str
     }
 }
 
-pub(super) fn step_indicator(step: &Step, cx: &App) -> gpui_kit::Div {
+pub(super) fn step_indicator(step: &Step, target: &EnrollmentTarget, cx: &App) -> gpui_kit::Div {
     let current = match step {
         Step::Site => 0usize,
         Step::Method => 1,
         Step::Credentials | Step::Failed(_) | Step::Testing { .. } => 2,
         Step::Review(_) | Step::Saving(_) => 3,
     };
+    let skipped_to_cookie = !token_choice(target) && !matches!(step, Step::Site);
+    let method_label = if skipped_to_cookie {
+        ("enroll-step-method", "2. Auth (Cookie)", "2. 认证（Cookie）")
+    } else {
+        ("enroll-step-method", "2. Auth", "2. 认证方式")
+    };
     let mut row = div().flex().flex_wrap().items_center().gap(px(6.));
     for (idx, (id, en, zh)) in [
         ("enroll-step-site", "1. Provider", "1. 选择站点"),
-        ("enroll-step-method", "2. Auth", "2. 认证方式"),
+        method_label,
         ("enroll-step-credentials", "3. Credentials", "3. 填写凭据"),
         ("enroll-step-review", "4. Review", "4. 核对保存"),
     ]
@@ -945,7 +1174,7 @@ pub(super) fn step_indicator(step: &Step, cx: &App) -> gpui_kit::Div {
         } else {
             Tone::Neutral
         };
-        row = row.child(badge::tag(id, text(cx, en, zh), tone, cx));
+        row = row.child(badge::tag(id, text(cx, en, zh), tone, cx).test_support());
     }
     row
 }
