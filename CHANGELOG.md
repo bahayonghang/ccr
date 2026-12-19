@@ -7,13 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [8.0.0] - 2026-12-19
+
 ### ✨ 新功能
 
-- `ccr claude profile edit`、`ccr codex profile edit` 和 `ccr grok profile edit` 可一次修改多个字段、改名，或从标准输入替换密钥。编辑当前生效的 profile 会在同一次操作里重新应用运行时；`--no-apply` 只改存储。
+- **签到管理 3.0 · 目录扩容与多端 Schema 校验（#380）**：`crates/ccr-checkin/data/providers-catalog.json` 保留既有 23 个 `builtin-*` 黄金条目与顺序不变，新增 73 家去重公开来源站点至 **96 家**（覆盖 11 家 Sub2API、New API v1/Legacy、Wong、SelfAuto、CDK 及 WAF/CF 站点）。新增 `parse_and_validate_providers_catalog` 严格校验器与 `ccr-ui` 对等校验（`providersCatalogValidation.ts`），阻断非法 URL、路径遍历、重复 ID 与敏感键名。
+- **Veloera / Wong 协议方言与只读站点探测（#381）**：补齐 Veloera（`Veloera-User`、`check_in_enabled`、`check_in_status` 与回读对账）与 Wong（`GET/POST /api/user/checkin`、`enabled`/`checked_in`/`quota`）端到端闭环；新增零凭据只读 GET 协议探测引擎（`protocol_probe.rs`）与 GPUI 自定义提供商表单「探测站点协议」按钮，不覆盖用户手填内容并在站址变更后立即失效。
+- **Sub2API 协议族支持（#382）**：新增 `services/sub2api.rs` 与 `SiteDialect::Sub2Api`，支持 `/api/v1/settings/public` 与 `/api/v1/auth/me` 401 字符串错误码探测、USD 余额直读（不除以 `500,000`）、全部 11 家目录条目的 5 组路径变体、8 个 JWT 失效码脱敏映射、同源重定向防护，以及 GPUI 专属 Bearer JWT 认证提示。
+- **分层目录源手动更新与只读探活（#383）**：遵循 ADR-0001 默认零后台联网；支持从官方目录源手动检查更新、管理仅限 HTTPS 的自定义目录源、失败/校验不通过时保留旧缓存、`Local > CustomCache > OfficialCache > Builtin` 分层合并，以及单站与当前筛选批量、并发受限、可随时取消的四态只读探活（在线 / 需人工验证 / 不可达 / 未检测）。
+- **GPUI 提供商目录、首次引导与站点详情抽屉重设计（#384）**：新增无网络确定性 Fluent 柔和首字母徽标（浅/深/OLED 均满足 WCAG AA ≥ 4.5:1）、紧凑三态首次引导（自定义提供商与导入配置均始终可达）、名称/域名/别名/标签/描述多维筛选、收藏与已配置置顶、自适应卡片网格与紧凑表格双视图切换（偏好持久化且兼容旧 JSON），以及无阴影实色站点详情抽屉。
+- **GPUI 开户与凭据弹窗重构及智能粘贴（#385）**：平铺步骤升级为带连线且支持安全回跳的进度指示条；移除弹窗顶部误导性全局刷新图标，改为读取失败就地重试；补齐全输入框中英文 placeholder、必填/选填标识与零密文回显内联校验；扩展 `credential_parse.rs` 支持 `curl`（bash/cmd 续行）与裸 Bearer 令牌并实时展示脱敏识别摘要、自动填充 `api_user`；「备注、分组和标签」与「编辑全部 Cookie（高级）」升级为带箭头与 `aria_expanded` 的无损可折叠分区，并按方言/OAuth/WAF/CF 动态展示指引。
+- **一键带入 Claude Code / Codex 配置方案草稿（#386）**：对于声明了平台接入地址且通过安全校验的站点与已配提供商，支持一键跳转至对应平台配置方案页并预填非敏感名称与规范化 `base_url` 草稿（绝不携带签到凭据、未点保存零写盘、标注当前本地/SSH 执行环境、脏草稿先走 `navigation_guard::Decision` 保护）。
+- **GPUI 签到日常工作台精修（#387）**：统一首次配置态与有账户态的页头与分段导航节奏；总览以等宽读数与无渐变平直进度条呈现今日完成比与多单位资产；账户表与提供商管理页并列展示协议方言与状态来源，并支持已配提供商与探索目录双向定位高亮；同步更新 `ccr-desktop/DESIGN.md`。
+- **`ccr-ui` 目录同步与防漂移回归（#388）**：同步 96 家单一事实源目录、别名/标签搜索、Veloera/Wong/Sub2API 方言筛选、来源仓库与维护状态展示及中英文 4596 键防漂移烟测。
 
 ### 🔧 改进
 
+- `ccr claude profile edit`、`ccr codex profile edit` 和 `ccr grok profile edit` 可一次修改多个字段、改名，或从标准输入替换密钥。编辑当前生效的 profile 会在同一次操作里重新应用运行时；`--no-apply` 只改存储。
 - `profile set-field` 改为走同一编辑用例。写入会校验 catalog 版本；编辑当前生效的 profile 会重新应用运行时。Grok 写入 `api_key` 时会移除 `env_key`，写入 `env_key` 时会移除 `api_key`。
+- 清理 `ccr-checkin` 与 `ccr-desktop` 全部 clippy 告警（包括 `credential_parse.rs` 9 处测试 `.unwrap()`）及既有 `rustfmt` 排版差异，使全仓 `fmt-check` / `gpui-fmt-check` / `lint-strict` / `gpui-lint` 零告警通过。
 
 ### 📦 依赖更新
 
