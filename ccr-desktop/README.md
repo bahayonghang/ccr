@@ -169,6 +169,29 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 `partial` 报告新增 2 条和 1 个来源错误，供核对部分更新及报表条件保留。普通 fixture
 仍禁用导入。
 
+### Agent 会话：混合角色与重型转录夹具（#397）
+
+在 `ccr-desktop` 目录用独立的 PowerShell 会话运行，先确认当前工作树和 `target/` 不经过符号链接或目录联接。以下命令每次都在 `target/` 下新建空目录，将其绝对路径用作隔离根。[生成器](src/features/insights/sessions/heavy_fixture.rs)拒绝写入非空目录，只生成合成数据并建立隔离索引，不读取个人历史，也不启动桌面窗口。
+
+```powershell
+$target = [IO.Directory]::CreateDirectory((Join-Path $PWD 'target'))
+if ($target.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'target 不能是重解析点' }
+$root = New-Item -ItemType Directory -Path (Join-Path $target.FullName "sessions-$([guid]::NewGuid())") -ErrorAction Stop
+$env:CCR_HEAVY_SESSION_FIXTURE_ROOT = $root.FullName
+$env:CCR_HEAVY_FIXTURE_ROLES = '1'
+$env:CCR_HEAVY_FIXTURE_LIST_ROWS = '0'
+python scripts/desktop.py cargo test --locked --lib features::insights::sessions::heavy_fixture::tests::prepare_native_heavy_session_fixture -- --ignored --exact --skip export_bindings
+```
+
+`CCR_HEAVY_FIXTURE_ROLES=1` 加入混合角色样本，`CCR_HEAVY_FIXTURE_LIST_ROWS=0` 关闭默认的 99 条轻量对照会话。核对隔离根中的 `fixture.json`，`session_count` 应为 2：
+
+- `mixed_archive_id` 指向 OpenCode 混合角色样本。源记录有 10 条消息，含连续提问、连续答复、带工具名的助手、工具、系统和未知角色。一个损坏的附加块用于检查详情中的「部分记录」提示。不要把归档摘要的 `message_count` 当作详情消息总数。
+- `heavy_archive_id` 指向 Codex 重型样本，共 120 条消息，最新页 100 条，更早一页 20 条。最新页有 6 条消息至少为 200 KiB，其中 1 条超过 256 KiB，展开也只能看到归档保留的部分。
+
+[GPUI 无头测试](src/features/insights/sessions/tests/role_reading.rs)另建临时夹具，检查消息顺序、键盘展收、切换会话和窄窗返回。生成样本和无头测试都不能替代 Windows 原生视觉、键盘和性能验收。只有另获 UI 操作授权后，才可按上方普通隔离夹具的方式启动窗口。
+
+启动时使用同一份 `fixture.json` 中的 `profiles` 和 `registry`，并将 `usage_root`、`archive_db`、`provider_home` 的绝对路径分别原样传给 `--insights-usage-root`、`--insights-archive-db`、`--insights-provider-home`。不要重拼路径或去掉 Windows `\\?\` 前缀。路径传错时重新生成夹具，不要修改归档标识。验收记录中不输出本机路径或对话正文。
+
 ### 签到旧库与恢复（#363）
 
 打开、重读、查看历史或预览导入不升级本机库。旧版 Tauri 数据库缺少 `extra_config`、`error_code` 或 `builtin_id` 时，读连接使用临时默认值。首次需要补列的写入会验证已有凭据和原设备密钥，在共享数据库旁创建并校验 `checkin-pre-<UUID>.bak`，再在同一写锁下事务补列。不会借此执行其他业务的升级或回填提供商身份。
