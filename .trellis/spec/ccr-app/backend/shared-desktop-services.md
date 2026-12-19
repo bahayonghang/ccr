@@ -12,6 +12,8 @@ Session activity is the maximum valid message instant in UTC, not the last physi
 
 Reconcile missing identities only for successfully enumerated variants. A failed variant protects its prior rows without counting them as discovered or blocking healthy siblings. Wholly malformed JSONL cannot overwrite a previous summary; recovered lines still permit a partial record. Missing/deleted transitions record removal separately and never replace activity time.
 
+Session lists filter by scope and conditions before paging. Compare the same UTC instant at nanosecond precision for inclusive time bounds, descending activity order and the strict keyset boundary, with descending opaque archive ID as tie-breaker. Read one extra match in the same query, emit at most 200 rows and issue a cursor from the last visible row only if another match exists.
+
 ## 2. Signatures
 
 - `config::ConfigReadService::for_claude() -> ccr_core::Result<Self>` constructs paths.

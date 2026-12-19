@@ -12,6 +12,8 @@ use std::path::Path;
 
 #[path = "history_tests.rs"]
 mod history;
+#[path = "keyset_tests.rs"]
+mod keyset;
 
 fn pool(root: &Path) -> DbPool {
     let pool = create_pool(&root.join("archive.db"), None).unwrap();

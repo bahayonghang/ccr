@@ -90,6 +90,7 @@ pub fn list_sessions(
         return Err(SessionError::InvalidDateRange);
     }
     let (cursor_updated_at, cursor_archive_id) = decode_cursor(request.cursor.as_deref())?;
+    let limit = request.limit.unwrap_or(80).clamp(1, 200);
     let query = AgentSessionArchiveQuery {
         platforms: request
             .agents
@@ -111,21 +112,22 @@ pub fn list_sessions(
             .filter(|value| value != "all"),
         cursor_updated_at,
         cursor_archive_id,
-        limit: request.limit.unwrap_or(80).clamp(1, 200),
+        // 同一次查询多读一行，区分还有下一页和恰好满页的末页。
+        limit: limit + 1,
     };
     let conn = pool.get().map_err(|_| SessionError::Database)?;
-    let rows = usage_repo::get_agent_session_archive_page(&conn, &query)
+    let mut rows = usage_repo::get_agent_session_archive_page(&conn, &query)
         .map_err(|_| SessionError::Database)?;
+    let has_more = rows.len() > limit;
+    rows.truncate(limit);
     for row in &rows {
         AgentSessionAgentId::parse(&row.platform).ok_or(SessionError::UnknownProvider)?;
         parse_fidelity(&row.source_fidelity)?;
     }
-    let next_cursor = (rows.len() == query.limit)
-        .then(|| {
-            rows.last()
-                .map(|row| encode_cursor(row.updated_at, &row.archive_id))
-        })
-        .flatten();
+    let next_cursor = rows
+        .last()
+        .filter(|_| has_more)
+        .map(|row| encode_cursor(row.updated_at, &row.archive_id));
     Ok(SessionPage {
         items: rows,
         next_cursor,
