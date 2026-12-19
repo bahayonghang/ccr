@@ -28,15 +28,27 @@ pub struct RefreshCounters {
     pub locked: u64,
     pub errors: u64,
 }
+/// Safe failure stage without any source path, provider error or transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefreshIssue {
+    Discovery,
+    Fingerprint,
+    Parse,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProviderRefresh {
     pub agent: AgentSessionAgentId,
     pub counters: RefreshCounters,
+    /// Distinct stages affected in this provider's scan.
+    pub issues: Vec<RefreshIssue>,
 }
 #[derive(Debug, Clone)]
 pub struct RefreshReport {
     pub total: RefreshCounters,
     pub providers: Vec<ProviderRefresh>,
+    /// Live identities marked missing in this transaction, not counted as upserts.
+    pub missing: usize,
 }
 
 // 仅 JSON 消息归一化路径需要补算活动时间。容器指纹和 file_hash 仍是原始指纹；
@@ -103,6 +115,7 @@ pub fn refresh_archive_with_registry(
     let mut report = RefreshReport {
         total: RefreshCounters::default(),
         providers: Vec::new(),
+        missing: 0,
     };
     let mut pending_entries = Vec::new();
     let mut pending_states = Vec::new();
@@ -110,6 +123,7 @@ pub fn refresh_archive_with_registry(
 
     for agent in AgentSessionAgentId::ALL {
         let mut counters = RefreshCounters::default();
+        let mut issues = std::collections::BTreeSet::new();
         let mut skipped_containers = HashSet::<PathBuf>::new();
         let mut skipped_members = Vec::<(String, String)>::new();
         for container in registry.shared_sqlite_containers(agent) {
@@ -150,6 +164,7 @@ pub fn refresh_archive_with_registry(
                 Ok(found) => sources.extend(found),
                 Err(_) => {
                     counters.errors += 1;
+                    issues.insert(RefreshIssue::Discovery);
                     // 扫描失败不等于来源消失；旧身份只参与缺失保护，不计作本次发现。
                     seen.extend(
                         archive_map
@@ -183,6 +198,7 @@ pub fn refresh_archive_with_registry(
                 Ok(value) => value,
                 Err(_) => {
                     counters.errors += 1;
+                    issues.insert(RefreshIssue::Fingerprint);
                     continue;
                 }
             };
@@ -215,6 +231,7 @@ pub fn refresh_archive_with_registry(
                     Ok(value) => value,
                     Err(_) => {
                         counters.errors += 1;
+                        issues.insert(RefreshIssue::Fingerprint);
                         continue;
                     }
                 };
@@ -248,7 +265,10 @@ pub fn refresh_archive_with_registry(
                         )?);
                         counters.upserted += 1;
                     }
-                    Err(_) => counters.errors += 1,
+                    Err(_) => {
+                        counters.errors += 1;
+                        issues.insert(RefreshIssue::Parse);
+                    }
                 }
             }
             let group_error = counters.errors > errors_before;
@@ -270,7 +290,11 @@ pub fn refresh_archive_with_registry(
             });
         }
         accumulate(&mut report.total, &counters);
-        report.providers.push(ProviderRefresh { agent, counters });
+        report.providers.push(ProviderRefresh {
+            agent,
+            counters,
+            issues: issues.into_iter().collect(),
+        });
     }
 
     let conn = pool
@@ -288,8 +312,9 @@ pub fn refresh_archive_with_registry(
             .map_err(|error| format!("agent_session_state_upsert_failed:{error}"))?;
     }
     for (agent, seen) in seen_by_agent {
-        usage_repo::mark_agent_session_archive_missing_by_identity(&tx, &agent, &seen)
-            .map_err(|error| format!("agent_session_reconcile_failed:{error}"))?;
+        report.missing +=
+            usage_repo::mark_agent_session_archive_missing_by_identity(&tx, &agent, &seen)
+                .map_err(|error| format!("agent_session_reconcile_failed:{error}"))?;
     }
     tx.commit()
         .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;

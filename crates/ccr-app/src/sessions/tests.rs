@@ -12,6 +12,8 @@ use std::path::Path;
 
 #[path = "history_tests.rs"]
 mod history;
+#[path = "index_outcome_tests.rs"]
+mod index_outcome;
 #[path = "keyset_tests.rs"]
 mod keyset;
 

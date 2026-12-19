@@ -391,6 +391,16 @@ impl AgentSessionProviderRegistry {
         ]
     }
 
+    /// Check configured root presence without walking directories or opening session files.
+    pub fn has_provider_root(&self, agent: AgentSessionAgentId) -> Result<bool> {
+        for (_, root) in self.roots(agent) {
+            if root.try_exists()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn provider_statuses(&self) -> Vec<AgentSessionProviderStatus> {
         Self::definitions()
             .into_iter()
