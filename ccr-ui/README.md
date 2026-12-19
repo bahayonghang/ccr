@@ -2,7 +2,7 @@
 
 > CCR Desktop UI for advanced AI CLI configuration, runtime monitoring, sync, and usage insight workflows.
 
-[![Version](https://img.shields.io/badge/version-7.5.1-blue.svg)](../Cargo.toml)
+[![Version](https://img.shields.io/badge/version-8.0.0-blue.svg)](../Cargo.toml)
 [![React](https://img.shields.io/badge/React-19.3-61DAFB.svg)](https://react.dev/)
 [![Tauri](https://img.shields.io/badge/Tauri-2.11-FFC131.svg)](https://tauri.app/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6.svg)](https://www.typescriptlang.org/)
