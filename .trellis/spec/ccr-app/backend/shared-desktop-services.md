@@ -6,7 +6,9 @@ Applies to `crates/ccr-app`, the Tauri configuration-list adapter and GPUI servi
 
 Extract only orchestration that both consumers use. Do not move domain persistence, SQL, credential handling, command policy or process cleanup into a second implementation. ccr-app must not depend on the ccr umbrella, Tauri, GPUI or WebView. ccr-usage remains the sole usage SQL owner.
 
-Incremental session archive refresh can skip an unchanged container/group/member only while its corresponding archive rows are live. Restored source bytes and mtime may exactly match the previously deleted source; missing/deleted archive state must still be parsed and upserted to live. Preserve absent deleted entries and exact path/member identities. Live unchanged sources retain their fast path; do not invalidate the whole fingerprint cache to restore one session.
+Incremental session archive refresh can skip an unchanged container/group/member only while its corresponding archive rows are live and their applicable summary revisions are current. Restored source bytes and mtime may exactly match the previously deleted source; missing/deleted archive state must still be parsed and upserted to live. Preserve absent deleted entries and exact path/member identities. Live unchanged sources retain their fast path; do not invalidate the whole fingerprint cache to restore one session.
+
+Session activity is the maximum valid message instant in UTC, not the last physical line, session header or scan time. JSON events prefer their own valid timestamp, then nested message/payload timestamps (RFC 3339 or Unix seconds/milliseconds). Only without a message clock may the provider fall back to source mtime. On refresh, JSON-message providers repair legacy rows once via the `activity-v2` tag on the archive row's `source_stat_hash` (`raw-hash:tag`); OpenCode uses a separate reader. Keep raw file/container fingerprints intact. Other projections need their own revision checks; activity does not certify them. No schema migration on read.
 
 ## 2. Signatures
 

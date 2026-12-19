@@ -674,18 +674,22 @@ impl AgentSessionProviderRegistry {
 
     pub fn parse_summary(&self, source: &AgentSessionSourceRef) -> Result<AgentSessionSummary> {
         let (messages, fidelity) = self.read_all_messages(source)?;
-        let metadata = metadata_for(source)?;
-        let id = native_session_id(source, &metadata);
-        let created_at = messages
-            .iter()
-            .filter_map(|message| message.timestamp)
-            .min()
-            .unwrap_or(metadata.modified);
-        let updated_at = messages
-            .iter()
-            .filter_map(|message| message.timestamp)
-            .max()
-            .unwrap_or(metadata.modified);
+        let id = native_session_id(source);
+        let mut times = messages.iter().filter_map(|message| message.timestamp);
+        let (created_at, updated_at) = if let Some(first) = times.next() {
+            times.fold((first, first), |(start, end), time| {
+                (start.min(time), end.max(time))
+            })
+        } else {
+            // 不用刷新时刻伪造活动时间；无法取得回退值时保留原归档。
+            let modified = source
+                .physical_path
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .map(DateTime::<Utc>::from)
+                .map_err(CcrError::IoError)?;
+            (modified, modified)
+        };
         let user_message_count = u32::try_from(
             messages
                 .iter()
@@ -1022,11 +1026,6 @@ impl AgentSessionProviderRegistry {
     }
 }
 
-#[derive(Debug)]
-struct SourceMetadata {
-    modified: DateTime<Utc>,
-}
-
 fn source(
     agent: AgentSessionAgentId,
     variant: impl Into<String>,
@@ -1309,16 +1308,7 @@ fn append_stat(output: &mut String, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn metadata_for(source: &AgentSessionSourceRef) -> Result<SourceMetadata> {
-    let metadata = source.physical_path.metadata().map_err(CcrError::IoError)?;
-    let modified = metadata
-        .modified()
-        .map(DateTime::<Utc>::from)
-        .unwrap_or_else(|_| Utc::now());
-    Ok(SourceMetadata { modified })
-}
-
-fn native_session_id(source: &AgentSessionSourceRef, _metadata: &SourceMetadata) -> String {
+fn native_session_id(source: &AgentSessionSourceRef) -> String {
     source
         .member_id
         .clone()
@@ -1486,9 +1476,14 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         return None;
     }
     let (content, clipped) = clip_utf8(&content, MAX_MESSAGE_BYTES);
-    let timestamp = string_at(value, &["timestamp"])
-        .or_else(|| string_at(payload, &["timestamp"]))
-        .and_then(|value| parse_timestamp(&value))
+    // 保留事件时间优先级；缺失或无效时再读 Pi/OMP 消息和 Codex 载荷。
+    let timestamp = [value, nested, payload]
+        .into_iter()
+        .filter_map(|record| record.get("timestamp"))
+        .find_map(|time| match time {
+            Value::String(text) => parse_timestamp(text),
+            _ => time.as_i64().and_then(parse_unix_timestamp),
+        })
         .or_else(|| number_at(value, &["time", "created"]).and_then(parse_unix_timestamp));
     Some(AgentSessionMessage {
         key: String::new(),
@@ -2455,7 +2450,7 @@ fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
 }
 
 fn parse_unix_timestamp(value: i64) -> Option<DateTime<Utc>> {
-    if value.abs() > 10_000_000_000 {
+    if value.unsigned_abs() > 10_000_000_000 {
         Utc.timestamp_millis_opt(value).single()
     } else {
         Utc.timestamp_opt(value, 0).single()

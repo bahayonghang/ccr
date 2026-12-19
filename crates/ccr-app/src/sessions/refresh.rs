@@ -39,6 +39,23 @@ pub struct RefreshReport {
     pub providers: Vec<ProviderRefresh>,
 }
 
+// 仅 JSON 消息归一化路径需要补算活动时间。容器指纹和 file_hash 仍是原始指纹；
+// 摘要修订各自命名，不能用一次活动升级替其他投影声明已升级。
+fn activity_revision(agent: AgentSessionAgentId) -> Option<&'static str> {
+    (agent != AgentSessionAgentId::OpenCode).then_some("activity-v2")
+}
+
+fn reusable_summary(row: &AgentSessionArchiveSource) -> bool {
+    row.source_state == UsageSourceState::Live
+        && AgentSessionAgentId::parse(&row.platform)
+            .and_then(activity_revision)
+            .is_none_or(|revision| {
+                row.source_stat_hash
+                    .as_deref()
+                    .is_some_and(|hash| hash.split(':').skip(1).any(|tag| tag == revision))
+            })
+}
+
 pub fn refresh_archive_with_registry(
     pool: &DbPool,
     registry: &AgentSessionProviderRegistry,
@@ -76,11 +93,10 @@ pub fn refresh_archive_with_registry(
             )
         })
         .collect();
-    // Restored rollouts retain their original mtime and bytes. An unchanged
-    // fingerprint alone cannot turn a missing/deleted projection back to live.
-    let non_live_containers = archive_map
+    // 原字节恢复和旧摘要都不能只凭容器指纹跳过。
+    let stale_containers = archive_map
         .values()
-        .filter(|row| row.source_state != UsageSourceState::Live)
+        .filter(|row| !reusable_summary(row))
         .map(|row| (row.platform.clone(), row.file_path.clone()))
         .collect::<HashSet<_>>();
     drop(conn);
@@ -107,7 +123,7 @@ pub fn refresh_archive_with_registry(
             let Ok(container_hash) = registry.container_fingerprint(&container) else {
                 continue;
             };
-            if non_live_containers.contains(&(agent.as_str().to_string(), path.clone()))
+            if stale_containers.contains(&(agent.as_str().to_string(), path.clone()))
                 || !state_map.get(&state_key).is_some_and(|state| {
                     state.source_stat_hash == container_hash && state.last_error_code.is_none()
                 })
@@ -174,7 +190,7 @@ pub fn refresh_archive_with_registry(
                 path.to_string_lossy().to_string(),
                 kind.as_str().to_string(),
             );
-            if !non_live_containers.contains(&(
+            if !stale_containers.contains(&(
                 agent.as_str().to_string(),
                 path.to_string_lossy().to_string(),
             )) && members.iter().all(|source| {
@@ -184,7 +200,7 @@ pub fn refresh_archive_with_registry(
                         source.physical_path.to_string_lossy().to_string(),
                         source.member_id.clone().unwrap_or_default(),
                     ))
-                    .is_some_and(|row| row.source_state == UsageSourceState::Live)
+                    .is_some_and(reusable_summary)
             }) && state_map.get(&state_key).is_some_and(|state| {
                 state.source_stat_hash == container_hash && state.last_error_code.is_none()
             }) {
@@ -208,8 +224,9 @@ pub fn refresh_archive_with_registry(
                 );
                 if archive_map
                     .get(&identity)
-                    .filter(|row| row.source_state == UsageSourceState::Live)
+                    .filter(|row| reusable_summary(row))
                     .and_then(|row| row.source_stat_hash.as_deref())
+                    .and_then(|hash| hash.split(':').next())
                     == Some(fingerprint.as_str())
                 {
                     counters.unchanged += 1;
@@ -320,7 +337,10 @@ fn summary_to_archive(
             .and_then(|value| value.modified().ok())
             .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
             .and_then(|value| i64::try_from(value.as_nanos()).ok()),
-        source_stat_hash: Some(fingerprint),
+        source_stat_hash: Some(match activity_revision(summary.agent) {
+            Some(tag) => format!("{fingerprint}:{tag}"),
+            None => fingerprint,
+        }),
         message_count: i64::from(summary.message_count),
         user_message_count: i64::from(summary.user_message_count),
         assistant_message_count: i64::from(summary.assistant_message_count),
