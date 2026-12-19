@@ -4,6 +4,7 @@
 use ccr_app::environments::EnvironmentPolicy;
 use ccr_app::runtime::EnvironmentId;
 
+pub mod catalog_sources;
 #[cfg(feature = "native-checkin-fixture")]
 pub(super) mod fixture;
 pub mod history;

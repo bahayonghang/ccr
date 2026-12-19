@@ -8,6 +8,8 @@ pub mod credential_parse;
 pub mod managers;
 pub mod protocol;
 pub mod services;
+pub use services::catalog_probe;
+pub use services::catalog_sync;
 pub use services::overview;
 
 pub mod models {
