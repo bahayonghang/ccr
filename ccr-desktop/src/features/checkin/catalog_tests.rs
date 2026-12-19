@@ -259,12 +259,21 @@ fn enrollment_waits_for_a_verified_snapshot_before_reporting_changes(cx: &mut Te
         root.path(),
         &CheckinProvider::new("Renamed".into(), "https://anyrouter.top".into()),
     ));
-    let h = open_size(cx, &owner, root.path(), 960., 640.);
-    cx.update_window(h, |_, w, cx| {
-        w.render_frame(cx);
-        w.click("nav-checkin", cx);
-    })
-    .unwrap();
+    let (h, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(cx);
+        let options = gpui_kit::WindowOptions {
+            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
+            )),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
+        })
+        .unwrap()
+    });
+    cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
     wait(cx, h, |w| w.try_find("catalog-summary").is_some());
     cx.update_window(h, |_, w, cx| {
         w.click("catalog-action-builtin-anyrouter", cx);
@@ -277,9 +286,11 @@ fn enrollment_waits_for_a_verified_snapshot_before_reporting_changes(cx: &mut Te
         w.click("enroll-skip", cx);
         w.render_frame(cx);
         assert_ne!(w.find("checkin-save").disabled(), Some(true));
+        // 弹窗打开期间背景页头刷新保持禁用，不再提供误导性的弹窗顶部刷新图标。
+        assert_eq!(w.find("checkin-read").disabled(), Some(true));
         std::fs::rename(&path, &held).unwrap();
         std::fs::create_dir(&path).unwrap();
-        w.click("checkin-read", cx);
+        view.update(cx, |this, cx| this.refresh(cx));
         w.render_frame(cx);
         assert!(w.try_find("checkin-status").is_some());
         assert_eq!(w.find("checkin-save").disabled(), Some(true));
@@ -289,13 +300,14 @@ fn enrollment_waits_for_a_verified_snapshot_before_reporting_changes(cx: &mut Te
     wait(cx, h, |w| {
         w.try_find("checkin-status")
             .is_some_and(|n| n.label().is_some_and(|l| l.contains("could not be read")))
+            && w.try_find("checkin-modal-retry").is_some()
     });
     std::fs::remove_dir(&path).unwrap();
     std::fs::rename(&held, &path).unwrap();
     cx.update_window(h, |_, w, cx| {
         assert_eq!(w.find("checkin-save").disabled(), Some(true));
         assert!(!labels(w).contains("Review the targets again"));
-        w.click("checkin-read", cx);
+        w.click("checkin-modal-retry", cx);
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("checkin-status").is_none());
