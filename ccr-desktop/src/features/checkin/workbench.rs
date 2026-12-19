@@ -333,6 +333,20 @@ impl CheckinView {
     ) -> gpui_kit::AnyElement {
         let modal_open = self.editor.is_some();
         let modal_human = modal_open && self.human.is_some();
+        let modal_sub2api = self
+            .editor
+            .as_ref()
+            .and_then(|editor| match &editor.kind {
+                operations::EditorKind::AddAccount(target, _) => Some(target),
+                _ => editor.reviewed_site.as_ref(),
+            })
+            .is_some_and(|target| super::enrollment::is_sub2api_target(self.data(), target));
+        if let Some(editor) = self.editor.as_mut() {
+            editor.sync_placeholders(modal_sub2api, window, cx);
+        }
+        if modal_open {
+            self.sync_smart_api_user(window, cx);
+        }
         let viewport_width = window.viewport_size().width;
         let viewport_height = window.viewport_size().height;
         let mut page = div()
@@ -360,13 +374,9 @@ impl CheckinView {
         };
         let reload_disabled = self.busy || self.human.is_some();
         let mut header_reload = surface::outlined_button(
-            Button::new(if modal_open {
-                "checkin-read-bg"
-            } else {
-                "checkin-read"
-            })
-            .label(reload_label)
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            Button::new("checkin-read")
+                .label(reload_label)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             modal_open || reload_disabled,
             self.busy,
             cx,
@@ -617,13 +627,7 @@ impl CheckinView {
         page = page.child(body);
         let modal = if modal_open {
             let max_dialog_h = (f32::from(viewport_height) - 32.) * 0.88;
-            Some(self.render_editor_overlay(
-                modal_human,
-                reload_label,
-                reload_disabled,
-                px(max_dialog_h.max(240.)),
-                cx,
-            ))
+            Some(self.render_editor_overlay(modal_human, px(max_dialog_h.max(240.)), cx))
         } else {
             None
         };
@@ -664,11 +668,33 @@ impl CheckinView {
         }
     }
 
+    #[inline(never)]
+    fn modal_read_status_banner(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let banner = self.read_status_banner(cx);
+        if self.message.is_none() {
+            return banner;
+        }
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(theme::CONTROL_GAP))
+            .child(div().min_w_0().flex_1().child(banner))
+            .child(surface::outlined_button(
+                Button::new("checkin-modal-retry")
+                    .label(text(cx, "Retry read", "重试读取"))
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                self.busy || self.human.is_some(),
+                self.busy,
+                cx,
+            ))
+            .into_any_element()
+    }
+
     fn render_editor_overlay(
         &self,
         modal_human: bool,
-        reload_label: &'static str,
-        reload_disabled: bool,
         max_dialog_h: Pixels,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
@@ -678,14 +704,7 @@ impl CheckinView {
             return div().into_any_element();
         };
         let title = parts.title;
-        let header = self.modal_header(
-            title,
-            parts.subtitle,
-            parts.steps,
-            reload_label,
-            reload_disabled,
-            cx,
-        );
+        let header = self.modal_header(title, parts.subtitle, parts.steps, cx);
         let body = self.modal_scroll_body(modal_human, parts.body, cx);
         self.modal_frame(title, header, body, parts.footer, max_dialog_h, cx)
     }
@@ -717,25 +736,11 @@ impl CheckinView {
         title: &'static str,
         subtitle: Option<gpui_kit::AnyElement>,
         steps: Option<gpui_kit::AnyElement>,
-        reload_label: &'static str,
-        reload_disabled: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let layers = theme::layers(cx);
         let busy = self.operation.foreground_busy();
         let close_label = text(cx, "Close", "关闭");
-        let reload_btn = div()
-            .id("checkin-read-tip")
-            .tooltip(flat_tooltip::flat(reload_label))
-            .child(semantics::ghost_button(
-                Button::new("checkin-read")
-                    .icon(IconName::RefreshCw)
-                    .accessibility_label(reload_label)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                reload_disabled,
-                self.busy,
-                cx,
-            ));
         let close_btn = div()
             .id("checkin-modal-close-tip")
             .tooltip(flat_tooltip::flat(close_label))
@@ -788,15 +793,7 @@ impl CheckinView {
                             )
                             .children(subtitle),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(reload_btn)
-                            .child(close_btn),
-                    ),
+                    .child(div().flex().flex_shrink_0().items_center().child(close_btn)),
             )
             .children(steps)
             .into_any_element()
@@ -826,7 +823,7 @@ impl CheckinView {
             ));
         }
         if self.busy || self.message.is_some() {
-            scroll_body = scroll_body.child(self.read_status_banner(cx));
+            scroll_body = scroll_body.child(self.modal_read_status_banner(cx));
         }
         if !modal_human
             && (!self.enrolling()

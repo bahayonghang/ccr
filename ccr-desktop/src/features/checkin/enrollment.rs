@@ -54,6 +54,235 @@ pub(super) fn auth_step(target: &EnrollmentTarget) -> Step {
     }
 }
 
+/// 站点目录与协议元数据投影（只包含公开声明，不含任何凭据）。
+#[derive(Clone, Copy, Default)]
+pub(super) struct SiteGuideInfo {
+    pub(super) dialect: &'static str,
+    pub(super) has_github_oauth: bool,
+    pub(super) has_linuxdo_oauth: bool,
+    pub(super) requires_waf_bypass: bool,
+    pub(super) requires_cf_clearance: bool,
+    pub(super) waf_cookie_names: &'static [String],
+    pub(super) login_path: Option<&'static str>,
+    pub(super) cdk_type: Option<&'static str>,
+}
+
+impl SiteGuideInfo {
+    fn resolve(
+        data: Option<&crate::runtime::checkin::CheckinData>,
+        target: &EnrollmentTarget,
+    ) -> Self {
+        let entry = data
+            .and_then(|d| d.providers.iter().find(|p| p.id == target.id))
+            .and_then(|p| p.builtin_id.as_deref())
+            .and_then(ccr_checkin::builtin_providers::get_catalog_entry_by_id)
+            .or_else(|| {
+                let origin = target.origin.as_deref()?.trim_end_matches('/');
+                ccr_checkin::builtin_providers::get_providers_catalog()
+                    .providers
+                    .iter()
+                    .find(|entry| {
+                        entry.checkin.as_ref().is_some_and(|c| {
+                            c.base_url
+                                .trim_end_matches('/')
+                                .eq_ignore_ascii_case(origin)
+                        })
+                    })
+            });
+        let Some(entry) = entry else {
+            return Self::default();
+        };
+        let Some(checkin) = entry.checkin.as_ref() else {
+            return Self::default();
+        };
+        let oauth = checkin.oauth.as_ref();
+        Self {
+            dialect: match checkin.dialect.as_deref() {
+                Some(ccr_checkin::builtin_providers::NEW_API_V1) => {
+                    ccr_checkin::builtin_providers::NEW_API_V1
+                }
+                Some(ccr_checkin::builtin_providers::NEW_API_LEGACY) => {
+                    ccr_checkin::builtin_providers::NEW_API_LEGACY
+                }
+                Some(ccr_checkin::builtin_providers::VELOERA) => {
+                    ccr_checkin::builtin_providers::VELOERA
+                }
+                Some(ccr_checkin::builtin_providers::WONG) => ccr_checkin::builtin_providers::WONG,
+                Some(ccr_checkin::builtin_providers::SUB2API) => {
+                    ccr_checkin::builtin_providers::SUB2API
+                }
+                Some(ccr_checkin::builtin_providers::SELF_AUTO) => {
+                    ccr_checkin::builtin_providers::SELF_AUTO
+                }
+                Some(ccr_checkin::builtin_providers::CDK) => ccr_checkin::builtin_providers::CDK,
+                _ if checkin.cdk.is_some() => ccr_checkin::builtin_providers::CDK,
+                _ if checkin.checkin_bugged => ccr_checkin::builtin_providers::SELF_AUTO,
+                _ if checkin.checkin_path.as_deref() == Some("/api/user/check_in") => {
+                    ccr_checkin::builtin_providers::VELOERA
+                }
+                _ if checkin.checkin_path.as_deref() == Some("/api/user/checkin") => {
+                    ccr_checkin::builtin_providers::WONG
+                }
+                _ => "",
+            },
+            has_github_oauth: oauth
+                .and_then(|o| o.github_client_id.as_deref())
+                .is_some_and(|s| !s.is_empty()),
+            has_linuxdo_oauth: oauth
+                .and_then(|o| o.linuxdo_client_id.as_deref())
+                .is_some_and(|s| !s.is_empty()),
+            requires_waf_bypass: checkin.requires_waf_bypass,
+            requires_cf_clearance: checkin.requires_cf_clearance,
+            waf_cookie_names: checkin.waf_cookie_names.as_deref().unwrap_or(&[]),
+            login_path: checkin
+                .login_path
+                .as_deref()
+                .filter(|path| path.starts_with('/') && !path.starts_with("//")),
+            cdk_type: checkin.cdk.as_ref().map(|cdk| cdk.cdk_type.as_str()),
+        }
+    }
+
+    fn effective_dialect(&self, sub2api: bool) -> &'static str {
+        if sub2api {
+            ccr_checkin::builtin_providers::SUB2API
+        } else {
+            self.dialect
+        }
+    }
+}
+
+fn dialect_badge_label(dialect: &str, cx: &App) -> Option<&'static str> {
+    match dialect {
+        ccr_checkin::builtin_providers::NEW_API_V1 => Some("New API v1"),
+        ccr_checkin::builtin_providers::NEW_API_LEGACY => {
+            Some(text(cx, "New API Legacy", "New API 兼容版"))
+        }
+        ccr_checkin::builtin_providers::VELOERA => Some("Veloera"),
+        ccr_checkin::builtin_providers::WONG => Some("Wong"),
+        ccr_checkin::builtin_providers::SUB2API => {
+            Some(text(cx, "Sub2API · Bearer JWT", "Sub2API · Bearer JWT"))
+        }
+        ccr_checkin::builtin_providers::SELF_AUTO => Some(text(cx, "SelfAuto", "查询自签")),
+        ccr_checkin::builtin_providers::CDK => Some("CDK"),
+        _ => None,
+    }
+}
+
+pub(super) fn build_browser_guide_copy(
+    guide: SiteGuideInfo,
+    sub2api: bool,
+    token_supported: bool,
+    cx: &App,
+) -> String {
+    let dialect = guide.effective_dialect(sub2api);
+    let mut copy = match dialect {
+        ccr_checkin::builtin_providers::SUB2API => {
+            return super::credentials::sub2api_guide_copy(cx).to_owned();
+        }
+        ccr_checkin::builtin_providers::NEW_API_V1 => {
+            if token_supported {
+                text(
+                    cx,
+                    "New API v1: sign in via browser and paste Cookie string, HTTP headers, JSON, or a cURL snippet containing new_api_refresh (auto-renews), or switch to a personal access token. CCR never reads browser cookies.",
+                    "New API v1：在浏览器登录后粘贴含 new_api_refresh（自动续期）的 Cookie 串、请求头、JSON 或 cURL 片段，也可切换为个人访问令牌。CCR 不会读取浏览器 Cookie。",
+                )
+                .to_owned()
+            } else {
+                text(
+                    cx,
+                    "New API v1: sign in via browser and paste Cookie string, HTTP headers, JSON, or a cURL snippet containing new_api_refresh (auto-renews). CCR never reads browser cookies.",
+                    "New API v1：在浏览器登录后粘贴含 new_api_refresh（自动续期）的 Cookie 串、请求头、JSON 或 cURL 片段。CCR 不会读取浏览器 Cookie。",
+                )
+                .to_owned()
+            }
+        }
+        ccr_checkin::builtin_providers::NEW_API_LEGACY => text(
+            cx,
+            "New API Legacy: sign in on the site and paste your session Cookie (Cookie string, headers, JSON, or cURL) plus optional New-Api-User ID. CCR never reads browser cookies.",
+            "New API 兼容版：在站点登录后粘贴 session Cookie（支持 Cookie 串、请求头、JSON 或 cURL），并可附带 New-Api-User 用户标识。CCR 不会读取浏览器 Cookie。",
+        )
+        .to_owned(),
+        ccr_checkin::builtin_providers::VELOERA => text(
+            cx,
+            "Veloera: sign in on the site and paste your session Cookie (Cookie string, headers, JSON, or cURL). Veloera-User or New-Api-User will be auto-detected when included.",
+            "Veloera：在站点登录后粘贴 session Cookie（支持 Cookie 串、请求头、JSON 或 cURL）；若包含 Veloera-User 或 New-Api-User 将自动识别。",
+        )
+        .to_owned(),
+        ccr_checkin::builtin_providers::WONG => text(
+            cx,
+            "Wong: sign in on the site and paste your session Cookie (Cookie string, headers, JSON, or cURL) with optional New-Api-User. Uses GET/POST /api/user/checkin.",
+            "Wong：在站点登录后粘贴 session Cookie（支持 Cookie 串、请求头、JSON 或 cURL），并可附带 New-Api-User；接口遵循 GET/POST /api/user/checkin。",
+        )
+        .to_owned(),
+        ccr_checkin::builtin_providers::SELF_AUTO => text(
+            cx,
+            "SelfAuto: querying /api/user/self triggers check-in automatically on this site. Testing identity may trigger today's check-in; paste Cookie, headers, JSON, or cURL.",
+            "查询自签：此站点查询 /api/user/self 即会自动触发签到，测试身份可能直接完成当日签到；支持粘贴 Cookie、请求头、JSON 或 cURL。",
+        )
+        .to_owned(),
+        ccr_checkin::builtin_providers::CDK => {
+            if let Some(cdk_type) = guide.cdk_type {
+                if is_chinese(cx) {
+                    format!(
+                        "CDK 站点（{cdk_type}）：先粘贴主站登录 Cookie / 请求头 / JSON / cURL 完成开户；保存后可在账户详情继续配置 CDK 兑换凭据。"
+                    )
+                } else {
+                    format!(
+                        "CDK site ({cdk_type}): sign in and paste the primary Cookie, headers, JSON, or cURL to save the account first. Configure extra CDK credentials in account detail afterwards."
+                    )
+                }
+            } else {
+                text(
+                    cx,
+                    "CDK site: sign in and paste the primary Cookie, headers, JSON, or cURL first. Extra CDK recharge credentials can be configured in account detail.",
+                    "CDK 站点：先粘贴主站 Cookie、请求头、JSON 或 cURL 完成开户，保存后可在账户详情补充 CDK 兑换凭据。",
+                )
+                .to_owned()
+            }
+        }
+        _ => text(
+            cx,
+            "Sign in with your browser, then paste a Cookie string, HTTP headers, JSON, cURL snippet, or Bearer JWT above. CCR never reads browser cookies.",
+            "在浏览器中登录后，将 Cookie 串、请求头、JSON、cURL 片段或 Bearer JWT 粘贴到上方。CCR 不会读取浏览器 Cookie。",
+        )
+        .to_owned(),
+    };
+    if guide.has_github_oauth || guide.has_linuxdo_oauth {
+        copy.push(' ');
+        copy.push_str(text(
+            cx,
+            "Browser OAuth sign-in is supported on this site.",
+            "该站点支持通过浏览器 OAuth 登录。",
+        ));
+    }
+    if guide.requires_waf_bypass {
+        copy.push(' ');
+        if !guide.waf_cookie_names.is_empty() {
+            let names = guide.waf_cookie_names.join(", ");
+            if is_chinese(cx) {
+                copy.push_str(&format!("需 WAF 验证 Cookie：{names}。"));
+            } else {
+                copy.push_str(&format!("Requires WAF cookies: {names}."));
+            }
+        } else {
+            copy.push_str(text(
+                cx,
+                "WAF verification cookies may be required.",
+                "可能需要附带 WAF 验证 Cookie。",
+            ));
+        }
+    }
+    if guide.requires_cf_clearance {
+        copy.push(' ');
+        copy.push_str(text(
+            cx,
+            "Cloudflare cf_clearance is required; complete verification in your browser first if challenged.",
+            "需 Cloudflare cf_clearance 验证 Cookie；若遇拦截请先在浏览器完成人工验证。",
+        ));
+    }
+    copy
+}
+
 /// 判断目录或地址是否属于 Sub2API 协议方言（不修改 `EnrollmentTarget` 既有签名）。
 pub(super) fn is_sub2api_target(
     data: Option<&crate::runtime::checkin::CheckinData>,
@@ -173,9 +402,21 @@ impl CheckinView {
         if token != editor.token {
             editor.token = token;
             editor.credentials.advanced = false;
+            editor.auto_filled_api_user = None;
             for field in &mut editor.fields[1..=3] {
                 *field = cx.new(|cx| InputState::new(window, cx).masked(true));
             }
+            let site_for_sub2api = match &editor.kind {
+                EditorKind::AddAccount(site, _) => Some(site.clone()),
+                _ => None,
+            };
+            let sub2api = site_for_sub2api
+                .as_ref()
+                .is_some_and(|site| is_sub2api_target(self.data(), site));
+            if let Some(editor) = self.editor.as_mut() {
+                editor.sync_placeholders(sub2api, window, cx);
+            }
+            self.attach_editor_subscriptions(window, cx);
         }
         self.enrollment_step(Step::Credentials, window, cx);
     }
@@ -610,14 +851,21 @@ impl CheckinView {
                                 if current != &choice {
                                     *current = choice.clone();
                                     // 换站时重建凭据输入框，撤销也不能恢复原站凭据。
+                                    editor.auto_filled_api_user = None;
                                     for field in &mut editor.fields[1..=3] {
                                         *field =
                                             cx.new(|cx| InputState::new(window, cx).masked(true));
                                     }
-                                }
-                                if !token_choice(&choice) {
-                                    editor.token = false;
-                                    editor.credentials.advanced = false;
+                                    if !token_choice(&choice) {
+                                        editor.token = false;
+                                        editor.credentials.advanced = false;
+                                    }
+                                    this.attach_editor_subscriptions(window, cx);
+                                } else if !token_choice(&choice) {
+                                    if let Some(editor) = &mut this.editor {
+                                        editor.token = false;
+                                        editor.credentials.advanced = false;
+                                    }
                                 }
                             }
                             this.enrollment_step(auth_step(&choice), window, cx);
@@ -847,32 +1095,21 @@ impl CheckinView {
         locked: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let oauth = self
-            .data()
-            .and_then(|d| d.providers.iter().find(|p| p.id == target.id))
-            .and_then(|p| p.builtin_id.as_deref())
-            .and_then(ccr_checkin::builtin_providers::get_builtin_provider_by_id)
-            .and_then(|p| p.oauth_config);
-        let has_github = oauth
-            .as_ref()
-            .is_some_and(|o| o.github_client_id.as_deref().is_some_and(|s| !s.is_empty()));
-        let has_linuxdo = oauth.as_ref().is_some_and(|o| {
-            o.linuxdo_client_id
-                .as_deref()
-                .is_some_and(|s| !s.is_empty())
-        });
+        let guide = SiteGuideInfo::resolve(self.data(), target);
+        let dialect = guide.effective_dialect(sub2api);
         let layers = theme::layers(cx);
         let open_target = target.clone();
-        let guide_text = if sub2api {
-            super::credentials::sub2api_guide_copy(cx)
-        } else {
-            text(
-                cx,
-                "Sign in with your browser (site OAuth works too), then paste the Cookie string or JSON above. CCR never reads browser cookies.",
-                "在浏览器中登录（可用站点自带 OAuth），再把 Cookie 串或 JSON 粘贴到上方。CCR 不会读取浏览器 Cookie。",
-            )
-        };
-        // 两行结构：说明独占整行并可换行；协议/OAuth 标签与按钮另起一行，按钮不再压住文字。
+        let guide_text: SharedString =
+            build_browser_guide_copy(guide, sub2api, token_choice(target), cx).into();
+        let dialect_tag = dialect_badge_label(dialect, cx);
+        let login_hint = guide.login_path.map(|path| {
+            if is_chinese(cx) {
+                format!("登录路径：{path}")
+            } else {
+                format!("Login: {path}")
+            }
+        });
+        // 两行结构：说明独占整行并可换行；协议/OAuth/WAF/CF 标签与按钮另起一行，按钮不再压住文字。
         div()
             .id("enroll-browser-guide")
             .test_support()
@@ -892,7 +1129,7 @@ impl CheckinView {
                     .id("enroll-browser-guide-text")
                     .test_support()
                     .role(gpui_kit::Role::Label)
-                    .aria_label(guide_text)
+                    .aria_label(guide_text.clone())
                     .w_full()
                     .min_w_0()
                     .text_size(theme::text_size(theme::META_SIZE))
@@ -914,32 +1151,57 @@ impl CheckinView {
                             .flex_wrap()
                             .items_center()
                             .gap(px(4.))
-                            .when(sub2api, |d| {
+                            .when_some(dialect_tag, |d, label| {
+                                let badge_id = if sub2api {
+                                    "enroll-sub2api-badge"
+                                } else {
+                                    "enroll-dialect-badge"
+                                };
+                                let tone = if dialect == ccr_checkin::builtin_providers::SELF_AUTO {
+                                    Tone::Warning
+                                } else {
+                                    Tone::Info
+                                };
+                                d.child(badge::tag(badge_id, label, tone, cx).test_support())
+                            })
+                            .when(guide.has_github_oauth, |d| {
+                                d.child(
+                                    badge::tag("enroll-oauth-github", "GitHub", Tone::Neutral, cx)
+                                        .test_support(),
+                                )
+                            })
+                            .when(guide.has_linuxdo_oauth, |d| {
                                 d.child(
                                     badge::tag(
-                                        "enroll-sub2api-badge",
-                                        text(cx, "Sub2API · Bearer JWT", "Sub2API · Bearer JWT"),
-                                        Tone::Info,
+                                        "enroll-oauth-linuxdo",
+                                        "LinuxDO",
+                                        Tone::Neutral,
                                         cx,
                                     )
                                     .test_support(),
                                 )
                             })
-                            .when(has_github, |d| {
-                                d.child(badge::tag(
-                                    "enroll-oauth-github",
-                                    "GitHub",
-                                    Tone::Neutral,
-                                    cx,
-                                ))
+                            .when(guide.requires_waf_bypass, |d| {
+                                d.child(
+                                    badge::tag("enroll-waf-badge", "WAF", Tone::Warning, cx)
+                                        .test_support(),
+                                )
                             })
-                            .when(has_linuxdo, |d| {
-                                d.child(badge::tag(
-                                    "enroll-oauth-linuxdo",
-                                    "LinuxDO",
-                                    Tone::Neutral,
-                                    cx,
-                                ))
+                            .when(guide.requires_cf_clearance, |d| {
+                                d.child(
+                                    badge::tag("enroll-cf-badge", "Cloudflare", Tone::Warning, cx)
+                                        .test_support(),
+                                )
+                            })
+                            .when_some(login_hint, |d, hint| {
+                                d.child(
+                                    div()
+                                        .id("enroll-login-path")
+                                        .test_support()
+                                        .text_size(theme::text_size(theme::META_SIZE - 1.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(hint),
+                                )
                             }),
                     )
                     .child(
@@ -966,18 +1228,36 @@ impl CheckinView {
         locked: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        let guide = SiteGuideInfo::resolve(self.data(), target);
         let layers = theme::layers(cx);
         let open_target = target.clone();
-        let guide_text = if sub2api {
-            super::credentials::sub2api_guide_copy(cx)
+        let guide_text: SharedString = if sub2api {
+            super::credentials::sub2api_guide_copy(cx).to_owned().into()
         } else {
-            text(
+            let mut copy = text(
                 cx,
                 "Create a personal access token in your account settings with profile:read, wallet:read and wallet:write scopes, then paste it above.",
                 "在站点个人设置中创建用户访问令牌，勾选 profile:read、wallet:read 与 wallet:write 权限后粘贴到上方。",
             )
+            .to_owned();
+            if guide.requires_cf_clearance {
+                copy.push(' ');
+                copy.push_str(text(
+                    cx,
+                    "If the site challenges requests with Cloudflare, complete verification in your browser first.",
+                    "若站点启用 Cloudflare 验证，请先在浏览器完成人工验证。",
+                ));
+            }
+            copy.into()
         };
-        // 与 Cookie 引导一致的两行结构：说明独占整行，打开站点按钮单独一行靠右。
+        let login_hint = guide.login_path.map(|path| {
+            if is_chinese(cx) {
+                format!("登录路径：{path}")
+            } else {
+                format!("Login: {path}")
+            }
+        });
+        // 与 Cookie 引导一致的两行结构：说明独占整行，标签与打开登录页按钮单独一行靠右。
         div()
             .id("enroll-token-guide")
             .test_support()
@@ -997,7 +1277,7 @@ impl CheckinView {
                     .id("enroll-token-guide-text")
                     .test_support()
                     .role(gpui_kit::Role::Label)
-                    .aria_label(guide_text)
+                    .aria_label(guide_text.clone())
                     .w_full()
                     .min_w_0()
                     .text_size(theme::text_size(theme::META_SIZE))
@@ -1005,18 +1285,73 @@ impl CheckinView {
                     .child(guide_text),
             )
             .child(
-                div().w_full().flex().justify_end().child(
-                    div().flex_none().child(surface::outlined_button(
-                        Button::new("enroll-open-site")
-                            .label(text(cx, "Open site", "打开站点"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_site_in_browser(open_target.clone(), cx);
-                            })),
-                        locked || !target.available() || !target.enabled,
-                        false,
-                        cx,
-                    )),
-                ),
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .when_some(
+                                dialect_badge_label(guide.effective_dialect(sub2api), cx),
+                                |d, label| {
+                                    d.child(
+                                        badge::tag(
+                                            if sub2api {
+                                                "enroll-sub2api-badge"
+                                            } else {
+                                                "enroll-dialect-badge"
+                                            },
+                                            label,
+                                            Tone::Info,
+                                            cx,
+                                        )
+                                        .test_support(),
+                                    )
+                                },
+                            )
+                            .when(guide.requires_waf_bypass, |d| {
+                                d.child(
+                                    badge::tag("enroll-waf-badge", "WAF", Tone::Warning, cx)
+                                        .test_support(),
+                                )
+                            })
+                            .when(guide.requires_cf_clearance, |d| {
+                                d.child(
+                                    badge::tag("enroll-cf-badge", "Cloudflare", Tone::Warning, cx)
+                                        .test_support(),
+                                )
+                            })
+                            .when_some(login_hint, |d, hint| {
+                                d.child(
+                                    div()
+                                        .id("enroll-login-path")
+                                        .test_support()
+                                        .text_size(theme::text_size(theme::META_SIZE - 1.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(hint),
+                                )
+                            }),
+                    )
+                    .child(
+                        div().flex_none().child(surface::outlined_button(
+                            Button::new("enroll-open-site")
+                                .label(text(cx, "Open login page", "打开登录页"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_site_in_browser(open_target.clone(), cx);
+                                })),
+                            locked || !target.available() || !target.enabled,
+                            false,
+                            cx,
+                        )),
+                    ),
             )
             .into_any_element()
     }
@@ -1237,41 +1572,200 @@ pub(super) fn failure_message(
     }
 }
 
-pub(super) fn step_indicator(step: &Step, target: &EnrollmentTarget, cx: &App) -> gpui_kit::Div {
-    let current = match step {
-        Step::Site => 0usize,
-        Step::Method => 1,
-        Step::Credentials | Step::Failed(_) | Step::Testing { .. } => 2,
-        Step::Review(_) | Step::Saving(_) => 3,
-    };
-    let skipped_to_cookie = !token_choice(target) && !matches!(step, Step::Site);
-    let method_label = if skipped_to_cookie {
-        (
-            "enroll-step-method",
-            "2. Auth (Cookie)",
-            "2. 认证（Cookie）",
-        )
-    } else {
-        ("enroll-step-method", "2. Auth", "2. 认证方式")
-    };
-    let mut row = div().flex().flex_wrap().items_center().gap(px(6.));
-    for (idx, (id, en, zh)) in [
-        ("enroll-step-site", "1. Provider", "1. 选择站点"),
-        method_label,
-        ("enroll-step-credentials", "3. Credentials", "3. 填写凭据"),
-        ("enroll-step-review", "4. Review", "4. 核对保存"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let tone = if idx < current {
-            Tone::Success
-        } else if idx == current {
-            Tone::Info
-        } else {
-            Tone::Neutral
+impl CheckinView {
+    #[inline(never)]
+    pub(super) fn enrollment_step_indicator(
+        &self,
+        step: &Step,
+        target: &EnrollmentTarget,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        use gpui_kit::component::{Icon, IconName};
+        let current = match step {
+            Step::Site => 0usize,
+            Step::Method => 1,
+            Step::Credentials | Step::Failed(_) | Step::Testing { .. } => 2,
+            Step::Review(_) | Step::Saving(_) => 3,
         };
-        row = row.child(badge::tag(id, text(cx, en, zh), tone, cx).test_support());
+        let skipped_to_cookie = !token_choice(target) && !matches!(step, Step::Site);
+        let can_jump =
+            !locked && !self.operation.foreground_busy() && !matches!(step, Step::Saving(_));
+        let layers = theme::layers(cx);
+        let success = theme::tone_colors(Tone::Success, cx.theme().mode);
+        let method_label = if skipped_to_cookie {
+            (
+                "enroll-step-method",
+                "2. Auth (Cookie)",
+                "2. 认证（Cookie）",
+            )
+        } else {
+            ("enroll-step-method", "2. Auth", "2. 认证")
+        };
+        let steps = [
+            ("enroll-step-site", "1. Provider", "1. 站点"),
+            method_label,
+            ("enroll-step-credentials", "3. Credentials", "3. 凭据"),
+            ("enroll-step-review", "4. Review", "4. 核对"),
+        ];
+        let mut row = div()
+            .id("enroll-stepper")
+            .test_support()
+            .role(gpui_kit::Role::Group)
+            .aria_label(text(cx, "Account setup progress", "账户开户进度"))
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.));
+        for (idx, (id, en, zh)) in steps.into_iter().enumerate() {
+            let completed = idx < current;
+            let active = idx == current;
+            let label = text(cx, en, zh);
+            let short_label = label.split_once(". ").map_or(label, |(_, rest)| rest);
+            let state_text = if completed {
+                text(cx, "Completed", "已完成")
+            } else if active {
+                text(cx, "Current", "当前")
+            } else {
+                text(cx, "Upcoming", "待完成")
+            };
+            let dest = match idx {
+                0 if completed => Some(0u8),
+                1 if completed && token_choice(target) => Some(1),
+                2 if completed => Some(2),
+                _ => None,
+            };
+            let clickable = can_jump && dest.is_some();
+            let circle = if completed {
+                div()
+                    .flex_shrink_0()
+                    .size(px(20.))
+                    .rounded(px(theme::PILL_RADIUS))
+                    .bg(success.fill)
+                    .border_1()
+                    .border_color(success.edge)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::Check)
+                            .size(px(12.))
+                            .text_color(success.ink),
+                    )
+            } else if active {
+                div()
+                    .flex_shrink_0()
+                    .size(px(20.))
+                    .rounded(px(theme::PILL_RADIUS))
+                    .bg(cx.theme().primary)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(theme::text_size(theme::META_SIZE - 1.))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().primary_foreground)
+                    .child((idx + 1).to_string())
+            } else {
+                div()
+                    .flex_shrink_0()
+                    .size(px(20.))
+                    .rounded(px(theme::PILL_RADIUS))
+                    .bg(layers.well.color())
+                    .border_1()
+                    .border_color(layers.divider.color())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(theme::text_size(theme::META_SIZE - 1.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child((idx + 1).to_string())
+            };
+            let label_color = if active {
+                cx.theme().foreground
+            } else if completed {
+                success.ink
+            } else {
+                cx.theme().muted_foreground
+            };
+            let mut node = div()
+                .id(id)
+                .test_support()
+                .flex_shrink_0()
+                .rounded(px(theme::INPUT_RADIUS))
+                .border_2()
+                .border_color(gpui_kit::transparent_black())
+                .px(px(4.))
+                .py(px(2.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .aria_label(format!("{label} · {state_text}"))
+                .child(circle)
+                .child(
+                    div()
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .font_weight(if active {
+                            gpui_kit::FontWeight::SEMIBOLD
+                        } else {
+                            gpui_kit::FontWeight::NORMAL
+                        })
+                        .text_color(label_color)
+                        .child(short_label),
+                );
+            if clickable && let Some(dest_click) = dest {
+                let hover_bg = layers.hover.color();
+                let focus_ring = cx.theme().ring;
+                node = node
+                    .role(gpui_kit::Role::Button)
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover_bg))
+                    .focus_visible(move |style| style.border_color(focus_ring))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let next = match dest_click {
+                            0 => Step::Site,
+                            1 => Step::Method,
+                            _ => Step::Credentials,
+                        };
+                        this.enrollment_step(next, window, cx);
+                    }))
+                    .on_key_down(cx.listener(
+                        move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                let next = match dest_click {
+                                    0 => Step::Site,
+                                    1 => Step::Method,
+                                    _ => Step::Credentials,
+                                };
+                                this.enrollment_step(next, window, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ));
+            } else {
+                node = node.role(gpui_kit::Role::Label);
+            }
+            row = row.child(node);
+            if idx + 1 < steps.len() {
+                let edge_color = if idx < current {
+                    success.edge
+                } else {
+                    layers.divider.color()
+                };
+                row = row.child(
+                    div()
+                        .id(format!("enroll-connector-{idx}"))
+                        .test_support()
+                        .flex_1()
+                        .min_w(px(8.))
+                        .h(px(2.))
+                        .rounded(px(1.))
+                        .bg(edge_color),
+                );
+            }
+        }
+        row.into_any_element()
     }
-    row
 }

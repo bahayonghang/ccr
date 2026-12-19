@@ -34,8 +34,37 @@ impl operations::Editor {
         })
     }
 
+    pub(super) fn smart_summary(
+        &self,
+        cx: &App,
+    ) -> Option<
+        Result<
+            ccr_checkin::credential_parse::SmartCredentialSummary,
+            ccr_checkin::credential_parse::CredentialParseError,
+        >,
+    > {
+        if self.token
+            || self.credentials.advanced
+            || matches!(self.kind, operations::EditorKind::Provider(_))
+        {
+            return None;
+        }
+        let value = self.fields[3].read(cx).value();
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(ccr_checkin::credential_parse::inspect_credentials_input(
+            trimmed, true,
+        ))
+    }
+
     pub(super) fn extracted_api_user(&self, cx: &App) -> Option<String> {
-        if self.token || self.credentials.advanced || !self.fields[2].read(cx).value().is_empty() {
+        if self.token || self.credentials.advanced {
+            return None;
+        }
+        let entered = self.fields[2].read(cx).value();
+        if !entered.is_empty() && self.auto_filled_api_user.as_deref() != Some(entered.as_str()) {
             return None;
         }
         let value = self.fields[3].read(cx).value();
@@ -110,6 +139,8 @@ impl operations::Editor {
         }
         if matches!(self.kind, operations::EditorKind::Account(_))
             && cookies.get("session").and_then(serde_json::Value::as_str) == Some(value.as_str())
+            && self.credentials.initial_cookies.as_ref()
+                == Some(&content_version_token(original.as_bytes()))
         {
             return Ok(None);
         }
@@ -125,21 +156,91 @@ impl operations::Editor {
 }
 
 impl CheckinView {
+    pub(super) fn sync_smart_api_user(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        if editor.token
+            || editor.credentials.advanced
+            || editor.credentials_locked()
+            || matches!(editor.kind, operations::EditorKind::Provider(_))
+        {
+            return;
+        }
+        let current = editor.fields[2].read(cx).value().to_string();
+        let is_auto = editor.auto_filled_api_user.as_deref() == Some(current.as_str());
+        if !current.is_empty() && !is_auto {
+            editor.auto_filled_api_user = None;
+            return;
+        }
+        let extracted = {
+            let value = editor.fields[3].read(cx).value();
+            let trimmed = value.trim();
+            if ccr_checkin::credential_parse::looks_like_structured_credentials(trimmed) {
+                ccr_checkin::credential_parse::parse_credentials_input(trimmed, false)
+                    .ok()
+                    .and_then(|parsed| parsed.api_user)
+            } else {
+                None
+            }
+        };
+        if let Some(api_user) = extracted {
+            if current != api_user {
+                editor.fields[2].update(cx, |state, cx| {
+                    state.set_value(api_user.clone(), window, cx)
+                });
+            }
+            editor.auto_filled_api_user = Some(api_user);
+        } else if is_auto {
+            editor.fields[2].update(cx, |state, cx| state.set_value("", window, cx));
+            editor.auto_filled_api_user = None;
+        }
+    }
+
     pub(super) fn advanced_cookies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &mut self.editor else {
             return;
         };
-        if self.operation.busy
-            || editor.credentials_locked()
-            || editor.credentials.loading
-            || editor.credentials.advanced
-        {
+        if self.operation.busy || editor.credentials_locked() || editor.credentials.loading {
+            return;
+        }
+        if editor.credentials.advanced {
+            let raw = editor.fields[1].read(cx).value();
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                editor.credentials.advanced = false;
+                cx.notify();
+                return;
+            }
+            match serde_json::from_str::<serde_json::Value>(trimmed)
+                .ok()
+                .and_then(|value| value.as_object().cloned())
+            {
+                Some(map) => {
+                    let session = map
+                        .get("session")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    editor.fields[3].update(cx, |state, cx| state.set_value(session, window, cx));
+                    editor.credentials.advanced = false;
+                }
+                None => {
+                    let mut state = (*self.operation).clone();
+                    state.result = Some(Err(OperationError::Invalid));
+                    self.operation = Arc::new(state);
+                }
+            }
+            cx.notify();
             return;
         }
         match editor.cookie_patch(cx) {
             Ok(cookies) => {
                 if let Some(api_user) = editor.extracted_api_user(cx) {
-                    editor.fields[2].update(cx, |state, cx| state.set_value(api_user, window, cx));
+                    editor.fields[2].update(cx, |state, cx| {
+                        state.set_value(api_user.clone(), window, cx)
+                    });
+                    editor.auto_filled_api_user = Some(api_user);
                 }
                 if let Some(cookies) = cookies {
                     editor.fields[1].update(cx, |state, cx| {
