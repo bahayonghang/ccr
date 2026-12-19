@@ -1795,3 +1795,6 @@ fn catalog_probe_shows_four_states_supports_single_probe_and_cancel(cx: &mut Tes
     server.assert_get_only_and_no_credentials();
     owner.shutdown();
 }
+
+#[path = "profile_draft_tests.rs"]
+mod profile_draft_tests;

@@ -439,7 +439,7 @@ impl Directory {
         }
     }
 
-    fn catalog_items(&self) -> &[MergedCatalogItem] {
+    pub(super) fn catalog_items(&self) -> &[MergedCatalogItem] {
         if self.sources_controller.is_some() {
             &self.merged_items
         } else {

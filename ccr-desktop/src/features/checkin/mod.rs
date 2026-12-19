@@ -138,6 +138,174 @@ pub struct CheckinView {
     extended: Option<extended::ExtendedUi>,
 }
 
+pub(super) const PROFILE_DRAFT_PLATFORMS: [(Platform, &str); 2] =
+    [(Platform::Claude, "claude"), (Platform::Codex, "codex")];
+
+/// Non-sensitive handoff payload from a check-in catalog entry or configured provider
+/// into a coding platform's unsaved profile draft.
+///
+/// Strictly omits cookies, access tokens, `api_user`, Authorization headers, and any
+/// check-in credentials.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlatformProfileDraft {
+    pub platform: Platform,
+    pub suggested_name: String,
+    pub base_url: String,
+    pub source_provider_name: String,
+}
+
+impl gpui_kit::EventEmitter<PlatformProfileDraft> for CheckinView {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PlatformDraftAvailability {
+    Ready(PlatformProfileDraft),
+    Blocked {
+        platform: Platform,
+        key: &'static str,
+        reason_en: &'static str,
+        reason_zh: &'static str,
+    },
+}
+
+pub(super) fn platform_key(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Claude => "claude",
+        Platform::Codex => "codex",
+        _ => "other",
+    }
+}
+
+pub(super) fn platform_draft_action_label(platform: Platform, cx: &App) -> &'static str {
+    match platform {
+        Platform::Claude => text(
+            cx,
+            "Bring into Claude Code profile",
+            "带入 Claude Code 配置方案",
+        ),
+        Platform::Codex => text(cx, "Bring into Codex profile", "带入 Codex 配置方案"),
+        _ => text(cx, "Bring into profile", "带入配置方案"),
+    }
+}
+
+/// Strictly validate and normalize a declared platform endpoint URL.
+///
+/// Accepts canonical HTTPS URLs without userinfo, query strings, fragments,
+/// backslashes, whitespace, or control characters, trimming only a trailing `/`.
+pub(super) fn validate_platform_base_url(
+    raw: &str,
+) -> Result<String, (&'static str, &'static str)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err((
+            "Platform endpoint URL is missing.",
+            "未声明有效的平台接口地址。",
+        ));
+    }
+    if trimmed.contains('\\') || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err((
+            "Invalid endpoint URL: contains whitespace, backslash, or control characters.",
+            "接口地址非法：包含空白、反斜杠或控制字符。",
+        ));
+    }
+    if trimmed.contains(['?', '#']) {
+        return Err((
+            "Invalid endpoint URL: query parameters and fragments are not allowed.",
+            "接口地址非法：不允许包含查询参数或片段。",
+        ));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| ("Invalid endpoint URL format.", "接口地址格式非法。"))?;
+    if parsed.scheme() != "https" {
+        return Err((
+            "Endpoint URL must use HTTPS.",
+            "接口地址必须使用 HTTPS 协议。",
+        ));
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err((
+            "Invalid endpoint URL: userinfo, query, and fragment are not allowed.",
+            "接口地址非法：不允许包含 userinfo、query 或 fragment。",
+        ));
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err((
+            "Invalid endpoint URL: missing hostname.",
+            "接口地址非法：缺少主机名。",
+        ));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+/// Build strictly non-sensitive draft availability descriptors for Claude Code and Codex
+/// from a catalog entry's `platforms` declarations.
+pub(super) fn collect_platform_drafts(
+    entry: Option<&ccr_checkin::builtin_providers::CatalogProviderEntry>,
+    source_provider_name: &str,
+    provider_available: bool,
+) -> Vec<PlatformDraftAvailability> {
+    let Some(entry) = entry else {
+        return Vec::new();
+    };
+    let Some(platforms) = entry.platforms.as_ref().and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (platform, key) in PROFILE_DRAFT_PLATFORMS {
+        if !platforms.contains_key(key) {
+            continue;
+        }
+        if !provider_available {
+            out.push(PlatformDraftAvailability::Blocked {
+                platform,
+                key,
+                reason_en: "Review provider address or protocol before creating a profile draft.",
+                reason_zh: "请先核对提供商地址或协议，再带入配置方案草稿。",
+            });
+            continue;
+        }
+        let Some(raw_url) = entry.platform_base_url(key) else {
+            out.push(PlatformDraftAvailability::Blocked {
+                platform,
+                key,
+                reason_en: "Platform endpoint URL is missing.",
+                reason_zh: "未声明有效的平台接口地址。",
+            });
+            continue;
+        };
+        match validate_platform_base_url(&raw_url) {
+            Ok(base_url) => {
+                let safe_source = ccr_checkin::services::checkin_service::redact_provider_feedback(
+                    source_provider_name.trim(),
+                );
+                let suggested_name = if safe_source.is_empty() {
+                    entry.id.clone()
+                } else {
+                    safe_source.clone()
+                };
+                out.push(PlatformDraftAvailability::Ready(PlatformProfileDraft {
+                    platform,
+                    suggested_name,
+                    base_url,
+                    source_provider_name: safe_source,
+                }));
+            }
+            Err((reason_en, reason_zh)) => {
+                out.push(PlatformDraftAvailability::Blocked {
+                    platform,
+                    key,
+                    reason_en,
+                    reason_zh,
+                });
+            }
+        }
+    }
+    out
+}
+
 fn search_placeholder(cx: &App) -> &'static str {
     text(cx, "Search accounts or providers", "搜索账户或提供商")
 }
@@ -208,6 +376,15 @@ impl CheckinView {
             admission_error: None,
             focus: cx.focus_handle().tab_stop(false),
         }
+    }
+
+    pub(super) fn emit_profile_draft(
+        &mut self,
+        draft: PlatformProfileDraft,
+        cx: &mut Context<Self>,
+    ) {
+        // 不提前关闭抽屉：若目标/当前页存在脏草稿且用户取消离开，签到页保持原状。
+        cx.emit(draft);
     }
 
     pub fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {

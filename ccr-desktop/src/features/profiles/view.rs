@@ -35,6 +35,7 @@ impl Render for ProfileTools {
             self.revision.clear();
             self.pending_content = None;
             self.advanced = false;
+            self.prefilled_draft = None;
             for input in [
                 &self.name,
                 &self.description,
@@ -327,7 +328,38 @@ impl Render for ProfileTools {
             root = root.child(bar);
         }
         if self.mode != Mode::Closed {
-            root=root.flex_1().child(div().flex_shrink_0().flex().items_center().gap(px(8.)).child(semantics::ghost_button(Button::new("profile-editor-cancel").label(text(cx,"Cancel / back","取消/返回")).ghost().on_click(cx.listener(|this,_,window,cx|this.request_close(window,cx))),self.busy || self.confirmation.is_some(),self.busy,cx)).child(div().child(text(cx,"Draft keeps its original catalog revision. Untouched fields and credentials are retained.","草稿绑定原始版本，未修改字段和凭据保留。"))));
+            let header_note = if self.prefilled_draft.is_some() {
+                text(
+                    cx,
+                    "Unsaved new profile draft. Nothing is written until you click Save.",
+                    "未保存的新建方案草稿。点击保存前不会写入磁盘。",
+                )
+            } else {
+                text(
+                    cx,
+                    "Draft keeps its original catalog revision. Untouched fields and credentials are retained.",
+                    "草稿绑定原始版本，未修改字段和凭据保留。",
+                )
+            };
+            root = root.flex_1().child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(semantics::ghost_button(
+                        Button::new("profile-editor-cancel")
+                            .label(text(cx, "Cancel / back", "取消/返回"))
+                            .ghost()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.request_close(window, cx)),
+                            ),
+                        self.busy || self.confirmation.is_some(),
+                        self.busy,
+                        cx,
+                    ))
+                    .child(div().child(header_note)),
+            );
             if self.mode != Mode::Output {
                 root = root.child(semantics::button(
                     Button::new("profile-save")
@@ -477,6 +509,74 @@ impl Render for ProfileTools {
                     ));
                 }
             }
+            if self.mode == Mode::Edit
+                && let Some(draft) = &self.prefilled_draft
+            {
+                let layers = theme::layers(cx);
+                let title = if crate::locales::is_chinese(cx) {
+                    format!(
+                        "未保存配置方案草稿 · 来源：{} · 当前执行环境：{}",
+                        draft.source_provider_name, draft.environment_label
+                    )
+                } else {
+                    format!(
+                        "Unsaved profile draft · Source: {} · Active environment: {}",
+                        draft.source_provider_name, draft.environment_label
+                    )
+                };
+                let note = text(
+                    cx,
+                    "Only name and base URL are prefilled. No check-in credentials are carried. Enter your key and click Save — nothing is written to disk until you save.",
+                    "仅预填名称与接口地址，绝不携带签到凭据。请补填密钥并点击保存，未保存前不会修改磁盘或现有方案。",
+                );
+                fields = fields.child(
+                    div()
+                        .id("profile-prefilled-draft-banner")
+                        .test_support()
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(format!("{title} · {note}"))
+                        .p(px(12.))
+                        .rounded(px(theme::PANEL_RADIUS))
+                        .bg(layers.well.color())
+                        .border_1()
+                        .border_color(layers.divider.color())
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .id("profile-prefilled-draft-env")
+                                .test_support()
+                                .role(gpui_kit::Role::Label)
+                                .aria_label(draft.environment_label.clone())
+                                .text_size(theme::text_size(theme::META_SIZE))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "{} · {}",
+                                    text(cx, "Active environment", "当前执行环境"),
+                                    draft.environment_label
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::text_size(theme::META_SIZE))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(note),
+                        )
+                        .child(
+                            div()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_size(theme::text_size(theme::META_SIZE))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(draft.base_url.clone()),
+                        ),
+                );
+            }
             if matches!(self.mode, Mode::Edit | Mode::Duplicate | Mode::Restore) {
                 fields = fields.child(text(cx, "Name / target", "名称/目标")).child(
                     Input::new(&self.name)
@@ -507,23 +607,40 @@ impl Render for ProfileTools {
                         .as_ref()
                         .is_some_and(|row| row.provider_type.as_deref() == Some("official"));
                 if !official {
+                    let is_prefilled = self.prefilled_draft.is_some();
                     fields = fields
-                        .child(text(
-                            cx,
-                            "Replace credential (blank keeps existing)",
-                            "替换凭据（留空保留现有值）",
-                        ))
+                        .child(if is_prefilled {
+                            text(
+                                cx,
+                                "Credential (not prefilled — enter manually)",
+                                "凭据（未预填，请手动输入）",
+                            )
+                        } else {
+                            text(
+                                cx,
+                                "Replace credential (blank keeps existing)",
+                                "替换凭据（留空保留现有值）",
+                            )
+                        })
                         .child(
                             Input::new(&self.credential)
                                 .disabled(self.busy || self.confirmation.is_some())
                                 .id("profile-credential")
                                 .aria_label(text(cx, "Replacement credential", "替换凭据")),
                         )
-                        .child(text(
-                            cx,
-                            "Replacement base URL (blank keeps existing)",
-                            "替换端点（留空保留现有值）",
-                        ))
+                        .child(if is_prefilled {
+                            text(
+                                cx,
+                                "Base URL (prefilled from provider)",
+                                "接口地址（已从提供商预填）",
+                            )
+                        } else {
+                            text(
+                                cx,
+                                "Replacement base URL (blank keeps existing)",
+                                "替换端点（留空保留现有值）",
+                            )
+                        })
                         .child(
                             Input::new(&self.base_url)
                                 .id("profile-base-url")

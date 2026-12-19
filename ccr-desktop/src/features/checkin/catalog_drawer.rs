@@ -397,24 +397,47 @@ fn probe_section(
         .into_any_element()
 }
 
-/// SLOT(#386): 平台接入声明展示区；后续在此挂载「一键带入配置方案」按钮跳转目标平台草稿。
 #[inline(never)]
 fn platform_declarations_section(
     entry: Option<&CatalogProviderEntry>,
+    drafts: &[PlatformDraftAvailability],
     cx: &App,
-) -> Option<gpui_kit::AnyElement> {
-    let platforms = entry?.platforms.as_ref()?.as_object()?;
-    if platforms.is_empty() {
-        return None;
-    }
+) -> gpui_kit::AnyElement {
+    let mut section = section_box(text(cx, "Platform declarations", "平台接入声明"), cx)
+        .id("catalog-drawer-platforms")
+        .test_support();
+    let Some(platforms) = entry
+        .and_then(|e| e.platforms.as_ref())
+        .and_then(|v| v.as_object())
+        .filter(|map| !map.is_empty())
+    else {
+        return section
+            .child(
+                div()
+                    .id("catalog-drawer-platforms-empty")
+                    .test_support()
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text(
+                        cx,
+                        "No Claude Code or Codex endpoint is declared for this provider, so profile draft handoff is unavailable.",
+                        "该站点未声明 Claude Code 或 Codex 接口地址，暂不支持带入配置方案草稿。",
+                    )),
+            )
+            .into_any_element();
+    };
     let mut keys: Vec<&String> = platforms.keys().collect();
     keys.sort();
-    let mut rows = div().flex().flex_col().gap(px(6.));
+    let mut rows = div().flex().flex_col().gap(px(8.));
     for key in keys {
         let base_url = entry
             .and_then(|e| e.platform_base_url(key))
-            .unwrap_or_else(|| text(cx, "Default endpoint", "默认地址").to_owned());
-        rows = rows.child(
+            .unwrap_or_else(|| text(cx, "Endpoint missing", "未声明地址").to_owned());
+        let draft_state = drafts.iter().find(|state| match state {
+            PlatformDraftAvailability::Ready(d) => platform_key(d.platform) == key.as_str(),
+            PlatformDraftAvailability::Blocked { key: k, .. } => *k == key.as_str(),
+        });
+        let mut item_col = div().flex().flex_col().gap(px(4.)).child(
             div()
                 .flex()
                 .flex_wrap()
@@ -436,24 +459,88 @@ fn platform_declarations_section(
                         .child(base_url),
                 ),
         );
+        match draft_state {
+            Some(PlatformDraftAvailability::Ready(_)) => {
+                item_col = item_col.child(
+                    div()
+                        .id(format!("catalog-drawer-platform-status-{key}"))
+                        .test_support()
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(text(
+                            cx,
+                            "Ready for unsaved profile draft without credentials",
+                            "可带入未保存配置方案草稿，绝不携带签到凭据",
+                        ))
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text(
+                            cx,
+                            "Ready for unsaved profile draft (no credentials carried).",
+                            "可带入未保存配置方案草稿（不携带签到凭据）。",
+                        )),
+                );
+            }
+            Some(PlatformDraftAvailability::Blocked {
+                platform,
+                reason_en,
+                reason_zh,
+                ..
+            }) => {
+                let reason = text(cx, reason_en, reason_zh);
+                item_col = item_col
+                    .child(
+                        div()
+                            .id(format!("catalog-drawer-platform-blocked-tip-{key}"))
+                            .tooltip(flat_tooltip::flat(reason))
+                            .child(surface::outlined_button(
+                                Button::new(format!("catalog-drawer-platform-blocked-{key}"))
+                                    .label(platform_draft_action_label(*platform, cx)),
+                                true,
+                                false,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id(format!("catalog-drawer-platform-reason-{key}"))
+                            .test_support()
+                            .role(gpui_kit::Role::Status)
+                            .aria_label(reason)
+                            .text_size(theme::text_size(theme::META_SIZE))
+                            .text_color(theme::tone_colors(Tone::Warning, cx.theme().mode).ink)
+                            .child(reason),
+                    );
+            }
+            None => {}
+        }
+        rows = rows.child(item_col);
     }
-    Some(
-        section_box(text(cx, "Platform declarations", "平台接入声明"), cx)
-            .id("catalog-drawer-platforms")
-            .test_support()
-            .child(rows)
-            .child(
-                div()
-                    .text_size(theme::text_size(theme::META_SIZE))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text(
-                        cx,
-                        "Profile draft handoff is reserved for platform configuration flow.",
-                        "平台方案草稿交接槽位已预留，仅预填地址且绝不携带签到凭据。",
-                    )),
-            )
-            .into_any_element(),
-    )
+    section = section.child(rows);
+    let has_supported_key = drafts.iter().any(|state| {
+        matches!(
+            state,
+            PlatformDraftAvailability::Ready(_) | PlatformDraftAvailability::Blocked { .. }
+        )
+    });
+    section = section.child(
+        div()
+            .text_size(theme::text_size(theme::META_SIZE))
+            .text_color(cx.theme().muted_foreground)
+            .child(if has_supported_key {
+                text(
+                    cx,
+                    "Profile drafts prefill name and base URL only. No check-in credentials are carried.",
+                    "方案草稿仅预填名称与接口地址，绝不携带签到凭据。",
+                )
+            } else {
+                text(
+                    cx,
+                    "No Claude Code or Codex endpoint is declared for this provider.",
+                    "该站点未声明 Claude Code 或 Codex 接入地址。",
+                )
+            }),
+    );
+    section.into_any_element()
 }
 
 #[inline(never)]
@@ -768,6 +855,7 @@ impl CheckinView {
         let favorite = self.directory.is_favorite(&p.id);
         let width_f = f32::from(viewport_width).min(460.).max(320.);
         let entry = Some(&item.entry);
+        let platform_drafts = collect_platform_drafts(entry, &p.name, !review);
         let probe_result = self.catalog_probe_result(&p.id);
         let probing = self.catalog_is_probing();
         let probe_target = CatalogProbeTarget::from_catalog_entry(&item.entry);
@@ -957,20 +1045,45 @@ impl CheckinView {
                     .child(fav_btn)
                     .child(close_btn),
             );
-        let action_row = div()
+        let mut action_row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(8.))
-            .child(primary_action)
-            // SLOT(#386): 在此挂载「一键带入配置方案」按钮，读取 entry.platforms 并跳转平台方案草稿。
-            .child(badge::icon_tag(
-                "catalog-drawer-status",
-                status_icon,
-                status_text,
-                status_tone,
-                cx,
-            ));
+            .child(primary_action);
+        for state in &platform_drafts {
+            if let PlatformDraftAvailability::Ready(draft) = state {
+                let key = platform_key(draft.platform);
+                let payload = draft.clone();
+                action_row = action_row.child(
+                    div()
+                        .id(format!("catalog-drawer-draft-tip-{key}"))
+                        .tooltip(flat_tooltip::flat(text(
+                            cx,
+                            "Opens an unsaved profile draft with name and base URL only. No check-in credentials are carried.",
+                            "以未保存配置方案草稿打开名称与接口地址，绝不携带签到凭据。",
+                        )))
+                        .child(surface::outlined_button(
+                            Button::new(format!("catalog-drawer-draft-{key}"))
+                                .icon(IconName::ChevronRight)
+                                .label(platform_draft_action_label(draft.platform, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.emit_profile_draft(payload.clone(), cx);
+                                })),
+                            false,
+                            false,
+                            cx,
+                        )),
+                );
+            }
+        }
+        let action_row = action_row.child(badge::icon_tag(
+            "catalog-drawer-status",
+            status_icon,
+            status_text,
+            status_tone,
+            cx,
+        ));
         let scroll_body = div()
             .id("catalog-drawer-body")
             .flex_1()
@@ -991,7 +1104,7 @@ impl CheckinView {
                 cx,
             ))
             .child(capabilities_section(p, cx))
-            .children(platform_declarations_section(entry, cx));
+            .child(platform_declarations_section(entry, &platform_drafts, cx));
         let drawer = div()
             .id("catalog-drawer")
             .test_support()

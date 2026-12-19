@@ -9,7 +9,7 @@ use crate::runtime::checkin::protocol_probe::{
     DetectedPanel, ProbeFailure, ProtocolProbeReport, apply_probe_non_destructive,
     probe_provider_url_blocking,
 };
-use crate::shell::badge;
+use crate::shell::{badge, flat_tooltip};
 use crate::theme::Tone;
 use ccr_checkin::protocol::{Capability, ProviderTemplate};
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
@@ -1167,6 +1167,71 @@ impl CheckinView {
                     false,
                     cx,
                 ));
+            let catalog_entry = p.builtin_id.as_deref().and_then(|id| {
+                self.directory
+                    .catalog_items()
+                    .iter()
+                    .find(|item| item.provider.id == id)
+                    .map(|item| item.entry.clone())
+                    .or_else(|| {
+                        ccr_checkin::builtin_providers::get_catalog_entry_by_id(id).cloned()
+                    })
+            });
+            let platform_drafts =
+                collect_platform_drafts(catalog_entry.as_ref(), &p.name, p.target.available());
+            let mut primary_controls = primary_controls;
+            let mut blocked_notes = Vec::new();
+            for state in platform_drafts {
+                match state {
+                    PlatformDraftAvailability::Ready(draft) => {
+                        let key = platform_key(draft.platform);
+                        let label = platform_draft_action_label(draft.platform, cx);
+                        primary_controls = primary_controls.child(
+                            div()
+                                .id(format!("checkin-provider-draft-tip-{key}-{index}"))
+                                .tooltip(flat_tooltip::flat(text(
+                                    cx,
+                                    "Opens an unsaved profile draft with name and base URL only. No check-in credentials are carried.",
+                                    "以未保存配置方案草稿打开名称与接口地址，绝不携带签到凭据。",
+                                )))
+                                .child(surface::outlined_button(
+                                    Button::new(format!("checkin-provider-draft-{key}-{index}"))
+                                        .icon(IconName::ChevronRight)
+                                        .label(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.emit_profile_draft(draft.clone(), cx);
+                                        })),
+                                    locked,
+                                    false,
+                                    cx,
+                                )),
+                        );
+                    }
+                    PlatformDraftAvailability::Blocked {
+                        platform,
+                        key,
+                        reason_en,
+                        reason_zh,
+                    } => {
+                        let reason = text(cx, reason_en, reason_zh);
+                        primary_controls = primary_controls.child(
+                            div()
+                                .id(format!("checkin-provider-draft-blocked-tip-{key}-{index}"))
+                                .tooltip(flat_tooltip::flat(reason))
+                                .child(surface::outlined_button(
+                                    Button::new(format!(
+                                        "checkin-provider-draft-blocked-{key}-{index}"
+                                    ))
+                                    .label(platform_draft_action_label(platform, cx)),
+                                    true,
+                                    false,
+                                    cx,
+                                )),
+                        );
+                        blocked_notes.push((key, reason));
+                    }
+                }
+            }
             let delete_locked = locked || linked > 0;
             let delete_button = Button::new(("checkin-delete-provider", index))
                 .label(text(cx, "Delete provider", "删除提供商"))
@@ -1213,6 +1278,18 @@ impl CheckinView {
                     surface::outlined_button(delete_button, delete_locked, false, cx),
                 ));
             row = row.child(controls);
+            for (key, reason) in blocked_notes {
+                row = row.child(
+                    div()
+                        .id(format!("checkin-provider-draft-reason-{key}-{index}"))
+                        .test_support()
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(reason)
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .text_color(theme::tone_colors(Tone::Warning, cx.theme().mode).ink)
+                        .child(reason),
+                );
+            }
             if linked > 0 {
                 row = row.child(
                     div()

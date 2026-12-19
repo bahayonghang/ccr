@@ -68,6 +68,13 @@ struct Confirmation {
     return_focus: Option<FocusHandle>,
     subject: String,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PrefilledDraftNotice {
+    source_provider_name: String,
+    environment_label: String,
+    base_url: String,
+}
+
 pub struct ProfileTools {
     services: Services,
     platform: Platform,
@@ -109,6 +116,7 @@ pub struct ProfileTools {
     source_location: Option<String>,
     grok_recovery: Option<(String, String, bool)>,
     grok_force_delete: Option<String>,
+    prefilled_draft: Option<PrefilledDraftNotice>,
 }
 impl ProfileTools {
     fn save_output(&mut self, cx: &mut Context<Self>) {
@@ -194,7 +202,78 @@ impl ProfileTools {
             source_location: None,
             grok_recovery: None,
             grok_force_delete: None,
+            prefilled_draft: None,
         }
+    }
+    /// Open an unsaved new-profile draft prefilled solely with non-sensitive fields.
+    ///
+    /// Credential inputs remain strictly blank and nothing is written to disk until
+    /// the user explicitly saves.
+    pub fn open_prefilled_draft(
+        &mut self,
+        draft: crate::features::checkin::PlatformProfileDraft,
+        environment_label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.platform = draft.platform;
+        self.generic = false;
+        self.target = None;
+        self.original = None;
+        self.revision.clear();
+        self.mode = Mode::Edit;
+        self.advanced = false;
+        self.history_mode = false;
+        self.confirmation = None;
+        self.message = None;
+        self.failed = false;
+        self.draft_conflict = false;
+        self.grok_recovery = None;
+        self.grok_force_delete = None;
+        self.import_preview = None;
+        self.import_overwrite.clear();
+        self.pending_content = None;
+        self.source_location = None;
+        self.return_focus = window.focused(cx);
+        self.prefilled_draft = Some(PrefilledDraftNotice {
+            source_provider_name: draft.source_provider_name,
+            environment_label,
+            base_url: draft.base_url.clone(),
+        });
+        self.name.update(cx, |state, cx| {
+            state.set_value(draft.suggested_name, window, cx)
+        });
+        self.description
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.model
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        // 绝不携带任何签到凭据：密钥输入框严格留空。
+        self.credential
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.base_url
+            .update(cx, |state, cx| state.set_value(draft.base_url, window, cx));
+        self.auth_mode
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.content
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        window.focus(&self.credential.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+    #[cfg(test)]
+    pub(crate) fn draft_fields_for_test(&self, cx: &gpui_kit::App) -> (String, String, String) {
+        (
+            self.name.read(cx).value().to_string(),
+            self.base_url.read(cx).value().to_string(),
+            self.credential.read(cx).text().to_string(),
+        )
+    }
+    pub fn prefilled_draft_notice(&self) -> Option<(&str, &str)> {
+        self.prefilled_draft.as_ref().map(|d| {
+            (
+                d.source_provider_name.as_str(),
+                d.environment_label.as_str(),
+            )
+        })
     }
     pub fn busy(&self) -> bool {
         self.busy
@@ -340,6 +419,7 @@ impl ProfileTools {
         self.advanced = false;
         self.pending_content = None;
         self.source_location = None;
+        self.prefilled_draft = None;
         for input in [
             &self.name,
             &self.description,
