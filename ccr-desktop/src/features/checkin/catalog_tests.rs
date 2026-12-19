@@ -1033,3 +1033,753 @@ fn catalog_detail_drawer_shows_metadata_unchecked_probe_and_restores_focus_and_f
     .unwrap();
     owner.shutdown();
 }
+
+struct CapturedCatalogRequest {
+    method: String,
+    path: String,
+    headers: std::collections::HashMap<String, String>,
+}
+
+struct CatalogLoopbackServer {
+    base_url: String,
+    requests: Arc<std::sync::Mutex<Vec<CapturedCatalogRequest>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CatalogLoopbackServer {
+    fn spawn<F>(handler: F) -> Self
+    where
+        F: Fn(&str) -> (u16, &'static str, String) + Send + Sync + 'static,
+    {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::Ordering;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reqs_bg = Arc::clone(&requests);
+        let stop_bg = Arc::clone(&stop);
+        let handler = Arc::new(handler);
+
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_bg.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut socket) = stream else {
+                    continue;
+                };
+                let reqs = Arc::clone(&reqs_bg);
+                let handler = Arc::clone(&handler);
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = socket.read(&mut buf) else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let raw = String::from_utf8_lossy(&buf[..n]);
+                    let mut lines = raw.split("\r\n");
+                    let req_line = lines.next().unwrap_or_default();
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default().to_owned();
+                    let path = parts.next().unwrap_or_default().to_owned();
+                    let mut headers = std::collections::HashMap::new();
+                    for line in lines {
+                        if line.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = line.split_once(':') {
+                            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                        }
+                    }
+                    reqs.lock().unwrap().push(CapturedCatalogRequest {
+                        method,
+                        path: path.clone(),
+                        headers,
+                    });
+                    let (status, content_type, body) = handler(&path);
+                    let head = format!(
+                        "HTTP/1.1 {status} Status\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes());
+                    let _ = socket.write_all(body.as_bytes());
+                });
+            }
+        });
+
+        Self {
+            base_url: format!("http://{addr}"),
+            requests,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn hit_count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+
+    fn clear_requests(&self) {
+        self.requests.lock().unwrap().clear();
+    }
+
+    fn assert_get_only_and_no_credentials(&self) {
+        let reqs = self.requests.lock().unwrap();
+        for req in reqs.iter() {
+            assert_eq!(req.method, "GET", "non-GET request captured: {}", req.path);
+            assert!(
+                !req.headers.contains_key("cookie"),
+                "Cookie header leaked on {}",
+                req.path
+            );
+            assert!(
+                !req.headers.contains_key("authorization"),
+                "Authorization header leaked on {}",
+                req.path
+            );
+        }
+    }
+}
+
+impl Drop for CatalogLoopbackServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(self.base_url.trim_start_matches("http://"));
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn open_checkin_view_with_controller(
+    cx: &mut TestAppContext,
+    services: Services,
+    controller: crate::runtime::checkin::catalog_sources::CatalogSourcesController,
+    width: f32,
+    height: f32,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<CheckinView>) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::init(cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
+                    None,
+                    size(px(width), px(height)),
+                    cx,
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                cx.new(|cx| {
+                    let mut view = CheckinView::new(services, window, cx);
+                    view.set_catalog_sources_controller(controller, cx);
+                    view.refresh(cx);
+                    view
+                })
+            },
+        )
+        .unwrap()
+    })
+}
+
+fn catalog_provider_json(
+    id: &str,
+    name: &str,
+    desc: &str,
+    domain: &str,
+    base_url: &str,
+    status_path: &str,
+    maintenance_status: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "name": name,
+        "description": desc,
+        "domain": domain,
+        "icon": "🌐",
+        "bizCategory": "community",
+        "sourceRepo": "community/loopback-fixture",
+        "catalogUpdatedAt": "2026-12-19",
+        "maintenanceStatus": maintenance_status,
+        "checkin": {
+            "baseUrl": base_url,
+            "checkinPath": "/api/user/checkin",
+            "dialect": "newapi_v1",
+            "statusPath": status_path,
+            "balancePath": "/api/user/self",
+            "userInfoPath": "/api/user/self",
+            "authHeader": "Authorization",
+            "authPrefix": "Bearer",
+            "supportsCheckin": true,
+            "requiresWafBypass": false,
+            "requiresCfClearance": false,
+            "checkinBugged": false
+        }
+    })
+}
+
+#[gpui_kit::test]
+fn catalog_sync_manual_only_merges_layered_sources_and_preserves_cache_on_failure(
+    cx: &mut TestAppContext,
+) {
+    use crate::runtime::checkin::catalog_sources::CatalogSourcesController;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let sources_root = tempfile::tempdir().unwrap();
+    let db = configured(
+        root.path(),
+        &CheckinProvider::new("AnyRouter".into(), "https://anyrouter.top".into()),
+    );
+
+    let fail_sync = Arc::new(AtomicBool::new(false));
+    let fail_flag = Arc::clone(&fail_sync);
+    let server_url_holder = Arc::new(std::sync::Mutex::new(String::new()));
+    let server_url_bg = Arc::clone(&server_url_holder);
+    let server = CatalogLoopbackServer::spawn(move |path| {
+        if path != "/catalog.json" {
+            return (404, "text/plain", "not found".to_owned());
+        }
+        if fail_flag.load(Ordering::SeqCst) {
+            return (500, "text/plain", "internal server error".to_owned());
+        }
+        let base = server_url_bg.lock().unwrap().clone();
+        let body = serde_json::json!({
+            "schemaVersion": 1,
+            "catalogUpdatedAt": "2026-12-19",
+            "catalogSource": "loopback/mirror",
+            "providers": [
+                catalog_provider_json(
+                    "builtin-custom-loopback-site",
+                    "Loopback Remote Site",
+                    "remote only preview entry",
+                    "remote.invalid",
+                    &base,
+                    "/ok",
+                    "active"
+                ),
+                catalog_provider_json(
+                    "builtin-anyrouter",
+                    "AnyRouter",
+                    "remote override anyrouter",
+                    "anyrouter.top",
+                    "https://anyrouter.top",
+                    "/api/status",
+                    "degraded"
+                ),
+                catalog_provider_json(
+                    "builtin-jarvisai",
+                    "Jarvis AI",
+                    "remote override jarvis",
+                    "jarvisai.invalid",
+                    "https://jarvisai.invalid",
+                    "/api/status",
+                    "active"
+                )
+            ]
+        })
+        .to_string();
+        (200, "application/json", body)
+    });
+    *server_url_holder.lock().unwrap() = server.base_url.clone();
+
+    let controller = CatalogSourcesController::new(sources_root.path().to_path_buf())
+        .with_loopback(true)
+        .with_sync_timeout(Duration::from_secs(3));
+    let (h, _view) = open_checkin_view_with_controller(
+        cx,
+        services(&owner, root.path()),
+        controller.clone(),
+        1280.,
+        800.,
+    );
+
+    // 1. 打开、切页、搜索、筛选全程零联网请求
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("catalog-search", cx);
+        w.input("jarvis", cx);
+        w.render_frame(cx);
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        assert_eq!(server.hit_count(), 0);
+
+        // 2. 打开目录源面板：官方源不可删除，非法 URL 与 userinfo 均被拒绝
+        w.click("catalog-sources-toggle", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-sources-panel").is_some());
+        assert!(w.try_find("catalog-source-remove-official").is_none());
+
+        w.click("catalog-source-name-input", cx);
+        w.input("Bad HTTP", cx);
+        w.click("catalog-source-url-input", cx);
+        w.input("http://insecure.invalid/catalog.json", cx);
+        w.click("catalog-source-add-btn", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-source-error").is_some());
+        assert_eq!(server.hit_count(), 0);
+
+        w.click("catalog-source-url-input", cx);
+        w.press("ctrl-a", cx);
+        w.press("backspace", cx);
+        w.input("https://user:pass@example.invalid/catalog.json", cx);
+        w.click("catalog-source-add-btn", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-source-error").is_some());
+        assert_eq!(server.hit_count(), 0);
+    })
+    .unwrap();
+
+    // 3. 添加合法自定义源并停用官方源（确保零外部联网）
+    let custom_url = format!("{}/catalog.json", server.base_url);
+    cx.update_window(h, |_, w, cx| {
+        w.click("catalog-source-name-input", cx);
+        w.press("ctrl-a", cx);
+        w.press("backspace", cx);
+        w.input("Loopback Mirror", cx);
+        w.click("catalog-source-url-input", cx);
+        w.press("ctrl-a", cx);
+        w.press("backspace", cx);
+        w.input(&custom_url, cx);
+        w.click("catalog-source-add-btn", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-source-error").is_none());
+        assert_eq!(server.hit_count(), 0);
+
+        w.click("catalog-source-toggle-official", cx);
+        w.render_frame(cx);
+        assert_eq!(server.hit_count(), 0);
+    })
+    .unwrap();
+
+    let custom_id = controller
+        .snapshot()
+        .sources
+        .into_iter()
+        .find(|s| !s.is_official)
+        .unwrap()
+        .id;
+
+    // 4. 手动触发同步成功 -> 分层合并 Local > CustomCache > Builtin
+    cx.update_window(h, |_, w, cx| {
+        w.click("catalog-sync-btn", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("catalog-sync-status")
+            .is_some_and(|n| n.label().is_some_and(|s| s.contains("Synced 1/1")))
+    });
+    server.assert_get_only_and_no_credentials();
+    assert_eq!(server.hit_count(), 1);
+
+    cx.update_window(h, |_, w, cx| {
+        assert!(w.try_find("catalog-builtin-custom-loopback-site").is_some());
+        assert!(
+            w.find("catalog-action-builtin-custom-loopback-site")
+                .label()
+                .unwrap()
+                .contains("Preview only")
+        );
+        // 收起目录源面板后核查合并卡片与详情抽屉来源优先级
+        w.click("catalog-sources-close", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-sources-panel").is_none());
+
+        // 未本地配置的 builtin-jarvisai 使用自定义缓存来源
+        w.click("catalog-search", cx);
+        w.input("jarvis", cx);
+        w.render_frame(cx);
+        w.click("catalog-detail-builtin-jarvisai", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("catalog-drawer-origin")
+                .label()
+                .unwrap()
+                .contains("Custom source cache")
+        );
+        w.press("escape", cx);
+        w.render_frame(cx);
+
+        // 本地已配置的 builtin-anyrouter 仍以 Local 优先
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        w.click("catalog-search", cx);
+        w.input("anyrouter", cx);
+        w.render_frame(cx);
+        w.click("catalog-detail-builtin-anyrouter", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("catalog-drawer-origin")
+                .label()
+                .unwrap()
+                .contains("Local configured")
+        );
+        w.press("escape", cx);
+        w.render_frame(cx);
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+
+    // 5. 后续同步失败（HTTP 500）-> 展示脱敏错误并保留旧有效缓存与内置目录
+    fail_sync.store(true, Ordering::SeqCst);
+    cx.update_window(h, |_, w, cx| {
+        w.click("catalog-sync-btn", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("catalog-sync-status").is_some_and(|n| {
+            n.label()
+                .is_some_and(|s| s.contains("HTTP 500") && s.contains("Kept previous cache"))
+        })
+    });
+    cx.update_window(h, |_, w, cx| {
+        assert!(w.try_find("catalog-builtin-custom-loopback-site").is_some());
+        assert!(w.try_find("catalog-builtin-anyrouter").is_some());
+
+        // 6. 移除自定义源不影响本地已保存提供商
+        w.click("catalog-sources-toggle", cx);
+        w.render_frame(cx);
+        w.click(format!("catalog-source-remove-{custom_id}"), cx);
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-builtin-custom-loopback-site").is_none());
+        assert!(w.try_find("catalog-builtin-anyrouter").is_some());
+        w.remove_window();
+    })
+    .unwrap();
+    let providers_after = checkin_repo::get_all_providers(&db).unwrap();
+    assert_eq!(providers_after.len(), 1);
+    assert_eq!(providers_after[0].name, "AnyRouter");
+
+    // 7. 窄窗 960×640 下目录源面板不产生整窗横滚
+    let (h_narrow, _view_narrow) = open_checkin_view_with_controller(
+        cx,
+        services(&owner, root.path()),
+        controller,
+        960.,
+        640.,
+    );
+    wait(cx, h_narrow, |w| w.try_find("catalog-summary").is_some());
+    cx.update_window(h_narrow, |_, w, cx| {
+        w.click("catalog-sources-toggle", cx);
+        w.render_frame(cx);
+        let page = w.find("checkin-page").bounds();
+        let panel = w.find("catalog-sources-panel").bounds();
+        assert!(
+            panel.origin.x >= page.origin.x && panel.right() <= page.right(),
+            "sources panel overflow: panel={panel:?} page={page:?}"
+        );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn catalog_probe_shows_four_states_supports_single_probe_and_cancel(cx: &mut TestAppContext) {
+    use crate::runtime::checkin::catalog_sources::CatalogSourcesController;
+    use ccr_checkin::catalog_probe::CatalogProbeOptions;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let sources_root = tempfile::tempdir().unwrap();
+
+    let slow_started = Arc::new(AtomicBool::new(false));
+    let release_slow = Arc::new(AtomicBool::new(false));
+    let slow_started_bg = Arc::clone(&slow_started);
+    let release_slow_bg = Arc::clone(&release_slow);
+    let server_url_holder = Arc::new(std::sync::Mutex::new(String::new()));
+    let server_url_bg = Arc::clone(&server_url_holder);
+
+    let server = CatalogLoopbackServer::spawn(move |path| match path {
+        "/catalog.json" => {
+            let base = server_url_bg.lock().unwrap().clone();
+            let body = serde_json::json!({
+                "schemaVersion": 1,
+                "catalogUpdatedAt": "2026-12-19",
+                "catalogSource": "loopback/probe",
+                "providers": [
+                    catalog_provider_json(
+                        "builtin-probe-single-ok",
+                        "Probe Single OK",
+                        "singleprobe",
+                        "single.invalid",
+                        &base,
+                        "/ok",
+                        "active"
+                    ),
+                    catalog_provider_json(
+                        "builtin-probe-batch-ok",
+                        "Probe Batch OK",
+                        "batchprobe",
+                        "batch-ok.invalid",
+                        &base,
+                        "/ok",
+                        "active"
+                    ),
+                    catalog_provider_json(
+                        "builtin-probe-batch-waf",
+                        "Probe Batch WAF",
+                        "batchprobe",
+                        "batch-waf.invalid",
+                        &base,
+                        "/waf",
+                        "active"
+                    ),
+                    catalog_provider_json(
+                        "builtin-probe-batch-err",
+                        "Probe Batch Err",
+                        "batchprobe",
+                        "batch-err.invalid",
+                        &base,
+                        "/err",
+                        "degraded"
+                    ),
+                    catalog_provider_json(
+                        "builtin-probe-untouched",
+                        "Probe Untouched",
+                        "untouched",
+                        "untouched.invalid",
+                        &base,
+                        "/never",
+                        "active"
+                    ),
+                    catalog_provider_json(
+                        "builtin-probe-slow-1",
+                        "Probe Slow 1",
+                        "slowbatch",
+                        "slow1.invalid",
+                        &base,
+                        "/slow-1",
+                        "active"
+                    ),
+                    catalog_provider_json(
+                        "builtin-probe-slow-2",
+                        "Probe Slow 2",
+                        "slowbatch",
+                        "slow2.invalid",
+                        &base,
+                        "/slow-2",
+                        "active"
+                    )
+                ]
+            })
+            .to_string();
+            (200, "application/json", body)
+        }
+        "/ok" => (200, "application/json", r#"{"ok":true}"#.to_owned()),
+        "/waf" => (
+            403,
+            "text/html",
+            "<!DOCTYPE html><html>Just a moment cloudflare</html>".to_owned(),
+        ),
+        "/err" => (502, "text/plain", "bad gateway".to_owned()),
+        "/slow-1" | "/slow-2" => {
+            slow_started_bg.store(true, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !release_slow_bg.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            (200, "application/json", r#"{"ok":true}"#.to_owned())
+        }
+        _ => (404, "text/plain", "not found".to_owned()),
+    });
+    *server_url_holder.lock().unwrap() = server.base_url.clone();
+
+    let controller = CatalogSourcesController::new(sources_root.path().to_path_buf())
+        .with_loopback(true)
+        .with_sync_timeout(Duration::from_secs(3))
+        .with_probe_options(CatalogProbeOptions {
+            max_concurrency: 1,
+            timeout: Duration::from_secs(4),
+            allow_loopback: true,
+        });
+    controller
+        .set_source_enabled(ccr_checkin::catalog_sync::DEFAULT_OFFICIAL_SOURCE_ID, false)
+        .unwrap();
+    controller
+        .add_custom_source("Probe Mirror", &format!("{}/catalog.json", server.base_url))
+        .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let sync_report = rt.block_on(controller.sync_all()).unwrap();
+    assert!(
+        sync_report.results.len() == 1 && sync_report.results[0].error.is_none(),
+        "sync fixture failed: {sync_report:?}"
+    );
+    server.clear_requests();
+
+    let (h, _view) = open_checkin_view_with_controller(
+        cx,
+        services(&owner, root.path()),
+        controller,
+        1280.,
+        800.,
+    );
+    wait(cx, h, |w| w.try_find("catalog-summary").is_some());
+    assert_eq!(server.hit_count(), 0);
+
+    // 1. 抽屉单站探活：未检测 -> 在线（含 HTTP 状态码、延迟、UTC 时间戳）
+    cx.update_window(h, |_, w, cx| {
+        w.click("catalog-search", cx);
+        w.input("singleprobe", cx);
+        w.render_frame(cx);
+        w.click("catalog-detail-builtin-probe-single-ok", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("catalog-drawer-probe")
+                .label()
+                .unwrap()
+                .contains("Unchecked")
+        );
+        w.click("catalog-drawer-probe-btn", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("catalog-drawer-probe")
+            .is_some_and(|n| n.label().is_some_and(|s| s.contains("Online")))
+    });
+    cx.update_window(h, |_, w, cx| {
+        let probe_label = w.find("catalog-drawer-probe").label().unwrap().to_owned();
+        assert!(
+            probe_label.contains("HTTP 200"),
+            "probe_label={probe_label}"
+        );
+        assert!(probe_label.contains("ms"), "probe_label={probe_label}");
+        assert!(probe_label.contains("UTC"), "probe_label={probe_label}");
+        w.press("escape", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+
+    // 2. 筛选批量探活：只探活当前筛选结果，同时展示在线 / 需人工验证 / 不可达 / 已跳过计数
+    cx.update_window(h, |_, w, cx| {
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        w.click("catalog-search", cx);
+        w.input("batchprobe", cx);
+        w.render_frame(cx);
+        w.click("catalog-probe-filtered", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("catalog-probe-summary")
+            .is_some_and(|n| n.label().is_some_and(|s| s.contains("Online 1")))
+    });
+    cx.update_window(h, |_, w, cx| {
+        let summary = w.find("catalog-probe-summary").label().unwrap().to_owned();
+        assert!(
+            summary.contains("Online 1")
+                && summary.contains("Needs verification 1")
+                && summary.contains("Unreachable 1")
+                && summary.contains("Skipped 0"),
+            "summary={summary}"
+        );
+        assert_eq!(
+            w.find("catalog-probe-builtin-probe-batch-ok").label(),
+            Some("Online")
+        );
+        assert_eq!(
+            w.find("catalog-probe-builtin-probe-batch-waf").label(),
+            Some("Needs verification")
+        );
+        assert_eq!(
+            w.find("catalog-probe-builtin-probe-batch-err").label(),
+            Some("Unreachable")
+        );
+
+        w.click("catalog-detail-builtin-probe-batch-waf", cx);
+        w.render_frame(cx);
+        let waf_label = w.find("catalog-drawer-probe").label().unwrap().to_owned();
+        assert!(
+            waf_label.contains("Needs verification") && waf_label.contains("HTTP 403"),
+            "waf_label={waf_label}"
+        );
+        w.press("escape", cx);
+        w.render_frame(cx);
+
+        // 未检测站点保持诚实「Unchecked」
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        w.click("catalog-search", cx);
+        w.input("untouched", cx);
+        w.render_frame(cx);
+        w.click("catalog-detail-builtin-probe-untouched", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("catalog-drawer-probe")
+                .label()
+                .unwrap()
+                .contains("Unchecked")
+        );
+        w.press("escape", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+
+    // 3. 中途取消批量探活：显示 Cancelled/Skipped 且不覆盖既有 Online 结果
+    cx.update_window(h, |_, w, cx| {
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        w.click("catalog-search", cx);
+        w.input("slowbatch", cx);
+        w.render_frame(cx);
+        w.click("catalog-probe-filtered", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    let cancel_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !slow_started.load(Ordering::SeqCst) && std::time::Instant::now() < cancel_deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        slow_started.load(Ordering::SeqCst),
+        "slow probe request never started"
+    );
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("catalog-probe-cancel").is_some());
+        w.click("catalog-probe-cancel", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("catalog-probe-summary")
+            .is_some_and(|n| n.label().is_some_and(|s| s.contains("Cancelled")))
+    });
+    release_slow.store(true, Ordering::SeqCst);
+
+    cx.update_window(h, |_, w, cx| {
+        let summary = w.find("catalog-probe-summary").label().unwrap().to_owned();
+        assert!(summary.contains("Skipped"), "summary={summary}");
+        w.click("catalog-clear", cx);
+        w.render_frame(cx);
+        w.click("catalog-search", cx);
+        w.input("batchprobe", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("catalog-probe-builtin-probe-batch-ok").label(),
+            Some("Online")
+        );
+        w.remove_window();
+    })
+    .unwrap();
+
+    server.assert_get_only_and_no_credentials();
+    owner.shutdown();
+}

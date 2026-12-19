@@ -1,7 +1,7 @@
 //! Provider catalog metadata projection, multi-dimensional search helpers, and detail drawer.
 //!
 //! 抽屉保持无阴影、实色 `sheet-solid` 阅读面，并与 `modal_frame` 共用相同的遮罩与 Esc 关闭语义。
-use super::catalog::{Site, placeholder};
+use super::catalog::{MergedCatalogItem, Site, placeholder};
 use super::*;
 use crate::{
     runtime::checkin::CheckinData,
@@ -12,6 +12,9 @@ use ccr_checkin::builtin_providers::{
     BuiltinProvider, CDK, CatalogProviderEntry, NEW_API_LEGACY, NEW_API_V1, SELF_AUTO, SUB2API,
     VELOERA, WONG, get_catalog_entry_by_id,
 };
+use ccr_checkin::catalog_probe::{CatalogProbeResult, CatalogProbeStatus, CatalogProbeTarget};
+use ccr_checkin::catalog_sync::CatalogEntryOrigin;
+use ccr_checkin::services::checkin_service::redact_provider_feedback;
 use gpui_kit::MouseButton;
 use gpui_kit::component::{ActiveTheme, FocusTrapElement, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
@@ -160,11 +163,73 @@ pub(super) fn verification_badge(
     }
 }
 
-/// SLOT(#383): 当目录探活服务接入后，替换为来自运行态的实时探活结果快照。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) enum ProbeState {
-    #[default]
-    Unchecked,
+/// Display text, tone, and icon for the four-state read-only liveness probe.
+pub(super) fn probe_status_meta(
+    status: CatalogProbeStatus,
+    cx: &App,
+) -> (&'static str, Tone, IconName) {
+    match status {
+        CatalogProbeStatus::Online => (text(cx, "Online", "在线"), Tone::Success, IconName::Check),
+        CatalogProbeStatus::NeedsManualVerification => (
+            text(cx, "Needs verification", "需人工验证"),
+            Tone::Warning,
+            IconName::TriangleAlert,
+        ),
+        CatalogProbeStatus::Unreachable => (
+            text(cx, "Unreachable", "不可达"),
+            Tone::Danger,
+            IconName::CircleAlert,
+        ),
+        CatalogProbeStatus::Unchecked => (
+            text(cx, "Unchecked", "未检测"),
+            Tone::Neutral,
+            IconName::Info,
+        ),
+    }
+}
+
+/// Display label, tone, and icon describing which layered source supplied an entry.
+pub(super) fn origin_meta(origin: CatalogEntryOrigin, cx: &App) -> (&'static str, Tone, IconName) {
+    match origin {
+        CatalogEntryOrigin::Local => (
+            text(cx, "Local configured", "本地已配置"),
+            Tone::Success,
+            IconName::Check,
+        ),
+        CatalogEntryOrigin::CustomCache => (
+            text(cx, "Custom source cache", "自定义源缓存"),
+            Tone::Info,
+            IconName::Settings2,
+        ),
+        CatalogEntryOrigin::OfficialCache => (
+            text(cx, "Official source cache", "官方源缓存"),
+            Tone::Info,
+            IconName::Globe,
+        ),
+        CatalogEntryOrigin::Builtin => (
+            text(cx, "Built-in catalog", "内置目录"),
+            Tone::Neutral,
+            IconName::Info,
+        ),
+    }
+}
+
+/// Format an RFC3339 timestamp concisely in UTC, falling back to redacted original text.
+pub(super) fn format_catalog_timestamp(raw: &str) -> String {
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return parsed
+            .with_timezone(&chrono::Utc)
+            .format("%Y-%m-%d %H:%M:%S UTC")
+            .to_string();
+    }
+    redact_provider_feedback(raw)
+}
+
+/// Runtime snapshot of a site's read-only catalog liveness probe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ProbeState {
+    pub(super) result: CatalogProbeResult,
+    pub(super) probing: bool,
 }
 
 fn kv_row(
@@ -217,53 +282,118 @@ fn section_box(title: &'static str, cx: &App) -> gpui_kit::Div {
         )
 }
 
-/// SLOT(#383): 站点详情抽屉内的目录探活状态区；后续在此渲染 HTTP 状态、探测时间与「立即探活」按钮。
+/// 站点详情抽屉内的目录探活四态区：展示 HTTP 状态、延迟、探测时间、脱敏原因与单站探活/取消操作。
 #[inline(never)]
-fn probe_section(probe: &ProbeState, cx: &App) -> gpui_kit::AnyElement {
+fn probe_section(
+    probe: &ProbeState,
+    action: Option<gpui_kit::AnyElement>,
+    cx: &App,
+) -> gpui_kit::AnyElement {
     let layers = theme::layers(cx);
-    let (badge_label, detail) = match probe {
-        ProbeState::Unchecked => (
-            text(cx, "Unchecked", "未检测"),
+    let result = &probe.result;
+    let (badge_label, badge_tone, badge_icon) = probe_status_meta(result.status, cx);
+    let safe_reason = redact_provider_feedback(&result.reason);
+    let is_unchecked = result.status == CatalogProbeStatus::Unchecked;
+    let detail = if is_unchecked {
+        if probe.probing {
             text(
                 cx,
-                "Live reachability probing is not connected yet. Metadata below reflects static catalog claims only.",
-                "目录探活尚未接入。下方元数据仅反映静态目录声明，不代表本机已实测可用。",
-            ),
-        ),
+                "Read-only liveness probe is running. You can cancel at any time.",
+                "只读探活正在执行，可随时取消。",
+            )
+            .to_owned()
+        } else if !result.reason.trim().is_empty() && result.reason != "未检测" {
+            safe_reason.clone()
+        } else {
+            text(
+                cx,
+                "Not probed yet. Metadata below reflects catalog claims only.",
+                "尚未探活。下方元数据仅反映目录声明，不代表本机已实测可用。",
+            )
+            .to_owned()
+        }
+    } else {
+        safe_reason.clone()
     };
-    let aria = format!(
-        "{}: {badge_label}. {detail}",
-        text(cx, "Liveness probe", "目录探活")
+
+    let mut meta_parts = Vec::new();
+    if let Some(code) = result.http_status {
+        meta_parts.push(format!("HTTP {code}"));
+    }
+    if let Some(ms) = result.latency_ms {
+        meta_parts.push(format!("{ms} ms"));
+    }
+    if let Some(ts) = result.probed_at.as_deref() {
+        meta_parts.push(format_catalog_timestamp(ts));
+    }
+    let meta_line = meta_parts.join(" · ");
+    let aria = if meta_line.is_empty() {
+        format!(
+            "{}: {badge_label}. {detail}",
+            text(cx, "Liveness probe", "目录探活")
+        )
+    } else {
+        format!(
+            "{}: {badge_label} · {meta_line}. {detail}",
+            text(cx, "Liveness probe", "目录探活")
+        )
+    };
+    let mut header = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .child(badge::icon_tag(
+            "catalog-drawer-probe-badge",
+            badge_icon,
+            badge_label,
+            badge_tone,
+            cx,
+        ));
+    if let Some(btn) = action {
+        header = header.child(btn);
+    }
+    let mut card = div()
+        .p(px(10.))
+        .rounded(px(theme::INPUT_RADIUS))
+        .bg(layers.well.color())
+        .border_1()
+        .border_color(layers.divider.color())
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(header);
+    if !meta_line.is_empty() {
+        card = card.child(
+            div()
+                .id("catalog-drawer-probe-meta")
+                .test_support()
+                .role(gpui_kit::Role::Label)
+                .aria_label(meta_line.clone())
+                .font_family(cx.theme().mono_font_family.clone())
+                .font_features(theme::tabular_figures())
+                .text_size(theme::text_size(theme::META_SIZE))
+                .text_color(cx.theme().foreground)
+                .child(meta_line),
+        );
+    }
+    card = card.child(
+        div()
+            .id("catalog-drawer-probe-reason")
+            .test_support()
+            .role(gpui_kit::Role::Label)
+            .aria_label(detail.clone())
+            .text_size(theme::text_size(theme::META_SIZE))
+            .text_color(cx.theme().muted_foreground)
+            .child(detail),
     );
     section_box(text(cx, "Liveness probe", "目录探活"), cx)
         .id("catalog-drawer-probe")
         .test_support()
         .role(gpui_kit::Role::Group)
         .aria_label(aria)
-        .child(
-            div()
-                .p(px(10.))
-                .rounded(px(theme::INPUT_RADIUS))
-                .bg(layers.well.color())
-                .border_1()
-                .border_color(layers.divider.color())
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(badge::icon_tag(
-                    "catalog-drawer-probe-badge",
-                    IconName::Info,
-                    badge_label,
-                    Tone::Neutral,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .text_size(theme::text_size(theme::META_SIZE))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(detail),
-                ),
-        )
+        .child(card)
         .into_any_element()
 }
 
@@ -474,30 +604,54 @@ fn capabilities_section(p: &BuiltinProvider, cx: &App) -> gpui_kit::Div {
 }
 
 #[inline(never)]
-fn metadata_section(p: &BuiltinProvider, cx: &App) -> gpui_kit::Div {
+fn metadata_section(
+    p: &BuiltinProvider,
+    origin: CatalogEntryOrigin,
+    source_name: Option<&str>,
+    layer_updated_at: Option<&str>,
+    cx: &App,
+) -> gpui_kit::Div {
     let (maint_label, maint_tone, maint_icon) =
         maintenance_meta(p.maintenance_status.as_deref(), cx);
-    let source = p
-        .source_repo
-        .clone()
+    let (origin_label, origin_tone, origin_icon) = origin_meta(origin, cx);
+    let source = source_name
+        .map(redact_provider_feedback)
+        .or_else(|| p.source_repo.clone())
         .unwrap_or_else(|| text(cx, "Built-in catalog", "应用内置目录").to_owned());
     let updated = p
         .catalog_updated_at
-        .clone()
+        .as_deref()
+        .or(layer_updated_at)
+        .map(format_catalog_timestamp)
         .unwrap_or_else(|| text(cx, "Unspecified", "未标注").to_owned());
     let website = p.website_url.clone().unwrap_or_else(|| p.base_url.clone());
     let mut section = section_box(text(cx, "Metadata & source", "来源与维护信息"), cx)
         .child(
-            div().flex().flex_wrap().items_center().gap(px(6.)).child(
-                badge::icon_tag(
-                    "catalog-drawer-maintenance",
-                    maint_icon,
-                    maint_label,
-                    maint_tone,
-                    cx,
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    badge::icon_tag(
+                        "catalog-drawer-origin",
+                        origin_icon,
+                        origin_label,
+                        origin_tone,
+                        cx,
+                    )
+                    .test_support(),
                 )
-                .test_support(),
-            ),
+                .child(
+                    badge::icon_tag(
+                        "catalog-drawer-maintenance",
+                        maint_icon,
+                        maint_label,
+                        maint_tone,
+                        cx,
+                    )
+                    .test_support(),
+                ),
         )
         .child(
             div()
@@ -506,7 +660,7 @@ fn metadata_section(p: &BuiltinProvider, cx: &App) -> gpui_kit::Div {
                 .gap(px(10.))
                 .child(kv_row(
                     "catalog-drawer-kv-source",
-                    text(cx, "Source repo", "来源仓库"),
+                    text(cx, "Data source", "数据来源"),
                     source,
                     true,
                     cx,
@@ -526,6 +680,19 @@ fn metadata_section(p: &BuiltinProvider, cx: &App) -> gpui_kit::Div {
             true,
             cx,
         ));
+    if let Some(repo) = p
+        .source_repo
+        .as_deref()
+        .filter(|repo| source_name.is_some() && !repo.trim().is_empty())
+    {
+        section = section.child(kv_row(
+            "catalog-drawer-kv-repo",
+            text(cx, "Source repo", "来源仓库"),
+            repo.to_owned(),
+            true,
+            cx,
+        ));
+    }
     if !p.description.trim().is_empty() {
         section = section.child(kv_row(
             "catalog-drawer-kv-desc",
@@ -576,23 +743,69 @@ impl CheckinView {
     #[inline(never)]
     pub(super) fn render_catalog_drawer(
         &self,
-        p: &'static BuiltinProvider,
+        item: MergedCatalogItem,
         viewport_width: Pixels,
         modal_open: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        let p = &item.provider;
+        let provider_id = p.id.clone();
         let layers = theme::layers(cx);
         let badge_colors = theme::catalog_badge::catalog_badge(&p.id, &p.name, cx);
         let site = self.catalog_site(&p.id);
+        let effective_origin = if matches!(site, Site::New) {
+            item.origin
+        } else {
+            CatalogEntryOrigin::Local
+        };
         let accounts = match &site {
             Site::Configured(id) => account_count(self.data(), id),
             _ => 0,
         };
         let (status_text, status_tone, status_icon) = local_status(&site, accounts, cx);
         let review = matches!(site, Site::Review { .. });
+        let remote_only = matches!(site, Site::New) && get_catalog_entry_by_id(&p.id).is_none();
         let favorite = self.directory.is_favorite(&p.id);
         let width_f = f32::from(viewport_width).min(460.).max(320.);
-        let entry = get_catalog_entry_by_id(&p.id);
+        let entry = Some(&item.entry);
+        let probe_result = self.catalog_probe_result(&p.id);
+        let probing = self.catalog_is_probing();
+        let probe_target = CatalogProbeTarget::from_catalog_entry(&item.entry);
+        let probe_action = if probing {
+            Some(
+                surface::outlined_button(
+                    Button::new("catalog-drawer-probe-cancel")
+                        .icon(IconName::Close)
+                        .label(text(cx, "Cancel probe", "取消探活"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_catalog_probe(cx);
+                        })),
+                    false,
+                    false,
+                    cx,
+                )
+                .into_any_element(),
+            )
+        } else {
+            probe_target.map(|target| {
+                surface::outlined_button(
+                    Button::new("catalog-drawer-probe-btn")
+                        .icon(IconName::Globe)
+                        .label(text(cx, "Probe now", "立即探活"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.probe_catalog_one(target.clone(), cx);
+                        })),
+                    false,
+                    false,
+                    cx,
+                )
+                .into_any_element()
+            })
+        };
+        let probe_state = ProbeState {
+            result: probe_result,
+            probing,
+        };
         let fav_label = if favorite {
             text(cx, "Remove from favorites", "取消收藏")
         } else {
@@ -614,6 +827,7 @@ impl CheckinView {
                 false,
                 cx,
             ));
+        let fav_id = provider_id.clone();
         let fav_btn = div()
             .id("catalog-drawer-fav-tip")
             .tooltip(flat_tooltip::flat(fav_label))
@@ -626,18 +840,38 @@ impl CheckinView {
                     })
                     .accessibility_label(fav_label)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_favorite(&p.id, cx);
+                        this.toggle_favorite(&fav_id, cx);
                     })),
                 self.operation.busy,
                 false,
                 cx,
             ));
-        let primary_action = if review {
+        let action_id = provider_id.clone();
+        let primary_action = if remote_only {
+            div()
+                .id("catalog-drawer-action-tip")
+                .tooltip(flat_tooltip::flat(text(
+                    cx,
+                    "Remote catalog preview only. Add this site manually as a custom provider.",
+                    "远端目录预览条目，请通过添加自定义提供商接入。",
+                )))
+                .child(surface::outlined_button(
+                    Button::new("catalog-drawer-action").label(text(
+                        cx,
+                        "Preview only",
+                        "仅目录预览",
+                    )),
+                    true,
+                    false,
+                    cx,
+                ))
+                .into_any_element()
+        } else if review {
             surface::outlined_button(
                 Button::new("catalog-drawer-action")
                     .label(text(cx, "View providers", "查看提供商"))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.drawer_choose_site(&p.id, window, cx);
+                        this.drawer_choose_site(&action_id, window, cx);
                     })),
                 self.operation.busy,
                 false,
@@ -650,7 +884,7 @@ impl CheckinView {
                     .primary()
                     .label(text(cx, "Add account", "添加账户"))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.drawer_choose_site(&p.id, window, cx);
+                        this.drawer_choose_site(&action_id, window, cx);
                     })),
                 self.operation.busy,
                 false,
@@ -748,8 +982,14 @@ impl CheckinView {
             .flex_col()
             .gap(px(10.))
             .child(action_row)
-            .child(probe_section(&ProbeState::Unchecked, cx))
-            .child(metadata_section(p, cx))
+            .child(probe_section(&probe_state, probe_action, cx))
+            .child(metadata_section(
+                p,
+                effective_origin,
+                item.source_name.as_deref(),
+                item.updated_at.as_deref(),
+                cx,
+            ))
             .child(capabilities_section(p, cx))
             .children(platform_declarations_section(entry, cx));
         let drawer = div()

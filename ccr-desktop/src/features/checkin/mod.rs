@@ -150,6 +150,13 @@ impl CheckinView {
                 cx.notify();
             }
         });
+        let catalog_sources_root = if services.is_fixture() {
+            services
+                .profile_export_directory()
+                .map(|dir| dir.join("catalog-sources"))
+        } else {
+            crate::runtime::checkin::catalog_sources::CatalogSourcesController::default_root_dir()
+        };
         Self {
             search,
             placeholder_chinese: is_chinese(cx),
@@ -179,7 +186,7 @@ impl CheckinView {
             confirmation: None,
             human: None,
             cdk: None,
-            directory: catalog::Directory::new(window, cx),
+            directory: catalog::Directory::new(catalog_sources_root, window, cx),
             provider_detail: None,
             extended: None,
             services,
@@ -208,6 +215,16 @@ impl CheckinView {
         window.focus_next(cx);
     }
 
+    #[cfg(test)]
+    pub(super) fn set_catalog_sources_controller(
+        &mut self,
+        controller: crate::runtime::checkin::catalog_sources::CatalogSourcesController,
+        cx: &mut Context<Self>,
+    ) {
+        self.directory.set_sources_controller(controller);
+        cx.notify();
+    }
+
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
         self.human = None;
         self.admission_error = None;
@@ -220,8 +237,7 @@ impl CheckinView {
         self.editor = None;
         self.enrollment_receipt = None;
         self.extended = None;
-        self.directory.pending = None;
-        self.directory.clear_drawer();
+        self.directory.suspend();
         self.provider_detail = None;
         self.tab = if self.operation.busy {
             self.job_tab
