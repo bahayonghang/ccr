@@ -107,6 +107,10 @@ pub struct DesktopPreferences {
     pub accent_preset: AccentPreset,
     /// Whether to follow the OS accent color when it passes contrast guards.
     pub accent_follow_os: bool,
+    /// Pinned/favorite built-in catalog provider IDs stored locally.
+    pub checkin_favorites: Vec<String>,
+    /// Preferred layout mode for the check-in provider catalog.
+    pub checkin_catalog_view: CheckinCatalogView,
     pub language: Language,
     pub confirm_quit: bool,
     pub close_to_tray: bool,
@@ -137,6 +141,8 @@ impl Default for DesktopPreferences {
             solid_cleartype: false,
             accent_preset: AccentPreset::Default,
             accent_follow_os: false,
+            checkin_favorites: Vec::new(),
+            checkin_catalog_view: CheckinCatalogView::Grid,
             language: Language::English,
             confirm_quit: true,
             close_to_tray: false,
@@ -144,6 +150,52 @@ impl Default for DesktopPreferences {
             typography: TypographyPreferences::default(),
         }
     }
+}
+
+/// Layout mode persisted for the check-in provider catalog.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CheckinCatalogView {
+    #[default]
+    Grid,
+    Table,
+}
+
+impl CheckinCatalogView {
+    /// Stable JSON representation for preferences storage.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::Table => "table",
+        }
+    }
+
+    /// Parse a stored layout key, returning `None` for unknown future values.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "grid" => Some(Self::Grid),
+            "table" => Some(Self::Table),
+            _ => None,
+        }
+    }
+}
+
+/// Normalize catalog favorite IDs: trim, drop invalid/blank entries, dedup, and cap count.
+pub fn normalize_checkin_favorites(raw: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+            continue;
+        }
+        if seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+            if out.len() >= 256 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -414,6 +466,22 @@ fn read(path: Option<&std::path::Path>) -> Result<DesktopPreferences, Preference
             .get("accent_follow_os")
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
+        checkin_favorites: value
+            .get("checkin_favorites")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                normalize_checkin_favorites(
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_owned)),
+                )
+            })
+            .unwrap_or_default(),
+        checkin_catalog_view: value
+            .get("checkin_catalog_view")
+            .and_then(|v| v.as_str())
+            .and_then(CheckinCatalogView::from_key)
+            .unwrap_or_default(),
         language: match value.get("language").and_then(|v| v.as_str()) {
             Some("en") => Language::English,
             Some("zh") => Language::Chinese,
@@ -528,6 +596,8 @@ fn save_snapshot(
     {
         return Err(PreferencesError::Invalid);
     }
+    preferences.checkin_favorites =
+        normalize_checkin_favorites(std::mem::take(&mut preferences.checkin_favorites));
     let value = serde_json::json!({
         "settings_tab": preferences.settings_tab.as_str(),
         "environment": match &preferences.environment {
@@ -547,6 +617,8 @@ fn save_snapshot(
         "solid_cleartype": preferences.solid_cleartype,
         "accent_preset": preferences.accent_preset.key(),
         "accent_follow_os": preferences.accent_follow_os,
+        "checkin_favorites": preferences.checkin_favorites,
+        "checkin_catalog_view": preferences.checkin_catalog_view.key(),
         "language": match preferences.language { Language::English => "en", Language::Chinese => "zh" },
         "confirm_quit": preferences.confirm_quit,
         "close_to_tray": preferences.close_to_tray,
@@ -690,6 +762,8 @@ mod tests {
             solid_cleartype: true,
             accent_preset: AccentPreset::Emerald,
             accent_follow_os: true,
+            checkin_favorites: vec!["builtin-anyrouter".into()],
+            checkin_catalog_view: CheckinCatalogView::Table,
             language: Language::Chinese,
             confirm_quit: false,
             close_to_tray: true,
@@ -909,6 +983,84 @@ mod tests {
         assert_eq!(raw["accent_preset"], "violet");
         assert_eq!(raw["accent_follow_os"], true);
         assert!(read(Some(&path)).unwrap() == cross_os);
+    }
+
+    #[test]
+    fn checkin_catalog_preferences_tolerate_legacy_files_and_round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("preferences.json");
+
+        // 旧配置缺少新字段时，默认为空收藏与卡片网格且不判文件无效。
+        std::fs::write(
+            &path,
+            r#"{"version":1,"theme":"dark","language":"zh","confirm_quit":false}"#,
+        )
+        .unwrap();
+        let legacy = read(Some(&path)).unwrap();
+        assert!(legacy.checkin_favorites.is_empty());
+        assert_eq!(legacy.checkin_catalog_view, CheckinCatalogView::Grid);
+        assert_eq!(legacy.theme, Preference::Dark);
+
+        // 畸形收藏数组与未知视图值应独立降级，不影响其他偏好。
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "version": 1,
+                "theme": "light",
+                "language": "en",
+                "confirm_quit": true,
+                "checkin_favorites": [" builtin-anyrouter ", "", 42, "bad\nid", "builtin-anyrouter", "builtin-x666"],
+                "checkin_catalog_view": "kanban_v9"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let degraded = read(Some(&path)).unwrap();
+        assert_eq!(
+            degraded.checkin_favorites,
+            vec!["builtin-anyrouter".to_owned(), "builtin-x666".to_owned()]
+        );
+        assert_eq!(degraded.checkin_catalog_view, CheckinCatalogView::Grid);
+
+        // 非数组类型收藏安全回退为空列表。
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "version": 1,
+                "theme": "light",
+                "language": "en",
+                "confirm_quit": true,
+                "checkin_favorites": "not-an-array"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(read(Some(&path)).unwrap().checkin_favorites.is_empty());
+
+        // 正常保存并往返读取。
+        let selected = DesktopPreferences {
+            checkin_favorites: vec![
+                " builtin-anyrouter ".into(),
+                "builtin-anyrouter".into(),
+                "builtin-sub2api".into(),
+            ],
+            checkin_catalog_view: CheckinCatalogView::Table,
+            ..DesktopPreferences::default()
+        };
+        write(Some(&path), &selected).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            raw["checkin_favorites"],
+            serde_json::json!(["builtin-anyrouter", "builtin-sub2api"])
+        );
+        assert_eq!(raw["checkin_catalog_view"], "table");
+        let loaded = read(Some(&path)).unwrap();
+        assert_eq!(
+            loaded.checkin_favorites,
+            vec!["builtin-anyrouter".to_owned(), "builtin-sub2api".to_owned()]
+        );
+        assert_eq!(loaded.checkin_catalog_view, CheckinCatalogView::Table);
     }
 
     #[test]

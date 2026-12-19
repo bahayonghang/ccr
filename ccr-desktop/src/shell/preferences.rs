@@ -162,6 +162,15 @@ impl Shell {
         self.preference = value.theme;
         self.accent_preset = value.accent_preset;
         self.accent_follow_os = value.accent_follow_os;
+        self.checkin_favorites = value.checkin_favorites.clone();
+        self.checkin_catalog_view = value.checkin_catalog_view;
+        self.checkin.update(cx, |view, cx| {
+            view.apply_catalog_preferences(
+                value.checkin_favorites.clone(),
+                value.checkin_catalog_view,
+                cx,
+            );
+        });
         self.settings_nav.active = value.settings_tab;
         self.typography = value.typography;
         self.close_guard.confirm.set(value.confirm_quit);
@@ -248,6 +257,8 @@ impl Shell {
             solid_cleartype: current_material.solid_cleartype,
             accent_preset: self.accent_preset,
             accent_follow_os: self.accent_follow_os,
+            checkin_favorites: self.checkin_favorites.clone(),
+            checkin_catalog_view: self.checkin_catalog_view,
             language: *cx.global::<Language>(),
             confirm_quit: self.close_guard.confirm.get(),
             close_to_tray: self.lifecycle.tray_requested,

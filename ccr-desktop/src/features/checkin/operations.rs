@@ -31,7 +31,30 @@ pub(super) struct Editor {
     pub(super) template: Option<ProviderTemplate>,
     pub(super) advanced_provider: bool,
     pub(super) credentials: super::credentials::CredentialRead,
+    pub(super) auto_filled_api_user: Option<String>,
+    placeholder_state: Option<(bool, bool, bool, bool)>,
+    pub(super) _field_subscriptions: Vec<Subscription>,
     pub(super) focus: FocusHandle,
+}
+
+impl Editor {
+    pub(super) fn sync_placeholders(&mut self, sub2api: bool, window: &mut Window, cx: &mut App) {
+        let provider = matches!(self.kind, EditorKind::Provider(_));
+        let state = (
+            is_chinese(cx),
+            sub2api,
+            self.token,
+            self.credentials.advanced,
+        );
+        if self.placeholder_state == Some(state) {
+            return;
+        }
+        self.placeholder_state = Some(state);
+        for (index, field) in self.fields.iter().enumerate() {
+            let prompt = field_placeholder(index, provider, self.token, sub2api, cx);
+            field.update(cx, |input, cx| input.set_placeholder(prompt, window, cx));
+        }
+    }
 }
 
 /// Structured sections rendered inside the check-in setup modal dialog.
@@ -452,6 +475,9 @@ impl CheckinView {
             advanced_provider: false,
             initial_enabled: enabled,
             credentials: super::credentials::CredentialRead::default(),
+            auto_filled_api_user: None,
+            placeholder_state: None,
+            _field_subscriptions: Vec::new(),
             initial_name: account_name.clone(),
             fields: (0..7)
                 .map(|index| {
@@ -475,9 +501,9 @@ impl CheckinView {
             focus: cx.focus_handle().tab_stop(false),
         });
         if self.enrolling() {
-            let entering = self.editor.as_ref().is_some_and(|editor| {
-                matches!(&editor.kind, EditorKind::AddAccount(_, step) if step.entering())
-            });
+            let entering = self.editor.as_ref().is_some_and(
+                |editor| matches!(&editor.kind, EditorKind::AddAccount(_, step) if step.entering()),
+            );
             if entering && let Some(field) = self.editor.as_ref().and_then(|e| e.fields.first()) {
                 use gpui_kit::Focusable;
                 window.focus(&field.read(cx).focus_handle(cx), cx);
@@ -497,9 +523,55 @@ impl CheckinView {
             }
             window.focus(&field.read(cx).focus_handle(cx), cx);
         }
+        self.attach_editor_subscriptions(window, cx);
+        let sub2api = self
+            .editor
+            .as_ref()
+            .and_then(|editor| match &editor.kind {
+                EditorKind::AddAccount(target, _) => Some(target),
+                _ => editor.reviewed_site.as_ref(),
+            })
+            .is_some_and(|target| super::enrollment::is_sub2api_target(self.data(), target));
+        if let Some(editor) = self.editor.as_mut() {
+            editor.sync_placeholders(sub2api, window, cx);
+        }
         self.load_account_credentials(cx);
         self.confirmation = None;
         cx.notify();
+    }
+
+    pub(super) fn attach_editor_subscriptions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(fields) = self.editor.as_ref().map(|e| e.fields.clone()) else {
+            return;
+        };
+        let subscriptions: Vec<Subscription> = fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                cx.subscribe_in(field, window, move |this, _, event, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        if index == 3 {
+                            this.sync_smart_api_user(window, cx);
+                        } else if index == 2
+                            && let Some(editor) = this.editor.as_mut()
+                        {
+                            let val = editor.fields[2].read(cx).value();
+                            if editor.auto_filled_api_user.as_deref() != Some(val.as_str()) {
+                                editor.auto_filled_api_user = None;
+                            }
+                        }
+                        cx.notify();
+                    }
+                })
+            })
+            .collect();
+        if let Some(editor) = self.editor.as_mut() {
+            editor._field_subscriptions = subscriptions;
+        }
     }
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
@@ -950,7 +1022,7 @@ impl CheckinView {
         });
         let steps = match &editor.kind {
             EditorKind::AddAccount(target, step) => {
-                Some(enrollment::step_indicator(step, target, cx).into_any_element())
+                Some(self.enrollment_step_indicator(step, target, locked, cx))
             }
             _ => None,
         };
@@ -982,7 +1054,10 @@ impl CheckinView {
     ) -> (gpui_kit::AnyElement, gpui_kit::AnyElement) {
         // 焦点锚点由 enrollment_parts 按步骤放在正文或页脚主操作上。
         let (enroll_body, enroll_footer) = self.enrollment_parts(target, step, locked, cx);
-        (enroll_body.into_any_element(), enroll_footer.into_any_element())
+        (
+            enroll_body.into_any_element(),
+            enroll_footer.into_any_element(),
+        )
     }
 
     #[inline(never)]
@@ -1009,7 +1084,8 @@ impl CheckinView {
             form = form.child(credential_loading(cx));
         }
         if let Some(error) = editor.credentials.failed {
-            form = form.child(super::credentials::read_error_notice(error, cx));
+            form =
+                form.child(self.credential_read_error_row(error, editor.credentials.loading, cx));
         }
         let order: &[usize] = if matches!(editor.kind, EditorKind::AddAccount(_, ref step) if !step.entering())
         {
@@ -1030,22 +1106,68 @@ impl CheckinView {
         } else {
             &[0, 3, 2, 4, 5, 6]
         };
+        let sub2api = match &editor.kind {
+            EditorKind::AddAccount(target, _) => Some(target),
+            _ => editor.reviewed_site.as_ref(),
+        }
+        .is_some_and(|target| super::enrollment::is_sub2api_target(self.data(), target));
         for &index in order {
+            if !provider && !editor.token && index == 1 && editor.credentials.advanced {
+                form = form.child(self.advanced_cookies_button(editor, locked, cx));
+            }
             if !provider && index == 4 {
+                if !editor.token && !editor.credentials.advanced && order.contains(&3) {
+                    form = form.child(self.advanced_cookies_button(editor, locked, cx));
+                }
                 form = form.child(self.profile_disclosure(editor, locked, cx));
             }
             if !provider && index >= 4 && !editor.show_profile {
                 continue;
             }
-            form = form.child(self.editor_field_row(editor, index, provider, locked, cx));
+            form = form.child(self.editor_field_row(
+                editor,
+                index,
+                provider,
+                adding_account,
+                sub2api,
+                locked,
+                cx,
+            ));
             if provider && index == 1 {
                 form = form.child(self.provider_settings(editor, locked, cx));
             }
         }
-        if order.contains(&3) && !editor.token && !provider && !editor.credentials.advanced {
-            form = form.child(self.advanced_cookies_button(editor, locked, cx));
-        }
         form.children(extra).into_any_element()
+    }
+
+    #[inline(never)]
+    fn credential_read_error_row(
+        &self,
+        error: OperationError,
+        loading: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(theme::CONTROL_GAP))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(super::credentials::read_error_notice(error, cx)),
+            )
+            .child(surface::outlined_button(
+                Button::new("checkin-credential-retry")
+                    .label(text(cx, "Retry", "重试"))
+                    .on_click(cx.listener(|this, _, _, cx| this.load_account_credentials(cx))),
+                self.operation.busy || loading,
+                loading,
+                cx,
+            ))
+            .into_any_element()
     }
 
     #[inline(never)]
@@ -1055,38 +1177,101 @@ impl CheckinView {
         locked: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        use gpui_kit::component::{IconName, button::ButtonRounded};
+        let layers = theme::layers(cx);
+        let filled = [4usize, 5, 6]
+            .into_iter()
+            .filter(|&idx| !editor.fields[idx].read(cx).value().trim().is_empty())
+            .count();
+        let label = if filled > 0 {
+            if is_chinese(cx) {
+                format!("备注、分组和标签（{filled}）")
+            } else {
+                format!("Note, group and tags ({filled})")
+            }
+        } else {
+            text(cx, "Note, group and tags", "备注、分组和标签").to_owned()
+        };
+        let chevron = if editor.show_profile {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let button = Button::new("checkin-edit-profile")
+            .w_full()
+            .justify_start()
+            .outline()
+            .shadow_none()
+            .bg(layers.well.color())
+            .border_color(if editor.show_profile {
+                layers.stroke_strong.color()
+            } else {
+                layers.divider.color()
+            })
+            .rounded(ButtonRounded::Size(px(theme::INPUT_RADIUS)))
+            .icon(chevron)
+            .label(label)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(editor) = this.editor.as_mut() {
+                    editor.show_profile = !editor.show_profile;
+                }
+                cx.notify();
+            }));
         semantics::disclosure(
-            semantics::ghost_button(
-                Button::new("checkin-edit-profile")
-                    .self_start()
-                    .label(text(cx, "Note, group and tags", "备注、分组和标签"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(editor) = this.editor.as_mut() {
-                            editor.show_profile = !editor.show_profile;
-                        }
-                        cx.notify();
-                    })),
-                locked,
-                false,
-                cx,
-            ),
+            semantics::button(button, locked, false, cx),
             editor.show_profile,
         )
+        .rounded(ButtonRounded::Size(px(theme::INPUT_RADIUS)))
         .into_any_element()
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn editor_field_row(
         &self,
         editor: &Editor,
         index: usize,
         provider: bool,
+        adding_account: bool,
+        sub2api: bool,
         locked: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let (en, zh) = field_label(index, provider, editor.token);
         let label = text(cx, en, zh);
+        let required = field_is_required(
+            index,
+            provider,
+            adding_account,
+            editor.token,
+            sub2api,
+            editor.credentials.advanced,
+        );
+        let requirement_label = if required {
+            text(cx, "Required", "必填")
+        } else {
+            text(cx, "Optional", "选填")
+        };
         let field = &editor.fields[index];
+        let summary_el = if !provider && !editor.token && !editor.credentials.advanced && index == 3
+        {
+            editor
+                .smart_summary(cx)
+                .map(|result| smart_paste_summary_view(index, result, cx))
+        } else {
+            None
+        };
+        let inline_error = if summary_el.is_some()
+            && !provider
+            && !editor.token
+            && !editor.credentials.advanced
+            && index == 3
+        {
+            None
+        } else {
+            inline_field_error(editor, index, provider, sub2api, cx)
+                .map(|message| field_inline_error(index, message, cx))
+        };
         div()
             .flex()
             .flex_col()
@@ -1094,13 +1279,33 @@ impl CheckinView {
             .min_w_0()
             .child(
                 div()
-                    .id(format!("checkin-caption-{index}"))
-                    .test_support()
-                    .role(gpui_kit::Role::Label)
-                    .aria_label(label)
-                    .text_size(theme::text_size(theme::META_SIZE))
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .child(label),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .id(format!("checkin-caption-{index}"))
+                            .test_support()
+                            .role(gpui_kit::Role::Label)
+                            .aria_label(label)
+                            .text_size(theme::text_size(theme::META_SIZE))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .id(format!("checkin-required-{index}"))
+                            .test_support()
+                            .text_size(theme::text_size(theme::META_SIZE - 1.))
+                            .text_color(if required {
+                                cx.theme().primary
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(requirement_label),
+                    ),
             )
             .child(
                 div().min_w_0().w_full().child(
@@ -1115,6 +1320,8 @@ impl CheckinView {
                         .accessibility_id(format!("checkin-field-{index}")),
                 ),
             )
+            .children(summary_el)
+            .children(inline_error)
             .into_any_element()
     }
 
@@ -1125,20 +1332,38 @@ impl CheckinView {
         locked: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        semantics::button(
-            Button::new("checkin-advanced-cookies")
-                .self_start()
-                .label(text(
-                    cx,
-                    "Edit all cookies (advanced)",
-                    "编辑全部 Cookie（高级）",
-                ))
-                .ghost()
-                .on_click(cx.listener(|this, _, window, cx| this.advanced_cookies(window, cx))),
-            locked || editor.credentials_locked(),
-            false,
-            cx,
+        use gpui_kit::component::{IconName, button::ButtonRounded};
+        let layers = theme::layers(cx);
+        let expanded = editor.credentials.advanced;
+        let chevron = if expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let button = Button::new("checkin-advanced-cookies")
+            .self_start()
+            .outline()
+            .shadow_none()
+            .bg(layers.well.color())
+            .border_color(if expanded {
+                layers.stroke_strong.color()
+            } else {
+                layers.divider.color()
+            })
+            .px(px(10.))
+            .text_size(theme::text_size(theme::META_SIZE))
+            .icon(chevron)
+            .label(text(
+                cx,
+                "Edit all cookies (advanced)",
+                "编辑全部 Cookie（高级）",
+            ))
+            .on_click(cx.listener(|this, _, window, cx| this.advanced_cookies(window, cx)));
+        semantics::disclosure(
+            semantics::button(button, locked || editor.credentials_locked(), false, cx),
+            expanded,
         )
+        .rounded(ButtonRounded::Size(px(theme::INPUT_RADIUS)))
         .into_any_element()
     }
 
@@ -1208,6 +1433,312 @@ impl CheckinView {
             .child(footer_left)
             .child(footer_right)
             .into_any_element()
+    }
+}
+
+/// 编辑器第 `index` 个输入框的中英文 placeholder 与格式示例（不含真实凭据）。
+fn field_placeholder(
+    index: usize,
+    provider: bool,
+    token: bool,
+    sub2api: bool,
+    cx: &App,
+) -> &'static str {
+    if provider {
+        return match index {
+            0 => text(cx, "e.g. My Relay Site", "例如：常用中转站"),
+            1 => text(cx, "https://api.example.com", "https://api.example.com"),
+            2 => text(cx, "/api/user/checkin", "/api/user/checkin"),
+            3 => text(cx, "/api/user/self", "/api/user/self"),
+            4 => text(cx, "/api/user/self", "/api/user/self"),
+            5 => text(cx, "New-Api-User", "New-Api-User"),
+            6 => text(cx, "Bearer ", "Bearer "),
+            _ => "",
+        };
+    }
+    match index {
+        0 => text(cx, "e.g. Main Account", "例如：主账号"),
+        1 => text(
+            cx,
+            r#"{"session":"...","cf_clearance":"..."}"#,
+            r#"{"session":"...","cf_clearance":"..."}"#,
+        ),
+        2 => text(
+            cx,
+            "e.g. 12345 (auto-filled when pasted)",
+            "例如：12345（智能粘贴可自动填入）",
+        ),
+        3 if sub2api => text(
+            cx,
+            "Paste JWT, Authorization: Bearer <jwt>, JSON, or cURL",
+            "粘贴 JWT、Authorization: Bearer <jwt>、JSON 或 cURL",
+        ),
+        3 if token => text(cx, "nap_...", "nap_..."),
+        3 => text(
+            cx,
+            "Cookie, headers, JSON, cURL, or Bearer JWT",
+            "支持粘贴 Cookie 串、请求头、JSON、cURL 或 Bearer JWT",
+        ),
+        4 => text(cx, "Optional note for this account", "可选：账户备注说明"),
+        5 => text(cx, "e.g. personal / team", "例如：个人 / 团队"),
+        6 => text(cx, "e.g. primary, backup", "例如：主力, 备用"),
+        _ => "",
+    }
+}
+
+fn field_is_required(
+    index: usize,
+    provider: bool,
+    adding_account: bool,
+    token: bool,
+    sub2api: bool,
+    advanced: bool,
+) -> bool {
+    if provider {
+        return matches!(index, 0 | 1);
+    }
+    if !adding_account {
+        return index == 0;
+    }
+    match index {
+        0 => true,
+        1 => advanced,
+        2 => token && !sub2api,
+        3 => !advanced,
+        _ => false,
+    }
+}
+
+fn inline_field_error(
+    editor: &Editor,
+    index: usize,
+    provider: bool,
+    sub2api: bool,
+    cx: &App,
+) -> Option<&'static str> {
+    let raw = editor.fields[index].read(cx).value();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if provider {
+        return match index {
+            0 if raw.chars().any(char::is_control) => Some(text(
+                cx,
+                "Name cannot contain control characters.",
+                "名称不能包含控制字符。",
+            )),
+            1 if ccr_checkin::protocol::normalized_address(trimmed).is_none() => Some(text(
+                cx,
+                "Use an HTTPS base URL (plain HTTP is allowed for localhost only).",
+                "请填写 HTTPS 基础地址（仅 localhost 允许 HTTP）。",
+            )),
+            2..=4
+                if !trimmed.starts_with('/')
+                    || trimmed.starts_with("//")
+                    || trimmed.contains(['\\', '?', '#', '%'])
+                    || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+                    || trimmed.split('/').any(|s| matches!(s, "." | "..")) =>
+            {
+                Some(text(
+                    cx,
+                    "Paths must start with / without spaces, queries, or .. segments.",
+                    "路径须以 / 开头，且不能含空格、查询参数或 .. 片段。",
+                ))
+            }
+            _ => None,
+        };
+    }
+    match index {
+        0 if raw.chars().any(char::is_control) || ccr_checkin::access::contains_token(&raw) => {
+            Some(text(
+                cx,
+                "Avoid control characters or secret tokens in account names.",
+                "账户名称不能包含控制字符或密钥令牌。",
+            ))
+        }
+        1 => ccr_checkin::credential_parse::parse_credentials_input(trimmed, false)
+            .err()
+            .map(|err| credential_parse_error_copy(err, cx)),
+        2 if trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+            || (editor.token && !sub2api && !trimmed.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            Some(if editor.token && !sub2api {
+                text(
+                    cx,
+                    "Personal token mode requires a numeric user ID.",
+                    "访问令牌模式需填写数字用户 ID。",
+                )
+            } else {
+                text(
+                    cx,
+                    "API user ID cannot contain spaces or control characters.",
+                    "API 用户标识不能包含空格或控制字符。",
+                )
+            })
+        }
+        3 if editor.token => {
+            let invalid = trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+                || (!sub2api && !trimmed.starts_with("nap_"));
+            invalid.then(|| {
+                if sub2api {
+                    text(
+                        cx,
+                        "Enter a valid Sub2API Bearer JWT without spaces.",
+                        "请输入不含空格的有效 Sub2API Bearer JWT。",
+                    )
+                } else {
+                    text(
+                        cx,
+                        "Personal tokens start with nap_ and cannot contain spaces.",
+                        "个人访问令牌须以 nap_ 开头且不能含空格。",
+                    )
+                }
+            })
+        }
+        4..=6 if ccr_checkin::access::contains_token(&raw) => Some(text(
+            cx,
+            "Do not store secret tokens in notes, groups, or tags.",
+            "请勿在备注、分组或标签中填写密钥令牌。",
+        )),
+        _ => None,
+    }
+}
+
+fn credential_parse_error_copy(
+    error: ccr_checkin::credential_parse::CredentialParseError,
+    cx: &App,
+) -> &'static str {
+    use ccr_checkin::credential_parse::CredentialParseError;
+    match error {
+        CredentialParseError::Empty => text(cx, "Credential input is empty.", "凭据内容为空。"),
+        CredentialParseError::DuplicateCookieKey => text(
+            cx,
+            "Conflicting duplicate credential keys were detected.",
+            "检测到冲突的重复键名，请移除重复项。",
+        ),
+        CredentialParseError::InvalidApiUser => text(
+            cx,
+            "Extracted API user ID is invalid or conflicting.",
+            "提取的 API 用户标识格式无效或存在冲突。",
+        ),
+        CredentialParseError::InvalidFormat => text(
+            cx,
+            "Unrecognized credential format. Paste a Cookie string, headers, JSON, cURL, or Bearer token.",
+            "未能识别凭据格式，请粘贴 Cookie 串、请求头、JSON、cURL 或 Bearer 令牌。",
+        ),
+    }
+}
+
+#[inline(never)]
+fn field_inline_error(index: usize, message: &'static str, cx: &App) -> gpui_kit::AnyElement {
+    use gpui_kit::component::{Icon, IconName};
+    let danger = theme::tone_colors(theme::Tone::Danger, cx.theme().mode);
+    div()
+        .id(format!("checkin-inline-error-{index}"))
+        .test_support()
+        .role(gpui_kit::Role::Status)
+        .aria_label(message)
+        .flex()
+        .items_start()
+        .gap(px(4.))
+        .text_size(theme::text_size(theme::META_SIZE - 1.))
+        .text_color(danger.ink)
+        .child(
+            div()
+                .flex_shrink_0()
+                .pt(px(1.))
+                .child(Icon::new(IconName::TriangleAlert).size(px(12.))),
+        )
+        .child(div().min_w_0().flex_1().child(message))
+        .into_any_element()
+}
+
+#[inline(never)]
+fn smart_paste_summary_view(
+    index: usize,
+    result: Result<
+        ccr_checkin::credential_parse::SmartCredentialSummary,
+        ccr_checkin::credential_parse::CredentialParseError,
+    >,
+    cx: &App,
+) -> gpui_kit::AnyElement {
+    use ccr_checkin::credential_parse::{DetectedCredentialKind, SmartCredentialFormat};
+    use gpui_kit::component::{Icon, IconName};
+    match result {
+        Err(err) => field_inline_error(index, credential_parse_error_copy(err, cx), cx),
+        Ok(summary) => {
+            let format_label = match summary.format {
+                SmartCredentialFormat::Cookie => "Cookie",
+                SmartCredentialFormat::Header => text(cx, "Header", "请求头"),
+                SmartCredentialFormat::Json => "JSON",
+                SmartCredentialFormat::Curl => "cURL",
+                SmartCredentialFormat::Bearer => "Bearer",
+            };
+            let keys = if is_chinese(cx) {
+                summary.recognized_keys.join("、")
+            } else {
+                summary.recognized_keys.join(", ")
+            };
+            let kind_suffix = match summary.token_kind {
+                Some(DetectedCredentialKind::PersonalToken) => Some(text(
+                    cx,
+                    "Personal token detected — switch to personal token auth if supported.",
+                    "检测到个人访问令牌，若站点支持请切换为令牌方式。",
+                )),
+                Some(DetectedCredentialKind::RefreshCookie) => {
+                    Some(text(cx, "Auto-renew cookie", "自动续期 Cookie"))
+                }
+                Some(DetectedCredentialKind::BearerToken) => Some("Bearer JWT"),
+                Some(DetectedCredentialKind::LegacyCookie) | None => None,
+            };
+            let is_pat = summary.token_kind == Some(DetectedCredentialKind::PersonalToken);
+            let tone = if is_pat {
+                theme::Tone::Warning
+            } else {
+                theme::Tone::Info
+            };
+            let colors = theme::tone_colors(tone, cx.theme().mode);
+            let mut text_line = if is_chinese(cx) {
+                format!("{format_label} · 已识别：{keys}")
+            } else {
+                format!("{format_label} · Detected: {keys}")
+            };
+            if let Some(extra) = kind_suffix {
+                text_line.push_str(" · ");
+                text_line.push_str(extra);
+            }
+            div()
+                .id("checkin-smart-paste-summary")
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .aria_label(text_line.clone())
+                .w_full()
+                .min_w_0()
+                .rounded(px(theme::INPUT_RADIUS))
+                .bg(colors.fill)
+                .border_1()
+                .border_color(colors.edge)
+                .px(px(8.))
+                .py(px(4.))
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .text_size(theme::text_size(theme::META_SIZE - 1.))
+                .text_color(colors.ink)
+                .child(
+                    div().flex_shrink_0().pt(px(1.)).child(
+                        Icon::new(if is_pat {
+                            IconName::TriangleAlert
+                        } else {
+                            IconName::Info
+                        })
+                        .size(px(12.)),
+                    ),
+                )
+                .child(div().min_w_0().flex_1().child(text_line))
+                .into_any_element()
+        }
     }
 }
 

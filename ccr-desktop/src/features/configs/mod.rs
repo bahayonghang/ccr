@@ -71,6 +71,52 @@ impl ConfigurationApp {
     pub fn has_dirty_draft(&self, cx: &gpui_kit::App) -> bool {
         self.tools.read(cx).has_dirty_draft(cx)
     }
+    #[cfg(test)]
+    pub(crate) fn draft_fields_for_test(&self, cx: &gpui_kit::App) -> (String, String, String) {
+        self.tools.read(cx).draft_fields_for_test(cx)
+    }
+    pub fn prefilled_draft_notice<'a>(
+        &'a self,
+        cx: &'a gpui_kit::App,
+    ) -> Option<(&'a str, &'a str)> {
+        self.tools.read(cx).prefilled_draft_notice()
+    }
+    /// Open an unsaved profile draft prefilled with non-sensitive fields from check-in.
+    pub fn open_prefilled_draft(
+        &mut self,
+        draft: crate::features::checkin::PlatformProfileDraft,
+        environment_label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let platform = draft.platform;
+        self.pinned = true;
+        if self.platform != platform {
+            self.platform = platform;
+            self.provider_filter = None;
+            self.tag_filter = None;
+            self.enabled_filter = None;
+            self.sort_usage = false;
+            self.rows = Arc::new(Vec::new());
+            self.all_rows = Arc::new(Vec::new());
+            self.card_focus.clear();
+            self.filter_panel = None;
+            self.selected = None;
+            self.detail_open = false;
+        }
+        self.tools.update(cx, |tools, cx| {
+            tools.open_prefilled_draft(draft, environment_label, window, cx)
+        });
+        let available = match self.services.environment() {
+            ccr_app::runtime::EnvironmentId::Ssh(id) => self.services.ssh_connected(&id),
+            _ => true,
+        };
+        if available {
+            self.refresh(cx);
+        } else {
+            cx.notify();
+        }
+    }
     pub fn read_generation(&self) -> u64 {
         self.generation
     }

@@ -197,8 +197,78 @@ pub enum SiteDialect {
     NewApiLegacy,
     /// Veloera (`GET /api/user/check_in_status`, `POST /api/user/check_in`).
     Veloera,
+    /// Wong deployments (`GET`/`POST /api/user/checkin` with `{}` body).
+    Wong,
+    /// Sub2API deployments (`/api/v1/settings/public`, `/api/v1/auth/me`, Bearer JWT).
+    Sub2Api,
     /// Deployments that check in when querying `/api/user/self`.
     SelfAuto,
+}
+
+/// Public `/api/status` metadata discovered without user credentials.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SiteStatusInfo {
+    /// Conversion factor from raw quota units to USD when positive and finite.
+    pub quota_per_unit: Option<f64>,
+    /// Veloera-style `check_in_enabled` toggle.
+    pub check_in_enabled: Option<bool>,
+    /// New API / Wong-style `checkin_enabled` toggle.
+    pub checkin_enabled: Option<bool>,
+}
+
+fn checkin_disabled_error() -> CheckinServiceError {
+    CheckinServiceError::ProviderResponse {
+        code: "checkin_disabled",
+        message: "Check-in is not enabled on this site".into(),
+    }
+}
+
+pub(super) fn resolve_site_dialect(provider: &CheckinProvider) -> Option<SiteDialect> {
+    if let Some(builtin) = crate::builtin_providers::resolve_builtin_for_provider(provider) {
+        if builtin.is_new_api_v1() && crate::builtin_providers::new_api_v1_site(provider).is_some()
+        {
+            return Some(SiteDialect::NewApiV1);
+        }
+        match builtin.dialect.as_deref() {
+            Some(crate::builtin_providers::VELOERA) => return Some(SiteDialect::Veloera),
+            Some(crate::builtin_providers::WONG) => return Some(SiteDialect::Wong),
+            Some(crate::builtin_providers::SUB2API) => return Some(SiteDialect::Sub2Api),
+            Some(crate::builtin_providers::SELF_AUTO) => return Some(SiteDialect::SelfAuto),
+            _ => {}
+        }
+    }
+    if crate::builtin_providers::effective_checkin_path(provider) == "/api/user/check_in"
+        || provider.auth_header.eq_ignore_ascii_case("Veloera-User")
+    {
+        return Some(SiteDialect::Veloera);
+    }
+    if super::sub2api::is_sub2api_provider(provider) {
+        return Some(SiteDialect::Sub2Api);
+    }
+    cached_site_dialect(&provider.base_url)
+}
+
+pub(super) fn is_veloera_provider(provider: &CheckinProvider) -> bool {
+    resolve_site_dialect(provider) == Some(SiteDialect::Veloera)
+}
+
+fn user_header_name(provider: &CheckinProvider) -> &'static str {
+    if is_veloera_provider(provider) {
+        "Veloera-User"
+    } else {
+        "new-api-user"
+    }
+}
+
+fn format_quota_reward(value: &serde_json::Value, quota_per_unit: f64) -> Option<String> {
+    let quota = value.as_f64().filter(|q| q.is_finite() && *q >= 0.0)?;
+    let rate = if quota_per_unit.is_finite() && quota_per_unit > 0.0 {
+        quota_per_unit
+    } else {
+        QUOTA_TOKENS_PER_USD
+    };
+    let usd = (quota / rate * 100.0).round() / 100.0;
+    Some(format!("+${usd:.2}"))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -217,7 +287,7 @@ fn site_cache_key(base_url: &str) -> String {
     base_url.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 
-fn positive_finite(value: &serde_json::Value) -> Option<f64> {
+pub(super) fn positive_finite(value: &serde_json::Value) -> Option<f64> {
     value
         .as_f64()
         .filter(|rate| rate.is_finite() && *rate > 0.0)
@@ -457,7 +527,7 @@ pub(super) fn is_waf_challenge_response(
 /// 2. 403 + DOCTYPE + "cloudflare"
 /// 3. 503 + "cloudflare" + ("challenge" | "checking your browser")
 /// 4. 非 JSON 响应 + DOCTYPE + ("just a moment" | "challenge-platform" | "cf-challenge")，任意状态码
-fn is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool {
+pub(super) fn is_cf_challenge(status: reqwest::StatusCode, body: &str) -> bool {
     let lower = body.to_lowercase();
     let code = status.as_u16();
 
@@ -519,7 +589,7 @@ fn identity_challenge_response(
 }
 
 // 仅识别完整的肯定短语，不能把「尚未签到过」或条件句中的片段当作已签证据。
-fn is_already_checked_in_message(message: &str) -> bool {
+pub(super) fn is_already_checked_in_message(message: &str) -> bool {
     let lower = message
         .trim()
         .trim_end_matches(['!', '.', '！', '。'])
@@ -566,10 +636,10 @@ enum CheckinOutcome {
 /// `do_checkin` 的成功侧结果（status 仅为 Success / AlreadyCheckedIn；
 /// 失败经由 `Err(CheckinServiceError)` 返回以保留 error_code 分类）
 #[derive(Debug, Clone)]
-struct CheckinSuccessOutcome {
-    status: CheckinStatus,
-    message: String,
-    reward: Option<String>,
+pub(super) struct CheckinSuccessOutcome {
+    pub(super) status: CheckinStatus,
+    pub(super) message: String,
+    pub(super) reward: Option<String>,
 }
 
 /// 宽容解析签到 JSON 响应（统一出口，所有 JSON 路径都经过这里）。
@@ -580,6 +650,97 @@ struct CheckinSuccessOutcome {
 #[cfg(test)]
 fn interpret_checkin_json(status: reqwest::StatusCode, data: &serde_json::Value) -> CheckinOutcome {
     interpret_checkin_json_with_rate(status, data, QUOTA_TOKENS_PER_USD)
+}
+
+pub(super) fn is_wong_checkin_payload(json: &serde_json::Value) -> bool {
+    let Some(data) = json.get("data").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    if data.get("stats").is_some_and(serde_json::Value::is_object) {
+        return false;
+    }
+    data.get("checked_in")
+        .is_some_and(serde_json::Value::is_boolean)
+        || data.contains_key("min_quota")
+        || data.contains_key("max_quota")
+        || data.contains_key("checked_at")
+}
+
+fn wong_checked_status(json: &serde_json::Value) -> Result<Option<bool>> {
+    let invalid = || CheckinServiceError::Api("Inconsistent check-in status".into());
+    for object in evidence::response_levels(json) {
+        if object.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
+            return Err(checkin_disabled_error());
+        }
+    }
+    let mut checked_in_today = checked_status(json)?;
+    for object in evidence::response_levels(json) {
+        let Some(checked_in) = object.get("checked_in") else {
+            continue;
+        };
+        let checked = checked_in.as_bool().ok_or_else(invalid)?;
+        if checked_in_today
+            .replace(checked)
+            .is_some_and(|old| old != checked)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(checked_in_today)
+}
+
+fn interpret_checkin_json_for_dialect(
+    status: reqwest::StatusCode,
+    data: &serde_json::Value,
+    quota_per_unit: f64,
+    dialect: Option<SiteDialect>,
+) -> CheckinOutcome {
+    if dialect == Some(SiteDialect::Wong) {
+        let message = response_message(data).map(str::to_owned);
+        let Ok(probe) = parse_user_info_probe(data) else {
+            return CheckinOutcome::Unconfirmed;
+        };
+        let duplicate = response_messages(data)
+            .find(|text| is_already_checked_in_message(text))
+            .filter(|_| matches!(status.as_u16(), 200..=299 | 400 | 409));
+        let wong_checked = data["data"]["checked_in"].as_bool();
+        if duplicate.is_none()
+            && matches!(status.as_u16(), 200..=299 | 400 | 409)
+            && data["success"] == false
+            && wong_checked == Some(true)
+            && probe.checked_in_today != Some(false)
+            && evidence::refusal(data).is_none()
+        {
+            return CheckinOutcome::AlreadyCheckedIn {
+                message: message.unwrap_or_else(|| "今日已签到".to_string()),
+            };
+        }
+        let mut outcome = interpret_checkin_json_with_rate(status, data, quota_per_unit);
+        if let CheckinOutcome::Success {
+            reward: reward @ None,
+            ..
+        } = &mut outcome
+        {
+            *reward = data
+                .get("data")
+                .and_then(|d| d.get("quota"))
+                .and_then(|v| format_quota_reward(v, quota_per_unit));
+        }
+        return outcome;
+    }
+    let mut outcome = interpret_checkin_json_with_rate(status, data, quota_per_unit);
+    if dialect == Some(SiteDialect::Veloera)
+        && let CheckinOutcome::Success {
+            reward: reward @ None,
+            ..
+        } = &mut outcome
+    {
+        *reward = data
+            .get("data")
+            .and_then(|d| d.get("quota"))
+            .and_then(|v| format_quota_reward(v, quota_per_unit));
+    }
+    outcome
 }
 
 fn interpret_checkin_json_with_rate(
@@ -692,6 +853,7 @@ fn redact_feedback(message: &str, keys: &[&str]) -> String {
         return "****".into();
     }
     let safe = ccr_core::core::log_redact::redact_log_text_with_keys(message, keys);
+    let safe = super::sub2api::redact_jwt_like(&safe);
     if crate::access::contains_token(&safe) {
         "****".into()
     } else {
@@ -758,7 +920,7 @@ fn safe_response_text(message: &str, cookies: &HashMap<String, String>) -> Strin
     safe
 }
 
-fn safe_reward(reward: String, cookies: &HashMap<String, String>) -> String {
+pub(super) fn safe_reward(reward: String, cookies: &HashMap<String, String>) -> String {
     // A number with a recognized unit is a measurement. A raw credential or
     // a recognizable long secret embedded in the reward still needs masking.
     let unsigned = reward
@@ -823,14 +985,16 @@ fn cookie_header_string(cookies: &HashMap<String, String>) -> String {
 /// 额度换算汇率：500000 tokens = $1（与余额查询逻辑一致）
 const QUOTA_TOKENS_PER_USD: f64 = 500_000.0;
 
-/// `/api/user/self` 预查解析结果（签到状态和当时的余额取样）
+/// `/api/user/self` 或 `/api/v1/auth/me` 预查解析结果（签到状态和当时的余额取样）
 #[derive(Default)]
-struct UserInfoProbe {
-    site_user: Option<String>,
+pub(super) struct UserInfoProbe {
+    pub(super) site_user: Option<String>,
     /// 远程已签到标记（站点未提供相关字段时为 None）
-    checked_in_today: Option<bool>,
-    /// 剩余额度（token 数）
-    quota: Option<f64>,
+    pub(super) checked_in_today: Option<bool>,
+    /// 剩余额度（token 数，New API / Veloera / Wong 使用）
+    pub(super) quota: Option<f64>,
+    /// 直接以 USD 计量的剩余余额（Sub2API 使用，严禁除以 500,000）
+    pub(super) balance_usd: Option<f64>,
 }
 
 fn checked_status(json: &serde_json::Value) -> Result<Option<bool>> {
@@ -863,6 +1027,34 @@ fn checked_status(json: &serde_json::Value) -> Result<Option<bool>> {
     Ok(checked_in_today)
 }
 
+fn veloera_checked_status(json: &serde_json::Value) -> Result<Option<bool>> {
+    let invalid = || CheckinServiceError::Api("Inconsistent check-in status".into());
+    for object in evidence::response_levels(json) {
+        if object.get("enabled").and_then(serde_json::Value::as_bool) == Some(false)
+            || object
+                .get("check_in_enabled")
+                .and_then(serde_json::Value::as_bool)
+                == Some(false)
+        {
+            return Err(checkin_disabled_error());
+        }
+    }
+    let mut checked_in_today = checked_status(json)?;
+    for object in evidence::response_levels(json) {
+        let Some(can_check_in) = object.get("can_check_in") else {
+            continue;
+        };
+        let checked = !can_check_in.as_bool().ok_or_else(invalid)?;
+        if checked_in_today
+            .replace(checked)
+            .is_some_and(|old| old != checked)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(checked_in_today)
+}
+
 fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
     let checked_in_today = checked_status(json)?;
     Ok(UserInfoProbe {
@@ -873,14 +1065,17 @@ fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
             .unwrap_or(json)
             .get("quota")
             .and_then(|v| v.as_f64()),
+        balance_usd: None,
     })
 }
 
-/// 提取预查样本的剩余额度（USD，两位小数）
+/// 提取预查样本的剩余额度（USD；Sub2API 直接保留 USD，New API 按汇率换算）
 fn probe_remaining_usd(probe: &UserInfoProbe) -> Option<f64> {
-    probe
-        .quota
-        .map(|q| (q / QUOTA_TOKENS_PER_USD * 100.0).round() / 100.0)
+    probe.balance_usd.filter(|v| v.is_finite()).or_else(|| {
+        probe
+            .quota
+            .map(|q| (q / QUOTA_TOKENS_PER_USD * 100.0).round() / 100.0)
+    })
 }
 
 /// 评估账号/提供商是否应跳过签到，返回 `(skip_reason, 展示消息)`。
@@ -920,7 +1115,7 @@ pub(crate) fn evaluate_skip_reason(
 ///
 /// 参考 anyrouter-check-in 的请求构造，降低被 WAF/CF 按 bot 特征拦截的概率；
 /// 对共享 AppState 客户端与自建客户端两条路径统一生效（UA 按请求设置而非依赖 client 默认值）。
-fn apply_browser_headers(
+pub(super) fn apply_browser_headers(
     request: reqwest::RequestBuilder,
     origin: &str,
 ) -> reqwest::RequestBuilder {
@@ -936,12 +1131,31 @@ fn apply_browser_headers(
 }
 
 /// 构造余额/用户信息 GET 请求（含完整浏览器指纹头）
+#[cfg(test)]
 fn build_balance_request(
     client: &Client,
     url: &str,
     origin: &str,
     credentials: &CookieCredentials,
     cookie_string: &str,
+) -> reqwest::RequestBuilder {
+    build_balance_request_with_user_header(
+        client,
+        url,
+        origin,
+        credentials,
+        cookie_string,
+        "new-api-user",
+    )
+}
+
+fn build_balance_request_with_user_header(
+    client: &Client,
+    url: &str,
+    origin: &str,
+    credentials: &CookieCredentials,
+    cookie_string: &str,
+    user_header: &str,
 ) -> reqwest::RequestBuilder {
     let mut request =
         apply_browser_headers(client.get(url), origin).header("X-Requested-With", "XMLHttpRequest");
@@ -950,18 +1164,39 @@ fn build_balance_request(
         request = request.header("Cookie", cookie_string);
     }
     if credentials.has_api_user() {
-        request = request.header("new-api-user", &credentials.api_user);
+        request = request.header(user_header, &credentials.api_user);
     }
     request
 }
 
 /// 构造签到 POST 请求（含完整浏览器指纹头 + Content-Type + X-Requested-With）
+#[cfg(test)]
 fn build_checkin_request(
     client: &Client,
     url: &str,
     origin: &str,
     credentials: &CookieCredentials,
     cookie_string: &str,
+) -> reqwest::RequestBuilder {
+    build_checkin_request_with_user_header(
+        client,
+        url,
+        origin,
+        credentials,
+        cookie_string,
+        "new-api-user",
+        None,
+    )
+}
+
+fn build_checkin_request_with_user_header(
+    client: &Client,
+    url: &str,
+    origin: &str,
+    credentials: &CookieCredentials,
+    cookie_string: &str,
+    user_header: &str,
+    body: Option<&'static str>,
 ) -> reqwest::RequestBuilder {
     let mut request = apply_browser_headers(client.post(url), origin)
         .header("Content-Type", "application/json")
@@ -971,7 +1206,10 @@ fn build_checkin_request(
         request = request.header("Cookie", cookie_string);
     }
     if credentials.has_api_user() {
-        request = request.header("new-api-user", &credentials.api_user);
+        request = request.header(user_header, &credentials.api_user);
+    }
+    if let Some(payload) = body {
+        request = request.body(payload);
     }
     request
 }
@@ -1165,6 +1403,14 @@ impl CheckinService {
 
     /// Fetch public `/api/status` once to cache the site's `quota_per_unit` conversion factor.
     pub async fn probe_site_status(&self, provider: &CheckinProvider) -> Result<Option<f64>> {
+        Ok(self.probe_site_status_info(provider).await?.quota_per_unit)
+    }
+
+    /// Fetch public `/api/status` metadata without sending user credentials.
+    pub async fn probe_site_status_info(
+        &self,
+        provider: &CheckinProvider,
+    ) -> Result<SiteStatusInfo> {
         let url = provider.endpoint_url("/api/status");
         let domain = provider.base_url.trim_end_matches('/');
         let request = apply_browser_headers(self.client.get(&url), domain)
@@ -1191,17 +1437,27 @@ impl CheckinService {
             ));
         }
         if !status.is_success() {
-            return Ok(None);
+            return Ok(SiteStatusInfo::default());
         }
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
-            return Ok(None);
+            return Ok(SiteStatusInfo::default());
         };
-        let rate = positive_finite(&json["data"]["quota_per_unit"])
+        let quota_per_unit = positive_finite(&json["data"]["quota_per_unit"])
             .or_else(|| positive_finite(&json["quota_per_unit"]));
-        if let Some(rate) = rate {
+        let check_in_enabled = json["data"]["check_in_enabled"]
+            .as_bool()
+            .or_else(|| json["check_in_enabled"].as_bool());
+        let checkin_enabled = json["data"]["checkin_enabled"]
+            .as_bool()
+            .or_else(|| json["checkin_enabled"].as_bool());
+        if let Some(rate) = quota_per_unit {
             store_site_status_hint(&provider.base_url, |hint| hint.quota_per_unit = Some(rate));
         }
-        Ok(rate)
+        Ok(SiteStatusInfo {
+            quota_per_unit,
+            check_in_enabled,
+            checkin_enabled,
+        })
     }
 
     /// Read-only probe determining whether a deployment speaks New API v1 or legacy routes.
@@ -1210,30 +1466,11 @@ impl CheckinService {
         provider: &CheckinProvider,
         credentials: &CookieCredentials,
     ) -> Result<SiteDialect> {
-        if let Some(builtin) = crate::builtin_providers::resolve_builtin_for_provider(provider) {
-            if builtin.is_new_api_v1()
-                && crate::builtin_providers::new_api_v1_site(provider).is_some()
-            {
-                store_site_status_hint(&provider.base_url, |hint| {
-                    hint.dialect = Some(SiteDialect::NewApiV1);
-                });
-                return Ok(SiteDialect::NewApiV1);
-            }
-            if builtin.dialect.as_deref() == Some(crate::builtin_providers::SELF_AUTO) {
-                store_site_status_hint(&provider.base_url, |hint| {
-                    hint.dialect = Some(SiteDialect::SelfAuto);
-                });
-                return Ok(SiteDialect::SelfAuto);
-            }
-        }
-        if crate::builtin_providers::effective_checkin_path(provider) == "/api/user/check_in" {
+        if let Some(dialect) = resolve_site_dialect(provider) {
             store_site_status_hint(&provider.base_url, |hint| {
-                hint.dialect = Some(SiteDialect::Veloera);
+                hint.dialect = Some(dialect);
             });
-            return Ok(SiteDialect::Veloera);
-        }
-        if let Some(cached) = cached_site_dialect(&provider.base_url) {
-            return Ok(cached);
+            return Ok(dialect);
         }
         let cookies = self.request_cookies(provider, credentials)?;
         let reply = self
@@ -1254,11 +1491,23 @@ impl CheckinService {
         }
         let dialect = if matches!(reply.status.as_u16(), 404 | 405) {
             SiteDialect::NewApiLegacy
-        } else if reply.status.is_success()
-            && serde_json::from_str::<serde_json::Value>(&reply.body)
-                .is_ok_and(|json| json["data"]["stats"].is_object())
-        {
-            SiteDialect::NewApiV1
+        } else if reply.status.is_success() {
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(&reply.body) else {
+                return Err(CheckinServiceError::Api(format!(
+                    "HTTP {}: Could not determine check-in dialect.",
+                    reply.status.as_u16()
+                )));
+            };
+            if json["data"]["stats"].is_object() {
+                SiteDialect::NewApiV1
+            } else if is_wong_checkin_payload(&json) {
+                SiteDialect::Wong
+            } else {
+                return Err(CheckinServiceError::Api(format!(
+                    "HTTP {}: Could not determine check-in dialect.",
+                    reply.status.as_u16()
+                )));
+            }
         } else {
             return Err(CheckinServiceError::Api(format!(
                 "HTTP {}: Could not determine check-in dialect.",
@@ -1276,11 +1525,12 @@ impl CheckinService {
         cookies: &HashMap<String, String>,
     ) -> Result<Option<bool>> {
         let reply = self
-            .send_balance_request(
+            .send_balance_request_for(
                 &provider.endpoint_url("/api/user/check_in_status"),
                 provider.base_url.trim_end_matches('/'),
                 credentials,
                 &cookie_header_string(cookies),
+                user_header_name(provider),
             )
             .await?;
         if is_waf_challenge_response(reply.status, &reply.headers, &reply.body) {
@@ -1291,13 +1541,110 @@ impl CheckinService {
                 "Cloudflare verification required".into(),
             ));
         }
-        if !reply.status.is_success() {
-            return Ok(None);
+        if matches!(reply.status.as_u16(), 401 | 403) {
+            return Err(provider_response_error(
+                reply.status,
+                "Authorization denied",
+                cookies,
+            ));
         }
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&reply.body) else {
-            return Ok(None);
-        };
-        checked_status(&json)
+        if reply.status.is_server_error() || matches!(reply.status.as_u16(), 408 | 429) {
+            return Err(CheckinServiceError::ProviderResponse {
+                code: "temporary",
+                message: "Veloera check-in status temporarily unavailable.".into(),
+            });
+        }
+        if !reply.status.is_success() {
+            return Err(provider_response_error(
+                reply.status,
+                "Veloera check-in status request failed",
+                cookies,
+            ));
+        }
+        let json = serde_json::from_str::<serde_json::Value>(&reply.body).map_err(|_| {
+            CheckinServiceError::Api("Invalid Veloera check-in status response".into())
+        })?;
+        if let Some(site_user) = response_user(&json)?
+            && credentials.has_api_user()
+            && site_user != credentials.api_user
+        {
+            return Err(CheckinServiceError::InvalidCredentials);
+        }
+        if json["success"] == false {
+            return Err(provider_response_error(
+                reply.status,
+                response_message(&json).unwrap_or("Veloera check-in status denied"),
+                cookies,
+            ));
+        }
+        veloera_checked_status(&json)
+    }
+
+    async fn fetch_wong_status(
+        &self,
+        provider: &CheckinProvider,
+        credentials: &CookieCredentials,
+        cookies: &HashMap<String, String>,
+    ) -> Result<Option<bool>> {
+        let reply = self
+            .send_balance_request_for(
+                &crate::builtin_providers::effective_checkin_url(provider),
+                provider.base_url.trim_end_matches('/'),
+                credentials,
+                &cookie_header_string(cookies),
+                user_header_name(provider),
+            )
+            .await?;
+        if is_waf_challenge_response(reply.status, &reply.headers, &reply.body) {
+            return Err(CheckinServiceError::Api("WAF verification required".into()));
+        }
+        if is_cf_challenge(reply.status, &reply.body) {
+            return Err(CheckinServiceError::Api(
+                "Cloudflare verification required".into(),
+            ));
+        }
+        if matches!(reply.status.as_u16(), 401 | 403) {
+            return Err(provider_response_error(
+                reply.status,
+                "Authorization denied",
+                cookies,
+            ));
+        }
+        if reply.status.is_server_error() || matches!(reply.status.as_u16(), 408 | 429) {
+            return Err(CheckinServiceError::ProviderResponse {
+                code: "temporary",
+                message: "Wong check-in status temporarily unavailable.".into(),
+            });
+        }
+        if !reply.status.is_success() {
+            return Err(provider_response_error(
+                reply.status,
+                "Wong check-in status request failed",
+                cookies,
+            ));
+        }
+        let json = serde_json::from_str::<serde_json::Value>(&reply.body).map_err(|_| {
+            CheckinServiceError::Api("Invalid Wong check-in status response".into())
+        })?;
+        if !json.get("data").is_some_and(serde_json::Value::is_object) {
+            return Err(CheckinServiceError::Api(
+                "Invalid Wong check-in status response".into(),
+            ));
+        }
+        if let Some(site_user) = response_user(&json)?
+            && credentials.has_api_user()
+            && site_user != credentials.api_user
+        {
+            return Err(CheckinServiceError::InvalidCredentials);
+        }
+        if json["success"] == false {
+            return Err(provider_response_error(
+                reply.status,
+                response_message(&json).unwrap_or("Wong check-in status denied"),
+                cookies,
+            ));
+        }
+        wong_checked_status(&json)
     }
 
     async fn send_balance_request(
@@ -1307,7 +1654,26 @@ impl CheckinService {
         credentials: &CookieCredentials,
         cookie_string: &str,
     ) -> Result<HttpReply> {
-        let request = build_balance_request(&self.client, url, domain, credentials, cookie_string);
+        self.send_balance_request_for(url, domain, credentials, cookie_string, "new-api-user")
+            .await
+    }
+
+    async fn send_balance_request_for(
+        &self,
+        url: &str,
+        domain: &str,
+        credentials: &CookieCredentials,
+        cookie_string: &str,
+        user_header: &str,
+    ) -> Result<HttpReply> {
+        let request = build_balance_request_with_user_header(
+            &self.client,
+            url,
+            domain,
+            credentials,
+            cookie_string,
+            user_header,
+        );
 
         let request = request
             .build()
@@ -1334,6 +1700,7 @@ impl CheckinService {
         })
     }
 
+    #[cfg(test)]
     async fn send_checkin_request(
         &self,
         url: &str,
@@ -1342,7 +1709,38 @@ impl CheckinService {
         cookie_string: &str,
         before_post: impl FnOnce() -> Result<()>,
     ) -> Result<HttpReply> {
-        let request = build_checkin_request(&self.client, url, domain, credentials, cookie_string);
+        self.send_checkin_request_for(
+            url,
+            domain,
+            credentials,
+            cookie_string,
+            "new-api-user",
+            None,
+            before_post,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_checkin_request_for(
+        &self,
+        url: &str,
+        domain: &str,
+        credentials: &CookieCredentials,
+        cookie_string: &str,
+        user_header: &str,
+        body: Option<&'static str>,
+        before_post: impl FnOnce() -> Result<()>,
+    ) -> Result<HttpReply> {
+        let request = build_checkin_request_with_user_header(
+            &self.client,
+            url,
+            domain,
+            credentials,
+            cookie_string,
+            user_header,
+            body,
+        );
 
         let request = request
             .build()
@@ -1373,12 +1771,28 @@ impl CheckinService {
         &self,
         provider: &CheckinProvider,
         credentials: &CookieCredentials,
+        follow_up: bool,
     ) -> Result<Option<UserInfoProbe>> {
         if !crate::protocol::ProviderCapabilities::inspect(provider)
             .identity
             .available()
         {
             return Ok(None);
+        }
+        let dialect = resolve_site_dialect(provider);
+        let is_veloera = dialect == Some(SiteDialect::Veloera);
+        if is_veloera && !follow_up {
+            match self.probe_site_status_info(provider).await {
+                Ok(info) if info.check_in_enabled == Some(false) => {
+                    return Err(checkin_disabled_error());
+                }
+                Err(e @ CheckinServiceError::Api(_))
+                    if matches!(e.error_code(), "waf_blocked" | "cf_blocked") =>
+                {
+                    return Err(e);
+                }
+                _ => {}
+            }
         }
         let url = provider.user_info_url();
         let domain = provider.base_url.trim_end_matches('/');
@@ -1388,7 +1802,13 @@ impl CheckinService {
             message: "Preflight unavailable. No check-in submitted.".into(),
         };
         let reply = self
-            .send_balance_request(&url, domain, credentials, &cookie_header_string(&cookies))
+            .send_balance_request_for(
+                &url,
+                domain,
+                credentials,
+                &cookie_header_string(&cookies),
+                user_header_name(provider),
+            )
             .await
             .map_err(|e| {
                 if matches!(e, CheckinServiceError::Network(_)) {
@@ -1409,15 +1829,22 @@ impl CheckinService {
             .unwrap_or(serde_json::Value::String(reply.body));
         if reply.status.is_server_error() || matches!(reply.status.as_u16(), 408 | 429) {
             return Err(
-                evidence::read_denial(reply.status, &json, &cookies).unwrap_or_else(temporary),
+                evidence::read_denial(reply.status, &json, &cookies).unwrap_or_else(temporary)
             );
         }
         let mut probe = Self::validated_user_info(reply.status, &json, credentials, &cookies)?;
         if probe.checked_in_today.is_none()
-            && crate::builtin_providers::effective_checkin_path(provider) == "/api/user/check_in"
-            && let Ok(Some(checked)) = self
+            && is_veloera
+            && let Some(checked) = self
                 .fetch_veloera_status(provider, credentials, &cookies)
-                .await
+                .await?
+        {
+            probe.checked_in_today = Some(checked);
+        } else if probe.checked_in_today.is_none()
+            && dialect == Some(SiteDialect::Wong)
+            && let Some(checked) = self
+                .fetch_wong_status(provider, credentials, &cookies)
+                .await?
         {
             probe.checked_in_today = Some(checked);
         }
@@ -1480,8 +1907,18 @@ impl CheckinService {
         let cookies = self.request_cookies(provider, credentials)?;
         let cookie_string = cookie_header_string(&cookies);
 
+        let dialect = resolve_site_dialect(provider);
+        let body = (dialect == Some(SiteDialect::Wong)).then_some("{}");
         let reply = self
-            .send_checkin_request(&url, domain, credentials, &cookie_string, before_post)
+            .send_checkin_request_for(
+                &url,
+                domain,
+                credentials,
+                &cookie_string,
+                user_header_name(provider),
+                body,
+                before_post,
+            )
             .await?;
         let status = reply.status;
         let body = reply.body;
@@ -1514,9 +1951,13 @@ impl CheckinService {
             {
                 return Err(unknown());
             }
-            let rate =
-                cached_quota_per_unit(&provider.base_url).unwrap_or(QUOTA_TOKENS_PER_USD);
-            return match interpret_checkin_json_with_rate(status, &data, rate) {
+            let rate = cached_quota_per_unit(&provider.base_url).unwrap_or(QUOTA_TOKENS_PER_USD);
+            if matches!(dialect, Some(SiteDialect::Veloera | SiteDialect::Wong))
+                && (data["data"]["check_in_enabled"] == false || data["data"]["enabled"] == false)
+            {
+                return Err(checkin_disabled_error());
+            }
+            return match interpret_checkin_json_for_dialect(status, &data, rate, dialect) {
                 CheckinOutcome::Success { message, reward } => Ok(CheckinSuccessOutcome {
                     status: CheckinStatus::Success,
                     message: safe_response_text(&message, &cookies),
@@ -1604,6 +2045,17 @@ impl CheckinService {
             self.token_session(&account, &provider)?
                 .balance(account_id)
                 .await?
+        } else if super::sub2api::is_sub2api_provider(&provider) {
+            let credentials = credentials_for(&self.checkin_dir, &account)?;
+            let challenge = self.challenge_cookie_header(&provider)?;
+            super::sub2api::Sub2ApiSession::from_credentials(
+                &provider,
+                &credentials,
+                challenge,
+                self.proxy_url.as_deref(),
+            )?
+            .balance(account_id, identity.user.as_deref())
+            .await?
         } else {
             let credentials = credentials_for(&self.checkin_dir, &account)?;
             match self
@@ -2087,6 +2539,18 @@ impl CheckinService {
                         .available()
             })
             .ok_or_else(|| CheckinServiceError::Provider("Identity test unavailable".into()))?;
+        if super::sub2api::is_sub2api_provider(provider) {
+            let credentials = super::sub2api::enrollment_credentials(cookies, api_user)?;
+            let profile = super::sub2api::Sub2ApiSession::from_credentials(
+                provider,
+                &credentials,
+                None,
+                self.proxy_url.as_deref(),
+            )?
+            .profile()
+            .await?;
+            return Ok(profile.user_id_u64());
+        }
         let credentials = Self::enrollment_credentials(cookies, api_user)?;
         // 刷新 Cookie 每次使用都会轮换；未保存时测试会让待保存的值作废。
         if refresh::has_refresh(&credentials) {
@@ -2142,6 +2606,23 @@ impl CheckinService {
             self.token_session(&account, &provider)?.profile().await?;
             self.request_target(account_id)?;
             return Ok(true);
+        }
+        if super::sub2api::is_sub2api_provider(&provider) {
+            let credentials = credentials_for(&self.checkin_dir, &account)?;
+            let challenge = self.challenge_cookie_header(&provider)?;
+            let profile = super::sub2api::Sub2ApiSession::from_credentials(
+                &provider,
+                &credentials,
+                challenge,
+                self.proxy_url.as_deref(),
+            )?
+            .profile()
+            .await?;
+            self.request_target(account_id)?;
+            return Ok(recovery.is_none_or(|attempt| {
+                let identity = AccountIdentity::capture(&account, Some(&provider));
+                attempt.review_cookie_user(&identity, &profile.user_id)
+            }));
         }
         let credentials = credentials_for(&self.checkin_dir, &account)?;
         if let Some(session) = self
@@ -3613,8 +4094,14 @@ mod tests {
             site_user: None,
             checked_in_today: None,
             quota: Some(2_500_000.0),
+            balance_usd: None,
         };
         assert_eq!(probe_remaining_usd(&probe), Some(5.0));
+        let sub2 = UserInfoProbe {
+            balance_usd: Some(12.345),
+            ..Default::default()
+        };
+        assert_eq!(probe_remaining_usd(&sub2), Some(12.345));
         assert_eq!(probe_remaining_usd(&UserInfoProbe::default()), None);
     }
 
@@ -3840,11 +4327,8 @@ mod tests {
                 reward: Some("+$0.50".to_string()),
             }
         );
-        let custom_rate = interpret_checkin_json_with_rate(
-            reqwest::StatusCode::OK,
-            &quota,
-            1_000_000.0,
-        );
+        let custom_rate =
+            interpret_checkin_json_with_rate(reqwest::StatusCode::OK, &quota, 1_000_000.0);
         assert_eq!(
             custom_rate,
             CheckinOutcome::Success {

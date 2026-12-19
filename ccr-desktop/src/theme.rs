@@ -1,5 +1,6 @@
 //! The single native semantic token mapping from DESIGN.md.
 pub mod accent;
+pub mod catalog_badge;
 pub mod dark_mode;
 pub mod platform_card;
 use crate::material::MaterialPlan;

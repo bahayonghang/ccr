@@ -12,11 +12,14 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         CircleQuestionMark,
+        GitBranch,
         Layers,
+        LayoutGrid,
         Lock,
         Palette,
         RotateCcw,
         Server,
+        Table,
         Type
     ]
 );

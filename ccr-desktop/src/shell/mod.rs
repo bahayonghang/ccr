@@ -131,12 +131,16 @@ pub struct Shell {
     _environment_request: Subscription,
     _remote_observation: Subscription,
     _configuration_observation: Subscription,
+    _checkin_preferences: Subscription,
+    _checkin_profile_draft: Subscription,
     destination: Destination,
     lens: Lens,
     settings_nav: settings::Navigation,
     preference: Preference,
     accent_preset: theme::AccentPreset,
     accent_follow_os: bool,
+    checkin_favorites: Vec<String>,
+    checkin_catalog_view: crate::runtime::preferences::CheckinCatalogView,
     typography: crate::runtime::preferences::TypographyPreferences,
     close_guard: close::CloseGuard,
     lifecycle: lifecycle::Lifecycle,
@@ -162,6 +166,7 @@ pub struct Shell {
     navigation_focus: FocusHandle,
     main_focus: FocusHandle,
     navigation_decision: Option<navigation_guard::Decision>,
+    pending_profile_draft: Option<(u64, crate::features::checkin::PlatformProfileDraft)>,
     navigation_generation: u64,
     leave_focus: FocusHandle,
     status_focus: FocusHandle,
@@ -196,6 +201,14 @@ impl Shell {
     #[cfg(test)]
     pub(crate) fn mcp_for_test(&self) -> Entity<crate::features::mcp::McpView> {
         self.mcp.clone()
+    }
+    #[cfg(test)]
+    pub(crate) fn checkin_for_test(&self) -> Entity<crate::features::checkin::CheckinView> {
+        self.checkin.clone()
+    }
+    #[cfg(test)]
+    pub(crate) fn configurations_for_test(&self) -> Entity<ConfigurationApp> {
+        self.configurations.clone()
     }
 
     pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -327,6 +340,29 @@ impl Shell {
         );
         let overview =
             cx.new(|cx| crate::features::overview::OverviewView::new(services.clone(), cx));
+        let checkin =
+            cx.new(|cx| crate::features::checkin::CheckinView::new(services.clone(), window, cx));
+        let checkin_preferences = cx.subscribe_in(
+            &checkin,
+            window,
+            |this, _, event: &crate::features::checkin::CatalogPreferencesChanged, window, cx| {
+                if this.checkin_favorites == event.favorites
+                    && this.checkin_catalog_view == event.view
+                {
+                    return;
+                }
+                this.checkin_favorites = event.favorites.clone();
+                this.checkin_catalog_view = event.view;
+                this.save_preferences(this.preference_snapshot(cx), window, cx);
+            },
+        );
+        let checkin_profile_draft = cx.subscribe_in(
+            &checkin,
+            window,
+            |this, _, draft: &crate::features::checkin::PlatformProfileDraft, window, cx| {
+                this.request_profile_draft(draft.clone(), window, cx);
+            },
+        );
         let mut shell = Self {
             active_environment: environment::ActiveEnvironment::new(services.clone(), window, cx),
             _environment_request: environment_request,
@@ -353,8 +389,9 @@ impl Shell {
             monitoring: cx.new(|cx| {
                 crate::features::monitoring::MonitoringView::new(services.clone(), window, cx)
             }),
-            checkin: cx
-                .new(|cx| crate::features::checkin::CheckinView::new(services.clone(), window, cx)),
+            checkin,
+            _checkin_preferences: checkin_preferences,
+            _checkin_profile_draft: checkin_profile_draft,
             sync: cx.new(|cx| crate::features::sync::SyncView::new(services.clone(), window, cx)),
             overview,
             workbench: cx
@@ -368,6 +405,8 @@ impl Shell {
             preference: Preference::Light,
             accent_preset: theme::AccentPreset::Default,
             accent_follow_os: false,
+            checkin_favorites: Vec::new(),
+            checkin_catalog_view: crate::runtime::preferences::CheckinCatalogView::Grid,
             typography: Default::default(),
             close_guard,
             lifecycle: lifecycle::Lifecycle::new(&services, window, cx),
@@ -392,6 +431,7 @@ impl Shell {
             status_bar,
             lens_bar,
             navigation_decision: None,
+            pending_profile_draft: None,
             navigation_generation: 0,
             leave_focus: cx.focus_handle().tab_stop(false),
             navigation_focus: cx.focus_handle().tab_stop(false),
@@ -498,6 +538,7 @@ impl Shell {
             return;
         }
         self.navigation_generation += 1;
+        self.pending_profile_draft = None;
         if (self.lens == Lens::Profiles && self.configurations.read(cx).has_dirty_draft(cx))
             || (self.lens == Lens::Auth && self.platforms.read(cx).account_draft_dirty(cx))
             || (self.destination == Destination::Settings
@@ -526,6 +567,57 @@ impl Shell {
         self.lens = lens;
         self.park(window, cx);
         self.activate(window, cx);
+        self.notify_chrome(cx);
+        cx.notify();
+    }
+
+    pub(super) fn request_profile_draft(
+        &mut self,
+        draft: crate::features::checkin::PlatformProfileDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let destination = match draft.platform {
+            Platform::Claude => Destination::ClaudeCode,
+            Platform::Codex => Destination::Codex,
+            _ => return,
+        };
+        self.close_environment_menu(false, window, cx);
+        // 无论当前处于哪个页面，只要配置页或当前页有未保存草稿，先走统一的放弃确认保护。
+        if self.configurations.read(cx).has_dirty_draft(cx)
+            || (self.lens == Lens::Auth && self.platforms.read(cx).account_draft_dirty(cx))
+            || (self.destination == Destination::Settings
+                && self.remote.read(cx).has_environment_draft(cx))
+        {
+            self.navigation_generation += 1;
+            self.pending_profile_draft = Some((self.navigation_generation, draft));
+            self.navigation_decision = Some(navigation_guard::Decision {
+                settings_tab: None,
+                search_jump: None,
+                destination,
+                lens: Lens::Profiles,
+                generation: self.navigation_generation,
+                enter: true,
+                return_focus: window.focused(cx),
+            });
+            self.notify_chrome(cx);
+            cx.notify();
+            return;
+        }
+        self.go(destination, Lens::Profiles, window, cx);
+        self.apply_profile_draft(draft, window, cx);
+    }
+
+    pub(super) fn apply_profile_draft(
+        &mut self,
+        draft: crate::features::checkin::PlatformProfileDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let env_label = self.environment_name(cx);
+        self.configurations.update(cx, |view, cx| {
+            view.open_prefilled_draft(draft, env_label, window, cx);
+        });
         self.notify_chrome(cx);
         cx.notify();
     }
@@ -1042,6 +1134,28 @@ impl Shell {
                     )
                     .children(installation)
                     .children(import)
+                    .children((self.lens == Lens::Profiles).then_some(()).and_then(|()| {
+                        self.configurations
+                            .read(cx)
+                            .prefilled_draft_notice(cx)
+                            .map(|(source, env_label)| {
+                                let line = if crate::locales::is_chinese(cx) {
+                                    format!(
+                                        "已保留来自 {source} 的未保存方案草稿（当前执行环境：{env_label}），连接此 SSH 主机后可补填密钥并保存。"
+                                    )
+                                } else {
+                                    format!(
+                                        "Unsaved profile draft from {source} is retained for active environment {env_label}. Connect this SSH host to enter your key and save."
+                                    )
+                                };
+                                div()
+                                    .id("profile-prefilled-draft-offline")
+                                    .test_support()
+                                    .role(gpui_kit::Role::Status)
+                                    .aria_label(line.clone())
+                                    .child(line)
+                            })
+                    }))
                     .children((self.lens == Lens::Profiles).then(|| {
                         let platform = self.platform().unwrap_or(Platform::Claude);
                         semantics::button(

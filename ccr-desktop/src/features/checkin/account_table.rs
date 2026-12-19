@@ -286,7 +286,7 @@ impl CheckinView {
                 Column::Provider,
                 "provider",
                 text(cx, "Provider", "提供商"),
-                104.,
+                148.,
                 false,
             ),
             (
@@ -389,7 +389,9 @@ impl CheckinView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(self.account_header(compact, wide, cx))
+            .when(!compact, |table| {
+                table.child(self.account_header(compact, wide, cx))
+            })
             .child(list)
             .into_any_element()
     }
@@ -411,6 +413,11 @@ impl CheckinView {
         let id = row.id.clone();
         let identity = redact_provider_feedback(&id);
         let key = account_control_id(&row.id);
+        let provider_row = self
+            .data()
+            .and_then(|d| d.providers.iter().find(|p| p.id == row.provider_id));
+        let meta =
+            provider_row.map(|p| status::provider_meta(p, &self.directory, &self.operation, cx));
         let state = status_label(row.today, cx);
         let auto = self.schedule_label(row, cx);
         let last = row
@@ -418,8 +425,12 @@ impl CheckinView {
             .as_deref()
             .unwrap_or_else(|| missing_last_checkin_time(cx));
         let (balance, time) = amount(&row.balance, cx);
+        let meta_aria = meta
+            .as_ref()
+            .map(|m| format!(" · {} · {}", m.dialect_label, m.primary_source_label))
+            .unwrap_or_default();
         let label = format!(
-            "{} · {identity} · {provider} · {state} · {balance} {time} · {} · {auto} · {last}",
+            "{} · {identity} · {provider}{meta_aria} · {state} · {balance} {time} · {} · {auto} · {last}",
             row.name,
             text(cx, "Auto check-in", "自动签到")
         );
@@ -511,28 +522,119 @@ impl CheckinView {
             )
             .child(muted().child(identity));
         let line = || div().flex().items_center().gap(px(6.)).min_w_0();
+        let provider_cell = |width: Option<f32>| {
+            let mut col = div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .when_some(width, |el, w| el.w(theme::text_size(w)).flex_shrink_0())
+                .child(div().min_w_0().truncate().child(provider.clone()));
+            if let Some(m) = &meta {
+                let source_ink = if m.primary_source_tone == Tone::Neutral {
+                    cx.theme().muted_foreground
+                } else {
+                    theme::tone_colors(m.primary_source_tone, mode).ink
+                };
+                let tip = format!(
+                    "{}: {} · {}: {} · {}",
+                    text(cx, "Dialect", "协议方言"),
+                    m.dialect_label,
+                    text(cx, "Source", "状态来源"),
+                    m.primary_source_label,
+                    m.primary_source_tooltip
+                );
+                col = col.child(
+                    div()
+                        .id(format!("checkin-account-meta-{key}"))
+                        .test_support()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .tooltip(crate::shell::flat_tooltip::flat(tip))
+                        .child(
+                            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::GitBranch)
+                                .size(px(11.))
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(m.dialect_label),
+                        )
+                        .child(div().text_color(cx.theme().muted_foreground).child("·"))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .text_color(source_ink)
+                                .child(
+                                    gpui_kit::component::Icon::new(m.primary_source_icon.clone())
+                                        .size(px(11.))
+                                        .text_color(source_ink),
+                                )
+                                .child(m.primary_source_label.clone()),
+                        ),
+                );
+            }
+            col
+        };
         let contents = if compact {
+            let mut meta_line = line().flex_wrap().justify_start().gap(px(6.)).child(status);
+            if let Some(m) = &meta {
+                meta_line = meta_line
+                    .child(
+                        status::dialect_tag(
+                            SharedString::from(format!("checkin-account-dialect-{key}")),
+                            m.dialect_label,
+                            cx,
+                        )
+                        .test_support(),
+                    )
+                    .child(
+                        badge::icon_tag(
+                            SharedString::from(format!("checkin-account-source-{key}")),
+                            m.primary_source_icon.clone(),
+                            m.primary_source_label.clone(),
+                            m.primary_source_tone,
+                            cx,
+                        )
+                        .test_support()
+                        .tooltip(crate::shell::flat_tooltip::flat(
+                            m.primary_source_tooltip.clone(),
+                        )),
+                    );
+            }
             div()
                 .flex()
                 .flex_col()
+                .gap(px(4.))
                 .w_full()
                 .child(
                     line()
                         .child(name)
-                        .child(muted().max_w(theme::text_size(136.)).child(provider))
+                        .child(
+                            muted()
+                                .max_w(theme::text_size(136.))
+                                .child(provider.clone()),
+                        )
                         .child(amount),
                 )
                 .child(
-                    line()
-                        .justify_between()
-                        .child(status)
+                    meta_line
                         .child(muted().child(format!("{} · {auto}", text(cx, "Auto", "自动签到")))),
                 )
         } else {
             let mut row_line = line()
                 .w_full()
                 .child(name)
-                .child(div().w(theme::text_size(104.)).truncate().child(provider))
+                .child(provider_cell(Some(148.)))
                 .child(
                     div()
                         .w(theme::text_size(140.))

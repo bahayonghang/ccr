@@ -154,52 +154,79 @@ fn reason(status: Outcome, cx: &App) -> &'static str {
     }
 }
 
+fn outcome_meta(status: Outcome, cx: &App) -> (IconName, theme::Tone) {
+    let _ = cx;
+    match status {
+        Outcome::Completed | Outcome::Already => (IconName::Check, theme::Tone::Success),
+        Outcome::Credentials | Outcome::Failed => (IconName::CircleAlert, theme::Tone::Danger),
+        Outcome::Verification
+        | Outcome::Temporary
+        | Outcome::Unconfirmed
+        | Outcome::DeviceKey
+        | Outcome::IdentityChanged
+        | Outcome::Permission(_) => (IconName::TriangleAlert, theme::Tone::Warning),
+        Outcome::Pending => (IconName::Info, theme::Tone::Info),
+        Outcome::Skipped
+        | Outcome::Disabled
+        | Outcome::SiteDisabled
+        | Outcome::Unsupported
+        | Outcome::MissingSite => (IconName::Info, theme::Tone::Neutral),
+    }
+}
+
 impl CheckinView {
-    pub(super) fn overview_panel(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
+    #[inline(never)]
+    fn overview_attention_card(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let report = &self.dashboard.report;
-        let mut panel = div()
+        let layers = theme::layers(cx);
+        let total = report.attention.len() + report.excluded;
+        let count_tone = if !report.attention.is_empty() {
+            theme::Tone::Warning
+        } else {
+            theme::Tone::Neutral
+        };
+        let mut card = surface::surface_card(cx)
             .flex()
             .flex_col()
-            .gap(px(theme::CONTROL_GAP))
-            .child(self.overview_filters(cx));
-        if self.dashboard.scope_changed {
-            return panel.into_any_element();
-        }
-        let wide = window.viewport_size().width >= px(1150.);
-        let charts = div()
-            .flex()
-            .when(!wide, |d| d.flex_col())
-            .gap(px(theme::SECTION_GAP))
-            .child(self.dashboard.trend(cx).when(wide, |d| d.flex_1()))
-            .child(self.dashboard.calendar(cx).when(wide, |d| d.flex_1()));
-        panel = panel.child(charts);
-        if !report.history_available {
-            return panel
-                .child(super::operations::warning(
-                    "overview-history-error",
-                    text(
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(badge::section_heading(
+                        text(cx, "Needs attention", "待处理"),
+                        None,
                         cx,
-                        "Could not read local history. Reload to retry.",
-                        "读取本机历史失败，请重新读取。",
+                    ))
+                    .child(
+                        badge::tag(
+                            "overview-attention-count",
+                            total.to_string(),
+                            count_tone,
+                            cx,
+                        )
+                        .test_support(),
                     ),
-                ))
-                .into_any_element();
-        }
-        panel = panel.child(badge::section_heading(
-            text(cx, "Needs attention", "待处理"),
-            None,
-            cx,
-        ));
+            );
         if report.attention.is_empty() {
-            panel = panel.child(if report.targets == 0 {
-                text(cx, "No eligible accounts", "暂无签到目标")
-            } else {
-                text(cx, "All targets completed", "今日目标已完成")
-            });
+            card = card.child(
+                div()
+                    .pt(px(6.))
+                    .border_t_1()
+                    .border_color(layers.divider.color())
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if report.targets == 0 {
+                        text(cx, "No eligible accounts", "暂无签到目标")
+                    } else {
+                        text(cx, "All targets completed", "今日目标已完成")
+                    }),
+            );
         }
         let accounts: std::collections::HashMap<_, _> = self
             .rows()
@@ -227,7 +254,9 @@ impl CheckinView {
             let id = id.clone();
             let identity = account.version.identity.clone();
             let selected = account.recovery.clone();
-            let label = format!("{} · {}", reason(*status, cx), account_label(*i, account));
+            let status_text = reason(*status, cx);
+            let account_name = account_label(*i, account);
+            let label = format!("{status_text} · {account_name}");
             let action = if repair {
                 text(cx, "Edit credentials", "编辑凭据")
             } else {
@@ -260,107 +289,224 @@ impl CheckinView {
                         this.open_account_detail(&id, &source, cx);
                     }
                 }));
-            panel = panel.child(
+            let (icon, tone) = outcome_meta(*status, cx);
+            card = card.child(
                 div()
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(layers.divider.color())
                     .flex()
                     .flex_wrap()
                     .items_center()
+                    .justify_between()
                     .gap(px(theme::CONTROL_GAP))
                     .child(
-                        Icon::new(if *status == Outcome::Pending {
-                            IconName::Info
-                        } else {
-                            IconName::TriangleAlert
-                        })
-                        .size(px(theme::NAV_ICON_SIZE)),
+                        div()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(theme::CONTROL_GAP))
+                            .child(badge::icon_tag(
+                                format!(
+                                    "overview-attention-tag-{}",
+                                    account_control_id(&account.id)
+                                ),
+                                icon,
+                                status_text,
+                                tone,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(theme::text_size(theme::BODY_SIZE))
+                                    .child(account_name),
+                            ),
                     )
-                    .child(label)
-                    .child(self.origin_control(
-                        &key,
-                        semantics::ghost_button(button, self.operation.busy, false, cx),
-                    ))
-                    .children(self.recovery_action(
-                        account,
-                        "overview",
-                        &account_control_id(&account.id),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(self.origin_control(
+                                &key,
+                                surface::outlined_button(button, self.operation.busy, false, cx),
+                            ))
+                            .children(self.recovery_action(
+                                account,
+                                "overview",
+                                &account_control_id(&account.id),
+                                cx,
+                            )),
+                    ),
+            );
+        }
+        if total > 8 {
+            card = card.child(
+                div()
+                    .pt(px(6.))
+                    .border_t_1()
+                    .border_color(layers.divider.color())
+                    .child(semantics::ghost_button(
+                        Button::new("overview-more")
+                            .label(if self.dashboard.more {
+                                text(cx, "Show less", "收起")
+                            } else {
+                                text(
+                                    cx,
+                                    "Show all pending and excluded accounts",
+                                    "展开全部待处理和排除项",
+                                )
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dashboard.more = !this.dashboard.more;
+                                cx.notify();
+                            })),
+                        false,
+                        false,
                         cx,
                     )),
             );
         }
-        if report.attention.len() + report.excluded > 8 {
-            panel = panel.child(semantics::ghost_button(
-                Button::new("overview-more")
-                    .label(if self.dashboard.more {
-                        text(cx, "Show less", "收起")
-                    } else {
-                        text(
-                            cx,
-                            "Show all pending and excluded accounts",
-                            "展开全部待处理和排除项",
-                        )
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.dashboard.more = !this.dashboard.more;
-                        cx.notify();
-                    })),
-                false,
-                false,
-                cx,
-            ));
-        }
-        let mut recent = div()
+        card.into_any_element()
+    }
+
+    #[inline(never)]
+    fn overview_recent_card(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let report = &self.dashboard.report;
+        let layers = theme::layers(cx);
+        let mode = cx.theme().mode;
+        let accounts: std::collections::HashMap<_, _> = self
+            .rows()
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (&a.id, (i, a)))
+            .collect();
+        let mut recent = surface::surface_card(cx)
             .id("overview-recent")
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(theme::CONTROL_GAP))
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(12.))
             .child(badge::section_heading(
                 text(cx, "Recent attempts · last 30 days", "最近签到 · 近 30 天"),
                 None,
                 cx,
             ));
         if report.recent.is_empty() {
-            recent = recent.child(text(
-                cx,
-                "No check-in records in this period",
-                "此期间暂无签到记录",
-            ));
+            recent = recent.child(
+                div()
+                    .pt(px(6.))
+                    .border_t_1()
+                    .border_color(layers.divider.color())
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text(
+                        cx,
+                        "No check-in records in this period",
+                        "此期间暂无签到记录",
+                    )),
+            );
         }
         for (index, row) in report.recent.iter().enumerate() {
             let Some((i, a)) = accounts.get(&row.account) else {
                 continue;
             };
-            let icon = if row.outcome.complete() {
-                IconName::Check
-            } else if row.outcome == Outcome::Skipped {
-                IconName::Info
-            } else {
-                IconName::TriangleAlert
-            };
-            let line = format!(
-                "{} · {} · {}",
-                row.at.format("%m-%d %H:%M"),
-                reason(row.outcome, cx),
-                account_label(*i, a)
-            );
+            let (icon, tone) = outcome_meta(row.outcome, cx);
+            let ink = theme::tone_colors(tone, mode).ink;
+            let when = row.at.format("%m-%d %H:%M").to_string();
+            let state_text = reason(row.outcome, cx);
+            let account_name = account_label(*i, a);
+            let line = format!("{when} · {state_text} · {account_name}");
             recent = recent.child(
                 div()
                     .id(format!("overview-attempt-{index}"))
                     .test_support()
-                    .aria_label(line.clone())
+                    .aria_label(line)
+                    .pt(px(6.))
+                    .border_t_1()
+                    .border_color(layers.divider.color())
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(theme::CONTROL_GAP))
-                    .child(Icon::new(icon).size(px(theme::NAV_ICON_SIZE)))
+                    .child(
+                        div()
+                            .w(theme::text_size(84.))
+                            .flex_shrink_0()
+                            .font_features(theme::tabular_figures())
+                            .text_size(theme::text_size(theme::META_SIZE))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(when),
+                    )
+                    .child(
+                        Icon::new(icon)
+                            .size(px(theme::NAV_ICON_SIZE - 2.))
+                            .text_color(ink),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::text_size(theme::META_SIZE))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(ink)
+                            .child(state_text),
+                    )
                     .child(
                         div()
                             .min_w_0()
-                            .font_features(theme::tabular_figures())
-                            .child(line),
+                            .flex_1()
+                            .text_size(theme::text_size(theme::META_SIZE))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(account_name),
                     ),
             );
         }
-        panel.child(recent).into_any_element()
+        recent.into_any_element()
+    }
+
+    pub(super) fn overview_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let report = &self.dashboard.report;
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP + 4.))
+            .child(self.overview_filters(cx));
+        if self.dashboard.scope_changed {
+            return panel.into_any_element();
+        }
+        let wide = window.viewport_size().width >= px(1150.);
+        let charts = div()
+            .flex()
+            .when(!wide, |d| d.flex_col())
+            .gap(px(theme::SECTION_GAP))
+            .child(self.dashboard.trend(cx).when(wide, |d| d.flex_1()))
+            .child(self.dashboard.calendar(cx).when(wide, |d| d.flex_1()));
+        panel = panel.child(charts);
+        if !report.history_available {
+            return panel
+                .child(super::operations::warning(
+                    "overview-history-error",
+                    text(
+                        cx,
+                        "Could not read local history. Reload to retry.",
+                        "读取本机历史失败，请重新读取。",
+                    ),
+                ))
+                .into_any_element();
+        }
+        panel
+            .child(self.overview_attention_card(cx))
+            .child(self.overview_recent_card(cx))
+            .into_any_element()
     }
 }
 
@@ -424,7 +570,13 @@ impl CheckinView {
             false,
             cx,
         ));
-        let mut output = div().flex().flex_col().gap(px(4.)).child(tools);
+        let mut output = surface::surface_card(cx)
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(6.))
+            .child(tools);
         let mut scopes = div().flex().flex_wrap().gap(px(4.)).items_center();
         if data.accounts.len() > 4 {
             scopes = scopes.child(badge::filter_chip(

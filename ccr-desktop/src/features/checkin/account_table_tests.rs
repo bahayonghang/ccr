@@ -575,3 +575,80 @@ fn default_viewport_tables_keep_primary_columns_and_actions_unclipped(cx: &mut T
     .unwrap();
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+fn account_table_displays_dialect_and_status_source_across_viewports(cx: &mut TestAppContext) {
+    use crate::{locales::Language, runtime::preferences::DesktopPreferences, theme::Preference};
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path());
+    let db = rusqlite::Connection::open(root.path().join("checkin.db")).unwrap();
+    db.execute(
+        "UPDATE checkin_providers SET builtin_id='builtin-anyrouter', base_url='https://anyrouter.top' WHERE id='provider-1'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let owner = RuntimeOwner::new().unwrap();
+
+    // 1280×800 宽表：第二行显示协议方言与状态来源，无溢出且无 " / "
+    let wide_h = open_size(cx, &owner, root.path(), 1280., 800.);
+    cx.update_window(wide_h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, wide_h);
+    wait(cx, wide_h, |w| {
+        w.try_find("checkin-account-meta-measured").is_some()
+    });
+    cx.update_window(wide_h, |_, w, _| {
+        let page_right = w.find("checkin-page").bounds().right();
+        let account_label = w.find("checkin-account-1").label().unwrap().to_owned();
+        assert!(account_label.contains("New API v1"), "{account_label}");
+        assert!(account_label.contains("Catalog claim"), "{account_label}");
+        assert!(!account_label.contains(" / "), "{account_label}");
+        assert!(w.find("checkin-row-measured").bounds().right() <= page_right);
+        assert!(w.find("checkin-account-1").bounds().size.width >= px(600.));
+        w.remove_window();
+    })
+    .unwrap();
+
+    // 960×640 窄表（中文深色）：折叠为紧凑双行且显示方言与状态来源徽标
+    let narrow_h = open_preferences(
+        cx,
+        services(&owner, root.path()),
+        960.,
+        640.,
+        DesktopPreferences {
+            theme: Preference::Dark,
+            language: Language::Chinese,
+            ..Default::default()
+        },
+    );
+    cx.update_window(narrow_h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    enter_accounts(cx, narrow_h);
+    wait(cx, narrow_h, |w| {
+        w.try_find("checkin-account-dialect-measured").is_some()
+    });
+    cx.update_window(narrow_h, |_, w, _| {
+        let page_right = w.find("checkin-page").bounds().right();
+        assert_eq!(
+            w.find("checkin-account-dialect-measured").label(),
+            Some("New API v1")
+        );
+        assert_eq!(
+            w.find("checkin-account-source-measured").label(),
+            Some("目录声明")
+        );
+        assert!(w.try_find("checkin-sort-name").is_none());
+        assert!(w.find("checkin-row-measured").bounds().right() <= page_right);
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}

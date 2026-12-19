@@ -469,3 +469,109 @@ fn overview_trend_window_and_detail_streak_strip_render(cx: &mut TestAppContext)
     .unwrap();
     owner.shutdown();
 }
+
+#[gpui_kit::test]
+fn first_use_and_configured_states_keep_header_and_tabs_aligned(cx: &mut TestAppContext) {
+    use crate::{locales::Language, runtime::preferences::DesktopPreferences, theme::Preference};
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+
+    // 首次配置态（无账户）
+    let empty_root = tempfile::tempdir().unwrap();
+    let empty_h = open_size(cx, &owner, empty_root.path(), 1280., 800.);
+    cx.update_window(empty_h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, empty_h, |w| w.try_find("checkin-absent").is_some());
+    let (empty_scope_y, empty_tabs_y, empty_tabs_h) = cx
+        .update_window(empty_h, |_, w, _| {
+            let scope_y = w.find("checkin-scope").bounds().origin.y;
+            let tabs = w.find("checkin-tab-providers").bounds();
+            w.remove_window();
+            (scope_y, tabs.origin.y, tabs.size.height)
+        })
+        .unwrap();
+
+    // 有账户态（默认浅色英文 + 窄窗深色中文/OLED）
+    let full_root = tempfile::tempdir().unwrap();
+    seed(full_root.path());
+    let conn = rusqlite::Connection::open(full_root.path().join("checkin.db")).unwrap();
+    let mut rec = CheckinRecord::failed(
+        "unmeasured".into(),
+        "private-test".into(),
+        Some("api_error".into()),
+    );
+    rec.checked_in_at = clock().to_utc();
+    checkin_repo::insert_record(&conn, &rec).unwrap();
+    drop(conn);
+
+    let full_h = open_overview(cx, &owner, full_root.path());
+    cx.update_window(full_h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, full_h, |w| {
+        w.try_find("overview-attention-count").is_some()
+    });
+    cx.update_window(full_h, |_, w, _| {
+        let scope_y = w.find("checkin-scope").bounds().origin.y;
+        let tabs = w.find("checkin-tab-providers").bounds();
+        assert!(
+            (scope_y - empty_scope_y).abs() < px(2.),
+            "scope jumped: empty={empty_scope_y:?} full={scope_y:?}"
+        );
+        assert!(
+            (tabs.origin.y - empty_tabs_y).abs() < px(2.),
+            "tabs jumped: empty={empty_tabs_y:?} full={:?}",
+            tabs.origin.y
+        );
+        assert!(
+            (tabs.size.height - empty_tabs_h).abs() < px(2.),
+            "tabs height drifted: empty={empty_tabs_h:?} full={:?}",
+            tabs.size.height
+        );
+        assert_eq!(w.find("overview-attention-count").label(), Some("2"));
+        assert!(w.try_find("overview-progress-pending").is_some());
+        assert!(w.try_find("overview-progress-failed").is_some());
+        let page = w.find("checkin-page").bounds();
+        assert!(w.find("checkin-balance-summary").bounds().right() <= page.right());
+        w.remove_window();
+    })
+    .unwrap();
+
+    for (theme, language) in [
+        (Preference::Dark, Language::Chinese),
+        (Preference::Black, Language::English),
+    ] {
+        let svc = services(&owner, full_root.path());
+        svc.set_checkin_at(clock());
+        let h = open_preferences(
+            cx,
+            svc,
+            960.,
+            640.,
+            DesktopPreferences {
+                theme,
+                language,
+                ..Default::default()
+            },
+        );
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("nav-checkin", cx);
+        })
+        .unwrap();
+        wait(cx, h, |w| w.try_find("overview-attention-count").is_some());
+        cx.update_window(h, |_, w, _| {
+            let page = w.find("checkin-page").bounds();
+            assert!(w.find("checkin-balance-summary").bounds().right() <= page.right());
+            assert!(w.find("overview-recent").bounds().right() <= page.right());
+            w.remove_window();
+        })
+        .unwrap();
+    }
+    owner.shutdown();
+}

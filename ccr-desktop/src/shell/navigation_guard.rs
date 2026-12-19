@@ -14,6 +14,7 @@ pub(super) struct Decision {
 impl Shell {
     fn cancel_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.notifications.pending = None;
+        self.pending_profile_draft = None;
         if let Some(decision) = self.navigation_decision.take()
             && let Some(focus) = decision.return_focus
         {
@@ -90,6 +91,13 @@ impl Shell {
                             .label(text(cx, "Discard and leave", "丢弃并离开"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(decision) = this.navigation_decision.take() {
+                                    let pending_draft = this
+                                        .pending_profile_draft
+                                        .take()
+                                        .filter(|(generation, _)| {
+                                            *generation == decision.generation
+                                        })
+                                        .map(|(_, draft)| draft);
                                     this.configurations
                                         .update(cx, |view, cx| view.leave(window, cx));
                                     if this.lens == Lens::Auth {
@@ -110,6 +118,9 @@ impl Shell {
                                         return;
                                     }
                                     this.go(decision.destination, decision.lens, window, cx);
+                                    if let Some(draft) = pending_draft {
+                                        this.apply_profile_draft(draft, window, cx);
+                                    }
                                     if let Some((generation, id)) =
                                         this.notifications.pending.take()
                                         && generation == decision.generation

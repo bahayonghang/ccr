@@ -918,17 +918,27 @@ fn enrollment_discards_late_results_and_invalidates_verified_identity_after_a_si
         format!("http://{}", listener.local_addr().unwrap()),
     );
     let db = catalog_tests::configured(root.path(), &site);
-    let h = open_services(
-        cx,
-        services(&owner, root.path()).with_checkin_loopback_fixture(),
-        1280.,
-        800.,
-    );
-    cx.update_window(h, |_, w, cx| {
-        w.render_frame(cx);
-        w.click("nav-checkin", cx);
-    })
-    .unwrap();
+    let (h, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(cx);
+        let options = gpui_kit::WindowOptions {
+            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                gpui_kit::Bounds::centered(None, gpui_kit::size(px(1280.), px(800.)), cx),
+            )),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| {
+                CheckinView::new(
+                    services(&owner, root.path()).with_checkin_loopback_fixture(),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+    cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
     wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
     let begin = |cx: &mut TestAppContext| {
         cx.update_window(h, |_, w, cx| {
@@ -965,9 +975,15 @@ fn enrollment_discards_late_results_and_invalidates_verified_identity_after_a_si
     cx.update_window(h, |_, w, cx| {
         assert!(labels(w).contains("••99"));
         assert!(!labels(w).contains("••56"));
+        let dialog_bounds = w.find("checkin-modal-dialog").bounds();
+        let bg_reload_bounds = w.find("checkin-read").bounds();
+        assert!(
+            !dialog_bounds.contains(&bg_reload_bounds.center()),
+            "modal header must not contain global reload button"
+        );
         db.execute("UPDATE checkin_providers SET user_info_path='/changed'", [])
             .unwrap();
-        w.click("checkin-read", cx);
+        view.update(cx, |this, cx| this.refresh(cx));
     })
     .unwrap();
     wait(cx, h, |w| {
@@ -1311,6 +1327,584 @@ fn renewed_refresh_session_shows_badge_in_account_detail(cx: &mut TestAppContext
                 .label()
                 .is_some_and(|label| label.contains("Session auto-renewed"))
         );
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn stepper_connects_steps_supports_safe_back_jumps_and_blocks_skipped_method(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let custom = CheckinProvider::new("Custom".into(), "https://example.invalid".into());
+    let db = catalog_tests::configured(root.path(), &custom);
+    let h = open_size(cx, &owner, root.path(), 960., 640.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-new-account", cx);
+        w.render_frame(cx);
+        assert!(w.find("enroll-stepper").visible());
+        assert!(w.find("enroll-connector-0").visible());
+        assert!(w.find("enroll-connector-1").visible());
+        assert!(w.find("enroll-connector-2").visible());
+        w.click(("checkin-provider-choice", 0usize), cx);
+        w.render_frame(cx);
+        assert!(w.try_find("enroll-cookie").is_some());
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
+        w.input("Stepper account", cx);
+        w.press("tab", cx);
+        w.input("fixture-session-stepper", cx);
+        w.click("enroll-skip", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-save").is_some());
+        // 安全回跳至已完成步骤：认证方式 → 填写凭据 → 选择站点。
+        w.click("enroll-step-method", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("enroll-cookie").is_some());
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
+        w.click("enroll-step-site", cx);
+        w.render_frame(cx);
+        assert!(w.try_find(("checkin-provider-choice", 0usize)).is_some());
+        w.click("checkin-cancel-edit", cx);
+        w.render_frame(cx);
+        w.remove_window();
+    })
+    .unwrap();
+
+    // 单一认证方式（Cookie）跳过认证步骤后，步骤 2 不可回跳，步骤 1 可回跳。
+    checkin_repo::delete_provider(&db, &custom.id).unwrap();
+    let cookie_only =
+        ccr_checkin::builtin_providers::get_builtin_provider_by_id("builtin-codex-cab")
+            .unwrap()
+            .to_checkin_provider();
+    checkin_repo::insert_provider(&db, &cookie_only).unwrap();
+    let h = open_size(cx, &owner, root.path(), 960., 640.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-new-account", cx);
+        w.render_frame(cx);
+        w.click(("checkin-provider-choice", 0usize), cx);
+        w.render_frame(cx);
+        assert!(w.try_find("enroll-browser-guide").is_some());
+        assert!(w.try_find("enroll-cookie").is_none());
+        // 点击被跳过的步骤 2 不会进入 Method 页。
+        w.click("enroll-step-method", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("enroll-cookie").is_none());
+        assert!(w.try_find("enroll-browser-guide").is_some());
+        // 点击已完成步骤 1 可安全返回站点选择。
+        w.click("enroll-step-site", cx);
+        w.render_frame(cx);
+        assert!(w.try_find(("checkin-provider-choice", 0usize)).is_some());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn smart_paste_recognizes_all_formats_autofills_api_user_and_never_leaks_secrets(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let site = CheckinProvider::new("Custom".into(), "https://example.invalid".into());
+    let _db = catalog_tests::configured(root.path(), &site);
+    let (h, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(cx);
+        let options = gpui_kit::WindowOptions {
+            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
+            )),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
+        })
+        .unwrap()
+    });
+    cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-new-account", cx);
+        w.render_frame(cx);
+        w.click(("checkin-provider-choice", 0usize), cx);
+        w.render_frame(cx);
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
+
+        // 确认必填/选填标识存在且弹窗内不含误导性 checkin-read。
+        assert!(w.find("checkin-required-0").visible());
+        assert!(w.find("checkin-required-3").visible());
+        assert!(w.find("checkin-required-2").visible());
+        let dialog_bounds = w.find("checkin-modal-dialog").bounds();
+        assert!(!dialog_bounds.contains(&w.find("checkin-read").bounds().center()));
+
+        let samples = [
+            (
+                "session=ck-secret; cf_clearance=cf-secret; new_api_refresh=ref-secret",
+                "Cookie",
+                &["session", "cf_clearance", "new_api_refresh"][..],
+                &["ck-secret", "cf-secret", "ref-secret"][..],
+                None,
+            ),
+            (
+                "Host: example.invalid\nNew-Api-User: 4242\nCookie: session=hd-secret; acw_tc=acw-secret",
+                "Header",
+                &["api_user", "session", "acw_tc"][..],
+                &["hd-secret", "acw-secret", "4242"][..],
+                Some("4242"),
+            ),
+            (
+                r#"{"session":"js-secret","api_user":"7373","cf_clearance":"jsc-secret"}"#,
+                "JSON",
+                &["api_user", "session", "cf_clearance"][..],
+                &["js-secret", "jsc-secret", "7373"][..],
+                Some("7373"),
+            ),
+            (
+                "curl 'https://example.invalid/api/user/self' \\\n  -H 'Cookie: session=cb-secret' \\\n  -H 'New-Api-User: 9191'",
+                "cURL",
+                &["api_user", "session"][..],
+                &["cb-secret", "9191"][..],
+                Some("9191"),
+            ),
+            (
+                "curl.exe ^\"https://example.invalid/api/v1/auth/me^\" ^\r\n  -H ^\"Authorization: Bearer eyJ-cc-secret^\"",
+                "cURL",
+                &["authorization_bearer"][..],
+                &["eyJ-cc-secret"][..],
+                None,
+            ),
+            (
+                "Authorization: Bearer eyJ-br-secret",
+                "Bearer",
+                &["authorization_bearer"][..],
+                &["eyJ-br-secret"][..],
+                None,
+            ),
+        ];
+
+        for (raw, expected_format, expected_keys, secrets, expected_user) in samples {
+            let input = view.read(cx).editor.as_ref().unwrap().fields[3].clone();
+            input.update(cx, |state, cx| state.set_value(raw, w, cx));
+            w.render_frame(cx);
+            let raw_val = input.read(cx).value().to_string();
+            let summary_node = w
+                .try_find("checkin-smart-paste-summary")
+                .unwrap_or_else(|| {
+                    let err = w
+                        .try_find("checkin-inline-error-3")
+                        .and_then(|n| n.label().map(str::to_owned));
+                    panic!("missing summary for {expected_format}; value={raw_val:?}; err={err:?}");
+                });
+            let summary = summary_node.label().unwrap();
+            assert!(
+                summary.contains(expected_format),
+                "expected {expected_format} in {summary}"
+            );
+            for key in expected_keys {
+                assert!(summary.contains(key), "expected key {key} in {summary}");
+            }
+            for secret in secrets {
+                assert!(
+                    !summary.contains(secret),
+                    "secret {secret} leaked in summary: {summary}"
+                );
+            }
+            let api_user = view.read(cx).editor.as_ref().unwrap().fields[2]
+                .read(cx)
+                .value()
+                .to_string();
+            assert_eq!(api_user, expected_user.unwrap_or(""));
+            for node in gpui_kit::base::test_support::snapshots(w) {
+                for visible in [node.label(), node.value()].into_iter().flatten() {
+                    for secret in secrets {
+                        assert!(
+                            !visible.contains(secret),
+                            "secret {secret} leaked in snapshot: {visible}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 手动修改 api_user 后再粘贴新结构化凭据，不得覆盖手动值。
+        let api_field = view.read(cx).editor.as_ref().unwrap().fields[2].clone();
+        let paste_field = view.read(cx).editor.as_ref().unwrap().fields[3].clone();
+        api_field.update(cx, |state, cx| state.set_value("manual-77", w, cx));
+        paste_field.update(cx, |state, cx| {
+            state.set_value("Cookie: session=x\nNew-Api-User: 8888", w, cx)
+        });
+        w.render_frame(cx);
+        assert_eq!(api_field.read(cx).value().as_str(), "manual-77");
+
+        // 冲突键与个人令牌误粘入 Cookie 框时，提示清晰且不回显密文。
+        paste_field.update(cx, |state, cx| {
+            state.set_value("session=dup-secret-1; session=dup-secret-2", w, cx)
+        });
+        w.render_frame(cx);
+        let err_node = w.find("checkin-inline-error-3");
+        let err_label = err_node.label().unwrap();
+        assert!(!err_label.contains("dup-secret-1"));
+        assert!(!err_label.contains("dup-secret-2"));
+
+        paste_field.update(cx, |state, cx| {
+            state.set_value("nap_secret_pat_value", w, cx)
+        });
+        w.render_frame(cx);
+        let pat_node = w.find("checkin-smart-paste-summary");
+        let pat_label = pat_node.label().unwrap();
+        assert!(pat_label.contains("Personal token"));
+        assert!(!pat_label.contains("nap_secret_pat_value"));
+
+        // 确认键盘 Tab 顺序保持 0 -> 3 -> 2 不被摘要打断。
+        let name_field = view.read(cx).editor.as_ref().unwrap().fields[0].clone();
+        name_field.update(cx, |state, cx| state.set_value("", w, cx));
+        paste_field.update(cx, |state, cx| state.set_value("", w, cx));
+        api_field.update(cx, |state, cx| state.set_value("", w, cx));
+        w.click("checkin-input-0", cx);
+        w.input("OrderName", cx);
+        w.press("tab", cx);
+        w.input("order-session", cx);
+        w.press("tab", cx);
+        w.input("555", cx);
+        let editor = view.read(cx).editor.as_ref().unwrap();
+        assert_eq!(editor.fields[0].read(cx).value().as_str(), "OrderName");
+        assert_eq!(editor.fields[3].read(cx).value().as_str(), "order-session");
+        assert_eq!(editor.fields[2].read(cx).value().as_str(), "555");
+
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-editor").is_none());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn collapsible_sections_expose_expanded_semantics_and_round_trip_cookies_losslessly(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let site = CheckinProvider::new("Custom".into(), "https://example.invalid".into());
+    let db = catalog_tests::configured(root.path(), &site);
+    let crypto_dir = root.path().join("checkin-crypto");
+    let key =
+        ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+            Ok(ccr_checkin::CryptoManager::new(&crypto_dir).unwrap())
+        })
+        .unwrap();
+    let encrypted = key
+        .encrypt(r#"{"session":"orig-secret","other":"keep-me"}"#)
+        .unwrap();
+    let account = CheckinAccount::new(site.id.clone(), "RoundTrip".into(), encrypted, "7".into());
+    checkin_repo::insert_account(&db, &account).unwrap();
+
+    let (h, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(cx);
+        let options = gpui_kit::WindowOptions {
+            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
+            )),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
+        })
+        .unwrap()
+    });
+    cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
+    cx.wait_for(h, Duration::from_secs(10), |_, cx| {
+        !view.read(cx).rows().is_empty()
+    })
+    .await;
+    cx.update_window(h, |_, w, cx| {
+        view.update(cx, |this, cx| {
+            this.open_account_credentials(&account.id, "edit-account", w, cx)
+        });
+    })
+    .unwrap();
+    cx.wait_for(h, Duration::from_secs(10), |_, cx| {
+        !view.read(cx).editor.as_ref().unwrap().credentials.loading
+    })
+    .await;
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        // 备注/分组/标签可展开与收起，并暴露 expanded 语义。
+        assert_eq!(w.find("checkin-edit-profile").expanded(), Some(false));
+        w.click("checkin-edit-profile", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("checkin-edit-profile").expanded(), Some(true));
+        assert!(w.try_find("checkin-input-4").is_some());
+        w.click("checkin-edit-profile", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("checkin-edit-profile").expanded(), Some(false));
+
+        // 高级 Cookie 区宽度 < 250px，可展开与收起，且折叠后保存不丢失非 session 字段改动。
+        let adv = w.find("checkin-advanced-cookies");
+        assert_eq!(adv.expanded(), Some(false));
+        assert!(adv.bounds().size.width < px(250.));
+        w.click("checkin-advanced-cookies", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("checkin-advanced-cookies").expanded(), Some(true));
+        let json_field = view.read(cx).editor.as_ref().unwrap().fields[1].clone();
+        json_field.update(cx, |state, cx| {
+            state.set_value(
+                r#"{"session":"orig-secret","other":"keep-me","extra":"added"}"#,
+                w,
+                cx,
+            )
+        });
+        w.click("checkin-advanced-cookies", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("checkin-advanced-cookies").expanded(), Some(false));
+        w.click("checkin-save", cx);
+    })
+    .unwrap();
+    cx.wait_for(h, Duration::from_secs(10), |_, cx| {
+        view.read(cx).editor.is_none()
+    })
+    .await;
+    let saved = checkin_repo::get_all_accounts(&db).unwrap();
+    let decoded: serde_json::Value = serde_json::from_str(
+        key.decrypt(&saved[0].cookies_json_encrypted)
+            .unwrap()
+            .expose(),
+    )
+    .unwrap();
+    assert_eq!(decoded["session"], "orig-secret");
+    assert_eq!(decoded["other"], "keep-me");
+    assert_eq!(decoded["extra"], "added");
+    cx.update_window(h, |_, w, cx| {
+        view.update(cx, |this, cx| this.suspend(cx));
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn modal_read_failure_offers_inline_retry_and_keeps_header_clean(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("checkin.db");
+    let held = root.path().join("held.db");
+    let site = CheckinProvider::new("Custom".into(), "https://anyrouter.top".into());
+    drop(catalog_tests::configured(root.path(), &site));
+    let (h, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::init(cx);
+        let options = gpui_kit::WindowOptions {
+            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
+            )),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
+        })
+        .unwrap()
+    });
+    cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
+    cx.wait_for(h, Duration::from_secs(10), |w, _| {
+        w.try_find("checkin-new-account").is_some()
+    })
+    .await;
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-new-account", cx);
+        w.render_frame(cx);
+        w.click(("checkin-provider-choice", 0usize), cx);
+        w.render_frame(cx);
+        w.input("Retry account", cx);
+        w.press("tab", cx);
+        w.input("retry-session", cx);
+        w.click("enroll-skip", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-modal-retry").is_none());
+        std::fs::rename(&path, &held).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        view.update(cx, |this, cx| this.refresh(cx));
+    })
+    .unwrap();
+    cx.wait_for(h, Duration::from_secs(10), |w, _| {
+        w.try_find("checkin-modal-retry").is_some()
+    })
+    .await;
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&held, &path).unwrap();
+    cx.update_window(h, |_, w, cx| {
+        assert_eq!(w.find("checkin-save").disabled(), Some(true));
+        w.click("checkin-modal-retry", cx);
+    })
+    .unwrap();
+    cx.wait_for(h, Duration::from_secs(10), |w, _| {
+        w.try_find("checkin-status").is_none()
+    })
+    .await;
+    cx.update_window(h, |_, w, cx| {
+        assert_ne!(w.find("checkin-save").disabled(), Some(true));
+        view.update(cx, |this, cx| this.suspend(cx));
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn dialect_guides_cover_all_dialects_oauth_waf_cf_and_viewport_matrix(cx: &mut TestAppContext) {
+    use super::super::enrollment::{SiteGuideInfo, build_browser_guide_copy};
+    use crate::theme::{self, Preference};
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let waf_names: &'static [String] =
+        ccr_checkin::builtin_providers::get_catalog_entry_by_id("builtin-anyrouter")
+            .and_then(|entry| entry.checkin.as_ref())
+            .and_then(|checkin| checkin.waf_cookie_names.as_deref())
+            .unwrap_or(&[]);
+
+    let (h, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::init(cx);
+        let options = gpui_kit::WindowOptions {
+            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
+            )),
+            ..Default::default()
+        };
+        let site = ccr_checkin::builtin_providers::get_builtin_provider_by_id("builtin-anyrouter")
+            .unwrap()
+            .to_checkin_provider();
+        drop(catalog_tests::configured(root.path(), &site));
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
+        })
+        .unwrap()
+    });
+    cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
+    wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
+
+    cx.update_window(h, |_, w, cx| {
+        // 核对全部 7 种方言文案及 OAuth/WAF/Cloudflare 叠加提示。
+        for (dialect, expected_en, expected_zh) in [
+            ("newapi_v1", "new_api_refresh", "new_api_refresh"),
+            ("newapi_legacy", "New API Legacy", "New API 兼容版"),
+            ("veloera", "Veloera", "Veloera"),
+            ("wong", "Wong", "Wong"),
+            ("sub2api", "Bearer", "Bearer"),
+            ("self_auto", "/api/user/self", "/api/user/self"),
+            ("cdk", "CDK", "CDK"),
+        ] {
+            let guide = SiteGuideInfo {
+                dialect,
+                has_github_oauth: dialect == "newapi_v1",
+                has_linuxdo_oauth: false,
+                requires_waf_bypass: dialect == "newapi_v1",
+                requires_cf_clearance: dialect == "cdk",
+                waf_cookie_names: if dialect == "newapi_v1" {
+                    waf_names
+                } else {
+                    &[]
+                },
+                login_path: Some("/sign-in"),
+                cdk_type: (dialect == "cdk").then_some("runawaytime"),
+            };
+            cx.set_global(crate::locales::Language::English);
+            let en_copy = build_browser_guide_copy(guide, dialect == "sub2api", true, cx);
+            assert!(en_copy.contains(expected_en), "{dialect} EN: {en_copy}");
+            if dialect == "newapi_v1" {
+                assert!(en_copy.contains("OAuth"));
+                assert!(en_copy.contains("acw_tc"));
+            }
+            if dialect == "cdk" {
+                assert!(en_copy.contains("cf_clearance"));
+                assert!(en_copy.contains("runawaytime"));
+            }
+            if dialect == "sub2api" {
+                assert!(!en_copy.contains("profile:read"));
+                assert!(!en_copy.contains("new_api_refresh"));
+            }
+            cx.set_global(crate::locales::Language::Chinese);
+            let zh_copy = build_browser_guide_copy(guide, dialect == "sub2api", true, cx);
+            assert!(zh_copy.contains(expected_zh), "{dialect} ZH: {zh_copy}");
+        }
+
+        // 960×640 最小窗口 × Light/Dark/OLED × EN/ZH 渲染无裁切且不重叠。
+        w.click("checkin-new-account", cx);
+        w.render_frame(cx);
+        w.click(("checkin-provider-choice", 0usize), cx);
+        w.render_frame(cx);
+        w.click("enroll-cookie", cx);
+        w.render_frame(cx);
+        for (lang_name, lang) in [
+            ("EN", crate::locales::Language::English),
+            ("ZH", crate::locales::Language::Chinese),
+        ] {
+            cx.set_global(lang);
+            for pref in [Preference::Light, Preference::Dark, Preference::Black] {
+                theme::apply(pref, w, cx);
+                w.render_frame(cx);
+                let dialog = w.find("checkin-modal-dialog").bounds();
+                assert!(
+                    dialog.size.width <= px(960.),
+                    "{lang_name} {pref:?}: {dialog:?}"
+                );
+                assert!(
+                    dialog.size.height <= px(640.),
+                    "{lang_name} {pref:?}: {dialog:?}"
+                );
+                let guide_rect = w.find("enroll-browser-guide-text").bounds();
+                let open_rect = w.find("enroll-open-site").bounds();
+                assert!(
+                    !guide_rect.intersects(&open_rect),
+                    "{lang_name} {pref:?}: guide {guide_rect:?} overlaps open button {open_rect:?}"
+                );
+                let waf_bounds = w.find("enroll-waf-badge").bounds();
+                let login_bounds = w.find("enroll-login-path").bounds();
+                assert!(
+                    waf_bounds.right() <= dialog.right(),
+                    "{lang_name} {pref:?}: waf badge {waf_bounds:?} clips dialog {dialog:?}"
+                );
+                assert!(
+                    login_bounds.right() <= dialog.right(),
+                    "{lang_name} {pref:?}: login path {login_bounds:?} clips dialog {dialog:?}"
+                );
+                assert!(
+                    guide_rect.right() <= dialog.right(),
+                    "{lang_name} {pref:?}: guide text {guide_rect:?} clips dialog {dialog:?}"
+                );
+                assert!(!dialog.contains(&w.find("checkin-read").bounds().center()));
+            }
+        }
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-editor").is_none());
+        view.update(cx, |this, cx| this.suspend(cx));
         w.remove_window();
     })
     .unwrap();

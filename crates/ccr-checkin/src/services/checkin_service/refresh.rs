@@ -89,7 +89,10 @@ fn jwt_ttl(json: &Value) -> Duration {
     let Some(expires) = expires else {
         return JWT_DEFAULT_TTL;
     };
-    let remaining = expires.signed_duration_since(now).to_std().unwrap_or(Duration::ZERO);
+    let remaining = expires
+        .signed_duration_since(now)
+        .to_std()
+        .unwrap_or(Duration::ZERO);
     remaining.saturating_sub(JWT_SAFETY_MARGIN).min(JWT_MAX_TTL)
 }
 
@@ -373,8 +376,12 @@ mod tests {
     #[test]
     fn rotated_value_is_bound_to_the_original_ciphertext() {
         let dir = tempfile::tempdir().unwrap();
-        let mut account =
-            CheckinAccount::new("site".into(), "Account".into(), "cipher-a".into(), "7".into());
+        let mut account = CheckinAccount::new(
+            "site".into(),
+            "Account".into(),
+            "cipher-a".into(),
+            "7".into(),
+        );
         let (store, _) = store_paths(dir.path(), &account.id);
         write_store(
             &store,

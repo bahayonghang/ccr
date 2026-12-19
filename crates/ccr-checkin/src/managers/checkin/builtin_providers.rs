@@ -16,15 +16,56 @@ const PROVIDERS_CATALOG_SCHEMA_VERSION: u32 = 1;
 /// Catalog dialect for upstream New API v1 deployments.
 pub const NEW_API_V1: &str = "newapi_v1";
 
+/// Catalog dialect for legacy New API / One API deployments.
+pub const NEW_API_LEGACY: &str = "newapi_legacy";
+
+/// Catalog dialect for Veloera deployments (`check_in_status` / `check_in`).
+pub const VELOERA: &str = "veloera";
+
+/// Catalog dialect for Wong deployments (`GET`/`POST /api/user/checkin`).
+pub const WONG: &str = "wong";
+
+/// Catalog dialect for Sub2API deployments (`/api/v1/*`).
+pub const SUB2API: &str = "sub2api";
+
 /// Catalog dialect for deployments where querying `/api/user/self` triggers check-in.
 pub const SELF_AUTO: &str = "self_auto";
+
+/// Catalog dialect for CDK / lottery credit deployments.
+pub const CDK: &str = "cdk";
+
+/// All protocol dialects recognized by the catalog validator.
+pub const KNOWN_DIALECTS: &[&str] = &[
+    NEW_API_V1,
+    NEW_API_LEGACY,
+    VELOERA,
+    WONG,
+    SUB2API,
+    SELF_AUTO,
+    CDK,
+];
+
+/// All maintenance statuses recognized by the catalog validator.
+pub const KNOWN_MAINTENANCE_STATUSES: &[&str] = &["active", "degraded", "maintenance", "migrated"];
 
 /// Check-in path retired by New API v1 deployments (pre-upgrade AnyRouter rows).
 const RETIRED_SIGN_IN_PATH: &str = "/api/user/sign_in";
 
+/// Field names exempted from sensitive-keyword key rejection (schema metadata only, never values).
+const ALLOWED_CATALOG_KEY_NAMES: &[&str] = &[
+    "apiKeyUrl",
+    "wafCookieNames",
+    "requiresCdkCookies",
+    "requiresAccessToken",
+];
+
+/// Substrings banned in catalog JSON keys to prevent accidental secret bundling.
+const FORBIDDEN_CATALOG_KEY_SUBS: &[&str] =
+    &["token", "secret", "password", "cookie", "credential"];
+
 // 解析失败属于打包错误（数据文件随二进制内嵌），此处用 expect 直接给出明确诊断信息
 static PROVIDERS_CATALOG: LazyLock<ProvidersCatalog> = LazyLock::new(|| {
-    parse_providers_catalog(PROVIDERS_CATALOG_JSON).expect(
+    parse_and_validate_providers_catalog(PROVIDERS_CATALOG_JSON, false).expect(
         "providers-catalog.json is invalid: the bundled catalog must parse and match the \
          supported schemaVersion",
     )
@@ -39,6 +80,12 @@ static PROVIDERS_CATALOG: LazyLock<ProvidersCatalog> = LazyLock::new(|| {
 pub struct ProvidersCatalog {
     /// Schema version; parsing fails when it differs from the supported version.
     pub schema_version: u32,
+    /// Optional catalog-level update timestamp (YYYY-MM-DD or RFC3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_updated_at: Option<String>,
+    /// Optional catalog-level origin identifier (e.g. `bahayonghang/ccr`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_source: Option<String>,
     /// Catalog entries (one per site).
     pub providers: Vec<CatalogProviderEntry>,
 }
@@ -72,6 +119,15 @@ pub struct CatalogProviderEntry {
     /// Optional tags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
+    /// Optional originating public repository (`owner/repo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_repo: Option<String>,
+    /// Optional entry-level update timestamp (`YYYY-MM-DD` or RFC3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_updated_at: Option<String>,
+    /// Optional maintenance status (`active` / `degraded` / `maintenance` / `migrated`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_status: Option<String>,
     /// Optional check-in capability block (field set equivalent to BuiltinProvider).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkin: Option<CatalogCheckinCapability>,
@@ -91,13 +147,18 @@ pub struct CatalogCheckinCapability {
     /// or the site does not support check-in when `supportsCheckin` is false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkin_path: Option<String>,
-    /// Protocol dialect. `newapi_v1` declares upstream New API v1 routes
-    /// (`GET`/`POST /api/user/checkin`, Bearer auth, `new_api_refresh` sessions).
+    /// Protocol dialect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialect: Option<String>,
     /// Optional site sign-in path (for example `"/sign-in"` on New API v1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_path: Option<String>,
+    /// Optional public status endpoint path (for example `"/api/status"` or `"/api/v1/settings/public"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_path: Option<String>,
+    /// Optional daily check-in status endpoint path (for example `"/api/user/check_in_status"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkin_status_path: Option<String>,
     /// Balance query API path.
     pub balance_path: String,
     /// User info API path.
@@ -171,12 +232,36 @@ pub struct BuiltinProvider {
     pub base_url: String,
     /// 签到 API 路径 (None 表示不支持签到)
     pub checkin_path: Option<String>,
-    /// 协议方言（如 `newapi_v1`、`self_auto`），缺省为旧版兼容协议
+    /// 协议方言（如 `newapi_v1`、`veloera`、`wong`、`sub2api`、`self_auto`、`cdk`），缺省为旧版兼容协议
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialect: Option<String>,
     /// 登录页面相对路径（可选，如 `"/sign-in"`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_path: Option<String>,
+    /// 公开状态接口相对路径（可选，如 `"/api/status"` 或 `"/api/v1/settings/public"`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_path: Option<String>,
+    /// 签到状态查询接口相对路径（可选，如 `"/api/user/check_in_status"`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkin_status_path: Option<String>,
+    /// 可选官网地址
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website_url: Option<String>,
+    /// 可选搜索别名
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
+    /// 可选标签
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    /// 可选来源仓库（`owner/repo`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_repo: Option<String>,
+    /// 可选目录更新时间
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_updated_at: Option<String>,
+    /// 可选维护状态（`active` / `degraded` / `maintenance` / `migrated`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_status: Option<String>,
     /// 余额查询 API 路径
     pub balance_path: String,
     /// 用户信息 API 路径
@@ -264,6 +349,17 @@ impl BuiltinProvider {
 }
 
 impl CatalogProviderEntry {
+    /// Return the declared platform override base URL (`"claude"`, `"codex"`, or `"opencode"`).
+    pub fn platform_base_url(&self, platform: &str) -> Option<String> {
+        let block = self.platforms.as_ref()?.get(platform)?;
+        let raw = block
+            .get("baseUrl")
+            .or_else(|| block.get("baseURL"))
+            .and_then(|v| v.as_str())?;
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
     /// Project this catalog entry into the legacy `BuiltinProvider` shape.
     ///
     /// Returns `None` when the entry has no check-in capability block.
@@ -278,6 +374,14 @@ impl CatalogProviderEntry {
             checkin_path: checkin.checkin_path.clone(),
             dialect: checkin.dialect.clone(),
             login_path: checkin.login_path.clone(),
+            status_path: checkin.status_path.clone(),
+            checkin_status_path: checkin.checkin_status_path.clone(),
+            website_url: self.website_url.clone(),
+            aliases: self.aliases.clone(),
+            tags: self.tags.clone(),
+            source_repo: self.source_repo.clone(),
+            catalog_updated_at: self.catalog_updated_at.clone(),
+            maintenance_status: self.maintenance_status.clone(),
             balance_path: checkin.balance_path.clone(),
             user_info_path: checkin.user_info_path.clone(),
             auth_header: checkin.auth_header.clone(),
@@ -307,16 +411,297 @@ impl CatalogProviderEntry {
     }
 }
 
-/// 解析 catalog JSON 并校验 schemaVersion（失败时返回带上下文的显式错误）
+/// 校验单个目录 URL：仅允许规范 HTTPS（无 userinfo、尾斜杠、query/fragment 与控制字符），
+/// 或在 `allow_loopback` 为 true 时额外放行本地回环 HTTP。
+fn validate_catalog_url(raw: &str, field: &str, allow_loopback: bool) -> Result<(), String> {
+    if raw.is_empty()
+        || raw.ends_with('/')
+        || raw.contains('\\')
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("providers-catalog.json {field} 格式非法"));
+    }
+    let parsed = reqwest::Url::parse(raw)
+        .map_err(|_| format!("providers-catalog.json {field} 不是有效 URL"))?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(format!(
+            "providers-catalog.json {field} 不允许包含 userinfo、query 或 fragment"
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| format!("providers-catalog.json {field} 缺少主机名"))?
+        .trim_matches(['[', ']']);
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if allow_loopback && is_loopback => Ok(()),
+        _ => Err(format!(
+            "providers-catalog.json {field} 必须使用 HTTPS 地址"
+        )),
+    }
+}
+
+/// 校验单个目录相对路径：必须以 `/` 开头且不含 `//`、`..`、`.`、`\`、`?`、`#`、`%` 或控制字符。
+fn validate_catalog_path(raw: &str, field: &str) -> Result<(), String> {
+    if !raw.starts_with('/')
+        || raw.starts_with("//")
+        || raw.contains(['\\', '?', '#', '%'])
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+        || raw.split('/').any(|seg| matches!(seg, "." | ".."))
+    {
+        return Err(format!("providers-catalog.json {field} 路径格式非法"));
+    }
+    Ok(())
+}
+
+/// 递归扫描整个目录 JSON 对象，拒绝敏感键名防止意外打包凭据。
+fn validate_no_sensitive_keys(value: &serde_json::Value, path: &str) -> Result<(), String> {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                if !ALLOWED_CATALOG_KEY_NAMES.contains(&key.as_str()) {
+                    let lowered = key.to_ascii_lowercase();
+                    for forbidden in FORBIDDEN_CATALOG_KEY_SUBS {
+                        if lowered.contains(forbidden) {
+                            return Err(format!(
+                                "providers-catalog.json 检测到敏感键名 '{key}' (位于 {path})"
+                            ));
+                        }
+                    }
+                    if lowered.contains("key") {
+                        return Err(format!(
+                            "providers-catalog.json 检测到未授权的 key 类字段 '{key}' (位于 {path})"
+                        ));
+                    }
+                }
+                validate_no_sensitive_keys(child, &format!("{path}.{key}"))?;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                validate_no_sensitive_keys(child, &format!("{path}[{index}]"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_no_sensitive_value(raw: &str, field: &str) -> Result<(), String> {
+    if crate::access::contains_token(raw) {
+        return Err(format!("providers-catalog.json {field} 检测到疑似令牌内容"));
+    }
+    let has_secret_prefix = raw
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        .any(|tok| {
+            (tok.starts_with("eyJ") && tok.len() >= 12)
+                || (tok.starts_with("sk-") && tok.len() >= 8)
+                || (tok.starts_with("nap_") && tok.len() >= 8)
+        });
+    if has_secret_prefix {
+        return Err(format!(
+            "providers-catalog.json {field} 检测到疑似凭据或密钥前缀"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_catalog_timestamp(raw: &str, field: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    let is_date = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok();
+    let is_rfc3339 = chrono::DateTime::parse_from_rfc3339(trimmed).is_ok();
+    if !is_date && !is_rfc3339 {
+        return Err(format!(
+            "providers-catalog.json {field} 必须为 YYYY-MM-DD 或 RFC3339 时间"
+        ));
+    }
+    Ok(())
+}
+
+/// 解析 catalog JSON 并校验 schemaVersion（仅反序列化与版本检查，供向后兼容测试调用）。
+#[cfg(test)]
 fn parse_providers_catalog(json: &str) -> Result<ProvidersCatalog, String> {
-    let catalog: ProvidersCatalog =
+    parse_and_validate_providers_catalog(json, false)
+}
+
+/// 解析并严格校验目录 JSON（供内置加载与远端/自定义目录源同步共用）。
+///
+/// 校验项：
+/// - `schemaVersion == 1`
+/// - 全对象无敏感键名（白名单仅限 schema 元数据字段）
+/// - 条目 ID 非空、唯一且保持 `builtin-` 前缀
+/// - URL 为规范 HTTPS（`allow_loopback` 仅限回环测试放行）、无 userinfo/尾斜杠/query/fragment
+/// - 相对路径、已知 `dialect` 与 `maintenanceStatus` 枚举、时间戳格式
+pub fn parse_and_validate_providers_catalog(
+    json: &str,
+    allow_loopback: bool,
+) -> Result<ProvidersCatalog, String> {
+    let raw: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("providers-catalog.json 解析失败: {e}"))?;
+    validate_no_sensitive_keys(&raw, "root")?;
+
+    let catalog: ProvidersCatalog =
+        serde_json::from_value(raw).map_err(|e| format!("providers-catalog.json 解析失败: {e}"))?;
 
     if catalog.schema_version != PROVIDERS_CATALOG_SCHEMA_VERSION {
         return Err(format!(
             "providers-catalog.json schemaVersion 不兼容: 期望 {PROVIDERS_CATALOG_SCHEMA_VERSION}, 实际 {}",
             catalog.schema_version
         ));
+    }
+    if let Some(ts) = &catalog.catalog_updated_at {
+        validate_catalog_timestamp(ts, "catalogUpdatedAt")?;
+    }
+
+    let mut seen_ids = std::collections::HashSet::new();
+    for (idx, entry) in catalog.providers.iter().enumerate() {
+        let prefix = format!("providers[{idx}]");
+        if entry.id.trim().is_empty()
+            || !entry.id.starts_with("builtin-")
+            || entry.id.len() > 128
+            || !entry
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(format!(
+                "providers-catalog.json {prefix}.id 必须以 builtin- 开头、仅含安全 ASCII 字符且不超过 128 字节"
+            ));
+        }
+        if !seen_ids.insert(entry.id.as_str()) {
+            return Err(format!("providers-catalog.json 存在重复 ID: {}", entry.id));
+        }
+        if entry.name.trim().is_empty()
+            || entry.description.trim().is_empty()
+            || entry.domain.trim().is_empty()
+            || entry.icon.trim().is_empty()
+            || entry.biz_category.trim().is_empty()
+        {
+            return Err(format!("providers-catalog.json {prefix} 存在空的必填字段"));
+        }
+        validate_no_sensitive_value(&entry.name, &format!("{prefix}.name"))?;
+        validate_no_sensitive_value(&entry.description, &format!("{prefix}.description"))?;
+        validate_no_sensitive_value(&entry.domain, &format!("{prefix}.domain"))?;
+        if let Some(aliases) = &entry.aliases {
+            for (alias_idx, alias) in aliases.iter().enumerate() {
+                validate_no_sensitive_value(alias, &format!("{prefix}.aliases[{alias_idx}]"))?;
+            }
+        }
+        if let Some(tags) = &entry.tags {
+            for (tag_idx, tag) in tags.iter().enumerate() {
+                validate_no_sensitive_value(tag, &format!("{prefix}.tags[{tag_idx}]"))?;
+            }
+        }
+        if let Some(website) = &entry.website_url {
+            validate_catalog_url(website, &format!("{prefix}.websiteUrl"), allow_loopback)?;
+        }
+        if let Some(status) = &entry.maintenance_status
+            && !KNOWN_MAINTENANCE_STATUSES.contains(&status.as_str())
+        {
+            return Err(format!(
+                "providers-catalog.json {prefix}.maintenanceStatus 不受支持: {status}"
+            ));
+        }
+        if let Some(ts) = &entry.catalog_updated_at {
+            validate_catalog_timestamp(ts, &format!("{prefix}.catalogUpdatedAt"))?;
+        }
+        if let Some(repo) = &entry.source_repo {
+            let valid_repo = repo.split_once('/').is_some_and(|(owner, name)| {
+                !owner.is_empty()
+                    && !name.is_empty()
+                    && !name.contains('/')
+                    && !repo.chars().any(char::is_whitespace)
+            });
+            if !valid_repo {
+                return Err(format!(
+                    "providers-catalog.json {prefix}.sourceRepo 必须为不含空白字符的 owner/repo 格式"
+                ));
+            }
+        }
+        if let Some(checkin) = &entry.checkin {
+            validate_catalog_url(
+                &checkin.base_url,
+                &format!("{prefix}.checkin.baseUrl"),
+                allow_loopback,
+            )?;
+            validate_catalog_path(
+                &checkin.balance_path,
+                &format!("{prefix}.checkin.balancePath"),
+            )?;
+            validate_catalog_path(
+                &checkin.user_info_path,
+                &format!("{prefix}.checkin.userInfoPath"),
+            )?;
+            if let Some(path) = &checkin.checkin_path {
+                validate_catalog_path(path, &format!("{prefix}.checkin.checkinPath"))?;
+            }
+            if let Some(path) = &checkin.login_path {
+                validate_catalog_path(path, &format!("{prefix}.checkin.loginPath"))?;
+            }
+            if let Some(path) = &checkin.status_path {
+                validate_catalog_path(path, &format!("{prefix}.checkin.statusPath"))?;
+            }
+            if let Some(path) = &checkin.checkin_status_path {
+                validate_catalog_path(path, &format!("{prefix}.checkin.checkinStatusPath"))?;
+            }
+            if let Some(dialect) = &checkin.dialect
+                && !KNOWN_DIALECTS.contains(&dialect.as_str())
+            {
+                return Err(format!(
+                    "providers-catalog.json {prefix}.checkin.dialect 不受支持: {dialect}"
+                ));
+            }
+            if let Some(names) = &checkin.waf_cookie_names {
+                for (name_idx, name) in names.iter().enumerate() {
+                    validate_no_sensitive_value(
+                        name,
+                        &format!("{prefix}.checkin.wafCookieNames[{name_idx}]"),
+                    )?;
+                }
+            }
+            if let Some(cdk) = &checkin.cdk {
+                validate_catalog_url(
+                    &cdk.cdk_source_url,
+                    &format!("{prefix}.checkin.cdk.cdkSourceUrl"),
+                    allow_loopback,
+                )?;
+                if let Some(path) = &cdk.topup_path {
+                    validate_catalog_path(path, &format!("{prefix}.checkin.cdk.topupPath"))?;
+                }
+            }
+            if let Some(oauth) = &checkin.oauth {
+                validate_catalog_path(
+                    &oauth.oauth_state_path,
+                    &format!("{prefix}.checkin.oauth.oauthStatePath"),
+                )?;
+            }
+        }
+        if let Some(platforms) = &entry.platforms {
+            let map = platforms
+                .as_object()
+                .ok_or_else(|| format!("providers-catalog.json {prefix}.platforms 必须是对象"))?;
+            for (platform_key, override_val) in map {
+                if let Some(obj) = override_val.as_object() {
+                    for url_key in ["baseUrl", "baseURL", "websiteUrl", "apiKeyUrl"] {
+                        if let Some(url_str) = obj.get(url_key).and_then(|v| v.as_str()) {
+                            validate_catalog_url(
+                                url_str,
+                                &format!("{prefix}.platforms.{platform_key}.{url_key}"),
+                                allow_loopback,
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Ok(catalog)
@@ -325,6 +710,14 @@ fn parse_providers_catalog(json: &str) -> Result<ProvidersCatalog, String> {
 /// Get the parsed bundled providers catalog (single source of truth).
 pub fn get_providers_catalog() -> &'static ProvidersCatalog {
     &PROVIDERS_CATALOG
+}
+
+/// Look up a bundled catalog entry by its stable `builtin-*` ID.
+pub fn get_catalog_entry_by_id(id: &str) -> Option<&'static CatalogProviderEntry> {
+    get_providers_catalog()
+        .providers
+        .iter()
+        .find(|entry| entry.id == id)
 }
 
 /// 获取所有内置提供商
@@ -750,9 +1143,21 @@ mod tests {
     #[test]
     fn test_get_builtin_providers() {
         let providers = get_builtin_providers();
-        assert_eq!(providers.len(), 23);
+        assert!(
+            providers.len() >= 70,
+            "expected expanded catalog >= 70, got {}",
+            providers.len()
+        );
+        let sub2api_count = providers
+            .iter()
+            .filter(|p| p.dialect.as_deref() == Some(SUB2API))
+            .count();
+        assert!(
+            sub2api_count >= 10,
+            "expected >= 10 Sub2API entries, got {sub2api_count}"
+        );
         assert_eq!(
-            providers
+            providers[..23]
                 .iter()
                 .filter(|p| p.category == "standard")
                 .count(),
@@ -784,13 +1189,16 @@ mod tests {
         assert_eq!(llmapi.category, "standard");
     }
 
-    /// Golden test: catalog 投影结果与改造前硬编码 vec 的关键字段逐一等价（含顺序）
+    /// Golden test: 前 23 条内置站点投影结果与改造前硬编码 vec 的关键字段逐一等价（含顺序）
     #[test]
     fn test_golden_identity_matches_pre_migration_hardcode() {
         let providers = get_builtin_providers();
-        assert_eq!(providers.len(), GOLDEN_PROVIDERS.len());
+        assert!(providers.len() >= GOLDEN_PROVIDERS.len());
 
-        for (provider, golden) in providers.iter().zip(GOLDEN_PROVIDERS.iter()) {
+        for (provider, golden) in providers[..GOLDEN_PROVIDERS.len()]
+            .iter()
+            .zip(GOLDEN_PROVIDERS.iter())
+        {
             let (id, name, domain, base_url, icon, category, github_id, linuxdo_id) = golden;
             assert_eq!(provider.id, *id, "id mismatch for {id}");
             assert_eq!(provider.name, *name, "name mismatch for {id}");
@@ -817,11 +1225,11 @@ mod tests {
         }
     }
 
-    /// Golden test: 14 个标准 NewAPI 公益站的共享字段与改造前 standard_provider() 等价
+    /// Golden test: 既有 14 个标准 NewAPI 公益站的共享字段与改造前 standard_provider() 等价
     #[test]
     fn test_golden_standard_provider_invariants() {
         let providers = get_builtin_providers();
-        let standard: Vec<_> = providers
+        let standard: Vec<_> = providers[..GOLDEN_PROVIDERS.len()]
             .iter()
             .filter(|p| p.category == "standard")
             .collect();
@@ -963,7 +1371,7 @@ mod tests {
     fn test_standard_providers_include_oauth_metadata() {
         let providers = get_builtin_providers();
         assert!(
-            providers
+            providers[..GOLDEN_PROVIDERS.len()]
                 .iter()
                 .filter(|p| p.category == "standard")
                 .all(|p| p.oauth_config.is_some())
@@ -1150,6 +1558,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_catalog_validator_rejects_unsafe_entries() {
+        let base =
+            |override_json: &str| format!(r#"{{"schemaVersion":1,"providers":[{override_json}]}}"#);
+        let valid_entry = r#"{"id":"builtin-demo","name":"Demo","description":"Desc","domain":"demo.invalid","icon":"G","bizCategory":"community","sourceRepo":"owner/repo","catalogUpdatedAt":"2026-12-18","maintenanceStatus":"active","checkin":{"baseUrl":"https://demo.invalid","dialect":"sub2api","statusPath":"/api/v1/settings/public","checkinStatusPath":"/api/v1/redeem/checkin/status","checkinPath":"/api/v1/redeem/checkin","balancePath":"/api/v1/auth/me","userInfoPath":"/api/v1/auth/me","authHeader":"Authorization","authPrefix":"Bearer","supportsCheckin":true,"requiresWafBypass":false,"requiresCfClearance":false,"checkinBugged":false}}"#;
+        assert!(parse_and_validate_providers_catalog(&base(valid_entry), false).is_ok());
+
+        // 非 HTTPS
+        let http_entry = valid_entry.replace("https://demo.invalid", "http://demo.invalid");
+        assert!(parse_and_validate_providers_catalog(&base(&http_entry), false).is_err());
+        // userinfo
+        let userinfo_entry =
+            valid_entry.replace("https://demo.invalid", "https://user:pass@demo.invalid");
+        assert!(parse_and_validate_providers_catalog(&base(&userinfo_entry), false).is_err());
+        // 非法路径 traversal
+        let bad_path = valid_entry.replace("/api/v1/redeem/checkin", "/api/../evil");
+        assert!(parse_and_validate_providers_catalog(&base(&bad_path), false).is_err());
+        // 未知方言
+        let bad_dialect = valid_entry.replace("sub2api", "unknown_proto");
+        assert!(parse_and_validate_providers_catalog(&base(&bad_dialect), false).is_err());
+        // 敏感键名
+        let secret_entry = valid_entry.replace(
+            r#""name":"Demo""#,
+            r#""name":"Demo","apiKey":"should-reject""#,
+        );
+        assert!(parse_and_validate_providers_catalog(&base(&secret_entry), false).is_err());
+        // 重复 ID
+        let dup = format!(r#"{{"schemaVersion":1,"providers":[{valid_entry},{valid_entry}]}}"#);
+        assert!(parse_and_validate_providers_catalog(&dup, false).is_err());
+        // 仅在 allow_loopback=true 时放行回环 HTTP（主机名大小写不敏感）
+        let loopback = valid_entry.replace("https://demo.invalid", "http://127.0.0.1:9999");
+        assert!(parse_and_validate_providers_catalog(&base(&loopback), false).is_err());
+        assert!(parse_and_validate_providers_catalog(&base(&loopback), true).is_ok());
+        let upper_loopback = valid_entry.replace("https://demo.invalid", "http://LOCALHOST:9999");
+        assert!(parse_and_validate_providers_catalog(&base(&upper_loopback), false).is_err());
+        assert!(parse_and_validate_providers_catalog(&base(&upper_loopback), true).is_ok());
+        // sourceRepo 拒绝空白字符
+        let spaced_repo = valid_entry.replace("owner/repo", "owner /repo");
+        assert!(parse_and_validate_providers_catalog(&base(&spaced_repo), false).is_err());
+        // entry.id 拒绝非法字符与超长 ID
+        let bad_id = valid_entry.replace("builtin-demo", "builtin-bad/id");
+        assert!(parse_and_validate_providers_catalog(&base(&bad_id), false).is_err());
+        let long_id = format!("builtin-{}", "a".repeat(125));
+        let long_id_entry = valid_entry.replace("builtin-demo", &long_id);
+        assert!(parse_and_validate_providers_catalog(&base(&long_id_entry), false).is_err());
+        // 非敏感值扫描：拒绝 nap_、eyJ JWT 前缀、sk- 密钥前缀
+        let nap_desc = valid_entry.replace("Desc", "leak nap_1234567890");
+        assert!(parse_and_validate_providers_catalog(&base(&nap_desc), false).is_err());
+        let jwt_tag = valid_entry.replace(
+            r#""name":"Demo""#,
+            r#""name":"Demo","tags":["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"]"#,
+        );
+        assert!(parse_and_validate_providers_catalog(&base(&jwt_tag), false).is_err());
+        let sk_alias = valid_entry.replace(
+            r#""name":"Demo""#,
+            r#""name":"Demo","aliases":["sk-proj-123456"]"#,
+        );
+        assert!(parse_and_validate_providers_catalog(&base(&sk_alias), false).is_err());
+        let sk_waf = valid_entry.replace(
+            r#""requiresWafBypass":false"#,
+            r#""requiresWafBypass":false,"wafCookieNames":["sk-secret999"]"#,
+        );
+        assert!(parse_and_validate_providers_catalog(&base(&sk_waf), false).is_err());
+        // 普通英文词如 task-runner 不误报
+        let safe_desc = valid_entry.replace("Desc", "A task-runner relay");
+        assert!(parse_and_validate_providers_catalog(&base(&safe_desc), false).is_ok());
     }
 
     #[test]

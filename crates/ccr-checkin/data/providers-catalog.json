@@ -1,5 +1,7 @@
 {
   "schemaVersion": 1,
+  "catalogUpdatedAt": "2026-12-18",
+  "catalogSource": "bahayonghang/ccr",
   "providers": [
     {
       "id": "builtin-anyrouter",
@@ -23,7 +25,11 @@
         "requiresWafBypass": true,
         "requiresCfClearance": false,
         "checkinBugged": false,
-        "wafCookieNames": ["acw_tc", "cdn_sec_tc", "acw_sc__v2"],
+        "wafCookieNames": [
+          "acw_tc",
+          "cdn_sec_tc",
+          "acw_sc__v2"
+        ],
         "oauth": {
           "oauthStatePath": "/api/oauth/state"
         }
@@ -233,8 +239,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://codex.cab" },
-        "codex": { "baseUrl": "https://codex.cab" }
+        "claude": {
+          "baseUrl": "https://codex.cab"
+        },
+        "codex": {
+          "baseUrl": "https://codex.cab"
+        }
       }
     },
     {
@@ -263,8 +273,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://clove.cc.cd" },
-        "codex": { "baseUrl": "https://clove.cc.cd" }
+        "claude": {
+          "baseUrl": "https://clove.cc.cd"
+        },
+        "codex": {
+          "baseUrl": "https://clove.cc.cd"
+        }
       }
     },
     {
@@ -293,8 +307,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://npcodex.kiroxubei.tech" },
-        "codex": { "baseUrl": "https://npcodex.kiroxubei.tech" }
+        "claude": {
+          "baseUrl": "https://npcodex.kiroxubei.tech"
+        },
+        "codex": {
+          "baseUrl": "https://npcodex.kiroxubei.tech"
+        }
       }
     },
     {
@@ -323,8 +341,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://ai.muapi.cn" },
-        "codex": { "baseUrl": "https://ai.muapi.cn" }
+        "claude": {
+          "baseUrl": "https://ai.muapi.cn"
+        },
+        "codex": {
+          "baseUrl": "https://ai.muapi.cn"
+        }
       }
     },
     {
@@ -353,8 +375,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://api.feisakura.fun" },
-        "codex": { "baseUrl": "https://api.feisakura.fun" }
+        "claude": {
+          "baseUrl": "https://api.feisakura.fun"
+        },
+        "codex": {
+          "baseUrl": "https://api.feisakura.fun"
+        }
       }
     },
     {
@@ -383,8 +409,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://api.xionger.ccwu.cc" },
-        "codex": { "baseUrl": "https://api.xionger.ccwu.cc" }
+        "claude": {
+          "baseUrl": "https://api.xionger.ccwu.cc"
+        },
+        "codex": {
+          "baseUrl": "https://api.xionger.ccwu.cc"
+        }
       }
     },
     {
@@ -413,8 +443,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://api.einzieg.site" },
-        "codex": { "baseUrl": "https://api.einzieg.site" }
+        "claude": {
+          "baseUrl": "https://api.einzieg.site"
+        },
+        "codex": {
+          "baseUrl": "https://api.einzieg.site"
+        }
       }
     },
     {
@@ -443,8 +477,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://api.2020111.xyz" },
-        "codex": { "baseUrl": "https://api.2020111.xyz" }
+        "claude": {
+          "baseUrl": "https://api.2020111.xyz"
+        },
+        "codex": {
+          "baseUrl": "https://api.2020111.xyz"
+        }
       }
     },
     {
@@ -473,8 +511,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://api.361888.xyz" },
-        "codex": { "baseUrl": "https://api.361888.xyz" }
+        "claude": {
+          "baseUrl": "https://api.361888.xyz"
+        },
+        "codex": {
+          "baseUrl": "https://api.361888.xyz"
+        }
       }
     },
     {
@@ -503,8 +545,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://yyds.215.im" },
-        "codex": { "baseUrl": "https://yyds.215.im" }
+        "claude": {
+          "baseUrl": "https://yyds.215.im"
+        },
+        "codex": {
+          "baseUrl": "https://yyds.215.im"
+        }
       }
     },
     {
@@ -533,8 +579,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://anthorpic.us.ci" },
-        "codex": { "baseUrl": "https://anthorpic.us.ci" }
+        "claude": {
+          "baseUrl": "https://anthorpic.us.ci"
+        },
+        "codex": {
+          "baseUrl": "https://anthorpic.us.ci"
+        }
       }
     },
     {
@@ -563,8 +613,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://free.nanohajimi.mom" },
-        "codex": { "baseUrl": "https://free.nanohajimi.mom" }
+        "claude": {
+          "baseUrl": "https://free.nanohajimi.mom"
+        },
+        "codex": {
+          "baseUrl": "https://free.nanohajimi.mom"
+        }
       }
     },
     {
@@ -594,8 +648,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://zapi.aicc0.com" },
-        "codex": { "baseUrl": "https://zapi.aicc0.com" }
+        "claude": {
+          "baseUrl": "https://zapi.aicc0.com"
+        },
+        "codex": {
+          "baseUrl": "https://zapi.aicc0.com"
+        }
       }
     },
     {
@@ -624,8 +682,12 @@
         }
       },
       "platforms": {
-        "claude": { "baseUrl": "https://llmapi.vhuds.com" },
-        "codex": { "baseUrl": "https://llmapi.vhuds.com" }
+        "claude": {
+          "baseUrl": "https://llmapi.vhuds.com"
+        },
+        "codex": {
+          "baseUrl": "https://llmapi.vhuds.com"
+        }
       }
     },
     {
@@ -658,6 +720,3123 @@
         },
         "codex": {
           "baseUrl": "https://muyuan.do"
+        }
+      }
+    },
+    {
+      "id": "builtin-ai-chatflowsai-com",
+      "name": "ChatflowsAI",
+      "description": "Sub2API 公益站（每日 12:00 重置签到）",
+      "domain": "ai.chatflowsai.com",
+      "websiteUrl": "https://ai.chatflowsai.com",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "panxunying/anyrouter-auto-checkin",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "Sub2API",
+        "每日签到",
+        "公益站",
+        "GPT-6.2"
+      ],
+      "checkin": {
+        "baseUrl": "https://ai.chatflowsai.com",
+        "checkinPath": "/api/checkin",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/checkin/status",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://ai.chatflowsai.com"
+        },
+        "codex": {
+          "baseUrl": "https://ai.chatflowsai.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-api-ai-router-dev",
+      "name": "AI-Router",
+      "description": "Sub2API 生态分支站点（API 与控制台分源部署）",
+      "domain": "api.ai-router.dev",
+      "websiteUrl": "https://api.ai-router.dev",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "qixing-jk/all-api-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "Sub2API",
+        "分源部署"
+      ],
+      "checkin": {
+        "baseUrl": "https://api.ai-router.dev",
+        "checkinPath": "/api/v1/redeem/checkin",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/v1/redeem/checkin/status",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.ai-router.dev"
+        },
+        "codex": {
+          "baseUrl": "https://api.ai-router.dev"
+        }
+      }
+    },
+    {
+      "id": "builtin-apifuli",
+      "name": "AI福利站",
+      "description": "Sub2API Pro 福利站点（/api/v1/redeem/checkin 签到）",
+      "domain": "apifuli.com",
+      "websiteUrl": "https://apifuli.com",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "panxunying/anyrouter-auto-checkin",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "Sub2API",
+        "每日签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://apifuli.com",
+        "checkinPath": "/api/v1/redeem/checkin",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/v1/redeem/checkin/status",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://apifuli.com"
+        },
+        "codex": {
+          "baseUrl": "https://apifuli.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-codexcli",
+      "name": "Genius Programmer",
+      "description": "Sub2API 生态站点（/api/v1/user/checkin/status）",
+      "domain": "codexcli.club",
+      "websiteUrl": "https://codexcli.club",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "qixing-jk/all-api-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "Sub2API",
+        "Codex"
+      ],
+      "checkin": {
+        "baseUrl": "https://codexcli.club",
+        "checkinPath": "/api/v1/user/checkin",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/v1/user/checkin/status",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://codexcli.club"
+        },
+        "codex": {
+          "baseUrl": "https://codexcli.club"
+        }
+      }
+    },
+    {
+      "id": "builtin-gogo-aiqingxiang-xyz",
+      "name": "轻享AI",
+      "description": "Sub2API 生态站点（/api/v1/check-in 签到）",
+      "domain": "gogo.aiqingxiang.xyz",
+      "websiteUrl": "https://gogo.aiqingxiang.xyz",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "panxunying/anyrouter-auto-checkin",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "Sub2API",
+        "每日签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://gogo.aiqingxiang.xyz",
+        "checkinPath": "/api/v1/check-in",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/v1/check-in/status",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://gogo.aiqingxiang.xyz"
+        },
+        "codex": {
+          "baseUrl": "https://gogo.aiqingxiang.xyz"
+        }
+      }
+    },
+    {
+      "id": "builtin-jarvisai",
+      "name": "贾维斯",
+      "description": "Sub2API 公益站（Codex / GPT 接入）",
+      "domain": "jarvisai.to",
+      "websiteUrl": "https://jarvisai.to",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "panxunying/anyrouter-auto-checkin",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "jarvis"
+      ],
+      "tags": [
+        "Sub2API",
+        "每日签到",
+        "Codex",
+        "公益站",
+        "OpenAI Responses",
+        "GPT-6.1 Sol"
+      ],
+      "checkin": {
+        "baseUrl": "https://jarvisai.to",
+        "checkinPath": "/api/v1/redeem/checkin",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/v1/redeem/checkin/status",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://jarvisai.to"
+        },
+        "codex": {
+          "baseUrl": "https://jarvisai.to"
+        }
+      }
+    },
+    {
+      "id": "builtin-openminds",
+      "name": "OpenMinds",
+      "description": "Sub2API 公益站（每日领取额度）",
+      "domain": "openminds.one",
+      "websiteUrl": "https://openminds.one",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "panxunying/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "Sub2API",
+        "每日签到",
+        "Codex",
+        "公益站",
+        "无需",
+        "GPT"
+      ],
+      "checkin": {
+        "baseUrl": "https://openminds.one",
+        "checkinPath": "/api/v1/redeem/checkin",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/v1/redeem/checkin/status",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://openminds.one"
+        },
+        "codex": {
+          "baseUrl": "https://openminds.one"
+        }
+      }
+    },
+    {
+      "id": "builtin-redapi",
+      "name": "Redapi",
+      "description": "Sub2API 中转站（Claude Code / Codex 接入）",
+      "domain": "redapi.vip",
+      "websiteUrl": "https://redapi.vip",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "panxunying/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "Sub2API",
+        "Claude Code",
+        "Codex",
+        "中转站",
+        "注册送额度",
+        "Anthropic 兼容"
+      ],
+      "checkin": {
+        "baseUrl": "https://redapi.vip",
+        "checkinPath": "/api/v1/redeem/checkin",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/v1/redeem/checkin/status",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://redapi.vip"
+        },
+        "codex": {
+          "baseUrl": "https://redapi.vip"
+        }
+      }
+    },
+    {
+      "id": "builtin-sub-omniai-cc",
+      "name": "OmniAI",
+      "description": "Sub2API 公益 AI 站点（自定义每日签到）",
+      "domain": "sub.omniai.cc",
+      "websiteUrl": "https://sub.omniai.cc",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "panxunying/anyrouter-auto-checkin",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "Sub2API",
+        "每日签到",
+        "GPT-6",
+        "免费使用",
+        "不限调用额度"
+      ],
+      "checkin": {
+        "baseUrl": "https://sub.omniai.cc",
+        "checkinPath": "/api/checkin",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/checkin/status",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://sub.omniai.cc"
+        },
+        "codex": {
+          "baseUrl": "https://sub.omniai.cc"
+        }
+      }
+    },
+    {
+      "id": "builtin-www-keyruo-com",
+      "name": "KEY RUO",
+      "description": "Sub2API 公益站（LinuxDo 登录，支持每日签到）",
+      "domain": "www.keyruo.com",
+      "websiteUrl": "https://www.keyruo.com",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "panxunying/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "keyruo"
+      ],
+      "tags": [
+        "Sub2API",
+        "每日签到",
+        "LinuxDo",
+        "公益站",
+        "无需",
+        "LINUX DO 登录"
+      ],
+      "checkin": {
+        "baseUrl": "https://www.keyruo.com",
+        "checkinPath": "/api/v1/redeem/checkin",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/v1/redeem/checkin/status",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://www.keyruo.com"
+        },
+        "codex": {
+          "baseUrl": "https://www.keyruo.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-xingchiapi",
+      "name": "星驰API",
+      "description": "Sub2API 生态站点（/api/v1/user/checkin 签到）",
+      "domain": "xingchiapi.com",
+      "websiteUrl": "https://xingchiapi.com",
+      "icon": "🧩",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "panxunying/anyrouter-auto-checkin",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "Sub2API",
+        "每日签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://xingchiapi.com",
+        "checkinPath": "/api/v1/user/checkin",
+        "dialect": "sub2api",
+        "loginPath": "/login",
+        "statusPath": "/api/v1/settings/public",
+        "checkinStatusPath": "/api/v1/user/checkin",
+        "balancePath": "/api/v1/auth/me",
+        "userInfoPath": "/api/v1/auth/me",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://xingchiapi.com"
+        },
+        "codex": {
+          "baseUrl": "https://xingchiapi.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-wzw",
+      "name": "WONG 公益站",
+      "description": "Wong 协议代表公益站（GET/POST /api/user/checkin）",
+      "domain": "wzw.pp.ua",
+      "websiteUrl": "https://wzw.pp.ua",
+      "icon": "🟡",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "qixing-jk/all-api-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "Wong",
+        "公益站",
+        "每日签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://wzw.pp.ua",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "wong",
+        "loginPath": "/login",
+        "statusPath": "/api/status",
+        "checkinStatusPath": "/api/user/checkin",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://wzw.pp.ua"
+        },
+        "codex": {
+          "baseUrl": "https://wzw.pp.ua"
+        }
+      }
+    },
+    {
+      "id": "builtin-88888",
+      "name": "88888 AI",
+      "description": "注册送 $100 支持临时邮箱 · 按次计费近免费，国产模型一条龙",
+      "domain": "88888.qzz.io",
+      "websiteUrl": "https://88888.qzz.io",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "88888-ai"
+      ],
+      "tags": [
+        "公益站",
+        "注册送额度",
+        "按次计费",
+        "DeepSeek",
+        "GLM",
+        "Kimi"
+      ],
+      "checkin": {
+        "baseUrl": "https://88888.qzz.io",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://88888.qzz.io"
+        }
+      }
+    },
+    {
+      "id": "builtin-aaawinn",
+      "name": "Long的AI",
+      "description": "New API 中转站 · 白嫖分组免额度调主流模型，支持邀请与公共池",
+      "domain": "aaawinn.xyz",
+      "websiteUrl": "https://aaawinn.xyz",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "long-ai",
+        "aaawinn"
+      ],
+      "tags": [
+        "New API",
+        "公益站",
+        "免费额度",
+        "白嫖分组",
+        "DeepSeek",
+        "Gemini"
+      ],
+      "checkin": {
+        "baseUrl": "https://aaawinn.xyz",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://aaawinn.xyz"
+        },
+        "codex": {
+          "baseUrl": "https://aaawinn.xyz"
+        }
+      }
+    },
+    {
+      "id": "builtin-ai-baipiao-co",
+      "name": "白嫖福利站",
+      "description": "白嫖 BaiPiao 官方福利站 · 每日签到随机 $1–$100，账号密码即注",
+      "domain": "ai.baipiao.co",
+      "websiteUrl": "https://ai.baipiao.co",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "ai-baipiao-co"
+      ],
+      "tags": [
+        "公益站",
+        "每日签到",
+        "兑换码",
+        "DeepSeek",
+        "MiniMax",
+        "GLM"
+      ],
+      "checkin": {
+        "baseUrl": "https://ai.baipiao.co",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      }
+    },
+    {
+      "id": "builtin-ai-chuyel-top",
+      "name": "初叶 Furry API",
+      "description": "按「次」计费的公益站 · 每日签到发代币，约可换 50–200 次调用",
+      "domain": "ai.chuyel.top",
+      "websiteUrl": "https://ai.chuyel.top",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "chuyel-furry"
+      ],
+      "tags": [
+        "公益站",
+        "按次计费",
+        "每日签到",
+        "生图"
+      ],
+      "checkin": {
+        "baseUrl": "https://ai.chuyel.top",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://ai.chuyel.top"
+        },
+        "codex": {
+          "baseUrl": "https://ai.chuyel.top"
+        }
+      }
+    },
+    {
+      "id": "builtin-ai-dahanxingbang-dpdns-org",
+      "name": "大汉 API",
+      "description": "New API 福利站 · 邮箱注册 + 每日签到续命，Anthropic / OpenAI 双协议直连；模型清单与倍率要登录后台才看得到",
+      "domain": "ai.dahanxingbang.dpdns.org",
+      "websiteUrl": "https://ai.dahanxingbang.dpdns.org",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "Q-shuang-dot/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "dahanxingbang"
+      ],
+      "tags": [
+        "New API",
+        "福利站",
+        "免费额度",
+        "每日签到",
+        "Claude Code",
+        "Codex"
+      ],
+      "checkin": {
+        "baseUrl": "https://ai.dahanxingbang.dpdns.org",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://ai.dahanxingbang.dpdns.org"
+        },
+        "codex": {
+          "baseUrl": "https://ai.dahanxingbang.dpdns.org"
+        }
+      }
+    },
+    {
+      "id": "builtin-ai-furry-vg",
+      "name": "S3AI API",
+      "description": "NIM 分组倍率 0 免费不限速 · free 分组 0.001 近乎白送",
+      "domain": "ai.furry.vg",
+      "websiteUrl": "https://ai.furry.vg",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "s3ai"
+      ],
+      "tags": [
+        "公益站",
+        "免费分组",
+        "NIM 免费模型",
+        "NVIDIA NIM"
+      ],
+      "checkin": {
+        "baseUrl": "https://ai.furry.vg",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://ai.furry.vg"
+        },
+        "codex": {
+          "baseUrl": "https://ai.furry.vg"
+        }
+      }
+    },
+    {
+      "id": "builtin-ai-huaibao-top",
+      "name": "Huainova",
+      "description": "注册送起步额度 · 签到 + 游戏玩法 + 深夜定点抽奖的公益站",
+      "domain": "ai.huaibao.top",
+      "websiteUrl": "https://ai.huaibao.top",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "公益站",
+        "注册送额度",
+        "每日签到",
+        "游戏化",
+        "抽奖"
+      ],
+      "checkin": {
+        "baseUrl": "https://ai.huaibao.top",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://ai.huaibao.top"
+        },
+        "codex": {
+          "baseUrl": "https://ai.huaibao.top"
+        }
+      }
+    },
+    {
+      "id": "builtin-ai-hybgzs-com",
+      "name": "黑与白公益站",
+      "description": "福利站大转盘 + 盲盒 + 农场攒额度 · 主站 API 网关",
+      "domain": "ai.hybgzs.com",
+      "websiteUrl": "https://ai.hybgzs.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "hybgzs"
+      ],
+      "tags": [
+        "公益站",
+        "兑换码",
+        "签到玩法",
+        "RPM 提升"
+      ],
+      "checkin": {
+        "baseUrl": "https://ai.hybgzs.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://ai.hybgzs.com"
+        },
+        "codex": {
+          "baseUrl": "https://ai.hybgzs.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-ai-qaq-al",
+      "name": "GGBOOM 公益站",
+      "description": "Codex 系免费网关 · sign.qaq.al 过 PoW 签到领分发余额",
+      "domain": "ai.qaq.al",
+      "websiteUrl": "https://ai.qaq.al",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "ggboom"
+      ],
+      "tags": [
+        "公益站",
+        "Codex",
+        "GPT-5",
+        "PoW 签到",
+        "邮箱注册"
+      ],
+      "checkin": {
+        "baseUrl": "https://ai.qaq.al",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://ai.qaq.al"
+        }
+      }
+    },
+    {
+      "id": "builtin-aiapi-pro",
+      "name": "NovAI",
+      "description": "国产模型聚合网关：109 个模型一个兼容端点；5 个免费模型转发智谱 Flash 额度",
+      "domain": "aiapi-pro.com",
+      "websiteUrl": "https://aiapi-pro.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "聚合网关",
+        "免费额度",
+        "国产模型",
+        "USDT",
+        "社区投稿",
+        "AI中转站"
+      ],
+      "checkin": {
+        "baseUrl": "https://aiapi-pro.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://aiapi-pro.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-aitokey",
+      "name": "Key智API",
+      "description": "多模型 API 中转服务 · 新用户注册",
+      "domain": "aitokey.top",
+      "websiteUrl": "https://aitokey.top",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "keyzhi-api"
+      ],
+      "tags": [
+        "中转站",
+        "活动赠额",
+        "DeepSeek",
+        "OpenAI 兼容"
+      ],
+      "checkin": {
+        "baseUrl": "https://aitokey.top",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://aitokey.top"
+        }
+      }
+    },
+    {
+      "id": "builtin-aiyiwei",
+      "name": "聚合 API（aiyiwei）",
+      "description": "签到日送约 $0.3 · 综合倍率 0.2–0.8 的聚合中转",
+      "domain": "aiyiwei.vip",
+      "websiteUrl": "https://aiyiwei.vip",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "aiyiwei"
+      ],
+      "tags": [
+        "公益站",
+        "每日签到",
+        "超低倍率",
+        "聚合"
+      ],
+      "checkin": {
+        "baseUrl": "https://aiyiwei.vip",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://aiyiwei.vip"
+        },
+        "codex": {
+          "baseUrl": "https://aiyiwei.vip"
+        }
+      }
+    },
+    {
+      "id": "builtin-api-925214-xyz",
+      "name": "925214.xyz",
+      "description": "New API 社区签到站 (925214_xyz)",
+      "domain": "api.925214.xyz",
+      "websiteUrl": "https://api.925214.xyz",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "aceHubert/newapi-ai-check-in",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "New API",
+        "社区签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://api.925214.xyz",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "loginPath": "/login",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.925214.xyz"
+        },
+        "codex": {
+          "baseUrl": "https://api.925214.xyz"
+        }
+      }
+    },
+    {
+      "id": "builtin-api-aisz-mom",
+      "name": "词元枢阁 Token Nexus",
+      "description": "GPT / Gemini / Grok chat 模型长期免费 · 综合倍率 0.1",
+      "domain": "api.aisz.mom",
+      "websiteUrl": "https://api.aisz.mom",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "aisz-nexus"
+      ],
+      "tags": [
+        "公益站",
+        "免费模型",
+        "超低倍率",
+        "GPT",
+        "Gemini",
+        "Grok"
+      ],
+      "checkin": {
+        "baseUrl": "https://api.aisz.mom",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.aisz.mom"
+        },
+        "codex": {
+          "baseUrl": "https://api.aisz.mom"
+        }
+      }
+    },
+    {
+      "id": "builtin-api-cheapcodex-online",
+      "name": "cheap",
+      "description": "注册送 $20 + 签到再领 $20 的轻量公益线路",
+      "domain": "api.cheapcodex.online",
+      "websiteUrl": "https://api.cheapcodex.online",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "cheapcodex"
+      ],
+      "tags": [
+        "公益站",
+        "注册送额度",
+        "每日签到",
+        "Codex",
+        "免费额度",
+        "签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://api.cheapcodex.online",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.cheapcodex.online"
+        },
+        "codex": {
+          "baseUrl": "https://api.cheapcodex.online"
+        }
+      }
+    },
+    {
+      "id": "builtin-api-futureppo-top",
+      "name": "Future Hub",
+      "description": "签到日发约 $20 的开源旗舰限免站 · GitHub / 教育邮箱 / LinuxDO 一键进门",
+      "domain": "api.futureppo.top",
+      "websiteUrl": "https://api.futureppo.top",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "future-hub"
+      ],
+      "tags": [
+        "公益站",
+        "开源模型",
+        "限免模型",
+        "每日签到",
+        "生图",
+        "教育邮箱"
+      ],
+      "checkin": {
+        "baseUrl": "https://api.futureppo.top",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.futureppo.top"
+        },
+        "codex": {
+          "baseUrl": "https://api.futureppo.top"
+        }
+      }
+    },
+    {
+      "id": "builtin-api-hcnsec-cn",
+      "name": "幻城网安",
+      "description": "新疆幻城网安科技公益大模型安全网关 · 注册开放，每日签到，余额可兑 SVIP",
+      "domain": "api.hcnsec.cn",
+      "websiteUrl": "https://api.hcnsec.cn",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "hcnsec"
+      ],
+      "tags": [
+        "公益站",
+        "免费额度",
+        "签到",
+        "多模型",
+        "New API",
+        "每日签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://api.hcnsec.cn",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.hcnsec.cn"
+        },
+        "codex": {
+          "baseUrl": "https://api.hcnsec.cn"
+        }
+      }
+    },
+    {
+      "id": "builtin-api-hlool-top",
+      "name": "HLOOL API",
+      "description": "LDC 3 积分 = $1 充值兑换 · Codex 0.5x / Claude CC 2x 分组公益站",
+      "domain": "api.hlool.top",
+      "websiteUrl": "https://api.hlool.top",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "hlool"
+      ],
+      "tags": [
+        "公益站",
+        "LinuxDO",
+        "LDC 兑换",
+        "Codex",
+        "Claude"
+      ],
+      "checkin": {
+        "baseUrl": "https://api.hlool.top",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.hlool.top"
+        },
+        "codex": {
+          "baseUrl": "https://api.hlool.top"
+        }
+      }
+    },
+    {
+      "id": "builtin-api-juziai-cc",
+      "name": "橘子API",
+      "description": "注册送 $50 + 每日签到的公益聚合站",
+      "domain": "api.juziai.cc",
+      "websiteUrl": "https://api.juziai.cc",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "juziai"
+      ],
+      "tags": [
+        "公益站",
+        "注册送额度",
+        "每日签到",
+        "聚合"
+      ],
+      "checkin": {
+        "baseUrl": "https://api.juziai.cc",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.juziai.cc"
+        },
+        "codex": {
+          "baseUrl": "https://api.juziai.cc"
+        }
+      }
+    },
+    {
+      "id": "builtin-api-linktoagi-com",
+      "name": "LinkAGI",
+      "description": "按量付费 API 中转站",
+      "domain": "api.linktoagi.com",
+      "websiteUrl": "https://api.linktoagi.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "免费体验额度",
+        "按量付费",
+        "Codex",
+        "OpenAI 兼容"
+      ],
+      "checkin": {
+        "baseUrl": "https://api.linktoagi.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://api.linktoagi.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-api-yisama-asia",
+      "name": "YisamaAPI",
+      "description": "注册送 $1 站内额度，支持每日签到的按量计费中转",
+      "domain": "api.yisama.asia",
+      "websiteUrl": "https://api.yisama.asia",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "中转站",
+        "免费额度",
+        "每日签到",
+        "OpenAI 兼容"
+      ],
+      "checkin": {
+        "baseUrl": "https://api.yisama.asia",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.yisama.asia"
+        },
+        "codex": {
+          "baseUrl": "https://api.yisama.asia"
+        }
+      }
+    },
+    {
+      "id": "builtin-api456",
+      "name": "api456 公益站",
+      "description": "「硬币」计量的公益中转 · 注册送 20 硬币，签到日续",
+      "domain": "api456.me",
+      "websiteUrl": "https://api456.me",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "api456"
+      ],
+      "tags": [
+        "公益站",
+        "积分制",
+        "每日签到",
+        "模型杂",
+        "New API",
+        "中转站"
+      ],
+      "checkin": {
+        "baseUrl": "https://api456.me",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api456.me"
+        },
+        "codex": {
+          "baseUrl": "https://api456.me"
+        }
+      }
+    },
+    {
+      "id": "builtin-api520",
+      "name": "熊猫API",
+      "description": "注册送 200 额度（活动口径）的公益 API 站",
+      "domain": "api520.pro",
+      "websiteUrl": "https://api520.pro",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "panda-api",
+        "api520",
+        "pandaapi"
+      ],
+      "tags": [
+        "公益站",
+        "注册送额度",
+        "New API",
+        "中转站",
+        "付费中转",
+        "免费额度"
+      ],
+      "checkin": {
+        "baseUrl": "https://api520.pro",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api520.pro"
+        },
+        "codex": {
+          "baseUrl": "https://api520.pro"
+        }
+      }
+    },
+    {
+      "id": "builtin-beiluoxi",
+      "name": "北洛API",
+      "description": "提供多模型 API 接入，注册用户可每日签到领取站内额度",
+      "domain": "beiluoxi.xyz",
+      "websiteUrl": "https://beiluoxi.xyz",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "beiluo-api"
+      ],
+      "tags": [
+        "每日签到",
+        "聚合网关",
+        "国产模型"
+      ],
+      "checkin": {
+        "baseUrl": "https://beiluoxi.xyz",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://beiluoxi.xyz"
+        },
+        "codex": {
+          "baseUrl": "https://beiluoxi.xyz"
+        }
+      }
+    },
+    {
+      "id": "builtin-beizhi",
+      "name": "Liminality",
+      "description": "橘子积分签到站 · 单次签到最高 100 橘子，面板型网关",
+      "domain": "beizhi.dedyn.io",
+      "websiteUrl": "https://beizhi.dedyn.io",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "公益站",
+        "每日签到",
+        "积分制"
+      ],
+      "checkin": {
+        "baseUrl": "https://beizhi.dedyn.io",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://beizhi.dedyn.io"
+        },
+        "codex": {
+          "baseUrl": "https://beizhi.dedyn.io"
+        }
+      }
+    },
+    {
+      "id": "builtin-bmapi",
+      "name": "bmapi 公益站",
+      "description": "会员号池公益站 · Claude Max / ChatGPT Pro / Gemini 号池，签到日送 100 积分",
+      "domain": "bmapi.020212.xyz",
+      "websiteUrl": "https://bmapi.020212.xyz",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "bmapi"
+      ],
+      "tags": [
+        "公益站",
+        "号池",
+        "Claude Max",
+        "ChatGPT Pro",
+        "Gemini",
+        "每日签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://bmapi.020212.xyz",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://bmapi.020212.xyz"
+        },
+        "codex": {
+          "baseUrl": "https://bmapi.020212.xyz"
+        }
+      }
+    },
+    {
+      "id": "builtin-callxyq",
+      "name": "callxyq.xyz",
+      "description": "New API 社区签到站 (callxyq_xyz)",
+      "domain": "callxyq.xyz",
+      "websiteUrl": "https://callxyq.xyz",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "aceHubert/newapi-ai-check-in",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "New API",
+        "社区签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://callxyq.xyz",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "loginPath": "/login",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://callxyq.xyz"
+        },
+        "codex": {
+          "baseUrl": "https://callxyq.xyz"
+        }
+      }
+    },
+    {
+      "id": "builtin-chatanywhere",
+      "name": "ChatAnywhere",
+      "description": "公益 API 中转站 · GitHub 用户个人免费额度，兼容 OpenAI 与 Anthropic 协议",
+      "domain": "chatanywhere.tech",
+      "websiteUrl": "https://chatanywhere.tech",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "公益站",
+        "免费额度",
+        "OpenAI 兼容",
+        "Anthropic 兼容",
+        "GitHub 登录"
+      ],
+      "checkin": {
+        "baseUrl": "https://chatanywhere.tech",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.chatanywhere.tech"
+        },
+        "codex": {
+          "baseUrl": "https://api.chatanywhere.tech"
+        }
+      }
+    },
+    {
+      "id": "builtin-claudeagent",
+      "name": "Claude Agent",
+      "description": "限时福利组可体验 DeepSeek、GLM 和 MiniMax。另有 Claude 官转（可用 Fable 5.2、Opus 5.5、Sonnet 5.5），有用户反馈回答质量好。",
+      "domain": "claudeagent.com.cn",
+      "websiteUrl": "https://claudeagent.com.cn",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "panxunying/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "claudeagent"
+      ],
+      "tags": [
+        "限时福利组",
+        "Claude 官转",
+        "Claude Code"
+      ],
+      "checkin": {
+        "baseUrl": "https://claudeagent.com.cn",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://claudeagent.com.cn"
+        }
+      }
+    },
+    {
+      "id": "builtin-codex-relay",
+      "name": "Codex Relay",
+      "description": "注册可获得 $10 API 额度",
+      "domain": "codex-relay.codes",
+      "websiteUrl": "https://codex-relay.codes",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "panxunying/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "codex-relay"
+      ],
+      "tags": [
+        "免费额度",
+        "注册 $10"
+      ],
+      "checkin": {
+        "baseUrl": "https://codex-relay.codes",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      }
+    },
+    {
+      "id": "builtin-docode",
+      "name": "DoCode",
+      "description": "公益站 · 注册到账 $300、邀请 $60（本页",
+      "domain": "docode.cc",
+      "websiteUrl": "https://docode.cc",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "公益站",
+        "免费额度",
+        "按次计费",
+        "Gemini",
+        "Claude Code",
+        "New API"
+      ],
+      "checkin": {
+        "baseUrl": "https://docode.cc",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://docode.cc"
+        },
+        "codex": {
+          "baseUrl": "https://docode.cc"
+        }
+      }
+    },
+    {
+      "id": "builtin-free-llm",
+      "name": "小欢公益站",
+      "description": "博主个人后院免费大模型 API · 登录即送 200 次，评论区留言补量",
+      "domain": "free-llm.cups.moe",
+      "websiteUrl": "https://free-llm.cups.moe",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "xiaohuan"
+      ],
+      "tags": [
+        "公益站",
+        "免费额度",
+        "LinuxDO",
+        "GitHub"
+      ],
+      "checkin": {
+        "baseUrl": "https://free-llm.cups.moe",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      }
+    },
+    {
+      "id": "builtin-free-supxh-xin",
+      "name": "肖恩Ai",
+      "description": "公益站 · 注册送 5000 点，签到 1000~3000 点/日（社区反馈存活率低）",
+      "domain": "free.supxh.xin",
+      "websiteUrl": "https://free.supxh.xin",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "supxh"
+      ],
+      "tags": [
+        "公益站",
+        "免费额度",
+        "自研面板",
+        "New API",
+        "中转站",
+        "每日签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://free.supxh.xin",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://free.supxh.xin"
+        },
+        "codex": {
+          "baseUrl": "https://free.supxh.xin"
+        }
+      }
+    },
+    {
+      "id": "builtin-free-v36-cm",
+      "name": "免费 ChatGPT API",
+      "description": "free.v36.cm 公益站 · GitHub 开源项目同源，面板 FREE GPT API",
+      "domain": "free.v36.cm",
+      "websiteUrl": "https://free.v36.cm",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "free-v36"
+      ],
+      "tags": [
+        "公益站",
+        "开源项目",
+        "免费额度",
+        "API 站点"
+      ],
+      "checkin": {
+        "baseUrl": "https://free.v36.cm",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://free.v36.cm"
+        },
+        "codex": {
+          "baseUrl": "https://free.v36.cm"
+        }
+      }
+    },
+    {
+      "id": "builtin-freeapi",
+      "name": "DGB 公益站",
+      "description": "注册随机送 $1–$50 · 支持临时邮箱，签到续额度",
+      "domain": "freeapi.dgbmc.top",
+      "websiteUrl": "https://freeapi.dgbmc.top",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "dgb"
+      ],
+      "tags": [
+        "公益站",
+        "注册送额度",
+        "每日签到",
+        "随机额度",
+        "New API",
+        "社区签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://freeapi.dgbmc.top",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "loginPath": "/login",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://freeapi.dgbmc.top"
+        },
+        "codex": {
+          "baseUrl": "https://freeapi.dgbmc.top"
+        }
+      }
+    },
+    {
+      "id": "builtin-freeapi-site",
+      "name": "露娜",
+      "description": "签到日随机 1–999 额度的聚合网关 · 邮箱白名单制",
+      "domain": "freeapi.site",
+      "websiteUrl": "https://freeapi.site",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "luna"
+      ],
+      "tags": [
+        "公益站",
+        "每日签到",
+        "随机额度",
+        "聚合"
+      ],
+      "checkin": {
+        "baseUrl": "https://freeapi.site",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://freeapi.site"
+        },
+        "codex": {
+          "baseUrl": "https://freeapi.site"
+        }
+      }
+    },
+    {
+      "id": "builtin-go-penguin-ooo",
+      "name": "Penguin Go",
+      "description": "PenguinHarness 官方模型网关（penguin）· 注册送 ¥10 通用 + ¥40 Gemini 专用额度，每日签到领 ¥100，邀新审核通过后再各得 ¥10 通用 + ¥40 Gemini",
+      "domain": "go.penguin.ooo",
+      "websiteUrl": "https://go.penguin.ooo",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "panxunying/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "penguin"
+      ],
+      "tags": [
+        "免费额度",
+        "每日签到",
+        "人民币计价",
+        "Gemini",
+        "DeepSeek",
+        "Anthropic 兼容"
+      ],
+      "checkin": {
+        "baseUrl": "https://go.penguin.ooo",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://go.penguin.ooo"
+        },
+        "codex": {
+          "baseUrl": "https://go.penguin.ooo"
+        }
+      }
+    },
+    {
+      "id": "builtin-hajimi",
+      "name": "哈吉米 API",
+      "description": "New API 中转站 · 每日签到 + 邀请奖励双通道，Claude / GPT / 国模 分组建 Key，Claude Code 与 Codex 都能直连",
+      "domain": "hajimi.men",
+      "websiteUrl": "https://hajimi.men",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "Q-shuang-dot/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "hajimi"
+      ],
+      "tags": [
+        "New API",
+        "中转站",
+        "免费额度",
+        "每日签到",
+        "Claude Code",
+        "Codex"
+      ],
+      "checkin": {
+        "baseUrl": "https://hajimi.men",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://hajimi.men"
+        },
+        "codex": {
+          "baseUrl": "https://hajimi.men"
+        }
+      }
+    },
+    {
+      "id": "builtin-happycodeai",
+      "name": "Happy Code",
+      "description": "注册可获得 $100 额度，加入",
+      "domain": "happycodeai.com",
+      "websiteUrl": "https://happycodeai.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "panxunying/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "happycode"
+      ],
+      "tags": [
+        "免费额度",
+        "注册 $100",
+        "新人体验包"
+      ],
+      "checkin": {
+        "baseUrl": "https://happycodeai.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      }
+    },
+    {
+      "id": "builtin-impact-relay",
+      "name": "Impact Relay",
+      "description": "多模型 API 网关 · 注册不送额度、无签到，目录内有 7 个定价为 0 的 -free 语言模型",
+      "domain": "impact-relay.com",
+      "websiteUrl": "https://impact-relay.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "impact-relay"
+      ],
+      "tags": [
+        "聚合网关",
+        "免费模型",
+        "无签到",
+        "OpenAI 兼容",
+        "Anthropic 兼容"
+      ],
+      "checkin": {
+        "baseUrl": "https://impact-relay.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.impact-relay.com"
+        },
+        "codex": {
+          "baseUrl": "https://api.impact-relay.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-key",
+      "name": "星河AI-key",
+      "description": "New API 中转站 · 注册送 ¥1 体验额度，一把钥匙接 8 家品牌 69 个模型",
+      "domain": "key.x-dun.com",
+      "websiteUrl": "https://key.x-dun.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "xinghe-aikey"
+      ],
+      "tags": [
+        "New API",
+        "中转站",
+        "注册送额度",
+        "Claude",
+        "GPT",
+        "Gemini"
+      ],
+      "checkin": {
+        "baseUrl": "https://key.x-dun.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://key.x-dun.com"
+        },
+        "codex": {
+          "baseUrl": "https://key.x-dun.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-kiosapi",
+      "name": "KiosAPI",
+      "description": "Free 分组倍率 0 直调 34+ 模型 · Telegram 机器人验证制",
+      "domain": "kiosapi.com",
+      "websiteUrl": "https://kiosapi.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "中转站",
+        "免费分组",
+        "无签到",
+        "国产模型",
+        "Kimi",
+        "GLM"
+      ],
+      "checkin": {
+        "baseUrl": "https://kiosapi.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://kiosapi.com"
+        },
+        "codex": {
+          "baseUrl": "https://kiosapi.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-matrix",
+      "name": "Matrix",
+      "description": "统一 API 网关 + 开源应用商店 · 邀请注册送 600 积分，实名再送 2000",
+      "domain": "matrix.mzsjai.com",
+      "websiteUrl": "https://matrix.mzsjai.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "积分制",
+        "免费额度",
+        "OpenAI 兼容",
+        "开源应用商店",
+        "Cursor"
+      ],
+      "checkin": {
+        "baseUrl": "https://matrix.mzsjai.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://matrix.mzsjai.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-mirasim",
+      "name": "Mirasim",
+      "description": "邀请好友最高累计 300 额度（1 额度 = $1），按 GPT-6.2 限时 10 倍 token 约合 $3000 GPT 用量 · 新人从本页链接注册最多领 15 额度",
+      "domain": "mirasim.ai",
+      "websiteUrl": "https://mirasim.ai",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "panxunying/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "新人 15 额度",
+        "GPT-6.2 限时 10 倍 token",
+        "多智能体",
+        "Claude Code",
+        "Codex"
+      ],
+      "checkin": {
+        "baseUrl": "https://mirasim.ai",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://mirasim.ai"
+        },
+        "codex": {
+          "baseUrl": "https://mirasim.ai"
+        }
+      }
+    },
+    {
+      "id": "builtin-moyuu",
+      "name": "Moyuu AI 公益站",
+      "description": "Moyuu 公益站 · 赠送以控制台实际为准，面板每日更新",
+      "domain": "moyuu.cc",
+      "websiteUrl": "https://moyuu.cc",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "moyuu"
+      ],
+      "tags": [
+        "公益站",
+        "免费额度"
+      ],
+      "checkin": {
+        "baseUrl": "https://moyuu.cc",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://moyuu.cc"
+        },
+        "codex": {
+          "baseUrl": "https://moyuu.cc"
+        }
+      }
+    },
+    {
+      "id": "builtin-myapi",
+      "name": "DeadlySignal API",
+      "description": "每日签到补额度的公益 API 站 · New API 系面板",
+      "domain": "myapi.creitingameplays.com",
+      "websiteUrl": "https://myapi.creitingameplays.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "deadlysignal-api"
+      ],
+      "tags": [
+        "公益站",
+        "每日签到",
+        "免费额度"
+      ],
+      "checkin": {
+        "baseUrl": "https://myapi.creitingameplays.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://myapi.creitingameplays.com"
+        },
+        "codex": {
+          "baseUrl": "https://myapi.creitingameplays.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-new-xinjianya-top",
+      "name": "星见雅 API",
+      "description": "银狮计价公益站 · 注册送 200 银狮（约 $20），签到随机爆送",
+      "domain": "new.xinjianya.top",
+      "websiteUrl": "https://new.xinjianya.top",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "xinjianya"
+      ],
+      "tags": [
+        "公益站",
+        "免费额度",
+        "每日签到",
+        "注册送额度"
+      ],
+      "checkin": {
+        "baseUrl": "https://new.xinjianya.top",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://new.xinjianya.top"
+        },
+        "codex": {
+          "baseUrl": "https://new.xinjianya.top"
+        }
+      }
+    },
+    {
+      "id": "builtin-newapi",
+      "name": "sorai.me",
+      "description": "New API 社区签到站 (sorai_me)",
+      "domain": "newapi.sorai.me",
+      "websiteUrl": "https://newapi.sorai.me",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "aceHubert/newapi-ai-check-in",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "New API",
+        "社区签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://newapi.sorai.me",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "loginPath": "/login",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://newapi.sorai.me"
+        },
+        "codex": {
+          "baseUrl": "https://newapi.sorai.me"
+        }
+      }
+    },
+    {
+      "id": "builtin-nofx",
+      "name": "NOFX",
+      "description": "任务型积分站 · 注册送 20 积分，签到 5/日，做 AI APP 体验任务领积分",
+      "domain": "nofx.one",
+      "websiteUrl": "https://nofx.one",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "积分制",
+        "任务奖励",
+        "Codex",
+        "OpenAI 兼容",
+        "免费额度",
+        "Discord 签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://nofx.one",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://nofx.one"
+        }
+      }
+    },
+    {
+      "id": "builtin-opencsg",
+      "name": "OpenCSG",
+      "description": "大模型开源社区与企业 AI 平台 · 注册实名送 30 元 TOKEN 券 + 1 个月 CSGLite 订阅",
+      "domain": "opencsg.com",
+      "websiteUrl": "https://opencsg.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "OpenAI 兼容",
+        "实名送券",
+        "DeepSeek",
+        "开源社区"
+      ],
+      "checkin": {
+        "baseUrl": "https://opencsg.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://opencsg.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-sharellm",
+      "name": "ShareLLM",
+      "description": "注册送 120/5小时 + 600/周双档额度 · 双域名公益站",
+      "domain": "sharellm.net",
+      "websiteUrl": "https://sharellm.net",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "公益站",
+        "注册送额度",
+        "周期重置",
+        "OpenAI 兼容"
+      ],
+      "checkin": {
+        "baseUrl": "https://sharellm.net",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://sharellm.net"
+        },
+        "codex": {
+          "baseUrl": "https://sharellm.net"
+        }
+      }
+    },
+    {
+      "id": "builtin-tokeness",
+      "name": "Tokeness",
+      "description": "老牌中转新域迁移 · tokeness/free 分组有免费模型，每日签到 +$0.5",
+      "domain": "tokeness.ai",
+      "websiteUrl": "https://tokeness.ai",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "中转站",
+        "免费分组",
+        "每日签到",
+        "生图",
+        "视频生成",
+        "OpenAI 兼容"
+      ],
+      "checkin": {
+        "baseUrl": "https://tokeness.ai",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://tokeness.ai"
+        },
+        "codex": {
+          "baseUrl": "https://tokeness.ai"
+        }
+      }
+    },
+    {
+      "id": "builtin-true-sota",
+      "name": "TrueSOTA",
+      "description": "AI API 网关 · 免费额度靠邀请：每邀请 1 人得 $20，每周上限 10 人",
+      "domain": "true-sota.com",
+      "websiteUrl": "https://true-sota.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "true-sota"
+      ],
+      "tags": [
+        "中转站",
+        "API 网关",
+        "GPT"
+      ],
+      "checkin": {
+        "baseUrl": "https://true-sota.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://true-sota.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-ultrarouter",
+      "name": "Ultra Router",
+      "description": "艺の公益站 · 每日签到送 $28 额度",
+      "domain": "ultrarouter.org",
+      "websiteUrl": "https://ultrarouter.org",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "ultrarouter"
+      ],
+      "tags": [
+        "公益站",
+        "每日签到",
+        "注册送额度"
+      ],
+      "checkin": {
+        "baseUrl": "https://ultrarouter.org",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://ultrarouter.org"
+        },
+        "codex": {
+          "baseUrl": "https://ultrarouter.org"
+        }
+      }
+    },
+    {
+      "id": "builtin-v-api",
+      "name": "V-API 公益站",
+      "description": "每日随机签到额度 + LDC 积分兑换的公益站",
+      "domain": "v-api.de5.net",
+      "websiteUrl": "https://v-api.de5.net",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "v-api"
+      ],
+      "tags": [
+        "公益站",
+        "每日签到",
+        "LDC 兑换",
+        "LinuxDO"
+      ],
+      "checkin": {
+        "baseUrl": "https://v-api.de5.net",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://v-api.de5.net"
+        },
+        "codex": {
+          "baseUrl": "https://v-api.de5.net"
+        }
+      }
+    },
+    {
+      "id": "builtin-vsllm",
+      "name": "维云",
+      "description": "维云模型开放平台 · GitHub/OIDC 登录，67+ 模型，签到暂未开放",
+      "domain": "vsllm.com",
+      "websiteUrl": "https://vsllm.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "vsllm"
+      ],
+      "tags": [
+        "公益站",
+        "免费额度",
+        "Claude Code",
+        "多模型"
+      ],
+      "checkin": {
+        "baseUrl": "https://vsllm.com",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://vsllm.com"
+        },
+        "codex": {
+          "baseUrl": "https://vsllm.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-wjapi",
+      "name": "万家灯火",
+      "description": "万家灯火 AI 中转站（newapi_legacy）",
+      "domain": "wjapi.vip",
+      "websiteUrl": "https://wjapi.vip",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "panxunying/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "wanjiadenghuo"
+      ],
+      "tags": [
+        "免费额度",
+        "GPT 订阅",
+        "每日签到",
+        "Claude Code",
+        "Codex",
+        "Anthropic 兼容"
+      ],
+      "checkin": {
+        "baseUrl": "https://wjapi.vip",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://wjapi.vip"
+        },
+        "codex": {
+          "baseUrl": "https://wjapi.vip"
+        }
+      }
+    },
+    {
+      "id": "builtin-www-mcgrox-top",
+      "name": "Grox",
+      "description": "TG 群绑定发 $100 日卡 · OpenAI 兼容公益站",
+      "domain": "www.mcgrox.top",
+      "websiteUrl": "https://www.mcgrox.top",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "公益站",
+        "注册送额度",
+        "日卡"
+      ],
+      "checkin": {
+        "baseUrl": "https://www.mcgrox.top",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://www.mcgrox.top"
+        }
+      }
+    },
+    {
+      "id": "builtin-www-primerelay-online",
+      "name": "Prime Relay",
+      "description": "注册首日可获得 $20 额度，后续支持每日签到",
+      "domain": "www.primerelay.online",
+      "websiteUrl": "https://www.primerelay.online",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "panxunying/ai-coding-welfare",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "primerelay"
+      ],
+      "tags": [
+        "免费额度",
+        "注册 $20",
+        "每日签到",
+        "OpenAI 兼容"
+      ],
+      "checkin": {
+        "baseUrl": "https://www.primerelay.online",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "codex": {
+          "baseUrl": "https://www.primerelay.online"
+        }
+      }
+    },
+    {
+      "id": "builtin-www-uselunora-com",
+      "name": "Lunora API",
+      "description": "订阅制中转 · 进 ，每日签到领小额",
+      "domain": "www.uselunora.com",
+      "websiteUrl": "https://www.uselunora.com",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "balance_only",
+      "sourceRepo": "wynx1123/ai-welfare-hub",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "aliases": [
+        "lunora"
+      ],
+      "tags": [
+        "中转站",
+        "订阅制",
+        "每日签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://www.uselunora.com",
+        "checkinPath": null,
+        "dialect": "newapi_legacy",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": false,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://api.uselunora.com"
+        },
+        "codex": {
+          "baseUrl": "https://api.uselunora.com"
+        }
+      }
+    },
+    {
+      "id": "builtin-zuodachen",
+      "name": "zuodachen.zdc.mom",
+      "description": "New API 社区签到站 (zuodachen_zdc_mom)",
+      "domain": "zuodachen.zdc.mom",
+      "websiteUrl": "https://zuodachen.zdc.mom",
+      "icon": "🌐",
+      "bizCategory": "community",
+      "checkinCategory": "standard",
+      "sourceRepo": "aceHubert/newapi-ai-check-in",
+      "catalogUpdatedAt": "2026-12-18",
+      "maintenanceStatus": "active",
+      "tags": [
+        "New API",
+        "社区签到"
+      ],
+      "checkin": {
+        "baseUrl": "https://zuodachen.zdc.mom",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "loginPath": "/login",
+        "statusPath": "/api/status",
+        "balancePath": "/api/user/self",
+        "userInfoPath": "/api/user/self",
+        "authHeader": "Authorization",
+        "authPrefix": "Bearer",
+        "supportsCheckin": true,
+        "requiresWafBypass": false,
+        "requiresCfClearance": false,
+        "checkinBugged": false
+      },
+      "platforms": {
+        "claude": {
+          "baseUrl": "https://zuodachen.zdc.mom"
+        },
+        "codex": {
+          "baseUrl": "https://zuodachen.zdc.mom"
         }
       }
     }

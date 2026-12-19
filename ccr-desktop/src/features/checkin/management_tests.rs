@@ -873,9 +873,11 @@ fn waf_recovery_supports_cookie_string_badges_and_blocked_retry(cx: &mut TestApp
     })
     .unwrap();
     wait(cx, handle, |w| {
-        w.try_find("checkin-operation-status").is_some()
+        (w.try_find("checkin-operation-status").is_some()
             || w.try_find("checkin-tools-error").is_some()
-            || labels(w).contains("session credentials")
+            || labels(w).contains("session credentials"))
+            && w.try_find("checkin-status").is_none()
+            && w.try_find("checkin-waf-provider-0").is_some()
     });
     let db = rusqlite::Connection::open(&db_path).unwrap();
     let count: i64 = db
