@@ -18,6 +18,8 @@ use gpui_kit::{
 use std::sync::Arc;
 use std::time::Duration;
 
+mod role_reading;
+
 /// Services whose archive does not exist: list reads fail, so tests inject snapshots.
 fn empty_services(owner: &RuntimeOwner, root: &std::path::Path) -> Services {
     Services::new(

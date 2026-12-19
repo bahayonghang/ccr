@@ -20,6 +20,10 @@ pub const DISPLAY_SIZE: f32 = 24.;
 pub const ROW_HEIGHT: f32 = 36.;
 pub const META_SIZE: f32 = 12.;
 pub const CONTROL_GAP: f32 = 8.;
+/// Vertical rhythm within a message, between messages and before a new prompt.
+pub const TRANSCRIPT_DETAIL_GAP: f32 = 4.;
+pub const TRANSCRIPT_MESSAGE_GAP: f32 = 12.;
+pub const TRANSCRIPT_TURN_GAP: f32 = 24.;
 pub const SELECTION_RADIUS: f32 = 4.;
 pub const INPUT_RADIUS: f32 = 8.;
 pub const PANEL_RADIUS: f32 = 12.;
@@ -649,6 +653,11 @@ const LIGHT_TAB_SELECTED_ALPHA: f32 = 0.14;
 const DARK_TAB_HOVER_ALPHA: f32 = 0.08;
 const DARK_TAB_PRESSED_ALPHA: f32 = 0.12;
 const DARK_TAB_SELECTED_ALPHA: f32 = 0.16;
+
+/// Low-emphasis accent on the solid reading surface, not the selected state.
+pub(crate) fn transcript_prompt_fill(cx: &App) -> Hsla {
+    tab_colors(cx).hover
+}
 
 pub struct TabColors {
     /// Capsule track: the `well` of the installed chain (a tint, not a second material).

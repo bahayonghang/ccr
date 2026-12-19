@@ -349,7 +349,19 @@ fn transcript(view: &InsightsView, has_export: bool, cx: &mut Context<InsightsVi
                 return div().into_any_element();
             };
             let expanded = this.detail.is_message_expanded(message.ordinal);
-            message_card(index, message, expanded, cx)
+            // 只看相邻角色决定留白，不合并条目；间距由虚拟列表一起测量。
+            let gap = if index == 0 {
+                0.
+            } else if message.role == "user" && this.detail.messages[index - 1].role != "user" {
+                theme::TRANSCRIPT_TURN_GAP
+            } else {
+                theme::TRANSCRIPT_MESSAGE_GAP
+            };
+            div()
+                .w_full()
+                .pt(px(gap))
+                .child(message_block(index, message, expanded, cx))
+                .into_any_element()
         }),
     )
     .size_full();
@@ -384,27 +396,27 @@ fn transcript(view: &InsightsView, has_export: bool, cx: &mut Context<InsightsVi
     }
 }
 
-// 每张消息卡在独立函数里构建，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
+// 每条消息在独立函数里构建，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
 // 正文与折叠预览均使用视图侧预计算的 `SharedString`，render 仅克隆引用计数，且正文绝不进入 aria label 或 tooltip。
-fn message_card(
+fn message_block(
     index: usize,
     message: &TranscriptMessage,
     expanded: bool,
     cx: &mut Context<InsightsView>,
 ) -> AnyElement {
     let colors = cx.theme();
-    let icon = match message.role.as_ref() {
-        "user" => IconName::User,
-        "assistant" => IconName::Bot,
-        _ => IconName::SquareTerminal,
+    let (icon, role) = match message.role.as_ref() {
+        "user" => (IconName::User, text(cx, "User", "用户").into()),
+        "assistant" => (IconName::Bot, text(cx, "Assistant", "助手").into()),
+        "tool" => (IconName::SquareTerminal, text(cx, "Tool", "工具").into()),
+        "system" => (IconName::Info, text(cx, "System", "系统").into()),
+        _ => (IconName::BookOpen, message.role.clone()),
     };
-    let ink = colors.muted_foreground;
-    let role: SharedString = match message.role.as_ref() {
-        "user" => text(cx, "User", "用户").into(),
-        "assistant" => text(cx, "Assistant", "助手").into(),
-        "tool" => text(cx, "Tool", "工具").into(),
-        "system" => text(cx, "System", "系统").into(),
-        _ => message.role.clone(),
+    let primary = matches!(message.role.as_ref(), "user" | "assistant");
+    let ink = if primary {
+        colors.foreground
+    } else {
+        colors.muted_foreground
     };
     let clipped_text = message
         .clipped
@@ -424,14 +436,22 @@ fn message_card(
     let mut head = div()
         .flex()
         .items_center()
-        .gap(px(theme::SELECTION_RADIUS + 2.))
-        .text_size(crate::theme::text_size(theme::META_SIZE))
+        .gap(px(theme::TRANSCRIPT_DETAIL_GAP))
+        .text_size(theme::text_size(theme::META_SIZE))
         .child(
             Icon::new(icon)
-                .size(px(theme::META_SIZE + 2.))
+                .size(px(theme::NAV_ICON_SIZE))
                 .text_color(ink),
         )
-        .child(div().text_color(ink).child(role));
+        .child(
+            div()
+                .text_color(ink)
+                .when(primary, |el| {
+                    el.text_size(theme::text_size(theme::BODY_SIZE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .child(role),
+        );
     if let Some(tool) = &message.tool_name {
         head = head.child(
             div()
@@ -476,17 +496,20 @@ fn message_card(
         .w_full()
         .flex()
         .flex_col()
-        .when(index > 0, |el| {
-            el.border_t_1().border_color(theme::hairline(cx))
+        .when(message.role == "user", |el| {
+            el.p(px(theme::CONTROL_GAP))
+                .rounded(px(theme::INPUT_RADIUS))
+                .bg(theme::transcript_prompt_fill(cx))
         })
-        .py(px(theme::CONTROL_GAP + 4.))
-        .gap(px(theme::SELECTION_RADIUS + 2.))
+        .gap(px(theme::TRANSCRIPT_DETAIL_GAP))
         .child(head)
         .child(
             div()
                 .min_w_0()
                 .w_full()
-                .text_size(crate::theme::text_size(theme::BODY_SIZE))
+                .text_size(theme::text_size(theme::BODY_SIZE))
+                .text_color(ink)
+                .line_height(gpui_kit::relative(if primary { 1.6 } else { 1.4 }))
                 .child(body),
         )
         .when_some(fold_bar, |el, bar| el.child(bar))
