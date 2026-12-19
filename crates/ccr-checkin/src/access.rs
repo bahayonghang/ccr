@@ -109,7 +109,8 @@ pub fn valid_pair(token: &Secret, user: &str) -> bool {
 }
 
 /// Eligibility for an explicit protocol choice, never proof of a grant.
-/// Only canonical custom sites can opt in. Catalog declarations are insufficient.
+/// Canonical custom sites can opt in. Catalog sites qualify only when the catalog
+/// declares New API v1 routes and the saved row still points at the catalog address.
 pub fn supported(p: &CheckinProvider) -> bool {
     let Some(origin) = crate::protocol::validated_origin(p) else {
         return false;
@@ -124,14 +125,22 @@ pub fn supported(p: &CheckinProvider) -> bool {
                     .ok()
             })
             .is_some_and(|ip| ip.is_loopback());
+    let catalog = crate::builtin_providers::resolve_builtin_for_provider(p);
+    let site_allowed = match (&p.builtin_id, &catalog) {
+        (None, None) => true,
+        (Some(_), Some(_)) => crate::builtin_providers::new_api_v1_site(p).is_some(),
+        _ => false,
+    };
     (origin.starts_with("https://") || local)
         && crate::services::checkin_service::redact_provider_feedback(&origin) == origin
         && p.base_url.trim_end_matches('/') == origin
-        && p.builtin_id.is_none()
-        && crate::builtin_providers::resolve_builtin_for_provider(p).is_none()
+        && site_allowed
         && p.user_info_path == "/api/user/self"
         && p.balance_path == "/api/user/self"
-        && matches!(p.checkin_path.as_str(), "/api/user/checkin" | "")
+        && matches!(
+            crate::builtin_providers::effective_checkin_path(p).as_str(),
+            "/api/user/checkin" | ""
+        )
         && p.auth_header == "Authorization"
         && p.auth_prefix == "Bearer"
 }
@@ -223,4 +232,35 @@ pub(crate) fn open(
         return Err(AccountError::Changed);
     }
     Ok(Secret::from(token))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supported_allows_bound_v1_builtin_and_rejects_unbound_moved_or_legacy() {
+        let builtin = crate::builtin_providers::get_builtin_provider_by_id("builtin-anyrouter")
+            .unwrap();
+        let bound = builtin.to_checkin_provider();
+        assert!(supported(&bound));
+
+        let mut legacy_path = bound.clone();
+        legacy_path.checkin_path = "/api/user/sign_in".into();
+        assert!(supported(&legacy_path));
+
+        let mut unbound = bound.clone();
+        unbound.builtin_id = None;
+        assert!(!supported(&unbound));
+
+        let mut moved = bound;
+        moved.base_url = "https://other.invalid".into();
+        assert!(!supported(&moved));
+
+        let codex = crate::builtin_providers::get_builtin_provider_by_id("builtin-codex-cab")
+            .unwrap()
+            .to_checkin_provider();
+        assert!(!supported(&codex));
+    }
 }

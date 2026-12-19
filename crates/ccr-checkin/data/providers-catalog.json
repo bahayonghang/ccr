@@ -4,7 +4,7 @@
     {
       "id": "builtin-anyrouter",
       "name": "AnyRouter",
-      "description": "主流 AI 中转站，支持多模型，需要 WAF 绕过",
+      "description": "主流 AI 中转站（New API v1），支持多模型，需要 WAF 验证",
       "domain": "anyrouter.top",
       "websiteUrl": "https://anyrouter.top",
       "icon": "🌐",
@@ -12,7 +12,9 @@
       "checkinCategory": "waf_required",
       "checkin": {
         "baseUrl": "https://anyrouter.top",
-        "checkinPath": "/api/user/sign_in",
+        "checkinPath": "/api/user/checkin",
+        "dialect": "newapi_v1",
+        "loginPath": "/sign-in",
         "balancePath": "/api/user/self",
         "userInfoPath": "/api/user/self",
         "authHeader": "Authorization",
@@ -39,6 +41,7 @@
       "checkin": {
         "baseUrl": "https://agentrouter.org",
         "checkinPath": null,
+        "dialect": "self_auto",
         "balancePath": "/api/user/self",
         "userInfoPath": "/api/user/self",
         "authHeader": "Authorization",

@@ -46,6 +46,8 @@ export interface CatalogProviderEntry {
 export interface CatalogCheckinCapability {
   baseUrl: string
   checkinPath?: string | null
+  dialect?: string
+  loginPath?: string
   balancePath: string
   userInfoPath: string
   authHeader: string

@@ -38,6 +38,8 @@ export interface BuiltinProvider {
   domain: string
   base_url: string
   checkin_path?: string
+  dialect?: string
+  login_path?: string
   balance_path: string
   user_info_path: string
   auth_header: string

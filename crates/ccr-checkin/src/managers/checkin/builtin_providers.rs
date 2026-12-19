@@ -13,6 +13,15 @@ const PROVIDERS_CATALOG_JSON: &str = include_str!("../../../data/providers-catal
 /// 当前后端支持的 catalog schema 版本
 const PROVIDERS_CATALOG_SCHEMA_VERSION: u32 = 1;
 
+/// Catalog dialect for upstream New API v1 deployments.
+pub const NEW_API_V1: &str = "newapi_v1";
+
+/// Catalog dialect for deployments where querying `/api/user/self` triggers check-in.
+pub const SELF_AUTO: &str = "self_auto";
+
+/// Check-in path retired by New API v1 deployments (pre-upgrade AnyRouter rows).
+const RETIRED_SIGN_IN_PATH: &str = "/api/user/sign_in";
+
 // 解析失败属于打包错误（数据文件随二进制内嵌），此处用 expect 直接给出明确诊断信息
 static PROVIDERS_CATALOG: LazyLock<ProvidersCatalog> = LazyLock::new(|| {
     parse_providers_catalog(PROVIDERS_CATALOG_JSON).expect(
@@ -82,6 +91,13 @@ pub struct CatalogCheckinCapability {
     /// or the site does not support check-in when `supportsCheckin` is false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkin_path: Option<String>,
+    /// Protocol dialect. `newapi_v1` declares upstream New API v1 routes
+    /// (`GET`/`POST /api/user/checkin`, Bearer auth, `new_api_refresh` sessions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialect: Option<String>,
+    /// Optional site sign-in path (for example `"/sign-in"` on New API v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_path: Option<String>,
     /// Balance query API path.
     pub balance_path: String,
     /// User info API path.
@@ -155,6 +171,12 @@ pub struct BuiltinProvider {
     pub base_url: String,
     /// 签到 API 路径 (None 表示不支持签到)
     pub checkin_path: Option<String>,
+    /// 协议方言（如 `newapi_v1`、`self_auto`），缺省为旧版兼容协议
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialect: Option<String>,
+    /// 登录页面相对路径（可选，如 `"/sign-in"`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_path: Option<String>,
     /// 余额查询 API 路径
     pub balance_path: String,
     /// 用户信息 API 路径
@@ -213,6 +235,11 @@ pub struct OAuthProviderConfig {
 }
 
 impl BuiltinProvider {
+    /// Whether the catalog declares upstream New API v1 routes for this site.
+    pub fn is_new_api_v1(&self) -> bool {
+        self.dialect.as_deref() == Some(NEW_API_V1)
+    }
+
     /// 转换为 CheckinProvider
     #[allow(dead_code)]
     pub fn to_checkin_provider(&self) -> CheckinProvider {
@@ -249,6 +276,8 @@ impl CatalogProviderEntry {
             domain: self.domain.clone(),
             base_url: checkin.base_url.clone(),
             checkin_path: checkin.checkin_path.clone(),
+            dialect: checkin.dialect.clone(),
+            login_path: checkin.login_path.clone(),
             balance_path: checkin.balance_path.clone(),
             user_info_path: checkin.user_info_path.clone(),
             auth_header: checkin.auth_header.clone(),
@@ -410,6 +439,61 @@ impl CatalogBinding {
 #[allow(dead_code)]
 pub fn is_builtin_provider_id(id: &str) -> bool {
     id.starts_with("builtin-")
+}
+
+/// The catalog v1 site behind a saved row, only when its address is the catalog address.
+pub fn new_api_v1_site(provider: &CheckinProvider) -> Option<BuiltinProvider> {
+    let site = resolve_builtin_for_provider(provider)?;
+    (site.is_new_api_v1()
+        && provider.builtin_id.as_deref() == Some(site.id.as_str())
+        && normalized_base_url(&provider.base_url).is_some()
+        && normalized_base_url(&provider.base_url) == normalized_base_url(&site.base_url))
+    .then_some(site)
+}
+
+/// Check-in path actually requested for a saved row.
+///
+/// 升级前加入的 v1 站点行仍保存已退役的 `/api/user/sign_in`。只在请求时换算为目录路径，
+/// 不改写本地行，以免改变已绑定的账户身份。其余路径原样保留。
+pub fn effective_checkin_path(provider: &CheckinProvider) -> String {
+    if provider.checkin_path == RETIRED_SIGN_IN_PATH
+        && let Some(path) = new_api_v1_site(provider).and_then(|site| site.checkin_path)
+    {
+        return path;
+    }
+    provider.checkin_path.clone()
+}
+
+/// Full check-in URL for a saved row; see [`effective_checkin_path`].
+pub fn effective_checkin_url(provider: &CheckinProvider) -> String {
+    format!(
+        "{}{}",
+        provider.base_url.trim_end_matches('/'),
+        effective_checkin_path(provider)
+    )
+}
+
+/// Safe browser login URL for a saved row when its catalog entry declares a valid `login_path`.
+///
+/// 仅在地址与目录一致且 `login_path` 为不含 `..` / `?` / `#` / `\` 的 ASCII 绝对路径时拼接。
+pub fn safe_login_url(provider: &CheckinProvider) -> Option<String> {
+    let origin = crate::protocol::validated_origin(provider)?;
+    let site = resolve_builtin_for_provider(provider)?;
+    if normalized_base_url(&provider.base_url).is_none()
+        || normalized_base_url(&provider.base_url) != normalized_base_url(&site.base_url)
+    {
+        return None;
+    }
+    let login_path = site.login_path.as_deref()?;
+    if !login_path.starts_with('/')
+        || login_path.len() < 2
+        || !login_path.bytes().all(|b| b.is_ascii_graphic())
+        || login_path.contains("..")
+        || login_path.contains(['?', '#', '\\'])
+    {
+        return None;
+    }
+    Some(format!("{origin}{login_path}"))
 }
 
 #[cfg(test)]
@@ -771,9 +855,12 @@ mod tests {
         let anyrouter = get_builtin_provider_by_id("builtin-anyrouter").unwrap();
         assert_eq!(
             anyrouter.description,
-            "主流 AI 中转站，支持多模型，需要 WAF 绕过"
+            "主流 AI 中转站（New API v1），支持多模型，需要 WAF 验证"
         );
-        assert_eq!(anyrouter.checkin_path.as_deref(), Some("/api/user/sign_in"));
+        assert_eq!(anyrouter.checkin_path.as_deref(), Some("/api/user/checkin"));
+        assert_eq!(anyrouter.dialect.as_deref(), Some(NEW_API_V1));
+        assert_eq!(anyrouter.login_path.as_deref(), Some("/sign-in"));
+        assert!(anyrouter.is_new_api_v1());
         assert_eq!(anyrouter.balance_path, "/api/user/self");
         assert_eq!(anyrouter.user_info_path, "/api/user/self");
         assert_eq!(anyrouter.auth_header, "Authorization");
@@ -794,6 +881,7 @@ mod tests {
             "AI 代理路由站，查询用户信息时自动签到"
         );
         assert_eq!(agentrouter.checkin_path, None);
+        assert_eq!(agentrouter.dialect.as_deref(), Some(SELF_AUTO));
         assert!(agentrouter.supports_checkin);
         assert!(!agentrouter.requires_waf_bypass);
         assert!(agentrouter.checkin_bugged);
@@ -1062,5 +1150,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_new_api_v1_effective_path_and_safe_login_url() {
+        let builtin = get_builtin_provider_by_id("builtin-anyrouter").unwrap();
+        let mut bound = builtin.to_checkin_provider();
+        assert!(new_api_v1_site(&bound).is_some());
+        assert_eq!(
+            safe_login_url(&bound).as_deref(),
+            Some("https://anyrouter.top/sign-in")
+        );
+
+        // 旧库行仍保存 /api/user/sign_in，只在请求时换算，不改原字段。
+        bound.checkin_path = "/api/user/sign_in".into();
+        assert_eq!(effective_checkin_path(&bound), "/api/user/checkin");
+        assert_eq!(
+            effective_checkin_url(&bound),
+            "https://anyrouter.top/api/user/checkin"
+        );
+
+        // 自定义签到路径保持原样。
+        bound.checkin_path = "/api/custom/sign_in".into();
+        assert_eq!(effective_checkin_path(&bound), "/api/custom/sign_in");
+
+        // 未绑定 builtin_id 或地址被改动时拒绝映射到目录 v1。
+        let mut unbound = builtin.to_checkin_provider();
+        unbound.builtin_id = None;
+        unbound.checkin_path = "/api/user/sign_in".into();
+        assert!(new_api_v1_site(&unbound).is_none());
+        assert_eq!(effective_checkin_path(&unbound), "/api/user/sign_in");
+
+        let mut moved = builtin.to_checkin_provider();
+        moved.base_url = "https://other.invalid".into();
+        moved.checkin_path = "/api/user/sign_in".into();
+        assert!(new_api_v1_site(&moved).is_none());
+        assert_eq!(effective_checkin_path(&moved), "/api/user/sign_in");
+        assert_eq!(safe_login_url(&moved), None);
+
+        // 无 login_path 的内置站点返回 None。
+        let codex = get_builtin_provider_by_id("builtin-codex-cab")
+            .unwrap()
+            .to_checkin_provider();
+        assert_eq!(safe_login_url(&codex), None);
     }
 }

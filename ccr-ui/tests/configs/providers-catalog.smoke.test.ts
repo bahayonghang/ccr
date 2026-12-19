@@ -139,6 +139,8 @@ describe('BuiltinProvider mirror consistency with the catalog', () => {
     domain: true,
     base_url: true,
     checkin_path: true,
+    dialect: true,
+    login_path: true,
     balance_path: true,
     user_info_path: true,
     auth_header: true,
@@ -172,6 +174,8 @@ describe('BuiltinProvider mirror consistency with the catalog', () => {
   const CHECKIN_KEY_TO_WIRE: Record<string, string | null> = {
     baseUrl: 'base_url',
     checkinPath: 'checkin_path',
+    dialect: 'dialect',
+    loginPath: 'login_path',
     balancePath: 'balance_path',
     userInfoPath: 'user_info_path',
     authHeader: 'auth_header',
