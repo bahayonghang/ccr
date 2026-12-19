@@ -309,7 +309,11 @@ fn summary_to_archive(
         title: summary.title,
         cwd: summary.cwd,
         file_path: summary.source.physical_path.to_string_lossy().to_string(),
-        file_hash: Some(fingerprint.clone()),
+        file_hash: Some(if summary.counts_verified {
+            usage_repo::session_summary_file_hash(&fingerprint)
+        } else {
+            fingerprint.clone()
+        }),
         source_variant: summary.variant,
         source_kind: summary.source.kind.as_str().to_string(),
         source_member_id: summary.source.member_id.unwrap_or_default(),

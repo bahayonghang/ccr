@@ -148,7 +148,11 @@ pub struct AgentSessionSummary {
     pub message_count: u32,
     pub user_message_count: u32,
     pub assistant_message_count: u32,
+    /// Tool-related messages, not calls. This overlaps the role counts.
     pub tool_use_count: u32,
+    /// Whether the summary covers the displayable message stream without known gaps.
+    #[serde(skip)]
+    pub counts_verified: bool,
     pub fidelity: AgentSessionFidelity,
     pub source: AgentSessionSourceRef,
 }
@@ -162,6 +166,47 @@ pub struct AgentSessionMessage {
     pub content: String,
     pub tool_name: Option<String>,
     pub clipped: bool,
+}
+
+impl AgentSessionMessage {
+    /// Counts a tool result or a message carrying a tool name once, regardless of call count.
+    pub fn is_tool_related(&self) -> bool {
+        tool_related(&self.role, self.tool_name.as_deref())
+    }
+}
+
+fn tool_related(role: &str, tool_name: Option<&str>) -> bool {
+    role == "tool" || tool_name.is_some()
+}
+
+#[derive(Default)]
+struct SummaryCounts {
+    messages: u32,
+    users: u32,
+    assistants: u32,
+    tool_related: u32,
+    degraded: bool,
+}
+
+impl SummaryCounts {
+    fn record(&mut self, role: &str, tool_name: Option<&str>) {
+        // 工具相关消息与角色分类有交集，系统等其他角色也各占一个序号。
+        self.degraded |= self.messages == u32::MAX;
+        self.messages = self.messages.saturating_add(1);
+        self.users = self.users.saturating_add(u32::from(role == "user"));
+        self.assistants = self
+            .assistants
+            .saturating_add(u32::from(role == "assistant"));
+        self.tool_related = self
+            .tool_related
+            .saturating_add(u32::from(tool_related(role, tool_name)));
+    }
+
+    fn check_parts(&mut self, parts: &[String], tool_name: Option<&str>) {
+        // 多个空片段拼接后只有换行，详情不会把它们显示成一条消息。
+        self.degraded |=
+            tool_name.is_none() && parts.len() > 1 && parts.iter().all(String::is_empty);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -673,7 +718,8 @@ impl AgentSessionProviderRegistry {
     }
 
     pub fn parse_summary(&self, source: &AgentSessionSourceRef) -> Result<AgentSessionSummary> {
-        let (messages, fidelity) = self.read_all_messages(source)?;
+        let mut counts = SummaryCounts::default();
+        let (messages, fidelity) = self.read_all_messages(source, &mut counts)?;
         let metadata = metadata_for(source)?;
         let id = native_session_id(source, &metadata);
         let created_at = messages
@@ -686,27 +732,9 @@ impl AgentSessionProviderRegistry {
             .filter_map(|message| message.timestamp)
             .max()
             .unwrap_or(metadata.modified);
-        let user_message_count = u32::try_from(
-            messages
-                .iter()
-                .filter(|message| message.role == "user")
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
-        let assistant_message_count = u32::try_from(
-            messages
-                .iter()
-                .filter(|message| message.role == "assistant")
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
-        let tool_use_count = u32::try_from(
-            messages
-                .iter()
-                .filter(|message| message.role == "tool" || message.tool_name.is_some())
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
+        for message in &messages {
+            counts.record(&message.role, message.tool_name.as_deref());
+        }
         let (title, cwd) = summary_metadata(source, &messages)?;
         Ok(AgentSessionSummary {
             native_session_id: id,
@@ -718,12 +746,11 @@ impl AgentSessionProviderRegistry {
                 .unwrap_or_default(),
             created_at,
             updated_at,
-            message_count: user_message_count
-                .saturating_add(assistant_message_count)
-                .saturating_add(tool_use_count),
-            user_message_count,
-            assistant_message_count,
-            tool_use_count,
+            message_count: counts.messages,
+            user_message_count: counts.users,
+            assistant_message_count: counts.assistants,
+            tool_use_count: counts.tool_related,
+            counts_verified: !counts.degraded && fidelity == AgentSessionFidelity::Full,
             fidelity,
             source: source.clone(),
         })
@@ -795,12 +822,13 @@ impl AgentSessionProviderRegistry {
     fn read_all_messages(
         &self,
         source: &AgentSessionSourceRef,
+        counts: &mut SummaryCounts,
     ) -> Result<(Vec<AgentSessionMessage>, AgentSessionFidelity)> {
         self.validate_stored_source(source)?;
         let mut messages = match source.agent {
             AgentSessionAgentId::Grok => read_grok_messages(source)?,
-            AgentSessionAgentId::OpenCode => read_opencode_messages(source)?,
-            AgentSessionAgentId::Antigravity => read_antigravity_messages(source)?,
+            AgentSessionAgentId::OpenCode => read_opencode_messages(source, counts)?,
+            AgentSessionAgentId::Antigravity => read_antigravity_messages(source, counts)?,
             AgentSessionAgentId::Kimi => read_kimi_messages(&source.physical_path)?,
             _ => read_jsonl_messages(&source.physical_path, source.agent)?,
         };
@@ -2053,11 +2081,15 @@ fn collect_messages_recursive_window(
     true
 }
 
-fn read_opencode_messages(source: &AgentSessionSourceRef) -> Result<Vec<AgentSessionMessage>> {
+fn read_opencode_messages(
+    source: &AgentSessionSourceRef,
+    counts: &mut SummaryCounts,
+) -> Result<Vec<AgentSessionMessage>> {
     if source.kind == AgentSessionSourceKind::SqliteMember {
         return read_opencode_sqlite_messages(
             &source.physical_path,
             source.member_id.as_deref().unwrap_or_default(),
+            counts,
         );
     }
     let session: Value =
@@ -2089,7 +2121,10 @@ fn read_opencode_messages(source: &AgentSessionSourceRef) -> Result<Vec<AgentSes
             });
             let role = string_at(&value, &["role"]).unwrap_or_else(|| "assistant".into());
             let timestamp = number_at(&value, &["time", "created"]).and_then(parse_unix_timestamp);
-            message_rows.insert(id, (role, timestamp));
+            // 摘要按 ID 合并，详情按文件展示，重复 ID 不能证明消息总数。
+            counts.degraded |= message_rows.insert(id, (role, timestamp)).is_some();
+        } else {
+            counts.degraded = true;
         }
     }
     let mut messages = Vec::new();
@@ -2106,8 +2141,11 @@ fn read_opencode_messages(source: &AgentSessionSourceRef) -> Result<Vec<AgentSes
                 if tool_name.is_none() {
                     tool_name = string_at(&value, &["tool"]);
                 }
+            } else {
+                counts.degraded = true;
             }
         }
+        counts.check_parts(&content, tool_name.as_deref());
         let joined = content.join("\n");
         if joined.is_empty() && tool_name.is_none() {
             continue;
@@ -2126,7 +2164,11 @@ fn read_opencode_messages(source: &AgentSessionSourceRef) -> Result<Vec<AgentSes
     Ok(messages)
 }
 
-fn read_opencode_sqlite_messages(path: &Path, member: &str) -> Result<Vec<AgentSessionMessage>> {
+fn read_opencode_sqlite_messages(
+    path: &Path,
+    member: &str,
+    counts: &mut SummaryCounts,
+) -> Result<Vec<AgentSessionMessage>> {
     let conn = open_sqlite_read_only(path)?;
     let mut stmt = conn.prepare("SELECT id, data, time_created FROM message WHERE session_id = ?1 ORDER BY time_created, id")
         .map_err(|error| CcrError::DatabaseError(format!("opencode message query failed: {error}")))?;
@@ -2144,9 +2186,13 @@ fn read_opencode_sqlite_messages(path: &Path, member: &str) -> Result<Vec<AgentS
     let mut messages = Vec::new();
     for row in rows {
         let Ok((message_id, data, created)) = row else {
+            counts.degraded = true;
             continue;
         };
-        let value: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        let value: Value = serde_json::from_str(&data).unwrap_or_else(|_| {
+            counts.degraded = true;
+            Value::Null
+        });
         let role = string_at(&value, &["role"]).unwrap_or_else(|| "assistant".into());
         let mut content = Vec::new();
         let mut tool_name = None;
@@ -2157,8 +2203,15 @@ fn read_opencode_sqlite_messages(path: &Path, member: &str) -> Result<Vec<AgentS
             .map_err(|error| {
                 CcrError::DatabaseError(format!("opencode part query failed: {error}"))
             })?;
-        for part in part_rows.filter_map(std::result::Result::ok) {
-            let part: Value = serde_json::from_str(&part).unwrap_or(Value::Null);
+        for part in part_rows {
+            let Ok(part) = part else {
+                counts.degraded = true;
+                continue;
+            };
+            let part: Value = serde_json::from_str(&part).unwrap_or_else(|_| {
+                counts.degraded = true;
+                Value::Null
+            });
             if let Some(text) = part.get("text").and_then(Value::as_str) {
                 content.push(text.to_string());
             }
@@ -2166,6 +2219,7 @@ fn read_opencode_sqlite_messages(path: &Path, member: &str) -> Result<Vec<AgentS
                 tool_name = string_at(&part, &["tool"]);
             }
         }
+        counts.check_parts(&content, tool_name.as_deref());
         let joined = content.join("\n");
         if joined.is_empty() && tool_name.is_none() {
             continue;
@@ -2184,7 +2238,10 @@ fn read_opencode_sqlite_messages(path: &Path, member: &str) -> Result<Vec<AgentS
     Ok(messages)
 }
 
-fn read_antigravity_messages(source: &AgentSessionSourceRef) -> Result<Vec<AgentSessionMessage>> {
+fn read_antigravity_messages(
+    source: &AgentSessionSourceRef,
+    overflow: &mut SummaryCounts,
+) -> Result<Vec<AgentSessionMessage>> {
     let id = source
         .physical_path
         .file_stem()
@@ -2209,8 +2266,8 @@ fn read_antigravity_messages(source: &AgentSessionSourceRef) -> Result<Vec<Agent
         .extension()
         .and_then(|value| value.to_str())
         == Some("db")
-        && let Ok(messages) = read_generic_message_table(&source.physical_path)
-        && !messages.is_empty()
+        && let Ok(messages) = read_generic_message_table(&source.physical_path, overflow)
+        && (!messages.is_empty() || overflow.messages > 0)
     {
         return Ok(messages);
     }
@@ -2258,7 +2315,10 @@ fn read_antigravity_messages(source: &AgentSessionSourceRef) -> Result<Vec<Agent
     Ok(messages)
 }
 
-fn read_generic_message_table(path: &Path) -> Result<Vec<AgentSessionMessage>> {
+fn read_generic_message_table(
+    path: &Path,
+    overflow: &mut SummaryCounts,
+) -> Result<Vec<AgentSessionMessage>> {
     let conn = open_sqlite_read_only(path)?;
     let table = ["message", "messages", "steps"]
         .into_iter()
@@ -2287,7 +2347,7 @@ fn read_generic_message_table(path: &Path) -> Result<Vec<AgentSessionMessage>> {
         return Ok(Vec::new());
     };
     let role_expr = role_col.unwrap_or("'assistant'");
-    let sql = format!("SELECT {role_expr}, {content_col} FROM {table} LIMIT 10000");
+    let sql = format!("SELECT {role_expr}, {content_col} FROM {table} ORDER BY rowid");
     let mut stmt = conn.prepare(&sql).map_err(|error| {
         CcrError::DatabaseError(format!("antigravity message query failed: {error}"))
     })?;
@@ -2302,22 +2362,32 @@ fn read_generic_message_table(path: &Path) -> Result<Vec<AgentSessionMessage>> {
         .map_err(|error| {
             CcrError::DatabaseError(format!("antigravity message query failed: {error}"))
         })?;
-    Ok(rows
-        .filter_map(std::result::Result::ok)
-        .filter(|(_, text)| !text.trim().is_empty())
-        .map(|(role, text)| {
-            let (content, clipped) = clip_utf8(&text, MAX_MESSAGE_BYTES);
-            AgentSessionMessage {
-                key: String::new(),
-                ordinal: 0,
-                role,
-                timestamp: None,
-                content,
-                tool_name: None,
-                clipped,
-            }
-        })
-        .collect())
+    let mut messages = Vec::new();
+    for (index, row) in rows.enumerate() {
+        let Ok((role, text)) = row else {
+            overflow.degraded = true;
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        // 保留摘要原有的前一万行正文上限，后续行只累计计数，不参与标题和时间提取。
+        if index >= 10_000 {
+            overflow.record(&role, None);
+            continue;
+        }
+        let (content, clipped) = clip_utf8(&text, MAX_MESSAGE_BYTES);
+        messages.push(AgentSessionMessage {
+            key: String::new(),
+            ordinal: 0,
+            role,
+            timestamp: None,
+            content,
+            tool_name: None,
+            clipped,
+        });
+    }
+    Ok(messages)
 }
 
 fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {

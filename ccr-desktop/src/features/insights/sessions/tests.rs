@@ -89,6 +89,7 @@ fn row(index: usize, title: &str) -> AgentSessionArchiveRow {
         source_variant: "claude-code".into(),
         title: Some(title.into()),
         cwd: "D:\\Documents\\research\\thesis".into(),
+        has_display_counts: false,
         message_count: 272,
         user_message_count: 100,
         assistant_message_count: 172,

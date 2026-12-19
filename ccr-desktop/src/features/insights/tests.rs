@@ -469,6 +469,7 @@ fn archive_candidate_rows_are_virtualized_and_keyboard_selection_uses_opaque_ids
             source_variant: "fixture".into(),
             title: Some(format!("Archive fixture {i}")),
             cwd: String::new(),
+            has_display_counts: false,
             message_count: i,
             user_message_count: i,
             assistant_message_count: 0,

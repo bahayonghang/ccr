@@ -74,6 +74,12 @@ Native portable packaging must include the command owner’s matching CLI sideca
 
 Budget patches validate the complete object before any setter runs: booleans stay typed, limits are finite nonnegative numbers or null, warning percent is an integer0..100. Valid multi-field saves retain the existing sequential I/O semantics. Budget/pricing managers privately preserve unknown TOML siblings and surviving row extensions; explicit removal/reset must not resurrect deleted models. Archive refresh is app-owned, but a terminal callback may reload only the same Sessions query generation with no detail selected.
 
+### Agent session message counts (#395)
+
+- Count each displayable provider message once, including system and unrecognized roles when emitted. `tool_use_count` is the overlapping subset of messages with role `tool` or a tool name, **not** an invocation count. Preserve the Tauri DTO fields and types.
+- `AgentSessionArchiveRow::indexed_counts()` describes the indexed snapshot only. Full, verifiable summaries carry `display-v1:<source_stat_hash>` in the archive's `file_hash`; unmarked legacy or other-writer summaries, incomplete reads and invalid counts yield `None`. Do not migrate on read, invalidate `source_stat_hash` or bypass unchanged-source gates. A normal reparse replaces the marker and counts together. Opening an old row can already give reliable detail counts without rewriting it.
+- `SessionDetail` counts tool-related messages on the returned page only. The latest full read reaches the end, so the last zero-based ordinal plus one gives its total (zero for a full empty stream). Cursor-bounded, partial and locked reads have no proven total. Never substitute the list snapshot or the page size. Keep the existing bounded window, clipping and cursor semantics; rendering does not rescan message bodies.
+
 ## 4. Validation & Error Matrix
 
 Native MCP writes share the extracted `ccr-app::claude_mcp` policy and `mcp_document` codecs with Tauri. An editor captures source, scope and original revision; save/delete must not follow later selection changes. Preserve unknown fields and omitted secrets, and do not prefill secret values into the patch editor. Legacy Claude settings are read-only; OpenCode uses its platform source editor. Tauri command signatures and payloads remain unchanged.

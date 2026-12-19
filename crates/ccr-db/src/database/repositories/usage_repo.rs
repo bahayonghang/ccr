@@ -172,6 +172,11 @@ pub struct UsageSessionArchiveEntry {
     pub archived_at: DateTime<Utc>,
 }
 
+/// Version the summary fingerprint without changing the incremental source fingerprint.
+pub fn session_summary_file_hash(source_stat_hash: &str) -> String {
+    format!("display-v1:{source_stat_hash}")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSessionArchiveRow {
     pub archive_id: String,
@@ -188,6 +193,21 @@ pub struct AgentSessionArchiveRow {
     pub updated_at: DateTime<Utc>,
     pub source_state: UsageSourceState,
     pub source_fidelity: String,
+    /// The archive used display identities rather than adding overlapping role counts.
+    #[serde(skip)]
+    pub has_display_counts: bool,
+}
+
+impl AgentSessionArchiveRow {
+    /// Indexed messages and the tool-related subset for a verified full snapshot.
+    pub fn indexed_counts(&self) -> Option<(u32, u32)> {
+        if !self.has_display_counts || self.source_fidelity != "full" {
+            return None;
+        }
+        let messages = u32::try_from(self.message_count).ok()?;
+        let tools = u32::try_from(self.tool_use_count).ok()?;
+        (tools <= messages).then_some((messages, tools))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1039,7 +1059,8 @@ pub fn get_agent_session_archive_page(
     let sql = format!(
         "SELECT archive_id, session_id, platform, source_variant, title, cwd,
                 message_count, user_message_count, assistant_message_count,
-                tool_use_count, created_at, updated_at, source_state, source_fidelity
+                tool_use_count, created_at, updated_at, source_state, source_fidelity,
+                file_hash, source_stat_hash
          FROM usage_session_archive{where_sql}
          ORDER BY updated_at DESC, archive_id DESC LIMIT ?"
     );
@@ -1064,6 +1085,10 @@ pub fn get_agent_session_archive_page(
             updated_at: parse_datetime(&updated_at),
             source_state: UsageSourceState::from_raw(&row.get::<_, String>(12)?),
             source_fidelity: row.get(13)?,
+            has_display_counts: row
+                .get::<_, Option<String>>(14)?
+                .zip(row.get::<_, Option<String>>(15)?)
+                .is_some_and(|(hash, stat)| hash == session_summary_file_hash(&stat)),
         })
     })?;
     rows.collect()

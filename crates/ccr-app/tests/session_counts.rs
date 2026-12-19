@@ -1,0 +1,274 @@
+#![allow(clippy::unwrap_used)]
+
+use ccr_app::sessions::{
+    SessionListRequest, get_detail_with_registry, list_sessions,
+    refresh::refresh_archive_with_registry,
+};
+use ccr_db::database::{DbPool, create_pool, migrations::run_all_migrations};
+use ccr_store::sessions::AgentSessionProviderRegistry;
+use rusqlite::{Connection, params};
+use serde_json::json;
+use std::path::Path;
+
+fn isolated(root: &Path) -> (DbPool, AgentSessionProviderRegistry) {
+    let pool = create_pool(&root.join("archive.db"), None).unwrap();
+    run_all_migrations(&pool.get().unwrap(), root).unwrap();
+    let registry =
+        AgentSessionProviderRegistry::new(root.to_path_buf()).without_environment_overrides();
+    (pool, registry)
+}
+
+#[test]
+fn unreadable_opencode_parts_do_not_publish_zero_as_a_verified_total() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(temp.path());
+    let root = temp.path().join(".local/share/opencode/storage");
+    for (path, data) in [
+        ("session/project/s1.json", r#"{"id":"s1"}"#),
+        ("message/s1/m1.json", r#"{"id":"m1","role":"assistant"}"#),
+        ("part/m1/p1.json", "{"),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let list = list_sessions(&pool, SessionListRequest::default()).unwrap();
+    let row = &list.items[0];
+    let detail = get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+    assert_eq!(detail.page.fidelity.as_str(), "partial");
+    assert_eq!(detail.total_messages, None);
+    assert_eq!(row.indexed_counts(), None);
+}
+
+#[test]
+fn sqlite_counts_continue_past_the_summary_body_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(temp.path());
+    let dir = temp.path().join(".gemini/antigravity/conversations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Connection::open(dir.join("s.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE messages(role TEXT, content TEXT);
+         WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i < 10000)
+         INSERT INTO messages SELECT 'user','fixture' FROM seq;
+         INSERT INTO messages VALUES('assistant','  '),('system','fixture'),('tool','fixture');",
+    )
+    .unwrap();
+    drop(db);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let list = list_sessions(&pool, SessionListRequest::default()).unwrap();
+    let row = &list.items[0];
+    let detail =
+        get_detail_with_registry(&pool, &registry, &row.archive_id, None, Some(2)).unwrap();
+    assert_eq!(detail.total_messages, Some(10002));
+    assert_eq!(detail.page.messages.len(), 2);
+    assert_eq!(detail.page_tool_messages, 1);
+    assert_eq!(row.indexed_counts(), Some((10002, 1)));
+}
+
+#[test]
+fn legacy_counts_stay_unverified_until_normal_incremental_reparse() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(temp.path());
+    let dir = temp.path().join(".pi/agent/sessions/fixture");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s.jsonl");
+    let message = "{\"role\":\"assistant\",\"tool_name\":\"read\",\"content\":\"fixture\"}\n";
+    std::fs::write(&path, message).unwrap();
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    // 模拟旧版写入的摘要，保留原有容器与成员指纹。
+    pool.get()
+        .unwrap()
+        .execute(
+            "UPDATE usage_session_archive SET file_hash = source_stat_hash, message_count = 2",
+            [],
+        )
+        .unwrap();
+    let list = || {
+        list_sessions(&pool, SessionListRequest::default())
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    let legacy = list();
+    assert_eq!(legacy.message_count, 2);
+    assert_eq!(legacy.indexed_counts(), None);
+    let skipped = refresh_archive_with_registry(&pool, &registry)
+        .unwrap()
+        .total;
+    assert_eq!(
+        (skipped.unchanged, skipped.parsed, skipped.upserted),
+        (1, 0, 0)
+    );
+    assert_eq!(list().indexed_counts(), None);
+    let detail =
+        get_detail_with_registry(&pool, &registry, &legacy.archive_id, None, None).unwrap();
+    assert_eq!(detail.total_messages, Some(1));
+    std::fs::write(&path, message.repeat(2)).unwrap();
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+            .parsed,
+        1
+    );
+    let updated = list();
+    assert_eq!(updated.archive_id, legacy.archive_id);
+    assert_eq!(updated.indexed_counts(), Some((2, 2)));
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+            .unchanged,
+        1
+    );
+}
+
+#[test]
+fn incomplete_reads_never_claim_a_total_even_on_the_latest_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(temp.path());
+    let pi = temp.path().join(".pi/agent/sessions/fixture");
+    let locked = temp.path().join(".gemini/antigravity-cli/conversations");
+    std::fs::create_dir_all(&pi).unwrap();
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("a1.pb"), b"fixture").unwrap();
+    std::fs::write(
+        pi.join("s.jsonl"),
+        "{\"role\":\"toolResult\",\"content\":\"fixture\"}\n{\n",
+    )
+    .unwrap();
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    // 归档锁定状态不应被进程级密钥可用性提升为部分可读。
+    pool.get()
+        .unwrap()
+        .execute(
+            "UPDATE usage_session_archive SET source_fidelity = 'locked' WHERE platform = 'antigravity'",
+            [],
+        )
+        .unwrap();
+    let list = list_sessions(&pool, SessionListRequest::default()).unwrap();
+    assert_eq!(list.items.len(), 2);
+    for row in list.items {
+        let detail =
+            get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+        let (fidelity, readable) = if row.platform == "pi" {
+            ("partial", 1)
+        } else {
+            ("locked", 0)
+        };
+        assert_eq!(row.source_fidelity, fidelity);
+        assert_eq!(row.indexed_counts(), None);
+        assert_eq!(detail.page.fidelity.as_str(), fidelity);
+        assert_eq!(detail.page.messages.len(), readable);
+        assert_eq!(detail.page_tool_messages, readable);
+        assert_eq!(detail.total_messages, None);
+    }
+}
+
+#[test]
+fn detail_counts_come_from_the_read_not_a_stale_summary_or_page_size() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(temp.path());
+    let dir = temp.path().join(".pi/agent/sessions/fixture");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s.jsonl");
+    let prompt = "{\"role\":\"user\",\"content\":\"fixture\"}\n";
+    std::fs::write(&path, prompt.repeat(56)).unwrap();
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let list = list_sessions(&pool, SessionListRequest::default()).unwrap();
+    let row = &list.items[0];
+    assert_eq!(row.message_count, 56);
+    let id = &row.archive_id;
+    let extra = concat!(
+        "{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"name\":\"read\"}]}\n",
+        "{\"role\":\"toolResult\",\"content\":\"fixture\"}\n",
+        "{\"role\":\"user\",\"content\":\"fixture\"}\n",
+        "{\"role\":\"assistant\",\"content\":\"fixture\"}\n",
+    );
+    std::fs::write(&path, prompt.repeat(56) + extra).unwrap();
+    let latest = get_detail_with_registry(&pool, &registry, id, None, Some(3)).unwrap();
+    assert_eq!(latest.page.messages.len(), 3);
+    assert_eq!(latest.total_messages, Some(60));
+    assert_eq!(latest.page_tool_messages, 1);
+    let earlier =
+        get_detail_with_registry(&pool, &registry, id, latest.page.next_before, Some(57)).unwrap();
+    assert_eq!(earlier.page.messages.len(), 57);
+    assert_eq!(earlier.total_messages, None);
+    assert_eq!(earlier.page_tool_messages, 1);
+    let all = get_detail_with_registry(&pool, &registry, id, None, None).unwrap();
+    assert_eq!(all.page.messages.len(), 60);
+    assert_eq!(all.total_messages, Some(60));
+    assert_eq!(all.page_tool_messages, 2);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let fresh = list_sessions(&pool, SessionListRequest::default()).unwrap();
+    assert_eq!(fresh.items[0].message_count, 60);
+    assert_eq!(fresh.items[0].tool_use_count, 2);
+}
+
+#[test]
+fn mixed_session_counts_each_displayed_identity_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(temp.path());
+    let dir = temp.path().join(".local/share/opencode");
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Connection::open(dir.join("opencode.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+         CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER);
+         CREATE TABLE part(id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT, time_created INTEGER);
+         INSERT INTO session VALUES('s','fixture','/fixture',1000,2000);",
+    )
+    .unwrap();
+    for i in 0..60 {
+        let role = match i {
+            0..=52 => "user",
+            53 => "assistant",
+            54 => "tool",
+            55..=58 => "system",
+            _ => "custom",
+        };
+        let part = if i == 53 {
+            json!({"tool":"read", "text":"fixture"})
+        } else {
+            json!({"text":"fixture"})
+        };
+        db.execute(
+            "INSERT INTO message VALUES(?1,'s',?2,?3)",
+            params![i.to_string(), json!({"role":role}).to_string(), i + 1000],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO part VALUES(?1,'s',?1,?2,?3)",
+            params![i.to_string(), part.to_string(), i + 1000],
+        )
+        .unwrap();
+    }
+    drop(db);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let list = list_sessions(&pool, SessionListRequest::default()).unwrap();
+    assert_eq!(list.items.len(), 1);
+    let row = &list.items[0];
+    let detail = get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+    let messages = &detail.page.messages;
+    assert_eq!(messages.len(), 60);
+    assert!(messages.iter().map(|m| m.ordinal).eq(0..60));
+    assert_eq!(messages[53].tool_name.as_deref(), Some("read"));
+    assert_eq!(messages[54].role, "tool");
+    assert_eq!(messages[55].role, "system");
+    assert_eq!(messages[59].role, "custom");
+    // 旧算法把助手计了两次，又漏掉五条系统及自定义角色消息。
+    assert_eq!(
+        (
+            row.user_message_count,
+            row.assistant_message_count,
+            row.tool_use_count
+        ),
+        (53, 1, 2)
+    );
+    assert_eq!(row.message_count, 60);
+    assert_eq!(row.indexed_counts(), Some((60, 2)));
+    assert_eq!(detail.total_messages, Some(60));
+    assert_eq!(detail.page_tool_messages, 2);
+}

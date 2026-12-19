@@ -73,6 +73,10 @@ pub struct SessionDetail {
     pub agent: AgentSessionAgentId,
     pub variant: String,
     pub page: AgentSessionMessagePage,
+    /// Displayable messages in this read, only for a full record read to the end.
+    pub total_messages: Option<u32>,
+    /// Tool-related messages on this page, not the number of tool invocations.
+    pub page_tool_messages: usize,
 }
 
 pub fn list_sessions(
@@ -145,7 +149,18 @@ pub fn get_detail_with_registry(
         .read_message_page(&source, before_cursor, limit.unwrap_or(100).clamp(1, 200))
         .map_err(|_| SessionError::SourceUnavailable)?;
     page.fidelity = combine_fidelity(fidelity, page.fidelity);
+    // 最新页读到源末尾，序号从零开始且不随窗口淘汰而重排。更早页只读到游标。
+    let total_messages = if before_cursor.is_none() && page.fidelity == AgentSessionFidelity::Full {
+        page.messages
+            .last()
+            .map_or(Some(0), |message| message.ordinal.checked_add(1))
+    } else {
+        None
+    };
+    let page_tool_messages = page.messages.iter().filter(|m| m.is_tool_related()).count();
     Ok(SessionDetail {
+        total_messages,
+        page_tool_messages,
         archive_id: archive_id.to_owned(),
         agent: source.agent,
         variant: source.variant,
