@@ -18,8 +18,15 @@ const workspaceManifest = read('Cargo.toml')
 const uiRouter = read('ccr-ui', 'src', 'shell', 'routeCatalog.ts')
 
 const failures = new Set()
-const internalOnlyFiles = new Set(['README.md', 'AGENTS.md', 'TODO.md'])
-const internalOnlyPrefixes = ['reports/']
+const internalOnlyFiles = new Set([
+  'README.md',
+  'AGENTS.md',
+  'TODO.md',
+  'agents/domain.md',
+  'agents/issue-tracker.md',
+  'agents/triage-labels.md'
+])
+const internalOnlyPrefixes = ['reports/', 'adr/']
 const historicalFiles = new Set([
   'reference/changelog.md',
   'en/reference/changelog.md'

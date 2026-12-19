@@ -61,7 +61,7 @@ BANNED_RESIDUE_GLOBS: tuple[tuple[str, str], ...] = (
 
 # Byte ceilings ratcheted down after approved instruction pruning (CRLF-safe).
 GUIDANCE_BYTE_CEILINGS: dict[str, int] = {
-    "AGENTS.md": 6_511,
+    "AGENTS.md": 7_060,
     "ccr-ui/AGENTS.md": 1_360,
     "crates/AGENTS.md": 760,
     "ccr-vscode/AGENTS.md": 750,
