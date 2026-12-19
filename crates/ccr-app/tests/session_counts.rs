@@ -4,8 +4,14 @@ use ccr_app::sessions::{
     SessionListRequest, get_detail_with_registry, list_sessions,
     refresh::refresh_archive_with_registry,
 };
-use ccr_db::database::{DbPool, create_pool, migrations::run_all_migrations};
-use ccr_store::sessions::AgentSessionProviderRegistry;
+use ccr_db::database::{
+    DbPool, create_pool,
+    migrations::run_all_migrations,
+    repositories::usage_repo::{self, SessionSummaryVersion},
+};
+use ccr_store::sessions::{
+    AgentSessionAgentId, AgentSessionProviderRegistry, AgentSessionSourceRef,
+};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use std::path::Path;
@@ -67,30 +73,104 @@ fn sqlite_counts_continue_past_the_summary_body_limit() {
     assert_eq!(row.indexed_counts(), Some((10002, 1)));
 }
 
-#[test]
-fn legacy_counts_stay_unverified_until_normal_incremental_reparse() {
-    let temp = tempfile::tempdir().unwrap();
-    let (pool, registry) = isolated(temp.path());
-    let dir = temp.path().join(".pi/agent/sessions/fixture");
+fn indexed_pi(
+    root: &Path,
+    message: &str,
+) -> (DbPool, AgentSessionProviderRegistry, AgentSessionSourceRef) {
+    let (pool, registry) = isolated(root);
+    let dir = root.join(".pi/agent/sessions/fixture");
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("s.jsonl");
-    let message = "{\"role\":\"assistant\",\"tool_name\":\"read\",\"content\":\"fixture\"}\n";
-    std::fs::write(&path, message).unwrap();
+    std::fs::write(dir.join("s.jsonl"), message).unwrap();
     refresh_archive_with_registry(&pool, &registry).unwrap();
-    // 模拟旧版写入的摘要，保留原有容器与成员指纹。
+    let source = registry
+        .discover(AgentSessionAgentId::Pi)
+        .unwrap()
+        .remove(0);
+    (pool, registry, source)
+}
+
+#[test]
+fn display_counts_coexist_with_activity_version_on_unchanged_members() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pool, registry, source) = indexed_pi(
+        temp.path(),
+        "{\"role\":\"toolResult\",\"content\":\"fixture\"}\n",
+    );
+    let raw = registry.quick_fingerprint(&source).unwrap();
+    let mut both = raw.clone();
+    SessionSummaryVersion::ACTIVITY_V2.append_to(&mut both);
+    SessionSummaryVersion::DISPLAY_V1.append_to(&mut both);
+    assert_eq!(both, format!("{raw}:activity-v2:display-v1"));
+    assert!(SessionSummaryVersion::ACTIVITY_V2.is_present(&both));
+
+    // 旧 file_hash 前缀、其他版本和相似标签均不能证明统计口径。
+    for (stat, file, expected) in [
+        (raw.clone(), format!("display-v1:{raw}"), None),
+        (format!("{raw}:activity-v2"), raw.clone(), None),
+        (format!("{raw}:display-v10"), raw.clone(), None),
+        (
+            format!("{raw}:display-v1:activity-v2"),
+            raw.clone(),
+            Some((1, 1)),
+        ),
+        (both, raw, Some((1, 1))),
+    ] {
+        pool.get()
+            .unwrap()
+            .execute(
+                "UPDATE usage_session_archive SET source_stat_hash = ?1, file_hash = ?2",
+                params![stat, file],
+            )
+            .unwrap();
+        let list = list_sessions(&pool, SessionListRequest::default()).unwrap();
+        assert_eq!(list.items[0].indexed_counts(), expected);
+    }
+    // 容器重试迫使刷新实际比较带两个版本标签的成员指纹。
     pool.get()
         .unwrap()
         .execute(
-            "UPDATE usage_session_archive SET file_hash = source_stat_hash, message_count = 2",
+            "UPDATE usage_session_source_state SET last_error_code = 'fixture_retry'",
             [],
         )
         .unwrap();
+    let report = refresh_archive_with_registry(&pool, &registry)
+        .unwrap()
+        .total;
+    assert_eq!(report.fingerprinted, 1);
+    assert_eq!(
+        (report.unchanged, report.parsed, report.upserted),
+        (1, 0, 0)
+    );
+}
+
+#[test]
+fn legacy_counts_stay_unverified_until_normal_incremental_reparse() {
+    let temp = tempfile::tempdir().unwrap();
+    let message = "{\"role\":\"assistant\",\"tool_name\":\"read\",\"content\":\"fixture\"}\n";
+    let (pool, registry, source) = indexed_pi(temp.path(), message);
+    let raw = registry.quick_fingerprint(&source).unwrap();
+    let container = registry.container_fingerprint(&source).unwrap();
     let list = || {
         list_sessions(&pool, SessionListRequest::default())
             .unwrap()
             .items
             .remove(0)
     };
+    assert_eq!(list().indexed_counts(), Some((1, 1)));
+    let conn = pool.get().unwrap();
+    let states = usage_repo::get_agent_session_source_states(&conn).unwrap();
+    assert_eq!(states[0].source_stat_hash, container);
+    // 按原始 file_hash 查找并模拟旧统计，只移除统计标签，保留其他摘要版本。
+    let matched = conn
+        .execute(
+            "UPDATE usage_session_archive
+             SET source_stat_hash = replace(source_stat_hash, ':display-v1', ''), message_count = 2
+             WHERE file_hash = ?1",
+            [raw],
+        )
+        .unwrap();
+    drop(conn);
+    assert_eq!(matched, 1);
     let legacy = list();
     assert_eq!(legacy.message_count, 2);
     assert_eq!(legacy.indexed_counts(), None);
@@ -105,7 +185,7 @@ fn legacy_counts_stay_unverified_until_normal_incremental_reparse() {
     let detail =
         get_detail_with_registry(&pool, &registry, &legacy.archive_id, None, None).unwrap();
     assert_eq!(detail.total_messages, Some(1));
-    std::fs::write(&path, message.repeat(2)).unwrap();
+    std::fs::write(&source.physical_path, message.repeat(2)).unwrap();
     assert_eq!(
         refresh_archive_with_registry(&pool, &registry)
             .unwrap()

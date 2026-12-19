@@ -2,8 +2,8 @@
 use ccr_db::database::{
     DbPool,
     repositories::usage_repo::{
-        self, AgentSessionArchiveSource, AgentSessionSourceState, UsageSessionArchiveEntry,
-        UsageSourceState,
+        self, AgentSessionArchiveSource, AgentSessionSourceState, SessionSummaryVersion,
+        UsageSessionArchiveEntry, UsageSourceState,
     },
 };
 use ccr_store::sessions::{
@@ -210,6 +210,7 @@ pub fn refresh_archive_with_registry(
                     .get(&identity)
                     .filter(|row| row.source_state == UsageSourceState::Live)
                     .and_then(|row| row.source_stat_hash.as_deref())
+                    .map(usage_repo::raw_session_fingerprint)
                     == Some(fingerprint.as_str())
                 {
                     counters.unchanged += 1;
@@ -294,6 +295,10 @@ fn summary_to_archive(
     existing: Option<&AgentSessionArchiveSource>,
 ) -> Result<UsageSessionArchiveEntry, String> {
     let metadata = summary.source.physical_path.metadata().ok();
+    let mut source_stat_hash = fingerprint.clone();
+    if summary.counts_verified {
+        SessionSummaryVersion::DISPLAY_V1.append_to(&mut source_stat_hash);
+    }
     Ok(UsageSessionArchiveEntry {
         archive_id: existing
             .map(|row| row.archive_id.clone())
@@ -309,11 +314,7 @@ fn summary_to_archive(
         title: summary.title,
         cwd: summary.cwd,
         file_path: summary.source.physical_path.to_string_lossy().to_string(),
-        file_hash: Some(if summary.counts_verified {
-            usage_repo::session_summary_file_hash(&fingerprint)
-        } else {
-            fingerprint.clone()
-        }),
+        file_hash: Some(fingerprint),
         source_variant: summary.variant,
         source_kind: summary.source.kind.as_str().to_string(),
         source_member_id: summary.source.member_id.unwrap_or_default(),
@@ -324,7 +325,7 @@ fn summary_to_archive(
             .and_then(|value| value.modified().ok())
             .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
             .and_then(|value| i64::try_from(value.as_nanos()).ok()),
-        source_stat_hash: Some(fingerprint),
+        source_stat_hash: Some(source_stat_hash),
         message_count: i64::from(summary.message_count),
         user_message_count: i64::from(summary.user_message_count),
         assistant_message_count: i64::from(summary.assistant_message_count),

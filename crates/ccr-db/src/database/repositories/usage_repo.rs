@@ -172,9 +172,35 @@ pub struct UsageSessionArchiveEntry {
     pub archived_at: DateTime<Utc>,
 }
 
-/// Version the summary fingerprint without changing the incremental source fingerprint.
-pub fn session_summary_file_hash(source_stat_hash: &str) -> String {
-    format!("display-v1:{source_stat_hash}")
+/// Return the provider fingerprint before any archive member summary tags.
+pub fn raw_session_fingerprint(stat_hash: &str) -> &str {
+    stat_hash.split_once(':').map_or(stat_hash, |(raw, _)| raw)
+}
+
+/// An independent version tag in an archive member's `source_stat_hash`.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionSummaryVersion(&'static str);
+
+impl SessionSummaryVersion {
+    /// The summary uses last-activity timestamps.
+    pub const ACTIVITY_V2: Self = Self("activity-v2");
+    /// The summary counts distinct displayable messages.
+    pub const DISPLAY_V1: Self = Self("display-v1");
+
+    /// Match an exact tag after the raw fingerprint, regardless of tag order.
+    pub fn is_present(self, stat_hash: &str) -> bool {
+        stat_hash
+            .split_once(':')
+            .is_some_and(|(raw, tags)| !raw.is_empty() && tags.split(':').any(|tag| tag == self.0))
+    }
+
+    /// Append this tag once, leaving the raw fingerprint and other tags intact.
+    pub fn append_to(self, stat_hash: &mut String) {
+        if !self.is_present(stat_hash) {
+            stat_hash.push(':');
+            stat_hash.push_str(self.0);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1060,7 +1086,7 @@ pub fn get_agent_session_archive_page(
         "SELECT archive_id, session_id, platform, source_variant, title, cwd,
                 message_count, user_message_count, assistant_message_count,
                 tool_use_count, created_at, updated_at, source_state, source_fidelity,
-                file_hash, source_stat_hash
+                source_stat_hash
          FROM usage_session_archive{where_sql}
          ORDER BY updated_at DESC, archive_id DESC LIMIT ?"
     );
@@ -1087,8 +1113,7 @@ pub fn get_agent_session_archive_page(
             source_fidelity: row.get(13)?,
             has_display_counts: row
                 .get::<_, Option<String>>(14)?
-                .zip(row.get::<_, Option<String>>(15)?)
-                .is_some_and(|(hash, stat)| hash == session_summary_file_hash(&stat)),
+                .is_some_and(|hash| SessionSummaryVersion::DISPLAY_V1.is_present(&hash)),
         })
     })?;
     rows.collect()

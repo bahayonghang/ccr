@@ -146,7 +146,9 @@ async fn legacy_partial_and_locked_counts_do_not_claim_false_totals(cx: &mut Tes
     let pool = index(root.path());
     pool.get().unwrap().execute_batch(
         "UPDATE usage_session_archive SET source_fidelity='locked' WHERE platform='antigravity';
-         UPDATE usage_session_archive SET file_hash=source_stat_hash, message_count=2 WHERE source_fidelity='full';"
+         UPDATE usage_session_archive
+         SET source_stat_hash=replace(source_stat_hash, ':display-v1', ''), message_count=2
+         WHERE source_fidelity='full';"
     ).unwrap();
     let rows = sessions::list_sessions(&pool, SessionListRequest::default())
         .unwrap()
