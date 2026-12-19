@@ -590,11 +590,8 @@ mod tests {
                 .any(|message| message.content.contains("private synthetic transcript")),
             _ => false,
         };
-        let cached = view
-            .detail
-            .messages
-            .iter()
-            .any(|message| message.content.contains("private synthetic transcript"));
+        // 预览、工具输出与分段正文都必须随离页清空，不能仅检查已显示的文本。
+        let cached = !view.detail.messages.is_empty();
         let transcript =
             held(view.snapshot.as_deref()) || held(view.detail.detail.as_deref()) || cached;
         transcript || view.session_ops.preview.is_some()

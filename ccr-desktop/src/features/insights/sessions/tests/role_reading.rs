@@ -67,8 +67,15 @@ async fn mixed_roles_keep_long_metadata_above_the_body(cx: &mut TestAppContext) 
                 let when = window.find(("session-message-time", ordinal)).bounds();
                 assert!(identity.left() >= bounds.left() && identity.right() < when.left());
                 assert!(when.size.width > px(0.) && when.right() <= bounds.right());
-                let below = bounds.bottom() - identity.bottom().max(when.bottom());
-                assert!(below >= px(f32::from(size) + 4.));
+                if ordinal == 5 {
+                    let toggle = window.find("session-message-toggle:5");
+                    assert_eq!(toggle.expanded(), Some(false));
+                    assert!(toggle.bounds().left() >= bounds.left() && toggle.bounds().right() <= bounds.right());
+                    assert!(toggle.bounds().top() >= when.bottom() || toggle.bounds().left() >= when.right());
+                } else {
+                    let below = bounds.bottom() - identity.bottom().max(when.bottom());
+                    assert!(below >= px(f32::from(size) + 4.));
+                }
                 if ordinal > 0 {
                     let gap = if matches!(ordinal, 1 | 8) { 24. } else { 12. };
                     assert_eq!(bounds.top() - previous, px(gap));
@@ -82,6 +89,13 @@ async fn mixed_roles_keep_long_metadata_above_the_body(cx: &mut TestAppContext) 
             let unknown = window.find(("session-message-identity", 7_usize)).bounds();
             let system = window.find(("session-message-identity", 0_usize)).bounds();
             assert!(unknown.size.height > system.size.height);
+            window.click("session-message-toggle:5", cx);
+            window.render_frame(cx);
+            let identity = window.find(("session-message-identity", 5_usize)).bounds();
+            let when = window.find(("session-message-time", 5_usize)).bounds();
+            let body = window.find(("session-message-body", 5_usize)).bounds();
+            assert!(body.top() >= identity.bottom().max(when.bottom()) + px(4.));
+            assert!(body.size.height > px(0.));
             assert_snapshots_exclude_body(window, &["[role-body]"], "mixed roles");
             window.remove_window();
         })

@@ -369,7 +369,9 @@ fn write_heavy_session_jsonl(path: &Path) {
             codex_message_record(&timestamp, role, &content)
         } else {
             let page_idx = ordinal - HEAVY_OLDER_MESSAGES;
-            if let Some(long_pos) = LONG_MESSAGE_PAGE_INDICES
+            if let Some(record) = reading_sample(&timestamp, page_idx) {
+                record
+            } else if let Some(long_pos) = LONG_MESSAGE_PAGE_INDICES
                 .iter()
                 .position(|&idx| idx == page_idx)
             {
@@ -381,7 +383,11 @@ fn write_heavy_session_jsonl(path: &Path) {
                     2 => tool_result_record(&timestamp, "git_diff", &content),
                     3 => tool_result_record(&timestamp, "search_logs", &content),
                     4 => codex_message_record(&timestamp, "assistant", &content),
-                    _ => tool_result_record(&timestamp, "ci_output", &content),
+                    _ => {
+                        let mut clipped = tool_result_record(&timestamp, "ci_output", &content);
+                        clipped["is_error"] = json!(true);
+                        clipped
+                    }
                 }
             } else if let Some(med_pos) = MEDIUM_MESSAGE_PAGE_INDICES
                 .iter()
@@ -389,7 +395,7 @@ fn write_heavy_session_jsonl(path: &Path) {
             {
                 let lines = MEDIUM_MESSAGE_LINE_COUNTS[med_pos];
                 let content = build_medium_payload(ordinal, lines);
-                if med_pos % 2 == 0 {
+                if med_pos != 0 && med_pos % 2 == 0 {
                     tool_result_record(&timestamp, "rg_search", &content)
                 } else {
                     codex_message_record(&timestamp, "assistant", &content)
@@ -507,6 +513,41 @@ fn codex_message_record(timestamp: &str, role: &str, text: &str) -> serde_json::
             "role": role,
             "content": [{ "type": block_type, "text": text }]
         }
+    })
+}
+
+fn reading_sample(timestamp: &str, index: usize) -> Option<serde_json::Value> {
+    Some(match index {
+        1 => json!({
+            "timestamp": timestamp, "type": "response_item",
+            "payload": { "type": "message", "role": "assistant", "content": [
+                {"type":"output_text", "text":"[tool-body] 检查中"},
+                {"type":"tool_call", "name":"inspect"}
+            ] }
+        }),
+        2 => json!({
+            "type": "tool_result", "timestamp": timestamp, "is_error": true,
+            "content": "  [tool-body] ok\n\t行 🧪"
+        }),
+        4 => codex_message_record(
+            timestamp,
+            "assistant",
+            "[code-body] before\n```rs\n    let a = 1;\n\n\t// 行 🧪  \n```\nafter",
+        ),
+        5 => tool_result_record(timestamp, "read_file", "[tool-body] error: failed"),
+        6 => codex_message_record(
+            timestamp,
+            "assistant",
+            "[code-body] note\n```sh\n  echo 'fixture'\n~~~\n![plain](https://example.invalid)",
+        ),
+        7 => tool_result_record(
+            timestamp,
+            "shell",
+            &format!("{}[line-tail]", "x".repeat(96 * 1024)),
+        ),
+        9 => codex_message_record(timestamp, "assistant", &"  短行\n".repeat(25)),
+        10 => codex_message_record(timestamp, "assistant", &"中文🧪".repeat(4096)),
+        _ => return None,
     })
 }
 

@@ -13,6 +13,7 @@ mod providers;
 mod state;
 #[cfg(test)]
 mod tests;
+mod transcript_text;
 
 pub(super) use state::SessionDetailSlot;
 

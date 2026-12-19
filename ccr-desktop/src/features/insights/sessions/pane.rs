@@ -411,6 +411,9 @@ fn message_heading(
         "system" => (IconName::Info, text(cx, "System", "系统").into()),
         _ => (IconName::BookOpen, message.role.clone()),
     };
+    let error_text = message
+        .tool_error
+        .then(|| text(cx, "Tool error", "工具报错"));
     let clipped_text = message
         .clipped
         .then(|| text(cx, "Clipped in archive", "归档中已截断"));
@@ -419,6 +422,10 @@ fn message_heading(
         a11y_label.push_str(" · ");
         a11y_label.push_str(tool.as_ref());
     }
+    if let Some(error) = error_text {
+        a11y_label.push_str(" · ");
+        a11y_label.push_str(error);
+    }
     if let Some(clipped) = clipped_text {
         a11y_label.push_str(" · ");
         a11y_label.push_str(clipped);
@@ -426,7 +433,7 @@ fn message_heading(
     a11y_label.push_str(" · ");
     a11y_label.push_str(message.when.as_ref());
 
-    // 时间独占右侧，左侧角色与工具名在剩余宽度内换行，警告另起一行。
+    // 时间独占右侧，角色、工具名和错误提示在剩余宽度内换行，截断提示另起一行。
     let mut names = div()
         .id(("session-message-identity", message.ordinal as usize))
         .test_support()
@@ -458,6 +465,15 @@ fn message_heading(
                 .child(tool.clone()),
         );
     }
+    if let Some(error) = error_text {
+        names = names.child(
+            div()
+                .id(("session-message-error", message.ordinal as usize))
+                .test_support()
+                .text_color(theme::tone_colors(Tone::Danger, colors.mode).ink)
+                .child(error),
+        );
+    }
     let line = div()
         .flex()
         .items_start()
@@ -478,7 +494,9 @@ fn message_heading(
                 .child(message.when.clone()),
         );
     let mut head = div()
-        .w_full()
+        .min_w_0()
+        .max_w_full()
+        .flex_grow(1.)
         .flex()
         .flex_col()
         .gap(px(theme::TRANSCRIPT_DETAIL_GAP))
@@ -515,7 +533,9 @@ fn message_block(
         cx.theme().muted_foreground
     };
     let (head, a11y_label) = message_heading(message, primary, ink, cx);
-    let body = message.displayed_content(expanded);
+    let blocks = message.displayed_blocks(expanded);
+    let compact = blocks.is_empty();
+    let body = (!compact).then(|| message_body(message.ordinal, blocks, primary, ink, cx));
     let fold_bar = message
         .is_foldable()
         .then(|| message_fold_bar(index, message, expanded, cx));
@@ -526,7 +546,8 @@ fn message_block(
         .aria_label(a11y_label)
         .w_full()
         .flex()
-        .flex_col()
+        .when(compact, |el| el.flex_wrap().items_center())
+        .when(!compact, |el| el.flex_col())
         .when(message.role == "user", |el| {
             el.p(px(theme::CONTROL_GAP))
                 .rounded(px(theme::INPUT_RADIUS))
@@ -534,43 +555,83 @@ fn message_block(
         })
         .gap(px(theme::TRANSCRIPT_DETAIL_GAP))
         .child(head)
-        .child(
+        .children(body)
+        .children(fold_bar)
+        .into_any_element()
+}
+
+fn message_body(
+    ordinal: u32,
+    blocks: &[super::transcript_text::TextBlock],
+    primary: bool,
+    ink: gpui_kit::Hsla,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id(("session-message-body", ordinal as usize))
+        .test_support()
+        .min_w_0()
+        .w_full()
+        .text_size(theme::text_size(theme::BODY_SIZE))
+        .text_color(ink)
+        .line_height(gpui_kit::relative(if primary { 1.6 } else { 1.4 }))
+        .whitespace_normal()
+        .flex()
+        .flex_col()
+        .children(blocks.iter().map(|block| {
             div()
                 .min_w_0()
                 .w_full()
-                .text_size(theme::text_size(theme::BODY_SIZE))
-                .text_color(ink)
-                .line_height(gpui_kit::relative(if primary { 1.6 } else { 1.4 }))
-                .child(body),
-        )
-        .when_some(fold_bar, |el, bar| el.child(bar))
+                .flex_shrink_0()
+                .when(block.mono, |el| {
+                    el.font_family(theme.mono_font_family.clone())
+                        .text_size(theme.mono_font_size)
+                        .line_height(gpui_kit::relative(1.4))
+                })
+                .child(block.text.clone())
+        }))
         .into_any_element()
 }
 
 fn fold_toggle_texts(
+    message: &TranscriptMessage,
     expanded: bool,
-    is_zh: bool,
-    clipped: bool,
-    line_count: usize,
-    size_label: &str,
+    cx: &App,
 ) -> (SharedString, SharedString) {
-    let (action, aria_action) = match (expanded, is_zh, clipped) {
-        (true, true, _) => ("收起", "收起消息"),
-        (true, false, _) => ("Collapse", "Collapse message"),
-        (false, true, true) => ("展开全文", "展开全文（归档保留部分）"),
-        (false, true, false) => ("展开全文", "展开全文"),
-        (false, false, true) => ("Expand full message", "Expand full archived message"),
-        (false, false, false) => ("Expand full message", "Expand full message"),
+    let line_count = message.line_count;
+    let size_label = &message.size_label;
+    let tool = message.role == "tool";
+    let action = match (expanded, tool) {
+        (true, _) => text(cx, "Collapse", "收起"),
+        (false, true) => text(cx, "Show output", "展开输出"),
+        (false, false) => text(cx, "Expand full message", "展开全文"),
     };
-    if is_zh {
+    let aria_action = match (expanded, tool, message.clipped) {
+        (true, true, _) => text(cx, "Collapse output", "收起输出"),
+        (true, false, _) => text(cx, "Collapse message", "收起消息"),
+        (false, true, true) => text(
+            cx,
+            "Show output (archived copy only)",
+            "展开输出（归档保留部分）",
+        ),
+        (false, false, true) => text(
+            cx,
+            "Expand full archived message",
+            "展开全文（归档保留部分）",
+        ),
+        _ => action,
+    };
+    if crate::locales::is_chinese(cx) {
         (
             format!("{action} · {line_count} 行 · {size_label}").into(),
             format!("{aria_action}，共 {line_count} 行，{size_label}").into(),
         )
     } else {
+        let unit = if line_count == 1 { "line" } else { "lines" };
         (
-            format!("{action} · {line_count} lines · {size_label}").into(),
-            format!("{aria_action}, {line_count} lines, {size_label}").into(),
+            format!("{action} · {line_count} {unit} · {size_label}").into(),
+            format!("{aria_action}, {line_count} {unit}, {size_label}").into(),
         )
     }
 }
@@ -583,13 +644,7 @@ fn message_fold_bar(
     cx: &mut Context<InsightsView>,
 ) -> AnyElement {
     let ordinal = message.ordinal;
-    let (label, aria) = fold_toggle_texts(
-        expanded,
-        crate::locales::is_chinese(cx),
-        message.clipped,
-        message.line_count,
-        message.size_label.as_ref(),
-    );
+    let (label, aria) = fold_toggle_texts(message, expanded, cx);
     let icon = if expanded {
         IconName::ChevronUp
     } else {
@@ -614,6 +669,8 @@ fn message_fold_bar(
         expanded,
     );
     let mut bar = div()
+        .max_w_full()
+        .min_w_0()
         .flex()
         .flex_wrap()
         .items_center()

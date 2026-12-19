@@ -2,6 +2,7 @@
 //!
 //! 只有 `Surface::Sessions` 使用这里的状态；Workbench 与 Usage 仍走单 snapshot 路径。
 //! 列表与详情分别捕获当前环境和平台，各有自己的 gate 与 generation，丢弃晚到的旧响应。
+use super::transcript_text::{self, TextBlock};
 use crate::features::insights::{InsightsPage, InsightsView, Surface};
 use crate::runtime::insights::{InsightsError, InsightsQuery, InsightsSnapshot};
 use ccr_app::runtime::{AdmissionError, Completion, Platform, RequestKey, ResponseGate, TaskEvent};
@@ -58,11 +59,12 @@ pub(in crate::features::insights) struct TranscriptMessage {
     pub(in crate::features::insights) toggle_id: SharedString,
     pub(in crate::features::insights) role: SharedString,
     pub(in crate::features::insights) tool_name: Option<SharedString>,
+    pub(super) tool_error: bool,
     pub(in crate::features::insights) when: SharedString,
     pub(in crate::features::insights) clipped: bool,
-    pub(in crate::features::insights) content: SharedString,
-    /// 超过折叠阈值时预计算的折叠预览；`None` 表示不折叠，直接全文渲染。
-    pub(in crate::features::insights) preview: Option<SharedString>,
+    content: Vec<TextBlock>,
+    /// 只有非工具长消息需要预览，工具收起时不显示正文。
+    preview: Option<Vec<TextBlock>>,
     /// 原始正文显式行数（预计算，render 不扫描正文）。
     pub(in crate::features::insights) line_count: usize,
     /// 预格式化的大小文本（如 `220 KiB` / `4.5 KiB` / `512 B`）。
@@ -81,18 +83,24 @@ impl TranscriptMessage {
             .unwrap_or_else(|| format!("#{}", message.ordinal));
         let byte_len = message.content.len();
         let line_count = message.content.lines().count();
-        let preview = (line_count > FOLD_TRIGGER_LINES || byte_len > FOLD_TRIGGER_BYTES)
-            .then(|| build_folded_preview(&message.content));
+        let preview = (message.role != "tool"
+            && (line_count > FOLD_TRIGGER_LINES || byte_len > FOLD_TRIGGER_BYTES))
+            .then(|| transcript_text::prepare(&build_folded_preview(&message.content), false));
         let size_label = format_byte_size(byte_len);
         Self {
             ordinal: message.ordinal,
             element_id: SharedString::from(format!("session-message:{}", message.ordinal)),
             toggle_id: SharedString::from(format!("session-message-toggle:{}", message.ordinal)),
             role: SharedString::from(message.role.clone()),
-            tool_name: message.tool_name.clone().map(SharedString::from),
+            tool_name: message
+                .tool_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| SharedString::from(name.to_owned())),
+            tool_error: message.role == "tool" && message.tool_error == Some(true),
             when: SharedString::from(when),
             clipped: message.clipped,
-            content: SharedString::from(message.content.clone()),
+            content: transcript_text::prepare(&message.content, message.role == "tool"),
             preview,
             line_count,
             size_label,
@@ -100,66 +108,30 @@ impl TranscriptMessage {
     }
 
     pub(in crate::features::insights) fn is_foldable(&self) -> bool {
-        self.preview.is_some()
+        self.role == "tool" || self.preview.is_some()
     }
 
     /// 返回当前折叠/展开态对应的共享正文引用（render 仅克隆引用计数，零切分与分配）。
-    pub(in crate::features::insights) fn displayed_content(&self, expanded: bool) -> SharedString {
+    pub(super) fn displayed_blocks(&self, expanded: bool) -> &[TextBlock] {
         if expanded {
-            self.content.clone()
+            &self.content
+        } else if self.role == "tool" {
+            &[]
         } else {
-            self.preview.clone().unwrap_or_else(|| self.content.clone())
+            self.preview.as_deref().unwrap_or(&self.content)
         }
     }
 }
 
-fn floor_char_boundary(text: &str, max_bytes: usize) -> usize {
-    if max_bytes >= text.len() {
-        return text.len();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    end
-}
-
-fn build_folded_preview(content: &str) -> SharedString {
-    const LINE_ELLIPSIS: &str = "\n…";
-    const INLINE_ELLIPSIS: &str = "…";
-    let line_budget = FOLD_PREVIEW_MAX_BYTES.saturating_sub(LINE_ELLIPSIS.len());
-    let inline_budget = FOLD_PREVIEW_MAX_BYTES.saturating_sub(INLINE_ELLIPSIS.len());
-
-    let mut out = String::with_capacity(FOLD_PREVIEW_MAX_BYTES.min(content.len() + 4));
-    let mut hit_byte_limit = false;
-
-    for (lines_taken, line) in content.lines().take(FOLD_PREVIEW_LINES).enumerate() {
-        let sep_len = usize::from(lines_taken > 0);
-        if out.len() + sep_len + line.len() > line_budget {
-            // 已有半数以上完整行时在行边界干净截断；否则在安全 UTF-8 字符边界截断当前行。
-            if lines_taken == 0 || out.len() < line_budget / 2 {
-                if lines_taken > 0 && out.len() + 1 < inline_budget {
-                    out.push('\n');
-                }
-                let remaining = inline_budget.saturating_sub(out.len());
-                let cut = floor_char_boundary(line, remaining);
-                out.push_str(&line[..cut]);
-                hit_byte_limit = true;
-            }
-            break;
-        }
-        if lines_taken > 0 {
-            out.push('\n');
-        }
-        out.push_str(line);
-    }
-
-    if hit_byte_limit {
-        out.push_str(INLINE_ELLIPSIS);
-    } else if !out.is_empty() {
-        out.push_str(LINE_ELLIPSIS);
-    }
-    SharedString::from(out)
+fn build_folded_preview(content: &str) -> String {
+    // 省略号也计入预算，紧跟末行，不能单独占第 13 行。
+    let end = content.floor_char_boundary(FOLD_PREVIEW_MAX_BYTES - '…'.len_utf8());
+    let prefix = &content[..end];
+    let last = prefix
+        .match_indices('\n')
+        .nth(FOLD_PREVIEW_LINES - 1)
+        .map_or(prefix, |(index, _)| &prefix[..index]);
+    format!("{}…", last.strip_suffix('\r').unwrap_or(last))
 }
 
 fn format_byte_size(bytes: usize) -> SharedString {
@@ -512,7 +484,7 @@ impl InsightsView {
         self.submit_detail(cx);
     }
 
-    /// 展开或收起单条超长消息，仅重新测量该条目并保持视口锚点在该消息附近（绝不跳回列表顶部）。
+    /// 展收工具输出或长消息，仅重测该条目并保持视口锚点在该消息附近。
     pub(super) fn toggle_session_message_fold(
         &mut self,
         index: usize,
