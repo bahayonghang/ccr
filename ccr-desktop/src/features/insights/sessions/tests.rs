@@ -18,8 +18,6 @@ use gpui_kit::{
 use std::sync::Arc;
 use std::time::Duration;
 
-mod role_reading;
-
 /// Services whose archive does not exist: list reads fail, so tests inject snapshots.
 fn empty_services(owner: &RuntimeOwner, root: &std::path::Path) -> Services {
     Services::new(
@@ -1046,6 +1044,8 @@ async fn open_shell_and_select_session(
     }
     (handle, view)
 }
+
+mod role_reading;
 
 /// 虚拟化：重会话打开后只挂载可见附近的 `session-message:*`，滚到底后最后一条消息可见。
 #[gpui_kit::test]
