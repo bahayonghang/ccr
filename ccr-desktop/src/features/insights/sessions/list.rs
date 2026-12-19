@@ -477,12 +477,7 @@ pub(super) fn fidelity_label(value: &str, cx: &App) -> &'static str {
 }
 
 pub(super) fn session_title(row: &AgentSessionArchiveRow) -> String {
-    // 首次刷新之前或来源已缺失时，旧启动标题也不应暴露上下文路径。
-    row.title
-        .as_deref()
-        .and_then(ccr_store::sessions::providers::session_title_line)
-        .map(str::to_owned)
-        .unwrap_or_else(|| row.session_id.clone())
+    ccr_store::sessions::providers::archive_title(&row.archive_id, row.title.as_deref())
 }
 
 /// `platform · variant · N messages · N tools`.

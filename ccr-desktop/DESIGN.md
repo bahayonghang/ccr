@@ -283,7 +283,7 @@ Agent 会话页自上而下：
    - Available：平台身份圆点，比如“Codex · 3 sources”。NoData：muted 实心圆点，写“no files”。
    - NotInstalled：空心圆点加虚线边，写“not installed”。Error：circle-alert，danger 语调，写“unreadable”，不透传错误原文。
    - 平台作用域（Claude / Codex 工作台的会话 tab）锁定为该家族，不渲染 chip，改为一行 muted 文字“Showing Claude sessions / 只显示 Claude 会话”，有该家族的探测结果时一并显示。
-3. **工具栏**：左侧是 `badge::search_field`，placeholder 与 aria label 写“Search title, session ID or path / 搜索标题、会话 ID 或路径”；其后是两组互斥的 `semantics::tab` 胶囊：记录完整度“All records | Full record | Partial | Locked”（全部记录 | 完整记录 | 部分 | 锁定），来源状态“All sources | Live | Missing | Deleted”（全部来源 | 现存 | 缺失 | 已删除），两组有对应的 aria group label。筛选旁用 tnum 写筛选后本页的会话数，不以来源数或游标推算已索引总数；没有总量时标明未知。另标“最近活动优先 · 本地时间”，空间不足时换行。列表请求在途时改写“Reading the archive…”。
+3. **工具栏**：左侧是 `badge::search_field`，placeholder 与 aria label 写“Search title, session ID or path / 搜索标题、会话 ID 或路径”；其后是两组互斥的 `semantics::tab` 胶囊：记录完整度“All records | Full record | Partial | Locked”（全部记录 | 完整记录 | 部分 | 锁定），来源状态“All sources | Live | Missing | Deleted”（全部来源 | 现存 | 缺失 | 已删除），两组有对应的 aria group label。筛选旁用 tnum 写筛选后本页的会话数，不以来源数或游标推算已索引总数；没有总量时标明未知。另标“最近活动优先 · 本地时间”，空间不足时换行。列表请求在途时计数改写“Reading the archive…”，同一查询仍有有效缓存时保留会话行和提供方筛选。
    - 搜索按 Enter 立即查询；输入后防抖 300ms 再查询，每次输入让旧的防抖 token 过期，过期 token 到期后不执行。
    - 筛选变化（chip、胶囊、搜索）回到第一页，并关闭已打开的会话。
 4. **操作反馈**：导出、克隆、移入或恢复的运行、失败与结果，在工具栏下方以一组 12px 文字陈述，带 `role=Status`。失败用 danger 墨色。空闲且没有结果时不渲染。
@@ -292,9 +292,9 @@ Agent 会话页自上而下：
    - 没有可列出的会话、也没有打开的内容时，宽窗只放列表列，不并排一块空 pane。
    - 窄窗：打开会话时只保留页头和 pane（drill-in），不渲染提供方 chip 和工具栏，pane 顶部是“返回列表”；返回后 chip 和工具栏恢复。焦点在下一帧移到 pane 的第一个控件，返回后焦点回到列表，选中行不变。离页、刷新或又打开别的会话后，延迟的焦点回调不再执行。
    - 窄窗打开废纸篓时，废纸篓按内容高度排在列表上方，列表保留 320px，整页纵向滚动。搜索框在工具栏里，废纸篓打开时宽窗与窄窗都可见、可点。
-6. **列表**：`uniform_list` 放在 12px 实色面板内，行高 60px（`TWO_LINE_ROW_HEIGHT`），行底 hairline。列表容器是 `role=ListBox`，获得焦点后上下键移动选中，Enter 打开；点击直接打开。行是 `role=ListBoxOption`，带 `aria_selected`、位置与总数；行 id 仍是 `insights-row:{archive_id}`。
+6. **列表**：`uniform_list` 放在 12px 实色面板内，基准行高 60px（`TWO_LINE_ROW_HEIGHT`），行与列表期望高度共用随界面和等宽字号缩放的 `data_row_height`，行底 hairline。列表容器是 `role=ListBox`，获得焦点后上下键移动选中，Enter 打开；点击直接打开。行是 `role=ListBoxOption`，带 `aria_selected`、位置与总数；行 id 仍是 `insights-row:{archive_id}`。
    - 第一行：平台身份圆点；14/500 标题单行省略；右侧 12px tnum 最近活动时间 `YYYY-MM-DD HH:mm:ss`，本地时区，不收缩。标题与路径先让出宽度。
-   - 标题隐私规则优先于通用省略和下方头部说明：列表与详情共用归档标题，明确有效的提供方标题优先，否则跳过可识别的启动上下文取首个用户请求，无法推导时使用短标识。标题只在阅读面展示，不复制到 tooltip、无障碍标签或日志。
+   - 标题隐私规则优先于通用省略和下方头部说明：列表与详情共用归档标题，明确有效的提供方标题优先，否则跳过可识别的启动上下文取首个用户请求，无法推导时使用由归档标识生成的短标识。旧归档在刷新前和来源缺失时也按同一展示标题搜索，不匹配已隐藏的启动模板；会话 ID 和项目路径仍可单独匹配。标题只在阅读面展示，不复制到 tooltip、无障碍标签或日志。
    - 第二行：12px muted。“平台 · 变体 · N messages · N tools”（无工具调用时省略工具数）不收缩、不省略；其后的“· 项目路径”是唯一可伸缩的部分（mono，单行省略，带 tooltip），摘要放不下时路径整段让出。
    - 标签只在异常时出现：Partial / Locked 用 warning 语调，未知完整度用 neutral 语调；来源 Missing 用 warning，Deleted 用 neutral。完整记录与现存来源不加标签。
    - 底部翻页条：有 `next_cursor` 时显示 `insights-next`“Older sessions / 更早的会话”；不在第一页时显示“Newest sessions / 最新的会话”。两者都不适用时不渲染翻页条。翻页保留已打开的会话。

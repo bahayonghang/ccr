@@ -78,6 +78,36 @@ fn pending_unindexed_and_filtered_empty_are_distinct_and_clear_keeps_scope(
 }
 
 #[gpui_kit::test]
+fn rereading_the_same_query_keeps_cached_rows_and_provider_filters(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (handle, view) = open_view(cx, empty_services(&owner, root.path()), 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_global(Language::English);
+        view.update(cx, |this, cx| {
+            inject(this, vec![row(0, "Cached")], statuses(), None);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("insights-row:as-test-000").visible());
+        // 在同一帧检查请求已发出、异步结果尚未回到视图的状态。
+        view.update(cx, |this, cx| this.refresh(cx));
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("session-page-count").label(),
+            Some("Reading the archive…")
+        );
+        assert!(window.find("insights-row:as-test-000").visible());
+        assert!(window.find("session-provider-codex").visible());
+        assert!(window.try_find("session-list-empty").is_none());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn source_scan_and_archive_page_have_separate_localized_units(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap();
@@ -156,6 +186,59 @@ async fn indexed_codex_heading_keeps_room_beside_actions_without_exposing_prompt
         window.remove_window();
     })
     .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn large_type_keeps_the_second_of_two_sessions_clickable(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, info) = super::super::heavy_fixture::build_in_tempdir(1);
+    let mut prefs = crate::runtime::preferences::DesktopPreferences::default();
+    prefs.typography.ui_size = 20;
+    for (width, height, mono_size, language) in [
+        (1280., 800., 20, Language::English),
+        (1200., 640., 12, Language::Chinese),
+        (1200., 640., 20, Language::English),
+        (1280., 640., 20, Language::English),
+        (960., 640., 20, Language::Chinese),
+        (960., 640., 20, Language::English),
+    ] {
+        prefs.typography.mono_size = mono_size;
+        prefs.language = language;
+        let (handle, view) = super::open_shell_and_select_session(
+            cx,
+            services.clone(),
+            prefs.clone(),
+            width,
+            height,
+            (width >= super::theme::SPLIT_WIDTH).then_some(info.heavy_archive_id.as_str()),
+        )
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).row_count(), 2);
+            let id = view.read(cx).row_key(1).unwrap().to_owned();
+            let key = gpui_kit::SharedString::from(format!("insights-row:{id}"));
+            let cards = window.find("session-cards").bounds();
+            let second = window.find(key.clone()).bounds();
+            let page = window.find("session-page").bounds();
+            assert_ne!(view.read(cx).detail.archive_id.as_ref(), Some(&id));
+            assert!(second.size.height > px(super::theme::TWO_LINE_ROW_HEIGHT));
+            assert!(
+                cards.intersect(&page).contains(&second.center()),
+                "{width}x{height}: {cards:?} {second:?} {page:?}"
+            );
+            window.click(key, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                view.read(cx).detail.archive_id.as_deref(),
+                Some(id.as_str())
+            );
+            assert!(window.find("session-detail-title").visible());
+            window.remove_window();
+        })
+        .unwrap();
+    }
     owner.shutdown();
 }
 
