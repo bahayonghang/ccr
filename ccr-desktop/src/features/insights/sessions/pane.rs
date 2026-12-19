@@ -302,22 +302,12 @@ fn read_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
     let Some(detail) = view.session_detail() else {
         return row.into_any_element();
     };
-    let count = detail.page.messages.len();
-    let total = view
-        .detail
-        .row
-        .as_ref()
-        .map_or(count as u64, |row| row.message_count as u64);
-    let tools = view.detail.row.as_ref().map_or(0, |row| row.tool_use_count);
-    let counts = if crate::locales::is_chinese(cx) {
-        format!("显示 {count} / {total} 条消息 · {tools} 次工具")
-    } else {
-        format!("{count} of {total} messages shown · {tools} tools")
-    };
+    let counts = super::super::rows::session_detail_counts(detail, crate::locales::is_chinese(cx));
     let row = row.child(
         div()
             .id("session-detail-counts")
             .test_support()
+            .role(Role::Status)
             .aria_label(counts.clone())
             .font_features(theme::tabular_figures())
             .child(counts),

@@ -1,6 +1,8 @@
 //! Agent sessions page: filters, split pane, drill-in and list semantics.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod counts;
+
 use crate::features::insights::{InsightsPage, InsightsView, Surface};
 use crate::runtime::insights::{InsightsPaths, InsightsSnapshot};
 use crate::runtime::{ConfigSource, Services};

@@ -460,7 +460,7 @@ pub(super) fn session_title(row: &AgentSessionArchiveRow) -> String {
         .unwrap_or_else(|| row.session_id.clone())
 }
 
-/// `platform · variant · N messages · N tools`.
+/// Platform, variant and counts from the indexed snapshot.
 pub(super) fn summary_line(row: &AgentSessionArchiveRow, cx: &App) -> String {
     let platform = AgentSessionAgentId::parse(&row.platform)
         .map(agent_name)
@@ -472,17 +472,17 @@ pub(super) fn summary_line(row: &AgentSessionArchiveRow, cx: &App) -> String {
     )
 }
 
-/// `N messages · N tools`; the tool count is omitted when no tool was used.
+/// Tool-related messages are a subset, not an additional invocation count.
 pub(super) fn counts_line(row: &AgentSessionArchiveRow, cx: &App) -> String {
-    let mut line = format!("{} {}", row.message_count, text(cx, "messages", "条消息"));
-    if row.tool_use_count > 0 {
-        line.push_str(&format!(
-            " · {} {}",
-            row.tool_use_count,
-            text(cx, "tools", "次工具")
-        ));
+    let Some((messages, tools)) = row.indexed_counts() else {
+        return text(cx, "Message count unknown", "消息数未知").into();
+    };
+    match (crate::locales::is_chinese(cx), tools) {
+        (true, 0) => format!("已索引 {messages} 条消息"),
+        (true, _) => format!("已索引 {messages} 条消息（工具相关 {tools} 条）"),
+        (false, 0) => format!("Indexed messages: {messages}"),
+        (false, _) => format!("Indexed messages: {messages} ({tools} tool-related)"),
     }
-    line
 }
 
 // 一行 60px：身份圆点 | 标题（单行省略 + tooltip）与时间 / 摘要、路径与异常标签。

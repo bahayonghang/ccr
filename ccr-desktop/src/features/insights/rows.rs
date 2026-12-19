@@ -6,6 +6,35 @@ fn source_label(raw: &str) -> String {
         .unwrap_or_else(|| raw.to_string())
 }
 
+pub(super) fn session_detail_counts(
+    detail: &ccr_app::sessions::SessionDetail,
+    chinese: bool,
+) -> String {
+    let count = detail.page.messages.len();
+    let tools = detail.page_tool_messages;
+    if detail.page.fidelity == ccr_store::sessions::AgentSessionFidelity::Locked
+        || (count == 0 && detail.total_messages.is_none())
+    {
+        return if chinese {
+            "消息数不可用"
+        } else {
+            "Message count unavailable"
+        }
+        .into();
+    }
+    if chinese {
+        let total = detail
+            .total_messages
+            .map_or_else(|| "未知".into(), |n| format!(" {n} 条"));
+        format!("本页 {count} 条消息（工具相关 {tools} 条）· 总计{total}")
+    } else {
+        let total = detail
+            .total_messages
+            .map_or_else(|| "unknown".into(), |n| n.to_string());
+        format!("Page messages: {count} ({tools} tool-related) · Total: {total}")
+    }
+}
+
 pub(super) struct Row {
     pub key: String,
     pub label: String,
@@ -145,7 +174,8 @@ impl InsightsView {
                         r.platform,
                         r.title.as_deref().unwrap_or(&r.session_id)
                     ),
-                    r.message_count.to_string(),
+                    r.indexed_counts()
+                        .map_or_else(|| "—".into(), |(n, _)| n.to_string()),
                     format!("{} / {}", r.source_state.as_str(), r.source_fidelity),
                 )
             }
@@ -400,11 +430,11 @@ impl InsightsView {
                 format!("{} archived summaries on this page", page.items.len())
             }
             Some(InsightsSnapshot::Detail(d)) => format!(
-                "{} · {} · {} · {} messages on this page",
+                "{} · {} · {} · {}",
                 d.agent.as_str(),
                 d.variant,
                 d.page.fidelity.as_str(),
-                d.page.messages.len()
+                session_detail_counts(d, false)
             ),
             None => "This report has not been read.".into(),
         }
