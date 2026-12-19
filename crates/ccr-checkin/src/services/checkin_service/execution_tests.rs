@@ -3182,8 +3182,16 @@ async fn validate_cached_waf_access_rejects_personal_token_accounts() {
     );
 }
 
-async fn reply_with_headers(mut stream: TcpStream, status: &str, headers: &[(&str, &str)], body: &str) {
-    let mut head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+async fn reply_with_headers(
+    mut stream: TcpStream,
+    status: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) {
+    let mut head = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -3208,7 +3216,10 @@ async fn refresh_session_rotates_caches_jwt_omits_user_header_and_retries_read_o
     let account = AccountManager::with_db(site.root.path(), site.client().db)
         .get(&site.id)
         .unwrap();
-    assert!(!CheckinService::is_session_renewed(site.root.path(), &account));
+    assert!(!CheckinService::is_session_renewed(
+        site.root.path(),
+        &account
+    ));
     let client = site
         .client()
         .with_account_identity(AccountIdentity::capture(&account, Some(&site.provider)))
@@ -3267,7 +3278,10 @@ async fn refresh_session_rotates_caches_jwt_omits_user_header_and_retries_read_o
             let (h, s) = site.headers().await;
             let lower = h.to_ascii_lowercase();
             assert!(h.starts_with(expected), "expected {expected}, got {h}");
-            assert!(lower.contains(&format!("\r\nauthorization: bearer {}\r\n", jwt_1.to_ascii_lowercase())));
+            assert!(lower.contains(&format!(
+                "\r\nauthorization: bearer {}\r\n",
+                jwt_1.to_ascii_lowercase()
+            )));
             assert!(!lower.contains("\r\nnew-api-user:"));
             reply(s, body).await;
         }
@@ -3284,8 +3298,15 @@ async fn refresh_session_rotates_caches_jwt_omits_user_header_and_retries_read_o
         }
     };
     let checkin_result = checkin_result.expect("checkin failed");
-    assert_eq!(checkin_result.status, CheckinStatus::Success, "{checkin_result:?}");
-    assert!(CheckinService::is_session_renewed(site.root.path(), &account));
+    assert_eq!(
+        checkin_result.status,
+        CheckinStatus::Success,
+        "{checkin_result:?}"
+    );
+    assert!(CheckinService::is_session_renewed(
+        site.root.path(),
+        &account
+    ));
 
     // 紧接余额查询应直接命中内存 JWT 缓存，不再调 /api/user/auth/refresh。
     let bal_result = {
@@ -3293,7 +3314,10 @@ async fn refresh_session_rotates_caches_jwt_omits_user_header_and_retries_read_o
         let mut server = Box::pin(async {
             let (h, s) = site.headers().await;
             assert!(h.starts_with("GET /api/user/self "));
-            assert!(h.to_ascii_lowercase().contains(&format!("bearer {}", jwt_1.to_ascii_lowercase())));
+            assert!(
+                h.to_ascii_lowercase()
+                    .contains(&format!("bearer {}", jwt_1.to_ascii_lowercase()))
+            );
             reply(
                 s,
                 r#"{"success":true,"data":{"id":7,"quota":150,"used_quota":20}}"#,
@@ -3317,7 +3341,10 @@ async fn refresh_session_rotates_caches_jwt_omits_user_header_and_retries_read_o
         let mut server = Box::pin(async {
             let (h, s) = site.headers().await;
             assert!(h.starts_with("GET /api/user/self "));
-            assert!(h.to_ascii_lowercase().contains(&format!("bearer {}", jwt_1.to_ascii_lowercase())));
+            assert!(
+                h.to_ascii_lowercase()
+                    .contains(&format!("bearer {}", jwt_1.to_ascii_lowercase()))
+            );
             reply(
                 s,
                 "401 Unauthorized\n{\"success\":false,\"code\":\"AUTH_UNAUTHORIZED\",\"message\":\"expired\"}",
@@ -3337,7 +3364,10 @@ async fn refresh_session_rotates_caches_jwt_omits_user_header_and_retries_read_o
             reply_with_headers(s, "200 OK", &[], &refresh_resp_2).await;
             let (h, s) = site.headers().await;
             assert!(h.starts_with("GET /api/user/self "));
-            assert!(h.to_ascii_lowercase().contains(&format!("bearer {}", jwt_2.to_ascii_lowercase())));
+            assert!(
+                h.to_ascii_lowercase()
+                    .contains(&format!("bearer {}", jwt_2.to_ascii_lowercase()))
+            );
             reply(
                 s,
                 r#"{"success":true,"data":{"id":7,"quota":150,"used_quota":20}}"#,
@@ -3477,7 +3507,13 @@ async fn probe_site_status_and_dialect_cache_hints_per_origin() {
     assert!((bal.remaining_quota - 2.0).abs() < 1e-6);
     assert!((bal.used_quota - 0.5).abs() < 1e-6);
 
-    let creds = credentials_for(site.root.path(), &AccountManager::with_db(site.root.path(), client.db.clone()).get(&site.id).unwrap()).unwrap();
+    let creds = credentials_for(
+        site.root.path(),
+        &AccountManager::with_db(site.root.path(), client.db.clone())
+            .get(&site.id)
+            .unwrap(),
+    )
+    .unwrap();
     let (dialect, ()) = tokio::join!(client.probe_site_dialect(&site.provider, &creds), async {
         let (h, s) = site.headers().await;
         assert!(h.starts_with("GET /api/user/checkin "));
@@ -3554,4 +3590,325 @@ async fn batch_checkin_serializes_accounts_on_the_same_site() {
     });
     assert_eq!(results.len(), 2);
     assert_eq!(peak.load(Ordering::SeqCst), 1);
+}
+
+async fn veloera_site() -> Site {
+    let mut site = Site::new().await;
+    site.provider.checkin_path = "/api/user/check_in".into();
+    site.provider.auth_header = "Veloera-User".into();
+    let conn = site.connection();
+    checkin_repo::update_provider(&conn, &site.provider).unwrap();
+    site.provider = checkin_repo::get_provider_by_id(&conn, &site.provider.id)
+        .unwrap()
+        .unwrap();
+    site
+}
+
+#[tokio::test]
+async fn veloera_uses_veloera_user_header_checks_status_and_extracts_quota_reward() {
+    let site = veloera_site().await;
+    let client = site.client();
+    let (res, ()) = tokio::join!(client.checkin(&site.id), async {
+        // 1. /api/status -> check_in_enabled=true & quota_per_unit=500000
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("GET /api/status "), "{h}");
+        assert!(!h.to_ascii_lowercase().contains("cookie:"), "{h}");
+        reply(
+            s,
+            r#"{"success":true,"data":{"check_in_enabled":true,"quota_per_unit":500000}}"#,
+        )
+        .await;
+        // 2. /api/user/self -> Veloera-User: 7
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("GET /api/user/self "), "{h}");
+        let lower = h.to_ascii_lowercase();
+        assert!(lower.contains("\r\nveloera-user: 7\r\n"), "{h}");
+        reply(s, r#"{"success":true,"data":{"id":7,"quota":1000000}}"#).await;
+        // 3. /api/user/check_in_status -> can_check_in=true
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("GET /api/user/check_in_status "), "{h}");
+        let lower = h.to_ascii_lowercase();
+        assert!(lower.contains("\r\nveloera-user: 7\r\n"), "{h}");
+        reply(s, r#"{"success":true,"data":{"can_check_in":true}}"#).await;
+        // 4. POST /api/user/check_in -> data.quota=250000 -> +$0.50
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("POST /api/user/check_in "), "{h}");
+        let lower = h.to_ascii_lowercase();
+        assert!(lower.contains("\r\nveloera-user: 7\r\n"), "{h}");
+        reply(
+            s,
+            r#"{"success":true,"message":"签到成功","data":{"quota":250000}}"#,
+        )
+        .await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::Success);
+    assert_eq!(res.reward.as_deref(), Some("+$0.50"));
+}
+
+#[tokio::test]
+async fn veloera_skips_when_status_disables_checkin_and_detects_already_checked_in() {
+    let disabled_site = veloera_site().await;
+    let client = disabled_site.client();
+    let (res, ()) = tokio::join!(client.checkin(&disabled_site.id), async {
+        let (h, s) = disabled_site.headers().await;
+        assert!(h.starts_with("GET /api/status "), "{h}");
+        reply(s, r#"{"success":true,"data":{"check_in_enabled":false}}"#).await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::Skipped);
+    assert_eq!(res.skip_reason.as_deref(), Some("provider_unsupported"));
+
+    let signed_site = veloera_site().await;
+    let client = signed_site.client();
+    let (res, ()) = tokio::join!(client.checkin(&signed_site.id), async {
+        let (h, s) = signed_site.headers().await;
+        assert!(h.starts_with("GET /api/status "), "{h}");
+        reply(s, r#"{"success":true,"data":{"check_in_enabled":true}}"#).await;
+        let (h, s) = signed_site.headers().await;
+        assert!(h.starts_with("GET /api/user/self "), "{h}");
+        reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+        let (h, s) = signed_site.headers().await;
+        assert!(h.starts_with("GET /api/user/check_in_status "), "{h}");
+        reply(s, r#"{"success":true,"data":{"can_check_in":false}}"#).await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::AlreadyCheckedIn);
+}
+
+#[tokio::test]
+async fn veloera_reconciles_ambiguous_or_failed_post_via_check_in_status() {
+    let site = veloera_site().await;
+    let client = site.client();
+    let (res, ()) = tokio::join!(client.checkin(&site.id), async {
+        let (_, s) = site.headers().await;
+        reply(s, r#"{"success":true,"data":{"check_in_enabled":true}}"#).await;
+        let (_, s) = site.headers().await;
+        reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+        let (_, s) = site.headers().await;
+        reply(s, r#"{"success":true,"data":{"can_check_in":true}}"#).await;
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("POST /api/user/check_in "), "{h}");
+        reply(s, r#"{"success":false,"message":"error"}"#).await;
+        // 回读对账
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("GET /api/user/self "), "{h}");
+        reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("GET /api/user/check_in_status "), "{h}");
+        reply(s, r#"{"success":true,"data":{"can_check_in":false}}"#).await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::AlreadyCheckedIn);
+}
+
+#[tokio::test]
+async fn veloera_rejects_inconsistent_or_non_boolean_check_in_status() {
+    let site = veloera_site().await;
+    let client = site.client();
+    let (res, ()) = tokio::join!(client.checkin(&site.id), async {
+        let (_, s) = site.headers().await;
+        reply(s, r#"{"success":true,"data":{"check_in_enabled":true}}"#).await;
+        let (_, s) = site.headers().await;
+        reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+        let (_, s) = site.headers().await;
+        reply(
+            s,
+            r#"{"success":true,"data":{"can_check_in":true,"check_in_today":true}}"#,
+        )
+        .await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::Failed);
+}
+
+async fn probe_wong_dialect(site: &Site, client: &CheckinService) {
+    let creds = credentials_for(
+        site.root.path(),
+        &AccountManager::with_db(site.root.path(), client.db.clone())
+            .get(&site.id)
+            .unwrap(),
+    )
+    .unwrap();
+    let (dialect, ()) = tokio::join!(client.probe_site_dialect(&site.provider, &creds), async {
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("GET /api/user/checkin "), "{h}");
+        reply(
+            s,
+            r#"{"success":true,"data":{"checked_in":false,"enabled":true,"quota":0,"min_quota":100000,"max_quota":500000}}"#,
+        )
+        .await;
+    });
+    assert_eq!(dialect.unwrap(), SiteDialect::Wong);
+}
+
+async fn read_request_with_body(site: &Site) -> (String, String, TcpStream) {
+    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), site.listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut raw = Vec::new();
+    while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+        raw.push(stream.read_u8().await.unwrap());
+    }
+    let headers = String::from_utf8(raw).unwrap();
+    let content_len = headers
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    let mut body = vec![0u8; content_len];
+    if content_len > 0 {
+        stream.read_exact(&mut body).await.unwrap();
+    }
+    (headers, String::from_utf8(body).unwrap(), stream)
+}
+
+#[tokio::test]
+async fn wong_sends_empty_json_body_and_extracts_quota_reward() {
+    let site = Site::new().await;
+    let client = site.client();
+    probe_wong_dialect(&site, &client).await;
+
+    let (res, ()) = tokio::join!(client.checkin(&site.id), async {
+        // 1. /api/user/self
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("GET /api/user/self "), "{h}");
+        reply(s, r#"{"success":true,"data":{"id":7,"quota":500000}}"#).await;
+        // 2. GET /api/user/checkin -> checked_in=false, enabled=true
+        let (h, s) = site.headers().await;
+        assert!(h.starts_with("GET /api/user/checkin "), "{h}");
+        reply(
+            s,
+            r#"{"success":true,"data":{"checked_in":false,"enabled":true,"quota":0,"min_quota":100000,"max_quota":1000000,"checked_at":null}}"#,
+        )
+        .await;
+        // 3. POST /api/user/checkin with body "{}"
+        let (headers, body, stream) = read_request_with_body(&site).await;
+        assert!(headers.starts_with("POST /api/user/checkin "), "{headers}");
+        assert_eq!(body, "{}");
+        reply(
+            stream,
+            r#"{"success":true,"message":"签到成功","data":{"checked_in":true,"enabled":true,"quota":750000,"min_quota":100000,"max_quota":1000000,"checked_at":"2026-12-19T03:00:00Z"}}"#,
+        )
+        .await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::Success);
+    assert_eq!(res.reward.as_deref(), Some("+$1.50"));
+}
+
+#[tokio::test]
+async fn wong_skips_when_disabled_and_prevents_duplicate_checkin() {
+    let disabled = Site::new().await;
+    let client = disabled.client();
+    probe_wong_dialect(&disabled, &client).await;
+    let (res, ()) = tokio::join!(client.checkin(&disabled.id), async {
+        let (_, s) = disabled.headers().await;
+        reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+        let (h, s) = disabled.headers().await;
+        assert!(h.starts_with("GET /api/user/checkin "), "{h}");
+        reply(
+            s,
+            r#"{"success":true,"data":{"checked_in":false,"enabled":false,"quota":0,"min_quota":0,"max_quota":0,"checked_at":null}}"#,
+        )
+        .await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::Skipped);
+    assert_eq!(res.skip_reason.as_deref(), Some("provider_unsupported"));
+
+    let already = Site::new().await;
+    let client = already.client();
+    probe_wong_dialect(&already, &client).await;
+    let (res, ()) = tokio::join!(client.checkin(&already.id), async {
+        let (_, s) = already.headers().await;
+        reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+        let (h, s) = already.headers().await;
+        assert!(h.starts_with("GET /api/user/checkin "), "{h}");
+        reply(
+            s,
+            r#"{"success":true,"data":{"checked_in":true,"enabled":true,"quota":250000,"min_quota":100000,"max_quota":500000,"checked_at":"2026-12-19T01:00:00Z"}}"#,
+        )
+        .await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::AlreadyCheckedIn, "{res:?}");
+    assert_eq!(res.reward, None);
+
+    // POST 返回 success=false + checked_in=true 也必须识别为已签到且不误报奖励
+    let dup_post = Site::new().await;
+    let client = dup_post.client();
+    probe_wong_dialect(&dup_post, &client).await;
+    let (res, ()) = tokio::join!(client.checkin(&dup_post.id), async {
+        let (_, s) = dup_post.headers().await;
+        reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+        let (_, s) = dup_post.headers().await;
+        reply(
+            s,
+            r#"{"success":true,"data":{"checked_in":false,"enabled":true,"quota":0}}"#,
+        )
+        .await;
+        let (h, body, s) = read_request_with_body(&dup_post).await;
+        assert!(h.starts_with("POST /api/user/checkin "), "{h}");
+        assert_eq!(body, "{}");
+        reply(
+            s,
+            r#"{"success":false,"message":"今日已签到","data":{"checked_in":true,"quota":500000}}"#,
+        )
+        .await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::AlreadyCheckedIn, "{res:?}");
+    assert_eq!(res.reward, None);
+}
+
+#[tokio::test]
+async fn wong_handles_non_json_and_reconciles_ambiguous_post() {
+    let bad_status = Site::new().await;
+    let client = bad_status.client();
+    probe_wong_dialect(&bad_status, &client).await;
+    let (res, ()) = tokio::join!(client.checkin(&bad_status.id), async {
+        let (_, s) = bad_status.headers().await;
+        reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+        let (_, s) = bad_status.headers().await;
+        reply(s, "<html>bad gateway</html>").await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::Failed);
+    assert_eq!(res.error_code.as_deref(), Some("api_error"));
+
+    let reconcile = Site::new().await;
+    let client = reconcile.client();
+    probe_wong_dialect(&reconcile, &client).await;
+    let (res, ()) = tokio::join!(client.checkin(&reconcile.id), async {
+        let (_, s) = reconcile.headers().await;
+        reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+        let (_, s) = reconcile.headers().await;
+        reply(
+            s,
+            r#"{"success":true,"data":{"checked_in":false,"enabled":true}}"#,
+        )
+        .await;
+        let (h, body, s) = read_request_with_body(&reconcile).await;
+        assert!(h.starts_with("POST /api/user/checkin "), "{h}");
+        assert_eq!(body, "{}");
+        reply(s, "502 Bad Gateway\n<html>upstream error</html>").await;
+        // 回读 /api/user/self + GET /api/user/checkin 确认已签
+        let (_, s) = reconcile.headers().await;
+        reply(s, r#"{"success":true,"data":{"id":7}}"#).await;
+        let (h, s) = reconcile.headers().await;
+        assert!(h.starts_with("GET /api/user/checkin "), "{h}");
+        reply(
+            s,
+            r#"{"success":true,"data":{"checked_in":true,"enabled":true,"quota":500000}}"#,
+        )
+        .await;
+    });
+    let res = res.unwrap();
+    assert_eq!(res.status, CheckinStatus::AlreadyCheckedIn);
 }

@@ -280,13 +280,15 @@ impl CheckinService {
         // New API v1 站点的刷新 Cookie 先换取访问会话，之后与个人令牌走同一套
         // GET 状态 → POST 签到 → 复查流程。
         let (credentials, refresh_source) = match credentials {
-            token::ExecutionAuth::Cookies(cookies) => match self
-                .refresh_session(&account, &provider, &cookies)
-                .await?
-            {
-                Some(session) => (token::ExecutionAuth::Token(Box::new(session)), Some(cookies)),
-                None => (token::ExecutionAuth::Cookies(cookies), None),
-            },
+            token::ExecutionAuth::Cookies(cookies) => {
+                match self.refresh_session(&account, &provider, &cookies).await? {
+                    Some(session) => (
+                        token::ExecutionAuth::Token(Box::new(session)),
+                        Some(cookies),
+                    ),
+                    None => (token::ExecutionAuth::Cookies(cookies), None),
+                }
+            }
             token => (token, None),
         };
         let date = if self.clock.reset(&provider.id).is_some() {
@@ -299,16 +301,11 @@ impl CheckinService {
             .await;
         // 缓存的访问 JWT 在只读预查阶段遇 401 时，驱逐并刷新重试一次；绝不重试写请求。
         let (credentials, probe) = match (first_probe, &credentials, refresh_source.as_ref()) {
-            (
-                Err(error),
-                token::ExecutionAuth::Token(session),
-                Some(cookies),
-            ) if session.from_cache && error.error_code() == "token_invalid" => {
+            (Err(error), token::ExecutionAuth::Token(session), Some(cookies))
+                if session.from_cache && error.error_code() == "token_invalid" =>
+            {
                 refresh::evict_cached_jwt(&self.checkin_dir, &account);
-                match self
-                    .refresh_session(&account, &provider, cookies)
-                    .await
-                {
+                match self.refresh_session(&account, &provider, cookies).await {
                     Ok(Some(fresh)) => {
                         let fresh = token::ExecutionAuth::Token(Box::new(fresh));
                         let retried = fresh.probe(self, &account, &provider, date, false).await;
@@ -345,6 +342,17 @@ impl CheckinService {
             }
             Err(_) if resolving => return Ok(receipt(pending)),
             Err(e @ CheckinServiceError::Balance(_)) => return Err(e),
+            Err(error) if error.error_code() == "checkin_disabled" => {
+                let mut skipped = CheckinRecord::skipped(
+                    account.id.clone(),
+                    Some("该站点未开启签到，已跳过".into()),
+                    "provider_unsupported".into(),
+                );
+                skipped.checked_in_at = submitted.to_utc();
+                skipped.id.clone_from(&pending.id);
+                save(&mut skipped, false)?;
+                return Ok(receipt(skipped));
+            }
             Err(error) => {
                 let mut failed = CheckinRecord::failed(
                     account.id.clone(),
@@ -477,7 +485,15 @@ impl CheckinService {
                 | CheckinServiceError::InvalidCredentials
                 | CheckinServiceError::Record(_)),
             ) => return Err(e),
-            Err(ref e) if matches!(e.error_code(), "network_error" | "result_unknown") => {
+            Err(ref e) if e.error_code() == "checkin_disabled" => CheckinRecord::skipped(
+                account.id.clone(),
+                Some("该站点未开启签到，已跳过".into()),
+                "provider_unsupported".into(),
+            ),
+            Err(ref e)
+                if matches!(e.error_code(), "network_error" | "result_unknown")
+                    || (is_veloera_provider(&provider) && e.error_code() == "api_error") =>
+            {
                 // 只有已经返回过正式状态字段的站点才自动发起一次只读核实。
                 if probe.as_ref().is_some_and(|p| p.checked_in_today.is_some())
                     && start_at(self.clock.now()).ok() == Some(start)

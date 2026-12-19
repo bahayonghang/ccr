@@ -33,7 +33,7 @@ impl ExecutionAuth {
     ) -> Result<Probe> {
         match self {
             Self::Cookies(c) => service
-                .fetch_user_info_probe(site, c)
+                .fetch_user_info_probe(site, c, follow_up)
                 .await
                 .map(Probe::Read),
             Self::Token(session) => {

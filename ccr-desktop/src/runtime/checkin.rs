@@ -10,6 +10,7 @@ pub(super) mod fixture;
 pub mod history;
 pub use history::*;
 mod operations;
+pub mod protocol_probe;
 pub use operations::*;
 
 use ccr_checkin::overview::{Overview, SavedBalances};
