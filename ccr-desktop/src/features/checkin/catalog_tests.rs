@@ -1796,5 +1796,71 @@ fn catalog_probe_shows_four_states_supports_single_probe_and_cancel(cx: &mut Tes
     owner.shutdown();
 }
 
+#[gpui_kit::test]
+fn providers_and_catalog_support_bidirectional_locate_and_dialect_source_badges(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut provider = CheckinProvider::new("AnyRouter".into(), "https://anyrouter.top".into());
+    provider.id = "anyrouter-local".into();
+    provider.builtin_id = Some("builtin-anyrouter".into());
+    drop(configured(root.path(), &provider));
+
+    let h = open_size(cx, &owner, root.path(), 1280., 800.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| w.try_find("checkin-tab-providers").is_some());
+    cx.update_window(h, |_, w, cx| {
+        w.click("checkin-tab-providers", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("checkin-provider-dialect-0").label(),
+            Some("New API v1")
+        );
+        assert_eq!(
+            w.find("checkin-provider-origin-0").label(),
+            Some("Catalog claim")
+        );
+        // 已配站点 -> 在目录中查看 -> 目录项高亮并过滤
+        w.click("checkin-provider-in-catalog-0", cx);
+        w.render_frame(cx);
+        assert!(
+            w.try_find("catalog-highlight-bar-builtin-anyrouter")
+                .is_some(),
+            "catalog card should highlight when jumped from provider row"
+        );
+        assert!(
+            w.try_find("catalog-locate-provider-builtin-anyrouter")
+                .is_some()
+        );
+        // 切换至表格视图同样保留高亮竖条与定位按钮
+        w.click("catalog-view-table", cx);
+        w.render_frame(cx);
+        assert!(
+            w.try_find("catalog-row-highlight-bar-builtin-anyrouter")
+                .is_some()
+        );
+        // 目录项 -> 定位已配站点 -> 上方已配卡片高亮并清除目录高亮
+        w.click("catalog-locate-provider-builtin-anyrouter", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("checkin-provider-highlight-bar-0").is_some());
+        assert!(
+            w.try_find("catalog-row-highlight-bar-builtin-anyrouter")
+                .is_none()
+        );
+        let page = w.find("checkin-page").bounds();
+        assert!(w.find("checkin-provider-card-0").bounds().right() <= page.right());
+        assert!(w.find("catalog-table").bounds().right() <= page.right());
+        w.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
 #[path = "profile_draft_tests.rs"]
 mod profile_draft_tests;

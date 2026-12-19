@@ -2,6 +2,7 @@
 use super::*;
 use crate::runtime::checkin::Operation;
 use ccr_checkin::managers::checkin::builtin_providers::get_builtin_provider_by_id;
+use gpui_kit::prelude::FluentBuilder;
 use operations::EditorKind;
 
 use crate::runtime::checkin::CheckinProviderRow;
@@ -865,24 +866,106 @@ impl CheckinView {
                     )
                 }
             );
-            let mut badges = div().flex().flex_wrap().items_center().gap(px(4.)).child(
-                badge::icon_tag(
-                    format!("checkin-provider-enabled-{index}"),
-                    if p.enabled {
-                        IconName::Check
-                    } else {
-                        IconName::TriangleAlert
-                    },
-                    enabled,
-                    if p.enabled {
-                        Tone::Success
-                    } else {
-                        Tone::Neutral
-                    },
-                    cx,
+            let meta = status::provider_meta(p, &self.directory, &self.operation, cx);
+            let mut badges = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    badge::icon_tag(
+                        format!("checkin-provider-enabled-{index}"),
+                        if p.enabled {
+                            IconName::Check
+                        } else {
+                            IconName::TriangleAlert
+                        },
+                        enabled,
+                        if p.enabled {
+                            Tone::Success
+                        } else {
+                            Tone::Neutral
+                        },
+                        cx,
+                    )
+                    .test_support(),
                 )
-                .test_support(),
-            );
+                .child(
+                    status::dialect_tag(
+                        format!("checkin-provider-dialect-{index}"),
+                        meta.dialect_label,
+                        cx,
+                    )
+                    .test_support()
+                    .tooltip(flat_tooltip::flat(format!(
+                        "{}: {}",
+                        text(cx, "Protocol dialect", "协议方言"),
+                        meta.dialect_label
+                    ))),
+                )
+                .child(
+                    badge::icon_tag(
+                        format!("checkin-provider-origin-{index}"),
+                        meta.origin_icon,
+                        meta.origin_label,
+                        meta.origin_tone,
+                        cx,
+                    )
+                    .test_support()
+                    .tooltip(flat_tooltip::flat(meta.origin_tooltip)),
+                );
+            if meta.known_issue {
+                badges = badges.child(
+                    badge::icon_tag(
+                        format!("checkin-provider-issue-{index}"),
+                        IconName::TriangleAlert,
+                        text(cx, "Known issue", "已知异常"),
+                        Tone::Warning,
+                        cx,
+                    )
+                    .test_support(),
+                );
+            }
+            if let Some(ref probe_label) = meta.probe_label {
+                badges = badges.child(
+                    badge::icon_tag(
+                        format!("checkin-provider-probe-{index}"),
+                        meta.probe_icon,
+                        probe_label.clone(),
+                        meta.probe_tone,
+                        cx,
+                    )
+                    .test_support()
+                    .when_some(meta.probe_tooltip.clone(), |el, tip| {
+                        el.tooltip(flat_tooltip::flat(tip))
+                    }),
+                );
+            }
+            if let Some(ok) = meta.measured {
+                let (m_icon, m_label, m_tone) = if ok {
+                    (
+                        IconName::Check,
+                        text(cx, "Verified", "实测成功"),
+                        Tone::Success,
+                    )
+                } else {
+                    (
+                        IconName::CircleAlert,
+                        text(cx, "Test failed", "实测失败"),
+                        Tone::Danger,
+                    )
+                };
+                badges = badges.child(
+                    badge::icon_tag(
+                        format!("checkin-provider-measured-{index}"),
+                        m_icon,
+                        m_label,
+                        m_tone,
+                        cx,
+                    )
+                    .test_support(),
+                );
+            }
             if !p.target.available() {
                 badges = badges.child(
                     badge::icon_tag(
@@ -959,12 +1042,31 @@ impl CheckinView {
                     cx.theme().muted_foreground,
                 )
             };
+            let highlighted = self.directory.highlighted_provider_id.as_deref() == Some(&p.id);
             let mut row = surface::surface_card(cx)
+                .id(format!("checkin-provider-card-{index}"))
+                .test_support()
+                .relative()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
-                .p(px(16.))
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(12.))
                 .flex_shrink_0()
+                .when(highlighted, |card| {
+                    card.border_color(cx.theme().primary).child(
+                        div()
+                            .id(format!("checkin-provider-highlight-bar-{index}"))
+                            .test_support()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(10.))
+                            .bottom(px(10.))
+                            .w(px(3.))
+                            .rounded(px(1.5))
+                            .bg(cx.theme().primary),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -1179,7 +1281,33 @@ impl CheckinView {
             });
             let platform_drafts =
                 collect_platform_drafts(catalog_entry.as_ref(), &p.name, p.target.available());
+            let catalog_match_id = p.builtin_id.as_deref().and_then(|id| {
+                self.directory
+                    .catalog_items()
+                    .iter()
+                    .any(|item| item.provider.id == id)
+                    .then(|| id.to_owned())
+            });
             let mut primary_controls = primary_controls;
+            if let Some(builtin_id) = catalog_match_id {
+                let target_id = builtin_id.clone();
+                primary_controls = primary_controls.child(
+                    self.origin_control(
+                        &format!("provider-catalog-{}", p.id),
+                        surface::outlined_button(
+                            Button::new(format!("checkin-provider-in-catalog-{index}"))
+                                .icon(IconName::Search)
+                                .label(text(cx, "View in catalog", "在目录中查看"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.locate_in_catalog(&target_id, window, cx);
+                                })),
+                            false,
+                            false,
+                            cx,
+                        ),
+                    ),
+                );
+            }
             let mut blocked_notes = Vec::new();
             for state in platform_drafts {
                 match state {

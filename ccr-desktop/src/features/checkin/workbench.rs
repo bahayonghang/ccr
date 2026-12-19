@@ -36,6 +36,7 @@ impl CheckinView {
         self.enrollment_receipt = None;
         self.directory.pending = None;
         self.directory.clear_drawer();
+        self.directory.clear_highlights();
         self.scroll.set_offset(Default::default());
         self.confirmation = None;
         self.cdk = None;
@@ -288,11 +289,11 @@ impl CheckinView {
             )
             .child(actions);
         let card = surface::surface_card(cx)
-            .px(px(12.))
-            .py(px(8.))
+            .px(px(14.))
+            .py(px(12.))
             .flex()
             .flex_col()
-            .gap(px(6.));
+            .gap(px(8.));
         if let Some(data) = self.data().filter(|d| !d.providers.is_empty()) {
             let current = self.selected_provider().map(|p| &p.id);
             let mut options = div()
@@ -432,7 +433,12 @@ impl CheckinView {
             .flex()
             .flex_col()
             .gap(px(theme::SECTION_GAP))
-            .child(header);
+            .child(header)
+            // 页头与分段导航始终紧贴同一位置，消除首次配置态与有账户态的纵向跳动。
+            .child(self.tabs(
+                window.viewport_size().width < theme::data_row_height(1180., cx),
+                cx,
+            ));
         if !modal_open {
             if let Some(error) = self.admission_error {
                 body = body.child(super::operations::warning(
@@ -444,6 +450,7 @@ impl CheckinView {
                 body = body.child(self.read_status_banner(cx));
             }
         }
+        body = body.children(self.deferred_notice(cx));
         if show_jobs && let Some(data) = self.data().filter(|d| !d.accounts.is_empty()) {
             if self.tab == CheckinTab::Accounts {
                 let progress = if data
@@ -475,17 +482,15 @@ impl CheckinView {
                         .test_support()
                         .role(gpui_kit::Role::Status)
                         .aria_label(progress.clone())
+                        .text_size(theme::text_size(theme::META_SIZE))
+                        .text_color(cx.theme().muted_foreground)
+                        .font_features(theme::tabular_figures())
                         .child(progress),
                 );
             }
             let overview = (self.tab == CheckinTab::Overview).then_some(&self.dashboard);
             body = body.child(balances::summary(data, overview, cx));
         }
-        body = body.children(self.deferred_notice(cx));
-        body = body.child(self.tabs(
-            window.viewport_size().width < theme::data_row_height(1180., cx),
-            cx,
-        ));
         if self.tab == CheckinTab::Schedule || self.schedule_draft.is_some() {
             body = body.child(super::operations::feedback(
                 "schedule-scope",
@@ -573,10 +578,11 @@ impl CheckinView {
             }
             body = body.child(self.render_extended(window, cx));
         } else if self.snapshot.is_some() {
-            if modal_open {
-                // 保持与未弹窗时相同的子项槽位，避免开关弹窗时背景内容产生 SECTION_GAP 位移。
-                body = body.child(div().flex_shrink_0());
-            } else {
+            if !modal_open
+                && (self.operation.busy
+                    || self.operation.result.is_some()
+                    || self.operation.extended.is_some())
+            {
                 body = body.child(self.render_operation_result(cx));
             }
             match self.tab {
@@ -595,11 +601,25 @@ impl CheckinView {
                 }
                 CheckinTab::Providers => {
                     if let Some(data) = self.data().filter(|d| !d.providers.is_empty()) {
+                        let count = data.providers.len();
+                        let saved_scope = if is_chinese(cx) {
+                            format!("已保存 {count} 家")
+                        } else {
+                            format!("{count} saved")
+                        };
                         body = body
                             .child(
                                 div()
                                     .flex()
-                                    .items_start()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(theme::CONTROL_GAP))
+                                    .child(badge::section_heading(
+                                        text(cx, "Configured providers", "已配置提供商"),
+                                        Some(SharedString::from(saved_scope)),
+                                        cx,
+                                    ))
                                     .child(self.add_button(true, true, cx)),
                             )
                             .children(self.render_provider_rows(data, cx));
@@ -1004,9 +1024,9 @@ impl CheckinView {
         let controls_card = surface::surface_card(cx)
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(6.))
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(10.))
             .child(toolbar)
             .child(filters.child(self.filters_toggle(cx)))
             .children(self.account_filters(cx));
@@ -1104,9 +1124,9 @@ impl CheckinView {
                 .flex()
                 .flex_col()
                 .w_full()
-                .px(px(12.))
-                .py(px(8.))
-                .gap(px(6.))
+                .px(px(14.))
+                .py(px(12.))
+                .gap(px(8.))
                 .font_features(theme::tabular_figures())
                 .child(badge::section_heading(
                     text(cx, "Connection and credentials", "连接与凭据"),

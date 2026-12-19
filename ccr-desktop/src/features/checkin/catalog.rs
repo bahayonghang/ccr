@@ -248,6 +248,10 @@ fn display_source_name(source: &CatalogSource, cx: &App) -> String {
     }
 }
 
+pub(super) fn probe_tooltip_text(result: &CatalogProbeResult, cx: &App) -> String {
+    probe_tooltip(result, cx)
+}
+
 fn probe_tooltip(result: &CatalogProbeResult, cx: &App) -> String {
     let (label, _, _) = probe_status_meta(result.status, cx);
     let mut parts = vec![label.to_owned()];
@@ -283,6 +287,8 @@ pub(super) struct Directory {
     pub(super) drawer_focus: FocusHandle,
     pub(super) drawer_close_focus: FocusHandle,
     pub(super) pending: Option<String>,
+    pub(super) highlighted_catalog_id: Option<String>,
+    pub(super) highlighted_provider_id: Option<String>,
     sources_root: Option<PathBuf>,
     sources_controller: Option<CatalogSourcesController>,
     sources_state: CatalogSourcesState,
@@ -352,6 +358,8 @@ impl Directory {
             drawer_focus: cx.focus_handle().tab_stop(false),
             drawer_close_focus: cx.focus_handle().tab_stop(false),
             pending: None,
+            highlighted_catalog_id: None,
+            highlighted_provider_id: None,
             sources_root,
             sources_controller,
             sources_state,
@@ -402,6 +410,7 @@ impl Directory {
     pub(super) fn suspend(&mut self) {
         self.pending = None;
         self.clear_drawer();
+        self.clear_highlights();
         self.sources_open = false;
         self.source_error = None;
         self.sync_generation += 1;
@@ -455,6 +464,19 @@ impl Directory {
         self.drawer_id = None;
         self.drawer_origin = None;
         self.drawer_scroll = None;
+    }
+
+    pub(super) fn clear_highlights(&mut self) {
+        self.highlighted_catalog_id = None;
+        self.highlighted_provider_id = None;
+    }
+
+    pub(super) fn probe_result(&self, id: &str) -> CatalogProbeResult {
+        self.sources_state
+            .probe_results
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| CatalogProbeResult::unchecked(id))
     }
 
     fn has_active_filters(&self, query: &str) -> bool {
@@ -543,12 +565,43 @@ impl CheckinView {
     }
 
     pub(super) fn catalog_probe_result(&self, id: &str) -> CatalogProbeResult {
+        self.directory.probe_result(id)
+    }
+
+    pub(super) fn locate_in_catalog(
+        &mut self,
+        builtin_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(domain) = self
+            .directory
+            .catalog_items()
+            .iter()
+            .find(|item| item.provider.id == builtin_id)
+            .map(|item| item.provider.domain.clone())
+        else {
+            return;
+        };
+        self.directory.filter = Capability::All;
+        self.directory.dialect = "all".to_owned();
+        self.directory.only_configured = false;
+        self.directory.only_favorites = false;
+        self.directory.highlighted_catalog_id = Some(builtin_id.to_owned());
+        self.directory.highlighted_provider_id = None;
         self.directory
-            .sources_state
-            .probe_results
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| CatalogProbeResult::unchecked(id))
+            .search
+            .update(cx, |state, cx| state.set_value(domain, window, cx));
+        self.focus_control(&format!("catalog-detail-{builtin_id}"));
+        cx.notify();
+    }
+
+    pub(super) fn locate_configured_provider(&mut self, provider_id: &str, cx: &mut Context<Self>) {
+        self.directory.highlighted_provider_id = Some(provider_id.to_owned());
+        self.directory.highlighted_catalog_id = None;
+        self.scroll.set_offset(Default::default());
+        self.focus_control(&format!("provider-{provider_id}"));
+        cx.notify();
     }
 
     pub(super) fn catalog_is_probing(&self) -> bool {
@@ -880,6 +933,9 @@ impl CheckinView {
             Site::Review { id, .. } => {
                 let id = id.to_owned();
                 self.switch_tab(CheckinTab::Providers, window, cx);
+                self.directory.highlighted_provider_id = Some(id.clone());
+                self.directory.highlighted_catalog_id = None;
+                self.scroll.set_offset(Default::default());
                 self.focus_control(&format!("provider-{id}"));
                 self.provider_detail = Some(id);
             }
@@ -1957,15 +2013,19 @@ impl CheckinView {
             .sources_open
             .then(|| self.catalog_sources_panel(cx));
 
-        div()
+        let layers = theme::layers(cx);
+        let controls = surface::surface_card(cx)
             .flex()
             .flex_col()
             .gap(px(8.))
-            .flex_shrink_0()
+            .px(px(14.))
+            .py(px(10.))
+            .w_full()
             .min_w_0()
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
@@ -1976,7 +2036,7 @@ impl CheckinView {
                             .id("catalog-summary")
                             .test_support()
                             .flex_1()
-                            .min_w(px(120.))
+                            .min_w(px(160.))
                             .truncate()
                             .role(gpui_kit::Role::Label)
                             .aria_label(summary.clone())
@@ -1989,14 +2049,30 @@ impl CheckinView {
             )
             .children(status_strip)
             .children(sources_panel)
-            .child(self.catalog_toolbar(
-                items,
-                configured_count,
-                favorites_count,
-                active_filters && shown > 0,
-                pending,
-                cx,
-            ))
+            .child(
+                div()
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(layers.divider.color())
+                    .w_full()
+                    .min_w_0()
+                    .child(self.catalog_toolbar(
+                        items,
+                        configured_count,
+                        favorites_count,
+                        active_filters && shown > 0,
+                        pending,
+                        cx,
+                    )),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .flex_shrink_0()
+            .min_w_0()
+            .child(controls)
             .child(listing)
     }
 
@@ -2331,6 +2407,31 @@ impl CheckinView {
                 )
             });
 
+        let footer_locate = match (&site, self.tab) {
+            (Site::Configured(provider_id), CheckinTab::Providers) => {
+                let target = (*provider_id).to_owned();
+                Some(
+                    semantics::ghost_button(
+                        Button::new(format!("catalog-locate-provider-{}", p.id))
+                            .icon(IconName::ArrowUp)
+                            .label(text(cx, "Locate", "定位已配"))
+                            .accessibility_label(format!(
+                                "{} · {}",
+                                text(cx, "Locate configured provider", "定位到上方已配站点"),
+                                p.name
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.locate_configured_provider(&target, cx);
+                            })),
+                        false,
+                        false,
+                        cx,
+                    )
+                    .into_any_element(),
+                )
+            }
+            _ => None,
+        };
         let footer = div()
             .pt(px(8.))
             .border_t_1()
@@ -2347,7 +2448,14 @@ impl CheckinView {
                 status_tone,
                 cx,
             ))
-            .child(detail_btn);
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .children(footer_locate)
+                    .child(detail_btn),
+            );
 
         let mut aria_parts = vec![p.name.clone(), p.domain.clone()];
         if p.checkin_bugged {
@@ -2375,6 +2483,10 @@ impl CheckinView {
         if fav {
             aria_parts.push(text(cx, "Favorite", "已收藏").to_owned());
         }
+        let highlighted = self.directory.highlighted_catalog_id.as_deref() == Some(&p.id);
+        if highlighted {
+            aria_parts.push(text(cx, "Highlighted", "已定位高亮").to_owned());
+        }
         aria_parts.push(status_text);
 
         div()
@@ -2382,6 +2494,7 @@ impl CheckinView {
             .test_support()
             .role(gpui_kit::Role::Group)
             .aria_label(aria_parts.join(" · "))
+            .relative()
             .w_full()
             .h_full()
             .min_w_0()
@@ -2394,8 +2507,28 @@ impl CheckinView {
             .rounded(px(theme::PANEL_RADIUS))
             .bg(layers.sheet_solid.color())
             .border_1()
-            .border_color(layers.divider.color())
-            .hover(move |style| style.border_color(hover_border))
+            .border_color(if highlighted {
+                cx.theme().primary
+            } else {
+                layers.divider.color()
+            })
+            .when(!highlighted, |card| {
+                card.hover(move |style| style.border_color(hover_border))
+            })
+            .when(highlighted, |card| {
+                card.child(
+                    div()
+                        .id(format!("catalog-highlight-bar-{}", p.id))
+                        .test_support()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(10.))
+                        .bottom(px(10.))
+                        .w(px(3.))
+                        .rounded(px(1.5))
+                        .bg(cx.theme().primary),
+                )
+            })
             .child(header)
             .child(body)
             .child(footer)
@@ -2507,16 +2640,32 @@ impl CheckinView {
                 )
             };
             let detail_origin = format!("catalog-detail-{}", p.id);
+            let row_highlighted = self.directory.highlighted_catalog_id.as_deref() == Some(&p.id);
             let mut row = div()
                 .id(format!("catalog-row-{}", p.id))
                 .test_support()
+                .relative()
                 .w_full()
                 .min_w_0()
                 .px(px(12.))
                 .py(px(8.))
                 .flex()
                 .items_center()
-                .gap(px(8.));
+                .gap(px(8.))
+                .when(row_highlighted, |r| {
+                    r.bg(theme::tab_colors(cx).hover).child(
+                        div()
+                            .id(format!("catalog-row-highlight-bar-{}", p.id))
+                            .test_support()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(6.))
+                            .bottom(px(6.))
+                            .w(px(3.))
+                            .rounded(px(1.5))
+                            .bg(cx.theme().primary),
+                    )
+                });
             if index > 0 {
                 row = row.border_t_1().border_color(layers.divider.color());
             }
@@ -2616,6 +2765,25 @@ impl CheckinView {
                     .test_support()
                     .tooltip(flat_tooltip::flat(probe_tooltip(&probe, cx))),
                 );
+            }
+            if let (Site::Configured(provider_id), CheckinTab::Providers) = (&site, self.tab) {
+                let target = (*provider_id).to_owned();
+                status_cell = status_cell.child(semantics::ghost_button(
+                    Button::new(format!("catalog-locate-provider-{}", p.id))
+                        .icon(IconName::ArrowUp)
+                        .label(text(cx, "Locate", "定位已配"))
+                        .accessibility_label(format!(
+                            "{} · {}",
+                            text(cx, "Locate configured provider", "定位到上方已配站点"),
+                            p.name
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.locate_configured_provider(&target, cx);
+                        })),
+                    false,
+                    false,
+                    cx,
+                ));
             }
             row = row
                 .child(identity)
