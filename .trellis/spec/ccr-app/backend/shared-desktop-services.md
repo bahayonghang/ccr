@@ -201,6 +201,8 @@ GPUI/Kit value builders can reserve hundreds of KiB of debug stack per large ren
 
 ### Native observer and session operations
 
+- Agent session detail (#398): only a boolean error flag on the result itself or its own `tool_result` blocks can establish a tool error. A missing flag is unknown, not success. Keep tool text, whitespace and assistant prose separate from metadata; never pair adjacent messages, parse status from output, or expose the in-process error flag in the Tauri/TS wire shape.
+
 - Global monitoring is separate from Claude Observer. Its app-owned feed captures the main UI DB (fixture `observer.db`), never the usage archive or a fallback global pool. Connection-bound repository methods own SQL and conversion. Native strict decoding rejects malformed rows and timestamps; established Tauri tolerant decoding is preserved independently.
 - Lifecycle owners emit only fixed event labels after actual outcomes. The native memory feed is bounded to 500 entries and 512 KiB of UTF-8 payload; sanitize and bound display fields before memory/persistence, omit arbitrary metadata and correlation payloads, and cap merged visible output independently. Failed persistence retains memory events and explicit error state. Opening monitoring does not create/migrate storage.
 - Monitoring shows tracked tasks, actual optional current-process RSS, a bounded successful Usage-page report-read p95 with retained sample count, and retained SSH session authority0/1. Other latency cohorts remain unavailable. Refresh is explicit, late generations are rejected, and suspend drops the subscription with no hidden timer. Tests use captured main/archive fixtures, malformed storage rows/time, secret redaction, bounds and actual view transitions.

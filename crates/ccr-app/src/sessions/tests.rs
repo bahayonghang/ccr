@@ -16,6 +16,8 @@ mod history;
 mod index_outcome;
 #[path = "keyset_tests.rs"]
 mod keyset;
+#[path = "tool_result_tests.rs"]
+mod tool_result;
 
 fn pool(root: &Path) -> DbPool {
     let pool = create_pool(&root.join("archive.db"), None).unwrap();

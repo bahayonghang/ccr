@@ -161,6 +161,9 @@ pub struct AgentSessionMessage {
     pub timestamp: Option<DateTime<Utc>>,
     pub content: String,
     pub tool_name: Option<String>,
+    /// Explicit error flag on this result, never inferred from text or another event.
+    #[serde(skip)]
+    pub tool_error: Option<bool>,
     pub clipped: bool,
 }
 
@@ -1506,7 +1509,10 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
     if !matches!(role.as_str(), "user" | "assistant" | "tool") {
         return None;
     }
+    let result = (role == "tool").then_some(nested);
+    let tool_error = result.and_then(result_error);
     let tool_name = string_at(value, &["tool_name"])
+        .or_else(|| result.and_then(|record| string_at(record, &["toolName"])))
         .or_else(|| string_at(nested, &["name"]))
         .or_else(|| nested.get("content").and_then(first_tool_name));
     let content_value = nested
@@ -1515,7 +1521,12 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         .or_else(|| payload.get("content"))
         .or_else(|| payload.get("text"))
         .or_else(|| value.get("prompt"));
-    let content = content_value.and_then(extract_text).unwrap_or_else(|| {
+    let extract = if result.is_some() {
+        result_text
+    } else {
+        extract_text
+    };
+    let content = content_value.and_then(extract).unwrap_or_else(|| {
         tool_name
             .clone()
             .map(|name| format!("Tool: {name}"))
@@ -1541,6 +1552,7 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         timestamp,
         content,
         tool_name,
+        tool_error,
         clipped,
     })
 }
@@ -1562,22 +1574,55 @@ fn first_tool_name(value: &Value) -> Option<String> {
     })
 }
 
+// 只接受当前结果的布尔标记。一个消息含多段结果时，有一段报错就保留警告。
+fn result_error(record: &Value) -> Option<bool> {
+    let flag = |item: &Value| {
+        item.get("isError")
+            .or_else(|| item.get("is_error"))
+            .and_then(Value::as_bool)
+    };
+    record
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"))
+        .filter_map(flag)
+        .chain(flag(record))
+        .max()
+}
+
+fn result_text(value: &Value) -> Option<String> {
+    let Some(items) = value.as_array() else {
+        return extract_text(value);
+    };
+    // Claude 将结果放在用户消息中的 tool_result.content；不读调用输入或其他字段。
+    join_text(items, |item| {
+        if item.get("type").and_then(Value::as_str) == Some("tool_result") {
+            item.get("content")
+                .and_then(extract_text)
+                .or_else(|| text_part(item))
+        } else {
+            text_part(item)
+        }
+    })
+}
+
+fn text_part(item: &Value) -> Option<String> {
+    item.as_str()
+        .or_else(|| item.get("text")?.as_str())
+        .map(str::to_owned)
+}
+
+fn join_text(items: &[Value], part: impl Fn(&Value) -> Option<String>) -> Option<String> {
+    let parts: Vec<_> = items.iter().filter_map(part).collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 fn extract_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
-        Value::Array(items) => {
-            let parts: Vec<String> = items
-                .iter()
-                .filter_map(|item| {
-                    item.as_str().map(ToString::to_string).or_else(|| {
-                        item.get("text")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string)
-                    })
-                })
-                .collect();
-            (!parts.is_empty()).then(|| parts.join("\n"))
-        }
+        Value::Array(items) => join_text(items, text_part),
         Value::Object(map) => map
             .get("text")
             .and_then(Value::as_str)
@@ -1699,6 +1744,7 @@ fn kimi_message(
         timestamp,
         content,
         tool_name,
+        tool_error: None,
         clipped,
     })
 }
@@ -1790,6 +1836,7 @@ fn read_opencode_message_page(
             timestamp,
             content,
             tool_name,
+            tool_error: None,
             clipped,
         }))
     })?;
@@ -1874,6 +1921,7 @@ fn read_opencode_sqlite_message_window(
             timestamp: parse_unix_timestamp(created),
             content,
             tool_name,
+            tool_error: None,
             clipped,
         }) {
             break;
@@ -1989,6 +2037,7 @@ fn read_antigravity_message_page(
                     .map(DateTime::<Utc>::from),
                 content,
                 tool_name: None,
+                tool_error: None,
                 clipped,
             }))
         })?;
@@ -2059,6 +2108,7 @@ fn read_generic_message_table_window(path: &Path, window: &mut BoundedMessageWin
             timestamp: None,
             content,
             tool_name: None,
+            tool_error: None,
             clipped,
         }) {
             break;
@@ -2164,6 +2214,7 @@ fn read_opencode_messages(source: &AgentSessionSourceRef) -> Result<Vec<AgentSes
             timestamp,
             content,
             tool_name,
+            tool_error: None,
             clipped,
         });
     }
@@ -2222,6 +2273,7 @@ fn read_opencode_sqlite_messages(path: &Path, member: &str) -> Result<Vec<AgentS
             timestamp: parse_unix_timestamp(created),
             content,
             tool_name,
+            tool_error: None,
             clipped,
         });
     }
@@ -2294,6 +2346,7 @@ fn read_antigravity_messages(source: &AgentSessionSourceRef) -> Result<Vec<Agent
                         .map(DateTime::<Utc>::from),
                     content,
                     tool_name: None,
+                    tool_error: None,
                     clipped,
                 });
             }
@@ -2358,6 +2411,7 @@ fn read_generic_message_table(path: &Path) -> Result<Vec<AgentSessionMessage>> {
                 timestamp: None,
                 content,
                 tool_name: None,
+                tool_error: None,
                 clipped,
             }
         })
