@@ -975,6 +975,33 @@ pub fn get_agent_session_archive_page(
     conn: &Connection,
     query: &AgentSessionArchiveQuery,
 ) -> Result<Vec<AgentSessionArchiveRow>, rusqlite::Error> {
+    archive_page(conn, query, "title")
+}
+
+/// Apply the provider's title policy to search and results before pagination.
+pub fn get_agent_session_archive_page_with_title(
+    conn: &Connection,
+    query: &AgentSessionArchiveQuery,
+    project: fn(&str, Option<&str>) -> String,
+) -> Result<Vec<AgentSessionArchiveRow>, rusqlite::Error> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DIRECTONLY
+        | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("ccr_session_title", 2, flags, move |ctx| {
+        Ok(project(
+            ctx.get_raw(0).as_str()?,
+            ctx.get_raw(1).as_str_or_null()?,
+        ))
+    })?;
+    archive_page(conn, query, "ccr_session_title(archive_id, title)")
+}
+
+fn archive_page(
+    conn: &Connection,
+    query: &AgentSessionArchiveQuery,
+    title_sql: &'static str,
+) -> Result<Vec<AgentSessionArchiveRow>, rusqlite::Error> {
     let mut clauses = Vec::<String>::new();
     let mut values = Vec::<Box<dyn rusqlite::types::ToSql>>::new();
     if !query.platforms.is_empty() {
@@ -989,10 +1016,9 @@ pub fn get_agent_session_archive_page(
         }
     }
     if let Some(search) = query.query.as_deref() {
-        clauses.push(
-            "(session_id LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR cwd LIKE ? ESCAPE '\\')"
-                .into(),
-        );
+        clauses.push(format!(
+            "(session_id LIKE ? ESCAPE '\\' OR {title_sql} LIKE ? ESCAPE '\\' OR cwd LIKE ? ESCAPE '\\')"
+        ));
         let escaped = search
             .replace('\\', "\\\\")
             .replace('%', "\\%")
@@ -1041,7 +1067,7 @@ pub fn get_agent_session_archive_page(
     };
     values.push(Box::new(query.limit.clamp(1, 200) as i64));
     let sql = format!(
-        "SELECT archive_id, session_id, platform, source_variant, title, cwd,
+        "SELECT archive_id, session_id, platform, source_variant, {title_sql}, cwd,
                 message_count, user_message_count, assistant_message_count,
                 tool_use_count, created_at, updated_at, source_state, source_fidelity
          FROM usage_session_archive{where_sql}
@@ -1134,18 +1160,18 @@ pub fn get_agent_session_refresh_rows(
     rows.collect()
 }
 
-/// Replace a legacy title only while the same live source and title are still current.
+/// Compare the complete stored hash (including projection versions) and live title.
 pub fn upgrade_agent_session_title(
     conn: &Connection,
     archive_id: &str,
-    fingerprint: &str,
+    stored_hash: &str,
     previous: Option<&str>,
     title: &str,
 ) -> Result<usize, rusqlite::Error> {
     conn.execute(
         "UPDATE usage_session_archive SET title = ?1
          WHERE archive_id = ?2 AND source_stat_hash = ?3 AND title IS ?4 AND source_state = 'live'",
-        params![title, archive_id, fingerprint, previous],
+        params![title, archive_id, stored_hash, previous],
     )
 }
 

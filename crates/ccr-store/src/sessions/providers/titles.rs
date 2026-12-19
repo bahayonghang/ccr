@@ -49,6 +49,14 @@ pub fn session_title_line(mut content: &str) -> Option<&str> {
     }
 }
 
+/// Project the same searchable title for cached and newly indexed sessions.
+pub fn archive_title(archive_id: &str, title: Option<&str>) -> String {
+    title
+        .and_then(session_title_line)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("#{}", &blake3::hash(archive_id.as_bytes()).to_hex()[..10]))
+}
+
 pub(super) fn request(content: &str) -> Option<String> {
     session_title_line(content).map(|line| line.chars().take(120).collect())
 }
@@ -68,6 +76,22 @@ pub(super) fn codex_request(value: &Value) -> Option<String> {
 
 pub(super) fn explicit(content: &str) -> Option<String> {
     session_title_line(content).map(str::to_owned)
+}
+
+// 旧记录可能把会话标题附在消息上。优先使用独立元数据，不把工具输出标题当成改名。
+pub(super) fn legacy_message_title(value: &Value) -> Option<String> {
+    if let Some(title) = value["session"]["title"].as_str().and_then(explicit) {
+        return Some(title);
+    }
+    let title = value.get("title")?.as_str()?;
+    if value["type"] == "user"
+        || value["role"] == "user"
+        || value["message"]["role"] == "user"
+        || value["payload"]["role"] == "user"
+    {
+        return explicit(title);
+    }
+    None
 }
 
 pub(super) fn metadata(value: &Value) -> Option<String> {

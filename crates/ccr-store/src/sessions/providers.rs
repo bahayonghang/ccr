@@ -712,8 +712,7 @@ impl AgentSessionProviderRegistry {
             native_session_id: id,
             agent: source.agent,
             variant: source.variant.clone(),
-            // 回退与正常标题一同入索引，不将文件名或路径用作展示标题。
-            title: title.or_else(|| Some(format!("#{}", &native_source_key(source)[..10]))),
+            title,
             cwd: cwd
                 .or_else(|| source.project_hint.clone())
                 .unwrap_or_default(),
@@ -2357,7 +2356,7 @@ fn collect_messages_recursive(
 }
 
 mod titles;
-pub use titles::session_title_line;
+pub use titles::{archive_title, session_title_line};
 
 fn summary_metadata(
     source: &AgentSessionSourceRef,
@@ -2419,13 +2418,18 @@ fn summary_metadata(
             } else {
                 Vec::new()
             };
-            let title = values.iter().rev().find_map(titles::metadata).or_else(|| {
-                if source.agent == AgentSessionAgentId::Codex {
-                    values.iter().find_map(titles::codex_request)
-                } else {
-                    first_user()
-                }
-            });
+            let title = values
+                .iter()
+                .rev()
+                .find_map(titles::metadata)
+                .or_else(|| values.iter().find_map(titles::legacy_message_title))
+                .or_else(|| {
+                    if source.agent == AgentSessionAgentId::Codex {
+                        values.iter().find_map(titles::codex_request)
+                    } else {
+                        first_user()
+                    }
+                });
             let cwd = values.iter().find_map(|value| {
                 string_at(value, &["cwd"]).or_else(|| string_at(value, &["session", "cwd"]))
             });

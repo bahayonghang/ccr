@@ -9,6 +9,7 @@ use ccr_db::database::{
 use ccr_store::sessions::{
     AgentSessionAgentId, AgentSessionFidelity, AgentSessionProviderRegistry,
     AgentSessionSourceKind, AgentSessionSourceRef,
+    providers::{archive_title, session_title_line},
 };
 use chrono::Utc;
 use std::{
@@ -68,10 +69,7 @@ pub fn refresh_archive_with_registry(
         .into_iter()
         .map(|(row, title)| {
             if row.source_state == UsageSourceState::Live
-                && title
-                    .as_deref()
-                    .and_then(ccr_store::sessions::providers::session_title_line)
-                    .is_none()
+                && title.as_deref().and_then(session_title_line).is_none()
             {
                 legacy_titles.insert(row.archive_id.clone(), title);
             }
@@ -218,21 +216,21 @@ pub fn refresh_archive_with_registry(
                     source.physical_path.to_string_lossy().to_string(),
                     source.member_id.clone().unwrap_or_default(),
                 );
-                if let Some(row) = archive_map.get(&identity).filter(|row| {
-                    row.source_state == UsageSourceState::Live
-                        && row.source_stat_hash.as_deref() == Some(fingerprint.as_str())
-                }) {
+                // 来源只比原始指纹；标题 CAS 必须保留读取时的全部投影版本。
+                if let Some(row) = archive_map.get(&identity)
+                    && row.source_state == UsageSourceState::Live
+                    && let Some(stored) = row.source_stat_hash.as_deref()
+                    && stored.split(':').next() == Some(fingerprint.as_str())
+                {
                     if let Some(previous) = legacy_titles.get(&row.archive_id) {
                         counters.parsed += 1;
-                        match registry
-                            .parse_summary(source)
-                            .ok()
-                            .and_then(|summary| summary.title)
-                        {
-                            Some(title) => {
-                                pending_titles.push((&row.archive_id, fingerprint, previous, title))
+                        match registry.parse_summary(source) {
+                            Ok(summary) => {
+                                let title =
+                                    archive_title(&row.archive_id, summary.title.as_deref());
+                                pending_titles.push((&row.archive_id, stored, previous, title));
                             }
-                            None => counters.errors += 1,
+                            Err(_) => counters.errors += 1,
                         }
                     } else {
                         counters.unchanged += 1;
@@ -285,11 +283,11 @@ pub fn refresh_archive_with_registry(
     let tx = conn
         .unchecked_transaction()
         .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
-    for (archive_id, fingerprint, previous, title) in pending_titles {
+    for (archive_id, stored, previous, title) in pending_titles {
         usage_repo::upgrade_agent_session_title(
             &tx,
             archive_id,
-            &fingerprint,
+            stored,
             previous.as_deref(),
             &title,
         )
@@ -328,19 +326,20 @@ fn summary_to_archive(
     existing: Option<&AgentSessionArchiveSource>,
 ) -> Result<UsageSessionArchiveEntry, String> {
     let metadata = summary.source.physical_path.metadata().ok();
+    let archive_id = existing
+        .map(|row| row.archive_id.clone())
+        .unwrap_or_else(|| {
+            usage_repo::agent_session_archive_id(
+                summary.agent.as_str(),
+                &summary.source.physical_path.to_string_lossy(),
+                summary.source.member_id.as_deref().unwrap_or_default(),
+            )
+        });
     Ok(UsageSessionArchiveEntry {
-        archive_id: existing
-            .map(|row| row.archive_id.clone())
-            .unwrap_or_else(|| {
-                usage_repo::agent_session_archive_id(
-                    summary.agent.as_str(),
-                    &summary.source.physical_path.to_string_lossy(),
-                    summary.source.member_id.as_deref().unwrap_or_default(),
-                )
-            }),
+        title: Some(archive_title(&archive_id, summary.title.as_deref())),
+        archive_id,
         session_id: summary.native_session_id,
         platform: summary.agent.as_str().to_string(),
-        title: summary.title,
         cwd: summary.cwd,
         file_path: summary.source.physical_path.to_string_lossy().to_string(),
         file_hash: Some(fingerprint.clone()),

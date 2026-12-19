@@ -84,6 +84,46 @@ fn explicit_session_titles_beat_prompts_but_empty_or_injected_metadata_does_not(
 }
 
 #[test]
+fn legacy_session_titles_on_message_records_survive_reindexing() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    let records = [
+        ("root", json!({"role":"user", "title":"旧版命名"})),
+        (
+            "nested",
+            json!({"type":"response_item", "session":{"title":"会话命名"}}),
+        ),
+    ];
+    for (name, header) in &records {
+        codex_with_header(home.path(), name, &format!("{header}\n"), &["原请求"]);
+    }
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    for (name, header) in records {
+        codex_with_header(
+            home.path(),
+            name,
+            &format!("{header}\n"),
+            &["原请求", "新增回复"],
+        );
+    }
+    let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(report.total.upserted, 2);
+    let page = list_sessions(
+        &pool,
+        SessionListRequest {
+            query: Some("命名".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(page.items.len(), 2);
+    for (id, title) in [("root", "旧版命名"), ("nested", "会话命名")] {
+        let row = page.items.iter().find(|row| row.session_id == id).unwrap();
+        assert_eq!(row.title.as_deref(), Some(title));
+    }
+}
+
+#[test]
 fn template_only_and_untitled_sessions_have_distinct_searchable_fallbacks() {
     let home = tempfile::tempdir().unwrap();
     let (pool, registry) = archive(home.path());
@@ -124,6 +164,43 @@ fn template_only_and_untitled_sessions_have_distinct_searchable_fallbacks() {
             .unchanged,
         2
     );
+}
+
+#[test]
+fn legacy_fallbacks_are_searchable_before_refresh_even_for_missing_sources() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    codex(home.path(), "empty", &[]);
+    codex(home.path(), "startup", &["# AGENTS.md instructions"]);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let indexed = list_sessions(&pool, SessionListRequest::default()).unwrap();
+    pool.get()
+        .unwrap()
+        .execute_batch(
+            "UPDATE usage_session_archive SET title = NULL WHERE session_id = 'empty';
+             UPDATE usage_session_archive SET title = '# AGENTS.md instructions for /setup-only',
+             source_state = 'missing' WHERE session_id = 'startup';",
+        )
+        .unwrap();
+    let search = |query| {
+        list_sessions(
+            &pool,
+            SessionListRequest {
+                query: Some(query),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .items
+    };
+    for row in indexed.items {
+        let title = row.title.unwrap();
+        let by_id = search(row.session_id);
+        assert_eq!(by_id[0].title.as_ref(), Some(&title));
+        assert_eq!(search(title)[0].archive_id, row.archive_id);
+    }
+    assert!(search("setup-only".into()).is_empty());
 }
 
 #[test]
@@ -186,6 +263,42 @@ fn mixed_startup_blocks_leave_the_actual_request_and_bound_unicode_titles() {
         let row = rows.iter().find(|r| r.session_id == id).unwrap();
         assert_eq!(row.title.as_ref(), Some(&title));
     }
+}
+
+#[test]
+fn versioned_legacy_titles_upgrade_once_without_replacing_the_archive_row() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    for name in ["activity", "display", "both"] {
+        codex(home.path(), name, &["核对版本"]);
+    }
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    // 只改隔离归档，模拟同一份原件上的不同投影版本。
+    pool.get()
+        .unwrap()
+        .execute_batch(
+            "UPDATE usage_session_archive SET title = '# AGENTS.md instructions',
+             source_stat_hash = file_hash || CASE session_id
+             WHEN 'activity' THEN ':activity-v2'
+             WHEN 'display' THEN ':display-v1'
+             ELSE ':activity-v2:display-v1' END;",
+        )
+        .unwrap();
+    let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(report.total.parsed, 3);
+    assert_eq!(report.total.upserted, 0);
+    let hits = list_sessions(
+        &pool,
+        SessionListRequest {
+            query: Some("核对版本".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(hits.items.len(), 3);
+    let steady = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(steady.total.parsed, 0);
+    assert_eq!(steady.total.unchanged, 3);
 }
 
 #[test]
