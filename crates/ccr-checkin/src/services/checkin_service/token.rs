@@ -8,6 +8,7 @@ use serde_json::Value;
 pub(super) enum ExecutionAuth {
     Cookies(CookieCredentials),
     Token(Box<Session>),
+    Sub2Api(Box<super::super::sub2api::Sub2ApiSession>),
 }
 
 pub(super) enum Probe {
@@ -20,6 +21,7 @@ impl ExecutionAuth {
         match self {
             Self::Cookies(c) => c.has_api_user(),
             Self::Token(_) => true,
+            Self::Sub2Api(session) => session.has_api_user(),
         }
     }
 
@@ -36,6 +38,7 @@ impl ExecutionAuth {
                 .fetch_user_info_probe(site, c, follow_up)
                 .await
                 .map(Probe::Read),
+            Self::Sub2Api(session) => session.probe(follow_up).await.map(Some).map(Probe::Read),
             Self::Token(session) => {
                 let profile = session
                     .request(Route::Profile, !follow_up, || Ok(()))
@@ -81,6 +84,17 @@ impl CheckinService {
             self.token_session(account, site)
                 .map(Box::new)
                 .map(ExecutionAuth::Token)
+        } else if super::super::sub2api::is_sub2api_provider(site) {
+            let credentials = credentials_for(&self.checkin_dir, account)?;
+            let challenge = self.challenge_cookie_header(site)?;
+            super::super::sub2api::Sub2ApiSession::from_credentials(
+                site,
+                &credentials,
+                challenge,
+                self.proxy_url.as_deref(),
+            )
+            .map(Box::new)
+            .map(ExecutionAuth::Sub2Api)
         } else {
             credentials_for(&self.checkin_dir, account).map(ExecutionAuth::Cookies)
         }

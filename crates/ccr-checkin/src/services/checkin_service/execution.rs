@@ -466,6 +466,7 @@ impl CheckinService {
                 .await
             }
             token::ExecutionAuth::Token(session) => session.submit(date, before_post).await,
+            token::ExecutionAuth::Sub2Api(session) => session.submit(site_user, before_post).await,
         };
         if let Some(reason) = stopped {
             return Ok(receipt(CheckinRecord::skipped(

@@ -384,11 +384,16 @@ fn is_sub2api_public_settings(json: &serde_json::Value) -> bool {
     };
     let has_marker = [
         "site_name",
+        "site_subtitle",
         "registration_enabled",
         "turnstile_enabled",
         "default_currency",
         "contact_info",
         "api_base_url",
+        "linuxdo_oauth_enabled",
+        "oidc_oauth_enabled",
+        "balance_low_notify_enabled",
+        "checkin_enabled",
     ]
     .iter()
     .any(|k| obj.contains_key(*k));
@@ -408,6 +413,20 @@ fn is_sub2api_unauthorized(status: StatusCode, json: &serde_json::Value) -> bool
         return false;
     }
     let code_401 = json.get("code").and_then(serde_json::Value::as_i64) == Some(401);
+    let code_str = json
+        .get("code")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|code| {
+            matches!(
+                code.trim().to_ascii_uppercase().as_str(),
+                "UNAUTHORIZED"
+                    | "INVALID_AUTH_HEADER"
+                    | "EMPTY_TOKEN"
+                    | "TOKEN_EXPIRED"
+                    | "INVALID_TOKEN"
+                    | "TOKEN_REVOKED"
+            )
+        });
     let text = json
         .get("message")
         .or_else(|| json.get("detail"))
@@ -415,27 +434,47 @@ fn is_sub2api_unauthorized(status: StatusCode, json: &serde_json::Value) -> bool
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .to_ascii_lowercase();
-    code_401 || text.contains("unauthorized") || text.contains("missing authorization")
+    code_401 || code_str || text.contains("unauthorized") || text.contains("missing authorization")
 }
 
-fn sub2api_report(target: String, confidence: ProbeConfidence) -> ProtocolProbeReport {
+fn sub2api_report(
+    target: String,
+    confidence: ProbeConfidence,
+    settings: Option<&serde_json::Value>,
+) -> ProtocolProbeReport {
+    let data = settings.map(|json| json.get("data").unwrap_or(json));
+    let checkin_enabled = data
+        .and_then(|d| d.get("checkin_enabled"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let checkin_path = checkin_enabled
+        .then(|| data.and_then(|d| safe_path_field(&d["checkin_path"])))
+        .flatten();
+    let checkin_status_path = checkin_enabled
+        .then(|| data.and_then(|d| safe_path_field(&d["checkin_status_path"])))
+        .flatten();
+    let reason = if checkin_enabled {
+        "识别为 Sub2API 站点（需 Bearer JWT 访问令牌，已开启签到）"
+    } else {
+        "识别为 Sub2API 站点（需 Bearer JWT 访问令牌，无公开签到声明）"
+    };
     ProtocolProbeReport {
         target_origin: target,
         panel: DetectedPanel::Sub2Api,
         dialect: Some(crate::builtin_providers::SUB2API.to_owned()),
         login_path: Some("/login".to_owned()),
         status_path: Some("/api/v1/settings/public".to_owned()),
-        checkin_path: None,
-        checkin_status_path: None,
+        checkin_path,
+        checkin_status_path,
         balance_path: Some("/api/v1/auth/me".to_owned()),
         user_info_path: Some("/api/v1/auth/me".to_owned()),
         auth_header: None,
-        supports_checkin: Some(false),
+        supports_checkin: Some(checkin_enabled),
         quota_per_unit: None,
         confidence,
         source: ProbeSource::AutoProbed,
         failure: None,
-        reason: Some("识别为 Sub2API 站点（无每日签到接口）".into()),
+        reason: Some(reason.into()),
     }
 }
 
@@ -475,7 +514,7 @@ pub async fn probe_site_protocol_with_client(
         FetchOutcome::Reply { status, body, .. } if status.is_success() => {
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
                 if is_sub2api_public_settings(&json) {
-                    return sub2api_report(target, ProbeConfidence::High);
+                    return sub2api_report(target, ProbeConfidence::High, Some(&json));
                 }
             } else {
                 saw_invalid_json = true;
@@ -491,7 +530,7 @@ pub async fn probe_site_protocol_with_client(
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body)
                 && is_sub2api_unauthorized(status, &json)
             {
-                return sub2api_report(target, ProbeConfidence::Medium);
+                return sub2api_report(target, ProbeConfidence::Medium, None);
             }
         }
     }
@@ -971,6 +1010,57 @@ mod tests {
         server.abort();
         assert_eq!(report.panel, DetectedPanel::Sub2Api);
         assert_eq!(report.confidence, ProbeConfidence::Medium);
+    }
+
+    #[tokio::test]
+    async fn sub2api_unauthorized_string_code_distinguishes_from_new_api_and_reads_checkin_flag() {
+        // 标准 Sub2API 401 字符串错误码（message 不含 unauthorized）
+        let sub2_code = StubServer::start().await;
+        let url = sub2_code.base_url.clone();
+        let server = tokio::spawn(sub2_code.serve_map(vec![(
+            "/api/v1/auth/me",
+            "401 Unauthorized",
+            "application/json",
+            r#"{"code":"UNAUTHORIZED","message":"Authentication required"}"#,
+        )]));
+        let report = probe_site_protocol_with_options(&url, &loopback_opts()).await;
+        server.abort();
+        assert_eq!(report.panel, DetectedPanel::Sub2Api);
+        assert_eq!(report.dialect.as_deref(), Some("sub2api"));
+        assert_eq!(report.confidence, ProbeConfidence::Medium);
+
+        // New API / Veloera 风格 401（success: false）绝不能误判为 Sub2API
+        let newapi_401 = StubServer::start().await;
+        let url = newapi_401.base_url.clone();
+        let server = tokio::spawn(newapi_401.serve_map(vec![(
+            "/api/v1/auth/me",
+            "401 Unauthorized",
+            "application/json",
+            r#"{"success":false,"message":"Unauthorized"}"#,
+        )]));
+        let report = probe_site_protocol_with_options(&url, &loopback_opts()).await;
+        server.abort();
+        assert_eq!(report.panel, DetectedPanel::Unknown);
+        assert_eq!(report.dialect, None);
+
+        // 公开设置显式声明 checkin_enabled: true 时回报支持签到
+        let sub2_checkin = StubServer::start().await;
+        let url = sub2_checkin.base_url.clone();
+        let server = tokio::spawn(sub2_checkin.serve_map(vec![(
+            "/api/v1/settings/public",
+            "200 OK",
+            "application/json",
+            r#"{"code":0,"data":{"site_name":"Demo Sub2 Pro","checkin_enabled":true,"checkin_path":"/api/v1/redeem/checkin"}}"#,
+        )]));
+        let report = probe_site_protocol_with_options(&url, &loopback_opts()).await;
+        server.abort();
+        assert_eq!(report.panel, DetectedPanel::Sub2Api);
+        assert_eq!(report.dialect.as_deref(), Some("sub2api"));
+        assert_eq!(report.supports_checkin, Some(true));
+        assert_eq!(
+            report.checkin_path.as_deref(),
+            Some("/api/v1/redeem/checkin")
+        );
     }
 
     #[tokio::test]

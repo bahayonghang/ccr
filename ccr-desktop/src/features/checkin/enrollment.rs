@@ -54,6 +54,44 @@ pub(super) fn auth_step(target: &EnrollmentTarget) -> Step {
     }
 }
 
+/// 判断目录或地址是否属于 Sub2API 协议方言（不修改 `EnrollmentTarget` 既有签名）。
+pub(super) fn is_sub2api_target(
+    data: Option<&crate::runtime::checkin::CheckinData>,
+    target: &EnrollmentTarget,
+) -> bool {
+    if let Some(row) = data.and_then(|d| d.providers.iter().find(|p| p.id == target.id))
+        && let Some(builtin_id) = row.builtin_id.as_deref()
+    {
+        return ccr_checkin::builtin_providers::get_catalog_entry_by_id(builtin_id)
+            .and_then(|entry| entry.checkin.as_ref())
+            .and_then(|checkin| checkin.dialect.as_deref())
+            == Some(ccr_checkin::builtin_providers::SUB2API);
+    }
+    let Some(origin) = target.origin.as_deref() else {
+        return false;
+    };
+    let normalized = origin.trim_end_matches('/');
+    ccr_checkin::builtin_providers::get_builtin_providers()
+        .into_iter()
+        .any(|bp| {
+            bp.dialect.as_deref() == Some(ccr_checkin::builtin_providers::SUB2API)
+                && bp
+                    .base_url
+                    .trim_end_matches('/')
+                    .eq_ignore_ascii_case(normalized)
+        })
+}
+
+/// 判断自定义路径组合是否属于 Sub2API（如 `/api/v1/auth/me`、`/api/v1/redeem/checkin`）。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn is_sub2api_paths(
+    checkin_path: &str,
+    balance_path: &str,
+    user_info_path: &str,
+) -> bool {
+    ccr_checkin::sub2api::is_sub2api_route_hint(user_info_path, balance_path, checkin_path)
+}
+
 pub(super) struct Receipt {
     identity: AccountIdentity,
     verified: bool,
@@ -503,15 +541,16 @@ impl CheckinView {
         // 避免整条弹窗渲染链叠加数百 KB 栈帧撑爆 Windows 主线程栈。
         let mut parts = StepParts::default();
         let token = self.editor.as_ref().is_some_and(|e| e.token);
+        let sub2api = is_sub2api_target(self.data(), target);
         // 令牌说明只跟随已选的令牌方式出现，未选择前不提前警告。
         if token && !matches!(step, Step::Site | Step::Method) {
-            parts.body.push(token_notice(target, cx));
+            parts.body.push(token_notice(target, sub2api, cx));
         }
         match step {
             Step::Site => self.enroll_site_step(target, &mut parts, cx),
             Step::Method => self.enroll_method_step(target, locked, &mut parts, cx),
             Step::Credentials | Step::Failed(_) => {
-                self.enroll_credentials_step(target, step, token, locked, &mut parts, cx)
+                self.enroll_credentials_step(target, step, token, sub2api, locked, &mut parts, cx)
             }
             Step::Testing { .. } => parts.body.push(feedback(
                 "enroll-testing",
@@ -519,7 +558,7 @@ impl CheckinView {
                 true,
             )),
             Step::Review(review) | Step::Saving(review) => {
-                self.enroll_review_step(step, review, token, locked, &mut parts, cx)
+                self.enroll_review_step(step, review, token, sub2api, locked, &mut parts, cx)
             }
         }
         // 选择类步骤把焦点交给正文首个选项，其余步骤交给页脚首个主操作，而非「上一步」。
@@ -706,19 +745,22 @@ impl CheckinView {
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn enroll_credentials_step(
         &self,
         target: &EnrollmentTarget,
         step: &Step,
         token: bool,
+        sub2api: bool,
         locked: bool,
         parts: &mut StepParts,
         cx: &mut Context<Self>,
     ) {
         if let Step::Failed(error) = step {
-            parts
-                .body
-                .push(warning("enroll-failed", failure_message(*error, token, cx)));
+            parts.body.push(warning(
+                "enroll-failed",
+                failure_message(*error, token, sub2api, cx),
+            ));
             if *error == OperationError::Challenge {
                 let site = target.clone();
                 parts.actions.push(
@@ -737,13 +779,16 @@ impl CheckinView {
             }
         }
         if token {
-            parts.body.push(self.enroll_token_guide(target, locked, cx));
+            parts
+                .body
+                .push(self.enroll_token_guide(target, sub2api, locked, cx));
         } else {
             parts
                 .body
-                .push(self.enroll_browser_guide(target, locked, cx));
+                .push(self.enroll_browser_guide(target, sub2api, locked, cx));
         }
         let refresh = !token
+            && !sub2api
             && self
                 .editor
                 .as_ref()
@@ -798,6 +843,7 @@ impl CheckinView {
     fn enroll_browser_guide(
         &self,
         target: &EnrollmentTarget,
+        sub2api: bool,
         locked: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
@@ -817,7 +863,16 @@ impl CheckinView {
         });
         let layers = theme::layers(cx);
         let open_target = target.clone();
-        // 两行结构：说明独占整行并可换行；OAuth 标签与按钮另起一行，按钮不再压住文字。
+        let guide_text = if sub2api {
+            super::credentials::sub2api_guide_copy(cx)
+        } else {
+            text(
+                cx,
+                "Sign in with your browser (site OAuth works too), then paste the Cookie string or JSON above. CCR never reads browser cookies.",
+                "在浏览器中登录（可用站点自带 OAuth），再把 Cookie 串或 JSON 粘贴到上方。CCR 不会读取浏览器 Cookie。",
+            )
+        };
+        // 两行结构：说明独占整行并可换行；协议/OAuth 标签与按钮另起一行，按钮不再压住文字。
         div()
             .id("enroll-browser-guide")
             .test_support()
@@ -836,15 +891,13 @@ impl CheckinView {
                 div()
                     .id("enroll-browser-guide-text")
                     .test_support()
+                    .role(gpui_kit::Role::Label)
+                    .aria_label(guide_text)
                     .w_full()
                     .min_w_0()
                     .text_size(theme::text_size(theme::META_SIZE))
                     .text_color(cx.theme().muted_foreground)
-                    .child(text(
-                        cx,
-                        "Sign in with your browser (site OAuth works too), then paste the Cookie string or JSON above. CCR never reads browser cookies.",
-                        "在浏览器中登录（可用站点自带 OAuth），再把 Cookie 串或 JSON 粘贴到上方。CCR 不会读取浏览器 Cookie。",
-                    )),
+                    .child(guide_text),
             )
             .child(
                 div()
@@ -861,6 +914,17 @@ impl CheckinView {
                             .flex_wrap()
                             .items_center()
                             .gap(px(4.))
+                            .when(sub2api, |d| {
+                                d.child(
+                                    badge::tag(
+                                        "enroll-sub2api-badge",
+                                        text(cx, "Sub2API · Bearer JWT", "Sub2API · Bearer JWT"),
+                                        Tone::Info,
+                                        cx,
+                                    )
+                                    .test_support(),
+                                )
+                            })
                             .when(has_github, |d| {
                                 d.child(badge::tag(
                                     "enroll-oauth-github",
@@ -878,16 +942,18 @@ impl CheckinView {
                                 ))
                             }),
                     )
-                    .child(div().flex_none().child(surface::outlined_button(
-                        Button::new("enroll-open-site")
-                            .label(text(cx, "Open login page", "打开登录页"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_site_in_browser(open_target.clone(), cx);
-                            })),
-                        locked || !target.available() || !target.enabled,
-                        false,
-                        cx,
-                    ))),
+                    .child(
+                        div().flex_none().child(surface::outlined_button(
+                            Button::new("enroll-open-site")
+                                .label(text(cx, "Open login page", "打开登录页"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_site_in_browser(open_target.clone(), cx);
+                                })),
+                            locked || !target.available() || !target.enabled,
+                            false,
+                            cx,
+                        )),
+                    ),
             )
             .into_any_element()
     }
@@ -896,12 +962,22 @@ impl CheckinView {
     fn enroll_token_guide(
         &self,
         target: &EnrollmentTarget,
+        sub2api: bool,
         locked: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let layers = theme::layers(cx);
         let open_target = target.clone();
-        // 与 Cookie 引导一致的两行结构：scope 说明独占整行，打开站点按钮单独一行靠右。
+        let guide_text = if sub2api {
+            super::credentials::sub2api_guide_copy(cx)
+        } else {
+            text(
+                cx,
+                "Create a personal access token in your account settings with profile:read, wallet:read and wallet:write scopes, then paste it above.",
+                "在站点个人设置中创建用户访问令牌，勾选 profile:read、wallet:read 与 wallet:write 权限后粘贴到上方。",
+            )
+        };
+        // 与 Cookie 引导一致的两行结构：说明独占整行，打开站点按钮单独一行靠右。
         div()
             .id("enroll-token-guide")
             .test_support()
@@ -920,22 +996,17 @@ impl CheckinView {
                 div()
                     .id("enroll-token-guide-text")
                     .test_support()
+                    .role(gpui_kit::Role::Label)
+                    .aria_label(guide_text)
                     .w_full()
                     .min_w_0()
                     .text_size(theme::text_size(theme::META_SIZE))
                     .text_color(cx.theme().muted_foreground)
-                    .child(text(
-                        cx,
-                        "Create a personal access token in your account settings with profile:read, wallet:read and wallet:write scopes, then paste it above.",
-                        "在站点个人设置中创建用户访问令牌，勾选 profile:read、wallet:read 与 wallet:write 权限后粘贴到上方。",
-                    )),
+                    .child(guide_text),
             )
             .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_end()
-                    .child(div().flex_none().child(surface::outlined_button(
+                div().w_full().flex().justify_end().child(
+                    div().flex_none().child(surface::outlined_button(
                         Button::new("enroll-open-site")
                             .label(text(cx, "Open site", "打开站点"))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -944,7 +1015,8 @@ impl CheckinView {
                         locked || !target.available() || !target.enabled,
                         false,
                         cx,
-                    ))),
+                    )),
+                ),
             )
             .into_any_element()
     }
@@ -955,6 +1027,7 @@ impl CheckinView {
         step: &Step,
         review: &Review,
         token: bool,
+        sub2api: bool,
         locked: bool,
         parts: &mut StepParts,
         cx: &mut Context<Self>,
@@ -986,7 +1059,13 @@ impl CheckinView {
                 text(cx, "Not verified.", "尚未验证。"),
             ));
         }
-        let note = if token {
+        let note = if sub2api {
+            text(
+                cx,
+                "Saving encrypts the Sub2API Bearer JWT and does not check in.",
+                "保存时将加密 Sub2API Bearer JWT，不会自动签到。",
+            )
+        } else if token {
             text(
                 cx,
                 "Saving encrypts the token. Identity alone does not confirm check-in access.",
@@ -1089,8 +1168,14 @@ struct StepParts {
 }
 
 #[inline(never)]
-fn token_notice(target: &EnrollmentTarget, cx: &App) -> gpui_kit::AnyElement {
-    if target.enabled && target.token_supported {
+fn token_notice(target: &EnrollmentTarget, sub2api: bool, cx: &App) -> gpui_kit::AnyElement {
+    if sub2api {
+        feedback(
+            "enroll-sub2api-notice",
+            super::credentials::sub2api_guide_copy(cx),
+            true,
+        )
+    } else if target.enabled && target.token_supported {
         feedback(
             "enroll-token-info",
             text(
@@ -1112,7 +1197,15 @@ fn token_notice(target: &EnrollmentTarget, cx: &App) -> gpui_kit::AnyElement {
     }
 }
 
-fn failure_message(error: OperationError, token: bool, cx: &App) -> &'static str {
+pub(super) fn failure_message(
+    error: OperationError,
+    token: bool,
+    sub2api: bool,
+    cx: &App,
+) -> &'static str {
+    if sub2api {
+        return super::credentials::sub2api_failure_copy(error, cx);
+    }
     match error {
         OperationError::Invalid if token => operations::error(cx, OperationError::TokenInvalid),
         OperationError::Invalid => text(
@@ -1153,7 +1246,11 @@ pub(super) fn step_indicator(step: &Step, target: &EnrollmentTarget, cx: &App) -
     };
     let skipped_to_cookie = !token_choice(target) && !matches!(step, Step::Site);
     let method_label = if skipped_to_cookie {
-        ("enroll-step-method", "2. Auth (Cookie)", "2. 认证（Cookie）")
+        (
+            "enroll-step-method",
+            "2. Auth (Cookie)",
+            "2. 认证（Cookie）",
+        )
     } else {
         ("enroll-step-method", "2. Auth", "2. 认证方式")
     };

@@ -82,6 +82,17 @@ impl operations::Editor {
         })
         .map_err(|_| crate::runtime::checkin::OperationError::Invalid)?;
         let trimmed = value.trim();
+        if let Some(jwt) = extract_bearer_jwt_paste(trimmed) {
+            let original_map = cookies.clone();
+            cookies
+                .as_object_mut()
+                .ok_or(crate::runtime::checkin::OperationError::Invalid)?
+                .insert("access_token".into(), serde_json::Value::String(jwt));
+            if matches!(self.kind, operations::EditorKind::Account(_)) && cookies == original_map {
+                return Ok(None);
+            }
+            return Ok(Some(cookies.to_string().into()));
+        }
         if ccr_checkin::credential_parse::looks_like_structured_credentials(trimmed) {
             let parsed = ccr_checkin::credential_parse::parse_credentials_input(trimmed, false)
                 .map_err(|_| crate::runtime::checkin::OperationError::Invalid)?;
@@ -269,6 +280,102 @@ pub(super) fn read_error_notice(error: OperationError, cx: &App) -> gpui_kit::An
     operations::warning(
         "checkin-credential-read-error",
         operations::error(cx, error),
+    )
+}
+
+/// 从用户粘贴的 `Authorization: Bearer <jwt>` 或 `Bearer <jwt>` 提取 JWT，绝不回显密文。
+pub(super) fn extract_bearer_jwt_paste(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+        return None;
+    }
+    let candidate = trimmed
+        .split_once(':')
+        .filter(|(header, _)| header.trim().eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.trim())
+        .unwrap_or(trimmed);
+    let bearer = candidate
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        .map(|_| candidate[7..].trim())?;
+    if bearer.is_empty()
+        || bearer.starts_with("nap_")
+        || !bearer.bytes().all(|b| b.is_ascii_graphic() && b != b';')
+    {
+        return None;
+    }
+    Some(bearer.to_owned())
+}
+
+/// Sub2API 站点专属中英文认证说明（明确区分 Bearer JWT 与 New API session Cookie / Api-User）。
+pub(super) fn sub2api_guide_copy(cx: &App) -> &'static str {
+    text(
+        cx,
+        "Sub2API requires a Bearer access token (JWT), not a New API session Cookie or Api-User. Sign in on the site and paste your JWT (or JSON with access_token / auth_token / token) above. If check-in is forbidden or the token expires, verify role permissions and sign in again. CCR never reads browser storage.",
+        "Sub2API 需要 Bearer 访问令牌（JWT），不是 New API 的 session Cookie / Api-User。登录站点后复制 JWT（或含 access_token / auth_token / token 的 JSON）粘贴到上方；若提示角色无权签到或令牌失效，请确认账号权限并重新登录获取 JWT。CCR 不会读取浏览器数据。",
+    )
+}
+
+/// Sub2API 专属错误说明，避免把 New API 的 Cookie / scope 文案套用到 Sub2API 站点。
+pub(super) fn sub2api_failure_copy(error: OperationError, cx: &App) -> &'static str {
+    match error {
+        OperationError::Invalid | OperationError::TokenInvalid => text(
+            cx,
+            "Enter an account name and a valid Sub2API Bearer access token (JWT), Authorization: Bearer <jwt>, or JSON containing access_token / auth_token / token. New API session Cookie and Api-User are not used.",
+            "请填写账户名称和有效的 Sub2API Bearer 访问令牌（JWT），支持裸 JWT、Authorization: Bearer <jwt> 或含 access_token / auth_token / token 的 JSON。无需填写 New API 的 session Cookie 或 Api-User。",
+        ),
+        OperationError::Credentials => text(
+            cx,
+            "Sub2API access token is invalid, expired, revoked, or the account is inactive. Sign in again and update your Bearer JWT.",
+            "Sub2API 访问令牌无效、已过期、已撤销，或账号未激活/已停用。请重新登录站点并更新 Bearer JWT。",
+        ),
+        OperationError::ProviderResponse => text(
+            cx,
+            "The Sub2API site declined this request (daily check-in may be disabled, account role forbidden, or response malformed).",
+            "Sub2API 站点拒绝了该请求（可能是签到已关闭、账号角色无权签到或响应格式异常）。",
+        ),
+        OperationError::Challenge => text(
+            cx,
+            "A WAF/Cloudflare verification challenge was detected. Complete verification in your browser and retry.",
+            "检测到 WAF/Cloudflare 验证挑战，请先在浏览器完成验证后重试。",
+        ),
+        OperationError::Temporary => text(
+            cx,
+            "The Sub2API site is rate limiting requests or temporarily unavailable. Try again later.",
+            "Sub2API 站点正在限流或暂时不可用，请稍后再试。",
+        ),
+        OperationError::Interrupted => text(
+            cx,
+            "Sub2API identity verification timed out or was interrupted. Test again.",
+            "Sub2API 身份核对超时或中断，请重新测试。",
+        ),
+        OperationError::Network => text(
+            cx,
+            "Sub2API request failed or timed out. Check the connection and retry.",
+            "Sub2API 请求失败或超时，请检查网络后重试。",
+        ),
+        value => operations::error(cx, value),
+    }
+}
+
+/// 供凭据编辑入口复用的 Sub2API 提示条。
+#[cfg_attr(not(test), allow(dead_code))]
+#[inline(never)]
+pub(super) fn sub2api_credentials_notice(cx: &App) -> gpui_kit::AnyElement {
+    operations::feedback(
+        "checkin-sub2api-credentials-notice",
+        sub2api_guide_copy(cx),
+        true,
+    )
+}
+
+/// 供凭据编辑入口复用的 Sub2API 错误提示条。
+#[cfg_attr(not(test), allow(dead_code))]
+#[inline(never)]
+pub(super) fn sub2api_error_notice(error: OperationError, cx: &App) -> gpui_kit::AnyElement {
+    operations::warning(
+        "checkin-sub2api-error-notice",
+        sub2api_failure_copy(error, cx),
     )
 }
 
@@ -835,6 +942,127 @@ mod tests {
         let saved = accounts.get(&id).unwrap();
         assert_eq!(saved.name, original.name);
         assert!(saved.cookies_json_encrypted == original.cookies_json_encrypted);
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
+    async fn sub2api_enrollment_and_error_copy_avoid_new_api_hints(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3In0.sub2_gpui_sig";
+        assert_eq!(
+            extract_bearer_jwt_paste(&format!("Authorization: Bearer {jwt}")).as_deref(),
+            Some(jwt)
+        );
+        assert_eq!(
+            extract_bearer_jwt_paste(&format!("Bearer {jwt}")).as_deref(),
+            Some(jwt)
+        );
+        assert_eq!(
+            extract_bearer_jwt_paste(&format!("Bearer nap_{}", "a".repeat(43))),
+            None
+        );
+        assert_eq!(extract_bearer_jwt_paste("session=legacy"), None);
+        assert_eq!(extract_bearer_jwt_paste("Bearer two parts"), None);
+        assert!(super::super::enrollment::is_sub2api_paths(
+            "/api/v1/redeem/checkin",
+            "/api/v1/auth/me",
+            "/api/v1/auth/me",
+        ));
+        assert!(!super::super::enrollment::is_sub2api_paths(
+            "/api/user/checkin",
+            "/api/user/self",
+            "/api/user/self",
+        ));
+
+        let root = tempfile::tempdir().unwrap();
+        let owner = RuntimeOwner::new().unwrap();
+        let site = ccr_checkin::builtin_providers::get_builtin_provider_by_id("builtin-apifuli")
+            .unwrap()
+            .to_checkin_provider();
+        let services = Services::new(
+            owner.handle(),
+            ConfigSource::Fixture {
+                profiles: root.path().join("profiles.toml"),
+                registry: root.path().join("registry.toml"),
+                delay: Duration::ZERO,
+            },
+        );
+        let db = root.path().join("checkin.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let migrations = tempfile::tempdir().unwrap();
+        ccr_db::database::migrations::run_all_migrations(&conn, migrations.path()).unwrap();
+        ccr_db::database::repositories::checkin_repo::insert_provider(&conn, &site).unwrap();
+        drop(conn);
+
+        for width in [760., 1280.] {
+            let (handle, view) = cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::theme::init(cx);
+                let options = WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(
+                        gpui_kit::Bounds::centered(
+                            None,
+                            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(760.)),
+                            cx,
+                        ),
+                    )),
+                    ..Default::default()
+                };
+                gpui_kit::open_window(options, cx, |window, cx| {
+                    cx.new(|cx| CheckinView::new(services.clone(), window, cx))
+                })
+                .unwrap()
+            });
+            cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
+            cx.wait_for(handle, Duration::from_secs(10), |w, _| {
+                w.try_find("checkin-new-account").is_some()
+            })
+            .await;
+            cx.update_window(handle, |_, w, cx| {
+                w.click("checkin-new-account", cx);
+                w.render_frame(cx);
+                w.click(("checkin-provider-choice", 0usize), cx);
+                w.render_frame(cx);
+                assert!(w.try_find("enroll-cookie").is_none());
+                assert!(w.try_find("enroll-token").is_none());
+                assert!(w.find("enroll-sub2api-badge").visible());
+                let guide_node = w.find("enroll-browser-guide-text");
+                let guide_label = guide_node.label().unwrap();
+                assert!(guide_label.contains("Sub2API"), "{guide_label}");
+                assert!(guide_label.contains("Bearer"), "{guide_label}");
+                assert!(guide_label.contains("JWT"), "{guide_label}");
+                assert!(!guide_label.contains("profile:read"), "{guide_label}");
+                assert!(!guide_label.contains("wallet:read"), "{guide_label}");
+                assert!(!guide_label.contains("new_api_refresh"), "{guide_label}");
+                let btn = w.find("enroll-open-site").bounds();
+                assert!(
+                    !guide_node.bounds().intersects(&btn),
+                    "{width}: guide {:?} overlaps button {btn:?}",
+                    guide_node.bounds()
+                );
+                for err in [
+                    OperationError::Invalid,
+                    OperationError::TokenInvalid,
+                    OperationError::Credentials,
+                    OperationError::ProviderResponse,
+                    OperationError::Challenge,
+                ] {
+                    let msg = super::super::enrollment::failure_message(err, false, true, cx);
+                    assert!(!msg.contains("profile:read"), "{err:?}: {msg}");
+                    assert!(!msg.contains("wallet:read"), "{err:?}: {msg}");
+                    assert!(!msg.contains("new_api_refresh"), "{err:?}: {msg}");
+                    assert!(
+                        !msg.contains("Check the cookies and API user"),
+                        "{err:?}: {msg}"
+                    );
+                }
+                let _ = sub2api_credentials_notice(cx);
+                let _ = sub2api_error_notice(OperationError::Credentials, cx);
+                view.update(cx, |this, cx| this.suspend(cx));
+                w.remove_window();
+            })
+            .unwrap();
+        }
         owner.shutdown();
     }
 

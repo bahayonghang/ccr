@@ -199,6 +199,8 @@ pub enum SiteDialect {
     Veloera,
     /// Wong deployments (`GET`/`POST /api/user/checkin` with `{}` body).
     Wong,
+    /// Sub2API deployments (`/api/v1/settings/public`, `/api/v1/auth/me`, Bearer JWT).
+    Sub2Api,
     /// Deployments that check in when querying `/api/user/self`.
     SelfAuto,
 }
@@ -230,6 +232,7 @@ pub(super) fn resolve_site_dialect(provider: &CheckinProvider) -> Option<SiteDia
         match builtin.dialect.as_deref() {
             Some(crate::builtin_providers::VELOERA) => return Some(SiteDialect::Veloera),
             Some(crate::builtin_providers::WONG) => return Some(SiteDialect::Wong),
+            Some(crate::builtin_providers::SUB2API) => return Some(SiteDialect::Sub2Api),
             Some(crate::builtin_providers::SELF_AUTO) => return Some(SiteDialect::SelfAuto),
             _ => {}
         }
@@ -238,6 +241,9 @@ pub(super) fn resolve_site_dialect(provider: &CheckinProvider) -> Option<SiteDia
         || provider.auth_header.eq_ignore_ascii_case("Veloera-User")
     {
         return Some(SiteDialect::Veloera);
+    }
+    if super::sub2api::is_sub2api_provider(provider) {
+        return Some(SiteDialect::Sub2Api);
     }
     cached_site_dialect(&provider.base_url)
 }
@@ -583,7 +589,7 @@ fn identity_challenge_response(
 }
 
 // 仅识别完整的肯定短语，不能把「尚未签到过」或条件句中的片段当作已签证据。
-fn is_already_checked_in_message(message: &str) -> bool {
+pub(super) fn is_already_checked_in_message(message: &str) -> bool {
     let lower = message
         .trim()
         .trim_end_matches(['!', '.', '！', '。'])
@@ -630,10 +636,10 @@ enum CheckinOutcome {
 /// `do_checkin` 的成功侧结果（status 仅为 Success / AlreadyCheckedIn；
 /// 失败经由 `Err(CheckinServiceError)` 返回以保留 error_code 分类）
 #[derive(Debug, Clone)]
-struct CheckinSuccessOutcome {
-    status: CheckinStatus,
-    message: String,
-    reward: Option<String>,
+pub(super) struct CheckinSuccessOutcome {
+    pub(super) status: CheckinStatus,
+    pub(super) message: String,
+    pub(super) reward: Option<String>,
 }
 
 /// 宽容解析签到 JSON 响应（统一出口，所有 JSON 路径都经过这里）。
@@ -847,6 +853,7 @@ fn redact_feedback(message: &str, keys: &[&str]) -> String {
         return "****".into();
     }
     let safe = ccr_core::core::log_redact::redact_log_text_with_keys(message, keys);
+    let safe = super::sub2api::redact_jwt_like(&safe);
     if crate::access::contains_token(&safe) {
         "****".into()
     } else {
@@ -913,7 +920,7 @@ fn safe_response_text(message: &str, cookies: &HashMap<String, String>) -> Strin
     safe
 }
 
-fn safe_reward(reward: String, cookies: &HashMap<String, String>) -> String {
+pub(super) fn safe_reward(reward: String, cookies: &HashMap<String, String>) -> String {
     // A number with a recognized unit is a measurement. A raw credential or
     // a recognizable long secret embedded in the reward still needs masking.
     let unsigned = reward
@@ -978,14 +985,16 @@ fn cookie_header_string(cookies: &HashMap<String, String>) -> String {
 /// 额度换算汇率：500000 tokens = $1（与余额查询逻辑一致）
 const QUOTA_TOKENS_PER_USD: f64 = 500_000.0;
 
-/// `/api/user/self` 预查解析结果（签到状态和当时的余额取样）
+/// `/api/user/self` 或 `/api/v1/auth/me` 预查解析结果（签到状态和当时的余额取样）
 #[derive(Default)]
-struct UserInfoProbe {
-    site_user: Option<String>,
+pub(super) struct UserInfoProbe {
+    pub(super) site_user: Option<String>,
     /// 远程已签到标记（站点未提供相关字段时为 None）
-    checked_in_today: Option<bool>,
-    /// 剩余额度（token 数）
-    quota: Option<f64>,
+    pub(super) checked_in_today: Option<bool>,
+    /// 剩余额度（token 数，New API / Veloera / Wong 使用）
+    pub(super) quota: Option<f64>,
+    /// 直接以 USD 计量的剩余余额（Sub2API 使用，严禁除以 500,000）
+    pub(super) balance_usd: Option<f64>,
 }
 
 fn checked_status(json: &serde_json::Value) -> Result<Option<bool>> {
@@ -1056,14 +1065,17 @@ fn parse_user_info_probe(json: &serde_json::Value) -> Result<UserInfoProbe> {
             .unwrap_or(json)
             .get("quota")
             .and_then(|v| v.as_f64()),
+        balance_usd: None,
     })
 }
 
-/// 提取预查样本的剩余额度（USD，两位小数）
+/// 提取预查样本的剩余额度（USD；Sub2API 直接保留 USD，New API 按汇率换算）
 fn probe_remaining_usd(probe: &UserInfoProbe) -> Option<f64> {
-    probe
-        .quota
-        .map(|q| (q / QUOTA_TOKENS_PER_USD * 100.0).round() / 100.0)
+    probe.balance_usd.filter(|v| v.is_finite()).or_else(|| {
+        probe
+            .quota
+            .map(|q| (q / QUOTA_TOKENS_PER_USD * 100.0).round() / 100.0)
+    })
 }
 
 /// 评估账号/提供商是否应跳过签到，返回 `(skip_reason, 展示消息)`。
@@ -2016,6 +2028,17 @@ impl CheckinService {
             self.token_session(&account, &provider)?
                 .balance(account_id)
                 .await?
+        } else if super::sub2api::is_sub2api_provider(&provider) {
+            let credentials = credentials_for(&self.checkin_dir, &account)?;
+            let challenge = self.challenge_cookie_header(&provider)?;
+            super::sub2api::Sub2ApiSession::from_credentials(
+                &provider,
+                &credentials,
+                challenge,
+                self.proxy_url.as_deref(),
+            )?
+            .balance(account_id, identity.user.as_deref())
+            .await?
         } else {
             let credentials = credentials_for(&self.checkin_dir, &account)?;
             match self
@@ -2499,6 +2522,18 @@ impl CheckinService {
                         .available()
             })
             .ok_or_else(|| CheckinServiceError::Provider("Identity test unavailable".into()))?;
+        if super::sub2api::is_sub2api_provider(provider) {
+            let credentials = super::sub2api::enrollment_credentials(cookies, api_user)?;
+            let profile = super::sub2api::Sub2ApiSession::from_credentials(
+                provider,
+                &credentials,
+                None,
+                self.proxy_url.as_deref(),
+            )?
+            .profile()
+            .await?;
+            return Ok(profile.user_id_u64());
+        }
         let credentials = Self::enrollment_credentials(cookies, api_user)?;
         // 刷新 Cookie 每次使用都会轮换；未保存时测试会让待保存的值作废。
         if refresh::has_refresh(&credentials) {
@@ -2554,6 +2589,23 @@ impl CheckinService {
             self.token_session(&account, &provider)?.profile().await?;
             self.request_target(account_id)?;
             return Ok(true);
+        }
+        if super::sub2api::is_sub2api_provider(&provider) {
+            let credentials = credentials_for(&self.checkin_dir, &account)?;
+            let challenge = self.challenge_cookie_header(&provider)?;
+            let profile = super::sub2api::Sub2ApiSession::from_credentials(
+                &provider,
+                &credentials,
+                challenge,
+                self.proxy_url.as_deref(),
+            )?
+            .profile()
+            .await?;
+            self.request_target(account_id)?;
+            return Ok(recovery.is_none_or(|attempt| {
+                let identity = AccountIdentity::capture(&account, Some(&provider));
+                attempt.review_cookie_user(&identity, &profile.user_id)
+            }));
         }
         let credentials = credentials_for(&self.checkin_dir, &account)?;
         if let Some(session) = self
@@ -4025,8 +4077,14 @@ mod tests {
             site_user: None,
             checked_in_today: None,
             quota: Some(2_500_000.0),
+            balance_usd: None,
         };
         assert_eq!(probe_remaining_usd(&probe), Some(5.0));
+        let sub2 = UserInfoProbe {
+            balance_usd: Some(12.345),
+            ..Default::default()
+        };
+        assert_eq!(probe_remaining_usd(&sub2), Some(12.345));
         assert_eq!(probe_remaining_usd(&UserInfoProbe::default()), None);
     }
 
