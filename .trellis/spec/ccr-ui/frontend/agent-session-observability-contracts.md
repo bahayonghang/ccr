@@ -115,7 +115,7 @@ useQuery({ queryKey: agentSessionKeys.detail(environmentId, archiveId), enabled:
 
 ### 2. Signatures
 
-- `SessionDetailSlot`. The list and the detail each have their own `ResponseGate` + generation, with RequestKey environments `insights-explicit` and `insights-detail`.
+- `SessionDetailSlot`. The list and detail each have their own `ResponseGate` and generation. Both capture the current request environment and platform.
 - Filter values sent in `SessionListRequest`:
   - `agents`: multi-select, empty means all;
   - `fidelity`: `full|partial|locked`, `None` means all;
@@ -130,14 +130,15 @@ useQuery({ queryKey: agentSessionKeys.detail(environmentId, archiveId), enabled:
 | --- | --- | --- |
 | Available | identity dot + name + `n sources` | yes |
 | NoData | muted dot + name + `no files` | yes |
-| NotInstalled | dashed edge + hollow dot + `not installed` | no (disabled) |
-| Error | circle-alert (danger) + `unreadable`; tooltip shows `error_category` | no (disabled) |
+| NotInstalled | dashed edge + hollow dot + `not installed` | yes |
+| Error | circle-alert (danger) + `unreadable`; only localized allowlisted reasons or `Unknown error` in the tooltip and accessible description | yes |
+| No reading | muted dot + name + `unknown` | yes |
 
-- Under a platform scope (`open_platform`), `agents` is locked to that platform. No chips render; one line ("Showing Claude sessions") takes their place.
+- The chips filter archived sessions independently of current availability. Under a platform scope (`open_platform`), `agents` is locked to that platform. Replace the chips with the scoped reading, e.g. "Showing Claude sessions · Source scan: 1 source". Never substitute another provider's count.
 - **Detail slot:**
   - Selecting a row loads the detail and keeps the list snapshot.
   - Paging the list keeps the detail.
-  - A refresh or a filter change drops the slot and its in-flight request.
+  - Filter changes and explicit view resets drop the slot and its in-flight request. A background index commit reloads only the current list and preserves the reader, focus and scroll anchor.
   - A late response for a stale selection is discarded by the detail gate.
 - **Search:** Enter queries at once; typing debounces for 300ms with a generation token, and an expired token does nothing.
 - Search placeholder and accessible label both name title, session ID and path,
@@ -149,26 +150,26 @@ useQuery({ queryKey: agentSessionKeys.detail(environmentId, archiveId), enabled:
 - Fidelity copy: `Full record / 完整记录`, `Partial / 部分`, `Locked / 锁定`.
 - **Layout:**
   - Window ≥ `SPLIT_WIDTH`: the list and the pane split 3:2. The outer columns only size the area; the solid panels sit inside them.
-  - Narrower windows drill in. Focus moves to the pane on the next frame and returns to the original row on "Back to list". Delayed focus callbacks are guarded by generation.
-  - Below `SPLIT_WIDTH`, provider chips stay in one horizontally scrolling row.
-    The page count shares the filter row; the list top is <45% of a 960×640
-    window height. The two capsule groups are named Record completeness and
+  - Narrower windows drill in. Focus moves to the pane on the next frame. "Back to list" restores list focus and retains the selection. Delayed focus callbacks are guarded by generation.
+  - Below `SPLIT_WIDTH` or in the compact large-type layout, provider chips stay in one horizontally scrolling row. At default type the list starts above 45% of a 960×640 window. At 20px the second of two rows remains clickable and the 1200×640 split transcript scrolls independently.
+  - The toolbar can wrap. It distinguishes sessions on this page, the unknown indexed total and latest activity first (local time). The two capsule groups are named Record completeness and
     Source state, with All records / All sources as their first choices.
 - `insights-filter-6` stays visible and clickable while the trash is open, at every width. Esc from the restore review returns focus there. Trash decisions (the restore confirmation) render above the long row list.
 - **Row text:**
-  - Rows show one-line titles with an ellipsis and a tooltip.
+  - List and detail titles truncate on one line, without a title tooltip or title text in accessibility labels. Use the same title projection as search. Reserve the full local `YYYY-MM-DD HH:mm:ss` activity timestamp.
   - The metadata segment (agent · variant · counts) never shrinks; only the path truncates.
-  - The identity dot aligns with the title line. Transcript role names use muted
-    ink and localized User/Assistant/Tool/System labels; unknown roles retain
-    their source text. Messages are blocks separated by hairlines, and the
-    loaded/total message counts and tool count share one summary line.
-- Leaving the page clears transcript and export plaintext and cancels in-flight work.
+  - The identity dot aligns with the title line. Follow `ccr-desktop/DESIGN.md` for transcript roles, tool disclosure and spacing. List counts refer to the indexed snapshot; detail counts refer to the returned page, with a total only when verified. Tool-related messages are a subset, not extra messages.
+- Leaving the page clears transcript and export plaintext, cancels pending list and detail reads, and detaches the index observer without cancelling an admitted refresh.
 
 ### 4. Tests Required
 
 - `features/insights/sessions/tests.rs`:
   - `provider_chips_toggle_several_agents_into_the_request`
-  - `not_installed_and_unreadable_provider_chips_cannot_be_selected`
+  - `unavailable_providers_can_still_filter_archived_sessions`
+  - `title_readings::unreadable_provider_only_describes_known_error_categories`
+  - `title_readings::large_type_keeps_the_second_of_two_sessions_clickable`
+  - `inner_scroll_does_not_chain_scroll_outer_session_page_at_e5_sizes`
+  - `background_index::title_only_refresh_reports_an_update_once`
   - `platform_scope_locks_the_provider_and_states_it_in_one_line`
   - `long_titles_stay_on_one_line_inside_the_row`
   - `paging_bar_follows_the_next_cursor_and_the_first_page`
