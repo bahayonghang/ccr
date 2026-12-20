@@ -142,7 +142,10 @@ impl InsightsRequests {
 
     #[cfg(test)]
     pub(crate) fn during_snapshot_publication<T>(&self, submit: impl FnOnce() -> T) -> T {
-        let _publishing = self.remote.lock().expect("fixture snapshot lock");
+        let _publishing = self
+            .remote
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         submit()
     }
 
