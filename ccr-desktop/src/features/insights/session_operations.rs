@@ -666,10 +666,15 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn open_trash_keeps_the_search_field_visible_and_clickable(cx: &mut TestAppContext) {
+    async fn open_trash_keeps_search_usable_and_prompt_titles_out_of_tooltips(
+        cx: &mut TestAppContext,
+    ) {
         cx.executor().allow_parking();
-        let (root, owner, services, _, _) =
+        let (root, owner, services, source, _) =
             crate::runtime::insights::session_operations::tests::fixture();
+        let mut content = std::fs::read_to_string(&source).unwrap();
+        content.push_str(r#"{"type":"event_msg","payload":{"type":"user_message","message":"synthetic prompt"}}"#);
+        std::fs::write(source, content).unwrap();
         let trash =
             ccr_codex::CodexSessionTrashService::with_codex_home(root.path().join("home/.codex"));
         ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
@@ -690,8 +695,38 @@ mod tests {
             view.read(cx).session_ops.trash.is_some()
         })
         .await;
-        cx.update_window(handle, |_, window, cx| {
+        let tips = |window: &mut Window, cx: &mut gpui_kit::App| {
             window.render_frame(cx);
+            let bg = gpui_kit::Background::from(crate::theme::layers(cx).tip.color());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.background == bg)
+                .count()
+        };
+        let before = cx
+            .update_window(handle, |_, window, cx| {
+                let baseline = tips(window, cx);
+                assert!(
+                    view.read(cx).session_ops.trash.as_ref().unwrap()[0].title
+                        == "synthetic prompt"
+                );
+                assert!(window.find("title").visible());
+                window.hover("title", cx);
+                baseline
+            })
+            .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(800));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(tips(window, cx), before);
+            window.hover("metadata", cx);
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(800));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            assert!(tips(window, cx) > before);
             assert!(window.find("session-restore:0").visible());
             assert!(window.find("insights-filter-6").visible());
             window.click("insights-filter-6", cx);

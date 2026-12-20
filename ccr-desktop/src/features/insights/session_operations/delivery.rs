@@ -328,7 +328,6 @@ impl InsightsView {
         active: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let title = item.title.clone();
         let detail = format!("{} · {}", item.session_id, item.deleted_at);
         div()
             .id(SharedString::from(format!(
@@ -350,13 +349,15 @@ impl InsightsView {
                     .child(
                         div()
                             .id("title")
+                            .test_support()
                             .text_ellipsis()
-                            .child(title.clone())
-                            .tooltip(crate::shell::flat_tooltip::flat(title)),
+                            // 标题可能是首条用户正文，只能在行内显示。
+                            .child(item.title.clone()),
                     )
                     .child(
                         div()
                             .id("metadata")
+                            .test_support()
                             .text_size(crate::theme::text_size(theme::META_SIZE))
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_size(cx.theme().mono_font_size)

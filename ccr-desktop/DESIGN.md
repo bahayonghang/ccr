@@ -315,7 +315,7 @@ MCP 管理页自上而下：
    - **视觉、滚动所有权与键盘导航**：最新页内按原序单列正读，不配对、不合并。首条直接起排，角色行与正文相距 4px，消息间距 12px；非用户消息之后再出现用户提问时留 24px，不逐条画分隔线。用户（user 图标）用低强调主色底、8px 内距，无描边或阴影；助手（bot）直接在阅读面排正文，保留原段落。两者角色名半粗，正文用界面正文字号、1.6 倍行高。工具（square-terminal）与系统（info）用次要墨色、较紧行距，未知角色（book-open）保留原标识。角色名中英文随界面切换；mono 工具名是附加信息，不改变助手身份。时间用等宽数字，缺失时写 `#序号`。时间在右侧保留完整宽度，左侧图标与角色成组，长角色和工具名在剩余宽度内换行，不挤占正文；归档截断时单列 warning 墨色的“Clipped in archive / 归档中已截断”。[混合角色与重型场景](src/features/insights/sessions/heavy_fixture.rs)可通过 `CCR_HEAVY_FIXTURE_ROLES=1` 随 `prepare_native_heavy_session_fixture` 一并生成，`fixture.json` 中的 `mixed_archive_id` 指向合成 OpenCode 会话。内层可滚动区域（虚拟化转录列表、可滚动的左侧会话列表、导出预览框与宽窗非空废纸篓）在滚轮冒泡时停止传播，外层 `session-page` 仅在内容确实溢出时滚动，不形成双层滚动链。转录区为 `role=List`，可经 Tab 获得焦点并带可见焦点环，支持 `PageUp` / `PageDown` / 方向键 / `Home` / `End` 滚动；条目为 `role=ListItem`，仅角色、工具名、明确的工具错误、截断状态与时间/`#序号`进入条目无障碍标签，消息正文绝不进入 aria label 或 tooltip。
 8. **CCR 废纸篓**：由页头“CCR 废纸篓”打开或重新读取，宽窗占据 pane。面板标题“CCR trash (Codex)”，右侧是 `session-trash-close`“关闭”；关闭后 pane 回到打开的会话或空态。
    - 恢复确认放在翻页与行之前；确认区挂载后，初始焦点进入“取消”，Tab 留在决定子树，Esc 返回并把焦点还给触发者（例如搜索框）。确认区挂载时，下面的行与翻页都 disabled。
-   - 每页 6 行，行之间用 hairline。空废纸篓用虚线空态。
+   - 每页 6 行，行之间用 hairline。条目标题可能来自首问，只在行内和恢复确认区显示，不进入 tooltip 或无障碍标签。空废纸篓用虚线空态。
 9. **诚实与掩码**：
    - 不编造会话数，不显示 Running 一类推断出的进程状态。列表用索引记录的完整度，详情取索引与本次读取中较保守的状态（locked 优先于 partial，partial 优先于 full）。
    - 会话正文只在 pane 内渲染，不进入 aria label、tooltip 或日志。离页时清除正文、导出预览、在途列表与详情请求和搜索防抖。
