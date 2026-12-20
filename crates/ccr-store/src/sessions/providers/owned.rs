@@ -6,7 +6,18 @@ pub(super) fn invalid() -> CcrError {
 }
 
 pub(super) fn checked(root: &Path, path: &Path, directory: bool) -> Result<bool> {
-    let relative = path.strip_prefix(root).map_err(|_| invalid())?;
+    // Windows 归档路径可能带规范化前缀。只统一前缀，不先解析链接或跳过逐级检查。
+    #[cfg(windows)]
+    let normalized;
+    let relative = match path.strip_prefix(root) {
+        Ok(relative) => relative,
+        #[cfg(windows)]
+        Err(_) if root.to_str().is_some() && path.to_str().is_some() => {
+            normalized = relative_under_root(root, path).ok_or_else(invalid)?;
+            normalized.as_path()
+        }
+        Err(_) => return Err(invalid()),
+    };
     let mut current = root.to_owned();
     let mut components = relative.components();
     loop {
