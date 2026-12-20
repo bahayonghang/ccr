@@ -273,12 +273,12 @@ fn versioned_legacy_titles_upgrade_once_without_replacing_the_archive_row() {
         codex(home.path(), name, &["核对版本"]);
     }
     refresh_archive_with_registry(&pool, &registry).unwrap();
-    // 只改隔离归档，模拟同一份原件上的不同投影版本。
+    // 在真实索引结果上追加不同版本组合，保留提供方已有的摘要版本。
     pool.get()
         .unwrap()
         .execute_batch(
             "UPDATE usage_session_archive SET title = '# AGENTS.md instructions',
-             source_stat_hash = file_hash || CASE session_id
+             source_stat_hash = source_stat_hash || CASE session_id
              WHEN 'activity' THEN ':activity-v2'
              WHEN 'display' THEN ':display-v1'
              ELSE ':activity-v2:display-v1' END;",
@@ -299,6 +299,62 @@ fn versioned_legacy_titles_upgrade_once_without_replacing_the_archive_row() {
     let steady = refresh_archive_with_registry(&pool, &registry).unwrap();
     assert_eq!(steady.total.parsed, 0);
     assert_eq!(steady.total.unchanged, 3);
+}
+
+#[test]
+fn shared_container_revisits_only_the_member_with_a_legacy_title() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    let root = home.path().join(".local/share/opencode");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("opencode.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+             CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER);
+             CREATE TABLE part(id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT, time_created INTEGER);
+             INSERT INTO session VALUES ('legacy','恢复标题','/fixture',1000,2000),
+                                        ('neighbor','相邻成员','/fixture',1000,2000);",
+        )
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    let refresh = || {
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+    };
+    assert_eq!(refresh().upserted, 2);
+    let list = || {
+        list_sessions(&pool, SessionListRequest::default())
+            .unwrap()
+            .items
+    };
+    let before = list();
+    pool.get()
+        .unwrap()
+        .execute_batch(
+            "UPDATE usage_session_archive SET source_stat_hash = source_stat_hash || ':other-v1:display-v1',
+             title = CASE session_id WHEN 'legacy' THEN NULL ELSE '保留旧命名' END;",
+        )
+        .unwrap();
+    let upgrade = refresh();
+    assert_eq!(upgrade.parsed, 1);
+    assert_eq!(upgrade.upserted, 0);
+    assert_eq!(upgrade.unchanged, 1);
+    let after = list();
+    assert_eq!(after.len(), 2);
+    for (id, expected) in [("legacy", "恢复标题"), ("neighbor", "保留旧命名")] {
+        let previous = before.iter().find(|row| row.session_id == id).unwrap();
+        let current = after.iter().find(|row| row.session_id == id).unwrap();
+        assert_eq!(current.title.as_deref(), Some(expected));
+        assert_eq!(current.archive_id, previous.archive_id);
+        assert_eq!(current.updated_at, previous.updated_at);
+    }
+    let steady = refresh();
+    assert_eq!(steady.unchanged, 2);
+    assert_eq!(steady.fingerprinted, 0);
+    assert_eq!(fs::read(path).unwrap(), original);
 }
 
 #[test]

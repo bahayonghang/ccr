@@ -18,6 +18,54 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+// 持有读快照中的完整版本和可空旧值。只有原件未变且摘要仍可复用时才单独写标题。
+struct LegacyTitle {
+    stored: String,
+    previous: Option<String>,
+}
+
+impl LegacyTitle {
+    fn collect(
+        archives: &[(AgentSessionArchiveSource, Option<String>)],
+        states: &mut Vec<AgentSessionSourceState>,
+    ) -> HashMap<String, Self> {
+        let mut containers = HashSet::new();
+        let mut titles = HashMap::new();
+        for (row, previous) in archives {
+            if row.source_state != UsageSourceState::Live
+                || previous.as_deref().and_then(session_title_line).is_some()
+            {
+                continue;
+            }
+            containers.insert((&row.platform, &row.file_path));
+            if let Some(stored) = &row.source_stat_hash {
+                titles.insert(
+                    row.archive_id.clone(),
+                    Self {
+                        stored: stored.clone(),
+                        previous: previous.clone(),
+                    },
+                );
+            }
+        }
+        // 只撤销本轮相应容器的跳过资格；缺指纹的成员仍走完整解析。
+        states.retain(|state| !containers.contains(&(&state.platform, &state.source_path)));
+        titles
+    }
+
+    fn upgrade(&self, tx: &rusqlite::Transaction<'_>, id: &str, title: &str) -> Result<(), String> {
+        usage_repo::upgrade_agent_session_title(
+            tx,
+            id,
+            &self.stored,
+            self.previous.as_deref(),
+            title,
+        )
+        .map(|_| ())
+        .map_err(|_| "agent_session_title_upgrade_failed".to_string())
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RefreshCounters {
     pub discovered: u64,
@@ -47,10 +95,11 @@ pub fn refresh_archive_with_registry(
     let conn = pool
         .get()
         .map_err(|error| format!("agent_session_db_unavailable:{error}"))?;
-    let source_states = usage_repo::get_agent_session_source_states(&conn)
+    let mut source_states = usage_repo::get_agent_session_source_states(&conn)
         .map_err(|error| format!("agent_session_state_lookup_failed:{error}"))?;
     let archives = usage_repo::get_agent_session_refresh_rows(&conn)
         .map_err(|error| format!("agent_session_archive_lookup_failed:{error}"))?;
+    let legacy_titles = LegacyTitle::collect(&archives, &mut source_states);
     let state_map: HashMap<(String, String, String), AgentSessionSourceState> = source_states
         .into_iter()
         .map(|state| {
@@ -64,15 +113,9 @@ pub fn refresh_archive_with_registry(
             )
         })
         .collect();
-    let mut legacy_titles = HashMap::new();
     let archive_map: HashMap<(String, String, String), AgentSessionArchiveSource> = archives
         .into_iter()
-        .map(|(row, title)| {
-            if row.source_state == UsageSourceState::Live
-                && title.as_deref().and_then(session_title_line).is_none()
-            {
-                legacy_titles.insert(row.archive_id.clone(), title);
-            }
+        .map(|(row, _)| {
             (
                 (
                     row.platform.clone(),
@@ -83,13 +126,11 @@ pub fn refresh_archive_with_registry(
             )
         })
         .collect();
-    // 恢复的原件和待升级标题都可能命中旧指纹。只放行相关容器，组内仍按成员判断。
-    let revisit_containers = archive_map
+    // Restored rollouts retain their original mtime and bytes. An unchanged
+    // fingerprint alone cannot turn a missing/deleted projection back to live.
+    let non_live_containers = archive_map
         .values()
-        .filter(|row| {
-            row.source_state != UsageSourceState::Live
-                || legacy_titles.contains_key(&row.archive_id)
-        })
+        .filter(|row| row.source_state != UsageSourceState::Live)
         .map(|row| (row.platform.clone(), row.file_path.clone()))
         .collect::<HashSet<_>>();
     drop(conn);
@@ -117,7 +158,7 @@ pub fn refresh_archive_with_registry(
             let Ok(container_hash) = registry.container_fingerprint(&container) else {
                 continue;
             };
-            if revisit_containers.contains(&(agent.as_str().to_string(), path.clone()))
+            if non_live_containers.contains(&(agent.as_str().to_string(), path.clone()))
                 || !state_map.get(&state_key).is_some_and(|state| {
                     state.source_stat_hash == container_hash && state.last_error_code.is_none()
                 })
@@ -184,7 +225,7 @@ pub fn refresh_archive_with_registry(
                 path.to_string_lossy().to_string(),
                 kind.as_str().to_string(),
             );
-            if !revisit_containers.contains(&(
+            if !non_live_containers.contains(&(
                 agent.as_str().to_string(),
                 path.to_string_lossy().to_string(),
             )) && members.iter().all(|source| {
@@ -216,30 +257,32 @@ pub fn refresh_archive_with_registry(
                     source.physical_path.to_string_lossy().to_string(),
                     source.member_id.clone().unwrap_or_default(),
                 );
-                // 来源只比原始指纹；标题 CAS 必须保留读取时的全部投影版本。
-                if let Some(row) = archive_map.get(&identity)
-                    && row.source_state == UsageSourceState::Live
-                    && let Some(stored) = row.source_stat_hash.as_deref()
-                    && stored.split(':').next() == Some(fingerprint.as_str())
+                let title_only = if archive_map
+                    .get(&identity)
+                    .filter(|row| row.source_state == UsageSourceState::Live)
+                    .and_then(|row| row.source_stat_hash.as_deref())
+                    .map(usage_repo::raw_session_fingerprint)
+                    == Some(fingerprint.as_str())
                 {
-                    if let Some(previous) = legacy_titles.get(&row.archive_id) {
-                        counters.parsed += 1;
-                        match registry.parse_summary(source) {
-                            Ok(summary) => {
-                                let title =
-                                    archive_title(&row.archive_id, summary.title.as_deref());
-                                pending_titles.push((&row.archive_id, stored, previous, title));
-                            }
-                            Err(_) => counters.errors += 1,
-                        }
-                    } else {
+                    let Some(legacy) = archive_map
+                        .get(&identity)
+                        .and_then(|row| legacy_titles.get_key_value(&row.archive_id))
+                    else {
                         counters.unchanged += 1;
-                    }
-                    continue;
-                }
+                        continue;
+                    };
+                    Some(legacy)
+                } else {
+                    None
+                };
                 counters.parsed += 1;
                 match registry.parse_summary(source) {
                     Ok(summary) => {
+                        if let Some((id, legacy)) = title_only {
+                            let title = archive_title(id, summary.title.as_deref());
+                            pending_titles.push((id, legacy, title));
+                            continue;
+                        }
                         match summary.fidelity {
                             AgentSessionFidelity::Partial => counters.partial += 1,
                             AgentSessionFidelity::Locked => counters.locked += 1,
@@ -283,15 +326,8 @@ pub fn refresh_archive_with_registry(
     let tx = conn
         .unchecked_transaction()
         .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
-    for (archive_id, stored, previous, title) in pending_titles {
-        usage_repo::upgrade_agent_session_title(
-            &tx,
-            archive_id,
-            stored,
-            previous.as_deref(),
-            &title,
-        )
-        .map_err(|_| "agent_session_title_upgrade_failed".to_string())?;
+    for (id, legacy, title) in pending_titles {
+        legacy.upgrade(&tx, id, &title)?;
     }
     for entry in &pending_entries {
         usage_repo::upsert_session_archive_entry(&tx, entry)
@@ -325,7 +361,6 @@ fn summary_to_archive(
     fingerprint: String,
     existing: Option<&AgentSessionArchiveSource>,
 ) -> Result<UsageSessionArchiveEntry, String> {
-    let metadata = summary.source.physical_path.metadata().ok();
     let archive_id = existing
         .map(|row| row.archive_id.clone())
         .unwrap_or_else(|| {
@@ -335,6 +370,7 @@ fn summary_to_archive(
                 summary.source.member_id.as_deref().unwrap_or_default(),
             )
         });
+    let metadata = summary.source.physical_path.metadata().ok();
     Ok(UsageSessionArchiveEntry {
         title: Some(archive_title(&archive_id, summary.title.as_deref())),
         archive_id,

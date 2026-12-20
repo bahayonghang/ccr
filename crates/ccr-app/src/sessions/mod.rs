@@ -99,6 +99,7 @@ pub fn list_sessions(
             .map(|agent| agent.as_str().to_string())
             .collect(),
         query: query_text,
+        title_projection: Some(ccr_store::sessions::providers::archive_title),
         cwd_prefix,
         started_at: started_at.map(|value| value.to_rfc3339()),
         ended_at: ended_at.map(|value| value.to_rfc3339()),
@@ -114,12 +115,8 @@ pub fn list_sessions(
         limit: request.limit.unwrap_or(80).clamp(1, 200),
     };
     let conn = pool.get().map_err(|_| SessionError::Database)?;
-    let rows = usage_repo::get_agent_session_archive_page_with_title(
-        &conn,
-        &query,
-        ccr_store::sessions::providers::archive_title,
-    )
-    .map_err(|_| SessionError::Database)?;
+    let rows = usage_repo::get_agent_session_archive_page(&conn, &query)
+        .map_err(|_| SessionError::Database)?;
     for row in &rows {
         AgentSessionAgentId::parse(&row.platform).ok_or(SessionError::UnknownProvider)?;
         parse_fidelity(&row.source_fidelity)?;

@@ -190,10 +190,15 @@ pub struct AgentSessionArchiveRow {
     pub source_fidelity: String,
 }
 
+/// Provider policy shared by literal title search and the returned page.
+pub type SessionTitleProjection = fn(&str, Option<&str>) -> String;
+
 #[derive(Debug, Clone, Default)]
 pub struct AgentSessionArchiveQuery {
     pub platforms: Vec<String>,
     pub query: Option<String>,
+    /// Leave unset to use the title stored in the archive.
+    pub title_projection: Option<SessionTitleProjection>,
     pub cwd_prefix: Option<String>,
     pub started_at: Option<String>,
     pub ended_at: Option<String>,
@@ -971,36 +976,26 @@ pub fn upsert_session_archive_entry(
     Ok(())
 }
 
-pub fn get_agent_session_archive_page(
+fn register_session_title(
     conn: &Connection,
-    query: &AgentSessionArchiveQuery,
-) -> Result<Vec<AgentSessionArchiveRow>, rusqlite::Error> {
-    archive_page(conn, query, "title")
-}
-
-/// Apply the provider's title policy to search and results before pagination.
-pub fn get_agent_session_archive_page_with_title(
-    conn: &Connection,
-    query: &AgentSessionArchiveQuery,
-    project: fn(&str, Option<&str>) -> String,
-) -> Result<Vec<AgentSessionArchiveRow>, rusqlite::Error> {
+    projection: Option<SessionTitleProjection>,
+) -> Result<(), rusqlite::Error> {
     use rusqlite::functions::FunctionFlags;
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DIRECTONLY
         | FunctionFlags::SQLITE_DETERMINISTIC;
     conn.create_scalar_function("ccr_session_title", 2, flags, move |ctx| {
-        Ok(project(
-            ctx.get_raw(0).as_str()?,
-            ctx.get_raw(1).as_str_or_null()?,
-        ))
-    })?;
-    archive_page(conn, query, "ccr_session_title(archive_id, title)")
+        let title = ctx.get_raw(1).as_str_or_null()?;
+        Ok(match projection {
+            Some(project) => Some(project(ctx.get_raw(0).as_str()?, title)),
+            None => title.map(str::to_owned),
+        })
+    })
 }
 
-fn archive_page(
+pub fn get_agent_session_archive_page(
     conn: &Connection,
     query: &AgentSessionArchiveQuery,
-    title_sql: &'static str,
 ) -> Result<Vec<AgentSessionArchiveRow>, rusqlite::Error> {
     let mut clauses = Vec::<String>::new();
     let mut values = Vec::<Box<dyn rusqlite::types::ToSql>>::new();
@@ -1015,15 +1010,18 @@ fn archive_page(
             values.push(Box::new(platform.clone()));
         }
     }
-    if let Some(search) = query.query.as_deref() {
-        clauses.push(format!(
-            "(session_id LIKE ? ESCAPE '\\' OR {title_sql} LIKE ? ESCAPE '\\' OR cwd LIKE ? ESCAPE '\\')"
-        ));
-        let escaped = search
-            .replace('\\', "\\\\")
+    let escape_like = |text: &str| {
+        text.replace('\\', "\\\\")
             .replace('%', "\\%")
-            .replace('_', "\\_");
-        let pattern = format!("%{escaped}%");
+            .replace('_', "\\_")
+    };
+    if let Some(search) = query.query.as_deref() {
+        register_session_title(conn, query.title_projection)?;
+        clauses.push(
+            "(session_id LIKE ? ESCAPE '\\' OR ccr_session_title(archive_id, title) LIKE ? ESCAPE '\\' OR cwd LIKE ? ESCAPE '\\')"
+                .into(),
+        );
+        let pattern = format!("%{}%", escape_like(search));
         values.push(Box::new(pattern.clone()));
         values.push(Box::new(pattern.clone()));
         values.push(Box::new(pattern));
@@ -1067,7 +1065,7 @@ fn archive_page(
     };
     values.push(Box::new(query.limit.clamp(1, 200) as i64));
     let sql = format!(
-        "SELECT archive_id, session_id, platform, source_variant, {title_sql}, cwd,
+        "SELECT archive_id, session_id, platform, source_variant, title, cwd,
                 message_count, user_message_count, assistant_message_count,
                 tool_use_count, created_at, updated_at, source_state, source_fidelity
          FROM usage_session_archive{where_sql}
@@ -1084,7 +1082,13 @@ fn archive_page(
             session_id: row.get(1)?,
             platform: row.get(2)?,
             source_variant: row.get(3)?,
-            title: row.get(4)?,
+            title: match query.title_projection {
+                Some(project) => Some(project(
+                    row.get_ref(0)?.as_str()?,
+                    row.get_ref(4)?.as_str_or_null()?,
+                )),
+                None => row.get(4)?,
+            },
             cwd: row.get(5)?,
             message_count: row.get(6)?,
             user_message_count: row.get(7)?,
@@ -1158,6 +1162,11 @@ pub fn get_agent_session_refresh_rows(
         Ok((source, row.get(9)?))
     })?;
     rows.collect()
+}
+
+/// Return the provider fingerprint before any archive member summary tags.
+pub fn raw_session_fingerprint(stat_hash: &str) -> &str {
+    stat_hash.split_once(':').map_or(stat_hash, |(raw, _)| raw)
 }
 
 /// Compare the complete stored hash (including projection versions) and live title.
@@ -2941,6 +2950,7 @@ mod tests {
             &AgentSessionArchiveQuery {
                 platforms: vec!["opencode".to_string()],
                 query: None,
+                title_projection: None,
                 cwd_prefix: None,
                 started_at: None,
                 ended_at: None,
@@ -2960,6 +2970,7 @@ mod tests {
             &AgentSessionArchiveQuery {
                 platforms: vec!["opencode".to_string()],
                 query: None,
+                title_projection: None,
                 cwd_prefix: None,
                 started_at: None,
                 ended_at: None,
