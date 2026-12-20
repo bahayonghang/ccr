@@ -491,6 +491,7 @@ fn archive_candidate_rows_are_virtualized_and_keyboard_selection_uses_opaque_ids
                     page: ccr_app::sessions::SessionPage {
                         items: rows,
                         next_cursor: None,
+                        off_page_title: None,
                     },
                     statuses: Vec::new(),
                     archive_present: true,

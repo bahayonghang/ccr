@@ -66,6 +66,8 @@ pub struct SessionPage {
     /// Summary metadata only, never the archive's private physical source path.
     pub items: Vec<AgentSessionArchiveRow>,
     pub next_cursor: Option<String>,
+    /// Not a page member or permission to operate on a previously opened source.
+    pub off_page_title: Option<Box<usage_repo::OpenSessionTitle>>,
 }
 #[derive(Debug)]
 pub struct SessionDetail {
@@ -83,6 +85,18 @@ pub fn list_sessions(
     pool: &DbPool,
     request: SessionListRequest,
 ) -> Result<SessionPage, SessionError> {
+    list_sessions_with_opened(pool, request, None)
+}
+
+/// Read a page and, if requested, one open title from the same archive snapshot.
+pub fn list_sessions_with_opened(
+    pool: &DbPool,
+    request: SessionListRequest,
+    opened: Option<&str>,
+) -> Result<SessionPage, SessionError> {
+    if opened.is_some_and(|id| id.is_empty() || id.len() > 128) {
+        return Err(SessionError::InvalidArchiveId);
+    }
     let query_text = normalize_text(request.query, 200)?;
     let cwd_prefix = normalize_text(request.cwd_prefix, 1024)?;
     let started_at = parse_date(request.started_at)?;
@@ -120,11 +134,26 @@ pub fn list_sessions(
         // 同一次查询多读一行，区分还有下一页和恰好满页的末页。
         limit: limit + 1,
     };
-    let conn = pool.get().map_err(|_| SessionError::Database)?;
-    let mut rows = usage_repo::get_agent_session_archive_page(&conn, &query)
+    let mut conn = pool.get().map_err(|_| SessionError::Database)?;
+    let tx = conn.transaction().map_err(|_| SessionError::Database)?;
+    let mut rows = usage_repo::get_agent_session_archive_page(&tx, &query)
         .map_err(|_| SessionError::Database)?;
     let has_more = rows.len() > limit;
     rows.truncate(limit);
+    let off_page_title =
+        if let Some(id) = opened.filter(|id| !rows.iter().any(|row| row.archive_id == *id)) {
+            usage_repo::open_session_title(
+                &tx,
+                id,
+                &query.platforms,
+                ccr_store::sessions::providers::archive_title,
+            )
+            .map_err(|_| SessionError::Database)?
+            .map(Box::new)
+        } else {
+            None
+        };
+    tx.commit().map_err(|_| SessionError::Database)?;
     for row in &rows {
         AgentSessionAgentId::parse(&row.platform).ok_or(SessionError::UnknownProvider)?;
         parse_fidelity(&row.source_fidelity)?;
@@ -139,6 +168,7 @@ pub fn list_sessions(
     Ok(SessionPage {
         items: rows,
         next_cursor,
+        off_page_title,
     })
 }
 

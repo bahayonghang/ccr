@@ -137,6 +137,62 @@ async fn title_only_refresh_reports_an_update_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn title_follows_open_identity_after_rename_leaves_search(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (root, owner, services, source, id) = fixture();
+    add_session(root.path(), "peer");
+    let (handle, view) = open_view(cx, services, 1280., 800.);
+    view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        !view.read(cx).loading && view.read(cx).row_count() == 2
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.fields[6].update(cx, |state, cx| {
+                state.set_value("synthetic transcript", window, cx)
+            });
+            this.search_sessions_now(cx);
+        });
+    })
+    .unwrap();
+    cached(cx, handle, &view).await;
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(rows(view.read(cx)).len(), 1);
+        window.click(SharedString::from(format!("insights-row:{id}")), cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx).session_detail().is_some()
+    })
+    .await;
+    let generation = view.read_with(cx, |this, _| this.detail.generation);
+    let changed = fs::read_to_string(&source)
+        .unwrap()
+        .replace("private synthetic transcript", "renamed task");
+    fs::write(source, changed).unwrap();
+    retry(cx, handle);
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        !view.read(cx).loading && view.read(cx).row_count() == 0
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let this = view.read(cx);
+        assert_eq!(this.detail.generation, generation);
+        assert_eq!(this.session_detail().unwrap().archive_id, id);
+        assert_eq!(
+            this.detail.row.as_ref().unwrap().title.as_deref(),
+            Some("renamed task")
+        );
+        assert!(window.try_find("session-clone").is_none());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn partial_index_only_allows_actions_on_verified_live_siblings(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (root, owner, services, source, id) = fixture();

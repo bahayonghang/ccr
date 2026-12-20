@@ -184,10 +184,7 @@ impl InsightsRequests {
         query: InsightsQuery,
         cancel: CancellationToken,
     ) -> Result<InsightsSnapshot, InsightsError> {
-        if !matches!(
-            query,
-            InsightsQuery::Sessions(_) | InsightsQuery::Detail { .. }
-        ) {
+        if !query.is_session() {
             let io = io.map_err(|_| InsightsError::Remote)?;
             let (requests, _snapshot) = self.remote_usage(&io, cancel.clone())?;
             let result = match query {
@@ -247,10 +244,7 @@ impl InsightsRequests {
         query: InsightsQuery,
     ) -> Result<TaskSubscription<Arc<InsightsSnapshot>, InsightsError>, AdmissionError> {
         if !matches!(key.environment, ccr_app::runtime::EnvironmentId::Ssh(_))
-            || !matches!(
-                query,
-                InsightsQuery::Sessions(_) | InsightsQuery::Detail { .. }
-            )
+            || !query.is_session()
         {
             return self.load(key, query);
         }
@@ -292,6 +286,7 @@ impl InsightsRequests {
         snapshot: &sessions::remote::SessionSnapshot,
         query: InsightsQuery,
     ) -> Result<InsightsSnapshot, InsightsError> {
+        let (query, opened) = query.split_opened();
         match query {
             InsightsQuery::Sessions(request) => {
                 if let Some(platform) = self.services.platform_scope {
@@ -308,8 +303,9 @@ impl InsightsRequests {
                         return Err(InsightsError::Unsupported);
                     }
                 }
-                let page = sessions::list_sessions(&snapshot.pool, request)
-                    .map_err(InsightsError::Session)?;
+                let page =
+                    sessions::list_sessions_with_opened(&snapshot.pool, request, opened.as_deref())
+                        .map_err(InsightsError::Session)?;
                 Ok(InsightsSnapshot::Sessions {
                     page,
                     statuses: index::provider_readings(&snapshot.registry, Some(&snapshot.report)),

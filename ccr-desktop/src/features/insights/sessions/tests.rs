@@ -165,7 +165,11 @@ fn inject(
     view.surface = Surface::Sessions;
     view.page = InsightsPage::Sessions;
     view.snapshot = Some(Arc::new(InsightsSnapshot::Sessions {
-        page: SessionPage { items, next_cursor },
+        page: SessionPage {
+            items,
+            next_cursor,
+            off_page_title: None,
+        },
         statuses,
         archive_present: true,
         indexed: true,

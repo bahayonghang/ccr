@@ -519,6 +519,12 @@ impl InsightsView {
                 self.submitted_session_search.clone_from(&request.query);
             }
         }
+        let query = match (query, self.detail.archive_id.as_ref()) {
+            (InsightsQuery::Sessions(request), Some(id)) if sessions => {
+                InsightsQuery::SessionsWithOpened(request, id.clone())
+            }
+            (query, _) => query,
+        };
         let same_usage_report = matches!(&query, InsightsQuery::UsagePage { filter, .. }
             if self.submitted_usage.as_ref() == Some(filter)
                 && matches!(self.snapshot.as_deref(), Some(InsightsSnapshot::Usage(_))));

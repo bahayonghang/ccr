@@ -70,16 +70,37 @@ impl InsightsView {
         // 只同步同一任务的标题；旧页正文、草稿及来源时间仍属于打开时的版本。
         if let Some(opened) = &mut self.detail.row
             && let Some(InsightsSnapshot::Sessions { page, .. }) = self.snapshot.as_deref()
-            && let Some(row) = page.items.iter().find(|row| {
-                row.archive_id == opened.archive_id
-                    && row.platform == opened.platform
-                    && row.session_id == opened.session_id
-                    && row.source_variant == opened.source_variant
-            })
         {
-            opened.title.clone_from(&row.title);
-            if row.source_state == UsageSourceState::Live && row.updated_at == opened.updated_at {
-                self.detail.source_revision = revision;
+            let same = |id: &str, platform: &str, session: &str, variant: &str| {
+                id == opened.archive_id
+                    && platform == opened.platform
+                    && session == opened.session_id
+                    && variant == opened.source_variant
+            };
+            if let Some(row) = page.items.iter().find(|row| {
+                same(
+                    &row.archive_id,
+                    &row.platform,
+                    &row.session_id,
+                    &row.source_variant,
+                )
+            }) {
+                opened.title.clone_from(&row.title);
+                if row.source_state == UsageSourceState::Live
+                    && row.source_fidelity == "full"
+                    && row.updated_at == opened.updated_at
+                {
+                    self.detail.source_revision = revision;
+                }
+            } else if let Some(row) = &page.off_page_title
+                && same(
+                    &row.archive_id,
+                    &row.platform,
+                    &row.session_id,
+                    &row.source_variant,
+                )
+            {
+                opened.title = Some(row.title.clone());
             }
         }
         if let Some(attempt) = entry_attempt

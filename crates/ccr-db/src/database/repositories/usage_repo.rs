@@ -1188,6 +1188,45 @@ pub fn get_agent_session_archive_page(
     rows.collect()
 }
 
+/// Title-only projection for an open detail outside the current result page.
+#[derive(Debug)]
+pub struct OpenSessionTitle {
+    pub archive_id: String,
+    pub session_id: String,
+    pub platform: String,
+    pub source_variant: String,
+    pub title: String,
+}
+
+/// Look up one scoped title, without reading source paths, activity or operation state.
+pub fn open_session_title(
+    conn: &Connection,
+    archive_id: &str,
+    platforms: &[String],
+    project: SessionTitleProjection,
+) -> rusqlite::Result<Option<OpenSessionTitle>> {
+    conn.query_row(
+        "SELECT session_id, platform, source_variant, title
+         FROM usage_session_archive WHERE archive_id=?1",
+        [archive_id],
+        |row| {
+            let platform: String = row.get(1)?;
+            if !platforms.contains(&platform) {
+                return Ok(None);
+            }
+            Ok(Some(OpenSessionTitle {
+                archive_id: archive_id.into(),
+                session_id: row.get(0)?,
+                platform,
+                source_variant: row.get(2)?,
+                title: project(archive_id, row.get_ref(3)?.as_str_or_null()?),
+            }))
+        },
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
 /// Look up a live Codex file for operation admission, never defaulting unknown states to live.
 pub fn live_codex_session_path(
     conn: &Connection,

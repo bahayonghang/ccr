@@ -355,11 +355,28 @@ pub enum InsightsQuery {
         usage_page: bool,
     },
     Sessions(SessionListRequest),
+    SessionsWithOpened(SessionListRequest, String),
     Detail {
         archive_id: String,
         before: Option<u32>,
     },
 }
+impl InsightsQuery {
+    fn is_session(&self) -> bool {
+        matches!(
+            self,
+            Self::Sessions(_) | Self::SessionsWithOpened(..) | Self::Detail { .. }
+        )
+    }
+
+    fn split_opened(self) -> (Self, Option<String>) {
+        match self {
+            Self::SessionsWithOpened(page, id) => (Self::Sessions(page), Some(id)),
+            other => (other, None),
+        }
+    }
+}
+
 pub enum InsightsSnapshot {
     Home(HomeInsightsSnapshot),
     Usage(UsageSnapshot),
@@ -435,6 +452,7 @@ impl InsightsRequests {
         &self,
         paths: &InsightsPaths,
         request: sessions::SessionListRequest,
+        opened: Option<&str>,
     ) -> Result<InsightsSnapshot, InsightsError> {
         let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())
             .without_environment_overrides();
@@ -442,6 +460,7 @@ impl InsightsRequests {
         let empty = SessionPage {
             items: Vec::new(),
             next_cursor: None,
+            off_page_title: None,
         };
         if !paths
             .archive_db
@@ -469,7 +488,8 @@ impl InsightsRequests {
                 indexed: false,
             });
         }
-        let page = sessions::list_sessions(&pool, request).map_err(InsightsError::Session)?;
+        let page = sessions::list_sessions_with_opened(&pool, request, opened)
+            .map_err(InsightsError::Session)?;
         Ok(InsightsSnapshot::Sessions {
             page,
             statuses,
@@ -512,6 +532,7 @@ impl InsightsRequests {
     }
 
     fn read(&self, query: InsightsQuery) -> Result<InsightsSnapshot, InsightsError> {
+        let (query, opened) = query.split_opened();
         if let Some(platform) = self.services.platform_scope {
             let source =
                 SourceKind::parse_id(platform.short_name()).ok_or(InsightsError::Unsupported)?;
@@ -540,7 +561,9 @@ impl InsightsRequests {
         }
         let paths = self.paths.as_ref().ok_or(InsightsError::Unconfigured)?;
         match query {
-            InsightsQuery::Sessions(request) => self.read_sessions(paths, request),
+            InsightsQuery::Sessions(request) => {
+                self.read_sessions(paths, request, opened.as_deref())
+            }
             InsightsQuery::Detail { archive_id, before } => {
                 let pool = self.archive_pool(paths)?;
                 let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())
@@ -759,10 +782,7 @@ impl InsightsRequests {
         let requests = self.clone();
         let local = EnvironmentPolicy::LocalOnly.admit(&key.environment).is_ok();
         if matches!(key.environment, ccr_app::runtime::EnvironmentId::Ssh(_))
-            && matches!(
-                query,
-                InsightsQuery::Sessions(_) | InsightsQuery::Detail { .. }
-            )
+            && query.is_session()
             && let admitted = self.snapshot_at_admission(&key.environment)
             && !matches!(admitted, Ok(None))
         {
