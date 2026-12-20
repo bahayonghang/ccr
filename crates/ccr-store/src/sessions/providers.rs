@@ -3,7 +3,8 @@
 //! This registry deliberately does not reuse `ccr_config::Platform`: session
 //! sources have different identities and lifecycles than configurable CLIs.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
+mod owned;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
@@ -216,12 +217,6 @@ impl SummaryCounts {
             .tool_related
             .saturating_add(u32::from(tool_related(role, tool_name)));
     }
-
-    fn check_parts(&mut self, parts: &[String], tool_name: Option<&str>) {
-        // 多个空片段拼接后只有换行，详情不会把它们显示成一条消息。
-        self.degraded |=
-            tool_name.is_none() && parts.len() > 1 && parts.iter().all(String::is_empty);
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -268,7 +263,7 @@ impl BoundedMessageWindow {
             before,
             limit,
             next_ordinal: 0,
-            messages: VecDeque::with_capacity(limit.saturating_add(1)),
+            messages: VecDeque::with_capacity(limit.min(200)),
             had_source_messages: false,
             degraded: false,
         }
@@ -623,24 +618,19 @@ impl AgentSessionProviderRegistry {
                 AgentSessionAgentId::OpenCode => {
                     if variant == "opencode-storage" {
                         let storage_root = root.join("storage").join("session");
-                        if storage_root.try_exists().map_err(CcrError::IoError)? {
-                            for path in walk_regular_files(&storage_root, 4)? {
-                                if path.extension().and_then(|value| value.to_str()) == Some("json")
-                                {
-                                    sources.push(source(
-                                        agent,
-                                        &variant,
-                                        &root,
-                                        path,
-                                        AgentSessionSourceKind::Bundle,
-                                    ));
-                                }
-                            }
+                        for path in owned::files(&root, &storage_root, 4)? {
+                            sources.push(source(
+                                agent,
+                                &variant,
+                                &root,
+                                path,
+                                AgentSessionSourceKind::Bundle,
+                            ));
                         }
                     } else {
                         let db = root.join("opencode.db");
                         if !skipped_containers.contains(&db)
-                            && db.try_exists().map_err(CcrError::IoError)?
+                            && owned::sqlite(&root, &db, &mut String::new())?
                         {
                             for member in sqlite_session_ids(&db)? {
                                 let mut item = source(
@@ -697,7 +687,7 @@ impl AgentSessionProviderRegistry {
             .filter(|(variant, _)| variant == "opencode-sqlite")
             .filter_map(|(variant, root)| {
                 let db = root.join("opencode.db");
-                db.is_file().then(|| {
+                owned::checked(&root, &db, false).unwrap_or(false).then(|| {
                     source(
                         agent,
                         variant,
@@ -712,13 +702,7 @@ impl AgentSessionProviderRegistry {
 
     pub fn quick_fingerprint(&self, source: &AgentSessionSourceRef) -> Result<String> {
         self.validate_stored_source(source)?;
-        let mut state = String::new();
-        append_stat(&mut state, &source.physical_path)?;
-        for companion in self.companions(source) {
-            if companion.is_file() {
-                append_stat(&mut state, &companion)?;
-            }
-        }
+        let mut state = self.container_state(source)?;
         if let Some(member) = &source.member_id {
             state.push_str(member);
             if source.agent == AgentSessionAgentId::OpenCode {
@@ -730,14 +714,38 @@ impl AgentSessionProviderRegistry {
 
     /// Fast container-level state used before any shared SQLite member query.
     pub fn container_fingerprint(&self, source: &AgentSessionSourceRef) -> Result<String> {
+        let state = self.container_state(source)?;
+        Ok(blake3::hash(state.as_bytes()).to_hex().to_string())
+    }
+
+    fn container_state(&self, source: &AgentSessionSourceRef) -> Result<String> {
         let mut state = String::new();
+        if source.agent == AgentSessionAgentId::OpenCode
+            && source.kind == AgentSessionSourceKind::SqliteMember
+            && !owned::sqlite(&source.root, &source.physical_path, &mut state)?
+        {
+            return Err(owned::invalid());
+        }
+        if source.agent == AgentSessionAgentId::OpenCode
+            && source.kind == AgentSessionSourceKind::Bundle
+        {
+            self.validate_stored_source(source)?;
+            state.push_str("bundle-v2;");
+            owned::bundle(source, |message, _, parts| {
+                append_stat(&mut state, message)?;
+                for part in parts {
+                    append_stat(&mut state, part)?;
+                }
+                Ok(true)
+            })?;
+        }
         append_stat(&mut state, &source.physical_path)?;
         for companion in self.companions(source) {
             if companion.is_file() {
                 append_stat(&mut state, &companion)?;
             }
         }
-        Ok(blake3::hash(state.as_bytes()).to_hex().to_string())
+        Ok(state)
     }
 
     /// Rebuild a provider-owned source reference from the private archive row.
@@ -905,7 +913,11 @@ impl AgentSessionProviderRegistry {
         let mut overflow = SummaryCounts::default();
         let mut messages = match source.agent {
             AgentSessionAgentId::Grok => read_grok_messages(source)?,
-            AgentSessionAgentId::OpenCode => read_opencode_messages(source, &mut overflow)?,
+            AgentSessionAgentId::OpenCode => {
+                let page = read_opencode_message_page(source, None, usize::MAX)?;
+                overflow.degraded = page.degraded;
+                page.messages
+            }
             AgentSessionAgentId::Antigravity => read_antigravity_messages(source, &mut overflow)?,
             AgentSessionAgentId::Kimi => read_kimi_messages(&source.physical_path)?,
             _ => read_jsonl_messages(&source.physical_path, source.agent)?,
@@ -960,6 +972,7 @@ impl AgentSessionProviderRegistry {
                     .filter(|value| valid_member_id(value))
                     .ok_or_else(|| CcrError::ConfigError("invalid session member".into()))?;
                 if source.agent != AgentSessionAgentId::OpenCode
+                    || !owned::sqlite(&source.root, &source.physical_path, &mut String::new())?
                     || !sqlite_member_exists(&canonical_path, member)?
                 {
                     return Err(CcrError::ConfigError("session member is missing".into()));
@@ -1058,9 +1071,6 @@ impl AgentSessionProviderRegistry {
             .into_iter()
             .map(|name| source.physical_path.with_file_name(name))
             .collect(),
-            AgentSessionAgentId::OpenCode if source.kind == AgentSessionSourceKind::Bundle => {
-                opencode_storage_companions(source)
-            }
             AgentSessionAgentId::Antigravity => antigravity_companions(source),
             _ => Vec::new(),
         }
@@ -1365,10 +1375,12 @@ fn sqlite_session_ids(path: &Path) -> Result<Vec<String>> {
         .map_err(|error| {
             CcrError::DatabaseError(format!("session member listing failed: {error}"))
         })?;
-    Ok(rows
-        .filter_map(std::result::Result::ok)
-        .filter(|id| valid_member_id(id))
-        .collect())
+    rows.map(|row| {
+        row.ok()
+            .filter(|id| valid_member_id(id))
+            .ok_or_else(|| CcrError::DatabaseError("invalid session member listing".into()))
+    })
+    .collect()
 }
 
 fn sqlite_member_exists(path: &Path, member: &str) -> Result<bool> {
@@ -1881,68 +1893,33 @@ fn read_opencode_message_page(
         return Ok(window.finish());
     }
 
-    let session: Value =
-        serde_json::from_reader(File::open(&source.physical_path).map_err(CcrError::IoError)?)
-            .map_err(|error| {
-                CcrError::ConfigError(format!("opencode session metadata is invalid: {error}"))
-            })?;
-    let session_id = string_at(&session, &["id"])
-        .or_else(|| {
-            source
-                .physical_path
-                .file_stem()
-                .and_then(|value| value.to_str())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_default();
-    let storage_root = source.root.join("storage");
-    let message_root = storage_root.join("message").join(&session_id);
-    visit_regular_files_sorted(&message_root, 2, &mut |path| {
-        if !window.wants_more() {
-            return Ok(false);
-        }
-        let value =
-            match serde_json::from_reader::<_, Value>(File::open(path).map_err(CcrError::IoError)?)
-            {
-                Ok(value) => value,
-                Err(_) => {
-                    window.degraded = true;
-                    return Ok(true);
-                }
-            };
-        let message_id = string_at(&value, &["id"]).unwrap_or_else(|| {
-            path.file_stem()
-                .and_then(|value| value.to_str())
-                .unwrap_or("message")
-                .to_string()
-        });
-        let role = string_at(&value, &["role"]).unwrap_or_else(|| "assistant".into());
-        let timestamp = number_at(&value, &["time", "created"]).and_then(parse_unix_timestamp);
+    owned::bundle(source, |_, value, parts| {
+        let Some(value) = value else {
+            window.degraded = true;
+            return Ok(true);
+        };
+        let role = string_at(value, &["role"]).unwrap_or_else(|| "assistant".into());
+        let timestamp = number_at(value, &["time", "created"]).and_then(parse_unix_timestamp);
         let mut content = String::new();
         let mut clipped = false;
         let mut tool_name = None;
-        visit_regular_files_sorted(
-            &storage_root.join("part").join(&message_id),
-            2,
-            &mut |part_path| {
-                let part = match serde_json::from_reader::<_, Value>(
-                    File::open(part_path).map_err(CcrError::IoError)?,
-                ) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        window.degraded = true;
-                        return Ok(true);
-                    }
-                };
-                if let Some(text) = part.get("text").and_then(Value::as_str) {
-                    append_bounded_text(&mut content, text, &mut clipped);
+        for part_path in parts {
+            let part = match serde_json::from_reader::<_, Value>(
+                File::open(part_path).map_err(CcrError::IoError)?,
+            ) {
+                Ok(value) => value,
+                Err(_) => {
+                    window.degraded = true;
+                    continue;
                 }
-                if tool_name.is_none() {
-                    tool_name = string_at(&part, &["tool"]);
-                }
-                Ok(true)
-            },
-        )?;
+            };
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                append_bounded_text(&mut content, text, &mut clipped);
+            }
+            if tool_name.is_none() {
+                tool_name = string_at(&part, &["tool"]);
+            }
+        }
         if content.is_empty() && tool_name.is_none() {
             return Ok(true);
         }
@@ -2262,165 +2239,6 @@ fn collect_messages_recursive_window(
         _ => {}
     }
     true
-}
-
-fn read_opencode_messages(
-    source: &AgentSessionSourceRef,
-    counts: &mut SummaryCounts,
-) -> Result<Vec<AgentSessionMessage>> {
-    if source.kind == AgentSessionSourceKind::SqliteMember {
-        return read_opencode_sqlite_messages(
-            &source.physical_path,
-            source.member_id.as_deref().unwrap_or_default(),
-            counts,
-        );
-    }
-    let session: Value =
-        serde_json::from_reader(File::open(&source.physical_path).map_err(CcrError::IoError)?)
-            .map_err(|error| {
-                CcrError::ConfigError(format!("opencode session metadata is invalid: {error}"))
-            })?;
-    let session_id = string_at(&session, &["id"])
-        .or_else(|| {
-            source
-                .physical_path
-                .file_stem()
-                .and_then(|value| value.to_str())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_default();
-    let root = source.root.join("storage");
-    let message_root = root.join("message").join(&session_id);
-    let mut message_rows = BTreeMap::<String, (String, Option<DateTime<Utc>>)>::new();
-    for path in walk_regular_files(&message_root, 2)? {
-        if let Ok(value) =
-            serde_json::from_reader::<_, Value>(File::open(&path).map_err(CcrError::IoError)?)
-        {
-            let id = string_at(&value, &["id"]).unwrap_or_else(|| {
-                path.file_stem()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("message")
-                    .to_string()
-            });
-            let role = string_at(&value, &["role"]).unwrap_or_else(|| "assistant".into());
-            let timestamp = number_at(&value, &["time", "created"]).and_then(parse_unix_timestamp);
-            // 摘要按 ID 合并，详情按文件展示，重复 ID 不能证明消息总数。
-            counts.degraded |= message_rows.insert(id, (role, timestamp)).is_some();
-        } else {
-            counts.degraded = true;
-        }
-    }
-    let mut messages = Vec::new();
-    for (message_id, (role, timestamp)) in message_rows {
-        let mut content = Vec::new();
-        let mut tool_name = None;
-        for path in walk_regular_files(&root.join("part").join(&message_id), 2)? {
-            if let Ok(value) =
-                serde_json::from_reader::<_, Value>(File::open(&path).map_err(CcrError::IoError)?)
-            {
-                if let Some(text) = value.get("text").and_then(Value::as_str) {
-                    content.push(text.to_string());
-                }
-                if tool_name.is_none() {
-                    tool_name = string_at(&value, &["tool"]);
-                }
-            } else {
-                counts.degraded = true;
-            }
-        }
-        counts.check_parts(&content, tool_name.as_deref());
-        let joined = content.join("\n");
-        if joined.is_empty() && tool_name.is_none() {
-            continue;
-        }
-        let (content, clipped) = clip_utf8(&joined, MAX_MESSAGE_BYTES);
-        messages.push(AgentSessionMessage {
-            key: String::new(),
-            ordinal: 0,
-            role,
-            timestamp,
-            content,
-            tool_name,
-            tool_error: None,
-            clipped,
-        });
-    }
-    Ok(messages)
-}
-
-fn read_opencode_sqlite_messages(
-    path: &Path,
-    member: &str,
-    counts: &mut SummaryCounts,
-) -> Result<Vec<AgentSessionMessage>> {
-    let conn = open_sqlite_read_only(path)?;
-    let mut stmt = conn.prepare("SELECT id, data, time_created FROM message WHERE session_id = ?1 ORDER BY time_created, id")
-        .map_err(|error| CcrError::DatabaseError(format!("opencode message query failed: {error}")))?;
-    let rows = stmt
-        .query_map([member], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })
-        .map_err(|error| {
-            CcrError::DatabaseError(format!("opencode message query failed: {error}"))
-        })?;
-    let mut messages = Vec::new();
-    for row in rows {
-        let Ok((message_id, data, created)) = row else {
-            counts.degraded = true;
-            continue;
-        };
-        let value: Value = serde_json::from_str(&data).unwrap_or_else(|_| {
-            counts.degraded = true;
-            Value::Null
-        });
-        let role = string_at(&value, &["role"]).unwrap_or_else(|| "assistant".into());
-        let mut content = Vec::new();
-        let mut tool_name = None;
-        let mut parts = conn.prepare("SELECT data FROM part WHERE session_id = ?1 AND message_id = ?2 ORDER BY time_created, id")
-            .map_err(|error| CcrError::DatabaseError(format!("opencode part query failed: {error}")))?;
-        let part_rows = parts
-            .query_map(params![member, message_id], |row| row.get::<_, String>(0))
-            .map_err(|error| {
-                CcrError::DatabaseError(format!("opencode part query failed: {error}"))
-            })?;
-        for part in part_rows {
-            let Ok(part) = part else {
-                counts.degraded = true;
-                continue;
-            };
-            let part: Value = serde_json::from_str(&part).unwrap_or_else(|_| {
-                counts.degraded = true;
-                Value::Null
-            });
-            if let Some(text) = part.get("text").and_then(Value::as_str) {
-                content.push(text.to_string());
-            }
-            if tool_name.is_none() {
-                tool_name = string_at(&part, &["tool"]);
-            }
-        }
-        counts.check_parts(&content, tool_name.as_deref());
-        let joined = content.join("\n");
-        if joined.is_empty() && tool_name.is_none() {
-            continue;
-        }
-        let (content, clipped) = clip_utf8(&joined, MAX_MESSAGE_BYTES);
-        messages.push(AgentSessionMessage {
-            key: String::new(),
-            ordinal: 0,
-            role,
-            timestamp: parse_unix_timestamp(created),
-            content,
-            tool_name,
-            tool_error: None,
-            clipped,
-        });
-    }
-    Ok(messages)
 }
 
 fn read_antigravity_messages(
@@ -2785,34 +2603,6 @@ fn read_bounded_text_file(path: &Path) -> Result<(String, bool)> {
     let text = String::from_utf8_lossy(&bytes);
     let (text, utf8_clipped) = clip_utf8(&text, MAX_MESSAGE_BYTES);
     Ok((text, exceeded || utf8_clipped))
-}
-
-fn opencode_storage_companions(source: &AgentSessionSourceRef) -> Vec<PathBuf> {
-    let id = source
-        .physical_path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    let root = source.root.join("storage");
-    let mut paths = vec![root.join("message").join(id)];
-    if let Ok(message_files) = walk_regular_files(&paths[0], 2) {
-        for file in message_files {
-            if let Some(message_id) = file.file_stem() {
-                paths.push(root.join("part").join(message_id));
-            }
-        }
-    }
-    let mut files = Vec::new();
-    for path in paths {
-        if path.is_file() {
-            files.push(path);
-        } else if path.is_dir()
-            && let Ok(found) = walk_regular_files(&path, 2)
-        {
-            files.extend(found);
-        }
-    }
-    files
 }
 
 fn antigravity_companions(source: &AgentSessionSourceRef) -> Vec<PathBuf> {

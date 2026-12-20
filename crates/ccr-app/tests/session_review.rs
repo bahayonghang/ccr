@@ -1,0 +1,160 @@
+#![allow(clippy::unwrap_used)]
+
+use ccr_app::sessions::{
+    SessionListRequest, get_detail_with_registry, list_sessions,
+    refresh::refresh_archive_with_registry,
+};
+use ccr_db::database::{DbPool, create_pool, migrations::run_all_migrations};
+use ccr_store::sessions::{AgentSessionAgentId, AgentSessionProviderRegistry};
+use serde_json::json;
+use std::{fs, path::Path};
+
+fn isolated(root: &Path) -> (DbPool, AgentSessionProviderRegistry) {
+    let pool = create_pool(&root.join("archive.db"), None).unwrap();
+    run_all_migrations(&pool.get().unwrap(), root).unwrap();
+    (
+        pool,
+        AgentSessionProviderRegistry::new(root.to_owned()).without_environment_overrides(),
+    )
+}
+
+fn write(root: &Path, relative: &str, data: &str) {
+    let file = root.join(relative);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, data).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn opencode_rejects_redirected_companion_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, registry) = isolated(tmp.path());
+    let storage = tmp.path().join(".local/share/opencode/storage");
+    write(&storage, "session/p/s.json", r#"{"id":"s"}"#);
+    write(&storage, "message/s/m.json", r#"{"id":"m"}"#);
+    let outside = tmp.path().join("outside");
+    write(&outside, "m/p.json", r#"{"text":"outside"}"#);
+    let link = storage.join("part");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let result = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:CCR_FIXTURE_LINK -Value $env:CCR_FIXTURE_TARGET | Out-Null"])
+            .env("CCR_FIXTURE_LINK", &link).env("CCR_FIXTURE_TARGET", &outside)
+            .creation_flags(0x08000000).output().unwrap();
+        assert!(result.status.success());
+    }
+    let source = registry
+        .discover(AgentSessionAgentId::OpenCode)
+        .unwrap()
+        .remove(0);
+    assert!(registry.container_fingerprint(&source).is_err());
+    assert!(registry.parse_summary(&source).is_err());
+    assert!(registry.read_message_page(&source, None, 10).is_err());
+}
+
+fn opencode_db(root: &Path) -> rusqlite::Connection {
+    let dir = root.join(".local/share/opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("opencode.db")).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+        CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER);
+        CREATE TABLE part(id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT, time_created INTEGER);
+        INSERT INTO session VALUES('s','fixture','',1,2);").unwrap();
+    db
+}
+
+#[test]
+fn opencode_unreadable_member_does_not_reconcile_a_partial_listing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let db = opencode_db(tmp.path());
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    db.execute_batch("UPDATE session SET id=x'ff';").unwrap();
+    let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(report.missing, 0);
+    assert_eq!(report.total.errors, 1);
+}
+
+#[test]
+fn opencode_wal_only_commit_updates_the_member_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let db = opencode_db(tmp.path());
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(scan().total.upserted, 1);
+    assert_eq!(scan().total.fingerprinted, 0);
+    db.execute_batch(
+        r#"INSERT INTO message VALUES('m','s','{"role":"user"}',1735689600000);
+        INSERT INTO part VALUES('p','s','m','{"text":"fixture"}',1);"#,
+    )
+    .unwrap();
+    assert_eq!(scan().total.upserted, 1);
+    let row = list_sessions(&pool, SessionListRequest::default())
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(row.updated_at.timestamp(), 1735689600);
+    assert_eq!(row.indexed_counts(), Some((1, 0)));
+    assert_eq!(scan().total.fingerprinted, 0);
+}
+
+#[test]
+fn opencode_companion_ids_are_checked_before_every_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let storage = tmp.path().join(".local/share/opencode/storage");
+    let session = "session/project/s.json";
+    let message = "message/s/m.json";
+    write(&storage, session, r#"{"id":"s"}"#);
+    write(&storage, message, r#"{"id":"m","role":"user"}"#);
+    write(&storage, "part/m/p.json", r#"{"text":"fixture"}"#);
+    let source = registry
+        .discover(AgentSessionAgentId::OpenCode)
+        .unwrap()
+        .remove(0);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = list_sessions(&pool, SessionListRequest::default())
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(
+        get_detail_with_registry(&pool, &registry, &row.archive_id, None, None)
+            .unwrap()
+            .page
+            .messages
+            .len(),
+        1
+    );
+    for path in [message, session] {
+        for id in [
+            "..",
+            ".",
+            "../outside",
+            "a/b",
+            r"a\b",
+            "C:local",
+            "NUL",
+            "",
+            "m.",
+        ] {
+            write(&storage, path, &json!({"id":id}).to_string());
+            assert!(registry.container_fingerprint(&source).is_err());
+            assert!(registry.quick_fingerprint(&source).is_err());
+            assert!(registry.parse_summary(&source).is_err());
+            assert!(registry.read_message_page(&source, None, 10).is_err());
+        }
+        write(
+            &storage,
+            path,
+            if path == message {
+                r#"{"id":"m"}"#
+            } else {
+                r#"{"id":"s"}"#
+            },
+        );
+    }
+}
