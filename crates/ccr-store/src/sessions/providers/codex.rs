@@ -2,9 +2,15 @@
 use super::*;
 use std::collections::HashMap;
 
+#[derive(Default)]
+struct NameIndex {
+    titles: HashMap<String, String>,
+    incomplete: bool,
+}
+
 pub(super) struct Names {
     home: PathBuf,
-    by_id: std::sync::OnceLock<Option<HashMap<String, String>>>,
+    by_id: std::sync::OnceLock<Option<NameIndex>>,
     pub(super) revision: String,
 }
 
@@ -29,12 +35,12 @@ impl Names {
         }))
     }
 
-    fn load(&self) -> Result<HashMap<String, String>> {
+    fn load(&self) -> Result<NameIndex> {
         let index = self.home.join("session_index.jsonl");
         if !owned::checked(&self.home, &index, false)? {
             return Err(owned::invalid());
         }
-        let mut by_id = HashMap::new();
+        let mut by_id = NameIndex::default();
         let mut reader = BufReader::new(File::open(index).map_err(CcrError::IoError)?);
         let mut line = Vec::new();
         loop {
@@ -51,13 +57,18 @@ impl Names {
             if line.len() == 1024 * 1024 {
                 return Err(owned::invalid());
             }
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            // 未完成的命名索引不能证明某个会话未命名，保留旧标题并等待下次刷新。
             let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                by_id.incomplete = true;
                 continue;
             };
             if let Some(id) = value["id"].as_str().filter(|id| valid_member_id(id))
                 && let Some(name) = value["thread_name"].as_str().and_then(titles::explicit)
             {
-                by_id.insert(id.to_owned(), name);
+                by_id.titles.insert(id.to_owned(), name);
             }
         }
         Ok(by_id)
@@ -94,7 +105,11 @@ impl Names {
                 .get_or_init(|| self.load().ok())
                 .as_ref()
                 .ok_or_else(owned::invalid)?;
-            return Ok(names.get(id).map(String::as_str));
+            let title = names.titles.get(id).map(String::as_str);
+            if names.incomplete && title.is_none() {
+                return Err(owned::invalid());
+            }
+            return Ok(title);
         }
         Ok(None)
     }

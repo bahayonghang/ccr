@@ -396,6 +396,31 @@ fn unchanged_bundle_does_not_decode_bodies_and_changed_parts_require_both_owners
 }
 
 #[test]
+fn incomplete_codex_index_does_not_hide_a_valid_sibling_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    for id in ["a", "b"] {
+        write(
+            tmp.path(),
+            &format!(".codex/sessions/{id}.jsonl"),
+            &json!({"type":"session_meta","payload":{"id":id}}).to_string(),
+        );
+    }
+    write(
+        tmp.path(),
+        ".codex/session_index.jsonl",
+        "{\n{\"id\":\"b\",\"thread_name\":\"available\"}\n",
+    );
+    let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!((report.total.errors, report.total.upserted), (1, 1));
+    let row = list_sessions(&pool, Default::default())
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(row.title.as_deref(), Some("available"));
+}
+
+#[test]
 fn unavailable_codex_names_do_not_replace_a_known_title_with_a_prompt() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
@@ -423,6 +448,10 @@ fn unavailable_codex_names_do_not_replace_a_known_title_with_a_prompt() {
     assert_eq!(scan().total.errors, 1);
     assert_eq!(title(), "named");
     fs::remove_dir(tmp.path().join(name)).unwrap();
+    // 正在写入但未完成的行不是撤销命名。旧记录和已生效的名称都应保留。
+    write(tmp.path(), name, r#"{"id":"a","thread_name":"unfinished"#);
+    assert_eq!(scan().total.errors, 1);
+    assert_eq!(title(), "named");
     write(tmp.path(), name, r#"{"id":"a","thread_name":"renamed"}"#);
     assert_eq!(scan().total.upserted, 1);
     assert_eq!(title(), "renamed");
