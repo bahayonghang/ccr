@@ -10,14 +10,14 @@ use ccr_db::database::{
 };
 use std::path::Path;
 
-#[path = "scan_race_tests.rs"]
-pub(super) mod scan_race;
 #[path = "history_tests.rs"]
 mod history;
 #[path = "index_outcome_tests.rs"]
 mod index_outcome;
 #[path = "keyset_tests.rs"]
 mod keyset;
+#[path = "scan_race_tests.rs"]
+pub(super) mod scan_race;
 #[path = "tool_result_tests.rs"]
 mod tool_result;
 

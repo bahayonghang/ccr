@@ -13,7 +13,7 @@ use ccr_store::sessions::{
 };
 use chrono::Utc;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     time::UNIX_EPOCH,
 };
@@ -272,14 +272,9 @@ pub(super) fn refresh_in_scope(
     // 比较同一连接的版本；读提供方时不占用 SQLite 事务，避免与其它写入互等。
     let version = data_version(&conn)?;
     let baseline = Baseline::read(&conn)?;
-    let Baseline {
-        state_map,
-        archive_map,
-        legacy_titles,
-        ..
-    } = &baseline;
     // 原字节恢复和旧摘要都不能只凭容器指纹跳过。
-    let stale_containers = archive_map
+    let stale_containers = baseline
+        .archive_map
         .values()
         .filter(|row| !reusable_summary(row))
         .map(|row| (row.platform.clone(), row.file_path.clone()))
@@ -290,14 +285,66 @@ pub(super) fn refresh_in_scope(
         missing: 0,
         titles_updated: 0,
     };
-    let mut pending_entries = Vec::new();
-    let mut pending_titles = Vec::new();
-    let mut pending_states = Vec::new();
-    let mut coverage = Coverage::default();
-
+    let mut scan = Scan {
+        baseline: &baseline,
+        scope,
+        stale_containers,
+        entries: Vec::new(),
+        titles: Vec::new(),
+        states: Vec::new(),
+        coverage: Coverage::default(),
+    };
     for agent in AgentSessionAgentId::ALL {
-        let mut counters = RefreshCounters::default();
-        let mut issues = std::collections::BTreeSet::new();
+        let provider = scan.provider(agent, registry)?;
+        accumulate(&mut report.total, &provider.counters);
+        report.providers.push(provider);
+    }
+
+    #[cfg(test)]
+    super::tests::scan_race::before_commit();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
+    // 只有库发生并发提交时才复核归档；无关写入不应中止扫描。
+    if version != data_version(&tx)? && baseline != Baseline::read(&tx)? {
+        return Err("agent_session_stale_scan".into());
+    }
+    for (id, legacy, title) in scan.titles {
+        report.titles_updated += legacy.upgrade(&tx, id, &title)?;
+    }
+    for entry in &scan.entries {
+        usage_repo::upsert_session_archive_entry(&tx, entry)
+            .map_err(|error| format!("agent_session_upsert_failed:{error}"))?;
+    }
+    for state in &scan.states {
+        usage_repo::upsert_agent_session_source_state(&tx, state)
+            .map_err(|error| format!("agent_session_state_upsert_failed:{error}"))?;
+    }
+    report.missing = scan.coverage.reconcile(&tx, &baseline.archive_map)?;
+    tx.commit()
+        .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
+    Ok(report)
+}
+
+// 发现和解析只依赖初始快照；全部写入等到重新验证基线后再发布。
+struct Scan<'a> {
+    baseline: &'a Baseline,
+    scope: Option<SnapshotScope<'a>>,
+    stale_containers: HashSet<(String, String)>,
+    coverage: Coverage,
+    entries: Vec<UsageSessionArchiveEntry>,
+    titles: Vec<(&'a str, &'a LegacyTitle, String)>,
+    states: Vec<AgentSessionSourceState>,
+}
+
+impl Scan<'_> {
+    fn discover(
+        &mut self,
+        agent: AgentSessionAgentId,
+        registry: &AgentSessionProviderRegistry,
+        counters: &mut RefreshCounters,
+        issues: &mut BTreeSet<RefreshIssue>,
+    ) -> Vec<AgentSessionSourceRef> {
         let mut skipped_containers = HashSet::<PathBuf>::new();
         let mut skipped_members = Vec::<(String, String)>::new();
         for container in registry.shared_sqlite_containers(agent) {
@@ -310,14 +357,22 @@ pub(super) fn refresh_in_scope(
             let Ok(container_hash) = registry.container_fingerprint(&container) else {
                 continue;
             };
-            if stale_containers.contains(&(agent.as_str().to_string(), path.clone()))
-                || !state_map.get(&state_key).is_some_and(|state| {
-                    state.source_stat_hash == container_hash && state.last_error_code.is_none()
-                })
+            if self
+                .stale_containers
+                .contains(&(agent.as_str().to_string(), path.clone()))
+                || !self
+                    .baseline
+                    .state_map
+                    .get(&state_key)
+                    .is_some_and(|state| {
+                        state.source_stat_hash == container_hash && state.last_error_code.is_none()
+                    })
             {
                 continue;
             }
-            let archived_members = archive_map
+            let archived_members = self
+                .baseline
+                .archive_map
                 .keys()
                 .filter(|(platform, source_path, _)| {
                     platform == agent.as_str() && source_path == &path
@@ -334,7 +389,7 @@ pub(super) fn refresh_in_scope(
         for (variant, root, result) in registry.scan_roots(agent, &skipped_containers) {
             match result {
                 Ok(found) => {
-                    coverage
+                    self.coverage
                         .roots
                         .insert((agent.as_str().into(), variant), root);
                     sources.extend(found);
@@ -345,8 +400,26 @@ pub(super) fn refresh_in_scope(
                 }
             }
         }
+        counters.discovered = (sources.len() + skipped_members.len()) as u64;
+        counters.unchanged = skipped_members.len() as u64;
+        self.coverage.seen.extend(
+            skipped_members
+                .into_iter()
+                .map(|(path, member)| (agent.as_str().into(), path, member)),
+        );
+        sources
+    }
+
+    fn provider(
+        &mut self,
+        agent: AgentSessionAgentId,
+        registry: &AgentSessionProviderRegistry,
+    ) -> Result<ProviderRefresh, String> {
+        let mut counters = RefreshCounters::default();
+        let mut issues = BTreeSet::new();
+        let sources = self.discover(agent, registry, &mut counters, &mut issues);
         // 只在本地、已有受控来源时读取一次命名索引。远程快照不增加任何输入。
-        let named = if scope.is_none()
+        let named = if self.scope.is_none()
             && agent == AgentSessionAgentId::Codex
             && let Some(first) = sources.first()
         {
@@ -362,17 +435,10 @@ pub(super) fn refresh_in_scope(
             None
         };
         let registry = named.as_ref().unwrap_or(registry);
-        counters.discovered = (sources.len() + skipped_members.len()) as u64;
-        counters.unchanged = skipped_members.len() as u64;
-        coverage.seen.extend(
-            skipped_members
-                .into_iter()
-                .map(|(path, member)| (agent.as_str().into(), path, member)),
-        );
         let mut groups =
             HashMap::<(PathBuf, AgentSessionSourceKind), Vec<AgentSessionSourceRef>>::new();
         for source in sources {
-            coverage.seen.insert((
+            self.coverage.seen.insert((
                 agent.as_str().into(),
                 source.physical_path.to_string_lossy().to_string(),
                 source.member_id.clone().unwrap_or_default(),
@@ -397,87 +463,36 @@ pub(super) fn refresh_in_scope(
                 path.to_string_lossy().to_string(),
                 kind.as_str().to_string(),
             );
-            if !stale_containers.contains(&(
+            if !self.stale_containers.contains(&(
                 agent.as_str().to_string(),
                 path.to_string_lossy().to_string(),
             )) && members.iter().all(|source| {
-                archive_map
+                self.baseline
+                    .archive_map
                     .get(&(
                         agent.as_str().to_string(),
                         source.physical_path.to_string_lossy().to_string(),
                         source.member_id.clone().unwrap_or_default(),
                     ))
                     .is_some_and(reusable_summary)
-            }) && state_map.get(&state_key).is_some_and(|state| {
-                state.source_stat_hash == container_hash && state.last_error_code.is_none()
-            }) {
+            }) && self
+                .baseline
+                .state_map
+                .get(&state_key)
+                .is_some_and(|state| {
+                    state.source_stat_hash == container_hash && state.last_error_code.is_none()
+                })
+            {
                 counters.unchanged += members.len() as u64;
                 continue;
             }
             let errors_before = counters.errors;
             for source in &members {
-                counters.fingerprinted += 1;
-                let fingerprint = match registry.quick_fingerprint(source) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        counters.errors += 1;
-                        issues.insert(RefreshIssue::Fingerprint);
-                        continue;
-                    }
-                };
-                let identity = (
-                    agent.as_str().to_string(),
-                    source.physical_path.to_string_lossy().to_string(),
-                    source.member_id.clone().unwrap_or_default(),
-                );
-                let title_only = if archive_map
-                    .get(&identity)
-                    .filter(|row| reusable_summary(row))
-                    .and_then(|row| row.source_stat_hash.as_deref())
-                    .map(usage_repo::raw_session_fingerprint)
-                    == Some(fingerprint.as_str())
-                {
-                    let Some(legacy) = archive_map
-                        .get(&identity)
-                        .and_then(|row| legacy_titles.get_key_value(&row.archive_id))
-                    else {
-                        counters.unchanged += 1;
-                        continue;
-                    };
-                    Some(legacy)
-                } else {
-                    None
-                };
-                counters.parsed += 1;
-                match registry.parse_summary(source) {
-                    Ok(summary) => {
-                        if let Some((id, legacy)) = title_only {
-                            let title = archive_title(id, summary.title.as_deref());
-                            pending_titles.push((id, legacy, title));
-                            continue;
-                        }
-                        match summary.fidelity {
-                            AgentSessionFidelity::Partial => counters.partial += 1,
-                            AgentSessionFidelity::Locked => counters.locked += 1,
-                            AgentSessionFidelity::Full => {}
-                        }
-                        pending_entries.push(summary_to_archive(
-                            summary,
-                            fingerprint,
-                            archive_map.get(&identity),
-                            scope.as_ref(),
-                        )?);
-                        counters.upserted += 1;
-                    }
-                    Err(_) => {
-                        counters.errors += 1;
-                        issues.insert(RefreshIssue::Parse);
-                    }
-                }
+                self.member(source, registry, &mut counters, &mut issues)?;
             }
             let group_error = counters.errors > errors_before;
             let metadata = path.metadata().ok();
-            pending_states.push(AgentSessionSourceState {
+            self.states.push(AgentSessionSourceState {
                 platform: agent.as_str().to_string(),
                 source_path: path.to_string_lossy().to_string(),
                 source_kind: kind.as_str().to_string(),
@@ -493,38 +508,72 @@ pub(super) fn refresh_in_scope(
                 last_error_code: group_error.then(|| "provider_parse_failed".to_string()),
             });
         }
-        accumulate(&mut report.total, &counters);
-        report.providers.push(ProviderRefresh {
+        Ok(ProviderRefresh {
             agent,
             counters,
             issues: issues.into_iter().collect(),
-        });
+        })
     }
 
-    #[cfg(test)]
-    super::tests::scan_race::before_commit();
-    let tx = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
-    // 只有库发生并发提交时才复核归档；无关写入不应中止扫描。
-    if version != data_version(&tx)? && baseline != Baseline::read(&tx)? {
-        return Err("agent_session_stale_scan".into());
+    fn member(
+        &mut self,
+        source: &AgentSessionSourceRef,
+        registry: &AgentSessionProviderRegistry,
+        counters: &mut RefreshCounters,
+        issues: &mut BTreeSet<RefreshIssue>,
+    ) -> Result<(), String> {
+        counters.fingerprinted += 1;
+        let Ok(fingerprint) = registry.quick_fingerprint(source) else {
+            counters.errors += 1;
+            issues.insert(RefreshIssue::Fingerprint);
+            return Ok(());
+        };
+        let existing = self.baseline.archive_map.get(&(
+            source.agent.as_str().to_string(),
+            source.physical_path.to_string_lossy().to_string(),
+            source.member_id.clone().unwrap_or_default(),
+        ));
+        let title_only = if existing
+            .filter(|row| reusable_summary(row))
+            .and_then(|row| row.source_stat_hash.as_deref())
+            .map(usage_repo::raw_session_fingerprint)
+            == Some(fingerprint.as_str())
+        {
+            let Some(legacy) =
+                existing.and_then(|row| self.baseline.legacy_titles.get_key_value(&row.archive_id))
+            else {
+                counters.unchanged += 1;
+                return Ok(());
+            };
+            Some(legacy)
+        } else {
+            None
+        };
+        counters.parsed += 1;
+        let Ok(summary) = registry.parse_summary(source) else {
+            counters.errors += 1;
+            issues.insert(RefreshIssue::Parse);
+            return Ok(());
+        };
+        if let Some((id, legacy)) = title_only {
+            let title = archive_title(id, summary.title.as_deref());
+            self.titles.push((id, legacy, title));
+            return Ok(());
+        }
+        match summary.fidelity {
+            AgentSessionFidelity::Partial => counters.partial += 1,
+            AgentSessionFidelity::Locked => counters.locked += 1,
+            AgentSessionFidelity::Full => {}
+        }
+        self.entries.push(summary_to_archive(
+            summary,
+            fingerprint,
+            existing,
+            self.scope.as_ref(),
+        )?);
+        counters.upserted += 1;
+        Ok(())
     }
-    for (id, legacy, title) in pending_titles {
-        report.titles_updated += legacy.upgrade(&tx, id, &title)?;
-    }
-    for entry in &pending_entries {
-        usage_repo::upsert_session_archive_entry(&tx, entry)
-            .map_err(|error| format!("agent_session_upsert_failed:{error}"))?;
-    }
-    for state in &pending_states {
-        usage_repo::upsert_agent_session_source_state(&tx, state)
-            .map_err(|error| format!("agent_session_state_upsert_failed:{error}"))?;
-    }
-    report.missing = coverage.reconcile(&tx, archive_map)?;
-    tx.commit()
-        .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
-    Ok(report)
 }
 
 fn summary_to_archive(
