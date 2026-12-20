@@ -182,18 +182,11 @@ impl InsightsRequests {
                 ccr_app::runtime::EnvironmentId::Local("application-session-export".into());
         }
         self.start_session_work(key, move || {
-            let (home, source) = if let Some(snapshot) = &remote {
-                (
-                    snapshot.root().join(".codex"),
-                    requests.remote_export_source(snapshot, &archive_id)?,
-                )
+            let expected = if let Some(snapshot) = &remote {
+                requests.remote_export_markdown(snapshot, &archive_id)?
             } else {
-                let prepared = requests.prepare_session(&archive_id)?;
-                (prepared.codex_home.clone(), prepared.path.clone())
+                requests.local_export_markdown(&archive_id)?
             };
-            let expected = CodexSessionService::new(home)
-                .export_session_markdown(&source, None)
-                .map_err(|_| Failure::Source)?;
             if expected.session_id != export.session_id
                 || expected.file_name != export.file_name
                 || expected.content != export.content

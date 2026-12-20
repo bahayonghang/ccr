@@ -295,6 +295,77 @@ fn opaque_codex_actions_reject_conflicts_and_keep_trash_recoverable() {
 }
 
 #[test]
+fn replacement_after_verification_cannot_supply_preview_or_authorize_save() {
+    use ccr_app::runtime::TaskEvent;
+    let (root, owner, services, path, id) = fixture();
+    let requests = InsightsRequests::new(&services);
+    let key = |request_id| RequestKey {
+        environment: services.environment(),
+        platform: Platform::Codex,
+        generation: 1,
+        request_id,
+    };
+    let wait = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let preview = |n| {
+        let mut read = requests.export_session(key(n), id.clone()).unwrap();
+        let Some(TaskEvent::Terminal(result)) = wait.block_on(read.next()) else {
+            panic!("expected export terminal")
+        };
+        result
+    };
+    let good = preview(1);
+    let Completion::Success(export) = good.as_ref() else {
+        panic!("expected preview")
+    };
+    let original = std::fs::read_to_string(&path).unwrap();
+    let replace = |content: String| {
+        let path = path.clone();
+        *requests.session_operations.after_prepare.lock().unwrap() = Some(Box::new(move || {
+            std::fs::write(path, content).unwrap();
+        }));
+    };
+    replace(original.replace("private synthetic transcript", "replacement"));
+    let swapped = preview(2);
+    assert_ne!(
+        std::fs::read_to_string(&path).unwrap().len(),
+        original.len()
+    );
+    let preview_rejected = match swapped.as_ref() {
+        Completion::Failed(Failure::Conflict) => true,
+        Completion::Success(data) if data.content.contains("replacement") => false,
+        _ => panic!("unexpected export outcome"),
+    };
+    // 空行不会改变 Markdown，但版本检查仍应拒绝复核期间的变化。
+    std::fs::write(&path, &original).unwrap();
+    replace(format!("{original}\n"));
+    let target = root.path().join("changed.md");
+    let mut updates = requests.observe_session_operations();
+    requests
+        .start_session_save(key(3), id, export.clone(), target.clone())
+        .unwrap();
+    wait.block_on(async {
+        while updates.borrow_and_update().busy {
+            tokio::time::timeout(Duration::from_secs(10), updates.changed())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    });
+    let save_rejected = matches!(
+        requests.session_operation_snapshot().result,
+        Some(Err(Failure::Conflict))
+    );
+    assert_eq!(
+        (preview_rejected, save_rejected, target.exists()),
+        (true, true, false)
+    );
+    owner.shutdown();
+}
+
+#[test]
 fn stale_local_preview_cannot_authorize_delivery_after_damage() {
     let (root, owner, services, path, id) = fixture();
     let requests = InsightsRequests::new(&services);

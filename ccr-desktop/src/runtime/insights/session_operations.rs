@@ -83,12 +83,16 @@ impl OperationUpdates {
 }
 
 pub struct Owner {
+    #[cfg(test)]
+    after_prepare: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     state: Mutex<State>,
     updates: watch::Sender<Arc<State>>,
 }
 impl Default for Owner {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            after_prepare: Default::default(),
             state: Default::default(),
             updates: watch::channel(Arc::new(State::default())).0,
         }
@@ -187,6 +191,16 @@ impl InsightsRequests {
         if service.source_version(&path).map_err(|_| Failure::Source)? != version {
             return Err(Failure::Conflict);
         }
+        #[cfg(test)]
+        if let Some(change) = self
+            .session_operations
+            .after_prepare
+            .lock()
+            .map_err(|_| Failure::Interrupted)?
+            .take()
+        {
+            change();
+        }
         Ok(Arc::new(Prepared {
             archive_id: archive_id.into(),
             path,
@@ -208,11 +222,28 @@ impl InsightsRequests {
             requests.prepare_session(&archive_id)
         })
     }
-    fn remote_export_source(
+    // 导出服务会按路径重新打开文件，预览与交付都须在返回前复核原版本。
+    fn local_export_markdown(&self, archive_id: &str) -> Result<CodexSessionExport, Failure> {
+        let prepared = self.prepare_session(archive_id)?;
+        let service = CodexSessionService::new(prepared.codex_home.clone());
+        let export = service
+            .export_session_markdown(&prepared.path, None)
+            .map_err(|_| Failure::Source)?;
+        if service
+            .source_version(&prepared.path)
+            .map_err(|_| Failure::Source)?
+            != prepared.version
+        {
+            return Err(Failure::Conflict);
+        }
+        Ok(export)
+    }
+
+    fn remote_export_markdown(
         &self,
         snapshot: &sessions::remote::SessionSnapshot,
         archive_id: &str,
-    ) -> Result<PathBuf, Failure> {
+    ) -> Result<CodexSessionExport, Failure> {
         if !self.codex_actions_allowed() {
             return Err(Failure::Unsupported);
         }
@@ -232,7 +263,13 @@ impl InsightsRequests {
         snapshot
             .verify_source(&source.physical_path)
             .map_err(|_| Failure::Conflict)?;
-        Ok(source.physical_path)
+        let export = CodexSessionService::new(snapshot.root().join(".codex"))
+            .export_session_markdown(&source.physical_path, None)
+            .map_err(|_| Failure::Source)?;
+        snapshot
+            .verify_source(&source.physical_path)
+            .map_err(|_| Failure::Conflict)?;
+        Ok(export)
     }
     pub fn export_session(
         &self,
@@ -248,10 +285,7 @@ impl InsightsRequests {
                 if cancel.is_cancelled() {
                     return Err(Failure::Conflict);
                 }
-                let source = requests.remote_export_source(&snapshot, &archive_id)?;
-                let export = CodexSessionService::new(snapshot.root().join(".codex"))
-                    .export_session_markdown(&source, None)
-                    .map_err(|_| Failure::Source)?;
+                let export = requests.remote_export_markdown(&snapshot, &archive_id)?;
                 snapshot
                     .io()
                     .check_authority()
@@ -261,11 +295,7 @@ impl InsightsRequests {
                 }
                 return Ok(Arc::new(export));
             }
-            let prepared = requests.prepare_session(&archive_id)?;
-            CodexSessionService::new(prepared.codex_home.clone())
-                .export_session_markdown(&prepared.path, None)
-                .map(Arc::new)
-                .map_err(|_| Failure::Source)
+            requests.local_export_markdown(&archive_id).map(Arc::new)
         })
     }
     pub fn session_operation_snapshot(&self) -> Arc<State> {
