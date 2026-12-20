@@ -184,6 +184,7 @@ fn detail_heading(view: &mut InsightsView, cx: &mut Context<InsightsView>) -> An
         .child(
             div()
                 .id("session-detail-id")
+                .test_support()
                 .min_w_0()
                 .truncate()
                 .text_size(crate::theme::text_size(theme::META_SIZE))
@@ -196,8 +197,10 @@ fn detail_heading(view: &mut InsightsView, cx: &mut Context<InsightsView>) -> An
         ident = ident
             .child(badge::tag("session-detail-variant", variant, Tone::Neutral, cx).test_support());
     }
+    // 换行前为标题和身份行预留 16 个全宽标题字；独占一行时仍能收窄到面板内。
     let text_block = div()
-        .flex_1()
+        .flex_grow(1.)
+        .flex_basis(theme::text_size(16. * theme::SECTION_TITLE_SIZE))
         .min_w_0()
         .flex()
         .flex_col()

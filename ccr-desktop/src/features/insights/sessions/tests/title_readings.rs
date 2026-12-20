@@ -289,32 +289,56 @@ fn source_scan_and_archive_page_have_separate_localized_units(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-async fn indexed_codex_heading_keeps_room_beside_actions_without_exposing_prompt(
-    cx: &mut TestAppContext,
-) {
+async fn indexed_codex_heading_wraps_actions_without_exposing_prompt(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (_root, owner, services, _, id) =
         crate::runtime::insights::session_operations::tests::fixture();
-    let (handle, _) = super::open_shell_and_select_session(
-        cx,
-        services,
-        Default::default(),
-        1280.,
-        800.,
-        Some(&id),
-    )
-    .await;
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        let heading = window.find("session-detail-title");
-        let actions = window.find("session-export").bounds();
-        let title = heading.bounds();
-        assert!(title.size.width > px(0.) && title.size.height > px(0.));
-        assert!(title.right() <= actions.left() || title.bottom() <= actions.top());
-        super::assert_snapshots_exclude_body(window, &["private synthetic transcript"], "title");
-        window.remove_window();
-    })
-    .unwrap();
+    // Headless 与 Windows 字宽不同；1440 的分栏恰好能排下三颗按钮。
+    for (width, height) in [(1280., 800.), (1440., 800.), (960., 640.)] {
+        let (handle, _) = super::open_shell_and_select_session(
+            cx,
+            services.clone(),
+            Default::default(),
+            width,
+            height,
+            Some(&id),
+        )
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let heading = window.find("session-detail-heading").bounds();
+            let title = window.find("session-detail-title").bounds();
+            // 至少容纳 16 个全宽标题字；只有省略号也会得到非零布局宽度。
+            assert!(
+                title.size.width >= px(256.) && title.size.height > px(0.),
+                "title: {title:?}, heading: {heading:?}"
+            );
+            let id = window.find("session-detail-id").bounds();
+            let variant = window.find("session-detail-variant").bounds();
+            assert!(id.size.width >= px(80.) && id.right() <= variant.left());
+            assert!(id.top() >= title.bottom() && variant.top() >= title.bottom());
+            assert!(variant.right() <= heading.right());
+            for action in ["session-export", "session-clone", "session-trash"] {
+                let button = window.find(action).bounds();
+                if width >= super::theme::SPLIT_WIDTH {
+                    assert!(button.top() >= id.bottom().max(variant.bottom()));
+                } else {
+                    assert!(button.left() >= title.right() || button.top() >= variant.bottom());
+                }
+                assert!(button.left() >= heading.left() && button.right() <= heading.right());
+            }
+            let counts = window.find("session-detail-counts").bounds();
+            let transcript = window.find("session-transcript").bounds();
+            assert!(counts.bottom() <= transcript.top() && transcript.size.height > px(0.));
+            super::assert_snapshots_exclude_body(
+                window,
+                &["private synthetic transcript"],
+                "title",
+            );
+            window.remove_window();
+        })
+        .unwrap();
+    }
     owner.shutdown();
 }
 
