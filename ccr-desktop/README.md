@@ -179,6 +179,35 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 `partial` 报告新增 2 条和 1 个来源错误，供核对部分更新及报表条件保留。普通 fixture
 仍禁用导入。
 
+### Agent 会话：旧索引与跨年刷新夹具（#399）
+
+在仓库根目录用 PowerShell 7 运行，依赖须已缓存。先确认工作树、`outputs/desktop/insights/` 和 `ccr-desktop/target/` 不经过链接或重解析点。以下命令只在子进程中设置环境变量，先跑[临时库回归](../crates/ccr-app/src/usage/native_fixture/history.rs)，再用[生成器](../crates/ccr-app/src/usage/native_fixture.rs)创建独立的验收库。只用合成数据，不启动窗口。
+
+```powershell
+pwsh -NoProfile -Command {
+    $name = 'prepare_native_history_fixture'
+    $leaf = "sessions-$([guid]::NewGuid())"
+    $root = Join-Path $PWD "outputs/desktop/insights/$leaf"
+    git check-ignore -q -- "$root/fixture.json"
+    if ($LASTEXITCODE -ne 0) { throw '生成目录必须由 Git 忽略' }
+    $env:CARGO_TARGET_DIR = Join-Path $PWD 'ccr-desktop/target/ccr-app-fixtures'
+    cargo test -p ccr-app --locked --offline --lib usage::native_fixture -- --skip export_bindings
+    if ($LASTEXITCODE -ne 0) { throw '临时库回归失败' }
+    $env:CCR_GPUI_INSIGHTS_FIXTURE_ROOT = $root
+    cargo test -p ccr-app --locked --offline --lib "usage::native_fixture::$name" -- --ignored --exact --skip export_bindings
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath "$root/fixture.json")) { throw '夹具生成失败' }
+    $leaf
+}
+```
+
+`CCR_GPUI_INSIGHTS_FIXTURE_ROOT` 必须指向 `outputs/desktop/insights/` 下尚不存在的直接子目录，不要预建或复用。按输出的目录名找到 `fixture.json`。清单记录的是生成时的索引快照，以下日期均为 UTC：
+
+- 生成结束时，库中只有 2026 年 11 月 5 日的 Pi 和 Codex 两条会话。Pi 已索引 56 条消息，原文件已续写到 60 条。另有 99 条同一时刻的 12 月 Pi 会话和一条跨年的 Codex 任务尚未索引。不要提前刷新验收库。
+- 临时库首次刷新发现 102 个来源，写入 101 条，跳过旧 Codex。续写的 Pi 保持原归档身份，按 2027 年 1 月 3 日的活动排第一，60 条消息中有 2 条工具相关。1 月 2 日的 Codex 任务排第二，标题取实际请求，跳过启动指令，4 条消息中有 1 条工具返回。每页 100 条时两页分别为 100 条和 2 条。再次刷新跳过全部 102 条。
+- 要核对已建好的分页基线，把 `$name` 改为 `prepare_native_insights_fixture` 重新运行。该场景已索引 205 条 Codex 会话，最新会话有 250 条消息。共享服务按每页 200 条核对两页的 200 条和 5 条，刷新后身份顺序不变。
+
+每次重验旧索引都要重新生成。另获 UI 授权后才可按下节说明原样使用同一清单中的五个路径。不要分享清单、本机路径或对话正文。生成和临时库回归不能证明 Windows 原生窗口、交互或性能验收通过。
+
 ### Agent 会话：混合角色与重型转录夹具（#397、#398）
 
 在 `ccr-desktop` 目录用独立的 PowerShell 会话运行，先确认当前工作树和 `target/` 不经过符号链接或目录联接。以下命令每次都在 `target/` 下新建空目录，将其绝对路径用作隔离根。[生成器](src/features/insights/sessions/heavy_fixture.rs)拒绝写入非空目录，只生成合成数据并建立隔离索引，不读取个人历史，也不启动桌面窗口。

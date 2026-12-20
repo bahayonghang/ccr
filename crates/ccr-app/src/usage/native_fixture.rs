@@ -12,7 +12,12 @@ use ccr_usage::fixtures::{
 };
 use chrono::{TimeZone, Utc};
 use serde_json::json;
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+mod history;
 
 fn assert_unchanged(archive: &DbPool, registry: &AgentSessionProviderRegistry, expected: u64) {
     let report = refresh_archive_with_registry(archive, registry).unwrap();
@@ -59,30 +64,84 @@ fn pagination_ids(archive: &DbPool) -> Vec<String> {
         .collect()
 }
 
+enum Scenario {
+    Pagination,
+    History,
+}
+
 #[test]
 #[ignore = "requires CCR_GPUI_INSIGHTS_FIXTURE_ROOT under outputs/desktop/insights"]
 fn prepare_native_insights_fixture() {
-    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let allowed = workspace.join("outputs/desktop/insights");
-    fs::create_dir_all(&allowed).unwrap();
-    let allowed = allowed.canonicalize().unwrap();
+    materialize(&new_fixture_root(), Scenario::Pagination);
+}
+
+#[test]
+#[ignore = "requires CCR_GPUI_INSIGHTS_FIXTURE_ROOT under outputs/desktop/insights"]
+fn prepare_native_history_fixture() {
+    materialize(&new_fixture_root(), Scenario::History);
+}
+
+fn insights_output_dir() -> PathBuf {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let output = workspace.join("outputs/desktop/insights");
+    // 从根向下检查，再创建缺失的下一层；先规范化会掩盖联接点。
+    for dir in output.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let metadata = match fs::symlink_metadata(dir) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir_all(dir).unwrap();
+                fs::symlink_metadata(dir).unwrap()
+            }
+            Err(_) => panic!("fixture ancestor metadata is unavailable"),
+        };
+        assert!(
+            metadata.is_dir() && !metadata.is_symlink(),
+            "fixture path cannot follow links"
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            assert_eq!(
+                metadata.file_attributes() & 0x400,
+                0,
+                "fixture path cannot follow reparse points"
+            );
+        }
+    }
+    output
+}
+
+fn new_fixture_root() -> PathBuf {
     let requested = PathBuf::from(
         std::env::var_os("CCR_GPUI_INSIGHTS_FIXTURE_ROOT").expect("explicit fixture root required"),
     );
+    create_fixture_root(&insights_output_dir(), &requested)
+}
+
+#[test]
+#[should_panic(expected = "fixture must stay in insights outputs")]
+fn refuse_traversal_even_when_it_resolves_back_to_the_output_directory() {
+    let temp = tempfile::tempdir_in(insights_output_dir()).unwrap();
+    fs::create_dir(temp.path().join("child")).unwrap();
+    create_fixture_root(temp.path(), &temp.path().join("child/../fixture"));
+}
+
+fn create_fixture_root(allowed: &Path, requested: &Path) -> PathBuf {
     assert!(requested.is_absolute(), "fixture root must be absolute");
-    assert!(!requested.exists(), "refuse to overwrite existing fixture");
-    let parent = requested.parent().unwrap().canonicalize().unwrap();
     assert!(
-        parent.starts_with(&allowed),
+        requested.file_name().is_some()
+            && (requested.parent() == Some(allowed)
+                || requested.parent() == Some(allowed.canonicalize().unwrap().as_path())),
         "fixture must stay in insights outputs"
     );
-    let root = parent.join(requested.file_name().unwrap());
-    fs::create_dir(&root).unwrap();
+    fs::create_dir(requested).expect("refuse to overwrite existing fixture");
+    requested.canonicalize().unwrap()
+}
+
+fn materialize(root: &Path, scenario: Scenario) {
     fs::write(
         root.join(".ccr-gpui-insights-fixture"),
         "synthetic fixture; no real credentials\n",
@@ -127,11 +186,52 @@ fn prepare_native_insights_fixture() {
     drop(conn);
     drop(usage_pool);
 
+    let profiles = root.join("profiles.toml");
+    let registry = root.join("config.toml");
+    fs::write(&profiles, "").unwrap();
+    fs::write(&registry, "").unwrap();
     let home = root.join("home");
+    let providers = AgentSessionProviderRegistry::new(home.clone()).without_environment_overrides();
+    let archive_db = root.join("archive.db");
+    let archive = create_pool(&archive_db, None).unwrap();
+    run_all_migrations(&archive.get().unwrap(), root).unwrap();
+    let (archive_sessions, latest_session_messages, scope) = match scenario {
+        Scenario::Pagination => {
+            seed_pagination(&home, &archive, &providers);
+            (
+                205,
+                250,
+                "native read/filter/pagination/detail; not S1/S2 performance",
+            )
+        }
+        Scenario::History => {
+            history::stage(&home, &archive, &providers);
+            (
+                2,
+                56,
+                "November cache; new sources and continuation pending refresh",
+            )
+        }
+    };
+    fs::write(
+        root.join("fixture.json"),
+        serde_json::to_vec_pretty(&json!({
+            "synthetic": true, "usage_buckets": 2, "usage_events": 102,
+            "archive_sessions": archive_sessions, "latest_session_messages": latest_session_messages,
+            "profiles": profiles, "registry": registry, "usage_root": paths.root_dir,
+            "archive_db": archive_db, "provider_home": home,
+            "codex_cost_with_cache_usd": 0.123456789, "claude_cost_with_cache_usd": 0.234567891,
+            "fixture_scope": scope
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    println!("synthetic native insights fixture ready");
+}
+
+fn seed_pagination(home: &Path, archive: &DbPool, registry: &AgentSessionProviderRegistry) {
     let sessions = home.join(".codex/sessions/2026/10/28");
     fs::create_dir_all(&sessions).unwrap();
-    let archive = create_pool(&root.join("archive.db"), None).unwrap();
-    run_all_migrations(&archive.get().unwrap(), &root).unwrap();
     let now = Utc.with_ymd_and_hms(2026, 10, 28, 12, 0, 0).unwrap();
     for i in 0..205 {
         let id = format!("native-session-{i:03}");
@@ -155,31 +255,17 @@ fn prepare_native_insights_fixture() {
         }
         fs::write(path, content).unwrap();
     }
-    let registry = AgentSessionProviderRegistry::new(home.clone()).without_environment_overrides();
-    let seeded = refresh_archive_with_registry(&archive, &registry)
+    let seeded = refresh_archive_with_registry(archive, registry)
         .unwrap()
         .total;
     assert_eq!(
         (seeded.discovered, seeded.upserted, seeded.errors),
         (205, 205, 0)
     );
-    let before = pagination_ids(&archive);
-    assert_unchanged(&archive, &registry, 205);
-    assert_eq!(pagination_ids(&archive), before);
-    let latest = get_detail_with_registry(&archive, &registry, &before[0], None, None).unwrap();
+    let before = pagination_ids(archive);
+    assert_unchanged(archive, registry, 205);
+    assert_eq!(pagination_ids(archive), before);
+    let latest = get_detail_with_registry(archive, registry, &before[0], None, None).unwrap();
     assert_eq!(latest.total_messages, Some(250));
     assert_eq!(latest.page.next_before, Some(150));
-    fs::write(
-        root.join("fixture.json"),
-        serde_json::to_vec_pretty(&json!({
-            "synthetic": true, "usage_buckets": 2, "usage_events": 102, "archive_sessions": 205,
-            "latest_session_messages": 250, "usage_root": paths.root_dir,
-            "archive_db": root.join("archive.db"), "provider_home": home,
-            "codex_cost_with_cache_usd": 0.123456789, "claude_cost_with_cache_usd": 0.234567891,
-            "fixture_scope": "native read/filter/pagination/detail; not S1/S2 performance"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    println!("synthetic native insights fixture ready");
 }
