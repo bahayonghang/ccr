@@ -120,6 +120,38 @@ fn wal_commit_drops_members(hook: &'static ScanHook) {
 }
 
 #[test]
+fn newer_summary_only_change_blocks_stale_scan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = pool(tmp.path());
+    let registry =
+        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
+    let file = tmp.path().join(".pi/agent/sessions/demo/one.jsonl");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let line = r#"{"role":"user","content":"task","timestamp":1735689600}"#;
+    fs::write(&file, line).unwrap();
+    scan(&archive, &registry).unwrap();
+    fs::write(&file, format!("{line}\n{line}")).unwrap();
+    for statement in [
+        "UPDATE usage_session_archive SET message_count=7",
+        "UPDATE usage_session_archive SET updated_at='2025-02-01T00:00:00Z'",
+        "UPDATE usage_session_archive SET cwd='other'",
+    ] {
+        let db = archive.clone();
+        PAUSE.set(Some(Box::new(move || {
+            db.get().unwrap().execute_batch(statement).unwrap();
+        })));
+        assert_eq!(
+            scan(&archive, &registry).unwrap_err(),
+            "agent_session_stale_scan"
+        );
+    }
+    let rows = list_sessions(&archive, Default::default()).unwrap().items;
+    assert_eq!(rows[0].message_count, 7);
+    assert_eq!(rows[0].updated_at.timestamp(), 1738368000);
+    assert_eq!(scan(&archive, &registry).unwrap().total.upserted, 1);
+}
+
+#[test]
 fn late_title_repair_cannot_erase_a_newer_failed_parse() {
     let tmp = tempfile::tempdir().unwrap();
     let archive = pool(tmp.path());

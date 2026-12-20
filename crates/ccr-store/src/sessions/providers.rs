@@ -553,7 +553,12 @@ impl AgentSessionProviderRegistry {
         agent: AgentSessionAgentId,
         skipped_containers: &HashSet<PathBuf>,
     ) -> Result<Vec<AgentSessionSourceRef>> {
-        Self::discover_roots(agent, skipped_containers, self.roots(agent))
+        let mut gaps = Vec::new();
+        let found = Self::discover_roots(agent, skipped_containers, self.roots(agent), &mut gaps)?;
+        if !gaps.is_empty() {
+            return Err(owned::invalid());
+        }
+        Ok(found)
     }
 
     /// Scan provider-owned variants independently so a failed root cannot hide healthy siblings.
@@ -572,10 +577,39 @@ impl AgentSessionProviderRegistry {
         agent: AgentSessionAgentId,
         skipped_containers: &'a HashSet<PathBuf>,
     ) -> impl Iterator<Item = (String, PathBuf, Result<Vec<AgentSessionSourceRef>>)> + 'a {
+        self.scan_roots_with_gaps(agent, skipped_containers)
+            .map(|(variant, root, result, gaps)| {
+                let result = if gaps.is_empty() {
+                    result
+                } else {
+                    Err(owned::invalid())
+                };
+                (variant, root, result)
+            })
+    }
+
+    /// Return readable siblings and the paths excluded from missing-source reconciliation.
+    pub fn scan_roots_with_gaps<'a>(
+        &self,
+        agent: AgentSessionAgentId,
+        skipped_containers: &'a HashSet<PathBuf>,
+    ) -> impl Iterator<
+        Item = (
+            String,
+            PathBuf,
+            Result<Vec<AgentSessionSourceRef>>,
+            Vec<PathBuf>,
+        ),
+    > + 'a {
         self.roots(agent).into_iter().map(move |(variant, root)| {
-            let result =
-                Self::discover_roots(agent, skipped_containers, [(variant.clone(), root.clone())]);
-            (variant, root, result)
+            let mut gaps = Vec::new();
+            let result = Self::discover_roots(
+                agent,
+                skipped_containers,
+                [(variant.clone(), root.clone())],
+                &mut gaps,
+            );
+            (variant, root, result, gaps)
         })
     }
 
@@ -583,6 +617,7 @@ impl AgentSessionProviderRegistry {
         agent: AgentSessionAgentId,
         skipped_containers: &HashSet<PathBuf>,
         roots: impl IntoIterator<Item = (String, PathBuf)>,
+        gaps: &mut Vec<PathBuf>,
     ) -> Result<Vec<AgentSessionSourceRef>> {
         let mut sources = Vec::new();
         for (variant, root) in roots {
@@ -604,7 +639,8 @@ impl AgentSessionProviderRegistry {
                 | AgentSessionAgentId::Omp
                 | AgentSessionAgentId::Codex
                 | AgentSessionAgentId::Kimi => {
-                    for path in walk_regular_files(&root, MAX_DISCOVERY_DEPTH)? {
+                    for path in walk_regular_files(&root, MAX_DISCOVERY_DEPTH, None, |_| true, gaps)
+                    {
                         let item =
                             source(agent, &variant, &root, path, AgentSessionSourceKind::File);
                         if scan_covers_source(&item) {
@@ -613,9 +649,13 @@ impl AgentSessionProviderRegistry {
                     }
                 }
                 AgentSessionAgentId::Grok => {
-                    for path in owned::matching_files(&root, &root, GROK_DEPTH, |p| {
-                        p.file_name().is_some_and(|name| name == "summary.json")
-                    })? {
+                    for path in walk_regular_files(
+                        &root,
+                        GROK_DEPTH,
+                        Some(&root),
+                        |p| p.file_name().is_some_and(|name| name == "summary.json"),
+                        gaps,
+                    ) {
                         let item =
                             source(agent, &variant, &root, path, AgentSessionSourceKind::Bundle);
                         if scan_covers_source(&item) {
@@ -626,7 +666,13 @@ impl AgentSessionProviderRegistry {
                 AgentSessionAgentId::OpenCode => {
                     if variant == "opencode-storage" {
                         let storage_root = root.join("storage").join("session");
-                        for path in owned::files(&root, &storage_root, OPENCODE_SESSION_DEPTH)? {
+                        for path in walk_regular_files(
+                            &storage_root,
+                            OPENCODE_SESSION_DEPTH,
+                            Some(&root),
+                            |p| p.extension().is_some_and(|ext| ext == "json"),
+                            gaps,
+                        ) {
                             sources.push(source(
                                 agent,
                                 &variant,
@@ -656,11 +702,13 @@ impl AgentSessionProviderRegistry {
                 }
                 AgentSessionAgentId::Antigravity => {
                     for source_dir in [root.join("conversations"), root.join("implicit")] {
-                        for path in
-                            owned::matching_files(&root, &source_dir, ANTIGRAVITY_DEPTH, |p| {
-                                antigravity_kind(p).is_some()
-                            })?
-                        {
+                        for path in walk_regular_files(
+                            &source_dir,
+                            ANTIGRAVITY_DEPTH,
+                            Some(&root),
+                            |p| antigravity_kind(p).is_some(),
+                            gaps,
+                        ) {
                             let kind = antigravity_kind(&path).ok_or_else(owned::invalid)?;
                             sources.push(source(agent, &variant, &root, path, kind));
                         }
@@ -1325,36 +1373,83 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn walk_regular_files(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>> {
-    fn visit(
-        path: &Path,
-        depth: usize,
-        max_depth: usize,
-        out: &mut Vec<PathBuf>,
-    ) -> std::io::Result<()> {
-        if depth > max_depth {
-            return Ok(());
+// 仅发现阶段允许局部失败；伴随文件的严格枚举仍必须整体成功。
+fn walk_regular_files(
+    dir: &Path,
+    depth: usize,
+    owner: Option<&Path>,
+    include: fn(&Path) -> bool,
+    gaps: &mut Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if let Some(root) = owner {
+        match owned::checked(root, dir, true) {
+            Ok(true) => {}
+            Ok(false) => return files,
+            Err(_) => {
+                gaps.push(dir.to_owned());
+                return files;
+            }
         }
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let ty = entry.file_type()?;
-            if ty.is_symlink() {
+    }
+    let mut stack = vec![(dir.to_owned(), depth)];
+    while let Some((parent, remaining)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&parent) else {
+            gaps.push(parent);
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                gaps.push(parent.clone());
+                continue;
+            };
+            let path = entry.path();
+            let Ok(ty) = entry.file_type() else {
+                gaps.push(path);
+                continue;
+            };
+            // 伴随文件由所属来源的指纹检查负责，不能再按另一个项目重复报错。
+            if owner.is_some()
+                && !ty.is_dir()
+                && !include(&path)
+                && (path
+                    .file_name()
+                    .is_some_and(|name| name == "chat_history.jsonl")
+                    || matches!(
+                        path.extension().and_then(|ext| ext.to_str()),
+                        Some("db-journal" | "db-wal" | "db-shm")
+                    ))
+            {
                 continue;
             }
-            if ty.is_dir() {
-                visit(&entry.path(), depth + 1, max_depth, out)?;
+            #[cfg(windows)]
+            let redirected = {
+                use std::os::windows::fs::MetadataExt;
+                !entry
+                    .metadata()
+                    .is_ok_and(|meta| meta.file_attributes() & 0x400 == 0)
+            };
+            #[cfg(not(windows))]
+            let redirected = false;
+            if redirected || ty.is_symlink() {
+                gaps.push(path);
+                continue;
+            }
+            if !ty.is_dir() && !include(&path) {
+                continue;
+            }
+            if owner
+                .is_some_and(|root| !matches!(owned::checked(root, &path, ty.is_dir()), Ok(true)))
+            {
+                gaps.push(path);
+            } else if ty.is_dir() && remaining > 0 {
+                stack.push((path, remaining - 1));
             } else if ty.is_file() {
-                out.push(entry.path());
+                files.push(path);
             }
         }
-        Ok(())
     }
-    if !root.try_exists().map_err(CcrError::IoError)? {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    visit(root, 0, max_depth, &mut out).map_err(CcrError::IoError)?;
-    Ok(out)
+    files
 }
 
 fn visit_regular_files_sorted<F>(root: &Path, max_depth: usize, visitor: &mut F) -> Result<()>
@@ -1508,6 +1603,7 @@ fn valid_source_shape(
         }
         (AgentSessionAgentId::OpenCode, "opencode-sqlite") => {
             source.kind == AgentSessionSourceKind::SqliteMember
+                && source.member_id.as_deref().is_some_and(valid_member_id)
                 && file_name == Some("opencode.db")
                 && relative == Path::new("opencode.db")
         }

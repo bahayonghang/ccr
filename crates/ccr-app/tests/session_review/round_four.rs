@@ -1,5 +1,79 @@
 use super::*;
 
+#[cfg(any(unix, windows))]
+#[test]
+fn failed_project_is_protected_while_siblings_update_and_reconcile() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as link;
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let root = tmp.path().join(".codex/sessions");
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    for file in ["bad/old.jsonl", "good/peer.jsonl", "good/gone.jsonl"] {
+        write(&root, file, r#"{"role":"user","content":"old"}"#);
+    }
+    assert_eq!(scan().total.upserted, 3);
+    let saved = tmp.path().join("saved");
+    fs::rename(root.join("bad"), &saved).unwrap();
+    link(&saved, root.join("bad")).unwrap();
+    fs::remove_file(root.join("good/gone.jsonl")).unwrap();
+    write(
+        &root,
+        "good/peer.jsonl",
+        r#"{"role":"user","content":"healthy"}"#,
+    );
+    let report = scan();
+    assert_eq!(
+        (
+            report.total.errors,
+            report.total.discovered,
+            report.total.upserted,
+            report.missing
+        ),
+        (1, 1, 1, 1)
+    );
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    let old = rows.iter().find(|row| row.session_id == "old").unwrap();
+    assert_eq!(old.source_state.as_str(), "live");
+    assert!(!report.codex_verified(&old.archive_id));
+    let peer = rows.iter().find(|row| row.session_id == "peer").unwrap();
+    assert_eq!(peer.title.as_deref(), Some("healthy"));
+    assert!(report.codex_verified(&peer.archive_id));
+    #[cfg(unix)]
+    fs::remove_file(root.join("bad")).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(root.join("bad")).unwrap();
+    fs::rename(saved, root.join("bad")).unwrap();
+    let retry = scan();
+    assert_eq!((retry.total.errors, retry.total.unchanged), (0, 2));
+}
+
+#[test]
+fn invalid_legacy_sqlite_members_are_not_discovered_or_reconciled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let db = opencode_db(tmp.path());
+    db.execute_batch("INSERT INTO session VALUES('t','second','',1,2),('real','real','',1,2)")
+        .unwrap();
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(scan().total.upserted, 3);
+    pool.get().unwrap().execute_batch("UPDATE usage_session_archive SET source_member_id=CASE source_member_id WHEN 's' THEN '' ELSE 'invalid/id' END WHERE source_member_id!='real'").unwrap();
+    db.execute_batch("DELETE FROM session").unwrap();
+    let removed = scan();
+    assert_eq!(removed.missing, 1);
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.source_state
+                == ccr_db::database::repositories::usage_repo::UsageSourceState::Live)
+            .count(),
+        2
+    );
+    assert_eq!(scan().total.discovered, 0);
+}
+
 #[test]
 fn only_legacy_v4_summaries_reparse_once_for_corrected_visibility() {
     let tmp = tempfile::tempdir().unwrap();

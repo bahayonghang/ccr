@@ -187,6 +187,7 @@ fn empty_fingerprint(hash: &str) -> String {
 struct Coverage {
     roots: HashMap<(String, String), PathBuf>,
     seen: HashSet<MemberKey>,
+    gaps: HashSet<PathBuf>,
 }
 
 impl Coverage {
@@ -213,6 +214,12 @@ impl Coverage {
             ) else {
                 continue;
             };
+            if std::path::Path::new(&row.file_path)
+                .ancestors()
+                .any(|path| self.gaps.contains(path))
+            {
+                continue;
+            }
             if !scan_covers_source(&AgentSessionSourceRef {
                 agent,
                 kind,
@@ -233,6 +240,7 @@ impl Coverage {
 
 #[derive(PartialEq)]
 struct Baseline {
+    summaries: usage_repo::SessionSummaryBaseline,
     state_map: HashMap<ContainerKey, AgentSessionSourceState>,
     archive_map: HashMap<MemberKey, AgentSessionArchiveSource>,
     titles: HashMap<String, Option<String>>,
@@ -243,8 +251,9 @@ impl Baseline {
     fn read(conn: &rusqlite::Connection) -> Result<Self, String> {
         let source_states = usage_repo::get_agent_session_source_states(conn)
             .map_err(|_| "agent_session_state_lookup_failed".to_owned())?;
-        let archives = usage_repo::get_agent_session_refresh_rows(conn)
+        let snapshot = usage_repo::get_agent_session_refresh_snapshot(conn)
             .map_err(|_| "agent_session_archive_lookup_failed".to_owned())?;
+        let archives = snapshot.rows;
         let legacy_titles = LegacyTitle::collect(&archives);
         let state_map = source_states
             .into_iter()
@@ -275,6 +284,7 @@ impl Baseline {
             })
             .collect();
         Ok(Self {
+            summaries: snapshot.summaries,
             state_map,
             archive_map,
             titles,
@@ -462,7 +472,14 @@ impl Scan<'_> {
             skipped_containers.insert(container.physical_path);
         }
         let mut sources = Vec::new();
-        for (variant, root, result) in registry.scan_roots(agent, &skipped_containers) {
+        for (variant, root, result, gaps) in
+            registry.scan_roots_with_gaps(agent, &skipped_containers)
+        {
+            if !gaps.is_empty() {
+                counters.errors += 1;
+                issues.insert(RefreshIssue::Discovery);
+                self.coverage.gaps.extend(gaps);
+            }
             #[cfg(test)]
             if variant == "opencode-sqlite" {
                 super::tests::scan_race::after_listing();

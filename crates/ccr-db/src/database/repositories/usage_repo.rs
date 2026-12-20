@@ -1287,11 +1287,32 @@ pub fn get_all_agent_session_archive_sources(
 pub fn get_agent_session_refresh_rows(
     conn: &Connection,
 ) -> Result<Vec<(AgentSessionArchiveSource, Option<String>)>, rusqlite::Error> {
+    Ok(get_agent_session_refresh_snapshot(conn)?.rows)
+}
+
+/// Exact remaining SQLite values keyed by archive identity, without timestamp normalization.
+#[derive(PartialEq)]
+pub struct SessionSummaryBaseline(HashMap<String, Vec<rusqlite::types::Value>>);
+
+/// Capture all fields that a refresh could replace in the same read as its source identities.
+pub struct SessionRefreshSnapshot {
+    pub rows: Vec<(AgentSessionArchiveSource, Option<String>)>,
+    pub summaries: SessionSummaryBaseline,
+}
+
+/// Read source identities, cached titles and the optimistic concurrency baseline together.
+pub fn get_agent_session_refresh_snapshot(
+    conn: &Connection,
+) -> Result<SessionRefreshSnapshot, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT archive_id, platform, source_variant, source_kind, file_path,
-                source_member_id, source_fidelity, source_stat_hash, source_state, title
+                source_member_id, source_fidelity, source_stat_hash, source_state, title,
+                session_id, cwd, file_hash, source_size, source_mtime_ns, message_count,
+                user_message_count, assistant_message_count, tool_use_count, created_at,
+                updated_at, last_seen_at, raw_deleted_at, archived_at
          FROM usage_session_archive",
     )?;
+    let mut summaries = HashMap::new();
     let rows = stmt.query_map([], |row| {
         let source = AgentSessionArchiveSource {
             archive_id: row.get(0)?,
@@ -1304,9 +1325,18 @@ pub fn get_agent_session_refresh_rows(
             source_stat_hash: row.get(7)?,
             source_state: UsageSourceState::from_raw(&row.get::<_, String>(8)?),
         };
+        // 从原始状态列起保留原值，避免旧状态和时间在解码时归一成同一值。
+        let fields = (8..row.as_ref().column_count())
+            .filter(|index| *index != 9)
+            .map(|index| row.get(index))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        summaries.insert(source.archive_id.clone(), fields);
         Ok((source, row.get(9)?))
     })?;
-    rows.collect()
+    Ok(SessionRefreshSnapshot {
+        rows: rows.collect::<rusqlite::Result<_>>()?,
+        summaries: SessionSummaryBaseline(summaries),
+    })
 }
 
 /// Compare the complete stored hash (including projection versions) and live title.
