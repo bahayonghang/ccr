@@ -76,12 +76,19 @@ async fn workbench_fallback_does_not_announce_unverified_zeros(cx: &mut TestAppC
     let owner = RuntimeOwner::new().unwrap();
     let dir = root.path().join("home/.pi/agent/sessions/fixture");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("s.jsonl"), "{\n").unwrap();
+    // 可恢复会话头，但没有可展示的消息；完全损坏的文件不会生成摘要。
+    std::fs::write(
+        dir.join("s.jsonl"),
+        "{\"type\":\"session\",\"id\":\"s\",\"version\":3}\n{\n",
+    )
+    .unwrap();
     let pool = index(root.path());
     let row = sessions::list_sessions(&pool, SessionListRequest::default())
         .unwrap()
         .items
         .remove(0);
+    assert_eq!(row.source_fidelity, "partial");
+    assert_eq!(row.indexed_counts(), None);
     let id = SharedString::from(format!("insights-row:{}", row.archive_id));
     let (handle, view) = open_view(cx, empty_services(&owner, root.path()), 1280., 800.);
     cx.update_window(handle, |_, window, cx| {

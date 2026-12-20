@@ -201,6 +201,8 @@ fn locked_detail_keeps_its_notice_above_the_empty_transcript(cx: &mut TestAppCon
                 archive_id: "synthetic-locked".into(),
                 agent: AgentSessionAgentId::Antigravity,
                 variant: "synthetic".into(),
+                total_messages: None,
+                page_tool_messages: 0,
                 page: AgentSessionMessagePage {
                     messages: vec![],
                     next_before: None,
@@ -216,6 +218,10 @@ fn locked_detail_keeps_its_notice_above_the_empty_transcript(cx: &mut TestAppCon
         assert!(notice.label().is_some_and(|s| s.starts_with("Locked:")));
         assert!(notice.bounds().bottom() <= window.find("session-transcript").bounds().top());
         assert_eq!(mounted_message_count(window), 0);
+        assert_eq!(
+            window.find("session-detail-counts").label(),
+            Some("Message count unavailable")
+        );
         window.remove_window();
     })
     .unwrap();
