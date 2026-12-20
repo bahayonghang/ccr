@@ -68,7 +68,7 @@ pub(super) fn codex_request(value: &Value) -> Option<String> {
     }
     let message = normalize_message(value, AgentSessionAgentId::Codex)?;
     if message.role == "user" {
-        request(message.prose())
+        message.request_title()
     } else {
         None
     }

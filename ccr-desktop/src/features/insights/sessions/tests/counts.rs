@@ -38,6 +38,42 @@ async fn open_counts(
 }
 
 #[gpui_kit::test]
+async fn mixed_fences_and_results_share_one_block_budget(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let dir = root.path().join("home/.claude/projects/demo");
+    std::fs::create_dir_all(&dir).unwrap();
+    let prose = "before\n```\ncode\n```\n".repeat(128);
+    let message = serde_json::json!({"role":"assistant","content":[
+        {"type":"text","text":prose},
+        {"type":"tool_result","content":"  输出"},
+        {"type":"text","text":"after"},
+        {"type":"tool_result","content":"end"}
+    ]});
+    std::fs::write(dir.join("f.jsonl"), message.to_string()).unwrap();
+    let pool = index(root.path());
+    let row = sessions::list_sessions(&pool, Default::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let (handle, view) = open_counts(cx, empty_services(&owner, root.path()), row).await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let m = &view.read(cx).detail.messages[0];
+        assert_eq!(m.displayed_blocks(true).len(), 256);
+        assert_eq!(m.line_count, 2);
+        assert_eq!(m.size_label.as_ref(), "12 B");
+        assert!(displayed_text(m, true) == format!("{prose}\n  输出\nafter\nend"));
+        assert!(!m.displayed_blocks(true).last().unwrap().mono);
+        assert!(!displayed_text(m, false).contains("输出"));
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn embedded_output_folds_without_hiding_request_or_error(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
@@ -68,6 +104,11 @@ async fn embedded_output_folds_without_hiding_request_or_error(cx: &mut TestAppC
         );
         let m = &view.read(cx).detail.messages[0];
         assert!(displayed_text(m, true).contains("body-marker"));
+        assert_eq!(displayed_text(m, true), "body-marker\nrequest-marker");
+        assert_eq!(
+            window.find("session-message-toggle:0").label(),
+            Some("Collapse output, 1 line, 11 B")
+        );
         assert_snapshots_exclude_body(
             window,
             &["body-marker", "request-marker"],

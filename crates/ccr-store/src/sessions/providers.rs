@@ -178,22 +178,46 @@ pub struct AgentSessionMessage {
     /// Explicit error flag on this result, never inferred from text or another event.
     #[serde(skip)]
     pub tool_error: Option<bool>,
-    /// UTF-8 length of prose preceding an embedded tool result in the same message.
+    /// Embedded output byte ranges in source order. An empty list denotes a bodyless result.
     #[serde(skip)]
-    pub prose_bytes: Option<usize>,
+    pub output_ranges: Option<Vec<std::ops::Range<usize>>>,
     pub clipped: bool,
 }
 
 impl AgentSessionMessage {
     /// Counts a tool result or a message carrying a tool name once, regardless of call count.
     pub fn is_tool_related(&self) -> bool {
-        self.role == "tool" || self.tool_name.is_some() || self.prose_bytes.is_some()
+        self.role == "tool" || self.tool_name.is_some() || self.output_ranges.is_some()
     }
 
-    fn prose(&self) -> &str {
-        self.prose_bytes
-            .and_then(|n| self.content.get(..n))
-            .unwrap_or(&self.content)
+    /// Return runs of prose and output, with one newline between adjacent runs.
+    pub fn segments(&self) -> Vec<(&str, bool)> {
+        let mut runs = Vec::new();
+        let mut cursor = 0;
+        for range in self.output_ranges.as_deref().unwrap_or_default() {
+            if range.start > cursor {
+                runs.push((&self.content[cursor..range.start - 1], false));
+            }
+            runs.push((&self.content[range.clone()], true));
+            cursor = range.end + 1;
+        }
+        if cursor < self.content.len() || runs.is_empty() {
+            runs.push((&self.content[cursor..], self.role == "tool"));
+        }
+        runs
+    }
+
+    fn request_title(&self) -> Option<String> {
+        if self.output_ranges.is_none() {
+            return titles::request(&self.content);
+        }
+        let prose = self
+            .segments()
+            .into_iter()
+            .filter_map(|(text, tool)| (!tool).then_some(text))
+            .collect::<Vec<_>>()
+            .join("\n");
+        titles::request(&prose)
     }
 }
 
@@ -226,7 +250,7 @@ impl SummaryCounts {
     fn record(&mut self, message: &AgentSessionMessage) {
         let role = message.role.as_str();
         if role == "user" && self.first_request.is_none() {
-            self.first_request = titles::request(message.prose());
+            self.first_request = message.request_title();
         }
         if let Some(time) = message.timestamp {
             self.earliest = Some(self.earliest.map_or(time, |old| old.min(time)));
@@ -2017,7 +2041,7 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         content,
         tool_name,
         tool_error,
-        prose_bytes: None,
+        output_ranges: None,
         clipped,
     })
 }
@@ -2295,7 +2319,7 @@ fn tool_result_message(
         content,
         tool_name,
         tool_error,
-        prose_bytes: None,
+        output_ranges: None,
         clipped,
     })
 }
@@ -2329,7 +2353,7 @@ fn display_message(
         content,
         tool_name,
         tool_error: None,
-        prose_bytes: None,
+        output_ranges: None,
         clipped,
     })
 }
@@ -2339,6 +2363,8 @@ fn display_message(
 struct MessageParts {
     text: String,
     output: String,
+    // 每组相邻输出对应的正文插入点及输出缓冲区末尾；截断时仍优先保留请求。
+    insertions: Vec<(usize, usize)>,
     has_result: bool,
     clipped: bool,
     name: Option<String>,
@@ -2384,8 +2410,52 @@ impl MessageParts {
             .filter_map(result_text)
             .find(|s| !s.is_empty())
         {
+            let before = self.output.len();
             append_bounded_text(&mut self.output, &text, &mut self.clipped);
+            if self.output.len() > before {
+                match self.insertions.last_mut() {
+                    Some((at, end)) if *at == self.text.len() => *end = self.output.len(),
+                    _ => self.insertions.push((self.text.len(), self.output.len())),
+                }
+            }
         }
+    }
+
+    fn interleave(&mut self) -> Vec<std::ops::Range<usize>> {
+        let mut ranges = Vec::new();
+        if self.output.is_empty() {
+            return ranges;
+        }
+        if self.text.is_empty() {
+            self.text = std::mem::take(&mut self.output);
+            return ranges;
+        }
+        let budget = MAX_MESSAGE_BYTES.saturating_sub(self.text.len() + 1);
+        let limit = self.output.floor_char_boundary(budget);
+        self.clipped |= limit < self.output.len();
+        let prose = std::mem::take(&mut self.text);
+        let (mut start, mut out) = (0, 0);
+        for &(at, end) in &self.insertions {
+            if out >= limit {
+                break;
+            }
+            if at > start {
+                append_bounded_text(&mut self.text, &prose[start..at], &mut self.clipped);
+            }
+            let offset = self.text.len() + usize::from(!self.text.is_empty());
+            append_bounded_text(
+                &mut self.text,
+                &self.output[out..end.min(limit)],
+                &mut self.clipped,
+            );
+            ranges.push(offset..self.text.len());
+            start = if at == 0 { 0 } else { at + 1 };
+            out = end + 1;
+        }
+        if start < prose.len() {
+            append_bounded_text(&mut self.text, &prose[start..], &mut self.clipped);
+        }
+        ranges
     }
 
     fn finish(
@@ -2406,9 +2476,8 @@ impl MessageParts {
             self.text.clear();
             role = "tool".into();
         }
-        let prose_bytes =
-            (role != "tool" && (self.has_result || has_output)).then_some(self.text.len());
-        append_bounded_text(&mut self.text, &self.output, &mut self.clipped);
+        let ranges = self.interleave();
+        let output_ranges = (role != "tool" && (self.has_result || has_output)).then_some(ranges);
         if self.text.is_empty() && self.name.is_none() && self.error != Some(true) {
             return None;
         }
@@ -2420,7 +2489,7 @@ impl MessageParts {
             content: self.text,
             tool_name: self.name,
             tool_error: self.error,
-            prose_bytes,
+            output_ranges,
             clipped: self.clipped,
         })
     }
@@ -2691,7 +2760,7 @@ fn read_antigravity_message_page(
                     content,
                     tool_name: None,
                     tool_error: None,
-                    prose_bytes: None,
+                    output_ranges: None,
                     clipped,
                 }))
             })?;
@@ -2818,7 +2887,7 @@ fn summary_metadata(
         messages
             .iter()
             .filter(|message| message.role == "user")
-            .find_map(|message| titles::request(message.prose()))
+            .find_map(AgentSessionMessage::request_title)
     };
     match source.agent {
         AgentSessionAgentId::Grok | AgentSessionAgentId::OpenCode

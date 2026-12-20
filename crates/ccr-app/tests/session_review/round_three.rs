@@ -49,8 +49,10 @@ fn mixed_claude_request_and_results_share_one_identity_and_title_only_from_prose
     let m = &detail.page.messages[0];
     assert_eq!(
         (m.role.as_str(), m.content.as_str(), m.tool_error),
-        ("user", "actual task\n  output\nnext", Some(true))
+        ("user", "  output\nactual task\nnext", Some(true))
     );
+    assert_eq!(m.ordinal, 0);
+    assert_eq!(detail.page.messages[1].ordinal, 1);
     assert_eq!(detail.page.messages[1].tool_error, None);
 }
 

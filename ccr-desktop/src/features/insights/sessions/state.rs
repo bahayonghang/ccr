@@ -66,7 +66,7 @@ pub(in crate::features::insights) struct TranscriptMessage {
     content: Vec<TextBlock>,
     /// 只有非工具长消息需要预览，工具收起时不显示正文。
     preview: Option<Vec<TextBlock>>,
-    /// 原始正文显式行数（预计算，render 不扫描正文）。
+    /// 披露目标的显式行数，混合消息只计保留的工具输出。
     pub(in crate::features::insights) line_count: usize,
     /// 预格式化的大小文本（如 `220 KiB` / `4.5 KiB` / `512 B`）。
     pub(in crate::features::insights) size_label: SharedString,
@@ -82,14 +82,29 @@ impl TranscriptMessage {
                     .to_string()
             })
             .unwrap_or_else(|| format!("#{}", message.ordinal));
-        let byte_len = message.content.len();
-        let line_count = message.content.lines().count();
-        let (prose, output) = message
-            .prose_bytes
-            .and_then(|n| message.content.split_at_checked(n))
-            .unwrap_or((&message.content, ""));
-        let output = output.strip_prefix('\n').unwrap_or(output);
-        let mut content = transcript_text::prepare(prose, message.role == "tool");
+        let embedded_output = message
+            .output_ranges
+            .as_ref()
+            .is_some_and(|ranges| !ranges.is_empty());
+        let parts = message.segments();
+        let (body, output);
+        let (prose, measured) = if embedded_output {
+            let join = |is_output| {
+                parts
+                    .iter()
+                    .filter_map(|(text, tool)| (*tool == is_output).then_some(*text))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            body = join(false);
+            output = join(true);
+            (body.as_str(), output.as_str())
+        } else {
+            (message.content.as_str(), message.content.as_str())
+        };
+        let line_count = measured.lines().count();
+        let byte_len = measured.len();
+        let content = transcript_text::prepare_message(&message.content, &parts);
         let preview = if message.role != "tool"
             && (prose.lines().count() > FOLD_TRIGGER_LINES || prose.len() > FOLD_TRIGGER_BYTES)
         {
@@ -97,14 +112,11 @@ impl TranscriptMessage {
                 &build_folded_preview(prose),
                 false,
             ))
-        } else if !output.is_empty() {
-            Some(content.clone())
+        } else if embedded_output {
+            Some(transcript_text::prepare(prose, false))
         } else {
             None
         };
-        if !output.is_empty() {
-            content.extend(transcript_text::prepare(output, true));
-        }
         let size_label = format_byte_size(byte_len);
         Self {
             ordinal: message.ordinal,
@@ -117,7 +129,7 @@ impl TranscriptMessage {
                 .filter(|name| !name.trim().is_empty())
                 .map(|name| SharedString::from(name.to_owned())),
             tool_error: message.tool_error == Some(true),
-            embedded_output: !output.is_empty(),
+            embedded_output,
             when: SharedString::from(when),
             clipped: message.clipped,
             content,
