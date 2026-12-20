@@ -325,7 +325,7 @@ fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
             badge::empty_panel(
                 "session-list-empty",
                 IconName::Search,
-                if filtered {
+                if filtered && view.cursor.is_none() {
                     text(
                         cx,
                         "No indexed sessions match these filters.",

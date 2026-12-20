@@ -58,6 +58,18 @@ fn pending_unindexed_and_filtered_empty_are_distinct_and_clear_keeps_scope(
             cx.notify();
         });
         window.render_frame(cx);
+        // 匹配项可能因新活动移回首页，旧游标之后没有行不代表全局无匹配。
+        assert_eq!(
+            window.find("session-list-empty").label(),
+            Some("本页没有已索引会话。")
+        );
+        assert!(window.find("session-first-page").visible());
+        assert!(window.find("session-filter-clear").visible());
+        view.update(cx, |this, cx| {
+            this.cursor = None;
+            cx.notify();
+        });
+        window.render_frame(cx);
         assert_eq!(
             window.find("session-list-empty").label(),
             Some("没有已索引会话匹配这些筛选。")

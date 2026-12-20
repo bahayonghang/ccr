@@ -119,10 +119,9 @@ impl InsightsView {
                             .as_ref()
                             .and_then(|v| v.as_ref().ok())
                             .is_some_and(|outcome| {
-                                outcome.action == Action::Restore
-                                    || (outcome.action == Action::Trash
-                                        && this.opened_session()
-                                            == Some(outcome.archive_id.as_str()))
+                                // 恢复已发布索引变更；只有当前正在读的原件被移入废纸篓才关闭详情。
+                                outcome.action == Action::Trash
+                                    && this.opened_session() == Some(outcome.archive_id.as_str())
                             });
                         this.session_ops.state = state;
                         if removed {

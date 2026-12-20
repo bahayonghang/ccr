@@ -466,6 +466,117 @@ async fn last_complete_index_survives_partial_failure_and_retries(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+async fn delayed_restore_keeps_the_newly_opened_reader_and_disclosure(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (root, owner, services, source, _) = fixture();
+    let trash =
+        ccr_codex::CodexSessionTrashService::with_codex_home(root.path().join("home/.codex"));
+    ccr_core::core::LockManager::with_scoped_directory(&root.path().join("locks"), || {
+        trash.trash_sessions(["synthetic-session"])
+    })
+    .unwrap();
+    let dir = root.path().join("home/.kimi/sessions/p");
+    fs::create_dir_all(&dir).unwrap();
+    let output = "line\\n".repeat(100);
+    fs::write(dir.join("wire.jsonl"), format!(r#"{{"type":"context.append_loop_event","event":{{"type":"tool.call","name":"read_file"}}}}
+{{"type":"context.append_loop_event","event":{{"type":"tool.result","result":{{"output":"{output}"}}}}}}"#)).unwrap();
+    let (handle, view) = open_view(cx, services, 1280., 800.);
+    view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        let this = view.read(cx);
+        !this.loading && this.row_count() == 2
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("session-open-trash", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx).session_trash_loaded()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("session-restore:0", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx).session_restore_pending()
+    })
+    .await;
+    // 卡住归档提交，让用户在恢复终态到达前打开另一个提供方的真实转录。
+    let lock = hold_writer(root.path());
+    let id = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("session-restore-confirm", cx);
+            let id = rows(view.read(cx))
+                .iter()
+                .find(|row| row.platform == "kimi")
+                .unwrap()
+                .archive_id
+                .clone();
+            window.click(SharedString::from(format!("insights-row:{id}")), cx);
+            id
+        })
+        .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx).session_detail().is_some()
+    })
+    .await;
+    let anchor = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(view.read(cx).session_ops_active());
+            assert!(
+                window
+                    .find("session-message:0")
+                    .label()
+                    .unwrap()
+                    .contains("read_file")
+            );
+            assert!(window.try_find("session-message-toggle:0").is_none());
+            window.click("session-message-toggle:1", cx);
+            window.render_frame(cx);
+            window.click_at("session-transcript", gpui_kit::point(px(4.), px(4.)), cx);
+            window.press("pagedown", cx);
+            window.render_frame(cx);
+            let anchor = view.read(cx).detail.transcript_scroll.logical_scroll_top();
+            assert!(anchor.item_ix > 0 || anchor.offset_in_item > px(0.));
+            anchor
+        })
+        .unwrap();
+    drop(lock);
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        let this = view.read(cx);
+        !this.session_ops_active()
+            && !this.loading
+            && source.exists()
+            && rows(this)
+                .iter()
+                .all(|r| r.source_state == UsageSourceState::Live)
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let this = view.read(cx);
+        assert!(window.find("session-feedback").visible());
+        assert_eq!(this.opened_session(), Some(id.as_str()));
+        assert!(this.detail.is_message_expanded(1));
+        assert!(this.session_transcript_focus.is_focused(window));
+        let after = this.detail.transcript_scroll.logical_scroll_top();
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (anchor.item_ix, anchor.offset_in_item)
+        );
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn trash_feedback_never_replays_across_scope_or_environment(cx: &mut TestAppContext) {
     use ccr_app::runtime::EnvironmentId;
     cx.executor().allow_parking();
