@@ -281,7 +281,7 @@ MCP 管理页自上而下：
 - **任务标题**：优先保留提供方的有效命名，否则跳过能确认的启动模板和注入上下文，取第一个有效用户请求。无法推导时显示归档标识生成的短标识，不回退到文件名或会话 ID。列表与详情都单行省略，不把标题复制到 tooltip、无障碍标签或日志。
 - **标题搜索**：即使还未刷新或来源已缺失，也按展示标题匹配，不匹配隐藏的启动模板。会话 ID 和项目路径仍能独立匹配。刷新只对需要补全的未变记录升级标题，不改原始转录。
 - **活动时间**：列表第一行依次为平台身份圆点、14/500 标题和右侧 12px tnum 本地时间 `YYYY-MM-DD HH:mm:ss`。时间不收缩，长标题与路径先让出宽度。行高和列表期望高度都用 `data_row_height` 随字号缩放。
-- **来源与本页**：「来源探测 · 筛选归档」下的读数是发现的来源数，不是已索引总数。锁定平台时在平台说明后列出该家族的探测结果（若有）。工具栏用 tnum 写筛选后本页会话数和「索引总数未知」，另标「最近活动优先 · 本地时间」，空间不足时换行。更早的会话由翻页条提示，不从游标推算总数。
+- **来源与本页**：「来源探测 · 筛选归档」下的读数是发现的来源数，不是已索引总数。锁定平台时在平台说明后列出该家族的探测结果，缺少读数时写「来源探测：未知 / Source scan: unknown」。工具栏用 tnum 写筛选后本页会话数和「索引总数未知」，另标「最近活动优先 · 本地时间」，空间不足时换行。更早的会话由翻页条提示，不从游标推算总数。
 - **读数暂缺**：请求在途时显示「正在读取归档…」，同一查询有缓存时保留会话行和提供方筛选。读取中不报无匹配；未索引、读取失败时不铺 0。无匹配只说明当前归档查询结果，清除搜索与筛选后保留平台锁定。
 
 ### Agent 会话页结构
@@ -291,9 +291,9 @@ Agent 会话页自上而下：
 1. **页头一行**：左侧直接是唯一 h1“Agent 会话 / Agent sessions”和一句 12px muted 描述。右侧依次是索引状态标签、“CCR 废纸篓”（仅 Codex 不是 NotInstalled 时显示；ghost，inbox）和“刷新索引”（primary，refresh-cw）。两颗按钮都是默认尺寸、图标加文字，与 MCP 管理页页头一致；空间不足时整组换行。
    - 索引状态标签是 `badge::tag`，带 `role=Status`。Running 用 info 语调，写“Indexing…”；Finished 用 success 语调，写“Indexed · parsed X / upserted Y”；Failed 和 Interrupted 用 danger 语调，并写出原因。Idle 不显示标签。
 2. **提供方 chip**：每个会话家族一个 `badge::filter_chip`，可多选；窗口宽度低于 1200 时单行横向滚动，宽窗可换行。最近一次成功读取的提供方状态保留到下一次成功读取，列表失败不隐藏筛选。没有选中任何 chip 时表示全部提供方。chip 内容是“指示符 + 名称 · 读数”，完整句子同时作为 aria label：
-   - 所有状态均可筛选或取消筛选历史归档；提供方当前不可用不代表已索引摘要不可读。
+   - 每个注册家族都能筛选或取消筛选历史归档。缺少探测读数时用 muted 实心圆点标「未知 / unknown」，不当作 0 或未安装；提供方当前不可用不代表已索引摘要不可读。
    - Available：平台身份圆点，比如“Codex · 3 sources”。NoData：muted 实心圆点，写“no files”。
-   - NotInstalled：空心圆点加虚线边，写“not installed”。Error：circle-alert，danger 语调，写“unreadable”，不透传错误原文。
+   - NotInstalled：空心圆点加虚线边，写“not installed”。Error：circle-alert，danger 语调，写“unreadable”。提示浮层与无障碍描述只按已知类别给出本地化说明，其余写「未知错误 / Unknown error」，不透传错误原文。
    - 平台作用域（Claude / Codex 工作台的会话 tab）锁定为该家族，不渲染 chip，改为一行 muted 文字“Showing Claude sessions / 只显示 Claude 会话”。
 3. **工具栏**：左侧是 `badge::search_field`，placeholder 与 aria label 写“Search title, session ID or path / 搜索标题、会话 ID 或路径”；其后是两组互斥的 `semantics::tab` 胶囊：记录完整度“All records | Full record | Partial | Locked”（全部记录 | 完整记录 | 部分 | 锁定），来源状态“All sources | Live | Missing | Deleted”（全部来源 | 现存 | 缺失 | 已删除），两组有对应的 aria group label。与筛选胶囊共享一行的是 tnum 的本页计数，写“100 on this page · older available”；列表请求在途时改写“Reading the archive…”。
    - 搜索按 Enter 立即查询；输入后防抖 300ms 再查询，每次输入让旧的防抖 token 过期，过期 token 到期后不执行。

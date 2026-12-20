@@ -33,14 +33,13 @@ fn pending_unindexed_and_filtered_empty_are_distinct_and_clear_keeps_scope(
         assert!(window.try_find("session-list-empty").is_none());
         view.update(cx, |this, cx| {
             this.loading = false;
-            this.snapshot = Some(super::Arc::new(super::InsightsSnapshot::Sessions {
-                page: super::SessionPage {
-                    items: vec![],
-                    next_cursor: None,
-                },
-                statuses: statuses(),
-                indexed: false,
-            }));
+            inject(this, vec![], statuses(), None);
+            let Some(super::InsightsSnapshot::Sessions { indexed, .. }) =
+                this.snapshot.as_mut().and_then(super::Arc::get_mut)
+            else {
+                panic!("expected a fresh session fixture");
+            };
+            *indexed = false;
             cx.notify();
         });
         window.render_frame(cx);
@@ -101,6 +100,136 @@ fn rereading_the_same_query_keeps_cached_rows_and_provider_filters(cx: &mut Test
         assert!(window.find("insights-row:as-test-000").visible());
         assert!(window.find("session-provider-codex").visible());
         assert!(window.try_find("session-list-empty").is_none());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn missing_source_reading_still_filters_and_clears_the_archive(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (handle, view) = open_view(cx, empty_services(&owner, root.path()), 1280., 800.);
+    let chip = "session-provider-claude";
+    cx.update_window(handle, |_, window, cx| {
+        for (language, label, mut readings) in [
+            (Language::English, "Claude · unknown", vec![]),
+            (Language::Chinese, "Claude · 未知", statuses()),
+        ] {
+            cx.set_global(language);
+            readings.retain(|s| s.agent != super::AgentSessionAgentId::Claude);
+            view.update(cx, |this, cx| {
+                inject(this, vec![row(0, "Cached")], readings, None);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("insights-row:as-test-000").visible());
+            assert_eq!(window.find(chip).label(), Some(label));
+            assert_eq!(window.find(chip).checked(), Some(false));
+            window.click(chip, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(chip).checked(), Some(true));
+            assert_eq!(
+                super::requested_agents(&view, cx),
+                Some(vec![super::AgentSessionAgentId::Claude])
+            );
+            window.click(chip, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(chip).checked(), Some(false));
+            assert_eq!(super::requested_agents(&view, cx), None);
+        }
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn locked_provider_reports_unknown_without_borrowing_another_reading(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (handle, view) = open_view(cx, empty_services(&owner, root.path()), 960., 640.);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.open_platform(
+                super::InsightsPage::Sessions,
+                super::Platform::Claude,
+                window,
+                cx,
+            );
+            let mut readings = statuses();
+            readings.retain(|s| s.agent != super::AgentSessionAgentId::Claude);
+            inject(this, vec![row(0, "Cached")], readings, None);
+            cx.notify();
+        });
+        for (language, label) in [
+            (
+                Language::English,
+                "Showing Claude sessions · Source scan: unknown",
+            ),
+            (Language::Chinese, "只显示 Claude 会话 · 来源探测：未知"),
+        ] {
+            cx.set_global(language);
+            view.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+            assert_eq!(window.find("session-providers-locked").label(), Some(label));
+            assert!(window.try_find("session-providers").is_none());
+            assert_eq!(
+                super::requested_agents(&view, cx),
+                Some(vec![super::AgentSessionAgentId::Claude])
+            );
+        }
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn unreadable_provider_only_describes_known_error_categories(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (handle, view) = open_view(cx, empty_services(&owner, root.path()), 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        for (category, english, chinese) in [
+            (
+                Some("discovery_failed"),
+                "Source scan failed",
+                "来源探测失败",
+            ),
+            (Some("permission_denied"), "Permission denied", "权限不足"),
+            (
+                Some("permission_denied:synthetic-private"),
+                "Unknown error",
+                "未知错误",
+            ),
+            (None, "Unknown error", "未知错误"),
+        ] {
+            for (language, label, tip) in [
+                (Language::English, "Claude · unreadable", english),
+                (Language::Chinese, "Claude · 不可读", chinese),
+            ] {
+                cx.set_global(language);
+                view.update(cx, |this, cx| {
+                    let failed = super::status(
+                        super::AgentSessionAgentId::Claude,
+                        super::ProviderAvailability::Error,
+                        0,
+                        category,
+                    );
+                    inject(this, vec![row(0, "Cached")], vec![failed], None);
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                let chip = window.find("session-provider-claude");
+                assert_eq!(chip.label(), Some(label));
+                assert!(chip.description() == Some(tip));
+            }
+        }
         window.remove_window();
     })
     .unwrap();
