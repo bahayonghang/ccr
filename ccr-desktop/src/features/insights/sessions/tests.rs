@@ -3,6 +3,7 @@
 
 mod counts;
 pub(super) mod disclosure;
+mod empty_archive;
 
 use crate::features::insights::{InsightsPage, InsightsView, Surface};
 use crate::runtime::insights::{InsightsPaths, InsightsSnapshot};

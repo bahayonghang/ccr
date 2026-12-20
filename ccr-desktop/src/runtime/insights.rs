@@ -481,17 +481,18 @@ impl InsightsRequests {
             });
         }
         let pool = self.archive_pool(paths)?;
-        let indexed = {
+        let has_rows = {
             let conn = pool.get().map_err(|_| InsightsError::Archive)?;
             database::repositories::usage_repo::has_any_session_archive(&conn)
                 .map_err(|_| InsightsError::Archive)?
         };
-        if !indexed {
+        if !has_rows {
+            // 空表本身不能证明索引完成，当前归档的完整扫描回执可以。
             return Ok(InsightsSnapshot::Sessions {
                 page: empty,
                 statuses,
                 archive_present: true,
-                indexed: false,
+                indexed: self.index_snapshot().last_success.is_some(),
             });
         }
         let page = sessions::list_sessions_with_opened(&pool, request, opened)
