@@ -1052,13 +1052,18 @@ pub fn get_agent_session_archive_page(
         | FunctionFlags::SQLITE_DIRECTONLY
         | FunctionFlags::SQLITE_DETERMINISTIC;
     conn.create_scalar_function("ccr_session_instant", 1, flags, |ctx| {
-        let time = DateTime::parse_from_rfc3339(&ctx.get::<String>(0)?)
-            .map_err(|err| rusqlite::Error::UserFunctionError(Box::new(err)))?;
-        Ok(time
-            .with_timezone(&Utc)
-            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+        use chrono::Datelike;
+        Ok(ctx
+            .get_raw(0)
+            .as_str()
+            .ok()
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .map(|time| time.with_timezone(&Utc))
+            .filter(|time| (0..=9999).contains(&time.year()))
+            .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)))
     })?;
-    let mut clauses = Vec::<String>::new();
+    // 无效的旧时间既不能污染整页，也不能用当前时刻冒充最新活动。
+    let mut clauses = vec!["ccr_session_instant(updated_at) IS NOT NULL".to_owned()];
     let mut values = Vec::<Box<dyn rusqlite::types::ToSql>>::new();
     if !query.platforms.is_empty() {
         clauses.push(format!(
@@ -1127,7 +1132,8 @@ pub fn get_agent_session_archive_page(
     let sql = format!(
         "SELECT archive_id, session_id, platform, source_variant, title, cwd, source_stat_hash,
                 message_count, user_message_count, assistant_message_count,
-                tool_use_count, created_at, ccr_session_instant(updated_at) AS activity,
+                tool_use_count, COALESCE(ccr_session_instant(created_at), ccr_session_instant(updated_at)),
+                ccr_session_instant(updated_at) AS activity,
                 source_state, source_fidelity
          FROM usage_session_archive{where_sql}
          ORDER BY activity DESC, archive_id DESC LIMIT ?"
@@ -1326,6 +1332,19 @@ pub fn mark_session_archive_missing_by_platform(
     drop(stmt);
     tx.commit()?;
     Ok(changed)
+}
+
+/// Mark only the live identity observed at the start of this scan.
+pub fn mark_scanned_session_missing(
+    conn: &Connection,
+    row: &AgentSessionArchiveSource,
+) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "UPDATE usage_session_archive SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1)
+         WHERE archive_id = ?2 AND source_state = 'live' AND source_stat_hash IS ?3
+         AND platform = ?4 AND file_path = ?5 AND source_member_id = ?6",
+        params![Utc::now().to_rfc3339(), row.archive_id, row.source_stat_hash, row.platform, row.file_path, row.source_member_id],
+    )
 }
 
 pub fn mark_agent_session_archive_missing_by_identity(

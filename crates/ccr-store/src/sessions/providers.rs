@@ -534,9 +534,20 @@ impl AgentSessionProviderRegistry {
         agent: AgentSessionAgentId,
         skipped_containers: &'a HashSet<PathBuf>,
     ) -> impl Iterator<Item = (String, Result<Vec<AgentSessionSourceRef>>)> + 'a {
+        self.scan_roots(agent, skipped_containers)
+            .map(|(variant, _, result)| (variant, result))
+    }
+
+    /// Pair each discovery result with the exact root captured for that scan.
+    pub fn scan_roots<'a>(
+        &self,
+        agent: AgentSessionAgentId,
+        skipped_containers: &'a HashSet<PathBuf>,
+    ) -> impl Iterator<Item = (String, PathBuf, Result<Vec<AgentSessionSourceRef>>)> + 'a {
         self.roots(agent).into_iter().map(move |(variant, root)| {
-            let result = Self::discover_roots(agent, skipped_containers, [(variant.clone(), root)]);
-            (variant, result)
+            let result =
+                Self::discover_roots(agent, skipped_containers, [(variant.clone(), root.clone())]);
+            (variant, root, result)
         })
     }
 

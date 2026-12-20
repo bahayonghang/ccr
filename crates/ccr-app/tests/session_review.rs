@@ -24,6 +24,72 @@ fn write(root: &Path, relative: &str, data: &str) {
     fs::write(file, data).unwrap();
 }
 
+#[test]
+fn invalid_legacy_activity_is_excluded_before_the_page_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    for id in ["ok", "bad"] {
+        write(
+            tmp.path(),
+            &format!(".pi/agent/sessions/project/{id}.jsonl"),
+            r#"{"role":"user","content":"fixture"}"#,
+        );
+    }
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(
+        pool.get()
+            .unwrap()
+            .execute(
+                "UPDATE usage_session_archive SET updated_at='invalid' WHERE session_id='bad'",
+                []
+            )
+            .unwrap(),
+        1
+    );
+    let page = list_sessions(
+        &pool,
+        SessionListRequest {
+            limit: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(page.items[0].session_id, "ok");
+    assert!(page.next_cursor.is_none());
+}
+
+#[test]
+fn scan_reconciles_only_the_registered_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, a) = isolated(tmp.path());
+    let other = tmp.path().join("second");
+    let b = AgentSessionProviderRegistry::new(other.clone()).without_environment_overrides();
+    let path = ".pi/agent/sessions/project/s.jsonl";
+    for root in [tmp.path(), &other] {
+        write(root, path, r#"{"role":"user","content":"fixture"}"#);
+    }
+    refresh_archive_with_registry(&pool, &a).unwrap();
+    assert_eq!(refresh_archive_with_registry(&pool, &b).unwrap().missing, 0);
+    fs::remove_file(other.join(path)).unwrap();
+    assert_eq!(refresh_archive_with_registry(&pool, &b).unwrap().missing, 1);
+    let page = list_sessions(
+        &pool,
+        SessionListRequest {
+            source_state: Some("live".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &a)
+            .unwrap()
+            .total
+            .parsed,
+        0
+    );
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 fn opencode_rejects_redirected_companion_directory() {
