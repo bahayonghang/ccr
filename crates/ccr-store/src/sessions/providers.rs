@@ -4,6 +4,7 @@
 //! sources have different identities and lifecycles than configurable CLIs.
 
 use std::collections::{HashSet, VecDeque};
+mod antigravity;
 mod codex;
 mod owned;
 use std::fs::{self, File};
@@ -202,11 +203,19 @@ struct SummaryCounts {
     users: u32,
     assistants: u32,
     tool_related: u32,
+    earliest: Option<DateTime<Utc>>,
+    latest: Option<DateTime<Utc>>,
     degraded: bool,
 }
 
 impl SummaryCounts {
-    fn record(&mut self, role: &str, tool_name: Option<&str>) {
+    fn record(&mut self, message: &AgentSessionMessage) {
+        let role = message.role.as_str();
+        let tool_name = message.tool_name.as_deref();
+        if let Some(time) = message.timestamp {
+            self.earliest = Some(self.earliest.map_or(time, |old| old.min(time)));
+            self.latest = Some(self.latest.map_or(time, |old| old.max(time)));
+        }
         // 工具相关消息与角色分类有交集，系统等其他角色也各占一个序号。
         self.degraded |= self.messages == u32::MAX;
         self.messages = self.messages.saturating_add(1);
@@ -831,7 +840,11 @@ impl AgentSessionProviderRegistry {
     pub fn parse_summary(&self, source: &AgentSessionSourceRef) -> Result<AgentSessionSummary> {
         let (messages, fidelity) = self.read_all_messages(source)?;
         let id = native_session_id(source);
-        let mut times = messages.iter().filter_map(|message| message.timestamp);
+        let mut times = messages
+            .iter()
+            .filter_map(|message| message.timestamp)
+            .chain(messages.overflow.earliest)
+            .chain(messages.overflow.latest);
         let (created_at, updated_at) = if let Some(first) = times.next() {
             times.fold((first, first), |(start, end), time| {
                 (start.min(time), end.max(time))
@@ -940,7 +953,7 @@ impl AgentSessionProviderRegistry {
         let mut page = match source.agent {
             AgentSessionAgentId::OpenCode => read_opencode_message_page(source, before, requested)?,
             AgentSessionAgentId::Antigravity => {
-                read_antigravity_message_page(source, before, requested)?
+                read_antigravity_message_page(source, before, requested, None)?
             }
             _ => unreachable!("JSONL-backed providers returned above"),
         };
@@ -971,11 +984,19 @@ impl AgentSessionProviderRegistry {
                 overflow.degraded = page.degraded;
                 page.messages
             }
-            AgentSessionAgentId::Antigravity => read_antigravity_messages(source, &mut overflow)?,
+            AgentSessionAgentId::Antigravity => {
+                let page =
+                    read_antigravity_message_page(source, None, usize::MAX, Some(&mut overflow))?;
+                overflow.degraded = page.degraded;
+                page.messages
+            }
             AgentSessionAgentId::Kimi => read_kimi_messages(&source.physical_path)?,
             _ => read_jsonl_messages(&source.physical_path, source.agent)?,
         };
-        let fidelity = self.source_fidelity_with_messages(source, &messages);
+        let mut fidelity = self.source_fidelity_with_messages(source, &messages);
+        if overflow.degraded && fidelity == AgentSessionFidelity::Full {
+            fidelity = AgentSessionFidelity::Partial;
+        }
         for (ordinal, message) in messages.iter_mut().enumerate() {
             message.ordinal = ordinal as u32;
             message.key = format!("{}:{}", native_source_key(source), ordinal);
@@ -2188,7 +2209,12 @@ fn read_antigravity_message_page(
     source: &AgentSessionSourceRef,
     before: Option<u32>,
     limit: usize,
+    mut overflow: Option<&mut SummaryCounts>,
 ) -> Result<BoundedProviderPage> {
+    let database = source
+        .physical_path
+        .extension()
+        .is_some_and(|ext| ext == "db");
     let id = source
         .physical_path
         .file_stem()
@@ -2205,25 +2231,33 @@ fn read_antigravity_message_page(
         let mut window = BoundedMessageWindow::new(source, before, limit);
         collect_messages_recursive_window(&value, AgentSessionAgentId::Antigravity, &mut window);
         if window.had_source_messages {
+            window.degraded = database;
             return Ok(window.finish());
         }
     }
 
-    if source
-        .physical_path
-        .extension()
-        .and_then(|value| value.to_str())
-        == Some("db")
-    {
+    if database {
         let mut window = BoundedMessageWindow::new(source, before, limit);
-        if read_generic_message_table_window(&source.physical_path, &mut window).is_ok()
-            && window.had_source_messages
+        if let Ok(degraded) = visit_message_table(&source.physical_path, |index, message| {
+            // 正文预算按源行号计算；后续消息仍参与计数和活动范围。
+            if index >= 10_000
+                && let Some(counts) = overflow.as_deref_mut()
+            {
+                counts.record(&message);
+                window.had_source_messages = true;
+                return true;
+            }
+            window.push(message)
+        }) && window.had_source_messages
         {
+            window.degraded = degraded;
             return Ok(window.finish());
         }
     }
 
     let mut window = BoundedMessageWindow::new(source, before, limit);
+    // 数据库未能提供完整消息，明文回退只能证明看到了哪些片段。
+    window.degraded = database;
     let history = source.root.join("history.jsonl");
     if history.is_file() {
         let file = File::open(&history).map_err(CcrError::IoError)?;
@@ -2248,7 +2282,11 @@ fn read_antigravity_message_page(
                     continue;
                 }
             };
-            if string_at(&value, &["conversationId", "conversation_id"]).as_deref() != Some(id) {
+            if string_at(&value, &["conversationId"])
+                .or_else(|| string_at(&value, &["conversation_id"]))
+                .as_deref()
+                != Some(id)
+            {
                 continue;
             }
             if let Some(message) = normalize_message(&value, AgentSessionAgentId::Antigravity)
@@ -2299,7 +2337,10 @@ fn read_antigravity_message_page(
     Ok(window.finish())
 }
 
-fn read_generic_message_table_window(path: &Path, window: &mut BoundedMessageWindow) -> Result<()> {
+fn visit_message_table(
+    path: &Path,
+    mut visit: impl FnMut(usize, AgentSessionMessage) -> bool,
+) -> Result<bool> {
     let conn = open_sqlite_read_only(path)?;
     let table = ["message", "messages", "steps"]
         .into_iter()
@@ -2318,57 +2359,27 @@ fn read_generic_message_table_window(path: &Path, window: &mut BoundedMessageWin
             CcrError::DatabaseError("antigravity message table is unavailable".into())
         })?;
     let columns = table_columns(&conn, table)?;
-    let role_col = ["role", "sender"]
-        .into_iter()
-        .find(|candidate| columns.iter().any(|column| column == candidate));
-    let content_col = ["content", "text", "message"]
-        .into_iter()
-        .find(|candidate| columns.iter().any(|column| column == candidate));
-    let Some(content_col) = content_col else {
-        return Ok(());
-    };
-    let role_expr = role_col.unwrap_or("'assistant'");
-    let sql = format!("SELECT {role_expr}, {content_col} FROM {table} ORDER BY rowid");
+    let projection = antigravity::projection(&columns);
+    let sql = format!("SELECT {projection} FROM {table} ORDER BY rowid");
     let mut stmt = conn.prepare(&sql).map_err(|error| {
         CcrError::DatabaseError(format!("antigravity message query failed: {error}"))
     })?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)
-                    .unwrap_or_else(|_| "assistant".into()),
-                row.get::<_, String>(1).unwrap_or_default(),
-            ))
-        })
-        .map_err(|error| {
-            CcrError::DatabaseError(format!("antigravity message query failed: {error}"))
-        })?;
-    for row in rows {
-        if !window.wants_more() {
-            break;
-        }
-        let Ok((role, text)) = row else {
-            window.degraded = true;
-            continue;
-        };
-        if text.trim().is_empty() {
-            continue;
-        }
-        let (content, clipped) = clip_utf8(&text, MAX_MESSAGE_BYTES);
-        if !window.push(AgentSessionMessage {
-            key: String::new(),
-            ordinal: 0,
-            role,
-            timestamp: None,
-            content,
-            tool_name: None,
-            tool_error: None,
-            clipped,
-        }) {
-            break;
+    let rows = stmt.query_map([], antigravity::decode).map_err(|error| {
+        CcrError::DatabaseError(format!("antigravity message query failed: {error}"))
+    })?;
+    let mut degraded = false;
+    for (index, row) in rows.enumerate() {
+        match row {
+            Ok(Some(message)) => {
+                if !visit(index, message) {
+                    break;
+                }
+            }
+            Ok(None) => {}
+            Err(_) => degraded = true,
         }
     }
-    Ok(())
+    Ok(degraded)
 }
 
 fn collect_messages_recursive_window(
@@ -2390,7 +2401,10 @@ fn collect_messages_recursive_window(
             }
         }
         Value::Object(map) => {
-            for item in map.values() {
+            for item in ["messages", "steps", "trajectory", "events"]
+                .into_iter()
+                .filter_map(|key| map.get(key))
+            {
                 if item.is_array() && !collect_messages_recursive_window(item, agent, window) {
                     return false;
                 }
@@ -2401,164 +2415,6 @@ fn collect_messages_recursive_window(
     true
 }
 
-fn read_antigravity_messages(
-    source: &AgentSessionSourceRef,
-    overflow: &mut SummaryCounts,
-) -> Result<Vec<AgentSessionMessage>> {
-    let id = source
-        .physical_path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    let trajectory = source.physical_path.with_extension("trajectory.json");
-    if trajectory.is_file() {
-        let value: Value = serde_json::from_reader(
-            File::open(trajectory).map_err(CcrError::IoError)?,
-        )
-        .map_err(|error| {
-            CcrError::ConfigError(format!("antigravity trajectory is invalid: {error}"))
-        })?;
-        let mut messages = Vec::new();
-        collect_messages_recursive(&value, AgentSessionAgentId::Antigravity, &mut messages);
-        if !messages.is_empty() {
-            return Ok(messages);
-        }
-    }
-    if source
-        .physical_path
-        .extension()
-        .and_then(|value| value.to_str())
-        == Some("db")
-        && let Ok(messages) = read_generic_message_table(&source.physical_path, overflow)
-        && (!messages.is_empty() || overflow.messages > 0)
-    {
-        return Ok(messages);
-    }
-    let history = source.root.join("history.jsonl");
-    let mut messages = if history.is_file() {
-        read_jsonl_values(&history)?
-            .into_iter()
-            .filter(|value| {
-                string_at(value, &["conversationId", "conversation_id"]).as_deref() == Some(id)
-            })
-            .filter_map(|value| normalize_message(&value, AgentSessionAgentId::Antigravity))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let brain = source.root.join("brain").join(id);
-    for path in walk_regular_files(&brain, 3)? {
-        if matches!(
-            path.extension().and_then(|value| value.to_str()),
-            Some("md" | "txt")
-        ) {
-            let mut text = String::new();
-            if File::open(&path)
-                .and_then(|mut file| file.read_to_string(&mut text))
-                .is_ok()
-                && !text.trim().is_empty()
-            {
-                let (content, clipped) = clip_utf8(&text, MAX_MESSAGE_BYTES);
-                messages.push(AgentSessionMessage {
-                    key: String::new(),
-                    ordinal: 0,
-                    role: "assistant".into(),
-                    timestamp: path
-                        .metadata()
-                        .ok()
-                        .and_then(|value| value.modified().ok())
-                        .map(DateTime::<Utc>::from),
-                    content,
-                    tool_name: None,
-                    tool_error: None,
-                    clipped,
-                });
-            }
-        }
-    }
-    Ok(messages)
-}
-
-fn read_generic_message_table(
-    path: &Path,
-    overflow: &mut SummaryCounts,
-) -> Result<Vec<AgentSessionMessage>> {
-    let conn = open_sqlite_read_only(path)?;
-    let table = ["message", "messages", "steps"]
-        .into_iter()
-        .find(|name| {
-            conn.query_row(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
-                [name],
-                |_| Ok(()),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .is_some()
-        })
-        .ok_or_else(|| {
-            CcrError::DatabaseError("antigravity message table is unavailable".into())
-        })?;
-    let columns = table_columns(&conn, table)?;
-    let role_col = ["role", "sender"]
-        .into_iter()
-        .find(|candidate| columns.iter().any(|column| column == candidate));
-    let content_col = ["content", "text", "message"]
-        .into_iter()
-        .find(|candidate| columns.iter().any(|column| column == candidate));
-    let Some(content_col) = content_col else {
-        return Ok(Vec::new());
-    };
-    let role_expr = role_col.unwrap_or("'assistant'");
-    let sql = format!("SELECT {role_expr}, {content_col} FROM {table} ORDER BY rowid");
-    let mut stmt = conn.prepare(&sql).map_err(|error| {
-        CcrError::DatabaseError(format!("antigravity message query failed: {error}"))
-    })?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)
-                    .unwrap_or_else(|_| "assistant".into()),
-                row.get::<_, String>(1).unwrap_or_default(),
-            ))
-        })
-        .map_err(|error| {
-            CcrError::DatabaseError(format!("antigravity message query failed: {error}"))
-        })?;
-    Ok(rows
-        .enumerate()
-        .filter_map(|(index, row)| {
-            let Ok((role, text)) = row else {
-                overflow.degraded = true;
-                return None;
-            };
-            if text.trim().is_empty() {
-                return None;
-            }
-            // 正文预算按源行号计算，空行也占用原有的一万行额度。
-            if index >= 10_000 {
-                overflow.record(&role, None);
-                return None;
-            }
-            Some((role, text))
-        })
-        .map(|(role, text)| {
-            let (content, clipped) = clip_utf8(&text, MAX_MESSAGE_BYTES);
-            AgentSessionMessage {
-                key: String::new(),
-                ordinal: 0,
-                role,
-                timestamp: None,
-                content,
-                tool_name: None,
-                tool_error: None,
-                clipped,
-            }
-        })
-        .collect())
-}
-
 fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
     let mut stmt = conn
         .prepare(&format!("PRAGMA table_info({table})"))
@@ -2566,32 +2422,8 @@ fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
     let rows = stmt
         .query_map([], |row| row.get::<_, String>(1))
         .map_err(|error| CcrError::DatabaseError(error.to_string()))?;
-    Ok(rows.filter_map(std::result::Result::ok).collect())
-}
-
-fn collect_messages_recursive(
-    value: &Value,
-    agent: AgentSessionAgentId,
-    output: &mut Vec<AgentSessionMessage>,
-) {
-    if let Some(message) = normalize_message(value, agent) {
-        output.push(message);
-    }
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                collect_messages_recursive(item, agent, output);
-            }
-        }
-        Value::Object(map) => {
-            for item in map.values() {
-                if item.is_array() {
-                    collect_messages_recursive(item, agent, output);
-                }
-            }
-        }
-        _ => {}
-    }
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| CcrError::DatabaseError(error.to_string()))
 }
 
 mod titles;

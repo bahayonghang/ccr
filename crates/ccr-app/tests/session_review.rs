@@ -25,6 +25,66 @@ fn write(root: &Path, relative: &str, data: &str) {
 }
 
 #[test]
+fn antigravity_decode_gaps_and_plaintext_fallback_never_certify_counts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let home = tmp.path().join(".gemini/antigravity");
+    write(&home, "conversations/a.db", "invalid");
+    write(&home, "brain/a/note.md", "fixture");
+    let db = rusqlite::Connection::open(home.join("conversations/b.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE messages(role TEXT,content TEXT);
+        INSERT INTO messages VALUES('assistant','fixture'),('tool',x'ff');",
+    )
+    .unwrap();
+    drop(db);
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    scan();
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let detail =
+            get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+        assert_eq!(row.indexed_counts(), None);
+        assert_eq!(row.source_fidelity, "partial");
+        assert_eq!(detail.total_messages, None);
+        assert_eq!(detail.page.messages.len(), 1);
+    }
+    assert_eq!(scan().total.parsed, 0);
+}
+
+#[test]
+fn antigravity_sqlite_uses_message_clocks_and_results_beyond_retention() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let dir = tmp.path().join(".gemini/antigravity/conversations");
+    fs::create_dir_all(&dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("history.db")).unwrap();
+    db.execute_batch("CREATE TABLE messages(role TEXT,content TEXT,created_at,tool_name TEXT,is_error INTEGER);
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i < 10000)
+        INSERT INTO messages SELECT 'user','fixture',1735689600,NULL,NULL FROM seq;
+        INSERT INTO messages VALUES ('tool','  failed','2025-02-01T00:00:00Z','read',1),('tool',NULL,1735689601000,'run',1);").unwrap();
+    drop(db);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = list_sessions(&pool, Default::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let detail =
+        get_detail_with_registry(&pool, &registry, &row.archive_id, None, Some(2)).unwrap();
+    assert_eq!(row.updated_at.timestamp(), 1738368000);
+    assert_eq!(row.indexed_counts(), Some((10002, 2)));
+    assert_eq!(detail.total_messages, Some(10002));
+    let messages = &detail.page.messages;
+    assert_eq!(messages[0].timestamp, Some(row.updated_at));
+    assert_eq!(messages[1].timestamp.unwrap().timestamp(), 1735689601);
+    assert_eq!(messages[0].content, "  failed");
+    assert_eq!(messages[0].tool_name.as_deref(), Some("read"));
+    assert!(messages[1].content.is_empty());
+    assert!(messages.iter().all(|m| m.tool_error == Some(true)));
+}
+
+#[test]
 fn kimi_result_bodies_errors_and_nested_activity_survive_both_wire_formats() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
