@@ -274,16 +274,28 @@ MCP 管理页自上而下：
    - URL 值、args 值、env/header 的键名和值，不出现在列表、详情、aria label、tooltip 或快照里。
    - 编辑器补丁初值是 `{}`。URL、env/header 值输入框和批量凭据输入框保持 masked，批量凭据保存后清空。跨源复制得到的草稿不带凭据。
 
+### Agent 会话标题与列表读数（#396）
+
+列表与详情遵循以下专用规则。下方页面结构中的标题回退、tooltip、时间和计数示例以本节为准。
+
+- **任务标题**：优先保留提供方的有效命名，否则跳过能确认的启动模板和注入上下文，取第一个有效用户请求。无法推导时显示归档标识生成的短标识，不回退到文件名或会话 ID。列表与详情都单行省略，不把标题复制到 tooltip、无障碍标签或日志。
+- **标题搜索**：即使还未刷新或来源已缺失，也按展示标题匹配，不匹配隐藏的启动模板。会话 ID 和项目路径仍能独立匹配。刷新只对需要补全的未变记录升级标题，不改原始转录。
+- **活动时间**：列表第一行依次为平台身份圆点、14/500 标题和右侧 12px tnum 本地时间 `YYYY-MM-DD HH:mm:ss`。时间不收缩，长标题与路径先让出宽度。行高和列表期望高度都用 `data_row_height` 随字号缩放。
+- **来源与本页**：「来源探测 · 筛选归档」下的读数是发现的来源数，不是已索引总数。锁定平台时在平台说明后列出该家族的探测结果（若有）。工具栏用 tnum 写筛选后本页会话数和「索引总数未知」，另标「最近活动优先 · 本地时间」，空间不足时换行。更早的会话由翻页条提示，不从游标推算总数。
+- **读数暂缺**：请求在途时显示「正在读取归档…」，同一查询有缓存时保留会话行和提供方筛选。读取中不报无匹配；未索引、读取失败时不铺 0。无匹配只说明当前归档查询结果，清除搜索与筛选后保留平台锁定。
+
+### Agent 会话页结构
+
 Agent 会话页自上而下：
 
 1. **页头一行**：左侧直接是唯一 h1“Agent 会话 / Agent sessions”和一句 12px muted 描述。右侧依次是索引状态标签、“CCR 废纸篓”（仅 Codex 不是 NotInstalled 时显示；ghost，inbox）和“刷新索引”（primary，refresh-cw）。两颗按钮都是默认尺寸、图标加文字，与 MCP 管理页页头一致；空间不足时整组换行。
    - 索引状态标签是 `badge::tag`，带 `role=Status`。Running 用 info 语调，写“Indexing…”；Finished 用 success 语调，写“Indexed · parsed X / upserted Y”；Failed 和 Interrupted 用 danger 语调，并写出原因。Idle 不显示标签。
 2. **提供方 chip**：每个会话家族一个 `badge::filter_chip`，可多选；窗口宽度低于 1200 时单行横向滚动，宽窗可换行。最近一次成功读取的提供方状态保留到下一次成功读取，列表失败不隐藏筛选。没有选中任何 chip 时表示全部提供方。chip 内容是“指示符 + 名称 · 读数”，完整句子同时作为 aria label：
-   - 标明“来源探测”，数值是发现的来源数（tnum），不是归档总量。所有状态均可筛选或取消筛选历史归档；提供方当前不可用不代表已索引摘要不可读。
+   - 所有状态均可筛选或取消筛选历史归档；提供方当前不可用不代表已索引摘要不可读。
    - Available：平台身份圆点，比如“Codex · 3 sources”。NoData：muted 实心圆点，写“no files”。
    - NotInstalled：空心圆点加虚线边，写“not installed”。Error：circle-alert，danger 语调，写“unreadable”，不透传错误原文。
-   - 平台作用域（Claude / Codex 工作台的会话 tab）锁定为该家族，不渲染 chip，改为一行 muted 文字“Showing Claude sessions / 只显示 Claude 会话”，有该家族的探测结果时一并显示。
-3. **工具栏**：左侧是 `badge::search_field`，placeholder 与 aria label 写“Search title, session ID or path / 搜索标题、会话 ID 或路径”；其后是两组互斥的 `semantics::tab` 胶囊：记录完整度“All records | Full record | Partial | Locked”（全部记录 | 完整记录 | 部分 | 锁定），来源状态“All sources | Live | Missing | Deleted”（全部来源 | 现存 | 缺失 | 已删除），两组有对应的 aria group label。筛选旁用 tnum 写筛选后本页的会话数，不以来源数或游标推算已索引总数；没有总量时标明未知。另标“最近活动优先 · 本地时间”，空间不足时换行。列表请求在途时计数改写“Reading the archive…”，同一查询仍有有效缓存时保留会话行和提供方筛选。
+   - 平台作用域（Claude / Codex 工作台的会话 tab）锁定为该家族，不渲染 chip，改为一行 muted 文字“Showing Claude sessions / 只显示 Claude 会话”。
+3. **工具栏**：左侧是 `badge::search_field`，placeholder 与 aria label 写“Search title, session ID or path / 搜索标题、会话 ID 或路径”；其后是两组互斥的 `semantics::tab` 胶囊：记录完整度“All records | Full record | Partial | Locked”（全部记录 | 完整记录 | 部分 | 锁定），来源状态“All sources | Live | Missing | Deleted”（全部来源 | 现存 | 缺失 | 已删除），两组有对应的 aria group label。与筛选胶囊共享一行的是 tnum 的本页计数，写“100 on this page · older available”；列表请求在途时改写“Reading the archive…”。
    - 搜索按 Enter 立即查询；输入后防抖 300ms 再查询，每次输入让旧的防抖 token 过期，过期 token 到期后不执行。
    - 筛选变化（chip、胶囊、搜索）回到第一页，并关闭已打开的会话。
 4. **操作反馈**：导出、克隆、移入或恢复的运行、失败与结果，在工具栏下方以一组 12px 文字陈述，带 `role=Status`。失败用 danger 墨色。空闲且没有结果时不渲染。
@@ -292,13 +304,12 @@ Agent 会话页自上而下：
    - 没有可列出的会话、也没有打开的内容时，宽窗只放列表列，不并排一块空 pane。
    - 窄窗：打开会话时只保留页头和 pane（drill-in），不渲染提供方 chip 和工具栏，pane 顶部是“返回列表”；返回后 chip 和工具栏恢复。焦点在下一帧移到 pane 的第一个控件，返回后焦点回到列表，选中行不变。离页、刷新或又打开别的会话后，延迟的焦点回调不再执行。
    - 窄窗打开废纸篓时，废纸篓按内容高度排在列表上方，列表保留 320px，整页纵向滚动。搜索框在工具栏里，废纸篓打开时宽窗与窄窗都可见、可点。
-6. **列表**：`uniform_list` 放在 12px 实色面板内，基准行高 60px（`TWO_LINE_ROW_HEIGHT`），行与列表期望高度共用随界面和等宽字号缩放的 `data_row_height`，行底 hairline。列表容器是 `role=ListBox`，获得焦点后上下键移动选中，Enter 打开；点击直接打开。行是 `role=ListBoxOption`，带 `aria_selected`、位置与总数；行 id 仍是 `insights-row:{archive_id}`。
-   - 第一行：平台身份圆点；14/500 标题单行省略；右侧 12px tnum 最近活动时间 `YYYY-MM-DD HH:mm:ss`，本地时区，不收缩。标题与路径先让出宽度。
-   - 标题隐私规则优先于通用省略和下方头部说明：列表与详情共用归档标题，明确有效的提供方标题优先，否则跳过可识别的启动上下文取首个用户请求，无法推导时使用由归档标识生成的短标识。旧归档在刷新前和来源缺失时也按同一展示标题搜索，不匹配已隐藏的启动模板；会话 ID 和项目路径仍可单独匹配。标题只在阅读面展示，不复制到 tooltip、无障碍标签或日志。
+6. **列表**：`uniform_list` 放在 12px 实色面板内，基准行高 60px（`TWO_LINE_ROW_HEIGHT`），行底 hairline。列表容器是 `role=ListBox`，获得焦点后上下键移动选中，Enter 打开；点击直接打开。行是 `role=ListBoxOption`，带 `aria_selected`、位置与总数；行 id 仍是 `insights-row:{archive_id}`。标题与时间按「Agent 会话标题与列表读数」展示，取代下列旧示例。
+   - 第一行：平台身份圆点；14/500 标题，单行省略并带 tooltip（无标题时用 session id）；右侧 12px tnum 更新时间 `MM-DD HH:mm`。
    - 第二行：12px muted。“平台 · 变体 · N messages · N tools”（无工具调用时省略工具数）不收缩、不省略；其后的“· 项目路径”是唯一可伸缩的部分（mono，单行省略，带 tooltip），摘要放不下时路径整段让出。
    - 标签只在异常时出现：Partial / Locked 用 warning 语调，未知完整度用 neutral 语调；来源 Missing 用 warning，Deleted 用 neutral。完整记录与现存来源不加标签。
    - 底部翻页条：有 `next_cursor` 时显示 `insights-next`“Older sessions / 更早的会话”；不在第一页时显示“Newest sessions / 最新的会话”。两者都不适用时不渲染翻页条。翻页保留已打开的会话。
-   - 没有行时用虚线空态陈述原因：读取失败写原因；未索引给出“刷新索引”；筛选无匹配说明只检索归档，并给出“清除搜索与筛选”，清除后保留平台锁定。读取中不显示无匹配，未索引或读取失败不铺 0。
+   - 没有行时用虚线空态陈述原因：读取失败写原因；未索引给出“刷新索引”；筛选无匹配写“这不代表提供方没有会话”，并在有筛选时给出“清除搜索与筛选”。不铺 0。
 7. **会话 pane**：
    - 结构拆分为**上方固定决策区**与**下方虚拟化消息列表**；`session-pane` 在详情态不再整体滚动，由下方虚拟化消息列表填满剩余高度并独占转录滚动。
    - **固定决策区（始终挂载，不随消息列表滚动）**：窄窗 drill-in 的“返回列表”按钮；头部（16/600 标题，单行省略并带 tooltip；下面是 mono session id 和“平台 · 变体” neutral 标签；右侧是 Codex 活跃会话的“导出 Markdown / 克隆会话 / 移入 CCR 废纸篓”，可换行；其他提供方不给操作）；克隆与移入的确认区（保留初始焦点进入取消、Tab 陷阱与 Esc 关闭合同）；完整度为 partial 或 locked 时的 warning 提示条（triangle-alert）；导出预览（保存与复制，预览框保留 `240px` 最大高度上限，打开时仅预览框在上限内按可用高度收缩，保证确认区与翻页按钮不落到折叠线以下、也不与转录区重叠）；读取状态与“显示 X / Y 条消息 · Z 次工具 / X of Y messages shown · Z tools”（不重复平台与变体），后跟“Earlier messages / 更早的消息”。

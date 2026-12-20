@@ -190,6 +190,12 @@ fn page_count(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
         "Latest activity first · Local time",
         "最近活动优先 · 本地时间",
     );
+    let unindexed = !view.loading
+        && view.error.is_none()
+        && matches!(
+            view.snapshot.as_deref(),
+            Some(InsightsSnapshot::Sessions { indexed: false, .. })
+        );
     div()
         .flex_1()
         .flex()
@@ -207,6 +213,13 @@ fn page_count(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
                 .aria_label(line.clone())
                 .child(line),
         )
+        .children(unindexed.then(|| {
+            text(
+                cx,
+                "Discovered sources are not indexed sessions.",
+                "来源探测不等于已索引。",
+            )
+        }))
         .child(
             div()
                 .id("session-activity-order")
@@ -241,15 +254,9 @@ pub(super) fn list_column(
 
 // 没有行时的原因：读取中、读取失败、未索引、筛选无匹配。都不铺假 0。
 fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement {
-    if view.loading {
-        return reading_panel("session-list", cx)
-            .p(px(theme::SECTION_GAP))
-            .text_size(theme::text_size(theme::META_SIZE))
-            .text_color(cx.theme().muted_foreground)
-            .child(text(cx, "Reading the archive…", "正在读取归档…"))
-            .into_any_element();
-    }
-    if let Some(error) = view.error {
+    if !view.loading
+        && let Some(error) = view.error
+    {
         return badge::empty_panel(
             "session-list-empty",
             IconName::CircleAlert,
@@ -261,7 +268,8 @@ fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
         .test_support()
         .into_any_element();
     }
-    match view.snapshot.as_deref() {
+    // 空快照在重读期间不代表当前筛选无匹配；有缓存行时由列表列直接显示。
+    match view.snapshot.as_deref().filter(|_| !view.loading) {
         Some(InsightsSnapshot::Sessions { indexed: false, .. }) => {
             let refresh = semantics::button(
                 Button::new("session-empty-refresh")
@@ -278,8 +286,8 @@ fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
                 text(cx, "Sessions are not indexed.", "会话尚未索引。"),
                 text(
                     cx,
-                    "Source discovery is separate from indexing. No summaries are available in the archive yet.",
-                    "来源探测不等于已索引。归档中暂时没有可显示的摘要。",
+                    "Refresh index reads local transcripts into summaries. Nothing is shown until then.",
+                    "刷新索引会把本机记录读成摘要；在此之前这里不显示任何会话。",
                 ),
                 Some(refresh.into_any_element()),
                 cx,
@@ -338,11 +346,11 @@ fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
             .p(px(theme::SECTION_GAP))
             .text_size(crate::theme::text_size(theme::META_SIZE))
             .text_color(cx.theme().muted_foreground)
-            .child(text(
-                cx,
-                "The archive has not been read.",
-                "还没有读取归档。",
-            ))
+            .child(if view.loading {
+                text(cx, "Reading the archive.", "正在读取归档。")
+            } else {
+                text(cx, "The archive has not been read.", "还没有读取归档。")
+            })
             .into_any_element(),
     }
 }

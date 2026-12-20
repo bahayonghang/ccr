@@ -18,8 +18,6 @@ use gpui_kit::{
 use std::sync::Arc;
 use std::time::Duration;
 
-mod title_readings;
-
 /// Services whose archive does not exist: list reads fail, so tests inject snapshots.
 fn empty_services(owner: &RuntimeOwner, root: &std::path::Path) -> Services {
     Services::new(
@@ -169,6 +167,8 @@ fn requested_agents(
 ) -> Option<Vec<AgentSessionAgentId>> {
     view.update(cx, |this, cx| this.session_list_request(cx).unwrap().agents)
 }
+
+mod title_readings;
 
 #[gpui_kit::test]
 fn provider_chips_toggle_several_agents_into_the_request(cx: &mut TestAppContext) {
