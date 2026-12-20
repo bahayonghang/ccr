@@ -18,7 +18,11 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+// 枚举和缺失清算必须覆盖同样的目录深度；起点是各自真正遍历的子目录。
 const MAX_DISCOVERY_DEPTH: usize = 8;
+const GROK_DEPTH: usize = 4;
+const OPENCODE_SESSION_DEPTH: usize = 4;
+const ANTIGRAVITY_DEPTH: usize = 2;
 #[cfg(test)]
 const DEFAULT_MESSAGE_LIMIT: usize = 100;
 const MAX_MESSAGE_LIMIT: usize = 200;
@@ -605,29 +609,20 @@ impl AgentSessionProviderRegistry {
                     }
                 }
                 AgentSessionAgentId::Grok => {
-                    for path in owned::matching_files(&root, &root, 4, |p| {
+                    for path in owned::matching_files(&root, &root, GROK_DEPTH, |p| {
                         p.file_name().is_some_and(|name| name == "summary.json")
                     })? {
-                        if path
-                            .parent()
-                            .and_then(Path::file_name)
-                            .and_then(|value| value.to_str())
-                            .is_some_and(valid_member_id)
-                        {
-                            sources.push(source(
-                                agent,
-                                &variant,
-                                &root,
-                                path,
-                                AgentSessionSourceKind::Bundle,
-                            ));
+                        let item =
+                            source(agent, &variant, &root, path, AgentSessionSourceKind::Bundle);
+                        if scan_covers_source(&item) {
+                            sources.push(item);
                         }
                     }
                 }
                 AgentSessionAgentId::OpenCode => {
                     if variant == "opencode-storage" {
                         let storage_root = root.join("storage").join("session");
-                        for path in owned::files(&root, &storage_root, 4)? {
+                        for path in owned::files(&root, &storage_root, OPENCODE_SESSION_DEPTH)? {
                             sources.push(source(
                                 agent,
                                 &variant,
@@ -657,18 +652,13 @@ impl AgentSessionProviderRegistry {
                 }
                 AgentSessionAgentId::Antigravity => {
                     for source_dir in [root.join("conversations"), root.join("implicit")] {
-                        for path in owned::matching_files(&root, &source_dir, 2, |p| {
-                            matches!(p.extension().and_then(|v| v.to_str()), Some("db" | "pb"))
-                        })? {
-                            let extension = path.extension().and_then(|value| value.to_str());
-                            if matches!(extension, Some("db" | "pb")) {
-                                let kind = if extension == Some("db") {
-                                    AgentSessionSourceKind::Bundle
-                                } else {
-                                    AgentSessionSourceKind::File
-                                };
-                                sources.push(source(agent, &variant, &root, path, kind));
-                            }
+                        for path in
+                            owned::matching_files(&root, &source_dir, ANTIGRAVITY_DEPTH, |p| {
+                                antigravity_kind(p).is_some()
+                            })?
+                        {
+                            let kind = antigravity_kind(&path).ok_or_else(owned::invalid)?;
+                            sources.push(source(agent, &variant, &root, path, kind));
                         }
                     }
                 }
@@ -1445,6 +1435,14 @@ fn relative_under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     Some(relative)
 }
 
+fn antigravity_kind(path: &Path) -> Option<AgentSessionSourceKind> {
+    match path.extension()?.to_str()? {
+        "db" => Some(AgentSessionSourceKind::Bundle),
+        "pb" => Some(AgentSessionSourceKind::File),
+        _ => None,
+    }
+}
+
 /// Check whether discovery covers this stored identity, including when its file is gone.
 pub fn scan_covers_source(source: &AgentSessionSourceRef) -> bool {
     let Ok(relative) = source.physical_path.strip_prefix(&source.root) else {
@@ -1452,9 +1450,9 @@ pub fn scan_covers_source(source: &AgentSessionSourceRef) -> bool {
     };
     let max_components = match source.agent {
         AgentSessionAgentId::OpenCode if source.kind == AgentSessionSourceKind::SqliteMember => 1,
-        AgentSessionAgentId::OpenCode => 2 + 4 + 1,
-        AgentSessionAgentId::Antigravity => 1 + 2 + 1,
-        AgentSessionAgentId::Grok => 4 + 1,
+        AgentSessionAgentId::OpenCode => 2 + OPENCODE_SESSION_DEPTH + 1,
+        AgentSessionAgentId::Antigravity => 1 + ANTIGRAVITY_DEPTH + 1,
+        AgentSessionAgentId::Grok => GROK_DEPTH + 1,
         _ => MAX_DISCOVERY_DEPTH + 1,
     };
     relative.components().count() <= max_components
@@ -1510,12 +1508,7 @@ fn valid_source_shape(
                 && relative == Path::new("opencode.db")
         }
         (AgentSessionAgentId::Antigravity, "antigravity-ide" | "antigravity-cli") => {
-            let expected_kind = match extension {
-                Some("db") => Some(AgentSessionSourceKind::Bundle),
-                Some("pb") => Some(AgentSessionSourceKind::File),
-                _ => None,
-            };
-            expected_kind == Some(source.kind)
+            antigravity_kind(canonical_path) == Some(source.kind)
                 && source.member_id.is_none()
                 && (relative.starts_with("conversations") || relative.starts_with("implicit"))
         }
