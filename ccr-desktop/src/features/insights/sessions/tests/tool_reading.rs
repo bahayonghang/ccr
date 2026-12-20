@@ -10,6 +10,38 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, SharedString, TestAppContext, point, px};
 
 #[gpui_kit::test]
+async fn dense_fences_leave_one_plain_tail_within_the_block_limit(cx: &mut TestAppContext) {
+    use crate::runtime::insights::session_operations::tests::fixture;
+    cx.executor().allow_parking();
+    let (_root, owner, services, source, id) = fixture();
+    let body = format!(
+        "{}plain\n```\ntail\n```\nend",
+        "```\ncode\n```\n".repeat(255)
+    );
+    let data = serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":body}});
+    std::fs::write(source, data.to_string()).unwrap();
+    let (handle, view) = open_shell_and_select_session(
+        cx,
+        services,
+        DesktopPreferences::default(),
+        1280.,
+        800.,
+        Some(&id),
+    )
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        let message = &view.read(cx).detail.messages[0];
+        let blocks = message.displayed_blocks(true);
+        assert_eq!(blocks.len(), 256);
+        assert!(blocks[254].mono && !blocks[255].mono);
+        assert_eq!(displayed_text(message, true), body);
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn long_lines_wrap_in_the_transcript_and_previews_stay_bounded(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (_root, owner, services, info) = heavy_fixture::build_in_tempdir(0);

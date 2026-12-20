@@ -52,6 +52,11 @@ pub(super) fn prepare(text: &str, tool: bool) -> Vec<TextBlock> {
         if marker != opening || count < width || !tail.trim().is_empty() {
             continue;
         }
+        // 写入前同时计算前文和围栏，并为剩余原文保留一个普通文本块。
+        let needed = usize::from(start < code_start) + 1 + usize::from(offset < text.len());
+        if blocks.len() + needed > 256 {
+            break;
+        }
         // 相邻块的纵向布局已经换行，只消耗分界的一个换行，保留其余空行和空白。
         if start < code_start {
             blocks.push(TextBlock::new(&text[start..code_start - 1], false));
@@ -64,10 +69,6 @@ pub(super) fn prepare(text: &str, tool: bool) -> Vec<TextBlock> {
         blocks.push(TextBlock::new(&text[code_start..end], true));
         start = offset;
         open = None;
-        // 极端密集的围栏不能让一条消息生成数万个元素；余下原文照常可读。
-        if blocks.len() >= 256 {
-            break;
-        }
     }
     // 无围栏或未闭合（包括预览截断）时不吞掉余下正文。
     if start < text.len() || blocks.is_empty() {

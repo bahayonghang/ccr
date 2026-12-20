@@ -672,7 +672,10 @@ async fn rendered_archive_drill_in_pages_real_provider_messages_and_clears_plain
         assert!(view.read(cx).error.is_none());
         assert_eq!(view.read(cx).row_count(), 1);
         window.render_frame(cx);
-        window.click(SharedString::from(format!("insights-row:{id}")), cx);
+        let key = SharedString::from(format!("insights-row:{id}"));
+        let label = window.find(key.clone()).label().unwrap().to_owned();
+        assert!(label.contains("codex") && !label.contains("Native archive fixture"));
+        window.click(key, cx);
     })
     .unwrap();
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| {

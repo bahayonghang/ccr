@@ -1171,13 +1171,27 @@ impl Render for InsightsView {
                     .filter_map(|index| this.row(index).map(|row| (index, row)))
                     .map(|(index, row)| {
                         let label = localized_line(cx, &row.label);
+                        // 会话标题可能由首条请求推导，辅助标签只读平台、活动时间和统计。
+                        let accessible = match this.snapshot.as_deref() {
+                            Some(InsightsSnapshot::Sessions { page, .. }) => {
+                                let item = &page.items[index];
+                                format!(
+                                    "{} {} {} {}",
+                                    item.platform,
+                                    item.updated_at.to_rfc3339(),
+                                    row.left,
+                                    row.right
+                                )
+                            }
+                            _ => format!("{label} {} {}", row.left, row.right),
+                        };
                         let selected = this.selected.as_ref() == Some(&row.key);
                         let weak = cx.weak_entity();
                         div()
                             .id(SharedString::from(format!("insights-row:{}", row.key)))
                             .test_support()
                             .role(gpui_kit::Role::ListBoxOption)
-                            .aria_label(format!("{label} {} {}", row.left, row.right))
+                            .aria_label(accessible)
                             .aria_selected(selected)
                             .aria_position_in_set(index + 1)
                             .aria_size_of_set(this.row_count())
