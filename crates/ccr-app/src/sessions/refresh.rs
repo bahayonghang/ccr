@@ -89,6 +89,18 @@ pub struct ProviderRefresh {
     pub counters: RefreshCounters,
     /// Distinct stages affected in this provider's scan.
     pub issues: Vec<RefreshIssue>,
+    // 仅部分失败的 Codex 扫描需要正向确认；不携带原路径或标题。
+    verified_codex: HashSet<String>,
+}
+
+impl RefreshReport {
+    /// A partial Codex scan can vouch only for individually successful live rollouts.
+    pub fn codex_verified(&self, id: &str) -> bool {
+        self.providers
+            .iter()
+            .find(|p| p.agent == AgentSessionAgentId::Codex)
+            .is_some_and(|p| p.counters.errors == 0 || p.verified_codex.contains(id))
+    }
 }
 #[derive(Debug, Clone)]
 pub struct RefreshReport {
@@ -522,6 +534,7 @@ impl Scan<'_> {
             .and_then(Option::as_ref)
             .unwrap_or(plain);
         let mut name_issue = false;
+        let mut verified_codex = HashSet::new();
         let mut groups =
             HashMap::<(PathBuf, AgentSessionSourceKind), Vec<AgentSessionSourceRef>>::new();
         for source in sources {
@@ -564,6 +577,7 @@ impl Scan<'_> {
                     })
             {
                 counters.unchanged += members.len() as u64;
+                self.record_verified_codex(first, None, &mut verified_codex);
                 continue;
             }
             let pending = named.is_err() || registry.codex_name_pending(first);
@@ -596,6 +610,9 @@ impl Scan<'_> {
                 continue;
             }
             let group_error = counters.errors > before.errors;
+            if !group_error {
+                self.record_verified_codex(first, self.entries.get(entries), &mut verified_codex);
+            }
             let mut state = container_state(first, container_hash, group_error || pending);
             if pending && !group_error {
                 state.last_error_code = Some("codex_name_pending".into());
@@ -606,11 +623,36 @@ impl Scan<'_> {
             counters.errors += 1;
             issues.insert(RefreshIssue::Fingerprint);
         }
+        if counters.errors == 0 {
+            verified_codex = HashSet::new();
+        }
         Ok(ProviderRefresh {
+            verified_codex,
             agent,
             counters,
             issues: issues.into_iter().collect(),
         })
+    }
+
+    fn record_verified_codex(
+        &self,
+        source: &AgentSessionSourceRef,
+        replacement: Option<&UsageSessionArchiveEntry>,
+        verified: &mut HashSet<String>,
+    ) {
+        if source.variant != "codex-live" {
+            return;
+        }
+        let (id, fidelity) = if let Some(entry) = replacement {
+            (&entry.archive_id, &entry.source_fidelity)
+        } else if let Some(row) = self.baseline.archive_map.get(&MemberKey::from(source)) {
+            (&row.archive_id, &row.source_fidelity)
+        } else {
+            return;
+        };
+        if fidelity == "full" {
+            verified.insert(id.clone());
+        }
     }
 
     fn member(

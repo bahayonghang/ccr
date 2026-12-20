@@ -82,6 +82,32 @@ impl Drop for Pending {
         }
     }
 }
+// 导出、交付和本地操作共用元数据准入，确认时仍复核原件版本。
+fn live_codex_path(
+    pool: &DbPool,
+    registry: &AgentSessionProviderRegistry,
+    id: &str,
+) -> Result<PathBuf, Failure> {
+    if id.is_empty() || id.len() > 128 {
+        return Err(Failure::Source);
+    }
+    let conn = pool.get().map_err(|_| Failure::Source)?;
+    let path = database::repositories::usage_repo::live_codex_session_path(&conn, id)
+        .map_err(|_| Failure::Source)?
+        .ok_or(Failure::Unsupported)?;
+    drop(conn);
+    registry
+        .restore_source(
+            AgentSessionAgentId::Codex,
+            "codex-live",
+            path.into(),
+            AgentSessionSourceKind::File,
+            None,
+        )
+        .map(|source| source.physical_path)
+        .map_err(|_| Failure::Source)
+}
+
 impl InsightsRequests {
     fn prepare_session(&self, archive_id: &str) -> Result<Arc<Prepared>, Failure> {
         if !self.codex_actions_allowed() {
@@ -91,15 +117,10 @@ impl InsightsRequests {
         let pool = self.archive_pool(paths).map_err(|_| Failure::Storage)?;
         let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())
             .without_environment_overrides();
-        let (source, _) = sessions::resolve_source_with_registry(&pool, &registry, archive_id)
-            .map_err(|_| Failure::Source)?;
-        if source.agent != AgentSessionAgentId::Codex
-            || source.kind != AgentSessionSourceKind::File
-            || source.variant != "codex-live"
-        {
+        if !self.index_snapshot().codex_verified(archive_id) {
             return Err(Failure::Unsupported);
         }
-        let path = source.physical_path;
+        let path = live_codex_path(&pool, &registry, archive_id)?;
         let codex_home = paths.provider_home.join(".codex");
         let version = CodexSessionService::new(codex_home.clone())
             .source_version(&path)
@@ -138,38 +159,14 @@ impl InsightsRequests {
         {
             return Err(Failure::Conflict);
         }
-        if archive_id.is_empty() || archive_id.len() > 128 {
-            return Err(Failure::Source);
-        }
-        // 先只查私有归档元数据。恢复其它提供方的来源也可能打开数据库或伴随文件。
-        let row = {
-            let conn = snapshot.pool.get().map_err(|_| Failure::Source)?;
-            database::repositories::usage_repo::get_agent_session_archive_source(&conn, archive_id)
-                .map_err(|_| Failure::Source)?
-                .ok_or(Failure::Source)?
-        };
-        if row.platform != "codex"
-            || row.source_variant != "codex-live"
-            || row.source_kind != AgentSessionSourceKind::File.as_str()
-            || !row.source_member_id.is_empty()
-        {
+        if !snapshot.report.codex_verified(archive_id) {
             return Err(Failure::Unsupported);
         }
-        sessions::parse_fidelity(&row.source_fidelity).map_err(|_| Failure::Source)?;
-        let source = snapshot
-            .registry
-            .restore_source(
-                AgentSessionAgentId::Codex,
-                &row.source_variant,
-                row.file_path.into(),
-                AgentSessionSourceKind::File,
-                None,
-            )
-            .map_err(|_| Failure::Source)?;
+        let path = live_codex_path(&snapshot.pool, &snapshot.registry, archive_id)?;
         snapshot
-            .verify_source(&source.physical_path)
+            .verify_source(&path)
             .map_err(|_| Failure::Conflict)?;
-        Ok(source.physical_path)
+        Ok(path)
     }
     pub fn export_session(
         &self,

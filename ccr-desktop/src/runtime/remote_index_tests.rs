@@ -172,6 +172,75 @@ async fn remote_refresh_preserves_archive_identity_and_checks_scope_before_sourc
 }
 
 #[tokio::test]
+async fn ssh_export_requires_live_archive_state_even_when_snapshot_file_exists() {
+    use crate::runtime::insights::session_operations::Failure;
+    let f = Fixture::new().await;
+    let requests = InsightsRequests::new(&f.services);
+    f.set(
+        ".codex/sessions/rollout.jsonl",
+        r#"{"type":"session_meta","payload":{"id":"test"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":"fixture"}}"#,
+    );
+    let task = requests.refresh_archive(f.key(1)).unwrap().unwrap();
+    assert!(matches!(
+        super::done(task).await.as_ref(),
+        Completion::Success(_)
+    ));
+    let host = std::fs::read_dir(f.root.path().join("session-cache-v1/ssh"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let dir = std::fs::read_dir(host)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let conn = rusqlite::Connection::open(dir.join("archive.db")).unwrap();
+    let id: String = conn
+        .query_row("SELECT archive_id FROM usage_session_archive", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let before = f.transport.batches().len();
+    let export = || requests.export_session(f.key(2), id.clone()).unwrap();
+    let result = super::done(export()).await;
+    let Completion::Success(preview) = result.as_ref() else {
+        panic!("expected live preview")
+    };
+    for state in ["missing", "deleted_by_user"] {
+        conn.execute("UPDATE usage_session_archive SET source_state=?1", [state])
+            .unwrap();
+        assert!(matches!(
+            super::done(export()).await.as_ref(),
+            Completion::Failed(Failure::Unsupported)
+        ));
+        let dest = f.root.path().join("denied.md");
+        let mut updates = requests.observe_session_operations();
+        requests
+            .start_session_save(f.key(3), id.clone(), preview.clone(), dest.clone())
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while updates.borrow_and_update().busy {
+                updates.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            requests.session_operation_snapshot().result,
+            Some(Err(Failure::Unsupported))
+        ));
+        assert!(!dest.exists());
+    }
+    assert_eq!(before, f.transport.batches().len());
+    drop(conn);
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn ssh_export_rejects_wrong_scope_and_variant_before_reading_a_damaged_snapshot() {
     use crate::runtime::insights::session_operations::Failure;
     let f = Fixture::new().await;

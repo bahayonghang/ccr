@@ -52,12 +52,11 @@ impl InsightsView {
         let index = self.requests.index_snapshot();
         self.error.is_none()
             && self.detail.source_revision == index.committed
-            && self
-                .detail
-                .row
-                .as_ref()
-                .is_some_and(|row| row.source_state == UsageSourceState::Live)
-            && !index.codex_unverified()
+            && self.detail.row.as_ref().is_some_and(|row| {
+                row.source_state == UsageSourceState::Live
+                    && row.source_fidelity == "full"
+                    && index.codex_verified(&row.archive_id)
+            })
     }
 
     pub(in crate::features::insights) fn index_after_cache(

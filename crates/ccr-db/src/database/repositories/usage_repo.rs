@@ -1188,6 +1188,25 @@ pub fn get_agent_session_archive_page(
     rows.collect()
 }
 
+/// Look up a live Codex file for operation admission, never defaulting unknown states to live.
+pub fn live_codex_session_path(
+    conn: &Connection,
+    archive_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT a.file_path FROM usage_session_archive AS a
+         WHERE a.archive_id = ?1 AND a.platform='codex' AND a.source_variant='codex-live'
+           AND a.source_kind='file' AND a.source_member_id='' AND a.source_state='live'
+           AND a.source_fidelity='full' AND NOT EXISTS (
+             SELECT 1 FROM usage_session_source_state s WHERE s.platform=a.platform
+               AND s.source_path=a.file_path AND s.source_kind=a.source_kind
+               AND s.last_error_code IS NOT NULL AND s.last_error_code <> 'codex_name_pending')",
+        [archive_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 pub fn get_agent_session_archive_source(
     conn: &Connection,
     archive_id: &str,

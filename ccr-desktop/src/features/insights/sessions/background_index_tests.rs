@@ -137,6 +137,80 @@ async fn title_only_refresh_reports_an_update_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn partial_index_only_allows_actions_on_verified_live_siblings(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (root, owner, services, source, id) = fixture();
+    let (handle, view) = open_view(cx, services, 1280., 800.);
+    view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    cached(cx, handle, &view).await;
+    wait_status(cx, handle, &view, "No changes").await;
+    let open = |cx: &mut TestAppContext, id: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(SharedString::from(format!("insights-row:{id}")), cx);
+        })
+        .unwrap();
+    };
+    open(cx, &id);
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx).session_detail().is_some()
+    })
+    .await;
+    add_session(root.path(), "healthy");
+    fs::write(&source, "{").unwrap();
+    retry(cx, handle);
+    wait_status(cx, handle, &view, "Partial failure").await;
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        !view.read(cx).loading && view.read(cx).row_count() == 2
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("session-stale-source").visible());
+        assert!(window.try_find("session-clone").is_none());
+    })
+    .unwrap();
+    let good = view.read_with(cx, |this, _| {
+        rows(this)
+            .iter()
+            .find(|r| r.archive_id != id)
+            .unwrap()
+            .archive_id
+            .clone()
+    });
+    for _ in 0..2 {
+        open(cx, &good);
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            view.read(cx)
+                .session_detail()
+                .is_some_and(|d| d.archive_id == good)
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("session-stale-source").is_none());
+            for action in ["session-export", "session-clone", "session-trash"] {
+                assert!(window.find(action).visible());
+            }
+            window.click("session-clone", cx);
+        })
+        .unwrap();
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            view.read(cx).has_environment_draft(cx)
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("session-action-cancel", cx);
+        })
+        .unwrap();
+    }
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn last_complete_index_survives_partial_failure_and_retries(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (root, owner, services, source, cached_id) = fixture();

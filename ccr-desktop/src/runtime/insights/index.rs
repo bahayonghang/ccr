@@ -8,8 +8,7 @@ use ccr_app::{
     },
 };
 use ccr_store::sessions::{
-    AgentSessionAgentId, AgentSessionProviderRegistry, AgentSessionProviderStatus,
-    ProviderAvailability,
+    AgentSessionProviderRegistry, AgentSessionProviderStatus, ProviderAvailability,
 };
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, Weak};
@@ -38,13 +37,14 @@ impl Snapshot {
         self.report = Some(report);
     }
 
-    pub(crate) fn codex_unverified(&self) -> bool {
-        self.report.as_ref().is_some_and(|report| {
-            report
-                .providers
-                .iter()
-                .any(|p| p.agent == AgentSessionAgentId::Codex && p.counters.errors > 0)
-        })
+    pub(crate) fn codex_verified(&self, id: &str) -> bool {
+        !matches!(
+            self.status,
+            RefreshStatus::Failed(..) | RefreshStatus::Interrupted(_)
+        ) && self
+            .report
+            .as_ref()
+            .is_none_or(|report| report.codex_verified(id))
     }
 
     fn stale(&self, environment: &EnvironmentId) -> bool {
