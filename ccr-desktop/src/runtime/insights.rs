@@ -410,6 +410,8 @@ pub struct InsightsRequests {
     remote_index: Arc<index::Owner>,
     remote_capture: Arc<Mutex<()>>,
     session_operations: Arc<session_operations::Owner>,
+    // 切换时只使旧反馈失效，不能替换仍负责写入互斥的操作所有者。
+    session_feedback_scope: Arc<()>,
     remote: Arc<Mutex<Option<Arc<sessions::remote::SessionSnapshot>>>>,
 }
 impl InsightsRequests {
@@ -420,6 +422,9 @@ impl InsightsRequests {
         matches!(self.environment(), ccr_app::runtime::EnvironmentId::Ssh(id) if !self.services.ssh_connected(&id))
     }
     pub fn scoped(mut self, platform: Option<ccr_app::runtime::Platform>) -> Self {
+        if self.services.platform_scope != platform {
+            self.session_feedback_scope = Arc::new(());
+        }
         self.services = self.services.scoped(platform);
         self
     }
@@ -438,6 +443,7 @@ impl InsightsRequests {
             remote_index: Default::default(),
             remote_capture: Default::default(),
             session_operations: Default::default(),
+            session_feedback_scope: Default::default(),
             remote: Default::default(),
         }
     }

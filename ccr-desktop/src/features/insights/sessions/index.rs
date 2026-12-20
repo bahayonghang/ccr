@@ -49,11 +49,25 @@ impl InsightsView {
     }
 
     pub(in crate::features::insights) fn session_source_valid(&self) -> bool {
+        let Some(detail) = self.session_detail() else {
+            return false;
+        };
         let index = self.requests.index_snapshot();
         self.error.is_none()
+            && self.detail.error.is_none()
+            && detail.page.fidelity == ccr_store::sessions::AgentSessionFidelity::Full
+            && detail.agent == ccr_store::sessions::AgentSessionAgentId::Codex
+            && detail.variant == "codex-live"
+            && self
+                .platform_scope
+                .is_none_or(|platform| platform == Platform::Codex)
+            && self.opened_session() == Some(detail.archive_id.as_str())
             && self.detail.source_revision == index.committed
             && self.detail.row.as_ref().is_some_and(|row| {
-                row.source_state == UsageSourceState::Live
+                row.archive_id == detail.archive_id
+                    && row.platform == detail.agent.as_str()
+                    && row.source_variant == detail.variant
+                    && row.source_state == UsageSourceState::Live
                     && row.source_fidelity == "full"
                     && index.codex_verified(&row.archive_id)
             })

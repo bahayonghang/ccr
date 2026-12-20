@@ -3,7 +3,9 @@ use super::*;
 use ccr_app::environments::EnvironmentPolicy;
 use ccr_codex::{CodexSessionExport, CodexSessionService, CodexSessionTrashService};
 use ccr_core::core::LockManager;
-use ccr_store::sessions::{AgentSessionAgentId, AgentSessionSourceKind};
+use ccr_store::sessions::{
+    AgentSessionAgentId, AgentSessionFidelity, AgentSessionSourceKind, AgentSessionSourceRef,
+};
 use tokio::sync::watch;
 mod delivery;
 pub use delivery::{PreparedRestore, TrashItem};
@@ -36,9 +38,50 @@ pub struct Outcome {
 }
 #[derive(Clone, Debug, Default)]
 pub struct State {
+    scope: Option<(Arc<()>, ccr_app::runtime::EnvironmentId)>,
     pub busy: bool,
     pub result: Option<Result<Outcome, Failure>>,
 }
+impl State {
+    fn project(self: &Arc<Self>, scope: &Arc<()>, services: &Services) -> Arc<Self> {
+        if self.scope.as_ref().is_some_and(|(origin, environment)| {
+            Arc::ptr_eq(origin, scope) && *environment == services.environment()
+        }) {
+            self.clone()
+        } else {
+            Arc::new(Self {
+                busy: self.busy,
+                ..Self::default()
+            })
+        }
+    }
+
+    pub(crate) fn visible_busy(&self) -> bool {
+        self.busy && self.scope.is_some()
+    }
+}
+
+/// Project retained and late feedback to the initiating view, preserving global exclusion.
+pub struct OperationUpdates {
+    updates: watch::Receiver<Arc<State>>,
+    scope: Arc<()>,
+    services: Services,
+}
+
+impl OperationUpdates {
+    pub fn borrow(&self) -> Arc<State> {
+        self.updates.borrow().project(&self.scope, &self.services)
+    }
+    pub fn borrow_and_update(&mut self) -> Arc<State> {
+        self.updates
+            .borrow_and_update()
+            .project(&self.scope, &self.services)
+    }
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        self.updates.changed().await
+    }
+}
+
 pub struct Owner {
     state: Mutex<State>,
     updates: watch::Sender<Arc<State>>,
@@ -83,11 +126,11 @@ impl Drop for Pending {
     }
 }
 // 导出、交付和本地操作共用元数据准入，确认时仍复核原件版本。
-fn live_codex_path(
+fn live_codex_source(
     pool: &DbPool,
     registry: &AgentSessionProviderRegistry,
     id: &str,
-) -> Result<PathBuf, Failure> {
+) -> Result<AgentSessionSourceRef, Failure> {
     if id.is_empty() || id.len() > 128 {
         return Err(Failure::Source);
     }
@@ -104,8 +147,21 @@ fn live_codex_path(
             AgentSessionSourceKind::File,
             None,
         )
-        .map(|source| source.physical_path)
         .map_err(|_| Failure::Source)
+}
+
+fn verify_full_read(
+    registry: &AgentSessionProviderRegistry,
+    source: &AgentSessionSourceRef,
+) -> Result<(), Failure> {
+    // 最新页读取至文件末尾，仅保留一条消息。旧索引的完整度不能证明当前原件仍可完整解析。
+    let page = registry
+        .read_message_page(source, None, 1)
+        .map_err(|_| Failure::Source)?;
+    if page.fidelity != AgentSessionFidelity::Full {
+        return Err(Failure::Unsupported);
+    }
+    Ok(())
 }
 
 impl InsightsRequests {
@@ -120,11 +176,17 @@ impl InsightsRequests {
         if !self.index_snapshot().codex_verified(archive_id) {
             return Err(Failure::Unsupported);
         }
-        let path = live_codex_path(&pool, &registry, archive_id)?;
+        let source = live_codex_source(&pool, &registry, archive_id)?;
         let codex_home = paths.provider_home.join(".codex");
-        let version = CodexSessionService::new(codex_home.clone())
-            .source_version(&path)
+        let service = CodexSessionService::new(codex_home.clone());
+        let version = service
+            .source_version(&source.physical_path)
             .map_err(|_| Failure::Source)?;
+        verify_full_read(&registry, &source)?;
+        let path = source.physical_path;
+        if service.source_version(&path).map_err(|_| Failure::Source)? != version {
+            return Err(Failure::Conflict);
+        }
         Ok(Arc::new(Prepared {
             archive_id: archive_id.into(),
             path,
@@ -162,11 +224,15 @@ impl InsightsRequests {
         if !snapshot.report.codex_verified(archive_id) {
             return Err(Failure::Unsupported);
         }
-        let path = live_codex_path(&snapshot.pool, &snapshot.registry, archive_id)?;
+        let source = live_codex_source(&snapshot.pool, &snapshot.registry, archive_id)?;
         snapshot
-            .verify_source(&path)
+            .verify_source(&source.physical_path)
             .map_err(|_| Failure::Conflict)?;
-        Ok(path)
+        verify_full_read(&snapshot.registry, &source)?;
+        snapshot
+            .verify_source(&source.physical_path)
+            .map_err(|_| Failure::Conflict)?;
+        Ok(source.physical_path)
     }
     pub fn export_session(
         &self,
@@ -203,10 +269,17 @@ impl InsightsRequests {
         })
     }
     pub fn session_operation_snapshot(&self) -> Arc<State> {
-        self.session_operations.updates.borrow().clone()
+        self.session_operations
+            .updates
+            .borrow()
+            .project(&self.session_feedback_scope, &self.services)
     }
-    pub fn observe_session_operations(&self) -> watch::Receiver<Arc<State>> {
-        self.session_operations.updates.subscribe()
+    pub fn observe_session_operations(&self) -> OperationUpdates {
+        OperationUpdates {
+            updates: self.session_operations.updates.subscribe(),
+            scope: self.session_feedback_scope.clone(),
+            services: self.services.clone(),
+        }
     }
     pub fn start_session_operation(
         &self,
@@ -243,6 +316,7 @@ impl InsightsRequests {
                 return Err(Failure::Busy);
             }
             *state = State {
+                scope: Some((self.session_feedback_scope.clone(), self.environment())),
                 busy: true,
                 result: None,
             };

@@ -193,6 +193,43 @@ async fn title_follows_open_identity_after_rename_leaves_search(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+async fn partial_detail_supersedes_full_cached_buttons(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, path, id) = fixture();
+    let (handle, view) = open_view(cx, services, 1280., 800.);
+    view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    cached(cx, handle, &view).await;
+    wait_status(cx, handle, &view, "No changes").await;
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{original}{{\n")).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(SharedString::from(format!("insights-row:{id}")), cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx).session_detail().is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let this = view.read(cx);
+        assert_eq!(rows(this)[0].source_fidelity, "full");
+        assert_eq!(
+            this.session_detail().unwrap().page.fidelity,
+            ccr_store::sessions::AgentSessionFidelity::Partial
+        );
+        for action in ["session-export", "session-clone", "session-trash"] {
+            assert!(window.try_find(action).is_none());
+        }
+        assert!(window.find("session-stale-source").visible());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn partial_index_only_allows_actions_on_verified_live_siblings(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (root, owner, services, source, id) = fixture();
@@ -317,6 +354,66 @@ async fn last_complete_index_survives_partial_failure_and_retries(cx: &mut TestA
     wait_status(cx, handle, &view, "Index interrupted").await;
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap();
+}
+
+#[gpui_kit::test]
+async fn trash_feedback_never_replays_across_scope_or_environment(cx: &mut TestAppContext) {
+    use ccr_app::runtime::EnvironmentId;
+    cx.executor().allow_parking();
+    let (_root, owner, services, source, id) = fixture();
+    let (handle, view) = open_view(cx, services.clone(), 1280., 800.);
+    view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    cached(cx, handle, &view).await;
+    wait_status(cx, handle, &view, "No changes").await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(SharedString::from(format!("insights-row:{id}")), cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx).session_detail().is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("session-trash", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        view.read(cx).has_environment_draft(cx)
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("session-action-confirm", cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        let this = view.read(cx);
+        !this.session_ops_active() && !this.loading && !source.exists()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("session-feedback").visible());
+        let mut remote = view.read(cx).requests.clone();
+        view.update(cx, |this, cx| {
+            this.open_platform(InsightsPage::Sessions, Platform::Claude, window, cx)
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("session-feedback").is_none());
+        view.update(cx, |this, cx| {
+            this.clear_environment(window, cx);
+            services.select_environment(EnvironmentId::Ssh("isolated".into()));
+            this.open_global(InsightsPage::Sessions, window, cx);
+            assert!(this.requests.session_operation_snapshot().result.is_none());
+        });
+        remote.clear_remote_index();
+        assert!(remote.session_operation_snapshot().result.is_none());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
 }
 
 #[gpui_kit::test]

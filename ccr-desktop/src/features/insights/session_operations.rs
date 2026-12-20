@@ -103,14 +103,15 @@ impl InsightsView {
         cx.notify();
     }
     pub(super) fn observe_session_operations(&mut self, cx: &mut Context<Self>) {
-        self.session_ops.state = self.requests.session_operation_snapshot();
         if self.session_ops.observation.is_some() {
+            self.session_ops.state = self.requests.session_operation_snapshot();
             return;
         }
         let mut updates = self.requests.observe_session_operations();
+        self.session_ops.state = updates.borrow();
         self.session_ops.observation = Some(cx.spawn(async move |weak, cx| {
             while updates.changed().await.is_ok() {
-                let state = updates.borrow_and_update().clone();
+                let state = updates.borrow_and_update();
                 if weak
                     .update(cx, |this, cx| {
                         let removed = state
@@ -383,7 +384,8 @@ impl InsightsView {
             Some(Ok(outcome)) => Some(outcome),
             _ => None,
         };
-        if !self.session_ops_active() && error.is_none() && outcome.is_none() {
+        let running = self.session_ops.busy || self.session_ops.state.visible_busy();
+        if !running && error.is_none() && outcome.is_none() {
             return None;
         }
         let mut root = div()
@@ -395,7 +397,7 @@ impl InsightsView {
             .gap(px(theme::SELECTION_RADIUS))
             .text_size(crate::theme::text_size(theme::META_SIZE))
             .text_color(cx.theme().muted_foreground);
-        if self.session_ops_active() {
+        if running {
             root = root.child(text(
                 cx,
                 "Session operation is running.",

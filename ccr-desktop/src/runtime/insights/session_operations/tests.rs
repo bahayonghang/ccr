@@ -5,6 +5,26 @@ use ccr_app::runtime::{Platform, RuntimeOwner};
 use std::time::Duration;
 
 #[test]
+fn damaged_after_index_cannot_get_a_fresh_operation_version() {
+    let (_tmp, owner, services, path, id) = fixture();
+    let requests = InsightsRequests::new(&services);
+    let prepared = requests.prepare_session(&id).unwrap();
+    let pristine = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{pristine}{{\n")).unwrap();
+    assert!(requests.prepare_session(&id).is_err());
+    assert!(
+        requests
+            .run_session_operation(&prepared, Action::Trash)
+            .is_err()
+    );
+    assert!(path.exists());
+    assert!(requests.read_session_trash().unwrap().is_empty());
+    std::fs::write(&path, pristine).unwrap();
+    assert!(requests.prepare_session(&id).is_ok());
+    owner.shutdown();
+}
+
+#[test]
 fn zero_affected_trash_marker_cannot_claim_an_archive_commit() {
     let (_tmp, owner, services, path, id) = fixture();
     let requests = InsightsRequests::new(&services);
@@ -73,6 +93,49 @@ fn operation_scans_publish_partial_and_complete_results_to_other_views() {
             .iter()
             .all(|row| row.source_state.as_str() == "live")
     );
+    owner.shutdown();
+}
+
+#[test]
+fn new_scope_stays_busy_without_inheriting_feedback_or_admitting_another_writer() {
+    let (_tmp, owner, services, _path, id) = fixture();
+    let requests = InsightsRequests::new(&services);
+    let prepared = requests.prepare_session(&id).unwrap();
+    let key = RequestKey {
+        environment: services.environment(),
+        platform: Platform::Codex,
+        generation: 1,
+        request_id: 1,
+    };
+    let lock = services.session_index.local_writer();
+    requests
+        .start_session_operation(key.clone(), prepared.clone(), Action::Clone)
+        .unwrap();
+    let other = requests.clone().scoped(Some(Platform::Codex));
+    let state = other.session_operation_snapshot();
+    assert!(state.busy);
+    assert_eq!(
+        other.start_session_operation(key, prepared, Action::Trash),
+        Err(Failure::Busy)
+    );
+    drop(lock);
+    let mut updates = requests.observe_session_operations();
+    let wait = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    wait.block_on(async {
+        while updates.borrow_and_update().busy {
+            tokio::time::timeout(Duration::from_secs(10), updates.changed())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    });
+    assert!(requests.session_operation_snapshot().result.is_some());
+    assert!(other.session_operation_snapshot().result.is_none());
+    assert!(updates.borrow().result.is_some());
+    assert!(other.observe_session_operations().borrow().result.is_none());
     owner.shutdown();
 }
 
@@ -228,6 +291,45 @@ fn opaque_codex_actions_reject_conflicts_and_keep_trash_recoverable() {
         Err(Failure::LocalOnly)
     );
     assert!(requests.prepare_session("arbitrary/path.jsonl").is_err());
+    owner.shutdown();
+}
+
+#[test]
+fn stale_local_preview_cannot_authorize_delivery_after_damage() {
+    let (root, owner, services, path, id) = fixture();
+    let requests = InsightsRequests::new(&services);
+    let export = CodexSessionService::new(root.path().join("home/.codex"))
+        .export_session_markdown(&path, None)
+        .unwrap();
+    let target = root.path().join("stale.md");
+    std::fs::write(path, "{").unwrap();
+    let key = RequestKey {
+        environment: services.environment(),
+        platform: Platform::Codex,
+        generation: 1,
+        request_id: 1,
+    };
+    let mut updates = requests.observe_session_operations();
+    requests
+        .start_session_save(key, id, Arc::new(export), target.clone())
+        .unwrap();
+    let wait = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    wait.block_on(async {
+        while updates.borrow_and_update().busy {
+            tokio::time::timeout(Duration::from_secs(10), updates.changed())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    });
+    assert!(!target.exists());
+    assert!(matches!(
+        requests.session_operation_snapshot().result,
+        Some(Err(_))
+    ));
     owner.shutdown();
 }
 

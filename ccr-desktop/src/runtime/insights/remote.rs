@@ -232,6 +232,7 @@ impl InsightsRequests {
     }
 
     pub(crate) fn clear_remote_index(&mut self) {
+        self.session_feedback_scope = Arc::new(());
         self.remote_index = Default::default();
         self.remote_capture = Default::default();
         self.remote = Default::default();
