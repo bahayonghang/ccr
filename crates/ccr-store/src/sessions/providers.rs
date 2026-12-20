@@ -2362,10 +2362,11 @@ impl MessageParts {
             if let Some(state) = part.get("state") {
                 self.append_result(state, false);
             }
-        } else if part.get("type").is_none()
-            && let Some(content) = part.get("content")
-        {
-            self.append_content(content);
+        } else if part.get("type").is_none() {
+            // OpenCode 的无类型块可只含工具名，不能因缺少正文跳过身份。
+            if let Some(content) = part.get("content") {
+                self.append_content(content);
+            }
         } else {
             return;
         }

@@ -208,6 +208,25 @@ fn opencode_blank_type_and_role_keep_verified_text_as_unknown() {
 }
 
 #[test]
+fn opencode_untyped_tool_name_alone_preserves_the_assistant_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let _db = round_three::both_opencode(tmp.path(), "assistant", r#"{"tool":"read"}"#);
+    let scan = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(scan.total.upserted, 2);
+    for row in list_sessions(&pool, Default::default()).unwrap().items {
+        assert_eq!(row.indexed_counts(), Some((1, 1)));
+        let detail =
+            get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+        let message = &detail.page.messages[0];
+        assert_eq!(message.role, "assistant");
+        assert_eq!(message.tool_name.as_deref(), Some("read"));
+        assert!(message.content.is_empty() && message.tool_error.is_none());
+        assert!(message.output_ranges.is_none());
+    }
+}
+
+#[test]
 fn opencode_only_visible_results_supply_output_and_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
