@@ -1427,15 +1427,17 @@ async fn inner_scroll_does_not_chain_scroll_outer_session_page_at_e5_sizes(
     ));
     let first_row = SharedString::from(format!("insights-row:{}", info.heavy_archive_id));
 
-    for (width, height, ui_size, open_detail) in [
-        (1280., 640., 20_u8, true),
-        (1200., 640., 20_u8, true),
-        (960., 640., 20_u8, false),
-        (1280., 800., 14_u8, true),
+    use crate::locales::Language;
+    for (width, height, ui_size, language, open_detail) in [
+        (1200., 640., 20_u8, Language::English, true),
+        (1280., 640., 20_u8, Language::Chinese, true),
+        (1200., 640., 20_u8, Language::Chinese, true),
+        (960., 640., 20_u8, Language::Chinese, false),
+        (1280., 800., 14_u8, Language::Chinese, true),
     ] {
         let mut prefs = crate::runtime::preferences::DesktopPreferences::default();
         prefs.typography.ui_size = ui_size;
-        prefs.language = crate::locales::Language::Chinese;
+        prefs.language = language;
         let (handle, _view) = open_shell_and_select_session(
             cx,
             services.clone(),
@@ -1455,6 +1457,10 @@ async fn inner_scroll_does_not_chain_scroll_outer_session_page_at_e5_sizes(
                 "session-cards"
             };
             let target_bounds = window.find(target).bounds();
+            assert!(
+                target_bounds.intersect(&page_bounds).size.height >= px(theme::ROW_HEIGHT),
+                "no usable {target} at {width}x{height}@{ui_size}px: {target_bounds:?} {page_bounds:?}"
+            );
             if open_detail {
                 // 矮窗大字号下固定决策区不得被压缩并与转录区重叠。
                 let older = window.find("session-older-messages").bounds();

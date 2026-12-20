@@ -88,7 +88,7 @@ async fn ssh_activity_sidebar_platform_tabs_and_missing_cli_install_link_reach_r
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             window.find("session-providers-locked").label(),
-            Some("Showing Claude sessions")
+            Some("Showing Claude sessions · Source scan: 1 source")
         );
         assert_eq!(session_io(), (1, 1), "platform must reuse the snapshot");
         window.click("nav-commands", cx);

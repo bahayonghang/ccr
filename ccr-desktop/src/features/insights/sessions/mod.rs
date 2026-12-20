@@ -29,6 +29,11 @@ use gpui_kit::{
 /// Shortest body before the page scrolls instead of squeezing the list.
 const BODY_MIN_HEIGHT: f32 = 320.;
 
+// 同一窗口在放大字号后可容纳的行数减少，先收紧外围间距，不压缩控件和阅读行。
+fn compact(window: &gpui_kit::Window, cx: &App) -> bool {
+    window.viewport_size().height < theme::data_row_height(theme::MIN_HEIGHT, cx)
+}
+
 pub(super) fn sessions(
     view: &mut InsightsView,
     window: &mut gpui_kit::Window,
@@ -37,6 +42,12 @@ pub(super) fn sessions(
     list::sync_placeholder(view, window, cx);
     let width = window.viewport_size().width;
     let split = width >= px(theme::SPLIT_WIDTH);
+    let compact = compact(window, cx);
+    let (padding, gap) = if compact {
+        (theme::NARROW_CONTENT_PADDING, theme::CONTROL_GAP)
+    } else {
+        (theme::content_padding(width), theme::SECTION_GAP)
+    };
     let root = div()
         .id("session-page")
         .test_support()
@@ -45,8 +56,9 @@ pub(super) fn sessions(
         .flex_col()
         .min_h_0()
         .overflow_y_scroll()
-        .p(px(theme::content_padding(width)))
-        .gap(px(theme::SECTION_GAP))
+        .px(px(padding))
+        .py(px(if compact { gap } else { padding }))
+        .gap(px(gap))
         .child(header::header(view, cx));
     // 窄窗 drill-in 到会话详情时，列表被隐藏，提供方 chip 与工具栏只筛选看不见的
     // 列表，不再渲染，把高度让给消息。废纸篓打开时列表仍可见，二者保留。
@@ -54,7 +66,7 @@ pub(super) fn sessions(
     let root = if drilled {
         root
     } else {
-        root.child(providers::providers(view, !split, cx))
+        root.child(providers::providers(view, !split || compact, cx))
             .child(list::toolbar(view, cx))
     };
     let root = match view.render_session_feedback(cx) {

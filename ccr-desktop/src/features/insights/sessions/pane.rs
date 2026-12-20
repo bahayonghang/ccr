@@ -101,6 +101,9 @@ fn detail(
     let decisions = detail_decisions(view, beside, has_export, window, cx);
     let messages = transcript(view, has_export, cx);
     pane_panel(view, cx)
+        .when(super::compact(window, cx), |panel| {
+            panel.p(px(theme::CONTROL_GAP))
+        })
         .overflow_hidden()
         .child(decisions)
         .child(messages)

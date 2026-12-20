@@ -29,7 +29,7 @@ pub(super) fn agent_name(agent: AgentSessionAgentId) -> &'static str {
 
 pub(super) fn providers(
     view: &InsightsView,
-    narrow: bool,
+    single_row: bool,
     cx: &mut Context<InsightsView>,
 ) -> AnyElement {
     let statuses = match view.snapshot.as_deref() {
@@ -38,10 +38,7 @@ pub(super) fn providers(
     };
     // 平台作用域锁定提供方：不渲染 chip，只写一行说明。
     if let Some(agent) = view.locked_agent() {
-        let short = match statuses.iter().find(|s| s.agent == agent) {
-            Some(status) => reading(status, cx).1,
-            None => text(cx, "unknown", "未知").to_string(),
-        };
+        let short = reading(statuses.iter().find(|s| s.agent == agent), cx);
         let line = text(
             cx,
             "Showing {name} sessions · Source scan: {state}",
@@ -77,7 +74,7 @@ pub(super) fn providers(
                 .text_color(cx.theme().muted_foreground)
                 .child(scope),
         );
-    if narrow {
+    if single_row {
         row = row.overflow_x_scroll().restrict_scroll_to_axis();
     } else {
         row = row.flex_wrap();
@@ -90,8 +87,11 @@ pub(super) fn providers(
     row.into_any_element()
 }
 
-fn reading(status: &AgentSessionProviderStatus, cx: &App) -> (bool, String) {
-    let short = match status.availability {
+fn reading(status: Option<&AgentSessionProviderStatus>, cx: &App) -> String {
+    let Some(status) = status else {
+        return text(cx, "unknown", "未知").into();
+    };
+    match status.availability {
         ProviderAvailability::Available => {
             let count = status.source_count;
             if count == 1 {
@@ -103,9 +103,7 @@ fn reading(status: &AgentSessionProviderStatus, cx: &App) -> (bool, String) {
         ProviderAvailability::NoData => text(cx, "no files", "无文件").into(),
         ProviderAvailability::NotInstalled => text(cx, "not installed", "未安装").into(),
         ProviderAvailability::Error => text(cx, "unreadable", "不可读").into(),
-    };
-    // 探测不可用时，归档中仍可能有历史摘要。
-    (true, short)
+    }
 }
 
 // 每个 chip 在独立函数里构建，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
@@ -117,10 +115,7 @@ fn provider_chip(
 ) -> AnyElement {
     let name = agent_name(agent);
     let availability = status.map(|s| s.availability);
-    let (selectable, short) = match status {
-        Some(status) => reading(status, cx),
-        None => (true, text(cx, "unknown", "未知").to_string()),
-    };
+    let short = reading(status, cx);
     let mode = cx.theme().mode;
     let label = format!("{name} · {short}");
     let indicator: AnyElement = match availability {
@@ -138,10 +133,12 @@ fn provider_chip(
             .text_color(theme::tone_colors(Tone::Danger, mode).ink)
             .into_any_element(),
     };
-    let mut button = Button::new(SharedString::from(format!(
+    // 探测不可用时仍可筛选历史归档。
+    let button = Button::new(SharedString::from(format!(
         "session-provider-{}",
         agent.as_str()
     )))
+    .on_click(cx.listener(move |this, _, _, cx| this.toggle_session_agent(agent, cx)))
     .accessibility_label(label.clone())
     .child(
         div()
@@ -153,23 +150,12 @@ fn provider_chip(
             .child(indicator)
             .child(label),
     );
-    // 不可读时 tooltip 给出提供方报告的错误类别，不含路径或正文；挂在外层包装上，禁用时也可见。
-    let error_tip = (availability == Some(ProviderAvailability::Error)).then(|| {
-        status
-            .and_then(|s| s.error_category.clone())
-            .unwrap_or_else(|| text(cx, "Unknown error", "未知错误").into())
-    });
-    if selectable {
-        let agent_id = agent;
-        button = button
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_session_agent(agent_id, cx)));
-    }
-    let chip = badge::filter_chip(button, pressed && selectable, !selectable, cx);
-    if let Some(category) = error_tip {
-        // 类别来自提供方，只有完整匹配的静态文案能进入提示和无障碍描述。
-        let message = match category.as_str() {
-            "discovery_failed" => text(cx, "Source scan failed", "来源探测失败"),
-            "permission_denied" => text(cx, "Permission denied", "权限不足"),
+    let chip = badge::filter_chip(button, pressed, false, cx);
+    if availability == Some(ProviderAvailability::Error) {
+        // 只有完整匹配的静态文案能进入提示和无障碍描述。
+        let message = match status.and_then(|s| s.error_category.as_deref()) {
+            Some("discovery_failed") => text(cx, "Source scan failed", "来源探测失败"),
+            Some("permission_denied") => text(cx, "Permission denied", "权限不足"),
             _ => text(cx, "Unknown error", "未知错误"),
         };
         return crate::shell::flat_tooltip::button(
