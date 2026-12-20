@@ -60,6 +60,7 @@ pub(in crate::features::insights) struct TranscriptMessage {
     pub(in crate::features::insights) role: SharedString,
     pub(in crate::features::insights) tool_name: Option<SharedString>,
     pub(super) tool_error: bool,
+    pub(super) embedded_output: bool,
     pub(in crate::features::insights) when: SharedString,
     pub(in crate::features::insights) clipped: bool,
     content: Vec<TextBlock>,
@@ -83,9 +84,27 @@ impl TranscriptMessage {
             .unwrap_or_else(|| format!("#{}", message.ordinal));
         let byte_len = message.content.len();
         let line_count = message.content.lines().count();
-        let preview = (message.role != "tool"
-            && (line_count > FOLD_TRIGGER_LINES || byte_len > FOLD_TRIGGER_BYTES))
-            .then(|| transcript_text::prepare(&build_folded_preview(&message.content), false));
+        let (prose, output) = message
+            .prose_bytes
+            .and_then(|n| message.content.split_at_checked(n))
+            .unwrap_or((&message.content, ""));
+        let output = output.strip_prefix('\n').unwrap_or(output);
+        let mut content = transcript_text::prepare(prose, message.role == "tool");
+        let preview = if message.role != "tool"
+            && (prose.lines().count() > FOLD_TRIGGER_LINES || prose.len() > FOLD_TRIGGER_BYTES)
+        {
+            Some(transcript_text::prepare(
+                &build_folded_preview(prose),
+                false,
+            ))
+        } else if !output.is_empty() {
+            Some(content.clone())
+        } else {
+            None
+        };
+        if !output.is_empty() {
+            content.extend(transcript_text::prepare(output, true));
+        }
         let size_label = format_byte_size(byte_len);
         Self {
             ordinal: message.ordinal,
@@ -97,10 +116,11 @@ impl TranscriptMessage {
                 .as_deref()
                 .filter(|name| !name.trim().is_empty())
                 .map(|name| SharedString::from(name.to_owned())),
-            tool_error: message.role == "tool" && message.tool_error == Some(true),
+            tool_error: message.tool_error == Some(true),
+            embedded_output: !output.is_empty(),
             when: SharedString::from(when),
             clipped: message.clipped,
-            content: transcript_text::prepare(&message.content, message.role == "tool"),
+            content,
             preview,
             line_count,
             size_label,

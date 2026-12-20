@@ -190,6 +190,8 @@ impl SessionSummaryVersion {
     pub const TRANSCRIPT_V2: Self = Self("transcript-v2");
     /// The summary uses only visible parts and counts explicitly named tools on any role.
     pub const TRANSCRIPT_V3: Self = Self("transcript-v3");
+    /// The summary checks nested visibility, part identity and embedded result boundaries.
+    pub const TRANSCRIPT_V4: Self = Self("transcript-v4");
     /// The summary counts distinct displayable messages.
     pub const DISPLAY_V1: Self = Self("display-v1");
 

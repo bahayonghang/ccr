@@ -33,7 +33,9 @@ pub(super) fn projection(columns: &[String]) -> String {
 }
 
 pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgentSessionMessage>> {
-    let role: String = row.get(0)?;
+    let role = row
+        .get::<_, Option<String>>(0)?
+        .unwrap_or_else(|| "unknown".into());
     if !visible_role(&role) {
         return Ok(None);
     }

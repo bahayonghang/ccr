@@ -37,6 +37,48 @@ async fn open_counts(
     (handle, view)
 }
 
+#[gpui_kit::test]
+async fn embedded_output_folds_without_hiding_request_or_error(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let dir = root.path().join("home/.claude/projects/demo");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("s.jsonl"), r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"body-marker","is_error":true},{"type":"text","text":"request-marker"}]}}"#).unwrap();
+    let pool = index(root.path());
+    let row = sessions::list_sessions(&pool, Default::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let (handle, view) = open_counts(cx, empty_services(&owner, root.path()), row).await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let m = &view.read(cx).detail.messages[0];
+        assert!(displayed_text(m, false) == "request-marker");
+        assert!(window.find(("session-message-error", 0_usize)).visible());
+        assert_eq!(
+            window.find("session-message-toggle:0").expanded(),
+            Some(false)
+        );
+        window.click("session-message-toggle:0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("session-message-toggle:0").expanded(),
+            Some(true)
+        );
+        let m = &view.read(cx).detail.messages[0];
+        assert!(displayed_text(m, true).contains("body-marker"));
+        assert_snapshots_exclude_body(
+            window,
+            &["body-marker", "request-marker"],
+            "embedded result",
+        );
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
 fn assert_counts(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,

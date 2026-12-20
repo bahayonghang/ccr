@@ -603,7 +603,7 @@ fn fold_toggle_texts(
 ) -> (SharedString, SharedString) {
     let line_count = message.line_count;
     let size_label = &message.size_label;
-    let tool = message.role == "tool";
+    let tool = message.role == "tool" || message.embedded_output;
     let action = match (expanded, tool) {
         (true, _) => text(cx, "Collapse", "收起"),
         (false, true) => text(cx, "Show output", "展开输出"),

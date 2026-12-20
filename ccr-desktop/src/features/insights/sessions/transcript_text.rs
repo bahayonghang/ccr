@@ -1,6 +1,7 @@
 //! Inert text blocks prepared once per loaded page. Block boundaries represent one newline.
 use gpui_kit::SharedString;
 
+#[derive(Clone)]
 pub(super) struct TextBlock {
     pub(super) text: SharedString,
     pub(super) mono: bool,

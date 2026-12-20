@@ -1624,6 +1624,7 @@ fn oversized_message_threshold_and_preview_utf8_boundaries() {
             role: "assistant".into(),
             tool_name: Some("cargo_test".into()),
             tool_error: None,
+            prose_bytes: None,
             timestamp: None,
             clipped,
             content,
