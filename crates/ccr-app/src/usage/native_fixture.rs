@@ -1,16 +1,63 @@
 //! Explicit, opt-in fixture preparation for real native acceptance.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use ccr_db::database::{
-    create_pool,
-    migrations::run_all_migrations,
-    repositories::usage_repo::{self, UsageSessionArchiveEntry, UsageSourceState},
+use crate::sessions::{
+    SessionListRequest, get_detail_with_registry, list_sessions,
+    refresh::refresh_archive_with_registry,
 };
+use ccr_db::database::{DbPool, create_pool, migrations::run_all_migrations};
+use ccr_store::sessions::AgentSessionProviderRegistry;
 use ccr_usage::fixtures::{
     SeedBucket, SeedEvent, create_projection_db, seed_bucket, seed_event, seed_run_log,
 };
 use chrono::{TimeZone, Utc};
+use serde_json::json;
 use std::{fs, path::PathBuf};
+
+fn assert_unchanged(archive: &DbPool, registry: &AgentSessionProviderRegistry, expected: u64) {
+    let report = refresh_archive_with_registry(archive, registry).unwrap();
+    let stats = report.total;
+    assert_eq!(stats.discovered, expected);
+    assert_eq!(stats.unchanged, expected);
+    assert_eq!(
+        (stats.fingerprinted, stats.parsed, stats.upserted),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        (stats.errors, report.missing, report.titles_updated),
+        (0, 0, 0)
+    );
+}
+
+fn pagination_ids(archive: &DbPool) -> Vec<String> {
+    let page = |cursor| {
+        list_sessions(
+            archive,
+            SessionListRequest {
+                limit: Some(200),
+                cursor,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let first = page(None);
+    assert_eq!(first.items.len(), 200);
+    assert_eq!(first.items[0].indexed_counts(), Some((250, 0)));
+    let last = page(first.next_cursor);
+    assert_eq!(last.items.len(), 5);
+    assert!(last.next_cursor.is_none());
+    first
+        .items
+        .into_iter()
+        .chain(last.items)
+        .enumerate()
+        .map(|(index, row)| {
+            assert_eq!(row.session_id, format!("native-session-{:03}", 204 - index));
+            row.archive_id
+        })
+        .collect()
+}
 
 #[test]
 #[ignore = "requires CCR_GPUI_INSIGHTS_FIXTURE_ROOT under outputs/desktop/insights"]
@@ -87,109 +134,44 @@ fn prepare_native_insights_fixture() {
     run_all_migrations(&archive.get().unwrap(), &root).unwrap();
     let now = Utc.with_ymd_and_hms(2026, 10, 28, 12, 0, 0).unwrap();
     for i in 0..205 {
-        let path = sessions.join(format!("rollout-native-{i:03}.jsonl"));
+        let id = format!("native-session-{i:03}");
+        let path = sessions.join(format!("{id}.jsonl"));
         let count = if i == 204 { 250 } else { 3 };
-        let mut content = format!(
-            "{{\"type\":\"session_meta\",\"timestamp\":\"2026-10-28T12:00:00Z\",\"payload\":{{\"id\":\"native-session-{i:03}\",\"cwd\":\"/synthetic\"}}}}\n"
-        );
+        let activity = now + chrono::Duration::seconds(i);
+        let mut content = json!({
+            "type": "session_meta", "timestamp": now,
+            "payload": {"id": id, "cwd": "/synthetic", "title": format!("Native fixture {i:03}")}
+        })
+        .to_string();
         for ordinal in 0..count {
-            content.push_str(&format!("{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"Synthetic native message {ordinal:03}\"}}]}}}}\n"));
+            let message = json!({
+                "type": "response_item", "timestamp": activity,
+                "payload": {"type": "message", "role": "user", "content": [{
+                    "type": "input_text", "text": format!("Synthetic native message {ordinal:03}")
+                }]}
+            });
+            content.push('\n');
+            content.push_str(&message.to_string());
         }
-        fs::write(&path, content).unwrap();
+        fs::write(path, content).unwrap();
     }
-    let registry = ccr_store::sessions::AgentSessionProviderRegistry::new(home.clone())
-        .without_environment_overrides();
-    let mut discovered = registry
-        .discover(ccr_store::sessions::AgentSessionAgentId::Codex)
-        .unwrap();
-    discovered.sort_by(|left, right| left.physical_path.cmp(&right.physical_path));
-    assert_eq!(discovered.len(), 205);
-    let conn = archive.get().unwrap();
-    let tx = conn.unchecked_transaction().unwrap();
-    for (i, source) in discovered.into_iter().enumerate() {
-        let count = if i == 204 { 250 } else { 3 };
-        let fingerprint = registry.quick_fingerprint(&source).unwrap();
-        let file_path = source.physical_path.to_string_lossy().to_string();
-        usage_repo::upsert_session_archive_entry(
-            &tx,
-            &UsageSessionArchiveEntry {
-                archive_id: usage_repo::agent_session_archive_id("codex", &file_path, ""),
-                session_id: format!("native-session-{i:03}"),
-                platform: "codex".into(),
-                title: Some(format!("Native fixture {i:03}")),
-                cwd: "/synthetic".into(),
-                file_path,
-                file_hash: Some(fingerprint.clone()),
-                source_variant: "codex-live".into(),
-                source_kind: "file".into(),
-                source_member_id: String::new(),
-                source_size: None,
-                source_mtime_ns: None,
-                source_stat_hash: Some(fingerprint),
-                message_count: count,
-                user_message_count: count,
-                assistant_message_count: 0,
-                tool_use_count: 0,
-                source_fidelity: "partial".into(),
-                created_at: now,
-                updated_at: now + chrono::Duration::seconds(i64::try_from(i).unwrap()),
-                source_state: UsageSourceState::Live,
-                last_seen_at: Some(now),
-                raw_deleted_at: None,
-                archived_at: now,
-            },
-        )
-        .unwrap();
-    }
-    tx.commit().unwrap();
-    drop(conn);
-    let before_refresh = crate::sessions::list_sessions(
-        &archive,
-        crate::sessions::SessionListRequest {
-            limit: Some(200),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(before_refresh.items.len(), 200);
-    let refreshed =
-        crate::sessions::refresh::refresh_archive_with_registry(&archive, &registry).unwrap();
-    assert_eq!(refreshed.total.discovered, 205);
-    assert_eq!(refreshed.total.unchanged, 205);
-    assert_eq!(refreshed.total.upserted, 0);
-    let after_refresh = crate::sessions::list_sessions(
-        &archive,
-        crate::sessions::SessionListRequest {
-            limit: Some(200),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let registry = AgentSessionProviderRegistry::new(home.clone()).without_environment_overrides();
+    let seeded = refresh_archive_with_registry(&archive, &registry)
+        .unwrap()
+        .total;
     assert_eq!(
-        before_refresh
-            .items
-            .iter()
-            .map(|row| &row.archive_id)
-            .collect::<Vec<_>>(),
-        after_refresh
-            .items
-            .iter()
-            .map(|row| &row.archive_id)
-            .collect::<Vec<_>>()
+        (seeded.discovered, seeded.upserted, seeded.errors),
+        (205, 205, 0)
     );
-    let last_page = crate::sessions::list_sessions(
-        &archive,
-        crate::sessions::SessionListRequest {
-            limit: Some(200),
-            cursor: after_refresh.next_cursor,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(last_page.items.len(), 5);
+    let before = pagination_ids(&archive);
+    assert_unchanged(&archive, &registry, 205);
+    assert_eq!(pagination_ids(&archive), before);
+    let latest = get_detail_with_registry(&archive, &registry, &before[0], None, None).unwrap();
+    assert_eq!(latest.total_messages, Some(250));
+    assert_eq!(latest.page.next_before, Some(150));
     fs::write(
         root.join("fixture.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({
+        serde_json::to_vec_pretty(&json!({
             "synthetic": true, "usage_buckets": 2, "usage_events": 102, "archive_sessions": 205,
             "latest_session_messages": 250, "usage_root": paths.root_dir,
             "archive_db": root.join("archive.db"), "provider_home": home,
