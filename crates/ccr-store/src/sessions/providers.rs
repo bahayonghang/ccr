@@ -179,6 +179,18 @@ fn tool_related(role: &str, tool_name: Option<&str>) -> bool {
     role == "tool" || tool_name.is_some()
 }
 
+// 时间和标题只取保留的消息。超出正文预算的行只参与计数。
+struct SummaryMessages {
+    retained: Vec<AgentSessionMessage>,
+    overflow: SummaryCounts,
+}
+
+impl SummaryMessages {
+    fn iter(&self) -> std::slice::Iter<'_, AgentSessionMessage> {
+        self.retained.iter()
+    }
+}
+
 #[derive(Default)]
 struct SummaryCounts {
     messages: u32,
@@ -718,8 +730,7 @@ impl AgentSessionProviderRegistry {
     }
 
     pub fn parse_summary(&self, source: &AgentSessionSourceRef) -> Result<AgentSessionSummary> {
-        let mut counts = SummaryCounts::default();
-        let (messages, fidelity) = self.read_all_messages(source, &mut counts)?;
+        let (messages, fidelity) = self.read_all_messages(source)?;
         let metadata = metadata_for(source)?;
         let id = native_session_id(source, &metadata);
         let created_at = messages
@@ -732,10 +743,32 @@ impl AgentSessionProviderRegistry {
             .filter_map(|message| message.timestamp)
             .max()
             .unwrap_or(metadata.modified);
-        for message in &messages {
-            counts.record(&message.role, message.tool_name.as_deref());
-        }
-        let (title, cwd) = summary_metadata(source, &messages)?;
+        let user_message_count = u32::try_from(
+            messages
+                .iter()
+                .filter(|message| message.role == "user")
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+        let assistant_message_count = u32::try_from(
+            messages
+                .iter()
+                .filter(|message| message.role == "assistant")
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+        let tool_use_count = u32::try_from(
+            messages
+                .iter()
+                .filter(|message| message.is_tool_related())
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+        let (title, cwd) = summary_metadata(source, &messages.retained)?;
+        let overflow = messages.overflow;
+        let total = u32::try_from(messages.retained.len())
+            .ok()
+            .and_then(|n| n.checked_add(overflow.messages));
         Ok(AgentSessionSummary {
             native_session_id: id,
             agent: source.agent,
@@ -746,11 +779,13 @@ impl AgentSessionProviderRegistry {
                 .unwrap_or_default(),
             created_at,
             updated_at,
-            message_count: counts.messages,
-            user_message_count: counts.users,
-            assistant_message_count: counts.assistants,
-            tool_use_count: counts.tool_related,
-            counts_verified: !counts.degraded && fidelity == AgentSessionFidelity::Full,
+            message_count: total.unwrap_or(u32::MAX),
+            user_message_count: user_message_count.saturating_add(overflow.users),
+            assistant_message_count: assistant_message_count.saturating_add(overflow.assistants),
+            tool_use_count: tool_use_count.saturating_add(overflow.tool_related),
+            counts_verified: total.is_some()
+                && !overflow.degraded
+                && fidelity == AgentSessionFidelity::Full,
             fidelity,
             source: source.clone(),
         })
@@ -822,13 +857,13 @@ impl AgentSessionProviderRegistry {
     fn read_all_messages(
         &self,
         source: &AgentSessionSourceRef,
-        counts: &mut SummaryCounts,
-    ) -> Result<(Vec<AgentSessionMessage>, AgentSessionFidelity)> {
+    ) -> Result<(SummaryMessages, AgentSessionFidelity)> {
         self.validate_stored_source(source)?;
+        let mut overflow = SummaryCounts::default();
         let mut messages = match source.agent {
             AgentSessionAgentId::Grok => read_grok_messages(source)?,
-            AgentSessionAgentId::OpenCode => read_opencode_messages(source, counts)?,
-            AgentSessionAgentId::Antigravity => read_antigravity_messages(source, counts)?,
+            AgentSessionAgentId::OpenCode => read_opencode_messages(source, &mut overflow)?,
+            AgentSessionAgentId::Antigravity => read_antigravity_messages(source, &mut overflow)?,
             AgentSessionAgentId::Kimi => read_kimi_messages(&source.physical_path)?,
             _ => read_jsonl_messages(&source.physical_path, source.agent)?,
         };
@@ -837,7 +872,13 @@ impl AgentSessionProviderRegistry {
             message.ordinal = ordinal as u32;
             message.key = format!("{}:{}", native_source_key(source), ordinal);
         }
-        Ok((messages, fidelity))
+        Ok((
+            SummaryMessages {
+                retained: messages,
+                overflow,
+            },
+            fidelity,
+        ))
     }
 
     pub fn validate_stored_source(&self, source: &AgentSessionSourceRef) -> Result<()> {
@@ -2362,32 +2403,36 @@ fn read_generic_message_table(
         .map_err(|error| {
             CcrError::DatabaseError(format!("antigravity message query failed: {error}"))
         })?;
-    let mut messages = Vec::new();
-    for (index, row) in rows.enumerate() {
-        let Ok((role, text)) = row else {
-            overflow.degraded = true;
-            continue;
-        };
-        if text.trim().is_empty() {
-            continue;
-        }
-        // 保留摘要原有的前一万行正文上限，后续行只累计计数，不参与标题和时间提取。
-        if index >= 10_000 {
-            overflow.record(&role, None);
-            continue;
-        }
-        let (content, clipped) = clip_utf8(&text, MAX_MESSAGE_BYTES);
-        messages.push(AgentSessionMessage {
-            key: String::new(),
-            ordinal: 0,
-            role,
-            timestamp: None,
-            content,
-            tool_name: None,
-            clipped,
-        });
-    }
-    Ok(messages)
+    Ok(rows
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let Ok((role, text)) = row else {
+                overflow.degraded = true;
+                return None;
+            };
+            if text.trim().is_empty() {
+                return None;
+            }
+            // 正文预算按源行号计算，空行也占用原有的一万行额度。
+            if index >= 10_000 {
+                overflow.record(&role, None);
+                return None;
+            }
+            Some((role, text))
+        })
+        .map(|(role, text)| {
+            let (content, clipped) = clip_utf8(&text, MAX_MESSAGE_BYTES);
+            AgentSessionMessage {
+                key: String::new(),
+                ordinal: 0,
+                role,
+                timestamp: None,
+                content,
+                tool_name: None,
+                clipped,
+            }
+        })
+        .collect())
 }
 
 fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {

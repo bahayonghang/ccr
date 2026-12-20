@@ -1083,10 +1083,9 @@ pub fn get_agent_session_archive_page(
     };
     values.push(Box::new(query.limit.clamp(1, 200) as i64));
     let sql = format!(
-        "SELECT archive_id, session_id, platform, source_variant, title, cwd,
+        "SELECT archive_id, session_id, platform, source_variant, title, cwd, source_stat_hash,
                 message_count, user_message_count, assistant_message_count,
-                tool_use_count, created_at, updated_at, source_state, source_fidelity,
-                source_stat_hash
+                tool_use_count, created_at, updated_at, source_state, source_fidelity
          FROM usage_session_archive{where_sql}
          ORDER BY updated_at DESC, archive_id DESC LIMIT ?"
     );
@@ -1094,8 +1093,8 @@ pub fn get_agent_session_archive_page(
         values.iter().map(|value| value.as_ref()).collect();
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(parameters.as_slice(), |row| {
-        let created_at: String = row.get(10)?;
-        let updated_at: String = row.get(11)?;
+        let created_at: String = row.get(11)?;
+        let updated_at: String = row.get(12)?;
         Ok(AgentSessionArchiveRow {
             archive_id: row.get(0)?,
             session_id: row.get(1)?,
@@ -1103,17 +1102,17 @@ pub fn get_agent_session_archive_page(
             source_variant: row.get(3)?,
             title: row.get(4)?,
             cwd: row.get(5)?,
-            message_count: row.get(6)?,
-            user_message_count: row.get(7)?,
-            assistant_message_count: row.get(8)?,
-            tool_use_count: row.get(9)?,
+            has_display_counts: row
+                .get::<_, Option<String>>(6)?
+                .is_some_and(|hash| SessionSummaryVersion::DISPLAY_V1.is_present(&hash)),
+            message_count: row.get(7)?,
+            user_message_count: row.get(8)?,
+            assistant_message_count: row.get(9)?,
+            tool_use_count: row.get(10)?,
             created_at: parse_datetime(&created_at),
             updated_at: parse_datetime(&updated_at),
-            source_state: UsageSourceState::from_raw(&row.get::<_, String>(12)?),
-            source_fidelity: row.get(13)?,
-            has_display_counts: row
-                .get::<_, Option<String>>(14)?
-                .is_some_and(|hash| SessionSummaryVersion::DISPLAY_V1.is_present(&hash)),
+            source_state: UsageSourceState::from_raw(&row.get::<_, String>(13)?),
+            source_fidelity: row.get(14)?,
         })
     })?;
     rows.collect()

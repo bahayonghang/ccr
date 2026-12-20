@@ -210,7 +210,7 @@ pub fn refresh_archive_with_registry(
                     .get(&identity)
                     .filter(|row| row.source_state == UsageSourceState::Live)
                     .and_then(|row| row.source_stat_hash.as_deref())
-                    .map(usage_repo::raw_session_fingerprint)
+                    .and_then(|hash| hash.split(':').next())
                     == Some(fingerprint.as_str())
                 {
                     counters.unchanged += 1;
@@ -295,11 +295,7 @@ fn summary_to_archive(
     existing: Option<&AgentSessionArchiveSource>,
 ) -> Result<UsageSessionArchiveEntry, String> {
     let metadata = summary.source.physical_path.metadata().ok();
-    let mut source_stat_hash = fingerprint.clone();
-    if summary.counts_verified {
-        SessionSummaryVersion::DISPLAY_V1.append_to(&mut source_stat_hash);
-    }
-    Ok(UsageSessionArchiveEntry {
+    let mut entry = UsageSessionArchiveEntry {
         archive_id: existing
             .map(|row| row.archive_id.clone())
             .unwrap_or_else(|| {
@@ -314,7 +310,7 @@ fn summary_to_archive(
         title: summary.title,
         cwd: summary.cwd,
         file_path: summary.source.physical_path.to_string_lossy().to_string(),
-        file_hash: Some(fingerprint),
+        file_hash: Some(fingerprint.clone()),
         source_variant: summary.variant,
         source_kind: summary.source.kind.as_str().to_string(),
         source_member_id: summary.source.member_id.unwrap_or_default(),
@@ -325,7 +321,7 @@ fn summary_to_archive(
             .and_then(|value| value.modified().ok())
             .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
             .and_then(|value| i64::try_from(value.as_nanos()).ok()),
-        source_stat_hash: Some(source_stat_hash),
+        source_stat_hash: Some(fingerprint),
         message_count: i64::from(summary.message_count),
         user_message_count: i64::from(summary.user_message_count),
         assistant_message_count: i64::from(summary.assistant_message_count),
@@ -337,7 +333,14 @@ fn summary_to_archive(
         last_seen_at: Some(Utc::now()),
         raw_deleted_at: None,
         archived_at: Utc::now(),
-    })
+    };
+    // 统计版本只追加到本次生成的成员摘要，保留其他投影的标签和原始文件指纹。
+    if summary.counts_verified
+        && let Some(hash) = &mut entry.source_stat_hash
+    {
+        SessionSummaryVersion::DISPLAY_V1.append_to(hash);
+    }
+    Ok(entry)
 }
 
 fn accumulate(total: &mut RefreshCounters, item: &RefreshCounters) {
