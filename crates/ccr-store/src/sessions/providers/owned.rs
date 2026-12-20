@@ -102,6 +102,7 @@ fn identifier(value: &Value, path: &Path) -> Result<String> {
         .unwrap_or_default()
         .to_ascii_uppercase();
     if !valid_member_id(id)
+        || path.file_stem().and_then(|stem| stem.to_str()) != Some(id)
         || id.ends_with('.')
         || name.is_empty()
         || matches!(name.as_str(), "AUX" | "CON" | "NUL" | "PRN")
@@ -112,6 +113,16 @@ fn identifier(value: &Value, path: &Path) -> Result<String> {
         return Err(invalid());
     }
     Ok(id.to_owned())
+}
+
+// 老格式可省略归属；显式归属必须对应已核验的会话或消息文件。
+pub(super) fn verify_owner(value: &Value, field: &str, path: &Path) -> Result<()> {
+    if let Some(owner) = value.get(field)
+        && owner.as_str() != path.file_stem().and_then(|stem| stem.to_str())
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 // 指纹只读消息头和伴随文件属性；摘要与详情沿用同一份成员选择规则。
@@ -133,9 +144,7 @@ pub(super) fn bundle(
                 .ok();
         let parts = match &data {
             Some(value) => {
-                if value.get("sessionID").is_some_and(|owner| owner != &id) {
-                    return Err(invalid());
-                }
+                verify_owner(value, "sessionID", path)?;
                 let mid = identifier(value, &message)?;
                 files(root, &root.join("storage/part").join(mid), 2)?
             }

@@ -2074,7 +2074,7 @@ fn read_opencode_message_page(
         return Ok(window.finish());
     }
 
-    owned::bundle(source, |_, value, parts| {
+    owned::bundle(source, |message, value, parts| {
         let Some(value) = value else {
             window.degraded = true;
             return Ok(true);
@@ -2094,6 +2094,8 @@ fn read_opencode_message_page(
                     continue;
                 }
             };
+            owned::verify_owner(&part, "sessionID", &source.physical_path)?;
+            owned::verify_owner(&part, "messageID", message)?;
             if let Some(text) = part.get("text").and_then(Value::as_str) {
                 append_bounded_text(&mut content, text, &mut clipped);
             }

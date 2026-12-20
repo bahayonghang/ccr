@@ -439,6 +439,7 @@ fn opencode_companion_ids_are_checked_before_every_read() {
             "NUL",
             "",
             "m.",
+            "other-member",
         ] {
             write(&storage, path, &json!({"id":id}).to_string());
             assert!(registry.container_fingerprint(&source).is_err());
@@ -455,5 +456,14 @@ fn opencode_companion_ids_are_checked_before_every_read() {
                 r#"{"id":"s"}"#
             },
         );
+    }
+    for owner in ["sessionID", "messageID"] {
+        write(
+            &storage,
+            "part/m/p.json",
+            &json!({(owner):"other-member","text":"foreign"}).to_string(),
+        );
+        assert!(registry.parse_summary(&source).is_err());
+        assert!(registry.read_message_page(&source, None, 10).is_err());
     }
 }
