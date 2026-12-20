@@ -188,6 +188,8 @@ impl SessionSummaryVersion {
     pub const TOOL_RESULTS_V1: Self = Self("tool-results-v1");
     /// The summary uses the visible transcript and provider metadata projection.
     pub const TRANSCRIPT_V2: Self = Self("transcript-v2");
+    /// The summary uses only visible parts and counts explicitly named tools on any role.
+    pub const TRANSCRIPT_V3: Self = Self("transcript-v3");
     /// The summary counts distinct displayable messages.
     pub const DISPLAY_V1: Self = Self("display-v1");
 

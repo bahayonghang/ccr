@@ -1822,6 +1822,14 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
     if !visible_role(&role) {
         return None;
     }
+    let tool_name = [nested, value]
+        .into_iter()
+        .find_map(|item| {
+            ["tool_name", "toolName"]
+                .into_iter()
+                .find_map(|key| string_at(item, &[key]).filter(|name| !name.trim().is_empty()))
+        })
+        .or_else(|| nested.get("content").and_then(first_tool_name));
     if !matches!(role.as_str(), "user" | "assistant" | "tool") {
         if !matches!(event_type, "" | "message" | "system" | "response_item") {
             return None;
@@ -1830,14 +1838,11 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
             .get("content")
             .or_else(|| nested.get("text"))
             .and_then(extract_text)?;
-        return display_message(&role, text, None, message_timestamp(value, nested));
+        return display_message(&role, text, tool_name, message_timestamp(value, nested));
     }
     let result = (role == "tool").then_some(nested);
     let tool_error = result.and_then(result_error);
-    let tool_name = string_at(value, &["tool_name"])
-        .or_else(|| result.and_then(|record| string_at(record, &["toolName"])))
-        .or_else(|| string_at(nested, &["name"]))
-        .or_else(|| nested.get("content").and_then(first_tool_name));
+    let tool_name = tool_name.or_else(|| string_at(nested, &["name"]));
     let content_value = nested
         .get("content")
         .or_else(|| nested.get("text"))
@@ -1924,9 +1929,10 @@ fn first_tool_name(value: &Value) -> Option<String> {
 }
 
 fn error_flag(item: &Value) -> Option<bool> {
-    item.get("isError")
-        .or_else(|| item.get("is_error"))
-        .and_then(Value::as_bool)
+    ["isError", "is_error"]
+        .into_iter()
+        .filter_map(|key| item.get(key)?.as_bool())
+        .max()
 }
 
 // 只接受当前结果的布尔标记。一个消息含多段结果时，有一段报错就保留警告。
@@ -2049,7 +2055,7 @@ fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
                     timestamp,
                 )
             }
-            "ToolResult" => kimi_result(&value["message"]["payload"], timestamp),
+            "ToolResult" => kimi_result(value, nested, timestamp),
             _ => normalize_message(value, AgentSessionAgentId::Kimi),
         },
     }
@@ -2074,27 +2080,64 @@ fn parse_kimi_loop_event(
                 timestamp,
             )
         }
-        Some("tool.result") => kimi_result(event, timestamp),
+        Some("tool.result") => kimi_result(value, event, timestamp),
         _ => None,
     }
 }
 
-fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<AgentSessionMessage> {
-    // 新旧格式的结果可能再包一层 return_value；只取返回字段，绝不读取调用参数或显示元数据。
-    let result = record.get("result").unwrap_or(record);
-    let returned = result.get("return_value").unwrap_or(result);
-    let tool_error = [record, result, returned]
-        .into_iter()
-        .filter_map(result_error)
-        .max();
-    let output = returned
-        .get("output")
-        .or_else(|| returned.get("content"))
-        .or_else(|| (returned.is_string() || returned.is_array()).then_some(returned))
-        .and_then(result_text)
+fn kimi_result(
+    envelope: &Value,
+    record: &Value,
+    timestamp: Option<DateTime<Utc>>,
+) -> Option<AgentSessionMessage> {
+    // 只沿结果包装层读取，空字段不能遮蔽有效输出。优先内层正文、外层时间；任一明确错误均保留。
+    let mut layers = vec![record];
+    for key in ["payload", "result", "return_value"] {
+        for index in 0..layers.len() {
+            if let Some(child) = layers[index].get(key).filter(|v| !v.is_null()) {
+                layers.push(child);
+            }
+        }
+    }
+    let output = layers
+        .iter()
+        .rev()
+        .find_map(|layer| {
+            [
+                layer.get("output"),
+                layer.get("content"),
+                (layer.is_string() || layer.is_array()).then_some(*layer),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(result_text)
+            .find(|text| !text.is_empty())
+        })
         .unwrap_or_default();
-    let name = string_at(record, &["tool_name"]).or_else(|| string_at(record, &["name"]));
-    let timestamp = timestamp.or_else(|| message_timestamp(result, returned));
+    let tool_error = layers
+        .iter()
+        .flat_map(|layer| {
+            let blocks = layer.get("output").unwrap_or(layer);
+            blocks
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|block| block["type"] == "tool_result")
+                .filter_map(error_flag)
+                .chain(result_error(layer))
+        })
+        .chain(error_flag(envelope))
+        .max();
+    let name = layers.iter().find_map(|layer| {
+        ["tool_name", "toolName", "name"]
+            .into_iter()
+            .find_map(|key| string_at(layer, &[key]).filter(|name| !name.trim().is_empty()))
+    });
+    let timestamp = timestamp.or_else(|| {
+        layers
+            .iter()
+            .find_map(|layer| message_timestamp(layer, layer))
+    });
     tool_result_message(&output, name, tool_error, timestamp)
 }
 
@@ -2153,6 +2196,31 @@ fn display_message(
     })
 }
 
+// 两种存储只展示明确的文本与工具名；不从推理、调用参数或其它元数据读取 text。
+fn append_opencode_part(
+    part: &Value,
+    content: &mut String,
+    clipped: &mut bool,
+    tool_name: &mut Option<String>,
+) {
+    let kind = part.get("type").map(Value::as_str);
+    if matches!(
+        kind,
+        None | Some(Some("text" | "input_text" | "output_text"))
+    ) && let Some(text) = part.get("text").and_then(Value::as_str)
+    {
+        append_bounded_text(content, text, clipped);
+    }
+    if tool_name.is_none()
+        && matches!(
+            kind,
+            None | Some(Some("text" | "tool" | "tool_result" | "tool_call"))
+        )
+    {
+        *tool_name = string_at(part, &["tool"]).filter(|name| !name.trim().is_empty());
+    }
+}
+
 fn read_opencode_message_page(
     source: &AgentSessionSourceRef,
     before: Option<u32>,
@@ -2201,14 +2269,9 @@ fn read_opencode_message_page(
             };
             owned::verify_owner(&part, "sessionID", &source.physical_path)?;
             owned::verify_owner(&part, "messageID", message)?;
-            if let Some(text) = part.get("text").and_then(Value::as_str) {
-                append_bounded_text(&mut content, text, &mut clipped);
-            }
-            if tool_name.is_none() {
-                tool_name = string_at(&part, &["tool"]);
-            }
+            append_opencode_part(&part, &mut content, &mut clipped, &mut tool_name);
         }
-        if content.is_empty() && tool_name.is_none() {
+        if !visible_role(&role) || (content.is_empty() && tool_name.is_none()) {
             return Ok(true);
         }
         Ok(window.push(AgentSessionMessage {
@@ -2268,6 +2331,8 @@ fn read_opencode_sqlite_message_window(
             window.degraded = true;
             Value::Null
         });
+        owned::verify_id(&value, "sessionID", member)?;
+        owned::verify_id(&value, "id", &message_id)?;
         let role = string_at(&value, &["role"]).unwrap_or_else(|| "assistant".into());
         let mut content = String::new();
         let mut clipped = false;
@@ -2286,14 +2351,11 @@ fn read_opencode_sqlite_message_window(
                 window.degraded = true;
                 Value::Null
             });
-            if let Some(text) = part.get("text").and_then(Value::as_str) {
-                append_bounded_text(&mut content, text, &mut clipped);
-            }
-            if tool_name.is_none() {
-                tool_name = string_at(&part, &["tool"]);
-            }
+            owned::verify_id(&part, "sessionID", member)?;
+            owned::verify_id(&part, "messageID", &message_id)?;
+            append_opencode_part(&part, &mut content, &mut clipped, &mut tool_name);
         }
-        if content.is_empty() && tool_name.is_none() {
+        if !visible_role(&role) || (content.is_empty() && tool_name.is_none()) {
             continue;
         }
         if !window.push(AgentSessionMessage {

@@ -1,5 +1,136 @@
 use super::*;
 
+#[test]
+fn kimi_nested_result_keeps_explicit_error_clock_and_nonempty_output_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        ".kimi/sessions/p/wire.jsonl",
+        r#"{"message":{"type":"ToolResult","is_error":true,"payload":{"result":null,"return_value":{"timestamp":1735689605,"output":"","content":"  failure\n","tool_name":"run","arguments":"private"}}}}
+{"type":"context.append_loop_event","event":{"type":"tool.result","payload":{"result":{"return_value":{"timestamp":1735689606,"output":[{"type":"think","text":"private"},{"type":"tool_result","content":"visible","is_error":true}]}}}}}
+{"message":{"type":"ToolResult","payload":{"output":"outer","result":{"return_value":null,"output":null,"isError":null,"is_error":true}}}}
+{"message":{"type":"ToolResult","payload":{"result":{"output":[{"type":"reasoning","text":"private"}],"arguments":"private"}}}}"#,
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = list_sessions(&pool, Default::default())
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(row.indexed_counts(), Some((3, 3)));
+    assert_eq!(row.updated_at.timestamp(), 1735689606);
+    let page = get_detail_with_registry(&pool, &registry, &row.archive_id, None, None)
+        .unwrap()
+        .page;
+    assert_eq!(page.messages[0].tool_name.as_deref(), Some("run"));
+    assert_eq!(page.messages[0].timestamp.unwrap().timestamp(), 1735689605);
+    for (msg, expected) in page
+        .messages
+        .iter()
+        .zip(["  failure\n", "visible", "outer"])
+    {
+        assert_eq!(msg.content, expected);
+        assert_eq!(msg.tool_error, Some(true));
+    }
+}
+
+#[test]
+fn opencode_both_formats_hide_reasoning_and_require_matching_part_owners() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let db = opencode_db(tmp.path());
+    let root = tmp.path().join(".local/share/opencode/storage");
+    write(&root, "session/p/s.json", r#"{"id":"s"}"#);
+    for (id, role) in [("a", "observer"), ("b", "reasoning")] {
+        let message = json!({"role":role, "id":id, "sessionID":"s"}).to_string();
+        write(&root, &format!("message/s/{id}.json"), &message);
+        db.execute("INSERT INTO message VALUES(?1,'s',?2,1)", [id, &message])
+            .unwrap();
+        for (i, value) in [
+            json!({"type":"text","text":"visible"}),
+            json!({"type":"tool","tool":"run","text":"arguments"}),
+            json!({"type":"reasoning","text":"private"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = format!("{id}{i}");
+            write(&root, &format!("part/{id}/{key}.json"), &value.to_string());
+            db.execute(
+                "INSERT INTO part VALUES(?1,'s',?2,?3,1)",
+                [&key, id, &value.to_string()],
+            )
+            .unwrap();
+        }
+    }
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(scan().total.upserted, 2);
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    for row in &rows {
+        assert_eq!(row.indexed_counts(), Some((1, 1)));
+        let detail =
+            get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+        assert_eq!(detail.total_messages, Some(1));
+        let m = &detail.page.messages[0];
+        assert_eq!(
+            (m.role.as_str(), m.tool_name.as_deref(), m.content.as_str()),
+            ("observer", Some("run"), "visible")
+        );
+    }
+    pool.get().unwrap().execute_batch("UPDATE usage_session_archive SET source_stat_hash=file_hash || ':display-v1', message_count=2 WHERE platform='opencode';").unwrap();
+    assert_eq!(scan().total.upserted, 2);
+    assert_eq!(scan().total.fingerprinted, 0);
+    let sql = rows
+        .iter()
+        .find(|row| row.source_variant == "opencode-sqlite")
+        .unwrap();
+    db.execute_batch(r#"UPDATE part SET data='{"messageID":"b","text":"foreign"}' WHERE id='a0'"#)
+        .unwrap();
+    assert_eq!(scan().total.errors, 1);
+    assert!(get_detail_with_registry(&pool, &registry, &sql.archive_id, None, None).is_err());
+}
+
+#[test]
+fn unknown_role_keeps_only_its_explicit_tool_and_upgrades_cached_counts_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        ".pi/agent/sessions/p/a.jsonl",
+        r#"{"type":"message","message":{"role":"observer","toolName":"read","content":"visible","arguments":"private"}}
+{"type":"message","message":{"role":"assistant","tool_name":"list","content":"answer"}}
+{"type":"message","message":{"role":"observer","name":"not a tool","content":"note"}}"#,
+    );
+    let refresh = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    refresh();
+    let row = || {
+        list_sessions(&pool, Default::default())
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    let page = get_detail_with_registry(&pool, &registry, &row().archive_id, None, None).unwrap();
+    let names = page
+        .page
+        .messages
+        .iter()
+        .map(|m| (m.role.as_str(), m.tool_name.as_deref(), m.content.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            ("observer", Some("read"), "visible"),
+            ("assistant", Some("list"), "answer"),
+            ("observer", None, "note")
+        ]
+    );
+    assert_eq!(page.page_tool_messages, 2);
+    pool.get().unwrap().execute_batch("UPDATE usage_session_archive SET source_stat_hash=file_hash || ':activity-v2:tool-results-v1:transcript-v2:display-v1', tool_use_count=0;").unwrap();
+    assert_eq!(refresh().total.upserted, 1);
+    assert_eq!(row().indexed_counts(), Some((3, 2)));
+    assert_eq!(refresh().total.fingerprinted, 0);
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 fn redirected_companions_are_never_read_or_certified_by_any_provider_path() {

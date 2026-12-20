@@ -104,7 +104,7 @@ pub struct RefreshReport {
 // OpenCode 则独立读取。统计是否可证实不影响解析版本，部分记录也只补算一次。
 fn required_revisions(agent: AgentSessionAgentId) -> &'static [SessionSummaryVersion] {
     match agent {
-        AgentSessionAgentId::OpenCode => &[],
+        AgentSessionAgentId::OpenCode => &[SessionSummaryVersion::TRANSCRIPT_V3],
         AgentSessionAgentId::Codex
         | AgentSessionAgentId::Claude
         | AgentSessionAgentId::Pi
@@ -114,7 +114,7 @@ fn required_revisions(agent: AgentSessionAgentId) -> &'static [SessionSummaryVer
         | AgentSessionAgentId::Antigravity => &[
             SessionSummaryVersion::ACTIVITY_V2,
             SessionSummaryVersion::TOOL_RESULTS_V1,
-            SessionSummaryVersion::TRANSCRIPT_V2,
+            SessionSummaryVersion::TRANSCRIPT_V3,
         ],
     }
 }

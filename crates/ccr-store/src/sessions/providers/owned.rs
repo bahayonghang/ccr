@@ -144,8 +144,12 @@ pub(super) fn identifier(path: &Path) -> Result<&str> {
 
 // 老格式可省略归属；显式归属必须对应已核验的会话或消息文件。
 pub(super) fn verify_owner(value: &Value, field: &str, path: &Path) -> Result<()> {
+    verify_id(value, field, identifier(path)?)
+}
+
+pub(super) fn verify_id(value: &Value, field: &str, expected: &str) -> Result<()> {
     if let Some(owner) = value.get(field)
-        && owner.as_str() != path.file_stem().and_then(|stem| stem.to_str())
+        && owner.as_str() != Some(expected)
     {
         return Err(invalid());
     }
