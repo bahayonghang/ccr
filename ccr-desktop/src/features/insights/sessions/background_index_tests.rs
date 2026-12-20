@@ -79,6 +79,33 @@ fn retry(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 #[gpui_kit::test]
+async fn title_only_refresh_reports_an_update_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (root, owner, services, _, id) = fixture();
+    let db = rusqlite::Connection::open(root.path().join("archive.db")).unwrap();
+    db.execute(
+        "UPDATE usage_session_archive SET title = NULL WHERE archive_id = ?1",
+        [&id],
+    )
+    .unwrap();
+    let (handle, view) = open_view(cx, services, 1280., 800.);
+    view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        let this = view.read(cx);
+        !this.loading
+            && this.row_count() == 1
+            && rows(this)[0].title.as_deref() == Some("private synthetic transcript")
+    })
+    .await;
+    wait_status(cx, handle, &view, "Index updated").await;
+    retry(cx, handle);
+    wait_status(cx, handle, &view, "No changes").await;
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn last_complete_index_survives_partial_failure_and_retries(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (root, owner, services, source, cached_id) = fixture();

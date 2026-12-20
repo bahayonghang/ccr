@@ -306,15 +306,27 @@ fn legacy_title_cas_requires_the_full_summary_version_and_preserves_the_fingerpr
             0
         );
     }
+    // 模拟条件更新没有命中行。不能把待处理的标题数或解析次数当作写入数。
+    conn.execute_batch(
+        "CREATE TRIGGER skip_title BEFORE UPDATE OF title ON usage_session_archive
+         BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    let skipped = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(skipped.total.parsed, 1);
+    assert_eq!(skipped.titles_updated, 0);
+    conn.execute_batch("DROP TRIGGER skip_title").unwrap();
     drop(conn);
 
     let report = refresh_archive_with_registry(&pool, &registry).unwrap();
     assert_eq!(report.total.parsed, 1);
     assert_eq!(report.total.upserted, 0);
+    assert_eq!(report.titles_updated, 1);
     let after = list();
     assert_eq!(after.archive_id, before.archive_id);
     assert_eq!(after.updated_at, before.updated_at);
     assert_eq!(after.title.as_deref(), Some("核对版本"));
+    assert_eq!(after.indexed_counts(), Some((1, 0)));
     let conn = pool.get().unwrap();
     let row = usage_repo::get_agent_session_archive_source(&conn, id)
         .unwrap()
@@ -351,6 +363,7 @@ fn versioned_legacy_titles_upgrade_once_without_replacing_the_archive_row() {
     let report = refresh_archive_with_registry(&pool, &registry).unwrap();
     assert_eq!(report.total.parsed, 3);
     assert_eq!(report.total.upserted, 0);
+    assert_eq!(report.titles_updated, 3);
     let hits = list_sessions(
         &pool,
         SessionListRequest {
@@ -363,6 +376,7 @@ fn versioned_legacy_titles_upgrade_once_without_replacing_the_archive_row() {
     let steady = refresh_archive_with_registry(&pool, &registry).unwrap();
     assert_eq!(steady.total.parsed, 0);
     assert_eq!(steady.total.unchanged, 3);
+    assert_eq!(steady.titles_updated, 0);
 }
 
 #[test]

@@ -53,7 +53,12 @@ impl LegacyTitle {
         titles
     }
 
-    fn upgrade(&self, tx: &rusqlite::Transaction<'_>, id: &str, title: &str) -> Result<(), String> {
+    fn upgrade(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        title: &str,
+    ) -> Result<usize, String> {
         usage_repo::upgrade_agent_session_title(
             tx,
             id,
@@ -61,7 +66,6 @@ impl LegacyTitle {
             self.previous.as_deref(),
             title,
         )
-        .map(|_| ())
         .map_err(|_| "agent_session_title_upgrade_failed".to_string())
     }
 }
@@ -98,6 +102,8 @@ pub struct RefreshReport {
     pub providers: Vec<ProviderRefresh>,
     /// Live identities marked missing in this transaction, not counted as upserts.
     pub missing: usize,
+    /// Title-only updates that matched the stored version and previous title.
+    pub titles_updated: usize,
 }
 
 // 工具返回可能是最后一条活动。Kimi 和 Antigravity 的回退路径也会归一化 JSON，
@@ -177,6 +183,7 @@ pub fn refresh_archive_with_registry(
         total: RefreshCounters::default(),
         providers: Vec::new(),
         missing: 0,
+        titles_updated: 0,
     };
     let mut pending_entries = Vec::new();
     let mut pending_titles = Vec::new();
@@ -379,7 +386,7 @@ pub fn refresh_archive_with_registry(
         .unchecked_transaction()
         .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
     for (id, legacy, title) in pending_titles {
-        legacy.upgrade(&tx, id, &title)?;
+        report.titles_updated += legacy.upgrade(&tx, id, &title)?;
     }
     for entry in &pending_entries {
         usage_repo::upsert_session_archive_entry(&tx, entry)

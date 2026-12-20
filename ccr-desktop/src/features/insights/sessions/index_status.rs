@@ -32,7 +32,9 @@ pub(super) fn tag(view: &InsightsView, state: &Snapshot, cx: &App) -> Option<Any
         {
             (text(cx, "Not indexed", "未索引"), Tone::Neutral)
         }
-        RefreshStatus::Finished(_, r) if r.total.upserted == 0 && r.missing == 0 => {
+        RefreshStatus::Finished(_, r)
+            if r.total.upserted == 0 && r.missing == 0 && r.titles_updated == 0 =>
+        {
             (text(cx, "No changes", "索引无变化"), Tone::Success)
         }
         RefreshStatus::Finished(..) => (text(cx, "Index updated", "索引已更新"), Tone::Success),
