@@ -79,6 +79,54 @@ fn retry(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 #[gpui_kit::test]
+async fn replacement_index_read_preserves_filter_and_newest_scroll_intent(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (root, owner, services, _, _) = fixture();
+    for i in 0..199 {
+        add_session(root.path(), &format!("peer-{i}"));
+    }
+    let (handle, view) = open_view(cx, services, 1280., 800.);
+    view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    cx.wait_for(handle, Duration::from_secs(20), |_, cx| {
+        let this = view.read(cx);
+        !this.loading && this.row_count() == 100
+    })
+    .await;
+    for control in ["session-state-live", "session-first-page"] {
+        if control == "session-first-page" {
+            cx.update_window(handle, |_, window, cx| window.click("insights-next", cx))
+                .unwrap();
+            cached(cx, handle, &view).await;
+        }
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let this = view.read(cx);
+            let first = SharedString::from(format!("insights-row:{}", rows(this)[0].archive_id));
+            this.scroll
+                .scroll_to_item_strict(99, gpui_kit::ScrollStrategy::Bottom);
+            window.render_frame(cx);
+            assert!(window.try_find(first).is_none());
+            window.click(control, cx);
+            // 在当前事件循环内让索引提交补读替换尚未回调的导航请求。
+            view.update(cx, |this, cx| {
+                assert!(this.loading);
+                this.submit_query(None, true, cx);
+            });
+        })
+        .unwrap();
+        cached(cx, handle, &view).await;
+        view.read_with(cx, |this, _| {
+            assert!(this.cursor.is_none());
+            assert_eq!(this.source_state, Some("live"));
+            assert_eq!(this.requests.index_snapshot().attempt, 1);
+        });
+    }
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn replaced_entry_read_does_not_lend_its_scan_to_a_filter(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (_root, owner, services, _, _) = fixture();
@@ -133,6 +181,67 @@ async fn title_only_refresh_reports_an_update_once(cx: &mut TestAppContext) {
     wait_status(cx, handle, &view, "No changes").await;
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn opening_cached_row_during_refresh_follows_its_off_page_title(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (root, owner, services, _, id) = fixture();
+    let (handle, view) = open_view(cx, services, 1280., 800.);
+    view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    cached(cx, handle, &view).await;
+    wait_status(cx, handle, &view, "No changes").await;
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.fields[6].update(cx, |state, cx| {
+                state.set_value("synthetic transcript", window, cx)
+            });
+            this.search_sessions_now(cx);
+        });
+    })
+    .unwrap();
+    cached(cx, handle, &view).await;
+    fs::write(
+        root.path().join("home/.codex/session_index.jsonl"),
+        r#"{"id":"synthetic-session","thread_name":"new name"}"#,
+    )
+    .unwrap();
+    // 暂停自动派发补读，以便在提交后、列表到达前精确插入打开操作。
+    view.update(cx, |this, cx| {
+        this.refresh_task = None;
+        this.start_archive_refresh(cx);
+    });
+    wait_status(cx, handle, &view, "Index updated").await;
+    let generation = cx
+        .update_window(handle, |_, window, cx| {
+            view.update(cx, |this, cx| this.submit_query(None, true, cx));
+            window.click(SharedString::from(format!("insights-row:{id}")), cx);
+            let this = view.read(cx);
+            assert!(this.loading);
+            assert_eq!(this.opened_session(), Some(id.as_str()));
+            this.detail.generation
+        })
+        .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        let this = view.read(cx);
+        !this.loading && this.row_count() == 0 && this.session_detail().is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let this = view.read(cx);
+        assert_eq!(
+            this.detail.row.as_ref().unwrap().title.as_deref(),
+            Some("new name")
+        );
+        assert_eq!(this.detail.generation, generation);
+        assert_eq!(this.session_detail().unwrap().archive_id, id);
+        assert!(window.try_find("session-clone").is_none());
+        assert_eq!(this.requests.index_snapshot().attempt, 2);
+        window.remove_window();
+    })
+    .unwrap();
     owner.shutdown();
 }
 

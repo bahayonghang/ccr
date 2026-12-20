@@ -99,6 +99,7 @@ pub struct InsightsView {
     refresh_task: Option<Task<()>>,
     index_on_entry: Option<u64>,
     list_revision: u64,
+    session_scroll_pending: bool,
     import_task: Option<Task<()>>,
     import_error: Option<crate::runtime::insights::import::Failure>,
     import_scope: import::Scope,
@@ -180,6 +181,7 @@ impl InsightsView {
             refresh_task: None,
             index_on_entry: None,
             list_revision: 0,
+            session_scroll_pending: false,
             import_task: None,
             import_error: None,
             import_scope: Default::default(),
@@ -230,6 +232,7 @@ impl InsightsView {
         self.task = None;
         self.refresh_task = None;
         self.index_on_entry = None;
+        self.session_scroll_pending = false;
         self.import_task = None;
         self.import_error = None;
         self.session_ops = Default::default();
@@ -491,6 +494,8 @@ impl InsightsView {
         self.gate.clear();
         self.generation += 1;
         if !index_update {
+            // 页首复位属于用户导航，不能被同一筛选下替换在途请求的索引补读吃掉。
+            self.session_scroll_pending = sessions;
             self.selected = if sessions {
                 self.detail.archive_id.clone()
             } else {
@@ -519,7 +524,8 @@ impl InsightsView {
                 self.submitted_session_search.clone_from(&request.query);
             }
         }
-        let query = match (query, self.detail.archive_id.as_ref()) {
+        let opened_for_query = self.detail.archive_id.clone();
+        let query = match (query, opened_for_query.as_ref()) {
             (InsightsQuery::Sessions(request), Some(id)) if sessions => {
                 InsightsQuery::SessionsWithOpened(request, id.clone())
             }
@@ -574,6 +580,18 @@ impl InsightsView {
                                 this.loading = false;
                                 match result.as_ref() {
                                     Completion::Success(snapshot) => {
+                                        // 读取期间打开了缓存行且它已移出本页：按新身份重读一次，
+                                        // 让标题和列表仍来自同一快照，不替换详情或续授操作权限。
+                                        if sessions
+                                            && let InsightsSnapshot::Sessions { page, .. } =
+                                                snapshot.as_ref()
+                                            && let Some(id) = this.detail.archive_id.as_deref()
+                                            && opened_for_query.as_deref() != Some(id)
+                                            && !page.items.iter().any(|row| row.archive_id == id)
+                                        {
+                                            this.submit_query(None, true, cx);
+                                            return;
+                                        }
                                         if this.surface == Surface::Usage
                                             && let InsightsSnapshot::Usage(report) =
                                                 snapshot.as_ref()
@@ -616,8 +634,9 @@ impl InsightsView {
                                         )
                                     }
                                 }
-                                if !index_update {
+                                if !index_update || this.session_scroll_pending {
                                     this.scroll.scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
+                                    this.session_scroll_pending = false;
                                 }
                                 cx.notify();
                             });
