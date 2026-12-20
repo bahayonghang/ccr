@@ -51,21 +51,32 @@ pub struct RefreshReport {
     pub missing: usize,
 }
 
-// 仅 JSON 消息归一化路径需要补算活动时间。容器指纹和 file_hash 仍是原始指纹；
-// 摘要修订各自命名，不能用一次活动升级替其他投影声明已升级。
-fn activity_revision(agent: AgentSessionAgentId) -> Option<&'static str> {
-    (agent != AgentSessionAgentId::OpenCode).then_some("activity-v2")
+// 工具返回可能是最后一条活动。Kimi 和 Antigravity 的回退路径也会归一化 JSON，
+// OpenCode 则独立读取。统计是否可证实不影响解析版本，部分记录也只补算一次。
+fn required_revisions(agent: AgentSessionAgentId) -> &'static [SessionSummaryVersion] {
+    match agent {
+        AgentSessionAgentId::OpenCode => &[],
+        AgentSessionAgentId::Codex
+        | AgentSessionAgentId::Claude
+        | AgentSessionAgentId::Pi
+        | AgentSessionAgentId::Omp
+        | AgentSessionAgentId::Grok
+        | AgentSessionAgentId::Kimi
+        | AgentSessionAgentId::Antigravity => &[
+            SessionSummaryVersion::ACTIVITY_V2,
+            SessionSummaryVersion::TOOL_RESULTS_V1,
+        ],
+    }
 }
 
 fn reusable_summary(row: &AgentSessionArchiveSource) -> bool {
+    let hash = row.source_stat_hash.as_deref().unwrap_or_default();
     row.source_state == UsageSourceState::Live
-        && AgentSessionAgentId::parse(&row.platform)
-            .and_then(activity_revision)
-            .is_none_or(|revision| {
-                row.source_stat_hash
-                    .as_deref()
-                    .is_some_and(|hash| hash.split(':').skip(1).any(|tag| tag == revision))
-            })
+        && AgentSessionAgentId::parse(&row.platform).is_none_or(|agent| {
+            required_revisions(agent)
+                .iter()
+                .all(|revision| revision.is_present(hash))
+        })
 }
 
 pub fn refresh_archive_with_registry(
@@ -244,7 +255,7 @@ pub fn refresh_archive_with_registry(
                     .get(&identity)
                     .filter(|row| reusable_summary(row))
                     .and_then(|row| row.source_stat_hash.as_deref())
-                    .and_then(|hash| hash.split(':').next())
+                    .map(usage_repo::raw_session_fingerprint)
                     == Some(fingerprint.as_str())
                 {
                     counters.unchanged += 1;
@@ -327,7 +338,14 @@ fn summary_to_archive(
     existing: Option<&AgentSessionArchiveSource>,
 ) -> Result<UsageSessionArchiveEntry, String> {
     let metadata = summary.source.physical_path.metadata().ok();
-    let mut entry = UsageSessionArchiveEntry {
+    let mut stat_hash = fingerprint.clone();
+    for revision in required_revisions(summary.agent) {
+        revision.append_to(&mut stat_hash);
+    }
+    if summary.counts_verified {
+        SessionSummaryVersion::DISPLAY_V1.append_to(&mut stat_hash);
+    }
+    Ok(UsageSessionArchiveEntry {
         archive_id: existing
             .map(|row| row.archive_id.clone())
             .unwrap_or_else(|| {
@@ -342,7 +360,7 @@ fn summary_to_archive(
         title: summary.title,
         cwd: summary.cwd,
         file_path: summary.source.physical_path.to_string_lossy().to_string(),
-        file_hash: Some(fingerprint.clone()),
+        file_hash: Some(fingerprint),
         source_variant: summary.variant,
         source_kind: summary.source.kind.as_str().to_string(),
         source_member_id: summary.source.member_id.unwrap_or_default(),
@@ -353,10 +371,7 @@ fn summary_to_archive(
             .and_then(|value| value.modified().ok())
             .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
             .and_then(|value| i64::try_from(value.as_nanos()).ok()),
-        source_stat_hash: Some(match activity_revision(summary.agent) {
-            Some(tag) => format!("{fingerprint}:{tag}"),
-            None => fingerprint,
-        }),
+        source_stat_hash: Some(stat_hash),
         message_count: i64::from(summary.message_count),
         user_message_count: i64::from(summary.user_message_count),
         assistant_message_count: i64::from(summary.assistant_message_count),
@@ -368,14 +383,7 @@ fn summary_to_archive(
         last_seen_at: Some(Utc::now()),
         raw_deleted_at: None,
         archived_at: Utc::now(),
-    };
-    // 统计版本只追加到本次生成的成员摘要，保留其他投影的标签和原始文件指纹。
-    if summary.counts_verified
-        && let Some(hash) = &mut entry.source_stat_hash
-    {
-        SessionSummaryVersion::DISPLAY_V1.append_to(hash);
-    }
-    Ok(entry)
+    })
 }
 
 fn accumulate(total: &mut RefreshCounters, item: &RefreshCounters) {

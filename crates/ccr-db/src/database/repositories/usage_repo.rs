@@ -184,6 +184,8 @@ pub struct SessionSummaryVersion(&'static str);
 impl SessionSummaryVersion {
     /// The summary uses last-activity timestamps.
     pub const ACTIVITY_V2: Self = Self("activity-v2");
+    /// The JSON reader recognizes tool results, including roleless Codex outputs.
+    pub const TOOL_RESULTS_V1: Self = Self("tool-results-v1");
     /// The summary counts distinct displayable messages.
     pub const DISPLAY_V1: Self = Self("display-v1");
 

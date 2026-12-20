@@ -113,7 +113,12 @@ fn display_counts_coexist_with_activity_version_on_unchanged_members() {
             raw.clone(),
             Some((1, 1)),
         ),
-        (both, raw, Some((1, 1))),
+        (both, raw.clone(), Some((1, 1))),
+        (
+            format!("{raw}:display-v1:tool-results-v1:activity-v2"),
+            raw,
+            Some((1, 1)),
+        ),
     ] {
         pool.get()
             .unwrap()
@@ -125,7 +130,7 @@ fn display_counts_coexist_with_activity_version_on_unchanged_members() {
         let list = list_sessions(&pool, SessionListRequest::default()).unwrap();
         assert_eq!(list.items[0].indexed_counts(), expected);
     }
-    // 容器重试迫使刷新实际比较带两个版本标签的成员指纹。
+    // 容器重试迫使刷新实际比较带乱序统计、解析和活动标签的当前成员指纹。
     pool.get()
         .unwrap()
         .execute(
@@ -141,6 +146,91 @@ fn display_counts_coexist_with_activity_version_on_unchanged_members() {
         (report.unchanged, report.parsed, report.upserted),
         (1, 0, 0)
     );
+}
+
+#[test]
+fn activity_only_summaries_recover_newly_readable_tool_results_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(temp.path());
+    let prompt = r#"{"role":"user","timestamp":"2026-11-05T00:00:00Z","content":"fixture"}"#;
+    let codex = r#"{"timestamp":"2027-01-03T00:00:00Z","type":"response_item","payload":{"type":"function_call_output","output":"fixture"}}"#;
+    let claude = r#"{"timestamp":"2027-01-02T00:00:00Z","type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"fixture"}]}}"#;
+    for (path, text) in [
+        (
+            ".codex/sessions/rollout-old.jsonl",
+            format!("{prompt}\n{codex}\n"),
+        ),
+        (
+            ".claude/projects/demo/old.jsonl",
+            format!("{prompt}\n{claude}\n{{\n"),
+        ),
+        (
+            ".pi/agent/sessions/demo/current.jsonl",
+            r#"{"role":"user","timestamp":"2026-12-31T00:00:00Z","content":"fixture"}"#.into(),
+        ),
+        (
+            ".local/share/opencode/storage/session/demo/s.json",
+            r#"{"id":"s"}"#.into(),
+        ),
+    ] {
+        let path = temp.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    // 保留容器和成员指纹。还原旧解析器漏掉返回的摘要，另保留两个统计不可证实的对照。
+    pool.get().unwrap().execute_batch(
+        "UPDATE usage_session_archive SET source_stat_hash = file_hash || ':activity-v2',
+             updated_at = created_at, message_count = 1, tool_use_count = 0
+         WHERE platform IN ('codex', 'claude');
+         UPDATE usage_session_archive SET source_stat_hash = replace(source_stat_hash, ':display-v1', '')
+         WHERE platform IN ('pi', 'opencode');",
+    ).unwrap();
+    let list = || list_sessions(&pool, Default::default()).unwrap().items;
+    let before = list();
+    assert_eq!(before.len(), 4);
+    assert!(before.iter().all(|row| row.indexed_counts().is_none()));
+    // OpenCode 空会话按文件时间回退，相对次序只比较有消息时间的三项。
+    let dated = |row: &&usage_repo::AgentSessionArchiveRow| row.platform != "opencode";
+    assert_eq!(before.iter().find(dated).unwrap().platform, "pi");
+    let old = before.iter().find(|row| row.platform == "codex").unwrap();
+    let detail = get_detail_with_registry(&pool, &registry, &old.archive_id, None, None).unwrap();
+    assert_eq!(
+        (detail.total_messages, detail.page_tool_messages),
+        (Some(2), 1)
+    );
+    let latest = detail.page.messages[1].timestamp.unwrap();
+    assert!(old.updated_at < latest);
+
+    let refresh = || {
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+    };
+    let stats = refresh();
+    let after = list();
+    assert_eq!(after.len(), 4);
+    let mut ordered = after.iter().filter(dated);
+    let repaired = ordered.next().unwrap();
+    assert_eq!(repaired.archive_id, old.archive_id);
+    assert_eq!(repaired.updated_at, latest);
+    assert_eq!(repaired.indexed_counts(), Some((2, 1)));
+    let partial = ordered.next().unwrap();
+    assert_eq!(partial.platform, "claude");
+    assert_eq!(partial.source_fidelity, "partial");
+    assert_eq!(partial.updated_at.to_rfc3339(), "2027-01-02T00:00:00+00:00");
+    assert_eq!(ordered.next().unwrap().platform, "pi");
+    assert!(
+        after
+            .iter()
+            .filter(|row| row.platform != "codex")
+            .all(|row| row.indexed_counts().is_none())
+    );
+    assert_eq!((stats.fingerprinted, stats.unchanged), (2, 2));
+    assert_eq!((stats.parsed, stats.upserted, stats.errors), (2, 2, 0));
+    let again = refresh();
+    assert_eq!((again.fingerprinted, again.unchanged), (0, 4));
+    assert_eq!((again.parsed, again.upserted, again.errors), (0, 0, 0));
 }
 
 #[test]
