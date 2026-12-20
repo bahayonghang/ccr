@@ -182,4 +182,4 @@ useQuery({ queryKey: agentSessionKeys.detail(environmentId, archiveId), enabled:
   - `selected_codex_controls_export_cancel_and_clear_plaintext` (the Esc focus contract)
   - `session_trash_pagination_bounds_large_collections_and_keeps_controls_reachable`
   - `leaving_sessions_clears_transcript_and_export_plaintext`
-  - `open_trash_keeps_the_search_field_visible_and_clickable`
+  - `open_trash_keeps_search_usable_and_prompt_titles_out_of_tooltips`
