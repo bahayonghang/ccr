@@ -5,6 +5,78 @@ use ccr_app::runtime::{Platform, RuntimeOwner};
 use std::time::Duration;
 
 #[test]
+fn zero_affected_trash_marker_cannot_claim_an_archive_commit() {
+    let (_tmp, owner, services, path, id) = fixture();
+    let requests = InsightsRequests::new(&services);
+    let prepared = requests.prepare_session(&id).unwrap();
+    let pool = requests
+        .archive_pool(requests.paths.as_ref().unwrap())
+        .unwrap();
+    pool.get().unwrap().execute_batch("CREATE TRIGGER skip_marker BEFORE UPDATE OF source_state ON usage_session_archive BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+    let result = requests
+        .run_session_operation(&prepared, Action::Trash)
+        .unwrap();
+    assert!(!path.exists());
+    assert!(!result.archive_updated);
+    assert_eq!(requests.index_snapshot().committed, 0);
+    assert_eq!(requests.read_session_trash().unwrap().len(), 1);
+    owner.shutdown();
+}
+
+#[test]
+fn operation_scans_publish_partial_and_complete_results_to_other_views() {
+    let (root, owner, services, _, id) = fixture();
+    let requests = InsightsRequests::new(&services);
+    let other = InsightsRequests::new(&services).scoped(Some(Platform::Codex));
+    let mut changes = other.observe_index();
+    let prepared = requests.prepare_session(&id).unwrap();
+    let bad = root.path().join("home/.pi/agent/sessions/p/failure.jsonl");
+    std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+    std::fs::write(&bad, "{").unwrap();
+    let clone = requests
+        .run_session_operation(&prepared, Action::Clone)
+        .unwrap();
+    assert!(!clone.archive_updated);
+    let partial = changes.borrow_and_update().clone();
+    assert!(partial.committed > 0 && partial.last_success.is_none());
+    assert!(
+        matches!(partial.status, RefreshStatus::Finished(_, ref report) if report.total.errors == 1 && report.total.upserted > 0)
+    );
+    std::fs::remove_file(bad).unwrap();
+    assert!(
+        requests
+            .run_session_operation(&prepared, Action::Trash)
+            .unwrap()
+            .archive_updated
+    );
+    let trashed = changes.borrow_and_update().clone();
+    assert!(trashed.committed > partial.committed && trashed.last_success.is_none());
+    let item = requests.read_session_trash().unwrap().remove(0);
+    let plan = requests
+        .prepare_session_restore_item(item, || false)
+        .unwrap();
+    assert!(requests.restore_session(&plan).unwrap().archive_updated);
+    let restored = changes.borrow_and_update().clone();
+    assert!(restored.committed > trashed.committed && restored.last_success.is_some());
+    assert!(
+        matches!(restored.status, RefreshStatus::Finished(_, ref report) if report.total.errors == 0)
+    );
+    let InsightsSnapshot::Sessions { page, .. } = InsightsRequests::new(&services)
+        .read(InsightsQuery::Sessions(Default::default()))
+        .unwrap()
+    else {
+        panic!("expected archive")
+    };
+    assert_eq!(page.items.len(), 2);
+    assert!(
+        page.items
+            .iter()
+            .all(|row| row.source_state.as_str() == "live")
+    );
+    owner.shutdown();
+}
+
+#[test]
 fn local_scan_excludes_trash_without_blocking_status_reads() {
     let (_root, owner, services, path, id) = fixture();
     let requests = InsightsRequests::new(&services);

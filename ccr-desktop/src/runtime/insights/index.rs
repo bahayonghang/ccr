@@ -29,6 +29,15 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    fn commit_report(&mut self, report: Arc<RefreshReport>) {
+        // 排队序号不代表事务提交顺序，归档操作也能提交新版本。
+        self.committed = (self.committed + 1).max(self.attempt);
+        if report.total.errors == 0 {
+            self.last_success = Some(Utc::now());
+        }
+        self.report = Some(report);
+    }
+
     pub(crate) fn codex_unverified(&self) -> bool {
         self.report.as_ref().is_some_and(|report| {
             report
@@ -51,7 +60,12 @@ impl Snapshot {
 pub(crate) struct Owner(watch::Sender<Snapshot>, std::sync::Mutex<()>);
 
 impl Owner {
-    // 只在阻塞任务内串行化文件写入及随后的归档事务，不覆盖 UI 准入和状态通知。
+    pub(super) fn marker_committed(&self) {
+        // 仅归档状态改变，不伪造扫描成功时间。
+        self.0.send_modify(|state| state.committed += 1);
+    }
+
+    // 只在阻塞任务内串行化文件写入、归档事务及其版本发布，UI 准入和读取不取写锁。
     pub(super) fn local_writer(&self) -> std::sync::MutexGuard<'_, ()> {
         self.1
             .lock()
@@ -88,12 +102,8 @@ impl Run {
                 return false;
             }
             if let RefreshStatus::Finished(_, report) = &status {
-                state.committed = self.id;
                 state.remote = remote;
-                state.report = Some(report.clone());
-                if report.total.errors == 0 {
-                    state.last_success = Some(Utc::now());
-                }
+                state.commit_report(report.clone());
             }
             state.status = status;
             true
@@ -188,6 +198,7 @@ impl InsightsRequests {
         self.services
             .executor
             .job(key, move |cancel, _| {
+                let _writer = local.then(|| requests.services.session_index.local_writer());
                 let result = if let Some(remote) = remote {
                     requests
                         .capture_remote(remote, cancel, true)
@@ -224,8 +235,28 @@ impl InsightsRequests {
         provider_readings(registry, report.as_deref())
     }
 
+    // 克隆及恢复已经持有本地写锁；复用原本的一次扫描，不排入第二个刷新任务。
+    pub(super) fn refresh_after_operation(&self) -> bool {
+        let result = self.refresh_local().map(Arc::new);
+        let complete = result.as_ref().is_ok_and(|report| report.total.errors == 0);
+        self.services.session_index.0.send_modify(|state| {
+            state.attempt += 1;
+            let status = match result {
+                Ok(report) => {
+                    state.commit_report(report.clone());
+                    RefreshStatus::Finished(state.attempt, report)
+                }
+                Err(error) => RefreshStatus::Failed(state.attempt, error),
+            };
+            // 已准入的后台任务仍在等写锁，保留其单飞资格与后续终态。
+            if !matches!(state.status, RefreshStatus::Running(_)) {
+                state.status = status;
+            }
+        });
+        complete
+    }
+
     fn refresh_local(&self) -> Result<RefreshReport, InsightsError> {
-        let _writer = self.services.session_index.local_writer();
         let paths = self.paths.as_ref().ok_or(InsightsError::Unconfigured)?;
         let pool = self.archive_pool(paths)?;
         let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())

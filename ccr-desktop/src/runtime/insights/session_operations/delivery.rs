@@ -143,12 +143,7 @@ impl InsightsRequests {
             }
             Ok(())
         })?;
-        let archive_updated = self.archive_pool(paths).ok().is_some_and(|pool| {
-            let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())
-                .without_environment_overrides();
-            sessions::refresh::refresh_archive_with_registry(&pool, &registry)
-                .is_ok_and(|report| report.total.errors == 0)
-        });
+        let archive_updated = self.refresh_after_operation();
         Ok(Outcome {
             archive_id: String::new(),
             action: Action::Restore,

@@ -325,9 +325,9 @@ impl InsightsRequests {
         } else {
             run()?
         };
-        let archive_updated = (|| {
-            let pool = self.archive_pool(paths).map_err(|_| ())?;
-            if action == Action::Trash {
+        let archive_updated = if action == Action::Trash {
+            let updated = (|| {
+                let pool = self.archive_pool(paths).map_err(|_| ())?;
                 let mut connection = pool.get().map_err(|_| ())?;
                 let conn = connection.transaction().map_err(|_| ())?;
                 let path = prepared.path.to_string_lossy();
@@ -335,20 +335,22 @@ impl InsightsRequests {
                     &conn, "codex", &path,
                 )
                 .map_err(|_| ())?;
-                database::repositories::usage_repo::mark_session_archive_deleted_by_path(
-                    &conn, "codex", &path,
-                )
-                .map_err(|_| ())?;
-                conn.commit().map_err(|_| ())?;
-            } else {
-                let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())
-                    .without_environment_overrides();
-                sessions::refresh::refresh_archive_with_registry(&pool, &registry)
+                let marked =
+                    database::repositories::usage_repo::mark_session_archive_deleted_by_path(
+                        &conn, "codex", &path,
+                    )
                     .map_err(|_| ())?;
+                conn.commit().map_err(|_| ())?;
+                Ok::<_, ()>(marked > 0)
+            })()
+            .unwrap_or(false);
+            if updated {
+                self.services.session_index.marker_committed();
             }
-            Ok::<_, ()>(())
-        })()
-        .is_ok();
+            updated
+        } else {
+            self.refresh_after_operation()
+        };
         Ok(Outcome {
             archive_id: prepared.archive_id.clone(),
             action,
