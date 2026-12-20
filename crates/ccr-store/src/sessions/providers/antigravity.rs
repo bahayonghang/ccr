@@ -51,8 +51,8 @@ pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgentSe
             _ => None,
         };
         let text = match row.get::<_, Option<String>>(1)? {
-            Some(text) => text,
-            None => row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+            Some(text) if !text.is_empty() => text,
+            _ => row.get::<_, Option<String>>(5)?.unwrap_or_default(),
         };
         return Ok(tool_result_message(&text, tool_name, error, timestamp));
     }

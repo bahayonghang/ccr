@@ -188,9 +188,9 @@ struct Baseline {
 impl Baseline {
     fn read(conn: &rusqlite::Connection) -> Result<Self, String> {
         let source_states = usage_repo::get_agent_session_source_states(conn)
-            .map_err(|error| format!("agent_session_state_lookup_failed:{error}"))?;
+            .map_err(|_| "agent_session_state_lookup_failed".to_owned())?;
         let archives = usage_repo::get_agent_session_refresh_rows(conn)
-            .map_err(|error| format!("agent_session_archive_lookup_failed:{error}"))?;
+            .map_err(|_| "agent_session_archive_lookup_failed".to_owned())?;
         let legacy_titles = LegacyTitle::collect(&archives);
         let state_map: HashMap<(String, String, String), AgentSessionSourceState> = source_states
             .into_iter()
@@ -269,7 +269,7 @@ pub(super) fn refresh_in_scope(
 ) -> Result<RefreshReport, String> {
     let mut conn = pool
         .get()
-        .map_err(|error| format!("agent_session_db_unavailable:{error}"))?;
+        .map_err(|_| "agent_session_db_unavailable".to_owned())?;
     // 比较同一连接的版本；读提供方时不占用 SQLite 事务，避免与其它写入互等。
     let version = data_version(&conn)?;
     let baseline = Baseline::read(&conn)?;
@@ -309,7 +309,7 @@ pub(super) fn refresh_in_scope(
     super::tests::scan_race::before_commit();
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
+        .map_err(|_| "agent_session_transaction_failed".to_owned())?;
     // 只有库发生并发提交时才复核归档；无关写入不应中止扫描。
     if version != data_version(&tx)? && baseline != Baseline::read(&tx)? {
         return Err("agent_session_stale_scan".into());
@@ -319,15 +319,15 @@ pub(super) fn refresh_in_scope(
     }
     for entry in &scan.entries {
         usage_repo::upsert_session_archive_entry(&tx, entry)
-            .map_err(|error| format!("agent_session_upsert_failed:{error}"))?;
+            .map_err(|_| "agent_session_upsert_failed".to_owned())?;
     }
     for state in &scan.states {
         usage_repo::upsert_agent_session_source_state(&tx, state)
-            .map_err(|error| format!("agent_session_state_upsert_failed:{error}"))?;
+            .map_err(|_| "agent_session_state_upsert_failed".to_owned())?;
     }
     report.missing = scan.coverage.reconcile(&tx, &baseline.archive_map)?;
     tx.commit()
-        .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
+        .map_err(|_| "agent_session_transaction_failed".to_owned())?;
     Ok(report)
 }
 
@@ -589,8 +589,19 @@ impl Scan<'_> {
             source.physical_path.to_string_lossy().to_string(),
             source.member_id.clone().unwrap_or_default(),
         ));
+        let retry_database = source.agent == AgentSessionAgentId::Antigravity
+            && source.kind == AgentSessionSourceKind::Bundle
+            && self
+                .baseline
+                .state_map
+                .get(&(
+                    source.agent.as_str().into(),
+                    source.physical_path.to_string_lossy().into_owned(),
+                    source.kind.as_str().into(),
+                ))
+                .is_some_and(|state| state.last_error_code.is_some());
         let title_only = if existing
-            .filter(|row| reusable_summary(row))
+            .filter(|row| !retry_database && reusable_summary(row))
             .and_then(|row| row.source_stat_hash.as_deref())
             .map(usage_repo::raw_session_fingerprint)
             == Some(fingerprint.as_str())
@@ -611,6 +622,14 @@ impl Scan<'_> {
             issues.insert(RefreshIssue::Parse);
             return Ok(());
         };
+        // 首次发现可显示明文片段，但数据库故障不能覆盖已有摘要或清除重试标记。
+        if summary.database_failed {
+            counters.errors += 1;
+            issues.insert(RefreshIssue::Parse);
+            if existing.is_some() {
+                return Ok(());
+            }
+        }
         if let Some((id, legacy)) = title_only {
             let title = archive_title(id, summary.title.as_deref());
             self.titles.push((id, legacy, title));

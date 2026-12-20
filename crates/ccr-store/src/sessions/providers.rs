@@ -156,6 +156,9 @@ pub struct AgentSessionSummary {
     /// Whether the summary covers the displayable message stream without known gaps.
     #[serde(skip)]
     pub counts_verified: bool,
+    /// Plaintext was recoverable but the primary database must be retried.
+    #[serde(skip)]
+    pub database_failed: bool,
     pub fidelity: AgentSessionFidelity,
     pub source: AgentSessionSourceRef,
 }
@@ -206,6 +209,7 @@ struct SummaryCounts {
     earliest: Option<DateTime<Utc>>,
     latest: Option<DateTime<Utc>>,
     degraded: bool,
+    database_failed: bool,
 }
 
 impl SummaryCounts {
@@ -904,6 +908,7 @@ impl AgentSessionProviderRegistry {
             user_message_count: user_message_count.saturating_add(overflow.users),
             assistant_message_count: assistant_message_count.saturating_add(overflow.assistants),
             tool_use_count: tool_use_count.saturating_add(overflow.tool_related),
+            database_failed: overflow.database_failed,
             counts_verified: total.is_some()
                 && !overflow.degraded
                 && fidelity == AgentSessionFidelity::Full,
@@ -1535,14 +1540,10 @@ fn sqlite_session_ids(path: &Path) -> Result<Vec<String>> {
     let conn = open_sqlite_read_only(path)?;
     let mut stmt = conn
         .prepare("SELECT id FROM session ORDER BY id")
-        .map_err(|error| {
-            CcrError::DatabaseError(format!("session member listing failed: {error}"))
-        })?;
+        .map_err(|_| CcrError::DatabaseError("session member listing failed".into()))?;
     let rows = stmt
         .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|error| {
-            CcrError::DatabaseError(format!("session member listing failed: {error}"))
-        })?;
+        .map_err(|_| CcrError::DatabaseError("session member listing failed".into()))?;
     rows.map(|row| {
         row.ok()
             .filter(|id| valid_member_id(id))
@@ -1560,7 +1561,7 @@ fn sqlite_member_exists(path: &Path, member: &str) -> Result<bool> {
     )
     .optional()
     .map(|value| value.is_some())
-    .map_err(|error| CcrError::DatabaseError(format!("session member validation failed: {error}")))
+    .map_err(|_| CcrError::DatabaseError("session member validation failed".into()))
 }
 
 fn sqlite_session_watermark(path: &Path, member: &str) -> Result<String> {
@@ -1572,9 +1573,7 @@ fn sqlite_session_watermark(path: &Path, member: &str) -> Result<String> {
             |row| row.get::<_, i64>(0),
         )
         .optional()
-        .map_err(|error| {
-            CcrError::DatabaseError(format!("session member watermark failed: {error}"))
-        })?
+        .map_err(|_| CcrError::DatabaseError("session member watermark failed".into()))?
         .unwrap_or_default();
     Ok(value.to_string())
 }
@@ -2299,9 +2298,7 @@ fn read_opencode_sqlite_message_window(
             "SELECT id, data, time_created FROM message WHERE session_id = ?1 \
              ORDER BY time_created, id",
         )
-        .map_err(|error| {
-            CcrError::DatabaseError(format!("opencode message query failed: {error}"))
-        })?;
+        .map_err(|_| CcrError::DatabaseError("opencode message query failed".into()))?;
     let rows = message_stmt
         .query_map([member], |row| {
             Ok((
@@ -2310,15 +2307,13 @@ fn read_opencode_sqlite_message_window(
                 row.get::<_, i64>(2)?,
             ))
         })
-        .map_err(|error| {
-            CcrError::DatabaseError(format!("opencode message query failed: {error}"))
-        })?;
+        .map_err(|_| CcrError::DatabaseError("opencode message query failed".into()))?;
     let mut part_stmt = conn
         .prepare(
             "SELECT data FROM part WHERE session_id = ?1 AND message_id = ?2 \
              ORDER BY time_created, id",
         )
-        .map_err(|error| CcrError::DatabaseError(format!("opencode part query failed: {error}")))?;
+        .map_err(|_| CcrError::DatabaseError("opencode part query failed".into()))?;
     for row in rows {
         if !window.wants_more() {
             break;
@@ -2339,9 +2334,7 @@ fn read_opencode_sqlite_message_window(
         let mut tool_name = None;
         let part_rows = part_stmt
             .query_map(params![member, message_id], |row| row.get::<_, String>(0))
-            .map_err(|error| {
-                CcrError::DatabaseError(format!("opencode part query failed: {error}"))
-            })?;
+            .map_err(|_| CcrError::DatabaseError("opencode part query failed".into()))?;
         for part in part_rows {
             let Ok(part) = part else {
                 window.degraded = true;
@@ -2389,25 +2382,10 @@ fn read_antigravity_message_page(
         .file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or_default();
-    let trajectory = source.physical_path.with_extension("trajectory.json");
-    if trajectory.is_file() {
-        let value: Value = serde_json::from_reader(
-            File::open(trajectory).map_err(CcrError::IoError)?,
-        )
-        .map_err(|error| {
-            CcrError::ConfigError(format!("antigravity trajectory is invalid: {error}"))
-        })?;
-        let mut window = BoundedMessageWindow::new(source, before, limit);
-        collect_messages_recursive_window(&value, AgentSessionAgentId::Antigravity, &mut window);
-        if window.had_source_messages {
-            window.degraded = database;
-            return Ok(window.finish());
-        }
-    }
-
+    let mut failure = None;
     if database {
         let mut window = BoundedMessageWindow::new(source, before, limit);
-        if let Ok(degraded) = visit_message_table(&source.physical_path, |index, message| {
+        let read = visit_message_table(&source.physical_path, |index, message| {
             // 正文预算按源行号计算；后续消息仍参与计数和活动范围。
             if index >= 10_000
                 && let Some(counts) = overflow.as_deref_mut()
@@ -2417,9 +2395,38 @@ fn read_antigravity_message_page(
                 return true;
             }
             window.push(message)
-        }) && window.had_source_messages
+        });
+        match read {
+            Ok(degraded) if window.had_source_messages => {
+                window.degraded = degraded;
+                return Ok(window.finish());
+            }
+            Ok(true) => {
+                failure = Some(CcrError::DatabaseError(
+                    "antigravity message decoding failed".into(),
+                ))
+            }
+            Ok(false) => {}
+            Err(error) => failure = Some(error),
+        }
+        if failure.is_some()
+            && let Some(counts) = overflow
         {
-            window.degraded = degraded;
+            *counts = SummaryCounts {
+                database_failed: true,
+                ..Default::default()
+            };
+        }
+    }
+    let trajectory = source.physical_path.with_extension("trajectory.json");
+    if owned::checked(&source.root, &trajectory, false)? {
+        let value: Value =
+            serde_json::from_reader(File::open(trajectory).map_err(CcrError::IoError)?)
+                .map_err(|_| CcrError::ConfigError("antigravity trajectory is invalid".into()))?;
+        let mut window = BoundedMessageWindow::new(source, before, limit);
+        collect_messages_recursive_window(&value, AgentSessionAgentId::Antigravity, &mut window);
+        if window.had_source_messages {
+            window.degraded = database;
             return Ok(window.finish());
         }
     }
@@ -2428,7 +2435,7 @@ fn read_antigravity_message_page(
     // 数据库未能提供完整消息，明文回退只能证明看到了哪些片段。
     window.degraded = database;
     let history = source.root.join("history.jsonl");
-    if history.is_file() {
+    if owned::checked(&source.root, &history, false)? {
         let file = File::open(&history).map_err(CcrError::IoError)?;
         for line in BufReader::new(file).lines() {
             if !window.wants_more() {
@@ -2467,41 +2474,48 @@ fn read_antigravity_message_page(
     }
     if window.wants_more() {
         let brain = source.root.join("brain").join(id);
-        visit_regular_files_sorted(&brain, 3, &mut |path| {
-            if !window.wants_more() {
-                return Ok(false);
-            }
-            if !matches!(
-                path.extension().and_then(|value| value.to_str()),
-                Some("md" | "txt")
-            ) {
-                return Ok(true);
-            }
-            let (content, clipped) = match read_bounded_text_file(path) {
-                Ok(value) => value,
-                Err(_) => {
-                    window.degraded = true;
+        if owned::checked(&source.root, &brain, true)? {
+            visit_regular_files_sorted(&brain, 3, &mut |path| {
+                if !owned::checked(&source.root, path, false)? {
+                    return Err(owned::invalid());
+                }
+                if !window.wants_more() {
+                    return Ok(false);
+                }
+                if !matches!(
+                    path.extension().and_then(|value| value.to_str()),
+                    Some("md" | "txt")
+                ) {
                     return Ok(true);
                 }
-            };
-            if content.trim().is_empty() {
-                return Ok(true);
-            }
-            Ok(window.push(AgentSessionMessage {
-                key: String::new(),
-                ordinal: 0,
-                role: "assistant".into(),
-                timestamp: path
-                    .metadata()
-                    .ok()
-                    .and_then(|value| value.modified().ok())
-                    .map(DateTime::<Utc>::from),
-                content,
-                tool_name: None,
-                tool_error: None,
-                clipped,
-            }))
-        })?;
+                let (content, clipped) = match read_bounded_text_file(path) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        window.degraded = true;
+                        return Ok(true);
+                    }
+                };
+                if content.trim().is_empty() {
+                    return Ok(true);
+                }
+                Ok(window.push(AgentSessionMessage {
+                    key: String::new(),
+                    ordinal: 0,
+                    role: "assistant".into(),
+                    // 笔记文件时间不是消息时钟。全无消息时间时由摘要统一回退到来源时间。
+                    timestamp: None,
+                    content,
+                    tool_name: None,
+                    tool_error: None,
+                    clipped,
+                }))
+            })?;
+        }
+    }
+    if !window.had_source_messages
+        && let Some(error) = failure
+    {
+        return Err(error);
     }
     Ok(window.finish())
 }
@@ -2511,34 +2525,35 @@ fn visit_message_table(
     mut visit: impl FnMut(usize, AgentSessionMessage) -> bool,
 ) -> Result<bool> {
     let conn = open_sqlite_read_only(path)?;
-    let table = ["message", "messages", "steps"]
-        .into_iter()
-        .find(|name| {
-            conn.query_row(
+    let mut table = None;
+    for name in ["message", "messages", "steps"] {
+        if conn
+            .query_row(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
                 [name],
                 |_| Ok(()),
             )
             .optional()
-            .ok()
-            .flatten()
+            .map_err(|_| CcrError::DatabaseError("antigravity message table lookup failed".into()))?
             .is_some()
-        })
-        .ok_or_else(|| {
-            CcrError::DatabaseError("antigravity message table is unavailable".into())
-        })?;
+        {
+            table = Some(name);
+            break;
+        }
+    }
+    let table = table.ok_or_else(|| {
+        CcrError::DatabaseError("antigravity message table is unavailable".into())
+    })?;
     let columns = table_columns(&conn, table)?;
     let projection = antigravity::projection(&columns);
     let sql = format!("SELECT {projection} FROM {table} ORDER BY rowid");
-    let mut stmt = conn.prepare(&sql).map_err(|error| {
-        CcrError::DatabaseError(format!("antigravity message query failed: {error}"))
-    })?;
-    let rows = stmt.query_map([], antigravity::decode).map_err(|error| {
-        CcrError::DatabaseError(format!("antigravity message query failed: {error}"))
-    })?;
+    let query_error = |_| CcrError::DatabaseError("antigravity message query failed".into());
+    let mut stmt = conn.prepare(&sql).map_err(query_error)?;
+    let mut rows = stmt.query([]).map_err(query_error)?;
     let mut degraded = false;
-    for (index, row) in rows.enumerate() {
-        match row {
+    let mut index = 0;
+    while let Some(row) = rows.next().map_err(query_error)? {
+        match antigravity::decode(row) {
             Ok(Some(message)) => {
                 if !visit(index, message) {
                     break;
@@ -2547,6 +2562,7 @@ fn visit_message_table(
             Ok(None) => {}
             Err(_) => degraded = true,
         }
+        index += 1;
     }
     Ok(degraded)
 }
@@ -2585,14 +2601,16 @@ fn collect_messages_recursive_window(
 }
 
 fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
+    let schema_error =
+        |_| CcrError::DatabaseError("antigravity message column lookup failed".into());
     let mut stmt = conn
         .prepare(&format!("PRAGMA table_info({table})"))
-        .map_err(|error| CcrError::DatabaseError(error.to_string()))?;
+        .map_err(schema_error)?;
     let rows = stmt
         .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|error| CcrError::DatabaseError(error.to_string()))?;
+        .map_err(schema_error)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|error| CcrError::DatabaseError(error.to_string()))
+        .map_err(schema_error)
 }
 
 mod titles;
@@ -2637,10 +2655,8 @@ fn summary_metadata(
                         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
                     )
                 })
-                .map_err(|error| {
-                    CcrError::DatabaseError(format!(
-                        "opencode session metadata query failed: {error}"
-                    ))
+                .map_err(|_| {
+                    CcrError::DatabaseError("opencode session metadata query failed".into())
                 })?;
             Ok((
                 titles::explicit(&value.0).or_else(first_user),

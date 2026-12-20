@@ -1,6 +1,147 @@
 use super::*;
 
 #[test]
+fn sqlite_errors_keep_the_operation_but_never_database_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let db = opencode_db(tmp.path());
+    pool.get().unwrap().execute_batch("CREATE TRIGGER stop_archive BEFORE INSERT ON usage_session_archive BEGIN SELECT RAISE(ABORT,'private_fixture'); END;").unwrap();
+    let error = refresh_archive_with_registry(&pool, &registry).unwrap_err();
+    assert!(error == "agent_session_upsert_failed");
+    assert!(
+        list_sessions(&pool, Default::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    db.execute_batch("DROP TABLE message; CREATE VIEW message AS SELECT * FROM private_fixture;")
+        .unwrap();
+    let source = registry
+        .discover(AgentSessionAgentId::OpenCode)
+        .unwrap()
+        .remove(0);
+    let reason = registry.parse_summary(&source).unwrap_err().to_string();
+    assert!(
+        reason.contains("opencode message query failed") && !reason.contains("private_fixture")
+    );
+}
+
+#[test]
+fn antigravity_notes_cannot_outdate_a_real_history_clock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let root = tmp.path().join(".gemini/antigravity");
+    write(&root, "conversations/a.pb", "encrypted");
+    write(
+        &root,
+        "history.jsonl",
+        r#"{"conversationId":"a","role":"user","content":"question","timestamp":1609459200}"#,
+    );
+    write(&root, "brain/a/note.md", "fallback");
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+            .errors,
+        0
+    );
+    let row = list_sessions(&pool, Default::default())
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(row.updated_at.timestamp(), 1609459200);
+    assert_eq!(row.indexed_counts(), None);
+    let page = get_detail_with_registry(&pool, &registry, &row.archive_id, None, None)
+        .unwrap()
+        .page;
+    assert_eq!(page.messages.len(), 2);
+    assert!(page.messages[1].timestamp.is_none());
+}
+
+#[test]
+fn antigravity_wal_tool_reply_uses_nonempty_output_and_preserves_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let dir = tmp.path().join(".gemini/antigravity/conversations");
+    fs::create_dir_all(&dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("a.db")).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE messages(role,content,output,is_error,timestamp); INSERT INTO messages VALUES('user','question',NULL,NULL,1735689600);").unwrap();
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(scan().total.upserted, 1);
+    assert_eq!(scan().total.fingerprinted, 0);
+    db.execute_batch("INSERT INTO messages VALUES('tool','','  failed',1,1735689601),('tool','','  reply',0,1735689602);").unwrap();
+    assert_eq!(scan().total.upserted, 1);
+    let row = list_sessions(&pool, Default::default())
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(row.indexed_counts(), Some((3, 2)));
+    assert_eq!(row.updated_at.timestamp(), 1735689602);
+    let page = get_detail_with_registry(&pool, &registry, &row.archive_id, None, Some(2))
+        .unwrap()
+        .page;
+    assert_eq!(page.messages[0].content, "  failed");
+    assert_eq!(page.messages[0].tool_error, Some(true));
+    assert_eq!(page.messages[1].content, "  reply");
+    assert_eq!(scan().total.fingerprinted, 0);
+}
+
+#[test]
+fn failed_antigravity_query_keeps_previous_record_and_retries_even_with_a_note() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let root = tmp.path().join(".gemini/antigravity");
+    let dir = root.join("conversations");
+    fs::create_dir_all(&dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("a.db")).unwrap();
+    db.execute_batch("CREATE TABLE messages(role TEXT,content TEXT,timestamp INTEGER); INSERT INTO messages VALUES('user','original',1735689600);").unwrap();
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(scan().total.upserted, 1);
+    db.execute_batch("ALTER TABLE messages RENAME TO private_table;")
+        .unwrap();
+    let source = registry
+        .discover(AgentSessionAgentId::Antigravity)
+        .unwrap()
+        .remove(0);
+    let bad = scan();
+    assert_eq!(
+        (bad.total.errors, bad.total.upserted, bad.missing),
+        (1, 0, 0)
+    );
+    let error = registry.parse_summary(&source).unwrap_err().to_string();
+    assert!(
+        error.contains("antigravity message table")
+            && !error.contains("private_table")
+            && !error.contains("a.db")
+    );
+    write(&root, "brain/a/note.md", "fallback");
+    for _ in 0..2 {
+        let bad = scan();
+        assert_eq!(
+            (bad.total.errors, bad.total.upserted, bad.missing),
+            (1, 0, 0)
+        );
+        let row = list_sessions(&pool, Default::default())
+            .unwrap()
+            .items
+            .remove(0);
+        assert_eq!(row.title.as_deref(), Some("original"));
+        assert_eq!(row.updated_at.timestamp(), 1735689600);
+        let detail =
+            get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+        assert_eq!(detail.total_messages, None);
+        assert_eq!(detail.page.messages[0].content, "fallback");
+    }
+    db.execute_batch("ALTER TABLE private_table RENAME TO messages; INSERT INTO messages VALUES('assistant','reply',1735689602);").unwrap();
+    assert_eq!(scan().total.upserted, 1);
+    assert_eq!(
+        list_sessions(&pool, Default::default()).unwrap().items[0].indexed_counts(),
+        Some((2, 0))
+    );
+    assert_eq!(scan().total.fingerprinted, 0);
+}
+
+#[test]
 fn kimi_nested_result_keeps_explicit_error_clock_and_nonempty_output_only() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());

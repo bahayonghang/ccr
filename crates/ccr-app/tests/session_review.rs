@@ -41,10 +41,15 @@ fn antigravity_decode_gaps_and_plaintext_fallback_never_certify_counts() {
     )
     .unwrap();
     drop(db);
+    rusqlite::Connection::open(home.join("conversations/c.db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE messages(role TEXT,content TEXT);")
+        .unwrap();
+    write(&home, "brain/c/note.md", "fixture");
     let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
-    scan();
+    assert_eq!(scan().total.errors, 1);
     let rows = list_sessions(&pool, Default::default()).unwrap().items;
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     for row in rows {
         let detail =
             get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
@@ -53,7 +58,12 @@ fn antigravity_decode_gaps_and_plaintext_fallback_never_certify_counts() {
         assert_eq!(detail.total_messages, None);
         assert_eq!(detail.page.messages.len(), 1);
     }
-    assert_eq!(scan().total.parsed, 0);
+    // 正常的部分记录仍快跳；只有主库损坏的 a.db 重试，不能把明文回退当成成功。
+    let retry = scan().total;
+    assert_eq!(
+        (retry.unchanged, retry.parsed, retry.errors, retry.upserted),
+        (2, 1, 1, 0)
+    );
 }
 
 #[test]
