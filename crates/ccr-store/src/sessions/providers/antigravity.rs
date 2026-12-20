@@ -45,7 +45,9 @@ pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgentSe
         ValueRef::Text(text) => std::str::from_utf8(text).ok().and_then(parse_timestamp),
         _ => None,
     };
-    let tool_name: Option<String> = row.get(3)?;
+    let tool_name = row
+        .get::<_, Option<String>>(3)?
+        .filter(|name| !name.trim().is_empty());
     if matches!(role.as_str(), "tool" | "tool_result" | "toolResult") {
         let error = match row.get_ref(4)? {
             ValueRef::Integer(1) => Some(true),

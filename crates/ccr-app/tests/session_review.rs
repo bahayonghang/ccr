@@ -11,6 +11,8 @@ use std::{fs, path::Path};
 
 #[path = "session_review/recheck.rs"]
 mod recheck;
+#[path = "session_review/round_five.rs"]
+mod round_five;
 #[path = "session_review/round_four.rs"]
 mod round_four;
 #[path = "session_review/round_three.rs"]

@@ -290,6 +290,7 @@ fn legacy_title_cas_requires_the_full_summary_version_and_preserves_the_fingerpr
     SessionSummaryVersion::TOOL_RESULTS_V1.append_to(&mut parsed);
     SessionSummaryVersion::TRANSCRIPT_V4.append_to(&mut parsed);
     SessionSummaryVersion::TRANSCRIPT_V5.append_to(&mut parsed);
+    SessionSummaryVersion::TRANSCRIPT_V6.append_to(&mut parsed);
     let mut stored = parsed.clone();
     SessionSummaryVersion::DISPLAY_V1.append_to(&mut stored);
 

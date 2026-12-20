@@ -1080,7 +1080,8 @@ impl AgentSessionProviderRegistry {
             AgentSessionAgentId::Kimi => read_kimi_messages(&source.physical_path)?,
             _ => read_jsonl_messages(&source.physical_path, source.agent)?,
         };
-        let mut fidelity = self.source_fidelity_with_messages(source, &messages);
+        let mut fidelity = self
+            .source_fidelity_with_messages(source, !messages.is_empty() || overflow.messages > 0);
         if overflow.degraded && fidelity == AgentSessionFidelity::Full {
             fidelity = AgentSessionFidelity::Partial;
         }
@@ -1207,7 +1208,7 @@ impl AgentSessionProviderRegistry {
     fn source_fidelity_with_messages(
         &self,
         source: &AgentSessionSourceRef,
-        messages: &[AgentSessionMessage],
+        has_messages: bool,
     ) -> AgentSessionFidelity {
         if source.agent == AgentSessionAgentId::Antigravity
             && source
@@ -1216,7 +1217,7 @@ impl AgentSessionProviderRegistry {
                 .and_then(|value| value.to_str())
                 == Some("pb")
         {
-            if !messages.is_empty()
+            if has_messages
                 || antigravity_plaintext_fallback_exists(source)
                 || antigravity_process_key_available()
             {
@@ -1242,7 +1243,7 @@ impl AgentSessionProviderRegistry {
         {
             return AgentSessionFidelity::Partial;
         }
-        if source.agent == AgentSessionAgentId::Antigravity && messages.is_empty() {
+        if source.agent == AgentSessionAgentId::Antigravity && !has_messages {
             return AgentSessionFidelity::Partial;
         }
         AgentSessionFidelity::Full
@@ -1912,6 +1913,21 @@ fn private_event(value: &Value) -> bool {
         })
 }
 
+fn is_call(value: &Value) -> bool {
+    matches!(
+        value["type"].as_str(),
+        Some(
+            "tool_call"
+                | "tool_use"
+                | "toolCall"
+                | "ToolCall"
+                | "tool.call"
+                | "function_call"
+                | "custom_tool_call"
+        )
+    )
+}
+
 fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSessionMessage> {
     let payload = value.get("payload").unwrap_or(value);
     let event_type = value
@@ -1975,12 +1991,7 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
     if other_role && !matches!(event_type, "" | "message" | "system" | "response_item") {
         return None;
     }
-    if [value, nested].iter().any(|item| {
-        matches!(
-            item["type"].as_str(),
-            Some("tool_call" | "tool_use" | "toolCall" | "function_call" | "custom_tool_call")
-        )
-    }) {
+    if is_call(value) || is_call(nested) {
         let name = tool_name
             .or_else(|| string_at(nested, &["name"]))
             .or_else(|| string_at(nested, &["function", "name"]));
@@ -2216,19 +2227,12 @@ fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
                 .and_then(|message| message.get("payload"))
                 .and_then(kimi_content_part)
                 .and_then(|content| display_message("assistant", content, None, timestamp)),
-            "ToolCall" => {
-                let payload = value
-                    .get("message")
-                    .and_then(|message| message.get("payload"));
-                let tool_name =
-                    payload.and_then(|payload| string_at(payload, &["function", "name"]));
-                display_message(
-                    "tool",
-                    tool_summary("Tool call", tool_name.as_deref()),
-                    tool_name,
-                    timestamp,
-                )
-            }
+            "ToolCall" => display_message(
+                "tool",
+                String::new(),
+                string_at(nested, &["payload", "function", "name"]),
+                timestamp,
+            ),
             "ToolResult" => kimi_result(nested, timestamp),
             _ => normalize_message(value, AgentSessionAgentId::Kimi),
         },
@@ -2245,15 +2249,12 @@ fn parse_kimi_loop_event(
             .get("part")
             .and_then(kimi_content_part)
             .and_then(|content| display_message("assistant", content, None, timestamp)),
-        Some("tool.call") => {
-            let tool_name = string_at(event, &["name"]);
-            display_message(
-                "tool",
-                tool_summary("Tool call", tool_name.as_deref()),
-                tool_name,
-                timestamp,
-            )
-        }
+        Some("tool.call") => display_message(
+            "tool",
+            String::new(),
+            string_at(event, &["name"]),
+            timestamp,
+        ),
         Some("tool.result") => kimi_result(event, timestamp),
         _ => None,
     }
@@ -2266,7 +2267,7 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
         for index in 0..layers.len() {
             if let Some(child) = layers[index]
                 .get(key)
-                .filter(|v| !v.is_null() && !private_event(v))
+                .filter(|v| !v.is_null() && !private_event(v) && !is_call(v))
             {
                 layers.push(child);
             }
@@ -2331,17 +2332,14 @@ fn kimi_content_part(value: &Value) -> Option<String> {
     }
 }
 
-fn tool_summary(prefix: &str, name: Option<&str>) -> String {
-    name.map_or_else(|| prefix.to_string(), |name| format!("{prefix}: {name}"))
-}
-
 fn display_message(
     role: &str,
     content: String,
     tool_name: Option<String>,
     timestamp: Option<DateTime<Utc>>,
 ) -> Option<AgentSessionMessage> {
-    if content.trim().is_empty() && tool_name.is_none() {
+    // 显式调用即使缺少工具名也有独立身份，但没有可披露的输出。
+    if role != "tool" && content.trim().is_empty() && tool_name.is_none() {
         return None;
     }
     let (content, clipped) = clip_utf8(&content, MAX_MESSAGE_BYTES);
@@ -2464,21 +2462,21 @@ impl MessageParts {
         header: &Value,
         timestamp: Option<DateTime<Utc>>,
     ) -> Option<AgentSessionMessage> {
-        if !visible_role(&role) {
+        if private_event(header) || !visible_role(&role) {
             return None;
         }
         if matches!(role.as_str(), "tool" | "tool_result" | "toolResult") {
             role = "tool".into();
             self.error = self.error.max(error_flag(header));
         }
-        let has_output = !self.output.is_empty() || self.error == Some(true);
-        if self.text.trim().is_empty() && has_output {
+        let has_result = self.has_result || self.error == Some(true);
+        if self.text.trim().is_empty() && has_result {
             self.text.clear();
             role = "tool".into();
         }
         let ranges = self.interleave();
-        let output_ranges = (role != "tool" && (self.has_result || has_output)).then_some(ranges);
-        if self.text.is_empty() && self.name.is_none() && self.error != Some(true) {
+        let output_ranges = (role != "tool" && has_result).then_some(ranges);
+        if self.text.is_empty() && self.name.is_none() && !has_result {
             return None;
         }
         Some(AgentSessionMessage {
@@ -2492,6 +2490,17 @@ impl MessageParts {
             output_ranges,
             clipped: self.clipped,
         })
+    }
+}
+
+fn opencode_role(header: &Value, degraded: &mut bool) -> String {
+    *degraded |= !header.is_object();
+    match string_at(header, &["role"]) {
+        Some(role) if role.trim().is_empty() => {
+            *degraded = true;
+            "unknown".into()
+        }
+        role => role.unwrap_or_else(|| "unknown".into()),
     }
 }
 
@@ -2521,10 +2530,9 @@ fn read_opencode_message_page(
         let value =
             serde_json::from_reader::<_, Value>(File::open(message).map_err(CcrError::IoError)?)
                 .unwrap_or(Value::Null);
-        window.degraded |= !value.is_object();
         owned::verify_owner(&value, "id", message)?;
         owned::verify_owner(&value, "sessionID", &source.physical_path)?;
-        let role = string_at(&value, &["role"]).unwrap_or_else(|| "unknown".into());
+        let role = opencode_role(&value, &mut window.degraded);
         let timestamp = number_at(&value, &["time", "created"]).and_then(parse_unix_timestamp);
         let mut body = MessageParts::default();
         for part_path in parts {
@@ -2565,7 +2573,12 @@ fn read_opencode_sqlite_message_window(
         .query_map([member], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
+                // 头损坏时仍按主键验证独立 part；可解码的 BLOB 也须检查归属与私有类型。
+                row.get_ref(1)?
+                    .as_bytes()
+                    .ok()
+                    .and_then(|data| serde_json::from_slice(data).ok())
+                    .unwrap_or(Value::Null),
                 row.get::<_, i64>(2)?,
             ))
         })
@@ -2580,18 +2593,13 @@ fn read_opencode_sqlite_message_window(
         if !window.wants_more() {
             break;
         }
-        let Ok((message_id, data, created)) = row else {
+        let Ok((message_id, value, created)) = row else {
             window.degraded = true;
             continue;
         };
-        let value = data
-            .as_deref()
-            .and_then(|data| serde_json::from_str(data).ok())
-            .unwrap_or(Value::Null);
-        window.degraded |= !value.is_object();
         owned::verify_id(&value, "sessionID", member)?;
         owned::verify_id(&value, "id", &message_id)?;
-        let role = string_at(&value, &["role"]).unwrap_or_else(|| "unknown".into());
+        let role = opencode_role(&value, &mut window.degraded);
         let mut body = MessageParts::default();
         let part_rows = part_stmt
             .query_map(params![member, message_id], |row| {
@@ -2664,7 +2672,7 @@ fn read_antigravity_message_page(
             Err(error) => failure = Some(error),
         }
         if failure.is_some()
-            && let Some(counts) = overflow
+            && let Some(counts) = overflow.as_deref_mut()
         {
             *counts = SummaryCounts {
                 database_failed: true,
@@ -2690,6 +2698,7 @@ fn read_antigravity_message_page(
     let history = source.root.join("history.jsonl");
     if owned::checked(&source.root, &history, false)? {
         let file = File::open(&history).map_err(CcrError::IoError)?;
+        let mut decoded = false;
         for line in BufReader::new(file).lines() {
             if !window.wants_more() {
                 break;
@@ -2711,6 +2720,7 @@ fn read_antigravity_message_page(
                     continue;
                 }
             };
+            decoded = true;
             if string_at(&value, &["conversationId"])
                 .or_else(|| string_at(&value, &["conversation_id"]))
                 .as_deref()
@@ -2723,6 +2733,12 @@ fn read_antigravity_message_page(
             {
                 break;
             }
+        }
+        // 详情仍可读笔记，但整份历史解码失败时不能据此重建活动摘要。
+        if overflow.is_some() && window.degraded && !decoded {
+            return Err(CcrError::ConfigError(
+                "antigravity history decoding failed".into(),
+            ));
         }
     }
     if window.wants_more() {
