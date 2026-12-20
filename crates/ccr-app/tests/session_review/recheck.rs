@@ -403,7 +403,11 @@ fn incomplete_codex_index_does_not_hide_a_valid_sibling_name() {
         write(
             tmp.path(),
             &format!(".codex/sessions/{id}.jsonl"),
-            &json!({"type":"session_meta","payload":{"id":id}}).to_string(),
+            &format!(
+                "{}\n{}",
+                json!({"type":"session_meta","payload":{"id":id}}),
+                json!({"role":"user","content":"request"})
+            ),
         );
     }
     write(
@@ -412,12 +416,20 @@ fn incomplete_codex_index_does_not_hide_a_valid_sibling_name() {
         "{\n{\"id\":\"b\",\"thread_name\":\"available\"}\n",
     );
     let report = refresh_archive_with_registry(&pool, &registry).unwrap();
-    assert_eq!((report.total.errors, report.total.upserted), (1, 1));
-    let row = list_sessions(&pool, Default::default())
-        .unwrap()
-        .items
-        .remove(0);
-    assert_eq!(row.title.as_deref(), Some("available"));
+    assert_eq!((report.total.errors, report.total.upserted), (1, 2));
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(rows.len(), 2);
+    let title = |id: &str| {
+        rows.iter()
+            .find(|row| row.session_id == id)
+            .unwrap()
+            .title
+            .as_deref()
+    };
+    assert_eq!(title("b"), Some("available"));
+    assert_eq!(title("a"), Some("request"));
+    let retry = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!((retry.total.errors, retry.total.parsed), (1, 0));
 }
 
 #[test]
@@ -445,7 +457,18 @@ fn unavailable_codex_names_do_not_replace_a_known_title_with_a_prompt() {
     assert_eq!(title(), "named");
     fs::remove_file(tmp.path().join(name)).unwrap();
     fs::create_dir(tmp.path().join(name)).unwrap();
-    assert_eq!(scan().total.errors, 1);
+    write(
+        tmp.path(),
+        ".codex/sessions/a.jsonl",
+        r#"{"type":"session_meta","payload":{"id":"a"}}
+{"role":"user","content":"prompt"}
+{"role":"assistant","content":"reply","timestamp":1735689600}"#,
+    );
+    let report = scan();
+    assert_eq!((report.total.errors, report.total.upserted), (1, 1));
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    assert_eq!(row.updated_at.timestamp(), 1735689600);
+    assert_eq!(row.indexed_counts(), Some((2, 0)));
     assert_eq!(title(), "named");
     fs::remove_dir(tmp.path().join(name)).unwrap();
     // 正在写入但未完成的行不是撤销命名。旧记录和已生效的名称都应保留。

@@ -510,30 +510,18 @@ impl Scan<'_> {
         let mut issues = BTreeSet::new();
         let sources = self.discover(agent, registry, &mut counters, &mut issues);
         // 只在本地、已有受控来源时读取一次命名索引。远程快照不增加任何输入。
-        let named = if self.scope.is_none()
-            && agent == AgentSessionAgentId::Codex
-            && let Some(first) = sources.first()
-        {
-            match registry.with_local_codex_names(first) {
-                Ok(named) => Some(named),
-                Err(_) => {
-                    counters.errors += 1;
-                    issues.insert(RefreshIssue::Fingerprint);
-                    // 索引不可读不等于用户清除了命名，不能用无命名的投影回写。
-                    self.coverage
-                        .roots
-                        .retain(|(platform, _), _| platform != agent.as_str());
-                    return Ok(ProviderRefresh {
-                        agent,
-                        counters,
-                        issues: issues.into_iter().collect(),
-                    });
-                }
-            }
-        } else {
-            None
-        };
-        let registry = named.as_ref().unwrap_or(registry);
+        let named = sources
+            .first()
+            .filter(|_| self.scope.is_none() && agent == AgentSessionAgentId::Codex)
+            .map(|first| registry.with_local_codex_names(first))
+            .transpose();
+        let plain = registry;
+        let registry = named
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .unwrap_or(plain);
+        let mut name_issue = false;
         let mut groups =
             HashMap::<(PathBuf, AgentSessionSourceKind), Vec<AgentSessionSourceRef>>::new();
         for source in sources {
@@ -556,30 +544,36 @@ impl Scan<'_> {
                 continue;
             };
             let state_key = ContainerKey::from(first);
-            if !self.stale_containers.contains(&(
-                agent.as_str().to_string(),
-                path.to_string_lossy().to_string(),
-            )) && members.iter().all(|source| {
-                self.baseline
-                    .archive_map
-                    .get(&MemberKey::from(source))
-                    .is_some_and(reusable_summary)
-            }) && self
-                .baseline
-                .state_map
-                .get(&state_key)
-                .is_some_and(|state| {
-                    state.source_stat_hash == container_hash && state.last_error_code.is_none()
+            if named.is_ok()
+                && !self.stale_containers.contains(&(
+                    agent.as_str().to_string(),
+                    path.to_string_lossy().to_string(),
+                ))
+                && members.iter().all(|source| {
+                    self.baseline
+                        .archive_map
+                        .get(&MemberKey::from(source))
+                        .is_some_and(reusable_summary)
                 })
+                && self
+                    .baseline
+                    .state_map
+                    .get(&state_key)
+                    .is_some_and(|state| {
+                        state.source_stat_hash == container_hash && state.last_error_code.is_none()
+                    })
             {
                 counters.unchanged += members.len() as u64;
                 continue;
             }
+            let pending = named.is_err() || registry.codex_name_pending(first);
+            name_issue |= pending;
+            let registry = if pending { plain } else { registry };
             let before = counters.clone();
             let entries = self.entries.len();
             let titles = self.titles.len();
             for source in &members {
-                self.member(source, registry, &mut counters, &mut issues)?;
+                self.member(source, registry, pending, &mut counters, &mut issues)?;
                 #[cfg(test)]
                 if kind == AgentSessionSourceKind::SqliteMember {
                     super::tests::scan_race::after_member();
@@ -602,8 +596,15 @@ impl Scan<'_> {
                 continue;
             }
             let group_error = counters.errors > before.errors;
-            self.states
-                .push(container_state(first, container_hash, group_error));
+            let mut state = container_state(first, container_hash, group_error || pending);
+            if pending && !group_error {
+                state.last_error_code = Some("codex_name_pending".into());
+            }
+            self.states.push(state);
+        }
+        if name_issue {
+            counters.errors += 1;
+            issues.insert(RefreshIssue::Fingerprint);
         }
         Ok(ProviderRefresh {
             agent,
@@ -616,6 +617,7 @@ impl Scan<'_> {
         &mut self,
         source: &AgentSessionSourceRef,
         registry: &AgentSessionProviderRegistry,
+        pending: bool,
         counters: &mut RefreshCounters,
         issues: &mut BTreeSet<RefreshIssue>,
     ) -> Result<(), String> {
@@ -633,8 +635,15 @@ impl Scan<'_> {
                 .state_map
                 .get(&ContainerKey::from(source))
                 .is_some_and(|state| state.last_error_code.is_some());
+        let resolved_name = source.agent == AgentSessionAgentId::Codex
+            && !pending
+            && self
+                .baseline
+                .state_map
+                .get(&ContainerKey::from(source))
+                .is_some_and(|s| s.last_error_code.as_deref() == Some("codex_name_pending"));
         let title_only = if existing
-            .filter(|row| !retry_database && reusable_summary(row))
+            .filter(|row| !retry_database && !resolved_name && reusable_summary(row))
             .and_then(|row| row.source_stat_hash.as_deref())
             .map(usage_repo::raw_session_fingerprint)
             == Some(fingerprint.as_str())
@@ -650,7 +659,7 @@ impl Scan<'_> {
             None
         };
         counters.parsed += 1;
-        let Ok(summary) = registry.parse_summary(source) else {
+        let Ok(mut summary) = registry.parse_summary(source) else {
             counters.errors += 1;
             issues.insert(RefreshIssue::Parse);
             return Ok(());
@@ -662,6 +671,15 @@ impl Scan<'_> {
             if existing.is_some() {
                 return Ok(());
             }
+        }
+        // 命名只是提示；保留已知标题，但不要冻结消息计数、时间或新会话。
+        if pending
+            && let Some(title) = existing
+                .and_then(|row| self.baseline.titles.get(&row.archive_id))
+                .and_then(Option::as_deref)
+                .and_then(session_title_line)
+        {
+            summary.title = Some(title.to_owned());
         }
         if let Some((id, legacy)) = title_only {
             let title = archive_title(id, summary.title.as_deref());

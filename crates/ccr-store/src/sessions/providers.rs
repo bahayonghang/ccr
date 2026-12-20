@@ -574,6 +574,11 @@ impl AgentSessionProviderRegistry {
     ) -> Result<Vec<AgentSessionSourceRef>> {
         let mut sources = Vec::new();
         for (variant, root) in roots {
+            if agent == AgentSessionAgentId::Codex
+                && !owned::checked(root.parent().ok_or_else(owned::invalid)?, &root, true)?
+            {
+                continue;
+            }
             // 只有确实不存在才是空来源；权限或类型错误不能触发缺失清算。
             match root.metadata() {
                 Ok(metadata) if metadata.is_dir() => {}
@@ -584,42 +589,14 @@ impl AgentSessionProviderRegistry {
             match agent {
                 AgentSessionAgentId::Claude
                 | AgentSessionAgentId::Pi
-                | AgentSessionAgentId::Omp => {
+                | AgentSessionAgentId::Omp
+                | AgentSessionAgentId::Codex
+                | AgentSessionAgentId::Kimi => {
                     for path in walk_regular_files(&root, MAX_DISCOVERY_DEPTH)? {
-                        if path.extension().and_then(|value| value.to_str()) == Some("jsonl") {
-                            sources.push(source(
-                                agent,
-                                &variant,
-                                &root,
-                                path,
-                                AgentSessionSourceKind::File,
-                            ));
-                        }
-                    }
-                }
-                AgentSessionAgentId::Codex => {
-                    for path in walk_regular_files(&root, MAX_DISCOVERY_DEPTH)? {
-                        if path.extension().and_then(|value| value.to_str()) == Some("jsonl") {
-                            sources.push(source(
-                                agent,
-                                &variant,
-                                &root,
-                                path,
-                                AgentSessionSourceKind::File,
-                            ));
-                        }
-                    }
-                }
-                AgentSessionAgentId::Kimi => {
-                    for path in walk_regular_files(&root, MAX_DISCOVERY_DEPTH)? {
-                        if path.file_name().and_then(|value| value.to_str()) == Some("wire.jsonl") {
-                            sources.push(source(
-                                agent,
-                                &variant,
-                                &root,
-                                path,
-                                AgentSessionSourceKind::File,
-                            ));
+                        let item =
+                            source(agent, &variant, &root, path, AgentSessionSourceKind::File);
+                        if scan_covers_source(&item) {
+                            sources.push(item);
                         }
                     }
                 }
@@ -751,6 +728,11 @@ impl AgentSessionProviderRegistry {
         let mut registry = self.clone();
         registry.codex_names = codex::Names::read(home)?.map(std::sync::Arc::new);
         Ok(registry)
+    }
+
+    /// Whether the optional local index cannot confirm a name for this rollout.
+    pub fn codex_name_pending(&self, source: &AgentSessionSourceRef) -> bool {
+        self.codex_title(source).is_err()
     }
 
     fn codex_title(&self, source: &AgentSessionSourceRef) -> Result<Option<&str>> {
@@ -1036,6 +1018,15 @@ impl AgentSessionProviderRegistry {
             return Err(CcrError::ConfigError(
                 "session source root is not provider-owned".into(),
             ));
+        }
+        if source.agent == AgentSessionAgentId::Codex
+            && !owned::checked(
+                source.root.parent().ok_or_else(owned::invalid)?,
+                &source.physical_path,
+                false,
+            )?
+        {
+            return Err(CcrError::ConfigError("session source is missing".into()));
         }
         if matches!(
             source.agent,
