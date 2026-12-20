@@ -129,17 +129,55 @@ fn reusable_summary(row: &AgentSessionArchiveSource) -> bool {
         })
 }
 
+// 成员身份和容器状态的第三项语义不同，不能混用。
+#[derive(PartialEq, Eq, Hash)]
+struct MemberKey(String, String, String);
+
+impl From<&AgentSessionSourceRef> for MemberKey {
+    fn from(source: &AgentSessionSourceRef) -> Self {
+        Self(
+            source.agent.as_str().into(),
+            source.physical_path.to_string_lossy().into_owned(),
+            source.member_id.clone().unwrap_or_default(),
+        )
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ContainerKey(String, String, String);
+
+impl From<&AgentSessionSourceRef> for ContainerKey {
+    fn from(source: &AgentSessionSourceRef) -> Self {
+        Self(
+            source.agent.as_str().into(),
+            source.physical_path.to_string_lossy().into_owned(),
+            source.kind.as_str().into(),
+        )
+    }
+}
+
+// 独立指纹域：没有归档成员不代表上次成功枚举为空。
+fn empty_fingerprint(hash: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(format!("empty-sqlite:{hash}")) {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 #[derive(Default)]
 struct Coverage {
     roots: HashMap<(String, String), PathBuf>,
-    seen: HashSet<(String, String, String)>,
+    seen: HashSet<MemberKey>,
 }
 
 impl Coverage {
     fn reconcile(
         &self,
         tx: &rusqlite::Transaction<'_>,
-        archives: &HashMap<(String, String, String), AgentSessionArchiveSource>,
+        archives: &HashMap<MemberKey, AgentSessionArchiveSource>,
     ) -> Result<usize, String> {
         let mut changed = 0;
         for (identity, row) in archives {
@@ -179,8 +217,8 @@ impl Coverage {
 
 #[derive(PartialEq)]
 struct Baseline {
-    state_map: HashMap<(String, String, String), AgentSessionSourceState>,
-    archive_map: HashMap<(String, String, String), AgentSessionArchiveSource>,
+    state_map: HashMap<ContainerKey, AgentSessionSourceState>,
+    archive_map: HashMap<MemberKey, AgentSessionArchiveSource>,
     titles: HashMap<String, Option<String>>,
     legacy_titles: HashMap<String, LegacyTitle>,
 }
@@ -192,11 +230,11 @@ impl Baseline {
         let archives = usage_repo::get_agent_session_refresh_rows(conn)
             .map_err(|_| "agent_session_archive_lookup_failed".to_owned())?;
         let legacy_titles = LegacyTitle::collect(&archives);
-        let state_map: HashMap<(String, String, String), AgentSessionSourceState> = source_states
+        let state_map = source_states
             .into_iter()
             .map(|state| {
                 (
-                    (
+                    ContainerKey(
                         state.platform.clone(),
                         state.source_path.clone(),
                         state.source_kind.clone(),
@@ -211,7 +249,7 @@ impl Baseline {
             .map(|(row, title)| {
                 titles.insert(row.archive_id.clone(), title);
                 (
-                    (
+                    MemberKey(
                         row.platform.clone(),
                         row.file_path.clone(),
                         row.source_member_id.clone(),
@@ -355,16 +393,30 @@ impl Scan<'_> {
         let mut skipped_members = Vec::<(String, String)>::new();
         for container in registry.shared_sqlite_containers(agent) {
             let path = container.physical_path.to_string_lossy().to_string();
-            let state_key = (
-                agent.as_str().to_string(),
-                path.clone(),
-                container.kind.as_str().to_string(),
-            );
+            let state_key = ContainerKey::from(&container);
             let Ok(container_hash) = registry.container_fingerprint(&container) else {
                 continue;
             };
             self.sqlite_versions
                 .insert(container.physical_path.clone(), container_hash.clone());
+            if self
+                .baseline
+                .state_map
+                .get(&state_key)
+                .is_some_and(|state| {
+                    state.last_error_code.is_none()
+                        && state.last_success_at.is_some()
+                        && state.source_stat_hash == empty_fingerprint(&container_hash)
+                })
+                && !self.baseline.archive_map.values().any(|row| {
+                    row.platform == agent.as_str()
+                        && row.file_path == path
+                        && row.source_state == UsageSourceState::Live
+                })
+            {
+                skipped_containers.insert(container.physical_path);
+                continue;
+            }
             if self
                 .stale_containers
                 .contains(&(agent.as_str().to_string(), path.clone()))
@@ -382,10 +434,10 @@ impl Scan<'_> {
                 .baseline
                 .archive_map
                 .keys()
-                .filter(|(platform, source_path, _)| {
+                .filter(|MemberKey(platform, source_path, _)| {
                     platform == agent.as_str() && source_path == &path
                 })
-                .map(|(_, source_path, member)| (source_path.clone(), member.clone()))
+                .map(|MemberKey(_, source_path, member)| (source_path.clone(), member.clone()))
                 .collect::<Vec<_>>();
             if archived_members.is_empty() {
                 continue;
@@ -412,9 +464,18 @@ impl Scan<'_> {
                     })
                 {
                     skipped_members.clear();
+                    issues.insert(RefreshIssue::Discovery);
                     counters.errors += 1;
                     issues.insert(RefreshIssue::Fingerprint);
                     continue;
+                }
+                if result.as_ref().is_ok_and(Vec::is_empty) {
+                    for db in current {
+                        if !skipped_containers.contains(&db.physical_path) {
+                            let hash = empty_fingerprint(&self.sqlite_versions[&db.physical_path]);
+                            self.states.push(container_state(&db, hash, false));
+                        }
+                    }
                 }
             }
             match result {
@@ -435,7 +496,7 @@ impl Scan<'_> {
         self.coverage.seen.extend(
             skipped_members
                 .into_iter()
-                .map(|(path, member)| (agent.as_str().into(), path, member)),
+                .map(|(path, member)| MemberKey(agent.as_str().into(), path, member)),
         );
         sources
     }
@@ -476,11 +537,7 @@ impl Scan<'_> {
         let mut groups =
             HashMap::<(PathBuf, AgentSessionSourceKind), Vec<AgentSessionSourceRef>>::new();
         for source in sources {
-            self.coverage.seen.insert((
-                agent.as_str().into(),
-                source.physical_path.to_string_lossy().to_string(),
-                source.member_id.clone().unwrap_or_default(),
-            ));
+            self.coverage.seen.insert(MemberKey::from(&source));
             groups
                 .entry((source.physical_path.clone(), source.kind))
                 .or_default()
@@ -498,22 +555,14 @@ impl Scan<'_> {
                 issues.insert(RefreshIssue::Fingerprint);
                 continue;
             };
-            let state_key = (
-                agent.as_str().to_string(),
-                path.to_string_lossy().to_string(),
-                kind.as_str().to_string(),
-            );
+            let state_key = ContainerKey::from(first);
             if !self.stale_containers.contains(&(
                 agent.as_str().to_string(),
                 path.to_string_lossy().to_string(),
             )) && members.iter().all(|source| {
                 self.baseline
                     .archive_map
-                    .get(&(
-                        agent.as_str().to_string(),
-                        source.physical_path.to_string_lossy().to_string(),
-                        source.member_id.clone().unwrap_or_default(),
-                    ))
+                    .get(&MemberKey::from(source))
                     .is_some_and(reusable_summary)
             }) && self
                 .baseline
@@ -531,6 +580,10 @@ impl Scan<'_> {
             let titles = self.titles.len();
             for source in &members {
                 self.member(source, registry, &mut counters, &mut issues)?;
+                #[cfg(test)]
+                if kind == AgentSessionSourceKind::SqliteMember {
+                    super::tests::scan_race::after_member();
+                }
             }
             // 解析跨多个只读连接。发生续写时仅丢弃该容器暂存的结果，也不清算旧成员。
             if kind == AgentSessionSourceKind::SqliteMember
@@ -542,27 +595,15 @@ impl Scan<'_> {
                     .roots
                     .remove(&(agent.as_str().into(), first.variant.clone()));
                 counters = before;
+                counters.discovered -= members.len() as u64;
+                issues.insert(RefreshIssue::Discovery);
                 counters.errors += 1;
                 issues.insert(RefreshIssue::Fingerprint);
                 continue;
             }
             let group_error = counters.errors > before.errors;
-            let metadata = path.metadata().ok();
-            self.states.push(AgentSessionSourceState {
-                platform: agent.as_str().to_string(),
-                source_path: path.to_string_lossy().to_string(),
-                source_kind: kind.as_str().to_string(),
-                source_size: metadata
-                    .as_ref()
-                    .and_then(|value| i64::try_from(value.len()).ok()),
-                source_mtime_ns: metadata
-                    .and_then(|value| value.modified().ok())
-                    .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
-                    .and_then(|value| i64::try_from(value.as_nanos()).ok()),
-                source_stat_hash: container_hash,
-                last_success_at: (!group_error).then(Utc::now),
-                last_error_code: group_error.then(|| "provider_parse_failed".to_string()),
-            });
+            self.states
+                .push(container_state(first, container_hash, group_error));
         }
         Ok(ProviderRefresh {
             agent,
@@ -584,21 +625,13 @@ impl Scan<'_> {
             issues.insert(RefreshIssue::Fingerprint);
             return Ok(());
         };
-        let existing = self.baseline.archive_map.get(&(
-            source.agent.as_str().to_string(),
-            source.physical_path.to_string_lossy().to_string(),
-            source.member_id.clone().unwrap_or_default(),
-        ));
+        let existing = self.baseline.archive_map.get(&MemberKey::from(source));
         let retry_database = source.agent == AgentSessionAgentId::Antigravity
             && source.kind == AgentSessionSourceKind::Bundle
             && self
                 .baseline
                 .state_map
-                .get(&(
-                    source.agent.as_str().into(),
-                    source.physical_path.to_string_lossy().into_owned(),
-                    source.kind.as_str().into(),
-                ))
+                .get(&ContainerKey::from(source))
                 .is_some_and(|state| state.last_error_code.is_some());
         let title_only = if existing
             .filter(|row| !retry_database && reusable_summary(row))
@@ -648,6 +681,30 @@ impl Scan<'_> {
         )?);
         counters.upserted += 1;
         Ok(())
+    }
+}
+
+fn container_state(
+    source: &AgentSessionSourceRef,
+    hash: String,
+    failed: bool,
+) -> AgentSessionSourceState {
+    let metadata = source.physical_path.metadata().ok();
+    let ContainerKey(platform, source_path, source_kind) = ContainerKey::from(source);
+    AgentSessionSourceState {
+        platform,
+        source_path,
+        source_kind,
+        source_size: metadata
+            .as_ref()
+            .and_then(|value| i64::try_from(value.len()).ok()),
+        source_mtime_ns: metadata
+            .and_then(|value| value.modified().ok())
+            .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+            .and_then(|value| i64::try_from(value.as_nanos()).ok()),
+        source_stat_hash: hash,
+        last_success_at: (!failed).then(Utc::now),
+        last_error_code: failed.then(|| "provider_parse_failed".to_string()),
     }
 }
 

@@ -5,6 +5,7 @@ use std::{cell::RefCell, fs};
 thread_local! {
     static PAUSE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     static AFTER_LIST: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static AFTER_MEMBER: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn before_commit() {
@@ -19,8 +20,54 @@ pub(crate) fn after_listing() {
     }
 }
 
+pub(crate) fn after_member() {
+    if let Some(action) = AFTER_MEMBER.take() {
+        action();
+    }
+}
+
+#[test]
+fn wal_commit_during_parse_counts_only_stable_sources() {
+    wal_commit_drops_members(&AFTER_MEMBER);
+}
+
 #[test]
 fn wal_commit_after_listing_never_certifies_obsolete_members() {
+    wal_commit_drops_members(&AFTER_LIST);
+}
+
+type ScanHook = std::thread::LocalKey<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+#[test]
+fn invalidated_only_listing_is_a_discovery_failure_not_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = pool(tmp.path());
+    let registry =
+        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
+    let dir = tmp.path().join(".local/share/opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("opencode.db")).unwrap();
+    db.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY);")
+        .unwrap();
+    AFTER_LIST.set(Some(Box::new(move || {
+        db.execute_batch("INSERT INTO session VALUES('s')").unwrap()
+    })));
+    let report = scan(&archive, &registry).unwrap();
+    let provider = report
+        .providers
+        .iter()
+        .find(|p| p.agent == AgentSessionAgentId::OpenCode)
+        .unwrap();
+    assert_eq!(provider.counters.discovered, 0);
+    assert!(provider.issues.contains(&refresh::RefreshIssue::Discovery));
+    assert!(
+        provider
+            .issues
+            .contains(&refresh::RefreshIssue::Fingerprint)
+    );
+}
+
+fn wal_commit_drops_members(hook: &'static ScanHook) {
     let tmp = tempfile::tempdir().unwrap();
     let archive = pool(tmp.path());
     let registry =
@@ -39,7 +86,7 @@ fn wal_commit_after_listing_never_certifies_obsolete_members() {
         .execute_batch("DELETE FROM session WHERE id='restored';")
         .unwrap();
     let concurrent = writer.clone();
-    AFTER_LIST.set(Some(Box::new(move || {
+    hook.set(Some(Box::new(move || {
         concurrent
             .execute_batch(
                 "INSERT INTO session VALUES('restored','restored','',1,3),('new','new','',1,3);",
@@ -50,6 +97,7 @@ fn wal_commit_after_listing_never_certifies_obsolete_members() {
     fs::create_dir_all(peer.parent().unwrap()).unwrap();
     fs::write(peer, r#"{"id":"peer"}"#).unwrap();
     let raced = refresh();
+    assert_eq!(raced.total.discovered, 1);
     assert_eq!(
         (raced.total.errors, raced.missing, raced.total.upserted),
         (1, 0, 1)
