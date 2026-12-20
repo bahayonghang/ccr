@@ -25,6 +25,58 @@ fn write(root: &Path, relative: &str, data: &str) {
 }
 
 #[test]
+fn codex_matches_index_by_explicit_session_meta_and_refreshes_only_the_rename() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let data = r#"{"type":"session_meta","payload":{"id":"thread-a","cwd":"/fixture/work"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":"question"}}"#;
+    write(tmp.path(), ".codex/sessions/rollout-a.jsonl", data);
+    write(
+        tmp.path(),
+        ".codex/archived_sessions/thread-a.jsonl",
+        &data.replace("thread-a", "thread-b"),
+    );
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    let find = |query: &str| {
+        list_sessions(
+            &pool,
+            SessionListRequest {
+                query: Some(query.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .items
+    };
+    let rename = |name: &str| {
+        write(
+            tmp.path(),
+            ".codex/session_index.jsonl",
+            &format!(
+                "{}\n{}\n{}",
+                json!({"id":"thread-a","thread_name":"old"}),
+                json!({"id":"thread-a","thread_name":name}),
+                json!({"id":"thread-b","name":"not a thread name"})
+            ),
+        )
+    };
+    rename("人工命名");
+    scan();
+    assert_eq!(find("人工命名").len(), 1);
+    assert_eq!(find("/fixture/work").len(), 2);
+    assert_eq!(find("question").len(), 1);
+    assert_eq!(scan().total.fingerprinted, 0);
+    rename("改名后");
+    assert_eq!(scan().total.parsed, 1);
+    assert_eq!(find("改名后").len(), 1);
+    assert_eq!(scan().total.fingerprinted, 0);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join(".codex/sessions/rollout-a.jsonl")).unwrap(),
+        data
+    );
+}
+
+#[test]
 fn codex_event_only_transcript_pages_without_counting_mirrors() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());

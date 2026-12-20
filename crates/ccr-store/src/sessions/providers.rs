@@ -318,6 +318,7 @@ pub struct AgentSessionProviderStatus {
 pub struct AgentSessionProviderRegistry {
     home: PathBuf,
     use_environment_overrides: bool,
+    codex_names: Option<std::sync::Arc<codex::Names>>,
 }
 
 impl AgentSessionProviderRegistry {
@@ -382,6 +383,7 @@ impl AgentSessionProviderRegistry {
         Self {
             home,
             use_environment_overrides: true,
+            codex_names: None,
         }
     }
 
@@ -712,9 +714,42 @@ impl AgentSessionProviderRegistry {
             .collect()
     }
 
+    /// Capture local Codex names once per refresh, never during snapshot discovery or rendering.
+    pub fn with_local_codex_names(&self, source: &AgentSessionSourceRef) -> Result<Self> {
+        if source.agent != AgentSessionAgentId::Codex
+            || !self
+                .roots(source.agent)
+                .iter()
+                .any(|(variant, root)| variant == &source.variant && root == &source.root)
+        {
+            return Err(owned::invalid());
+        }
+        let home = source
+            .root
+            .parent()
+            .filter(|home| home.is_absolute())
+            .ok_or_else(owned::invalid)?;
+        if !owned::checked(home, &source.root, true)? {
+            return Err(owned::invalid());
+        }
+        let mut registry = self.clone();
+        registry.codex_names = codex::Names::read(home)?.map(std::sync::Arc::new);
+        Ok(registry)
+    }
+
+    fn codex_title(&self, source: &AgentSessionSourceRef) -> Result<Option<&str>> {
+        match (&self.codex_names, source.agent) {
+            (Some(names), AgentSessionAgentId::Codex) => names.title(source),
+            _ => Ok(None),
+        }
+    }
+
     pub fn quick_fingerprint(&self, source: &AgentSessionSourceRef) -> Result<String> {
         self.validate_stored_source(source)?;
         let mut state = self.container_state(source)?;
+        if let Some(name) = self.codex_title(source)? {
+            state.push_str(name);
+        }
         if let Some(member) = &source.member_id {
             state.push_str(member);
             if source.agent == AgentSessionAgentId::OpenCode {
@@ -726,7 +761,12 @@ impl AgentSessionProviderRegistry {
 
     /// Fast container-level state used before any shared SQLite member query.
     pub fn container_fingerprint(&self, source: &AgentSessionSourceRef) -> Result<String> {
-        let state = self.container_state(source)?;
+        let mut state = self.container_state(source)?;
+        if source.agent == AgentSessionAgentId::Codex
+            && let Some(names) = &self.codex_names
+        {
+            state.push_str(&names.revision);
+        }
         Ok(blake3::hash(state.as_bytes()).to_hex().to_string())
     }
 
@@ -828,6 +868,7 @@ impl AgentSessionProviderRegistry {
         )
         .unwrap_or(u32::MAX);
         let (title, cwd) = summary_metadata(source, &messages.retained)?;
+        let title = self.codex_title(source)?.map(str::to_owned).or(title);
         let overflow = messages.overflow;
         let total = u32::try_from(messages.retained.len())
             .ok()
@@ -2591,6 +2632,13 @@ fn summary_metadata(
                     }
                 });
             let cwd = values.iter().find_map(|value| {
+                if source.agent == AgentSessionAgentId::Codex
+                    && value["type"] == "session_meta"
+                    && let Some(cwd) =
+                        string_at(value, &["payload", "cwd"]).filter(|cwd| !cwd.trim().is_empty())
+                {
+                    return Some(cwd);
+                }
                 string_at(value, &["cwd"]).or_else(|| string_at(value, &["session", "cwd"]))
             });
             Ok((title, cwd))

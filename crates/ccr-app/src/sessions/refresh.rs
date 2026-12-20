@@ -345,6 +345,23 @@ pub(super) fn refresh_in_scope(
                 }
             }
         }
+        // 只在本地、已有受控来源时读取一次命名索引。远程快照不增加任何输入。
+        let named = if scope.is_none()
+            && agent == AgentSessionAgentId::Codex
+            && let Some(first) = sources.first()
+        {
+            match registry.with_local_codex_names(first) {
+                Ok(named) => Some(named),
+                Err(_) => {
+                    counters.errors += 1;
+                    issues.insert(RefreshIssue::Fingerprint);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let registry = named.as_ref().unwrap_or(registry);
         counters.discovered = (sources.len() + skipped_members.len()) as u64;
         counters.unchanged = skipped_members.len() as u64;
         coverage.seen.extend(

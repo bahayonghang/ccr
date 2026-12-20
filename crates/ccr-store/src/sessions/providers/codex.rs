@@ -1,5 +1,104 @@
 //! Codex 会话投影；不把事件镜像当作独立的第二轮对话。
 use super::*;
+use std::collections::HashMap;
+
+pub(super) struct Names {
+    home: PathBuf,
+    by_id: std::sync::OnceLock<Option<HashMap<String, String>>>,
+    pub(super) revision: String,
+}
+
+impl std::fmt::Debug for Names {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Names").finish_non_exhaustive()
+    }
+}
+
+impl Names {
+    pub(super) fn read(home: &Path) -> Result<Option<Self>> {
+        let index = home.join("session_index.jsonl");
+        if !owned::checked(home, &index, false)? {
+            return Ok(None);
+        }
+        let mut revision = String::new();
+        append_stat(&mut revision, &index)?;
+        Ok(Some(Self {
+            home: home.to_owned(),
+            by_id: Default::default(),
+            revision,
+        }))
+    }
+
+    fn load(&self) -> Result<HashMap<String, String>> {
+        let index = self.home.join("session_index.jsonl");
+        if !owned::checked(&self.home, &index, false)? {
+            return Err(owned::invalid());
+        }
+        let mut by_id = HashMap::new();
+        let mut reader = BufReader::new(File::open(index).map_err(CcrError::IoError)?);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if reader
+                .by_ref()
+                .take(1024 * 1024)
+                .read_until(b'\n', &mut line)
+                .map_err(CcrError::IoError)?
+                == 0
+            {
+                break;
+            }
+            if line.len() == 1024 * 1024 {
+                return Err(owned::invalid());
+            }
+            let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            if let Some(id) = value["id"].as_str().filter(|id| valid_member_id(id))
+                && let Some(name) = value["thread_name"].as_str().and_then(titles::explicit)
+            {
+                by_id.insert(id.to_owned(), name);
+            }
+        }
+        Ok(by_id)
+    }
+
+    pub(super) fn title(&self, source: &AgentSessionSourceRef) -> Result<Option<&str>> {
+        if source.root.parent() != Some(self.home.as_path())
+            || !owned::checked(&self.home, &source.physical_path, false)?
+        {
+            return Err(owned::invalid());
+        }
+        // 只信任 rollout 首条 session_meta 的明确 ID，不从文件名、正文或其它事件猜测。
+        let file = File::open(&source.physical_path).map_err(CcrError::IoError)?;
+        for line in BufReader::new(file.take(1024 * 1024)).lines() {
+            let line = line.map_err(CcrError::IoError)?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(header) = serde_json::from_str::<Value>(&line) else {
+                return Ok(None);
+            };
+            if header["type"] != "session_meta" {
+                return Ok(None);
+            }
+            let Some(id) = header["payload"]["id"]
+                .as_str()
+                .filter(|id| valid_member_id(id))
+            else {
+                return Ok(None);
+            };
+            // 未变化容器不读索引正文；同轮需要比较的成员共享一次解析，包括失败结果。
+            let names = self
+                .by_id
+                .get_or_init(|| self.load().ok())
+                .as_ref()
+                .ok_or_else(owned::invalid)?;
+            return Ok(names.get(id).map(String::as_str));
+        }
+        Ok(None)
+    }
+}
 
 pub(super) fn transcript(value: &Value) -> bool {
     value["type"] != "event_msg"
