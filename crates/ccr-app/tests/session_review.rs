@@ -445,8 +445,16 @@ fn opencode_companion_ids_are_checked_before_every_read() {
             "other-member",
         ] {
             write(&storage, path, &json!({"id":id}).to_string());
-            assert!(registry.container_fingerprint(&source).is_err());
-            assert!(registry.quick_fingerprint(&source).is_err());
+            // 指纹只沿安全文件名读取属性；正文中的冲突标识在实际解码时拒绝。
+            assert!(registry.container_fingerprint(&source).is_ok());
+            assert!(registry.quick_fingerprint(&source).is_ok());
+            assert_eq!(
+                refresh_archive_with_registry(&pool, &registry)
+                    .unwrap()
+                    .total
+                    .errors,
+                1
+            );
             assert!(registry.parse_summary(&source).is_err());
             assert!(registry.read_message_page(&source, None, 10).is_err());
         }

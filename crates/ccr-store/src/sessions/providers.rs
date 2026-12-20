@@ -620,13 +620,14 @@ impl AgentSessionProviderRegistry {
                     }
                 }
                 AgentSessionAgentId::Grok => {
-                    for path in walk_regular_files(&root, 4)? {
-                        if path.file_name().and_then(|value| value.to_str()) == Some("summary.json")
-                            && path
-                                .parent()
-                                .and_then(Path::file_name)
-                                .and_then(|value| value.to_str())
-                                .is_some_and(valid_member_id)
+                    for path in owned::matching_files(&root, &root, 4, |p| {
+                        p.file_name().is_some_and(|name| name == "summary.json")
+                    })? {
+                        if path
+                            .parent()
+                            .and_then(Path::file_name)
+                            .and_then(|value| value.to_str())
+                            .is_some_and(valid_member_id)
                         {
                             sources.push(source(
                                 agent,
@@ -671,7 +672,9 @@ impl AgentSessionProviderRegistry {
                 }
                 AgentSessionAgentId::Antigravity => {
                     for source_dir in [root.join("conversations"), root.join("implicit")] {
-                        for path in walk_regular_files(&source_dir, 2)? {
+                        for path in owned::matching_files(&root, &source_dir, 2, |p| {
+                            matches!(p.extension().and_then(|v| v.to_str()), Some("db" | "pb"))
+                        })? {
                             let extension = path.extension().and_then(|value| value.to_str());
                             if matches!(extension, Some("db" | "pb")) {
                                 let kind = if extension == Some("db") {
@@ -791,8 +794,8 @@ impl AgentSessionProviderRegistry {
             && source.kind == AgentSessionSourceKind::Bundle
         {
             self.validate_stored_source(source)?;
-            state.push_str("bundle-v2;");
-            owned::bundle(source, |message, _, parts| {
+            state.push_str("bundle-v3;");
+            owned::bundle(source, |message, parts| {
                 append_stat(&mut state, message)?;
                 for part in parts {
                     append_stat(&mut state, part)?;
@@ -800,12 +803,13 @@ impl AgentSessionProviderRegistry {
                 Ok(true)
             })?;
         }
-        append_stat(&mut state, &source.physical_path)?;
-        for companion in self.companions(source) {
-            if companion.is_file() {
-                append_stat(&mut state, &companion)?;
-            }
+        if matches!(
+            source.agent,
+            AgentSessionAgentId::Grok | AgentSessionAgentId::Antigravity
+        ) {
+            self.validate_with_companions(source, Some(&mut state))?;
         }
+        append_stat(&mut state, &source.physical_path)?;
         Ok(state)
     }
 
@@ -1011,6 +1015,14 @@ impl AgentSessionProviderRegistry {
     }
 
     pub fn validate_stored_source(&self, source: &AgentSessionSourceRef) -> Result<()> {
+        self.validate_with_companions(source, None)
+    }
+
+    fn validate_with_companions(
+        &self,
+        source: &AgentSessionSourceRef,
+        state: Option<&mut String>,
+    ) -> Result<()> {
         if !self
             .roots(source.agent)
             .iter()
@@ -1019,6 +1031,15 @@ impl AgentSessionProviderRegistry {
             return Err(CcrError::ConfigError(
                 "session source root is not provider-owned".into(),
             ));
+        }
+        if matches!(
+            source.agent,
+            AgentSessionAgentId::Grok | AgentSessionAgentId::Antigravity
+        ) {
+            if !owned::checked(&source.root, &source.physical_path, false)? {
+                return Err(CcrError::ConfigError("session source is missing".into()));
+            }
+            self.check_companions(source, state)?;
         }
         let canonical_root = source
             .root
@@ -1134,8 +1155,12 @@ impl AgentSessionProviderRegistry {
         AgentSessionFidelity::Full
     }
 
-    fn companions(&self, source: &AgentSessionSourceRef) -> Vec<PathBuf> {
-        match source.agent {
+    fn check_companions(
+        &self,
+        source: &AgentSessionSourceRef,
+        mut state: Option<&mut String>,
+    ) -> Result<()> {
+        let paths = match source.agent {
             AgentSessionAgentId::Grok => [
                 "chat_history.jsonl",
                 "signals.json",
@@ -1145,9 +1170,30 @@ impl AgentSessionProviderRegistry {
             .into_iter()
             .map(|name| source.physical_path.with_file_name(name))
             .collect(),
-            AgentSessionAgentId::Antigravity => antigravity_companions(source),
+            AgentSessionAgentId::Antigravity => {
+                if source
+                    .physical_path
+                    .extension()
+                    .is_some_and(|ext| ext == "db")
+                {
+                    owned::sqlite_sidecars(
+                        &source.root,
+                        &source.physical_path,
+                        state.as_deref_mut().unwrap_or(&mut String::new()),
+                    )?;
+                }
+                antigravity_companions(source)?
+            }
             _ => Vec::new(),
+        };
+        for path in paths {
+            if owned::checked(&source.root, &path, false)?
+                && let Some(out) = state.as_deref_mut()
+            {
+                append_stat(out, &path)?;
+            }
         }
+        Ok(())
     }
 
     fn roots(&self, agent: AgentSessionAgentId) -> Vec<(String, PathBuf)> {
@@ -2122,13 +2168,24 @@ fn read_opencode_message_page(
         return Ok(window.finish());
     }
 
-    owned::bundle(source, |message, value, parts| {
-        let Some(value) = value else {
+    if !owned::checked(&source.root, &source.physical_path, false)? {
+        return Err(owned::invalid());
+    }
+    let session: Value =
+        serde_json::from_reader(File::open(&source.physical_path).map_err(CcrError::IoError)?)
+            .map_err(|_| owned::invalid())?;
+    owned::verify_owner(&session, "id", &source.physical_path)?;
+    owned::bundle(source, |message, parts| {
+        let Ok(value) =
+            serde_json::from_reader::<_, Value>(File::open(message).map_err(CcrError::IoError)?)
+        else {
             window.degraded = true;
             return Ok(true);
         };
-        let role = string_at(value, &["role"]).unwrap_or_else(|| "assistant".into());
-        let timestamp = number_at(value, &["time", "created"]).and_then(parse_unix_timestamp);
+        owned::verify_owner(&value, "id", message)?;
+        owned::verify_owner(&value, "sessionID", &source.physical_path)?;
+        let role = string_at(&value, &["role"]).unwrap_or_else(|| "assistant".into());
+        let timestamp = number_at(&value, &["time", "created"]).and_then(parse_unix_timestamp);
         let mut content = String::new();
         let mut clipped = false;
         let mut tool_name = None;
@@ -2663,20 +2720,18 @@ fn read_bounded_text_file(path: &Path) -> Result<(String, bool)> {
     Ok((text, exceeded || utf8_clipped))
 }
 
-fn antigravity_companions(source: &AgentSessionSourceRef) -> Vec<PathBuf> {
-    let id = source
-        .physical_path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
+fn antigravity_companions(source: &AgentSessionSourceRef) -> Result<Vec<PathBuf>> {
+    let id = owned::identifier(&source.physical_path)?;
     let mut paths = vec![
         source.physical_path.with_extension("trajectory.json"),
         source.root.join("history.jsonl"),
     ];
-    if let Ok(files) = walk_regular_files(&source.root.join("brain").join(id), 3) {
-        paths.extend(files);
-    }
-    paths
+    paths.extend(owned::regular_files(
+        &source.root,
+        &source.root.join("brain").join(id),
+        3,
+    )?);
+    Ok(paths)
 }
 
 fn antigravity_plaintext_fallback_exists(source: &AgentSessionSourceRef) -> bool {
@@ -2692,7 +2747,8 @@ fn antigravity_plaintext_fallback_exists(source: &AgentSessionSourceRef) -> bool
     {
         return true;
     }
-    walk_regular_files(&source.root.join("brain").join(id), 3).is_ok_and(|files| !files.is_empty())
+    owned::regular_files(&source.root, &source.root.join("brain").join(id), 3)
+        .is_ok_and(|files| !files.is_empty())
 }
 
 fn antigravity_process_key_available() -> bool {

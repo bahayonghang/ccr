@@ -40,19 +40,43 @@ pub(super) fn checked(root: &Path, path: &Path, directory: bool) -> Result<bool>
 }
 
 pub(super) fn files(root: &Path, dir: &Path, depth: usize) -> Result<Vec<PathBuf>> {
-    fn visit(root: &Path, dir: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<()> {
+    let mut files = regular_files(root, dir, depth)?;
+    files.retain(|path| path.extension().is_some_and(|ext| ext == "json"));
+    Ok(files)
+}
+
+pub(super) fn regular_files(root: &Path, dir: &Path, depth: usize) -> Result<Vec<PathBuf>> {
+    matching_files(root, dir, depth, |_| true)
+}
+
+pub(super) fn matching_files(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    include: fn(&Path) -> bool,
+) -> Result<Vec<PathBuf>> {
+    fn visit(
+        root: &Path,
+        dir: &Path,
+        depth: usize,
+        files: &mut Vec<PathBuf>,
+        include: fn(&Path) -> bool,
+    ) -> Result<()> {
         for entry in fs::read_dir(dir).map_err(CcrError::IoError)? {
             let entry = entry.map_err(CcrError::IoError)?;
             let path = entry.path();
             let directory = entry.file_type().map_err(CcrError::IoError)?.is_dir();
+            if !directory && !include(&path) {
+                continue;
+            }
             if !checked(root, &path, directory)? {
                 return Err(invalid());
             }
             if directory {
                 if depth > 0 {
-                    visit(root, &path, depth - 1, files)?;
+                    visit(root, &path, depth - 1, files, include)?;
                 }
-            } else if path.extension().is_some_and(|ext| ext == "json") {
+            } else {
                 files.push(path);
             }
         }
@@ -60,7 +84,7 @@ pub(super) fn files(root: &Path, dir: &Path, depth: usize) -> Result<Vec<PathBuf
     }
     let mut files = Vec::new();
     if checked(root, dir, true)? {
-        visit(root, dir, depth, &mut files)?;
+        visit(root, dir, depth, &mut files, include)?;
     }
     files.sort();
     Ok(files)
@@ -70,9 +94,14 @@ pub(super) fn sqlite(root: &Path, db: &Path, state: &mut String) -> Result<bool>
     if db != root.join("opencode.db") || !checked(root, db, false)? {
         return Ok(false);
     }
-    let wal = root.join("opencode.db-wal");
-    let shm = root.join("opencode.db-shm");
-    checked(root, &root.join("opencode.db-journal"), false)?;
+    sqlite_sidecars(root, db, state)?;
+    Ok(true)
+}
+
+pub(super) fn sqlite_sidecars(root: &Path, db: &Path, state: &mut String) -> Result<()> {
+    let wal = db.with_extension("db-wal");
+    let shm = db.with_extension("db-shm");
+    checked(root, &db.with_extension("db-journal"), false)?;
     let has_shm = checked(root, &shm, false)?;
     if checked(root, &wal, false)? {
         append_stat(state, &wal)?;
@@ -87,22 +116,20 @@ pub(super) fn sqlite(root: &Path, db: &Path, state: &mut String) -> Result<bool>
             state.push_str(blake3::hash(&header).to_hex().as_str());
         }
     }
-    Ok(true)
+    Ok(())
 }
 
-fn identifier(value: &Value, path: &Path) -> Result<String> {
-    let id = match value.get("id") {
-        Some(value) => value.as_str(),
-        None => path.file_stem().and_then(|stem| stem.to_str()),
-    }
-    .ok_or_else(invalid)?;
+pub(super) fn identifier(path: &Path) -> Result<&str> {
+    let id = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(invalid)?;
     let name = id
         .split('.')
         .next()
         .unwrap_or_default()
         .to_ascii_uppercase();
     if !valid_member_id(id)
-        || path.file_stem().and_then(|stem| stem.to_str()) != Some(id)
         || id.ends_with('.')
         || name.is_empty()
         || matches!(name.as_str(), "AUX" | "CON" | "NUL" | "PRN")
@@ -112,7 +139,7 @@ fn identifier(value: &Value, path: &Path) -> Result<String> {
     {
         return Err(invalid());
     }
-    Ok(id.to_owned())
+    Ok(id)
 }
 
 // 老格式可省略归属；显式归属必须对应已核验的会话或消息文件。
@@ -125,32 +152,21 @@ pub(super) fn verify_owner(value: &Value, field: &str, path: &Path) -> Result<()
     Ok(())
 }
 
-// 指纹只读消息头和伴随文件属性；摘要与详情沿用同一份成员选择规则。
+// 仅从已核验的文件名派生路径。正文中的标识只用于解码时核对，不决定读取范围。
 pub(super) fn bundle(
     source: &AgentSessionSourceRef,
-    mut visit: impl FnMut(&Path, Option<&Value>, &[PathBuf]) -> Result<bool>,
+    mut visit: impl FnMut(&Path, &[PathBuf]) -> Result<bool>,
 ) -> Result<()> {
     let root = &source.root;
     let path = &source.physical_path;
     if !checked(root, path, false)? || !path.starts_with(root.join("storage/session")) {
         return Err(invalid());
     }
-    let session: Value = serde_json::from_reader(File::open(path).map_err(CcrError::IoError)?)
-        .map_err(|_| invalid())?;
-    let id = identifier(&session, path)?;
-    for message in files(root, &root.join("storage/message").join(&id), 2)? {
-        let data =
-            serde_json::from_reader::<_, Value>(File::open(&message).map_err(CcrError::IoError)?)
-                .ok();
-        let parts = match &data {
-            Some(value) => {
-                verify_owner(value, "sessionID", path)?;
-                let mid = identifier(value, &message)?;
-                files(root, &root.join("storage/part").join(mid), 2)?
-            }
-            None => Vec::new(),
-        };
-        if !visit(&message, data.as_ref(), &parts)? {
+    let id = identifier(path)?;
+    for message in files(root, &root.join("storage/message").join(id), 2)? {
+        let mid = identifier(&message)?;
+        let parts = files(root, &root.join("storage/part").join(mid), 2)?;
+        if !visit(&message, &parts)? {
             break;
         }
     }
