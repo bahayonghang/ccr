@@ -153,8 +153,18 @@ impl SessionSnapshot {
         drop(connection);
         let registry = AgentSessionProviderRegistry::new(directory.path().to_path_buf())
             .without_environment_overrides();
-        let report = super::refresh::refresh_archive_with_registry(&pool, &registry)
+        // 环境类型和主机摘要来自现有缓存命名空间，不把临时目录或连接凭据当作成员身份。
+        let scope = super::refresh::SnapshotScope {
+            root: directory.path(),
+            namespace: host_cache
+                .strip_prefix(cache)
+                .map_err(|_| Error::InvalidPath)?
+                .to_string_lossy()
+                .replace('\\', "/"),
+        };
+        let report = super::refresh::refresh_in_scope(&pool, &registry, Some(scope))
             .map_err(|_| Error::Io)?;
+        io.check_authority()?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }

@@ -105,13 +105,14 @@ impl InsightsRequests {
     ) -> Result<Arc<sessions::remote::SessionSnapshot>, InsightsError> {
         let io = io.map_err(|_| InsightsError::Remote)?;
         io.check_authority().map_err(|_| InsightsError::Remote)?;
-        let mut cached = self.remote.lock().map_err(|_| InsightsError::Remote)?;
-        if !refresh
-            && let Some(snapshot) = cached.as_ref()
-            && snapshot.io().environment() == io.environment()
-            && snapshot.io().check_authority().is_ok()
-        {
-            return Ok(snapshot.clone());
+        // 捕获之间串行；已发布快照的锁不跨越网络、磁盘或旧快照的销毁。
+        let _capture = self
+            .remote_capture
+            .lock()
+            .map_err(|_| InsightsError::Remote)?;
+        io.check_authority().map_err(|_| InsightsError::Remote)?;
+        if !refresh && let Ok(snapshot) = self.admitted_snapshot(io.environment()) {
+            return Ok(snapshot);
         }
         // 新快照通过权限检查前保留可用旧快照，读取时仍须重验授权。
         let handle = tokio::runtime::Handle::try_current().map_err(|_| InsightsError::Remote)?;
@@ -130,7 +131,32 @@ impl InsightsRequests {
             return Err(InsightsError::Remote);
         }
         let snapshot = Arc::new(snapshot);
-        *cached = Some(snapshot.clone());
+        let previous = self
+            .remote
+            .lock()
+            .map_err(|_| InsightsError::Remote)?
+            .replace(snapshot.clone());
+        drop(previous);
+        Ok(snapshot)
+    }
+
+    pub(super) fn admitted_snapshot(
+        &self,
+        environment: &ccr_app::runtime::EnvironmentId,
+    ) -> Result<Arc<sessions::remote::SessionSnapshot>, InsightsError> {
+        let snapshot = self
+            .remote
+            .try_lock()
+            .map_err(|_| InsightsError::Remote)?
+            .clone()
+            .ok_or(InsightsError::Remote)?;
+        if snapshot.io().environment() != environment || self.environment() != *environment {
+            return Err(InsightsError::Remote);
+        }
+        snapshot
+            .io()
+            .check_authority()
+            .map_err(|_| InsightsError::Remote)?;
         Ok(snapshot)
     }
     pub(super) fn read_remote(
@@ -177,12 +203,21 @@ impl InsightsRequests {
             }
             return result;
         }
-        let snapshot = self.capture_remote(io, cancel, false)?;
-        self.read_remote_session(&snapshot, query)
+        let snapshot = self.capture_remote(io, cancel.clone(), false)?;
+        let result = self.read_remote_session(&snapshot, query)?;
+        snapshot
+            .io()
+            .check_authority()
+            .map_err(|_| InsightsError::Remote)?;
+        if cancel.is_cancelled() || self.environment() != *snapshot.io().environment() {
+            return Err(InsightsError::Remote);
+        }
+        Ok(result)
     }
 
     pub(crate) fn clear_remote_index(&mut self) {
         self.remote_index = Default::default();
+        self.remote_capture = Default::default();
         self.remote = Default::default();
     }
 
@@ -202,14 +237,10 @@ impl InsightsRequests {
         }
         let requests = self.clone();
         let environment = key.environment.clone();
+        let admitted = self.admitted_snapshot(&environment);
         self.services.executor.read(key, move |cancel, _| {
-            let snapshot = requests
-                .remote
-                .lock()
-                .map_err(|_| InsightsError::Remote)?
-                .clone()
-                .ok_or(InsightsError::Remote)?;
-            if snapshot.io().environment() != &environment || cancel.is_cancelled() {
+            let snapshot = admitted?;
+            if requests.environment() != environment || cancel.is_cancelled() {
                 return Err(InsightsError::Remote);
             }
             snapshot
@@ -259,6 +290,19 @@ impl InsightsRequests {
                 })
             }
             InsightsQuery::Detail { archive_id, before } => {
+                if let Some(platform) = self.services.platform_scope {
+                    let expected = match platform {
+                        ccr_app::runtime::Platform::Claude => "claude",
+                        ccr_app::runtime::Platform::Codex => "codex",
+                        _ => return Err(InsightsError::Unsupported),
+                    };
+                    let conn = snapshot.pool.get().map_err(|_| InsightsError::Archive)?;
+                    let row = ccr_db::database::repositories::usage_repo::get_agent_session_archive_source(&conn, &archive_id)
+                        .map_err(|_| InsightsError::Archive)?.ok_or(InsightsError::Unsupported)?;
+                    if row.platform != expected {
+                        return Err(InsightsError::Unsupported);
+                    }
+                }
                 let (source, _) = sessions::resolve_source_with_registry(
                     &snapshot.pool,
                     &snapshot.registry,

@@ -391,6 +391,7 @@ pub struct InsightsRequests {
     paths: Option<InsightsPaths>,
     archive: Arc<Mutex<Option<DbPool>>>,
     remote_index: Arc<index::Owner>,
+    remote_capture: Arc<Mutex<()>>,
     session_operations: Arc<session_operations::Owner>,
     remote: Arc<Mutex<Option<Arc<sessions::remote::SessionSnapshot>>>>,
 }
@@ -418,6 +419,7 @@ impl InsightsRequests {
             paths: services.insights_paths(),
             archive: Default::default(),
             remote_index: Default::default(),
+            remote_capture: Default::default(),
             session_operations: Default::default(),
             remote: Default::default(),
         }
@@ -753,6 +755,15 @@ impl InsightsRequests {
     ) -> Result<TaskSubscription<Arc<InsightsSnapshot>, InsightsError>, AdmissionError> {
         let requests = self.clone();
         let local = EnvironmentPolicy::LocalOnly.admit(&key.environment).is_ok();
+        if matches!(key.environment, ccr_app::runtime::EnvironmentId::Ssh(_))
+            && matches!(
+                query,
+                InsightsQuery::Sessions(_) | InsightsQuery::Detail { .. }
+            )
+            && self.remote.try_lock().is_ok_and(|cached| cached.is_some())
+        {
+            return self.load_for_view(key, query);
+        }
         let remote = (!local).then(|| requests.services.remote_configuration_io(&key.environment));
         self.services.executor.read(key, move |cancel, _| {
             if !local {

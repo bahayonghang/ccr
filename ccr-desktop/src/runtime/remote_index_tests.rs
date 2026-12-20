@@ -72,6 +72,106 @@ async fn connected_session_entry_requires_explicit_capture_and_reuses_only_curre
 }
 
 #[tokio::test]
+async fn session_read_during_capture_binds_the_snapshot_at_admission() {
+    let f = Fixture::new().await;
+    let requests = InsightsRequests::new(&f.services);
+    let data = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"fixture"}}"#;
+    f.set(".codex/sessions/rollout-a.jsonl", data);
+    let refresh = |id| requests.refresh_archive(f.key(id)).unwrap().unwrap();
+    assert!(matches!(
+        super::done(refresh(1)).await.as_ref(),
+        Completion::Success(_)
+    ));
+    f.set(".codex/sessions/rollout-b.jsonl", data);
+    let calls = f.transport.io_started();
+    f.transport.delay_io(Duration::from_millis(300));
+    let replacing = refresh(2);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.transport.io_started() == calls {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let list = |id| {
+        requests
+            .load_for_view(f.key(id), InsightsQuery::Sessions(Default::default()))
+            .unwrap()
+    };
+    let during = list(3);
+    f.transport.delay_io(Duration::ZERO);
+    let count = |snapshot: &InsightsSnapshot| match snapshot {
+        InsightsSnapshot::Sessions { page, .. } => page.items.len(),
+        _ => panic!("wrong snapshot"),
+    };
+    assert!(
+        matches!(super::done(during).await.as_ref(), Completion::Success(value) if count(value) == 1)
+    );
+    assert!(matches!(
+        super::done(replacing).await.as_ref(),
+        Completion::Success(_)
+    ));
+    assert!(
+        matches!(super::done(list(4)).await.as_ref(), Completion::Success(value) if count(value) == 2)
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn remote_refresh_preserves_archive_identity_and_checks_scope_before_source() {
+    use crate::runtime::insights::InsightsError;
+    let f = Fixture::new().await;
+    let requests = InsightsRequests::new(&f.services);
+    let relative = ".codex/sessions/rollout-a.jsonl";
+    f.set(relative, r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"fixture"}}"#);
+    let mut ids = Vec::new();
+    for id in [1, 3] {
+        let refresh = requests.refresh_archive(f.key(id)).unwrap().unwrap();
+        assert!(matches!(
+            super::done(refresh).await.as_ref(),
+            Completion::Success(_)
+        ));
+        let list = requests
+            .load_for_view(f.key(id + 1), InsightsQuery::Sessions(Default::default()))
+            .unwrap();
+        let value = super::done(list).await;
+        let Completion::Success(snapshot) = value.as_ref() else {
+            panic!("list failed")
+        };
+        let InsightsSnapshot::Sessions { page, .. } = snapshot.as_ref() else {
+            panic!("wrong snapshot")
+        };
+        ids.push(page.items[0].archive_id.clone());
+    }
+    assert_eq!(ids[0], ids[1]);
+    let detail = || InsightsQuery::Detail {
+        archive_id: ids[0].clone(),
+        before: None,
+    };
+    let read = requests.load_for_view(f.key(5), detail()).unwrap();
+    assert!(matches!(
+        super::done(read).await.as_ref(),
+        Completion::Success(_)
+    ));
+    let host = std::fs::read_dir(f.root.path().join("session-cache-v1/ssh"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    for dir in std::fs::read_dir(host).unwrap() {
+        std::fs::write(dir.unwrap().path().join(relative), "invalid").unwrap();
+    }
+    let scoped = requests.scoped(Some(Platform::Claude));
+    let read = scoped.load_for_view(f.key(6), detail()).unwrap();
+    assert!(matches!(
+        super::done(read).await.as_ref(),
+        Completion::Failed(InsightsError::Unsupported)
+    ));
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn detached_snapshot_read_after_reconnect_cannot_recapture() {
     let f = Fixture::new().await;
     let requests = InsightsRequests::new(&f.services);

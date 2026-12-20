@@ -236,6 +236,35 @@ pub fn refresh_archive_with_registry(
     pool: &DbPool,
     registry: &AgentSessionProviderRegistry,
 ) -> Result<RefreshReport, String> {
+    refresh_in_scope(pool, registry, None)
+}
+
+pub(super) struct SnapshotScope<'a> {
+    pub root: &'a std::path::Path,
+    pub namespace: String,
+}
+
+impl SnapshotScope<'_> {
+    fn archive_id(&self, source: &AgentSessionSourceRef) -> Result<String, String> {
+        let relative = source
+            .physical_path
+            .strip_prefix(self.root)
+            .ok()
+            .and_then(|path| path.to_str())
+            .ok_or("agent_session_invalid_snapshot")?;
+        Ok(usage_repo::agent_session_archive_id(
+            &format!("snapshot:{}:{}", source.agent.as_str(), self.namespace),
+            &relative.replace('\\', "/"),
+            source.member_id.as_deref().unwrap_or_default(),
+        ))
+    }
+}
+
+pub(super) fn refresh_in_scope(
+    pool: &DbPool,
+    registry: &AgentSessionProviderRegistry,
+    scope: Option<SnapshotScope<'_>>,
+) -> Result<RefreshReport, String> {
     let mut conn = pool
         .get()
         .map_err(|error| format!("agent_session_db_unavailable:{error}"))?;
@@ -418,6 +447,7 @@ pub fn refresh_archive_with_registry(
                             summary,
                             fingerprint,
                             archive_map.get(&identity),
+                            scope.as_ref(),
                         )?);
                         counters.upserted += 1;
                     }
@@ -483,16 +513,17 @@ fn summary_to_archive(
     summary: ccr_store::sessions::AgentSessionSummary,
     fingerprint: String,
     existing: Option<&AgentSessionArchiveSource>,
+    scope: Option<&SnapshotScope<'_>>,
 ) -> Result<UsageSessionArchiveEntry, String> {
-    let archive_id = existing
-        .map(|row| row.archive_id.clone())
-        .unwrap_or_else(|| {
-            usage_repo::agent_session_archive_id(
-                summary.agent.as_str(),
-                &summary.source.physical_path.to_string_lossy(),
-                summary.source.member_id.as_deref().unwrap_or_default(),
-            )
-        });
+    let archive_id = match (existing, scope) {
+        (Some(row), _) => row.archive_id.clone(),
+        (None, Some(scope)) => scope.archive_id(&summary.source)?,
+        (None, None) => usage_repo::agent_session_archive_id(
+            summary.agent.as_str(),
+            &summary.source.physical_path.to_string_lossy(),
+            summary.source.member_id.as_deref().unwrap_or_default(),
+        ),
+    };
     let metadata = summary.source.physical_path.metadata().ok();
     let mut stat_hash = fingerprint.clone();
     for revision in required_revisions(summary.agent) {

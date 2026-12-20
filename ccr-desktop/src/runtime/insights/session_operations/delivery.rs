@@ -168,7 +168,7 @@ impl InsightsRequests {
         let remote = if matches!(key.environment, ccr_app::runtime::EnvironmentId::Ssh(_)) {
             let snapshot = self
                 .remote
-                .lock()
+                .try_lock()
                 .map_err(|_| Failure::Storage)?
                 .clone()
                 .ok_or(Failure::LocalOnly)?;

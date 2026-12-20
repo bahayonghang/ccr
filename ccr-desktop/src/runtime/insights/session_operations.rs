@@ -132,12 +132,14 @@ impl InsightsRequests {
     ) -> Result<TaskSubscription<Arc<CodexSessionExport>, Failure>, AdmissionError> {
         let requests = self.clone();
         let local = EnvironmentPolicy::LocalOnly.admit(&key.environment).is_ok();
-        let remote = (!local).then(|| self.services.remote_configuration_io(&key.environment));
+        let remote = (!local).then(|| self.admitted_snapshot(&key.environment));
         self.services.executor.read(key, move |cancel, _| {
-            if !local {
-                let snapshot = requests
-                    .capture_remote(remote.ok_or(Failure::Source)?, cancel, false)
-                    .map_err(|_| Failure::Source)?;
+            if let Some(admitted) = remote {
+                let snapshot = admitted.map_err(|_| Failure::Source)?;
+                snapshot
+                    .io()
+                    .check_authority()
+                    .map_err(|_| Failure::Conflict)?;
                 let (source, _) = sessions::resolve_source_with_registry(
                     &snapshot.pool,
                     &snapshot.registry,
@@ -153,10 +155,17 @@ impl InsightsRequests {
                 {
                     return Err(Failure::Unsupported);
                 }
-                return CodexSessionService::new(snapshot.root().join(".codex"))
+                let export = CodexSessionService::new(snapshot.root().join(".codex"))
                     .export_session_markdown(&source.physical_path, None)
-                    .map(Arc::new)
-                    .map_err(|_| Failure::Source);
+                    .map_err(|_| Failure::Source)?;
+                snapshot
+                    .io()
+                    .check_authority()
+                    .map_err(|_| Failure::Conflict)?;
+                if cancel.is_cancelled() || requests.environment() != *snapshot.io().environment() {
+                    return Err(Failure::Conflict);
+                }
+                return Ok(Arc::new(export));
             }
             let prepared = requests.prepare_session(&archive_id)?;
             CodexSessionService::new(prepared.codex_home.clone())
