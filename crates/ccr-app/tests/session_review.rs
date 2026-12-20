@@ -25,6 +25,48 @@ fn write(root: &Path, relative: &str, data: &str) {
 }
 
 #[test]
+fn kimi_result_bodies_errors_and_nested_activity_survive_both_wire_formats() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        ".kimi-code/sessions/project/session/agents/main/wire.jsonl",
+        r#"{"message":{"type":"TurnBegin","timestamp":1735689600.25,"payload":{"user_input":"question"}}}
+{"message":{"type":"ToolResult","payload":{"timestamp":1735689601,"return_value":{"is_error":true,"output":[{"type":"text","text":"  failed\n"},{"type":"think","text":"hidden"}],"display":"hidden"}}}}
+{"type":"context.append_loop_event","event":{"type":"tool.result","timestamp":"2025-01-01T00:00:02Z","result":{"output":"  output\n","is_error":false}}}
+{"type":"context.append_loop_event","event":{"type":"tool.result","timestamp":1735689603000,"is_error":true}}
+{"message":{"type":"ContentPart","payload":{"type":"think","think":"hidden"}}}"#,
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = list_sessions(&pool, Default::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let page = get_detail_with_registry(&pool, &registry, &row.archive_id, None, None)
+        .unwrap()
+        .page;
+    assert_eq!(row.updated_at.timestamp(), 1735689603);
+    assert_eq!(row.indexed_counts(), Some((4, 3)));
+    for (index, (text, error)) in [
+        ("question", None),
+        ("  failed\n", Some(true)),
+        ("  output\n", Some(false)),
+        ("", Some(true)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let message = &page.messages[index];
+        assert_eq!(message.content, text);
+        assert_eq!(message.tool_error, error);
+        assert_eq!(
+            message.timestamp.unwrap().timestamp(),
+            1735689600 + index as i64
+        );
+    }
+}
+
+#[test]
 fn codex_matches_index_by_explicit_session_meta_and_refreshes_only_the_rename() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());

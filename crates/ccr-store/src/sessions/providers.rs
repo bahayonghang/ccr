@@ -1756,33 +1756,25 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
 }
 
 fn codex_tool_output(value: &Value, payload: &Value) -> Option<AgentSessionMessage> {
-    let tool_error = error_flag(payload);
-    let (content, clipped) = match payload.get("output") {
-        Some(Value::String(text)) => clip_utf8(text, MAX_MESSAGE_BYTES),
+    let joined;
+    let output = match payload.get("output") {
+        Some(Value::String(text)) => text.as_str(),
         Some(Value::Array(items)) => {
-            let text = join_text(items, |item| match item.get("type")?.as_str()? {
+            joined = join_text(items, |item| match item.get("type")?.as_str()? {
                 "input_text" | "output_text" | "text" => text_part(item),
                 _ => None,
             })
             .unwrap_or_default();
-            clip_utf8(&text, MAX_MESSAGE_BYTES)
+            &joined
         }
-        _ => (String::new(), false),
+        _ => "",
     };
-    // 明确报错本身就值得展示；无输出时保留空正文，不用工具名填充。
-    if content.is_empty() && tool_error != Some(true) {
-        return None;
-    }
-    Some(AgentSessionMessage {
-        key: String::new(),
-        ordinal: 0,
-        role: "tool".into(),
-        timestamp: message_timestamp(value, payload),
-        content,
-        tool_name: string_at(payload, &["name"]),
-        tool_error,
-        clipped,
-    })
+    tool_result_message(
+        output,
+        string_at(payload, &["name"]),
+        error_flag(payload),
+        message_timestamp(value, payload),
+    )
 }
 
 // 保留事件时间优先级；缺失或无效时再读 Pi/OMP 消息和 Codex 载荷。
@@ -1793,6 +1785,7 @@ fn message_timestamp(value: &Value, nested: &Value) -> Option<DateTime<Utc>> {
         .filter_map(|record| record.get("timestamp"))
         .find_map(|time| match time {
             Value::String(text) => parse_timestamp(text),
+            Value::Number(n) if n.is_f64() => parse_fractional_timestamp(n.as_f64()?),
             _ => time.as_i64().and_then(parse_unix_timestamp),
         })
         .or_else(|| number_at(value, &["time", "created"]).and_then(parse_unix_timestamp))
@@ -1902,9 +1895,14 @@ fn read_kimi_messages(path: &Path) -> Result<Vec<AgentSessionMessage>> {
 fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
     let record_type = string_at(value, &["type"]).unwrap_or_default();
     let nested_type = string_at(value, &["message", "type"]).unwrap_or_default();
-    let timestamp = string_at(value, &["timestamp"])
-        .and_then(|value| parse_timestamp(&value))
-        .or_else(|| number_at(value, &["timestamp"]).and_then(parse_unix_timestamp));
+    let nested = if record_type == "context.append_loop_event" {
+        &value["event"]
+    } else {
+        &value["message"]
+    };
+    let timestamp = message_timestamp(value, nested)
+        .or_else(|| message_timestamp(nested, &nested["payload"]))
+        .or_else(|| message_timestamp(&nested["part"], &nested["result"]));
     match record_type.as_str() {
         "turn.prompt" | "turn.steer" => value
             .get("input")
@@ -1936,7 +1934,7 @@ fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
                     timestamp,
                 )
             }
-            "ToolResult" => display_message("tool", "Tool result".into(), None, timestamp),
+            "ToolResult" => kimi_result(&value["message"]["payload"], timestamp),
             _ => normalize_message(value, AgentSessionAgentId::Kimi),
         },
     }
@@ -1961,15 +1959,55 @@ fn parse_kimi_loop_event(
                 timestamp,
             )
         }
-        Some("tool.result") => display_message("tool", "Tool result".into(), None, timestamp),
+        Some("tool.result") => kimi_result(event, timestamp),
         _ => None,
     }
+}
+
+fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<AgentSessionMessage> {
+    // 新旧格式的结果可能再包一层 return_value；只取返回字段，绝不读取调用参数或显示元数据。
+    let result = record.get("result").unwrap_or(record);
+    let returned = result.get("return_value").unwrap_or(result);
+    let tool_error = [record, result, returned]
+        .into_iter()
+        .filter_map(result_error)
+        .max();
+    let output = returned
+        .get("output")
+        .or_else(|| returned.get("content"))
+        .or_else(|| (returned.is_string() || returned.is_array()).then_some(returned))
+        .and_then(result_text)
+        .unwrap_or_default();
+    let name = string_at(record, &["tool_name"]).or_else(|| string_at(record, &["name"]));
+    let timestamp = timestamp.or_else(|| message_timestamp(result, returned));
+    tool_result_message(&output, name, tool_error, timestamp)
+}
+
+fn tool_result_message(
+    output: &str,
+    tool_name: Option<String>,
+    tool_error: Option<bool>,
+    timestamp: Option<DateTime<Utc>>,
+) -> Option<AgentSessionMessage> {
+    if output.is_empty() && tool_error != Some(true) {
+        return None;
+    }
+    let (content, clipped) = clip_utf8(output, MAX_MESSAGE_BYTES);
+    Some(AgentSessionMessage {
+        key: String::new(),
+        ordinal: 0,
+        role: "tool".into(),
+        timestamp,
+        content,
+        tool_name,
+        tool_error,
+        clipped,
+    })
 }
 
 fn kimi_content_part(value: &Value) -> Option<String> {
     match string_at(value, &["type"]).as_deref() {
         Some("text") => string_at(value, &["text"]),
-        Some("think") => string_at(value, &["think"]).or_else(|| string_at(value, &["text"])),
         _ => None,
     }
 }
@@ -2675,6 +2713,15 @@ fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
         .map(|value| value.with_timezone(&Utc))
         .filter(archive_clock)
         .or_else(|| value.parse::<i64>().ok().and_then(parse_unix_timestamp))
+}
+
+fn parse_fractional_timestamp(value: f64) -> Option<DateTime<Utc>> {
+    let scale = if value.abs() > 10_000_000_000.0 {
+        1_000.0
+    } else {
+        1_000_000.0
+    };
+    DateTime::from_timestamp_micros((value * scale).round() as i64).filter(archive_clock)
 }
 
 fn parse_unix_timestamp(value: i64) -> Option<DateTime<Utc>> {
