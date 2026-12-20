@@ -188,20 +188,9 @@ impl InsightsRequests {
         }
         self.start_session_work(key, move || {
             if let Some(snapshot) = remote {
-                let (source, _) = sessions::resolve_source_with_registry(
-                    &snapshot.pool,
-                    &snapshot.registry,
-                    &archive_id,
-                )
-                .map_err(|_| Failure::Source)?;
-                if source.agent != AgentSessionAgentId::Codex || source.variant != "codex-live" {
-                    return Err(Failure::Unsupported);
-                }
-                snapshot
-                    .verify_source(&source.physical_path)
-                    .map_err(|_| Failure::Conflict)?;
+                let source = requests.remote_export_source(&snapshot, &archive_id)?;
                 let expected = CodexSessionService::new(snapshot.root().join(".codex"))
-                    .export_session_markdown(&source.physical_path, None)
+                    .export_session_markdown(&source, None)
                     .map_err(|_| Failure::Source)?;
                 if expected.session_id != export.session_id
                     || expected.file_name != export.file_name

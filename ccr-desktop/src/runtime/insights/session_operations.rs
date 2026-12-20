@@ -125,6 +125,52 @@ impl InsightsRequests {
             requests.prepare_session(&archive_id)
         })
     }
+    fn remote_export_source(
+        &self,
+        snapshot: &sessions::remote::SessionSnapshot,
+        archive_id: &str,
+    ) -> Result<PathBuf, Failure> {
+        if !self.codex_actions_allowed() {
+            return Err(Failure::Unsupported);
+        }
+        if self.environment() != *snapshot.io().environment()
+            || snapshot.io().check_authority().is_err()
+        {
+            return Err(Failure::Conflict);
+        }
+        if archive_id.is_empty() || archive_id.len() > 128 {
+            return Err(Failure::Source);
+        }
+        // 先只查私有归档元数据。恢复其它提供方的来源也可能打开数据库或伴随文件。
+        let row = {
+            let conn = snapshot.pool.get().map_err(|_| Failure::Source)?;
+            database::repositories::usage_repo::get_agent_session_archive_source(&conn, archive_id)
+                .map_err(|_| Failure::Source)?
+                .ok_or(Failure::Source)?
+        };
+        if row.platform != "codex"
+            || row.source_variant != "codex-live"
+            || row.source_kind != AgentSessionSourceKind::File.as_str()
+            || !row.source_member_id.is_empty()
+        {
+            return Err(Failure::Unsupported);
+        }
+        sessions::parse_fidelity(&row.source_fidelity).map_err(|_| Failure::Source)?;
+        let source = snapshot
+            .registry
+            .restore_source(
+                AgentSessionAgentId::Codex,
+                &row.source_variant,
+                row.file_path.into(),
+                AgentSessionSourceKind::File,
+                None,
+            )
+            .map_err(|_| Failure::Source)?;
+        snapshot
+            .verify_source(&source.physical_path)
+            .map_err(|_| Failure::Conflict)?;
+        Ok(source.physical_path)
+    }
     pub fn export_session(
         &self,
         key: RequestKey,
@@ -136,27 +182,12 @@ impl InsightsRequests {
         self.services.executor.read(key, move |cancel, _| {
             if let Some(admitted) = remote {
                 let snapshot = admitted.map_err(|_| Failure::Source)?;
-                snapshot
-                    .io()
-                    .check_authority()
-                    .map_err(|_| Failure::Conflict)?;
-                let (source, _) = sessions::resolve_source_with_registry(
-                    &snapshot.pool,
-                    &snapshot.registry,
-                    &archive_id,
-                )
-                .map_err(|_| Failure::Source)?;
-                snapshot
-                    .verify_source(&source.physical_path)
-                    .map_err(|_| Failure::Conflict)?;
-                if !requests.codex_actions_allowed()
-                    || source.agent != AgentSessionAgentId::Codex
-                    || source.variant != "codex-live"
-                {
-                    return Err(Failure::Unsupported);
+                if cancel.is_cancelled() {
+                    return Err(Failure::Conflict);
                 }
+                let source = requests.remote_export_source(&snapshot, &archive_id)?;
                 let export = CodexSessionService::new(snapshot.root().join(".codex"))
-                    .export_session_markdown(&source.physical_path, None)
+                    .export_session_markdown(&source, None)
                     .map_err(|_| Failure::Source)?;
                 snapshot
                     .io()

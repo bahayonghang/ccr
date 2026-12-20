@@ -172,6 +172,93 @@ async fn remote_refresh_preserves_archive_identity_and_checks_scope_before_sourc
 }
 
 #[tokio::test]
+async fn ssh_export_rejects_wrong_scope_and_variant_before_reading_a_damaged_snapshot() {
+    use crate::runtime::insights::session_operations::Failure;
+    let f = Fixture::new().await;
+    let requests = InsightsRequests::new(&f.services);
+    let live = ".codex/sessions/live.jsonl";
+    let archived = ".codex/archived_sessions/old.jsonl";
+    for name in [live, archived] {
+        f.set(name, r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"fixture"}}"#);
+    }
+    let task = requests.refresh_archive(f.key(1)).unwrap().unwrap();
+    assert!(matches!(
+        super::done(task).await.as_ref(),
+        Completion::Success(_)
+    ));
+    let list = requests
+        .load_for_view(f.key(2), InsightsQuery::Sessions(Default::default()))
+        .unwrap();
+    let value = super::done(list).await;
+    let Completion::Success(snapshot) = value.as_ref() else {
+        panic!("list failed")
+    };
+    let InsightsSnapshot::Sessions { page, .. } = snapshot.as_ref() else {
+        panic!("wrong snapshot")
+    };
+    assert_eq!(page.items.len(), 2);
+    let host = std::fs::read_dir(f.root.path().join("session-cache-v1/ssh"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    for dir in std::fs::read_dir(host).unwrap() {
+        let dir = dir.unwrap().path();
+        std::fs::write(dir.join(live), "changed").unwrap();
+        std::fs::remove_file(dir.join(archived)).unwrap();
+    }
+    let before = f.transport.batches().len();
+    let claude = requests.clone().scoped(Some(Platform::Claude));
+    for row in &page.items {
+        let owner = if row.source_variant == "codex-live" {
+            let allowed = requests
+                .export_session(f.key(3), row.archive_id.clone())
+                .unwrap();
+            assert!(matches!(
+                super::done(allowed).await.as_ref(),
+                Completion::Failed(Failure::Conflict)
+            ));
+            &claude
+        } else {
+            &requests
+        };
+        let denied = owner
+            .export_session(f.key(4), row.archive_id.clone())
+            .unwrap();
+        assert!(matches!(
+            super::done(denied).await.as_ref(),
+            Completion::Failed(Failure::Unsupported)
+        ));
+    }
+    assert_eq!(before, f.transport.batches().len());
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn direct_session_load_cannot_turn_snapshot_contention_into_capture() {
+    let f = Fixture::new().await;
+    let requests = InsightsRequests::new(&f.services);
+    let task = requests.refresh_archive(f.key(1)).unwrap().unwrap();
+    assert!(matches!(
+        super::done(task).await.as_ref(),
+        Completion::Success(_)
+    ));
+    let batches = f.transport.batches().len();
+    let read = requests.during_snapshot_publication(|| {
+        requests
+            .load(f.key(2), InsightsQuery::Sessions(Default::default()))
+            .unwrap()
+    });
+    assert!(matches!(
+        super::done(read).await.as_ref(),
+        Completion::Failed(crate::runtime::insights::InsightsError::Remote)
+    ));
+    assert_eq!(f.transport.batches().len(), batches);
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn detached_snapshot_read_after_reconnect_cannot_recapture() {
     let f = Fixture::new().await;
     let requests = InsightsRequests::new(&f.services);

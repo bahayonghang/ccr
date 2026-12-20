@@ -111,7 +111,7 @@ impl InsightsRequests {
             .lock()
             .map_err(|_| InsightsError::Remote)?;
         io.check_authority().map_err(|_| InsightsError::Remote)?;
-        if !refresh && let Ok(snapshot) = self.admitted_snapshot(io.environment()) {
+        if !refresh && let Some(snapshot) = self.snapshot_at_admission(io.environment())? {
             return Ok(snapshot);
         }
         // 新快照通过权限检查前保留可用旧快照，读取时仍须重验授权。
@@ -140,16 +140,32 @@ impl InsightsRequests {
         Ok(snapshot)
     }
 
+    #[cfg(test)]
+    pub(crate) fn during_snapshot_publication<T>(&self, submit: impl FnOnce() -> T) -> T {
+        let _publishing = self.remote.lock().expect("fixture snapshot lock");
+        submit()
+    }
+
     pub(super) fn admitted_snapshot(
         &self,
         environment: &ccr_app::runtime::EnvironmentId,
     ) -> Result<Arc<sessions::remote::SessionSnapshot>, InsightsError> {
-        let snapshot = self
+        self.snapshot_at_admission(environment)?
+            .ok_or(InsightsError::Remote)
+    }
+
+    pub(super) fn snapshot_at_admission(
+        &self,
+        environment: &ccr_app::runtime::EnvironmentId,
+    ) -> Result<Option<Arc<sessions::remote::SessionSnapshot>>, InsightsError> {
+        let Some(snapshot) = self
             .remote
             .try_lock()
             .map_err(|_| InsightsError::Remote)?
             .clone()
-            .ok_or(InsightsError::Remote)?;
+        else {
+            return Ok(None);
+        };
         if snapshot.io().environment() != environment || self.environment() != *environment {
             return Err(InsightsError::Remote);
         }
@@ -157,7 +173,7 @@ impl InsightsRequests {
             .io()
             .check_authority()
             .map_err(|_| InsightsError::Remote)?;
-        Ok(snapshot)
+        Ok(Some(snapshot))
     }
     pub(super) fn read_remote(
         &self,
@@ -235,9 +251,18 @@ impl InsightsRequests {
         {
             return self.load(key, query);
         }
+        let admitted = self.admitted_snapshot(&key.environment);
+        self.load_admitted_session(key, query, admitted)
+    }
+
+    pub(super) fn load_admitted_session(
+        &self,
+        key: RequestKey,
+        query: InsightsQuery,
+        admitted: Result<Arc<sessions::remote::SessionSnapshot>, InsightsError>,
+    ) -> Result<TaskSubscription<Arc<InsightsSnapshot>, InsightsError>, AdmissionError> {
         let requests = self.clone();
         let environment = key.environment.clone();
-        let admitted = self.admitted_snapshot(&environment);
         self.services.executor.read(key, move |cancel, _| {
             let snapshot = admitted?;
             if requests.environment() != environment || cancel.is_cancelled() {

@@ -760,9 +760,15 @@ impl InsightsRequests {
                 query,
                 InsightsQuery::Sessions(_) | InsightsQuery::Detail { .. }
             )
-            && self.remote.try_lock().is_ok_and(|cached| cached.is_some())
+            && let admitted = self.snapshot_at_admission(&key.environment)
+            && !matches!(admitted, Ok(None))
         {
-            return self.load_for_view(key, query);
+            // 只有确认从未发布快照的显式请求能捕获；争锁或失权不能改成重新扫描。
+            return self.load_admitted_session(
+                key,
+                query,
+                admitted.and_then(|s| s.ok_or(InsightsError::Remote)),
+            );
         }
         let remote = (!local).then(|| requests.services.remote_configuration_io(&key.environment));
         self.services.executor.read(key, move |cancel, _| {
