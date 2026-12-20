@@ -20,8 +20,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Role, SharedString, StatefulInteractiveElement, Styled, div, list, px,
+    AccessibleAction, AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, list, px,
 };
 
 pub(super) fn pane_column(
@@ -355,7 +355,13 @@ fn transcript(view: &InsightsView, has_export: bool, cx: &mut Context<InsightsVi
             div()
                 .w_full()
                 .pt(px(gap))
-                .child(message_block(index, message, expanded, cx))
+                .child(message_block(
+                    index,
+                    message,
+                    expanded,
+                    this.detail.generation,
+                    cx,
+                ))
                 .into_any_element()
         }),
     )
@@ -519,6 +525,7 @@ fn message_block(
     index: usize,
     message: &TranscriptMessage,
     expanded: bool,
+    generation: u64,
     cx: &mut Context<InsightsView>,
 ) -> AnyElement {
     let primary = matches!(message.role.as_ref(), "user" | "assistant");
@@ -533,7 +540,7 @@ fn message_block(
     let body = (!compact).then(|| message_body(message.ordinal, blocks, primary, ink, cx));
     let fold_bar = message
         .is_foldable()
-        .then(|| message_fold_bar(index, message, expanded, cx));
+        .then(|| message_fold_bar(index, message, expanded, generation, cx));
     div()
         .id(message.element_id.clone())
         .test_support()
@@ -636,14 +643,23 @@ fn message_fold_bar(
     index: usize,
     message: &TranscriptMessage,
     expanded: bool,
+    generation: u64,
     cx: &mut Context<InsightsView>,
 ) -> AnyElement {
     let ordinal = message.ordinal;
     let (label, aria) = fold_toggle_texts(message, expanded, cx);
-    let icon = if expanded {
-        IconName::ChevronUp
+    let (icon, action) = if expanded {
+        (IconName::ChevronUp, AccessibleAction::Collapse)
     } else {
-        IconName::ChevronDown
+        (IconName::ChevronDown, AccessibleAction::Expand)
+    };
+    // 旧页可能在同一位置有相同序号；同一帧的重复请求只提交一次目标状态。
+    let activate = move |this: &mut InsightsView, cx: &mut Context<InsightsView>| {
+        if this.detail.generation == generation
+            && this.detail.is_message_expanded(ordinal) == expanded
+        {
+            this.toggle_session_message_fold(index, ordinal, cx);
+        }
     };
     let toggle = semantics::disclosure(
         semantics::ghost_button(
@@ -654,16 +670,27 @@ fn message_fold_bar(
                 .small()
                 .max_w_full()
                 .text_color(cx.theme().primary)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_session_message_fold(index, ordinal, cx);
-                })),
+                .on_click(cx.listener(move |this, _, _, cx| activate(this, cx))),
             false,
             false,
             cx,
         ),
         expanded,
     );
+    // GPUI 不会把 Expand / Collapse 转成点击，直接在原按钮上注册动作。
+    let weak = cx.weak_entity();
+    let apply = move |_: Option<&gpui_kit::accesskit::ActionData>, _: &mut Window, cx: &mut App| {
+        let _ = weak.update(cx, activate);
+    };
+    let toggle = semantics::Builder(toggle)
+        .on_a11y_action(action, apply.clone())
+        .on_a11y_action(AccessibleAction::Click, apply.clone())
+        .0;
+    #[cfg(test)]
+    let toggle = super::tests::disclosure::observe(cx, &message.toggle_id, toggle, apply);
     let mut bar = div()
+        // AccessKit 按完整元素路径路由，避免迟到的动作命中新页同序号按钮。
+        .id(("session-fold-page", generation))
         .max_w_full()
         .min_w_0()
         .flex()
