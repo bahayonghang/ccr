@@ -155,7 +155,7 @@ async fn consecutive_results_disclose_independently_without_hiding_the_reply(
             language,
             ..Default::default()
         };
-        let (handle, _) = open_shell_and_select_session(
+        let (handle, view) = open_shell_and_select_session(
             cx,
             services.clone(),
             prefs,
@@ -247,6 +247,27 @@ async fn consecutive_results_disclose_independently_without_hiding_the_reply(
             window.click(short, cx);
             window.render_frame(cx);
             assert_eq!(window.find(short).expanded(), Some(true));
+
+            // 报错但无输出的结果只保留标题和警告，不提供空的展开动作。
+            view.update(cx, |this, cx| {
+                this.detail
+                    .transcript_scroll
+                    .scroll_to(gpui_kit::ListOffset {
+                        item_ix: 11,
+                        offset_in_item: px(0.),
+                    });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let empty = window.find("session-message:31");
+            assert!(empty.label().unwrap().contains(error));
+            assert!(window.find(("session-message-error", 31_usize)).visible());
+            assert!(window.try_find("session-message-toggle:31").is_none());
+            assert!(
+                window
+                    .try_find(("session-message-body", 31_usize))
+                    .is_none()
+            );
             window.remove_window();
         })
         .unwrap();

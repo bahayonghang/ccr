@@ -378,16 +378,21 @@ fn write_heavy_session_jsonl(path: &Path) {
                 let target_bytes = LONG_MESSAGE_TARGET_BYTES[long_pos];
                 let content = build_long_payload(ordinal, long_pos, target_bytes);
                 match long_pos {
-                    0 => tool_result_record(&timestamp, "cargo_test", &content),
+                    0 => json!({
+                        "type": "response_item", "timestamp": timestamp,
+                        "payload": { "type": "function_call_output", "call_id": "build",
+                            "name": "cargo_test", "output": content }
+                    }),
                     1 => codex_message_record(&timestamp, "assistant", &content),
                     2 => tool_result_record(&timestamp, "git_diff", &content),
                     3 => tool_result_record(&timestamp, "search_logs", &content),
                     4 => codex_message_record(&timestamp, "assistant", &content),
-                    _ => {
-                        let mut clipped = tool_result_record(&timestamp, "ci_output", &content);
-                        clipped["is_error"] = json!(true);
-                        clipped
-                    }
+                    _ => json!({
+                        "type": "response_item", "timestamp": timestamp,
+                        "payload": { "type": "custom_tool_call_output", "call_id": "ci",
+                            "name": "ci_output", "is_error": true,
+                            "output": [{"type": "input_text", "text": content}] }
+                    }),
                 }
             } else if let Some(med_pos) = MEDIUM_MESSAGE_PAGE_INDICES
                 .iter()
@@ -526,8 +531,9 @@ fn reading_sample(timestamp: &str, index: usize) -> Option<serde_json::Value> {
             ] }
         }),
         2 => json!({
-            "type": "tool_result", "timestamp": timestamp, "is_error": true,
-            "content": "  [tool-body] ok\n\t行 🧪"
+            "type": "response_item", "timestamp": timestamp,
+            "payload": { "type": "custom_tool_call_output", "call_id": "short", "is_error": true,
+                "output": [{"type":"input_text", "text":"  [tool-body] ok\n\t行 🧪"}] }
         }),
         4 => codex_message_record(
             timestamp,
@@ -547,6 +553,11 @@ fn reading_sample(timestamp: &str, index: usize) -> Option<serde_json::Value> {
         ),
         9 => codex_message_record(timestamp, "assistant", &"  短行\n".repeat(25)),
         10 => codex_message_record(timestamp, "assistant", &"中文🧪".repeat(4096)),
+        11 => json!({
+            "type": "response_item", "timestamp": timestamp,
+            "payload": { "type": "function_call_output", "call_id": "empty",
+                "is_error": true, "output": "" }
+        }),
         _ => return None,
     })
 }
@@ -670,6 +681,7 @@ mod tests {
             .find(|msg| msg.ordinal == info.clipped_ordinal)
             .expect("clipped message present");
         assert!(clipped.clipped);
+        assert_eq!(clipped.tool_error, Some(true));
         assert!(clipped.content.len() <= MAX_MESSAGE_BYTES);
         assert!(clipped.content.len() >= 250 * 1024);
 

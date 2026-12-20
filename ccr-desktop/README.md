@@ -192,7 +192,7 @@ python scripts/desktop.py cargo test --locked --lib features::insights::sessions
 - `mixed_archive_id` 指向 OpenCode 混合角色样本。源记录有 10 条消息，含连续提问、连续答复、带工具名的助手、工具、系统和未知角色。一个损坏的附加块用于检查详情中的「部分记录」提示。不要把归档摘要的 `message_count` 当作详情消息总数。
 - `heavy_archive_id` 指向 Codex 重型样本，共 120 条消息，最新页 100 条，更早一页 20 条。最新页有 6 条消息至少为 200 KiB，其中 1 条超过 256 KiB，展开也只能看到归档保留的部分。
 
-重型样本可按 `session-message:{ordinal}` 核对工具与代码阅读：21 是附带工具调用的助手说明，22 是未命名的短错误结果，23 是紧随其后的长输出。24 和 26 分别是闭合与未闭合围栏，25 的正文含错误字样但没有错误标记。27 是超过 96 KiB 的无空格单行，28、29、30 分别是 24 行、25 行和长中文单行的助手消息。75 可检查从长输出底部收起时的锚点，112 同时有工具错误和归档截断提示。
+重型样本可按 `session-message:{ordinal}` 核对工具与代码阅读：21 是附带工具调用的助手说明，22 是未命名的短错误结果，23 是紧随其后的长输出，分别来自 Codex 的 `custom_tool_call_output` 文本块和 `function_call_output` 字符串。24 和 26 分别是闭合与未闭合围栏，25 的正文含错误字样但没有错误标记。27 是超过 96 KiB 的无空格单行，28、29、30 分别是 24 行、25 行和长中文单行的助手消息。31 只有工具报错，没有正文或展开按钮。75 可检查从长输出底部收起时的锚点，112 同时有工具错误和归档截断提示。
 
 [角色阅读](src/features/insights/sessions/tests/role_reading.rs)和[工具阅读](src/features/insights/sessions/tests/tool_reading.rs)无头测试另建临时夹具，检查消息顺序、字号、键盘展收、切换会话和窄窗返回。生成样本和无头测试都不能替代 Windows 原生视觉、键盘和性能验收。只有另获 UI 操作授权后，才可按上方普通隔离夹具的方式启动窗口。
 

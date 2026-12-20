@@ -108,7 +108,7 @@ impl TranscriptMessage {
     }
 
     pub(in crate::features::insights) fn is_foldable(&self) -> bool {
-        self.role == "tool" || self.preview.is_some()
+        (self.role == "tool" && self.line_count > 0) || self.preview.is_some()
     }
 
     /// 返回当前折叠/展开态对应的共享正文引用（render 仅克隆引用计数，零切分与分配）。
