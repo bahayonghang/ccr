@@ -129,10 +129,13 @@ pub fn list_sessions(
         AgentSessionAgentId::parse(&row.platform).ok_or(SessionError::UnknownProvider)?;
         parse_fidelity(&row.source_fidelity)?;
     }
-    let next_cursor = rows
-        .last()
-        .filter(|_| has_more)
-        .map(|row| encode_cursor(row.updated_at, &row.archive_id));
+    let next_cursor = rows.last().filter(|_| has_more).map(|row| {
+        if row.activity_known {
+            encode_cursor(row.updated_at, &row.archive_id)
+        } else {
+            format!("unknown|{}", row.archive_id)
+        }
+    });
     Ok(SessionPage {
         items: rows,
         next_cursor,
@@ -280,10 +283,14 @@ pub fn decode_cursor(
         return Err(SessionError::InvalidCursor);
     }
     let (updated_at, archive_id) = cursor.split_once('|').ok_or(SessionError::InvalidCursor)?;
-    let updated_at = DateTime::parse_from_rfc3339(updated_at)
-        .map_err(|_| SessionError::InvalidCursor)?
-        .with_timezone(&Utc)
-        .to_rfc3339();
+    let updated_at = if updated_at == "unknown" {
+        updated_at.to_owned()
+    } else {
+        DateTime::parse_from_rfc3339(updated_at)
+            .map_err(|_| SessionError::InvalidCursor)?
+            .with_timezone(&Utc)
+            .to_rfc3339()
+    };
     if archive_id.is_empty() || archive_id.len() > 128 {
         return Err(SessionError::InvalidCursor);
     }

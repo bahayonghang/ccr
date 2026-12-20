@@ -540,11 +540,14 @@ fn session_row(
     let colors = cx.theme();
     let mode = colors.mode;
     let title = session_title(row);
-    let when = row
-        .updated_at
-        .with_timezone(&chrono::Local)
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
+    let when = if row.activity_known {
+        row.updated_at
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string()
+    } else {
+        text(cx, "unknown", "未知").to_owned()
+    };
     let summary = summary_line(row, cx);
     let activity = text(cx, "Last activity (local)", "最近活动（本地时间）");
     let label = format!("{summary} · {activity} {when}");
@@ -692,7 +695,6 @@ fn meta_line(row: &AgentSessionArchiveRow, summary: String, cx: &App) -> Div {
     let line = if row.cwd.is_empty() {
         line.child(div().flex_1())
     } else {
-        let tip: SharedString = row.cwd.clone().into();
         line.child(
             div()
                 .id(SharedString::from(format!(
@@ -705,7 +707,6 @@ fn meta_line(row: &AgentSessionArchiveRow, summary: String, cx: &App) -> Div {
                 .truncate()
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_size(cx.theme().mono_font_size)
-                .tooltip(crate::shell::flat_tooltip::flat(tip))
                 .child(format!("· {}", row.cwd)),
         )
     };

@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn legacy_removal_clocks_are_retained_after_known_activity_across_cursor_pages() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive = pool(temp.path());
+    let known = seed(&archive, &temp.path().join("known"), "pi", "full", 0);
+    let mut unknown = Vec::new();
+    for (index, state) in ["missing", "deleted_by_user"].into_iter().enumerate() {
+        let id = seed(&archive, &temp.path().join(state), "pi", "full", index + 1);
+        let removal = if index == 0 {
+            "2099-01-01T01:00:00+01:00"
+        } else {
+            "2098-11-05T00:00:00Z"
+        };
+        archive.get().unwrap().execute("UPDATE usage_session_archive SET source_state=?1,raw_deleted_at=?2,updated_at='2099-01-01T00:00:00Z' WHERE archive_id=?3",[state,removal,&id]).unwrap();
+        unknown.push(id);
+    }
+    unknown.sort_unstable_by(|a, b| b.cmp(a));
+    let mut request = SessionListRequest {
+        limit: Some(1),
+        ..Default::default()
+    };
+    for id in [known.clone(), unknown[0].clone(), unknown[1].clone()] {
+        let page = list_sessions(&archive, request.clone()).unwrap();
+        assert_eq!(page.items[0].archive_id, id);
+        assert_eq!(page.items[0].activity_known, id == known);
+        request.cursor = page.next_cursor;
+    }
+    assert!(request.cursor.is_none());
+    request.started_at = Some("2000-01-01T00:00:00Z".into());
+    let page = list_sessions(&archive, request).unwrap();
+    assert_eq!(page.items[0].archive_id, known);
+    assert!(page.next_cursor.is_none());
+}
+
+#[test]
 fn windows_paths_and_like_metacharacters_are_literal_before_paging() {
     let temp = tempfile::tempdir().unwrap();
     let archive = pool(temp.path());

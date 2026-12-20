@@ -396,6 +396,65 @@ async fn large_type_keeps_the_second_of_two_sessions_clickable(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn legacy_activity_and_private_project_paths_do_not_mislead_on_hover(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (handle, view) = open_view(cx, empty_services(&owner, root.path()), 1280., 800.);
+    let mut item = row(0, "fixture");
+    item.platform = "codex".into();
+    item.activity_known = false;
+    item.source_state = ccr_db::database::repositories::usage_repo::UsageSourceState::Missing;
+    item.source_fidelity = "full".into();
+    item.cwd = "private-project".into();
+    let tips = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        window.render_frame(cx);
+        let bg = gpui_kit::Background::from(crate::theme::layers(cx).tip.color());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| q.background == bg)
+            .count()
+    };
+    let before = cx
+        .update_window(handle, |_, window, cx| {
+            view.update(cx, |this, cx| {
+                inject(this, vec![item], statuses(), None);
+                cx.notify();
+            });
+            let n = tips(window, cx);
+            assert!(
+                window
+                    .find("session-row-cwd:as-test-000")
+                    .bounds()
+                    .size
+                    .width
+                    > px(0.)
+            );
+            window.hover("session-row-cwd:as-test-000", cx);
+            n
+        })
+        .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(tips(window, cx), before);
+        let option = window.find("insights-row:as-test-000");
+        assert!(
+            option
+                .label()
+                .unwrap()
+                .contains("Last activity (local) unknown")
+        );
+        assert!(!option.label().unwrap().contains("private-project"));
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn task_titles_are_visual_only_and_leave_space_for_local_activity(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap();

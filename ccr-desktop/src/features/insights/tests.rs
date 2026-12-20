@@ -470,6 +470,7 @@ fn archive_candidate_rows_are_virtualized_and_keyboard_selection_uses_opaque_ids
             title: Some(format!("Archive fixture {i}")),
             cwd: String::new(),
             has_display_counts: false,
+            activity_known: true,
             message_count: i,
             user_message_count: i,
             assistant_message_count: 0,

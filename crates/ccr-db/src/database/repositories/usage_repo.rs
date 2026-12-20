@@ -227,6 +227,9 @@ pub struct AgentSessionArchiveRow {
     pub updated_at: DateTime<Utc>,
     pub source_state: UsageSourceState,
     pub source_fidelity: String,
+    /// False when the stored update may be a legacy removal clock, not activity.
+    #[serde(skip)]
+    pub activity_known: bool,
     /// The archive used display identities rather than adding overlapping role counts.
     #[serde(skip)]
     pub has_display_counts: bool,
@@ -1103,11 +1106,11 @@ pub fn get_agent_session_archive_page(
         values.push(Box::new(format!("{}%", escape_like(prefix))));
     }
     if let Some(start) = query.started_at.as_deref() {
-        clauses.push("ccr_session_instant(updated_at) >= ccr_session_instant(?)".into());
+        clauses.push("activity >= ccr_session_instant(?)".into());
         values.push(Box::new(start.to_string()));
     }
     if let Some(end) = query.ended_at.as_deref() {
-        clauses.push("ccr_session_instant(updated_at) <= ccr_session_instant(?)".into());
+        clauses.push("activity <> '' AND activity <= ccr_session_instant(?)".into());
         values.push(Box::new(end.to_string()));
     }
     if let Some(state) = query.source_state.as_deref() {
@@ -1122,9 +1125,7 @@ pub fn get_agent_session_archive_page(
         query.cursor_updated_at.as_deref(),
         query.cursor_archive_id.as_deref(),
     ) {
-        clauses.push(
-            "(ccr_session_instant(updated_at), archive_id) < (ccr_session_instant(?), ?)".into(),
-        );
+        clauses.push("(activity, archive_id) < (COALESCE(ccr_session_instant(?), ''), ?)".into());
         values.push(Box::new(updated_at.to_string()));
         values.push(Box::new(archive_id.to_string()));
     }
@@ -1135,14 +1136,21 @@ pub fn get_agent_session_archive_page(
     };
     // 列表最多返回 200 条，给共享服务留一条前瞻记录。
     values.push(Box::new(query.limit.clamp(1, 201) as i64));
+    // 旧删除操作会覆盖更新时间；二次删除仍保留首次删除时刻。空排序键只用于未知组，
+    // 不伪造日期、不写回原行。新版本的删除操作只写删除时刻，保留原有消息时钟。
     let sql = format!(
         "SELECT archive_id, session_id, platform, source_variant, title, cwd, source_stat_hash,
                 message_count, user_message_count, assistant_message_count,
                 tool_use_count, COALESCE(ccr_session_instant(created_at), ccr_session_instant(updated_at)),
-                ccr_session_instant(updated_at) AS activity,
-                source_state, source_fidelity
+                ccr_session_instant(updated_at), source_state, source_fidelity,
+                CASE WHEN source_state IN ('missing','deleted_by_user')
+                     AND instr(COALESCE(source_stat_hash, '') || ':', ':{revision}:') = 0
+                     AND (ccr_session_instant(raw_deleted_at) IS NULL
+                          OR ccr_session_instant(updated_at) >= ccr_session_instant(raw_deleted_at))
+                     THEN '' ELSE ccr_session_instant(updated_at) END AS activity
          FROM usage_session_archive{where_sql}
-         ORDER BY activity DESC, archive_id DESC LIMIT ?"
+         ORDER BY activity DESC, archive_id DESC LIMIT ?",
+        revision = SessionSummaryVersion::TRANSCRIPT_V4.0
     );
     let parameters: Vec<&dyn rusqlite::types::ToSql> =
         values.iter().map(|value| value.as_ref()).collect();
@@ -1174,6 +1182,7 @@ pub fn get_agent_session_archive_page(
             updated_at: parse_datetime(&updated_at),
             source_state: UsageSourceState::from_raw(&row.get::<_, String>(13)?),
             source_fidelity: row.get(14)?,
+            activity_known: !row.get_ref(15)?.as_str()?.is_empty(),
         })
     })?;
     rows.collect()

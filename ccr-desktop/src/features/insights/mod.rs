@@ -1178,7 +1178,11 @@ impl Render for InsightsView {
                                 format!(
                                     "{} {} {} {}",
                                     item.platform,
-                                    item.updated_at.to_rfc3339(),
+                                    if item.activity_known {
+                                        item.updated_at.to_rfc3339()
+                                    } else {
+                                        localized_line(cx, "unknown / 未知").to_string()
+                                    },
                                     row.left,
                                     row.right
                                 )
