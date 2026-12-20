@@ -1979,10 +1979,10 @@ fn error_flag(item: &Value) -> Option<bool> {
 
 // 只接受当前结果的布尔标记。一个消息含多段结果时，有一段报错就保留警告。
 fn result_error(record: &Value) -> Option<bool> {
-    record
-        .get("content")
-        .and_then(Value::as_array)
+    [Some(record), record.get("content"), record.get("output")]
         .into_iter()
+        .flatten()
+        .filter_map(Value::as_array)
         .flatten()
         .filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"))
         .filter_map(error_flag)
@@ -2152,19 +2152,7 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
             .find(|text| !text.is_empty())
         })
         .unwrap_or_default();
-    let tool_error = layers
-        .iter()
-        .flat_map(|layer| {
-            let blocks = layer.get("output").unwrap_or(layer);
-            blocks
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|block| block["type"] == "tool_result")
-                .filter_map(error_flag)
-                .chain(result_error(layer))
-        })
-        .max();
+    let tool_error = layers.iter().copied().filter_map(result_error).max();
     let name = layers.iter().find_map(|layer| {
         ["tool_name", "toolName", "name"]
             .into_iter()

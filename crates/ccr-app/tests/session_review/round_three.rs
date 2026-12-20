@@ -193,6 +193,10 @@ fn opencode_result_projection_matches_in_both_storages() {
             "s",
             json!({"type":"tool","tool":"read","state":{"status":"error","output":"status"}}),
         ),
+        (
+            "t",
+            json!({"type":"tool","state":{"output":[{"type":"tool_result","is_error":true}]}}),
+        ),
     ] {
         write(
             &root,
@@ -214,7 +218,7 @@ fn opencode_result_projection_matches_in_both_storages() {
     let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
     assert_eq!(scan().total.upserted, 2);
     for row in list_sessions(&pool, Default::default()).unwrap().items {
-        assert_eq!(row.indexed_counts(), Some((4, 4)));
+        assert_eq!(row.indexed_counts(), Some((5, 5)));
         let detail =
             get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
         assert_eq!(
@@ -228,7 +232,8 @@ fn opencode_result_projection_matches_in_both_storages() {
                 ("tool", "", Some(true)),
                 ("tool", "  reply", Some(false)),
                 ("tool", "out", Some(true)),
-                ("tool", "status", None)
+                ("tool", "status", None),
+                ("tool", "", Some(true))
             ]
         );
     }
