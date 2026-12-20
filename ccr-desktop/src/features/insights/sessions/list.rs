@@ -4,7 +4,7 @@ use super::{column_size, providers::agent_name, reading_panel, state};
 use crate::features::insights::{InsightsSnapshot, InsightsView};
 use crate::{
     locales::{is_chinese, service_error, text},
-    shell::{badge, page_header, semantics},
+    shell::{badge, nav_indicator, page_header, semantics},
     theme::{self, Tone},
 };
 use ccr_db::database::repositories::usage_repo::{AgentSessionArchiveRow, UsageSourceState};
@@ -15,6 +15,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     input::Input,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Role, SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
@@ -569,10 +570,10 @@ fn session_row(
         .items_center()
         .gap(px(theme::CONTROL_GAP + 4.))
         .rounded(px(theme::SELECTION_RADIUS))
-        .bg(if selected {
-            colors.secondary
-        } else {
-            gpui_kit::transparent_black()
+        .when(selected, |row| {
+            row.relative()
+                .bg(colors.selection)
+                .child(nav_indicator::left_pill(cx))
         })
         .child(
             div()

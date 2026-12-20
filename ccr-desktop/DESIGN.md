@@ -299,7 +299,7 @@ MCP 管理页自上而下：
    - 没有可列出的会话、也没有打开的内容时，宽窗只放列表列，不并排一块空 pane。
    - 窄窗：打开会话时只保留页头和 pane（drill-in），不渲染提供方 chip 和工具栏，pane 顶部是“返回列表”；返回后 chip 和工具栏恢复。焦点在下一帧移到 pane 的第一个控件，返回后焦点回到列表，选中行不变。离页、重置详情或又打开别的会话后，延迟的焦点回调不再执行。
    - 窄窗打开废纸篓时，废纸篓按内容高度排在列表上方，列表保留 320px，整页纵向滚动。搜索框在工具栏里，废纸篓打开时宽窗与窄窗都可见、可点。
-6. **列表**：`uniform_list` 放在 12px 实色面板内，基准行高 60px（`TWO_LINE_ROW_HEIGHT`），行底 hairline。列表容器是 `role=ListBox`，获得焦点后上下键移动选中，Enter 打开；点击直接打开。行是 `role=ListBoxOption`，带 `aria_selected`、位置与总数；行 id 仍是 `insights-row:{archive_id}`。行高与列表期望高度都用 `data_row_height` 随字号缩放。
+6. **列表**：`uniform_list` 放在 12px 实色面板内，基准行高 60px（`TWO_LINE_ROW_HEIGHT`），行底 hairline。列表容器是 `role=ListBox`，获得焦点后上下键移动选中，Enter 打开；点击直接打开。行是 `role=ListBoxOption`，带 `aria_selected`、位置与总数；行 id 仍是 `insights-row:{archive_id}`。选中行使用主题 `selection` 实色底和左侧 3px 强调色竖条，竖条不占排版宽度。切换选中行或从窄窗返回时，标记与 `aria_selected` 指向同一条归档。行高与列表期望高度都用 `data_row_height` 随字号缩放。
    - 第一行：平台身份圆点、14/500 任务标题、右侧 12px tnum 最近活动本地时间 `YYYY-MM-DD HH:mm:ss`。时间不收缩，长标题先让出宽度。
    - 第二行：12px muted。「平台 · 变体 · 消息统计」不收缩、不省略，读数见「Agent 会话消息计数」的列表规则。其后的「· 项目路径」是唯一可伸缩的部分（mono，单行省略，带 tooltip），摘要放不下时路径整段让出。
    - 标签只在异常时出现：Partial / Locked 用 warning 语调，未知完整度用 neutral 语调；来源 Missing 用 warning，Deleted 用 neutral。完整记录与现存来源不加标签。

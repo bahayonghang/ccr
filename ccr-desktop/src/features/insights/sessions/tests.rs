@@ -1061,6 +1061,7 @@ async fn open_shell_and_select_session(
 }
 
 mod role_reading;
+mod selection;
 mod tool_reading;
 
 // 还原实际交给排版的各段及段间换行；生产渲染不拼接正文。
