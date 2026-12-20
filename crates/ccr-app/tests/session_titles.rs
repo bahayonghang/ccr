@@ -2,9 +2,13 @@
 
 use ccr_app::sessions::{
     SessionListRequest, get_detail_with_registry, list_sessions,
-    refresh::refresh_archive_with_registry,
+    refresh::refresh_archive_with_registry, resolve_source_with_registry,
 };
-use ccr_db::database::{DbPool, create_pool, migrations::run_all_migrations};
+use ccr_db::database::{
+    DbPool, create_pool,
+    migrations::run_all_migrations,
+    repositories::usage_repo::{self, SessionSummaryVersion},
+};
 use ccr_store::sessions::AgentSessionProviderRegistry;
 use serde_json::json;
 use std::{fs, path::Path};
@@ -263,6 +267,66 @@ fn mixed_startup_blocks_leave_the_actual_request_and_bound_unicode_titles() {
         let row = rows.iter().find(|r| r.session_id == id).unwrap();
         assert_eq!(row.title.as_ref(), Some(&title));
     }
+}
+
+#[test]
+fn legacy_title_cas_requires_the_full_summary_version_and_preserves_the_fingerprint() {
+    let home = tempfile::tempdir().unwrap();
+    let (pool, registry) = archive(home.path());
+    codex(home.path(), "versioned", &["核对版本"]);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let list = || {
+        list_sessions(&pool, SessionListRequest::default())
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    let before = list();
+    let id = &before.archive_id;
+    let (source, _) = resolve_source_with_registry(&pool, &registry, id).unwrap();
+    let raw = registry.quick_fingerprint(&source).unwrap();
+    let mut parsed = raw.clone();
+    SessionSummaryVersion::ACTIVITY_V2.append_to(&mut parsed);
+    SessionSummaryVersion::TOOL_RESULTS_V1.append_to(&mut parsed);
+    let mut stored = parsed.clone();
+    SessionSummaryVersion::DISPLAY_V1.append_to(&mut stored);
+
+    let legacy = "# AGENTS.md instructions";
+    let conn = pool.get().unwrap();
+    conn.execute(
+        "UPDATE usage_session_archive SET title = ?1, source_stat_hash = ?2 WHERE archive_id = ?3",
+        [legacy, &stored, id],
+    )
+    .unwrap();
+    // 同源但摘要版本过期，或标签相同但原件已变，都不能覆盖标题。
+    for stale in [&raw, &parsed, &format!("other{stored}")] {
+        assert_eq!(
+            usage_repo::upgrade_agent_session_title(&conn, id, stale, Some(legacy), "过期写入")
+                .unwrap(),
+            0
+        );
+    }
+    drop(conn);
+
+    let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(report.total.parsed, 1);
+    assert_eq!(report.total.upserted, 0);
+    let after = list();
+    assert_eq!(after.archive_id, before.archive_id);
+    assert_eq!(after.updated_at, before.updated_at);
+    assert_eq!(after.title.as_deref(), Some("核对版本"));
+    let conn = pool.get().unwrap();
+    let row = usage_repo::get_agent_session_archive_source(&conn, id)
+        .unwrap()
+        .unwrap();
+    let hash = row.source_stat_hash.unwrap();
+    assert_eq!(hash, stored);
+    assert_eq!(usage_repo::raw_session_fingerprint(&hash), raw);
+    assert_eq!(
+        usage_repo::upgrade_agent_session_title(&conn, id, &hash, Some(legacy), "迟到写入")
+            .unwrap(),
+        0
+    );
 }
 
 #[test]

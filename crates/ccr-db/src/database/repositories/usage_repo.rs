@@ -172,6 +172,39 @@ pub struct UsageSessionArchiveEntry {
     pub archived_at: DateTime<Utc>,
 }
 
+/// Return the provider fingerprint before any archive member summary tags.
+pub fn raw_session_fingerprint(stat_hash: &str) -> &str {
+    stat_hash.split_once(':').map_or(stat_hash, |(raw, _)| raw)
+}
+
+/// An independent version tag in an archive member's `source_stat_hash`.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionSummaryVersion(&'static str);
+
+impl SessionSummaryVersion {
+    /// The summary uses last-activity timestamps.
+    pub const ACTIVITY_V2: Self = Self("activity-v2");
+    /// The JSON reader recognizes tool results, including roleless Codex outputs.
+    pub const TOOL_RESULTS_V1: Self = Self("tool-results-v1");
+    /// The summary counts distinct displayable messages.
+    pub const DISPLAY_V1: Self = Self("display-v1");
+
+    /// Match an exact tag after the raw fingerprint, regardless of tag order.
+    pub fn is_present(self, stat_hash: &str) -> bool {
+        stat_hash
+            .split_once(':')
+            .is_some_and(|(raw, tags)| !raw.is_empty() && tags.split(':').any(|tag| tag == self.0))
+    }
+
+    /// Append this tag once, leaving the raw fingerprint and other tags intact.
+    pub fn append_to(self, stat_hash: &mut String) {
+        if !self.is_present(stat_hash) {
+            stat_hash.push(':');
+            stat_hash.push_str(self.0);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSessionArchiveRow {
     pub archive_id: String,
@@ -1162,11 +1195,6 @@ pub fn get_agent_session_refresh_rows(
         Ok((source, row.get(9)?))
     })?;
     rows.collect()
-}
-
-/// Return the provider fingerprint before any archive member summary tags.
-pub fn raw_session_fingerprint(stat_hash: &str) -> &str {
-    stat_hash.split_once(':').map_or(stat_hash, |(raw, _)| raw)
 }
 
 /// Compare the complete stored hash (including projection versions) and live title.
