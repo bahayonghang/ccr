@@ -1479,19 +1479,33 @@ fn jsonl_has_malformed_lines(path: &Path) -> bool {
 
 fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSessionMessage> {
     let payload = value.get("payload").unwrap_or(value);
+    let event_type = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // Codex 的结果没有 role；即使调用或事件镜像带有角色，也不能重复计入。
+    if agent == AgentSessionAgentId::Codex {
+        let payload_type = payload.get("type").and_then(Value::as_str);
+        match (event_type, payload_type) {
+            ("event_msg", _) | ("response_item", Some("function_call" | "custom_tool_call")) => {
+                return None;
+            }
+            ("response_item", Some("function_call_output" | "custom_tool_call_output")) => {
+                return codex_tool_output(value, payload);
+            }
+            _ => {}
+        }
+    }
     let nested = value
         .get("message")
         .filter(|entry| entry.is_object())
         .unwrap_or(payload);
-    let event_type = string_at(value, &["type"]).unwrap_or_default();
-    let nested_type = string_at(nested, &["type"]).unwrap_or_default();
     let mut role = string_at(value, &["role"]).or_else(|| string_at(nested, &["role"]));
     if role.is_none() {
-        role = match event_type.as_str() {
+        role = match event_type {
             "user" | "human" | "turn.prompt" => Some("user".into()),
             "assistant" | "text" | "agent_message" => Some("assistant".into()),
             "tool_use" | "tool_call" | "tool_result" => Some("tool".into()),
-            "response_item" if nested_type == "message" => string_at(nested, &["role"]),
             _ => None,
         };
     }
@@ -1526,35 +1540,68 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
     } else {
         extract_text
     };
-    let content = content_value.and_then(extract).unwrap_or_else(|| {
-        tool_name
-            .clone()
-            .map(|name| format!("Tool: {name}"))
-            .unwrap_or_default()
-    });
-    if content.trim().is_empty() && tool_name.is_none() {
+    let content = match content_value.and_then(extract) {
+        Some(text) => text,
+        None if tool_error == Some(true) => String::new(),
+        None => format!("Tool: {}", tool_name.as_deref()?),
+    };
+    if content.trim().is_empty() && tool_name.is_none() && tool_error != Some(true) {
         return None;
     }
     let (content, clipped) = clip_utf8(&content, MAX_MESSAGE_BYTES);
-    // 保留事件时间优先级；缺失或无效时再读 Pi/OMP 消息和 Codex 载荷。
-    let timestamp = [value, nested, payload]
-        .into_iter()
-        .filter_map(|record| record.get("timestamp"))
-        .find_map(|time| match time {
-            Value::String(text) => parse_timestamp(text),
-            _ => time.as_i64().and_then(parse_unix_timestamp),
-        })
-        .or_else(|| number_at(value, &["time", "created"]).and_then(parse_unix_timestamp));
     Some(AgentSessionMessage {
         key: String::new(),
         ordinal: 0,
         role,
-        timestamp,
+        timestamp: message_timestamp(value, nested),
         content,
         tool_name,
         tool_error,
         clipped,
     })
+}
+
+fn codex_tool_output(value: &Value, payload: &Value) -> Option<AgentSessionMessage> {
+    let tool_error = error_flag(payload);
+    let (content, clipped) = match payload.get("output") {
+        Some(Value::String(text)) => clip_utf8(text, MAX_MESSAGE_BYTES),
+        Some(Value::Array(items)) => {
+            let text = join_text(items, |item| match item.get("type")?.as_str()? {
+                "input_text" | "output_text" | "text" => text_part(item),
+                _ => None,
+            })
+            .unwrap_or_default();
+            clip_utf8(&text, MAX_MESSAGE_BYTES)
+        }
+        _ => (String::new(), false),
+    };
+    // 明确报错本身就值得展示；无输出时保留空正文，不用工具名填充。
+    if content.is_empty() && tool_error != Some(true) {
+        return None;
+    }
+    Some(AgentSessionMessage {
+        key: String::new(),
+        ordinal: 0,
+        role: "tool".into(),
+        timestamp: message_timestamp(value, payload),
+        content,
+        tool_name: string_at(payload, &["name"]),
+        tool_error,
+        clipped,
+    })
+}
+
+// 保留事件时间优先级；缺失或无效时再读 Pi/OMP 消息和 Codex 载荷。
+fn message_timestamp(value: &Value, nested: &Value) -> Option<DateTime<Utc>> {
+    [Some(value), Some(nested), value.get("payload")]
+        .into_iter()
+        .flatten()
+        .filter_map(|record| record.get("timestamp"))
+        .find_map(|time| match time {
+            Value::String(text) => parse_timestamp(text),
+            _ => time.as_i64().and_then(parse_unix_timestamp),
+        })
+        .or_else(|| number_at(value, &["time", "created"]).and_then(parse_unix_timestamp))
 }
 
 fn is_tool_block(value: &Value) -> bool {
@@ -1574,21 +1621,22 @@ fn first_tool_name(value: &Value) -> Option<String> {
     })
 }
 
+fn error_flag(item: &Value) -> Option<bool> {
+    item.get("isError")
+        .or_else(|| item.get("is_error"))
+        .and_then(Value::as_bool)
+}
+
 // 只接受当前结果的布尔标记。一个消息含多段结果时，有一段报错就保留警告。
 fn result_error(record: &Value) -> Option<bool> {
-    let flag = |item: &Value| {
-        item.get("isError")
-            .or_else(|| item.get("is_error"))
-            .and_then(Value::as_bool)
-    };
     record
         .get("content")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"))
-        .filter_map(flag)
-        .chain(flag(record))
+        .filter_map(error_flag)
+        .chain(error_flag(record))
         .max()
 }
 
