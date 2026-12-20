@@ -25,6 +25,85 @@ fn write(root: &Path, relative: &str, data: &str) {
 }
 
 #[test]
+fn codex_event_only_transcript_pages_without_counting_mirrors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let events = r#"{"type":"event_msg","timestamp":1735689600,"payload":{"type":"user_message","message":"question"}}
+{"type":"event_msg","payload":{"type":"agent_message","timestamp":1735689601,"message":"answer"}}
+{"type":"event_msg","timestamp":1735689602,"payload":{"type":"agent_reasoning","message":"hidden"}}"#;
+    let path = ".codex/sessions/rollout-events.jsonl";
+    write(tmp.path(), path, events);
+    let scan = || {
+        refresh_archive_with_registry(&pool, &registry).unwrap();
+        list_sessions(&pool, Default::default())
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    let row = scan();
+    assert_eq!(row.indexed_counts(), Some((2, 0)));
+    assert_eq!(row.updated_at.timestamp(), 1735689601);
+    let page = |before| {
+        get_detail_with_registry(&pool, &registry, &row.archive_id, before, Some(1))
+            .unwrap()
+            .page
+    };
+    let last = page(None);
+    assert_eq!(last.messages[0].content, "answer");
+    assert_eq!(page(last.next_before).messages[0].content, "question");
+    write(
+        tmp.path(),
+        path,
+        &format!(
+            "{events}\n{}",
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"question"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":"answer"}}"#
+        ),
+    );
+    assert_eq!(scan().indexed_counts(), Some((2, 0)));
+    assert_eq!(page(None).messages[0].ordinal, 1);
+}
+
+#[test]
+fn jsonl_visible_roles_update_once_without_exposing_context_or_reasoning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        ".pi/agent/sessions/project/roles.jsonl",
+        r#"{"type":"message","message":{"role":"system","content":"notice"}}
+{"type":"message","message":{"role":"observer","timestamp":1735689600,"content":[{"type":"text","text":"visible"},{"type":"thinking","text":"hidden"}]}}
+{"type":"session_meta","payload":{"role":"custom","text":"metadata"}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"reasoning","text":"hidden"}]}}
+{"type":"message","message":{"role":"context","content":"hidden"}}"#,
+    );
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    scan();
+    let row = || {
+        list_sessions(&pool, Default::default())
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    let detail = get_detail_with_registry(&pool, &registry, &row().archive_id, None, None).unwrap();
+    assert_eq!(
+        detail
+            .page
+            .messages
+            .iter()
+            .map(|m| (m.role.as_str(), m.content.as_str()))
+            .collect::<Vec<_>>(),
+        [("system", "notice"), ("observer", "visible")]
+    );
+    assert_eq!(row().updated_at.timestamp(), 1735689600);
+    pool.get().unwrap().execute("UPDATE usage_session_archive SET message_count=0,source_stat_hash=file_hash || ':activity-v2:tool-results-v1:display-v1'",[]).unwrap();
+    assert_eq!(scan().total.parsed, 1);
+    assert_eq!(row().indexed_counts(), Some((2, 0)));
+    pool.get().unwrap().execute("UPDATE usage_session_archive SET source_stat_hash=replace(source_stat_hash,':display-v1','')",[]).unwrap();
+    assert_eq!(scan().total.fingerprinted, 0);
+}
+
+#[test]
 fn invalid_legacy_activity_is_excluded_before_the_page_limit() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());

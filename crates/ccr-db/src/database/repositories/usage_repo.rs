@@ -186,6 +186,8 @@ impl SessionSummaryVersion {
     pub const ACTIVITY_V2: Self = Self("activity-v2");
     /// The JSON reader recognizes tool results, including roleless Codex outputs.
     pub const TOOL_RESULTS_V1: Self = Self("tool-results-v1");
+    /// The summary uses the visible transcript and provider metadata projection.
+    pub const TRANSCRIPT_V2: Self = Self("transcript-v2");
     /// The summary counts distinct displayable messages.
     pub const DISPLAY_V1: Self = Self("display-v1");
 

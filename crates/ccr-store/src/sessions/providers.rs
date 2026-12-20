@@ -4,6 +4,7 @@
 //! sources have different identities and lifecycles than configurable CLIs.
 
 use std::collections::{HashSet, VecDeque};
+mod codex;
 mod owned;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
@@ -1496,13 +1497,15 @@ fn read_jsonl_messages(
     path: &Path,
     agent: AgentSessionAgentId,
 ) -> Result<Vec<AgentSessionMessage>> {
-    let mut messages = Vec::new();
-    for value in read_jsonl_values(path)? {
-        if let Some(message) = normalize_message(&value, agent) {
-            messages.push(message);
-        }
-    }
-    Ok(messages)
+    let values = read_jsonl_values(path)?;
+    let events = agent == AgentSessionAgentId::Codex && !values.iter().any(codex::transcript);
+    Ok(values
+        .iter()
+        .filter_map(|value| {
+            normalize_message(value, agent)
+                .or_else(|| if events { codex::event(value) } else { None })
+        })
+        .collect())
 }
 
 fn read_jsonl_message_page(
@@ -1515,6 +1518,7 @@ fn read_jsonl_message_page(
     let mut messages = VecDeque::with_capacity(limit.saturating_add(1));
     let mut ordinal = 0_u32;
     let mut malformed = false;
+    let mut events = None;
     for line in BufReader::new(file).lines() {
         let line = match line {
             Ok(line) => line,
@@ -1535,8 +1539,23 @@ fn read_jsonl_message_page(
         };
         let parsed = if source.agent == AgentSessionAgentId::Kimi {
             parse_kimi_value(&value)
+        } else if source.agent == AgentSessionAgentId::Codex && value["type"] == "event_msg" {
+            let Some(event) = codex::event(&value) else {
+                continue;
+            };
+            if events.is_none() {
+                events = Some(codex::events_only(path)?);
+            }
+            (events == Some(true)).then_some(event)
         } else {
-            normalize_message(&value, source.agent)
+            let message = normalize_message(&value, source.agent);
+            if message
+                .as_ref()
+                .is_some_and(|m| matches!(m.role.as_str(), "user" | "assistant"))
+            {
+                events = Some(false);
+            }
+            message
         };
         let Some(mut message) = parsed else {
             continue;
@@ -1569,12 +1588,41 @@ fn jsonl_has_malformed_lines(path: &Path) -> bool {
     })
 }
 
+fn visible_role(role: &str) -> bool {
+    !role.trim().is_empty()
+        && !matches!(
+            role.to_ascii_lowercase().as_str(),
+            "analysis"
+                | "thinking"
+                | "think"
+                | "reasoning"
+                | "context"
+                | "metadata"
+                | "developer"
+                | "credentials"
+                | "auth"
+        )
+}
+
 fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSessionMessage> {
     let payload = value.get("payload").unwrap_or(value);
     let event_type = value
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if matches!(
+        event_type,
+        "session_meta"
+            | "turn_context"
+            | "context"
+            | "metadata"
+            | "reasoning"
+            | "thinking"
+            | "auth"
+            | "credentials"
+    ) {
+        return None;
+    }
     // Codex 的结果没有 role；即使调用或事件镜像带有角色，也不能重复计入。
     if agent == AgentSessionAgentId::Codex {
         let payload_type = payload.get("type").and_then(Value::as_str);
@@ -1585,6 +1633,7 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
             ("response_item", Some("function_call_output" | "custom_tool_call_output")) => {
                 return codex_tool_output(value, payload);
             }
+            ("response_item", Some(kind)) if kind != "message" => return None,
             _ => {}
         }
     }
@@ -1595,6 +1644,7 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
     let mut role = string_at(value, &["role"]).or_else(|| string_at(nested, &["role"]));
     if role.is_none() {
         role = match event_type {
+            "system" => Some("system".into()),
             "user" | "human" | "turn.prompt" => Some("user".into()),
             "assistant" | "text" | "agent_message" => Some("assistant".into()),
             "tool_use" | "tool_call" | "tool_result" => Some("tool".into()),
@@ -1612,8 +1662,19 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
     if matches!(role.as_str(), "toolResult" | "tool_result") || (role == "user" && has_tool_block) {
         role = "tool".into();
     }
-    if !matches!(role.as_str(), "user" | "assistant" | "tool") {
+    // 未知角色只接受明确的消息信封及可显示文本，不从任意事件或上下文推断正文。
+    if !visible_role(&role) {
         return None;
+    }
+    if !matches!(role.as_str(), "user" | "assistant" | "tool") {
+        if !matches!(event_type, "" | "message" | "system" | "response_item") {
+            return None;
+        }
+        let text = nested
+            .get("content")
+            .or_else(|| nested.get("text"))
+            .and_then(extract_text)?;
+        return display_message(&role, text, None, message_timestamp(value, nested));
     }
     let result = (role == "tool").then_some(nested);
     let tool_error = result.and_then(result_error);
@@ -1749,6 +1810,14 @@ fn result_text(value: &Value) -> Option<String> {
 }
 
 fn text_part(item: &Value) -> Option<String> {
+    if item.get("type").is_some_and(|kind| {
+        !matches!(
+            kind.as_str(),
+            Some("text" | "input_text" | "output_text" | "tool_result")
+        )
+    }) {
+        return None;
+    }
     item.as_str()
         .or_else(|| item.get("text")?.as_str())
         .map(str::to_owned)
@@ -1763,11 +1832,12 @@ fn extract_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
         Value::Array(items) => join_text(items, text_part),
-        Value::Object(map) => map
-            .get("text")
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-            .or_else(|| map.get("content").and_then(extract_text)),
+        Value::Object(map) => text_part(value).or_else(|| {
+            if map.contains_key("type") {
+                return None;
+            }
+            map.get("content").and_then(extract_text)
+        }),
         _ => None,
     }
 }
@@ -1798,7 +1868,7 @@ fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
         "turn.prompt" | "turn.steer" => value
             .get("input")
             .and_then(extract_text)
-            .and_then(|content| kimi_message("user", content, None, timestamp)),
+            .and_then(|content| display_message("user", content, None, timestamp)),
         "context.append_loop_event" => parse_kimi_loop_event(value, timestamp),
         _ => match nested_type.as_str() {
             "TurnBegin" => value
@@ -1806,26 +1876,26 @@ fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
                 .and_then(|message| message.get("payload"))
                 .and_then(|payload| payload.get("user_input"))
                 .and_then(extract_text)
-                .and_then(|content| kimi_message("user", content, None, timestamp)),
+                .and_then(|content| display_message("user", content, None, timestamp)),
             "ContentPart" => value
                 .get("message")
                 .and_then(|message| message.get("payload"))
                 .and_then(kimi_content_part)
-                .and_then(|content| kimi_message("assistant", content, None, timestamp)),
+                .and_then(|content| display_message("assistant", content, None, timestamp)),
             "ToolCall" => {
                 let payload = value
                     .get("message")
                     .and_then(|message| message.get("payload"));
                 let tool_name =
                     payload.and_then(|payload| string_at(payload, &["function", "name"]));
-                kimi_message(
+                display_message(
                     "tool",
                     tool_summary("Tool call", tool_name.as_deref()),
                     tool_name,
                     timestamp,
                 )
             }
-            "ToolResult" => kimi_message("tool", "Tool result".into(), None, timestamp),
+            "ToolResult" => display_message("tool", "Tool result".into(), None, timestamp),
             _ => normalize_message(value, AgentSessionAgentId::Kimi),
         },
     }
@@ -1840,17 +1910,17 @@ fn parse_kimi_loop_event(
         Some("content.part") => event
             .get("part")
             .and_then(kimi_content_part)
-            .and_then(|content| kimi_message("assistant", content, None, timestamp)),
+            .and_then(|content| display_message("assistant", content, None, timestamp)),
         Some("tool.call") => {
             let tool_name = string_at(event, &["name"]);
-            kimi_message(
+            display_message(
                 "tool",
                 tool_summary("Tool call", tool_name.as_deref()),
                 tool_name,
                 timestamp,
             )
         }
-        Some("tool.result") => kimi_message("tool", "Tool result".into(), None, timestamp),
+        Some("tool.result") => display_message("tool", "Tool result".into(), None, timestamp),
         _ => None,
     }
 }
@@ -1867,7 +1937,7 @@ fn tool_summary(prefix: &str, name: Option<&str>) -> String {
     name.map_or_else(|| prefix.to_string(), |name| format!("{prefix}: {name}"))
 }
 
-fn kimi_message(
+fn display_message(
     role: &str,
     content: String,
     tool_name: Option<String>,

@@ -121,6 +121,7 @@ fn required_revisions(agent: AgentSessionAgentId) -> &'static [SessionSummaryVer
         | AgentSessionAgentId::Antigravity => &[
             SessionSummaryVersion::ACTIVITY_V2,
             SessionSummaryVersion::TOOL_RESULTS_V1,
+            SessionSummaryVersion::TRANSCRIPT_V2,
         ],
     }
 }
