@@ -506,7 +506,7 @@ impl AgentSessionProviderRegistry {
     /// Check configured root presence without walking directories or opening session files.
     pub fn has_provider_root(&self, agent: AgentSessionAgentId) -> Result<bool> {
         for (_, root) in self.roots(agent) {
-            if root.try_exists()? {
+            if provider_root_present(&root)? {
                 return Ok(true);
             }
         }
@@ -650,25 +650,15 @@ impl AgentSessionProviderRegistry {
     ) -> Result<Vec<AgentSessionSourceRef>> {
         let mut sources = Vec::new();
         for (variant, root) in roots {
-            if agent == AgentSessionAgentId::Codex
-                && !owned::checked(root.parent().ok_or_else(owned::invalid)?, &root, true)?
-            {
-                continue;
-            }
-            // 只有确实不存在才是空来源；权限或类型错误不能触发缺失清算。
-            match root.metadata() {
-                Ok(metadata) if metadata.is_dir() => {}
-                Ok(_) => return Err(CcrError::ConfigError("invalid session root".into())),
-                // 跟随悬空链接也会得到 NotFound，须确认根目录项本身不存在。
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound
-                        && root
-                            .symlink_metadata()
-                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-                {
+            if agent == AgentSessionAgentId::Codex {
+                let home = root.parent().ok_or_else(owned::invalid)?;
+                if !owned::checked(home, &root, true)? {
+                    // 自定义主目录本身也可能位于悬空链接下。
+                    provider_root_present(home)?;
                     continue;
                 }
-                Err(error) => return Err(CcrError::IoError(error)),
+            } else if !provider_root_present(&root)? {
+                continue;
             }
             match agent {
                 AgentSessionAgentId::Claude
@@ -1373,6 +1363,23 @@ impl AgentSessionProviderRegistry {
             ],
         }
     }
+}
+
+// NotFound 也可能来自任一悬空父链接。回溯至首个可解析目录，才可将缺失视为正常空来源。
+fn provider_root_present(root: &Path) -> Result<bool> {
+    for path in root.ancestors() {
+        match path.metadata() {
+            Ok(metadata) if metadata.is_dir() => return Ok(path == root),
+            Ok(_) => return Err(CcrError::ConfigError("invalid session root".into())),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && path
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(error) => return Err(CcrError::IoError(error)),
+        }
+    }
+    Ok(false)
 }
 
 fn source(

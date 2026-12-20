@@ -1,5 +1,55 @@
 use super::*;
 
+#[cfg(any(unix, windows))]
+#[test]
+fn dangling_ancestor_protects_only_the_failed_provider_until_absence_is_proven() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as link;
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    let broken = tmp.path().join(".pi/agent");
+    let healthy = tmp.path().join(".omp/agent/sessions/p");
+    let data = r#"{"role":"user","content":"fixture"}"#;
+    write(&broken, "sessions/p/a.jsonl", data);
+    assert_eq!(scan().total.upserted, 1);
+    let id = list_sessions(&pool, Default::default())
+        .unwrap()
+        .items
+        .remove(0)
+        .archive_id;
+    fs::rename(&broken, tmp.path().join("saved")).unwrap();
+    link(tmp.path().join("absent"), &broken).unwrap();
+    write(&healthy, "b.jsonl", data);
+    let partial = scan();
+    assert_eq!(
+        (
+            partial.total.errors,
+            partial.total.upserted,
+            partial.missing
+        ),
+        (1, 1, 0)
+    );
+    assert!(registry.has_provider_root(AgentSessionAgentId::Pi).is_err());
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .any(|r| r.archive_id == id && r.source_state.as_str() == "live")
+    );
+    #[cfg(unix)]
+    fs::remove_file(&broken).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(&broken).unwrap();
+    assert!(!registry.has_provider_root(AgentSessionAgentId::Pi).unwrap());
+    assert_eq!(scan().missing, 1);
+    fs::rename(tmp.path().join("saved"), broken).unwrap();
+    assert_eq!(scan().total.upserted, 1);
+    assert_eq!(scan().total.fingerprinted, 0);
+}
+
 #[test]
 fn json_results_keep_their_identity_across_roles_and_content_shapes() {
     let tmp = tempfile::tempdir().unwrap();
