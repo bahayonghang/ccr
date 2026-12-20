@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use ccr_core::core::error::{CcrError, Result};
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, TimeZone, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -165,6 +165,9 @@ pub struct AgentSessionMessage {
     pub timestamp: Option<DateTime<Utc>>,
     pub content: String,
     pub tool_name: Option<String>,
+    /// Explicit error flag on this result, never inferred from text or another event.
+    #[serde(skip)]
+    pub tool_error: Option<bool>,
     pub clipped: bool,
 }
 
@@ -448,6 +451,16 @@ impl AgentSessionProviderRegistry {
         ]
     }
 
+    /// Check configured root presence without walking directories or opening session files.
+    pub fn has_provider_root(&self, agent: AgentSessionAgentId) -> Result<bool> {
+        for (_, root) in self.roots(agent) {
+            if root.try_exists()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn provider_statuses(&self) -> Vec<AgentSessionProviderStatus> {
         Self::definitions()
             .into_iter()
@@ -517,10 +530,34 @@ impl AgentSessionProviderRegistry {
         agent: AgentSessionAgentId,
         skipped_containers: &HashSet<PathBuf>,
     ) -> Result<Vec<AgentSessionSourceRef>> {
+        Self::discover_roots(agent, skipped_containers, self.roots(agent))
+    }
+
+    /// Scan provider-owned variants independently so a failed root cannot hide healthy siblings.
+    pub fn discover_variants_for_refresh<'a>(
+        &self,
+        agent: AgentSessionAgentId,
+        skipped_containers: &'a HashSet<PathBuf>,
+    ) -> impl Iterator<Item = (String, Result<Vec<AgentSessionSourceRef>>)> + 'a {
+        self.roots(agent).into_iter().map(move |(variant, root)| {
+            let result = Self::discover_roots(agent, skipped_containers, [(variant.clone(), root)]);
+            (variant, result)
+        })
+    }
+
+    fn discover_roots(
+        agent: AgentSessionAgentId,
+        skipped_containers: &HashSet<PathBuf>,
+        roots: impl IntoIterator<Item = (String, PathBuf)>,
+    ) -> Result<Vec<AgentSessionSourceRef>> {
         let mut sources = Vec::new();
-        for (variant, root) in self.roots(agent) {
-            if !root.is_dir() {
-                continue;
+        for (variant, root) in roots {
+            // 只有确实不存在才是空来源；权限或类型错误不能触发缺失清算。
+            match root.metadata() {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => return Err(CcrError::ConfigError("invalid session root".into())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(CcrError::IoError(error)),
             }
             match agent {
                 AgentSessionAgentId::Claude
@@ -586,7 +623,7 @@ impl AgentSessionProviderRegistry {
                 AgentSessionAgentId::OpenCode => {
                     if variant == "opencode-storage" {
                         let storage_root = root.join("storage").join("session");
-                        if storage_root.is_dir() {
+                        if storage_root.try_exists().map_err(CcrError::IoError)? {
                             for path in walk_regular_files(&storage_root, 4)? {
                                 if path.extension().and_then(|value| value.to_str()) == Some("json")
                                 {
@@ -602,7 +639,9 @@ impl AgentSessionProviderRegistry {
                         }
                     } else {
                         let db = root.join("opencode.db");
-                        if db.is_file() && !skipped_containers.contains(&db) {
+                        if !skipped_containers.contains(&db)
+                            && db.try_exists().map_err(CcrError::IoError)?
+                        {
                             for member in sqlite_session_ids(&db)? {
                                 let mut item = source(
                                     agent,
@@ -731,18 +770,22 @@ impl AgentSessionProviderRegistry {
 
     pub fn parse_summary(&self, source: &AgentSessionSourceRef) -> Result<AgentSessionSummary> {
         let (messages, fidelity) = self.read_all_messages(source)?;
-        let metadata = metadata_for(source)?;
-        let id = native_session_id(source, &metadata);
-        let created_at = messages
-            .iter()
-            .filter_map(|message| message.timestamp)
-            .min()
-            .unwrap_or(metadata.modified);
-        let updated_at = messages
-            .iter()
-            .filter_map(|message| message.timestamp)
-            .max()
-            .unwrap_or(metadata.modified);
+        let id = native_session_id(source);
+        let mut times = messages.iter().filter_map(|message| message.timestamp);
+        let (created_at, updated_at) = if let Some(first) = times.next() {
+            times.fold((first, first), |(start, end), time| {
+                (start.min(time), end.max(time))
+            })
+        } else {
+            // 不用刷新时刻伪造活动时间；无法取得回退值时保留原归档。
+            let modified = source
+                .physical_path
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .map(DateTime::<Utc>::from)
+                .map_err(CcrError::IoError)?;
+            (modified, modified)
+        };
         let user_message_count = u32::try_from(
             messages
                 .iter()
@@ -1091,11 +1134,6 @@ impl AgentSessionProviderRegistry {
     }
 }
 
-#[derive(Debug)]
-struct SourceMetadata {
-    modified: DateTime<Utc>,
-}
-
 fn source(
     agent: AgentSessionAgentId,
     variant: impl Into<String>,
@@ -1156,7 +1194,7 @@ fn walk_regular_files(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>> {
         }
         Ok(())
     }
-    if !root.is_dir() {
+    if !root.try_exists().map_err(CcrError::IoError)? {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
@@ -1378,16 +1416,7 @@ fn append_stat(output: &mut String, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn metadata_for(source: &AgentSessionSourceRef) -> Result<SourceMetadata> {
-    let metadata = source.physical_path.metadata().map_err(CcrError::IoError)?;
-    let modified = metadata
-        .modified()
-        .map(DateTime::<Utc>::from)
-        .unwrap_or_else(|_| Utc::now());
-    Ok(SourceMetadata { modified })
-}
-
-fn native_session_id(source: &AgentSessionSourceRef, _metadata: &SourceMetadata) -> String {
+fn native_session_id(source: &AgentSessionSourceRef) -> String {
     source
         .member_id
         .clone()
@@ -1415,14 +1444,27 @@ fn native_source_key(source: &AgentSessionSourceRef) -> String {
 fn read_jsonl_values(path: &Path) -> Result<Vec<Value>> {
     let file = File::open(path).map_err(CcrError::IoError)?;
     let mut values = Vec::new();
+    let mut malformed = false;
     for line in BufReader::new(file).lines() {
-        let Ok(line) = line else { continue };
+        let line = match line {
+            Ok(line) => line,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                malformed = true;
+                continue;
+            }
+            Err(error) => return Err(CcrError::IoError(error)),
+        };
         if line.trim().is_empty() {
             continue;
         }
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            values.push(value);
+        match serde_json::from_str::<Value>(&line) {
+            Ok(value) => values.push(value),
+            Err(_) => malformed = true,
         }
+    }
+    // 可恢复的坏行仍走部分记录；完全损坏不能以文件修改时间覆盖上次活动。
+    if malformed && values.is_empty() {
+        return Err(CcrError::ConfigError("invalid session JSONL".into()));
     }
     Ok(values)
 }
@@ -1506,19 +1548,33 @@ fn jsonl_has_malformed_lines(path: &Path) -> bool {
 
 fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSessionMessage> {
     let payload = value.get("payload").unwrap_or(value);
+    let event_type = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // Codex 的结果没有 role；即使调用或事件镜像带有角色，也不能重复计入。
+    if agent == AgentSessionAgentId::Codex {
+        let payload_type = payload.get("type").and_then(Value::as_str);
+        match (event_type, payload_type) {
+            ("event_msg", _) | ("response_item", Some("function_call" | "custom_tool_call")) => {
+                return None;
+            }
+            ("response_item", Some("function_call_output" | "custom_tool_call_output")) => {
+                return codex_tool_output(value, payload);
+            }
+            _ => {}
+        }
+    }
     let nested = value
         .get("message")
         .filter(|entry| entry.is_object())
         .unwrap_or(payload);
-    let event_type = string_at(value, &["type"]).unwrap_or_default();
-    let nested_type = string_at(nested, &["type"]).unwrap_or_default();
     let mut role = string_at(value, &["role"]).or_else(|| string_at(nested, &["role"]));
     if role.is_none() {
-        role = match event_type.as_str() {
+        role = match event_type {
             "user" | "human" | "turn.prompt" => Some("user".into()),
             "assistant" | "text" | "agent_message" => Some("assistant".into()),
             "tool_use" | "tool_call" | "tool_result" => Some("tool".into()),
-            "response_item" if nested_type == "message" => string_at(nested, &["role"]),
             _ => None,
         };
     }
@@ -1536,7 +1592,10 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
     if !matches!(role.as_str(), "user" | "assistant" | "tool") {
         return None;
     }
+    let result = (role == "tool").then_some(nested);
+    let tool_error = result.and_then(result_error);
     let tool_name = string_at(value, &["tool_name"])
+        .or_else(|| result.and_then(|record| string_at(record, &["toolName"])))
         .or_else(|| string_at(nested, &["name"]))
         .or_else(|| nested.get("content").and_then(first_tool_name));
     let content_value = nested
@@ -1545,29 +1604,73 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         .or_else(|| payload.get("content"))
         .or_else(|| payload.get("text"))
         .or_else(|| value.get("prompt"));
-    let content = content_value.and_then(extract_text).unwrap_or_else(|| {
-        tool_name
-            .clone()
-            .map(|name| format!("Tool: {name}"))
-            .unwrap_or_default()
-    });
-    if content.trim().is_empty() && tool_name.is_none() {
+    let extract = if result.is_some() {
+        result_text
+    } else {
+        extract_text
+    };
+    let content = match content_value.and_then(extract) {
+        Some(text) => text,
+        None if tool_error == Some(true) => String::new(),
+        None => format!("Tool: {}", tool_name.as_deref()?),
+    };
+    if content.trim().is_empty() && tool_name.is_none() && tool_error != Some(true) {
         return None;
     }
     let (content, clipped) = clip_utf8(&content, MAX_MESSAGE_BYTES);
-    let timestamp = string_at(value, &["timestamp"])
-        .or_else(|| string_at(payload, &["timestamp"]))
-        .and_then(|value| parse_timestamp(&value))
-        .or_else(|| number_at(value, &["time", "created"]).and_then(parse_unix_timestamp));
     Some(AgentSessionMessage {
         key: String::new(),
         ordinal: 0,
         role,
-        timestamp,
+        timestamp: message_timestamp(value, nested),
         content,
         tool_name,
+        tool_error,
         clipped,
     })
+}
+
+fn codex_tool_output(value: &Value, payload: &Value) -> Option<AgentSessionMessage> {
+    let tool_error = error_flag(payload);
+    let (content, clipped) = match payload.get("output") {
+        Some(Value::String(text)) => clip_utf8(text, MAX_MESSAGE_BYTES),
+        Some(Value::Array(items)) => {
+            let text = join_text(items, |item| match item.get("type")?.as_str()? {
+                "input_text" | "output_text" | "text" => text_part(item),
+                _ => None,
+            })
+            .unwrap_or_default();
+            clip_utf8(&text, MAX_MESSAGE_BYTES)
+        }
+        _ => (String::new(), false),
+    };
+    // 明确报错本身就值得展示；无输出时保留空正文，不用工具名填充。
+    if content.is_empty() && tool_error != Some(true) {
+        return None;
+    }
+    Some(AgentSessionMessage {
+        key: String::new(),
+        ordinal: 0,
+        role: "tool".into(),
+        timestamp: message_timestamp(value, payload),
+        content,
+        tool_name: string_at(payload, &["name"]),
+        tool_error,
+        clipped,
+    })
+}
+
+// 保留事件时间优先级；缺失或无效时再读 Pi/OMP 消息和 Codex 载荷。
+fn message_timestamp(value: &Value, nested: &Value) -> Option<DateTime<Utc>> {
+    [Some(value), Some(nested), value.get("payload")]
+        .into_iter()
+        .flatten()
+        .filter_map(|record| record.get("timestamp"))
+        .find_map(|time| match time {
+            Value::String(text) => parse_timestamp(text),
+            _ => time.as_i64().and_then(parse_unix_timestamp),
+        })
+        .or_else(|| number_at(value, &["time", "created"]).and_then(parse_unix_timestamp))
 }
 
 fn is_tool_block(value: &Value) -> bool {
@@ -1587,22 +1690,56 @@ fn first_tool_name(value: &Value) -> Option<String> {
     })
 }
 
+fn error_flag(item: &Value) -> Option<bool> {
+    item.get("isError")
+        .or_else(|| item.get("is_error"))
+        .and_then(Value::as_bool)
+}
+
+// 只接受当前结果的布尔标记。一个消息含多段结果时，有一段报错就保留警告。
+fn result_error(record: &Value) -> Option<bool> {
+    record
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"))
+        .filter_map(error_flag)
+        .chain(error_flag(record))
+        .max()
+}
+
+fn result_text(value: &Value) -> Option<String> {
+    let Some(items) = value.as_array() else {
+        return extract_text(value);
+    };
+    // Claude 将结果放在用户消息中的 tool_result.content；不读调用输入或其他字段。
+    join_text(items, |item| {
+        if item.get("type").and_then(Value::as_str) == Some("tool_result") {
+            item.get("content")
+                .and_then(extract_text)
+                .or_else(|| text_part(item))
+        } else {
+            text_part(item)
+        }
+    })
+}
+
+fn text_part(item: &Value) -> Option<String> {
+    item.as_str()
+        .or_else(|| item.get("text")?.as_str())
+        .map(str::to_owned)
+}
+
+fn join_text(items: &[Value], part: impl Fn(&Value) -> Option<String>) -> Option<String> {
+    let parts: Vec<_> = items.iter().filter_map(part).collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 fn extract_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
-        Value::Array(items) => {
-            let parts: Vec<String> = items
-                .iter()
-                .filter_map(|item| {
-                    item.as_str().map(ToString::to_string).or_else(|| {
-                        item.get("text")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string)
-                    })
-                })
-                .collect();
-            (!parts.is_empty()).then(|| parts.join("\n"))
-        }
+        Value::Array(items) => join_text(items, text_part),
         Value::Object(map) => map
             .get("text")
             .and_then(Value::as_str)
@@ -1724,6 +1861,7 @@ fn kimi_message(
         timestamp,
         content,
         tool_name,
+        tool_error: None,
         clipped,
     })
 }
@@ -1815,6 +1953,7 @@ fn read_opencode_message_page(
             timestamp,
             content,
             tool_name,
+            tool_error: None,
             clipped,
         }))
     })?;
@@ -1899,6 +2038,7 @@ fn read_opencode_sqlite_message_window(
             timestamp: parse_unix_timestamp(created),
             content,
             tool_name,
+            tool_error: None,
             clipped,
         }) {
             break;
@@ -2014,6 +2154,7 @@ fn read_antigravity_message_page(
                     .map(DateTime::<Utc>::from),
                 content,
                 tool_name: None,
+                tool_error: None,
                 clipped,
             }))
         })?;
@@ -2084,6 +2225,7 @@ fn read_generic_message_table_window(path: &Path, window: &mut BoundedMessageWin
             timestamp: None,
             content,
             tool_name: None,
+            tool_error: None,
             clipped,
         }) {
             break;
@@ -2199,6 +2341,7 @@ fn read_opencode_messages(
             timestamp,
             content,
             tool_name,
+            tool_error: None,
             clipped,
         });
     }
@@ -2273,6 +2416,7 @@ fn read_opencode_sqlite_messages(
             timestamp: parse_unix_timestamp(created),
             content,
             tool_name,
+            tool_error: None,
             clipped,
         });
     }
@@ -2348,6 +2492,7 @@ fn read_antigravity_messages(
                         .map(DateTime::<Utc>::from),
                     content,
                     tool_name: None,
+                    tool_error: None,
                     clipped,
                 });
             }
@@ -2429,6 +2574,7 @@ fn read_generic_message_table(
                 timestamp: None,
                 content,
                 tool_name: None,
+                tool_error: None,
                 clipped,
             }
         })
@@ -2562,19 +2708,26 @@ fn number_at(value: &Value, path: &[&str]) -> Option<i64> {
         .or_else(|| current.as_u64().and_then(|value| i64::try_from(value).ok()))
 }
 
+// chrono 可表示扩展年份，但归档及游标的 RFC 3339 只接受四位 UTC 年份。
+fn archive_clock(time: &DateTime<Utc>) -> bool {
+    (0..=9999).contains(&time.year())
+}
+
 fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .ok()
         .map(|value| value.with_timezone(&Utc))
+        .filter(archive_clock)
         .or_else(|| value.parse::<i64>().ok().and_then(parse_unix_timestamp))
 }
 
 fn parse_unix_timestamp(value: i64) -> Option<DateTime<Utc>> {
-    if value.abs() > 10_000_000_000 {
+    if value.unsigned_abs() > 10_000_000_000 {
         Utc.timestamp_millis_opt(value).single()
     } else {
         Utc.timestamp_opt(value, 0).single()
     }
+    .filter(archive_clock)
 }
 
 fn clip_utf8(value: &str, max_bytes: usize) -> (String, bool) {

@@ -67,9 +67,10 @@ pub(super) fn providers(
     } else {
         row = row.flex_wrap();
     }
-    for status in statuses {
-        let pressed = view.agents.contains(&status.agent);
-        row = row.child(provider_chip(status, pressed, cx));
+    for agent in AgentSessionAgentId::ALL {
+        let status = statuses.iter().find(|s| s.agent == agent);
+        let pressed = view.agents.contains(&agent);
+        row = row.child(provider_chip(agent, status, pressed, cx));
     }
     row.into_any_element()
 }
@@ -94,24 +95,30 @@ fn reading(status: &AgentSessionProviderStatus, cx: &App) -> (bool, String) {
 
 // 每个 chip 在独立函数里构建，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
 fn provider_chip(
-    status: &AgentSessionProviderStatus,
+    agent: AgentSessionAgentId,
+    status: Option<&AgentSessionProviderStatus>,
     pressed: bool,
     cx: &mut Context<InsightsView>,
 ) -> AnyElement {
-    let agent = status.agent;
     let name = agent_name(agent);
-    let (selectable, short) = reading(status, cx);
+    let availability = status.map(|s| s.availability);
+    let (selectable, short) = match status {
+        Some(status) => reading(status, cx),
+        None => (true, text(cx, "unknown", "未知").to_string()),
+    };
     let mode = cx.theme().mode;
     let label = format!("{name} · {short}");
-    let indicator: AnyElement = match status.availability {
-        ProviderAvailability::Available => {
+    let indicator: AnyElement = match availability {
+        Some(ProviderAvailability::Available) => {
             badge::dot(theme::platform_color(agent.as_str(), mode)).into_any_element()
         }
-        ProviderAvailability::NoData => badge::dot(cx.theme().muted_foreground).into_any_element(),
-        ProviderAvailability::NotInstalled => {
+        Some(ProviderAvailability::NoData) | None => {
+            badge::dot(cx.theme().muted_foreground).into_any_element()
+        }
+        Some(ProviderAvailability::NotInstalled) => {
             badge::hollow_dot(cx.theme().muted_foreground).into_any_element()
         }
-        ProviderAvailability::Error => Icon::new(IconName::CircleAlert)
+        Some(ProviderAvailability::Error) => Icon::new(IconName::CircleAlert)
             .size(px(theme::META_SIZE))
             .text_color(theme::tone_colors(Tone::Danger, mode).ink)
             .into_any_element(),
@@ -132,10 +139,9 @@ fn provider_chip(
             .child(label),
     );
     // 不可读时 tooltip 给出提供方报告的错误类别，不含路径或正文；挂在外层包装上，禁用时也可见。
-    let error_tip = (status.availability == ProviderAvailability::Error).then(|| {
+    let error_tip = (availability == Some(ProviderAvailability::Error)).then(|| {
         status
-            .error_category
-            .clone()
+            .and_then(|s| s.error_category.clone())
             .unwrap_or_else(|| text(cx, "Unknown error", "未知错误").into())
     });
     if selectable {
@@ -152,7 +158,7 @@ fn provider_chip(
         )
         .into_any_element();
     }
-    if status.availability == ProviderAvailability::NotInstalled {
+    if availability == Some(ProviderAvailability::NotInstalled) {
         chip.border_dashed()
             .border_color(rgb(theme::palette(mode).subtle))
             .into_any_element()

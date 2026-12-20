@@ -10,6 +10,15 @@ use ccr_db::database::{
 };
 use std::path::Path;
 
+#[path = "history_tests.rs"]
+mod history;
+#[path = "index_outcome_tests.rs"]
+mod index_outcome;
+#[path = "keyset_tests.rs"]
+mod keyset;
+#[path = "tool_result_tests.rs"]
+mod tool_result;
+
 fn pool(root: &Path) -> DbPool {
     let pool = create_pool(&root.join("archive.db"), None).unwrap();
     run_all_migrations(&pool.get().unwrap(), root).unwrap();

@@ -1,10 +1,10 @@
 //! Heading row: icon and title on the left; index status, CCR trash and refresh on the right.
 use crate::features::insights::InsightsView;
 use crate::{
-    locales::{is_chinese, service_error, text},
-    runtime::insights::RefreshStatus,
-    shell::{badge, semantics},
-    theme::{self, Tone},
+    locales::text,
+    runtime::insights::{RefreshStatus, index::Snapshot},
+    shell::semantics,
+    theme,
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
@@ -18,7 +18,8 @@ use gpui_kit::{
 };
 
 pub(super) fn header(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement {
-    div()
+    let state = view.requests.index_snapshot();
+    let row = div()
         .id("session-header")
         .test_support()
         .flex_shrink_0()
@@ -36,7 +37,14 @@ pub(super) fn header(view: &InsightsView, cx: &mut Context<InsightsView>) -> Any
                 cx,
             ))
         })
-        .child(actions(view, cx))
+        .child(actions(view, &state, cx));
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap(px(theme::SELECTION_RADIUS))
+        .child(row)
+        .child(super::index_status::info(&state, cx))
         .into_any_element()
 }
 
@@ -70,14 +78,14 @@ fn title(remote: bool, cx: &mut Context<InsightsView>) -> Div {
         )
 }
 
-fn actions(view: &InsightsView, cx: &mut Context<InsightsView>) -> Div {
-    let running = matches!(view.requests.refresh_status(), RefreshStatus::Running(_));
+fn actions(view: &InsightsView, state: &Snapshot, cx: &mut Context<InsightsView>) -> Div {
+    let running = matches!(state.status, RefreshStatus::Running(_));
     let row = div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(px(theme::CONTROL_GAP));
-    let row = match status_tag(view, cx) {
+    let row = match super::index_status::tag(view, state, cx) {
         Some(tag) => row.child(tag),
         None => row,
     };
@@ -88,8 +96,8 @@ fn actions(view: &InsightsView, cx: &mut Context<InsightsView>) -> Div {
         .platform_scope
         .is_none_or(|platform| platform == ccr_app::runtime::Platform::Codex)
         && matches!(view.snapshot.as_deref(), Some(crate::features::insights::InsightsSnapshot::Sessions { statuses, .. })
-        if statuses.iter().any(|status| status.agent == ccr_store::sessions::AgentSessionAgentId::Codex
-            && status.availability != ccr_store::sessions::ProviderAvailability::NotInstalled));
+        if !statuses.iter().any(|status| status.agent == ccr_store::sessions::AgentSessionAgentId::Codex
+            && status.availability == ccr_store::sessions::ProviderAvailability::NotInstalled));
     let row = if show_trash {
         row.child(crate::shell::flat_tooltip::button(
             "session-open-trash-tip",
@@ -126,39 +134,4 @@ fn actions(view: &InsightsView, cx: &mut Context<InsightsView>) -> Div {
         running,
         cx,
     ))
-}
-
-/// Index refresh state as a tag; Idle shows none. The tag keeps `role=Status`.
-fn status_tag(view: &InsightsView, cx: &mut Context<InsightsView>) -> Option<AnyElement> {
-    let (label, tone) = match view.requests.refresh_status() {
-        RefreshStatus::Idle => return None,
-        RefreshStatus::Running(_) => (text(cx, "Indexing…", "正在索引…").to_string(), Tone::Info),
-        RefreshStatus::Finished(_, report) => (
-            if is_chinese(cx) {
-                format!(
-                    "已索引 · 解析 {} / 写入 {}",
-                    report.total.parsed, report.total.upserted
-                )
-            } else {
-                format!(
-                    "Indexed · parsed {} / upserted {}",
-                    report.total.parsed, report.total.upserted
-                )
-            },
-            Tone::Success,
-        ),
-        RefreshStatus::Failed(_, error) => {
-            (service_error(cx, error.message()).to_string(), Tone::Danger)
-        }
-        RefreshStatus::Interrupted(_) => (
-            text(cx, "Indexing stopped before a result", "索引中断，没有结果").to_string(),
-            Tone::Danger,
-        ),
-    };
-    Some(
-        badge::tag("session-status", label, tone, cx)
-            .role(Role::Status)
-            .test_support()
-            .into_any_element(),
-    )
 }

@@ -706,7 +706,8 @@ fn first_checkin(
     );
     let db = catalog_tests::configured(root.path(), &site);
     let services = services(&owner, root.path()).with_checkin_loopback_fixture();
-    let h = open_services(cx, services.clone(), 1280., 1000.);
+    // 让展开的任务回执把核实按钮推到首屏下方，覆盖滚动后再确认的路径。
+    let h = open_services(cx, services.clone(), 1280., 960.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
         w.click("nav-checkin", cx);
@@ -815,17 +816,25 @@ fn first_checkin(
     ) {
         assert_eq!(records[0].error_code.as_deref(), Some("result_unknown"));
         wait(cx, h, |w| {
-            w.try_find("checkin-execute")
-                .is_some_and(|button| button.disabled() != Some(true))
+            !services.checkin_operation_state().busy
+                && w.try_find("checkin-execute").is_some_and(|button| {
+                    button.disabled() != Some(true) && button.label() == Some("Verify status")
+                })
         });
-        cx.update_window(h, |_, w, cx| {
+        cx.update_window(h, |_, w, _| {
             assert!(labels(w).contains(message));
             assert!(w.try_find("enroll-first-checkin").is_none());
             assert!(w.try_find("enroll-checkin-failed").is_none());
             assert!(labels(w).contains("Needs confirmation · Local account"));
-            assert_eq!(w.find("checkin-execute").label(), Some("Verify status"));
-            w.click("checkin-execute", cx);
-            w.render_frame(cx);
+        })
+        .unwrap();
+        history_tests::click_control(cx, h, "checkin-execute");
+        wait(cx, h, |w| {
+            w.try_find("checkin-confirmation").is_some()
+                && w.try_find("checkin-entry-confirm")
+                    .is_some_and(|button| button.visible() && button.disabled() != Some(true))
+        });
+        cx.update_window(h, |_, w, cx| {
             assert!(
                 w.find("checkin-confirmation")
                     .label()

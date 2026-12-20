@@ -20,6 +20,10 @@ pub const DISPLAY_SIZE: f32 = 24.;
 pub const ROW_HEIGHT: f32 = 36.;
 pub const META_SIZE: f32 = 12.;
 pub const CONTROL_GAP: f32 = 8.;
+/// Vertical rhythm within a message, between messages and before a new prompt.
+pub const TRANSCRIPT_DETAIL_GAP: f32 = 4.;
+pub const TRANSCRIPT_MESSAGE_GAP: f32 = 12.;
+pub const TRANSCRIPT_TURN_GAP: f32 = 24.;
 pub const SELECTION_RADIUS: f32 = 4.;
 pub const INPUT_RADIUS: f32 = 8.;
 pub const PANEL_RADIUS: f32 = 12.;
@@ -649,6 +653,11 @@ const LIGHT_TAB_SELECTED_ALPHA: f32 = 0.14;
 const DARK_TAB_HOVER_ALPHA: f32 = 0.08;
 const DARK_TAB_PRESSED_ALPHA: f32 = 0.12;
 const DARK_TAB_SELECTED_ALPHA: f32 = 0.16;
+
+/// Low-emphasis accent on the solid reading surface, not the selected state.
+pub(crate) fn transcript_prompt_fill(cx: &App) -> Hsla {
+    tab_colors(cx).hover
+}
 
 pub struct TabColors {
     /// Capsule track: the `well` of the installed chain (a tint, not a second material).
@@ -1413,7 +1422,7 @@ mod tests {
                 for ink in [p.primary_hover, p.primary_active] {
                     assert_min(&label("primary state ink"), ink, &surfaces, 4.5);
                 }
-                // 输出、状态与 info 文字只落在宿主面上。
+                // 普通宿主面的输出、状态与 info 文字；提问底色上的截断警告由六组链覆盖。
                 for (role, ink) in [
                     ("output", p.output),
                     ("success", p.success),
@@ -1777,6 +1786,7 @@ mod tests {
                     assert!(!Theme::global(cx).shadow, "{label}: no component shadows");
                     let tabs = tab_colors(cx);
                     assert_eq!(tabs.background, expected.well.color(), "{label}");
+                    assert_eq!(transcript_prompt_fill(cx), tabs.hover, "{label}: prompt");
                     for fill in [tabs.hover, tabs.pressed, tabs.selected] {
                         assert_eq!(fill.a, 1., "{label}: tonal pills are solid");
                     }
@@ -1947,9 +1957,9 @@ mod tests {
                 let p = palette_for(scheme, accent);
                 let label = |role: &str| format!("{chain_name} {preset:?} {role}");
                 let mut reading = surfaces.clone();
-                reading.extend(
-                    tab_tonal_rgb_for(scheme, accent).map(|fill| ("tonal tab", channels(fill))),
-                );
+                let [hover, pressed, selected] = tab_tonal_rgb_for(scheme, accent).map(channels);
+                let prompt = ("tab hover / transcript prompt", hover);
+                reading.extend([prompt, ("tab pressed", pressed), ("tab selected", selected)]);
                 // 正文、次要正文、muted >= 4.5:1。
                 for (role, ink) in [
                     ("text", p.text),
@@ -1958,6 +1968,9 @@ mod tests {
                 ] {
                     assert_min(&label(role), ink, &reading, 4.5);
                 }
+                // 归档截断警告直接显示在提问底色上，不带状态标签的填充。
+                let [warning, ..] = tone_rgb(Tone::Warning, scheme.theme_mode());
+                assert_min(&label("clipped warning"), warning, &[prompt], 4.5);
                 // 主色墨水、强调文字、悬停/按下态 >= 4.5:1。
                 assert_min(&label("accent primary"), p.primary, &reading, 4.5);
                 assert_min(&label("accent text"), accent.text, &reading, 4.5);
