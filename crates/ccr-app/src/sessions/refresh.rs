@@ -9,7 +9,7 @@ use ccr_db::database::{
 use ccr_store::sessions::{
     AgentSessionAgentId, AgentSessionFidelity, AgentSessionProviderRegistry,
     AgentSessionSourceKind, AgentSessionSourceRef,
-    providers::{archive_title, session_title_line},
+    providers::{archive_title, scan_covers_source, session_title_line},
 };
 use chrono::Utc;
 use std::{
@@ -26,11 +26,7 @@ struct LegacyTitle {
 }
 
 impl LegacyTitle {
-    fn collect(
-        archives: &[(AgentSessionArchiveSource, Option<String>)],
-        states: &mut Vec<AgentSessionSourceState>,
-    ) -> HashMap<String, Self> {
-        let mut containers = HashSet::new();
+    fn collect(archives: &[(AgentSessionArchiveSource, Option<String>)]) -> HashMap<String, Self> {
         let mut titles = HashMap::new();
         for (row, previous) in archives {
             if row.source_state != UsageSourceState::Live
@@ -38,7 +34,6 @@ impl LegacyTitle {
             {
                 continue;
             }
-            containers.insert((&row.platform, &row.file_path));
             if let Some(stored) = &row.source_stat_hash {
                 titles.insert(
                     row.archive_id.clone(),
@@ -49,8 +44,6 @@ impl LegacyTitle {
                 );
             }
         }
-        // 只撤销本轮相应容器的跳过资格；缺指纹的成员仍走完整解析。
-        states.retain(|state| !containers.contains(&(&state.platform, &state.source_path)));
         titles
     }
 
@@ -160,13 +153,21 @@ impl Coverage {
             else {
                 continue;
             };
-            let Ok(relative) = std::path::Path::new(&row.file_path).strip_prefix(root) else {
+            let (Some(agent), Some(kind)) = (
+                AgentSessionAgentId::parse(&row.platform),
+                AgentSessionSourceKind::parse(&row.source_kind),
+            ) else {
                 continue;
             };
-            if relative
-                .components()
-                .any(|part| !matches!(part, std::path::Component::Normal(_)))
-            {
+            if !scan_covers_source(&AgentSessionSourceRef {
+                agent,
+                kind,
+                root: root.clone(),
+                variant: row.source_variant.clone(),
+                physical_path: row.file_path.clone().into(),
+                member_id: (!row.source_member_id.is_empty()).then(|| row.source_member_id.clone()),
+                project_hint: None,
+            }) {
                 continue;
             }
             changed += usage_repo::mark_scanned_session_missing(tx, row)
@@ -186,11 +187,11 @@ struct Baseline {
 
 impl Baseline {
     fn read(conn: &rusqlite::Connection) -> Result<Self, String> {
-        let mut source_states = usage_repo::get_agent_session_source_states(conn)
+        let source_states = usage_repo::get_agent_session_source_states(conn)
             .map_err(|error| format!("agent_session_state_lookup_failed:{error}"))?;
         let archives = usage_repo::get_agent_session_refresh_rows(conn)
             .map_err(|error| format!("agent_session_archive_lookup_failed:{error}"))?;
-        let legacy_titles = LegacyTitle::collect(&archives, &mut source_states);
+        let legacy_titles = LegacyTitle::collect(&archives);
         let state_map: HashMap<(String, String, String), AgentSessionSourceState> = source_states
             .into_iter()
             .map(|state| {
@@ -276,7 +277,10 @@ pub(super) fn refresh_in_scope(
     let stale_containers = baseline
         .archive_map
         .values()
-        .filter(|row| !reusable_summary(row))
+        // 标题修复只撤销跳过资格，不过滤并发校验所需的原始状态。
+        .filter(|row| {
+            !reusable_summary(row) || baseline.legacy_titles.contains_key(&row.archive_id)
+        })
         .map(|row| (row.platform.clone(), row.file_path.clone()))
         .collect::<HashSet<_>>();
     let mut report = RefreshReport {
@@ -293,6 +297,7 @@ pub(super) fn refresh_in_scope(
         titles: Vec::new(),
         states: Vec::new(),
         coverage: Coverage::default(),
+        sqlite_versions: HashMap::new(),
     };
     for agent in AgentSessionAgentId::ALL {
         let provider = scan.provider(agent, registry)?;
@@ -332,6 +337,7 @@ struct Scan<'a> {
     scope: Option<SnapshotScope<'a>>,
     stale_containers: HashSet<(String, String)>,
     coverage: Coverage,
+    sqlite_versions: HashMap<PathBuf, String>,
     entries: Vec<UsageSessionArchiveEntry>,
     titles: Vec<(&'a str, &'a LegacyTitle, String)>,
     states: Vec<AgentSessionSourceState>,
@@ -357,6 +363,8 @@ impl Scan<'_> {
             let Ok(container_hash) = registry.container_fingerprint(&container) else {
                 continue;
             };
+            self.sqlite_versions
+                .insert(container.physical_path.clone(), container_hash.clone());
             if self
                 .stale_containers
                 .contains(&(agent.as_str().to_string(), path.clone()))
@@ -387,6 +395,28 @@ impl Scan<'_> {
         }
         let mut sources = Vec::new();
         for (variant, root, result) in registry.scan_roots(agent, &skipped_containers) {
+            #[cfg(test)]
+            if variant == "opencode-sqlite" {
+                super::tests::scan_race::after_listing();
+            }
+            // 成员表（包括空表）和跳过决定必须属于枚举前的版本，不能给旧表盖上新 WAL 的指纹。
+            if variant == "opencode-sqlite" && result.is_ok() {
+                let current = registry.shared_sqlite_containers(agent);
+                if current.len() != self.sqlite_versions.len()
+                    || current.iter().any(|db| {
+                        self.sqlite_versions
+                            .get(&db.physical_path)
+                            .is_none_or(|before| {
+                                registry.container_fingerprint(db).as_ref().ok() != Some(before)
+                            })
+                    })
+                {
+                    skipped_members.clear();
+                    counters.errors += 1;
+                    issues.insert(RefreshIssue::Fingerprint);
+                    continue;
+                }
+            }
             match result {
                 Ok(found) => {
                     self.coverage
@@ -428,7 +458,15 @@ impl Scan<'_> {
                 Err(_) => {
                     counters.errors += 1;
                     issues.insert(RefreshIssue::Fingerprint);
-                    None
+                    // 索引不可读不等于用户清除了命名，不能用无命名的投影回写。
+                    self.coverage
+                        .roots
+                        .retain(|(platform, _), _| platform != agent.as_str());
+                    return Ok(ProviderRefresh {
+                        agent,
+                        counters,
+                        issues: issues.into_iter().collect(),
+                    });
                 }
             }
         } else {
@@ -450,13 +488,15 @@ impl Scan<'_> {
         }
         for ((path, kind), members) in groups {
             let first = &members[0];
-            let container_hash = match registry.container_fingerprint(first) {
-                Ok(value) => value,
-                Err(_) => {
-                    counters.errors += 1;
-                    issues.insert(RefreshIssue::Fingerprint);
-                    continue;
-                }
+            let version = if kind == AgentSessionSourceKind::SqliteMember {
+                self.sqlite_versions.remove(&path)
+            } else {
+                registry.container_fingerprint(first).ok()
+            };
+            let Some(container_hash) = version else {
+                counters.errors += 1;
+                issues.insert(RefreshIssue::Fingerprint);
+                continue;
             };
             let state_key = (
                 agent.as_str().to_string(),
@@ -486,11 +526,27 @@ impl Scan<'_> {
                 counters.unchanged += members.len() as u64;
                 continue;
             }
-            let errors_before = counters.errors;
+            let before = counters.clone();
+            let entries = self.entries.len();
+            let titles = self.titles.len();
             for source in &members {
                 self.member(source, registry, &mut counters, &mut issues)?;
             }
-            let group_error = counters.errors > errors_before;
+            // 解析跨多个只读连接。发生续写时仅丢弃该容器暂存的结果，也不清算旧成员。
+            if kind == AgentSessionSourceKind::SqliteMember
+                && registry.container_fingerprint(first).ok().as_ref() != Some(&container_hash)
+            {
+                self.entries.truncate(entries);
+                self.titles.truncate(titles);
+                self.coverage
+                    .roots
+                    .remove(&(agent.as_str().into(), first.variant.clone()));
+                counters = before;
+                counters.errors += 1;
+                issues.insert(RefreshIssue::Fingerprint);
+                continue;
+            }
+            let group_error = counters.errors > before.errors;
             let metadata = path.metadata().ok();
             self.states.push(AgentSessionSourceState {
                 platform: agent.as_str().to_string(),

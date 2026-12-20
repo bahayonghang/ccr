@@ -9,6 +9,9 @@ use ccr_store::sessions::{AgentSessionAgentId, AgentSessionProviderRegistry};
 use serde_json::json;
 use std::{fs, path::Path};
 
+#[path = "session_review/recheck.rs"]
+mod recheck;
+
 fn isolated(root: &Path) -> (DbPool, AgentSessionProviderRegistry) {
     let pool = create_pool(&root.join("archive.db"), None).unwrap();
     run_all_migrations(&pool.get().unwrap(), root).unwrap();

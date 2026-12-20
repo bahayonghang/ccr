@@ -1368,6 +1368,25 @@ fn relative_under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     Some(relative)
 }
 
+/// Check whether discovery covers this stored identity, including when its file is gone.
+pub fn scan_covers_source(source: &AgentSessionSourceRef) -> bool {
+    let Ok(relative) = source.physical_path.strip_prefix(&source.root) else {
+        return false;
+    };
+    let max_components = match source.agent {
+        AgentSessionAgentId::OpenCode if source.kind == AgentSessionSourceKind::SqliteMember => 1,
+        AgentSessionAgentId::OpenCode => 2 + 4 + 1,
+        AgentSessionAgentId::Antigravity => 1 + 2 + 1,
+        AgentSessionAgentId::Grok => 4 + 1,
+        _ => MAX_DISCOVERY_DEPTH + 1,
+    };
+    relative.components().count() <= max_components
+        && relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        && valid_source_shape(source, &source.root, &source.physical_path)
+}
+
 fn valid_source_shape(
     source: &AgentSessionSourceRef,
     canonical_root: &Path,
@@ -1428,13 +1447,42 @@ fn valid_source_shape(
 }
 
 fn open_sqlite_read_only(path: &Path) -> Result<Connection> {
-    Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|error| {
-        CcrError::DatabaseError(format!("read-only session database open failed: {error}"))
-    })
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let open_error = || CcrError::DatabaseError("read-only session database open failed".into());
+    // 普通只读连接也会在已关闭的 WAL 库旁创建日志和共享内存。仅当两者都不存在时
+    // 以不可变方式读已检查点化的主文件；活跃 WAL 必须由 SQLite 合并读取。
+    let mut header = [0; 20];
+    if File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_ok()
+        && &header[..16] == b"SQLite format 3\0"
+        && header[18] == 2
+    {
+        let sidecar = |suffix: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name).try_exists().map_err(|_| open_error())
+        };
+        match (sidecar("-wal")?, sidecar("-shm")?) {
+            (false, false) if !sidecar("-journal")? => {
+                let file = strip_windows_verbatim_prefix(path);
+                let file = file
+                    .to_str()
+                    .ok_or_else(open_error)?
+                    .replace('%', "%25")
+                    .replace('?', "%3F")
+                    .replace('#', "%23");
+                return Connection::open_with_flags(
+                    format!("file:{file}?mode=ro&immutable=1"),
+                    flags | OpenFlags::SQLITE_OPEN_URI,
+                )
+                .map_err(|_| open_error());
+            }
+            (true, true) => {}
+            _ => return Err(open_error()),
+        }
+    }
+    Connection::open_with_flags(path, flags).map_err(|_| open_error())
 }
 
 fn sqlite_session_ids(path: &Path) -> Result<Vec<String>> {

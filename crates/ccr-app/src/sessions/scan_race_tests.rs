@@ -4,12 +4,109 @@ use std::{cell::RefCell, fs};
 
 thread_local! {
     static PAUSE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static AFTER_LIST: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn before_commit() {
     if let Some(action) = PAUSE.take() {
         action();
     }
+}
+
+pub(crate) fn after_listing() {
+    if let Some(action) = AFTER_LIST.take() {
+        action();
+    }
+}
+
+#[test]
+fn wal_commit_after_listing_never_certifies_obsolete_members() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = pool(tmp.path());
+    let registry =
+        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
+    let dir = tmp.path().join(".local/share/opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let writer = std::rc::Rc::new(rusqlite::Connection::open(dir.join("opencode.db")).unwrap());
+    writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+        CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER);
+        CREATE TABLE part(id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT, time_created INTEGER);
+        INSERT INTO session VALUES('first','first','',1,2),('restored','restored','',1,2);").unwrap();
+    let refresh = || scan(&archive, &registry).unwrap();
+    assert_eq!(refresh().total.upserted, 2);
+    writer
+        .execute_batch("DELETE FROM session WHERE id='restored';")
+        .unwrap();
+    let concurrent = writer.clone();
+    AFTER_LIST.set(Some(Box::new(move || {
+        concurrent
+            .execute_batch(
+                "INSERT INTO session VALUES('restored','restored','',1,3),('new','new','',1,3);",
+            )
+            .unwrap();
+    })));
+    let peer = dir.join("storage/session/p/peer.json");
+    fs::create_dir_all(peer.parent().unwrap()).unwrap();
+    fs::write(peer, r#"{"id":"peer"}"#).unwrap();
+    let raced = refresh();
+    assert_eq!(
+        (raced.total.errors, raced.missing, raced.total.upserted),
+        (1, 0, 1)
+    );
+    assert_eq!(
+        list_sessions(&archive, Default::default())
+            .unwrap()
+            .items
+            .len(),
+        3
+    );
+    assert_eq!(refresh().total.errors, 0);
+    let rows = list_sessions(&archive, Default::default()).unwrap().items;
+    assert_eq!(rows.len(), 4);
+    assert!(
+        rows.iter()
+            .all(|r| r.source_state == UsageSourceState::Live)
+    );
+    assert_eq!(refresh().total.fingerprinted, 0);
+}
+
+#[test]
+fn late_title_repair_cannot_erase_a_newer_failed_parse() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = pool(tmp.path());
+    let registry =
+        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
+    let path = tmp.path().join(".pi/agent/sessions/demo/one.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let good = r#"{"type":"message","message":{"role":"user","content":"repair"}}"#;
+    fs::write(&path, good).unwrap();
+    scan(&archive, &registry).unwrap();
+    archive
+        .get()
+        .unwrap()
+        .execute("UPDATE usage_session_archive SET title=NULL", [])
+        .unwrap();
+    let db = archive.clone();
+    let file = path.clone();
+    let newer = registry.clone();
+    PAUSE.set(Some(Box::new(move || {
+        fs::write(file, "{").unwrap();
+        assert_eq!(scan(&db, &newer).unwrap().total.errors, 1);
+    })));
+    assert_eq!(
+        scan(&archive, &registry).unwrap_err(),
+        "agent_session_stale_scan"
+    );
+    fs::write(path, good).unwrap();
+    assert_eq!(scan(&archive, &registry).unwrap().total.parsed, 1);
+    assert_eq!(
+        list_sessions(&archive, Default::default()).unwrap().items[0]
+            .title
+            .as_deref(),
+        Some("repair")
+    );
+    assert_eq!(scan(&archive, &registry).unwrap().total.parsed, 0);
 }
 
 #[test]
