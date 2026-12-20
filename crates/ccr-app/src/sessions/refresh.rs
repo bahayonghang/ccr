@@ -461,11 +461,18 @@ impl Scan<'_> {
             let archived_members = self
                 .baseline
                 .archive_map
-                .keys()
-                .filter(|MemberKey(platform, source_path, _)| {
-                    platform == agent.as_str() && source_path == &path
+                .values()
+                .filter(|row| {
+                    row.platform == agent.as_str()
+                        && row.file_path == path
+                        && row.source_variant == container.variant
+                        && row.source_kind == container.kind.as_str()
+                        && scan_covers_source(&AgentSessionSourceRef {
+                            member_id: Some(row.source_member_id.clone()),
+                            ..container.clone()
+                        })
                 })
-                .map(|MemberKey(_, source_path, member)| (source_path.clone(), member.clone()))
+                .map(|row| (row.file_path.clone(), row.source_member_id.clone()))
                 .collect::<Vec<_>>();
             if archived_members.is_empty() {
                 continue;

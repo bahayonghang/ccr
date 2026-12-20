@@ -654,7 +654,15 @@ impl AgentSessionProviderRegistry {
             match root.metadata() {
                 Ok(metadata) if metadata.is_dir() => {}
                 Ok(_) => return Err(CcrError::ConfigError("invalid session root".into())),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                // 跟随悬空链接也会得到 NotFound，须确认根目录项本身不存在。
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && root
+                            .symlink_metadata()
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    continue;
+                }
                 Err(error) => return Err(CcrError::IoError(error)),
             }
             match agent {

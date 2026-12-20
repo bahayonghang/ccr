@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn stable_sqlite_fast_path_counts_only_valid_discovered_members() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let db = opencode_db(tmp.path());
+    db.execute_batch("INSERT INTO session VALUES('t','second','',1,2),('real','real','',1,2)")
+        .unwrap();
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!(scan().total.upserted, 3);
+    pool.get().unwrap().execute_batch("UPDATE usage_session_archive SET source_member_id=CASE source_member_id WHEN 's' THEN '' ELSE 'invalid/id' END WHERE source_member_id!='real'").unwrap();
+    db.execute_batch("DELETE FROM session WHERE id!='real'")
+        .unwrap();
+    let changed = scan();
+    assert_eq!((changed.total.discovered, changed.missing), (1, 0));
+    let stable = scan();
+    assert_eq!(
+        (
+            stable.total.discovered,
+            stable.total.unchanged,
+            stable.total.fingerprinted,
+            stable.missing
+        ),
+        (1, 1, 0, 0)
+    );
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn dangling_provider_root_is_not_a_successful_empty_scan() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as link;
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let root = tmp.path().join(".pi/agent/sessions");
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    write(&root, "p/a.jsonl", r#"{"role":"user","content":"task"}"#);
+    assert_eq!(scan().total.upserted, 1);
+    fs::rename(&root, tmp.path().join("saved")).unwrap();
+    link(tmp.path().join("absent"), &root).unwrap();
+    let failed = scan();
+    assert_eq!(
+        (failed.total.errors, failed.total.discovered, failed.missing),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        list_sessions(&pool, Default::default()).unwrap().items[0]
+            .source_state
+            .as_str(),
+        "live"
+    );
+    #[cfg(unix)]
+    fs::remove_file(&root).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(&root).unwrap();
+    assert_eq!(scan().missing, 1);
+}
+
+#[test]
 fn unchanged_v5_projection_repairs_only_stale_rows_once() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
