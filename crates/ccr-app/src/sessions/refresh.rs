@@ -2,8 +2,8 @@
 use ccr_db::database::{
     DbPool,
     repositories::usage_repo::{
-        self, AgentSessionArchiveSource, AgentSessionSourceState, UsageSessionArchiveEntry,
-        UsageSourceState,
+        self, AgentSessionArchiveSource, AgentSessionSourceState, SessionSummaryVersion,
+        UsageSessionArchiveEntry, UsageSourceState,
     },
 };
 use ccr_store::sessions::{
@@ -77,15 +77,55 @@ pub struct RefreshCounters {
     pub locked: u64,
     pub errors: u64,
 }
+/// Safe failure stage without any source path, provider error or transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefreshIssue {
+    Discovery,
+    Fingerprint,
+    Parse,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProviderRefresh {
     pub agent: AgentSessionAgentId,
     pub counters: RefreshCounters,
+    /// Distinct stages affected in this provider's scan.
+    pub issues: Vec<RefreshIssue>,
 }
 #[derive(Debug, Clone)]
 pub struct RefreshReport {
     pub total: RefreshCounters,
     pub providers: Vec<ProviderRefresh>,
+    /// Live identities marked missing in this transaction, not counted as upserts.
+    pub missing: usize,
+}
+
+// 工具返回可能是最后一条活动。Kimi 和 Antigravity 的回退路径也会归一化 JSON，
+// OpenCode 则独立读取。统计是否可证实不影响解析版本，部分记录也只补算一次。
+fn required_revisions(agent: AgentSessionAgentId) -> &'static [SessionSummaryVersion] {
+    match agent {
+        AgentSessionAgentId::OpenCode => &[],
+        AgentSessionAgentId::Codex
+        | AgentSessionAgentId::Claude
+        | AgentSessionAgentId::Pi
+        | AgentSessionAgentId::Omp
+        | AgentSessionAgentId::Grok
+        | AgentSessionAgentId::Kimi
+        | AgentSessionAgentId::Antigravity => &[
+            SessionSummaryVersion::ACTIVITY_V2,
+            SessionSummaryVersion::TOOL_RESULTS_V1,
+        ],
+    }
+}
+
+fn reusable_summary(row: &AgentSessionArchiveSource) -> bool {
+    let hash = row.source_stat_hash.as_deref().unwrap_or_default();
+    row.source_state == UsageSourceState::Live
+        && AgentSessionAgentId::parse(&row.platform).is_none_or(|agent| {
+            required_revisions(agent)
+                .iter()
+                .all(|revision| revision.is_present(hash))
+        })
 }
 
 pub fn refresh_archive_with_registry(
@@ -126,26 +166,26 @@ pub fn refresh_archive_with_registry(
             )
         })
         .collect();
-    // Restored rollouts retain their original mtime and bytes. An unchanged
-    // fingerprint alone cannot turn a missing/deleted projection back to live.
-    let non_live_containers = archive_map
+    // 原字节恢复和旧摘要都不能只凭容器指纹跳过。
+    let stale_containers = archive_map
         .values()
-        .filter(|row| row.source_state != UsageSourceState::Live)
+        .filter(|row| !reusable_summary(row))
         .map(|row| (row.platform.clone(), row.file_path.clone()))
         .collect::<HashSet<_>>();
     drop(conn);
     let mut report = RefreshReport {
         total: RefreshCounters::default(),
         providers: Vec::new(),
+        missing: 0,
     };
     let mut pending_entries = Vec::new();
     let mut pending_titles = Vec::new();
     let mut pending_states = Vec::new();
     let mut seen_by_agent = HashMap::<String, Vec<(String, String)>>::new();
-    let mut authoritative_agents = HashSet::<String>::new();
 
     for agent in AgentSessionAgentId::ALL {
         let mut counters = RefreshCounters::default();
+        let mut issues = std::collections::BTreeSet::new();
         let mut skipped_containers = HashSet::<PathBuf>::new();
         let mut skipped_members = Vec::<(String, String)>::new();
         for container in registry.shared_sqlite_containers(agent) {
@@ -158,7 +198,7 @@ pub fn refresh_archive_with_registry(
             let Ok(container_hash) = registry.container_fingerprint(&container) else {
                 continue;
             };
-            if non_live_containers.contains(&(agent.as_str().to_string(), path.clone()))
+            if stale_containers.contains(&(agent.as_str().to_string(), path.clone()))
                 || !state_map.get(&state_key).is_some_and(|state| {
                     state.source_stat_hash == container_hash && state.last_error_code.is_none()
                 })
@@ -178,34 +218,37 @@ pub fn refresh_archive_with_registry(
             skipped_members.extend(archived_members);
             skipped_containers.insert(container.physical_path);
         }
-        let sources = match registry.discover_for_refresh(agent, &skipped_containers) {
-            Ok(sources) => {
-                authoritative_agents.insert(agent.as_str().to_string());
-                sources
+        let seen = seen_by_agent.entry(agent.as_str().to_string()).or_default();
+        let mut sources = Vec::new();
+        for (variant, result) in registry.discover_variants_for_refresh(agent, &skipped_containers)
+        {
+            match result {
+                Ok(found) => sources.extend(found),
+                Err(_) => {
+                    counters.errors += 1;
+                    issues.insert(RefreshIssue::Discovery);
+                    // 扫描失败不等于来源消失；旧身份只参与缺失保护，不计作本次发现。
+                    seen.extend(
+                        archive_map
+                            .values()
+                            .filter(|row| {
+                                row.platform == agent.as_str() && row.source_variant == variant
+                            })
+                            .map(|row| (row.file_path.clone(), row.source_member_id.clone())),
+                    );
+                }
             }
-            Err(_) => {
-                counters.errors = 1;
-                accumulate(&mut report.total, &counters);
-                report.providers.push(ProviderRefresh { agent, counters });
-                continue;
-            }
-        };
+        }
         counters.discovered = (sources.len() + skipped_members.len()) as u64;
         counters.unchanged = skipped_members.len() as u64;
-        seen_by_agent
-            .entry(agent.as_str().to_string())
-            .or_default()
-            .extend(skipped_members);
+        seen.extend(skipped_members);
         let mut groups =
             HashMap::<(PathBuf, AgentSessionSourceKind), Vec<AgentSessionSourceRef>>::new();
         for source in sources {
-            seen_by_agent
-                .entry(agent.as_str().to_string())
-                .or_default()
-                .push((
-                    source.physical_path.to_string_lossy().to_string(),
-                    source.member_id.clone().unwrap_or_default(),
-                ));
+            seen.push((
+                source.physical_path.to_string_lossy().to_string(),
+                source.member_id.clone().unwrap_or_default(),
+            ));
             groups
                 .entry((source.physical_path.clone(), source.kind))
                 .or_default()
@@ -217,6 +260,7 @@ pub fn refresh_archive_with_registry(
                 Ok(value) => value,
                 Err(_) => {
                     counters.errors += 1;
+                    issues.insert(RefreshIssue::Fingerprint);
                     continue;
                 }
             };
@@ -225,7 +269,7 @@ pub fn refresh_archive_with_registry(
                 path.to_string_lossy().to_string(),
                 kind.as_str().to_string(),
             );
-            if !non_live_containers.contains(&(
+            if !stale_containers.contains(&(
                 agent.as_str().to_string(),
                 path.to_string_lossy().to_string(),
             )) && members.iter().all(|source| {
@@ -235,7 +279,7 @@ pub fn refresh_archive_with_registry(
                         source.physical_path.to_string_lossy().to_string(),
                         source.member_id.clone().unwrap_or_default(),
                     ))
-                    .is_some_and(|row| row.source_state == UsageSourceState::Live)
+                    .is_some_and(reusable_summary)
             }) && state_map.get(&state_key).is_some_and(|state| {
                 state.source_stat_hash == container_hash && state.last_error_code.is_none()
             }) {
@@ -249,6 +293,7 @@ pub fn refresh_archive_with_registry(
                     Ok(value) => value,
                     Err(_) => {
                         counters.errors += 1;
+                        issues.insert(RefreshIssue::Fingerprint);
                         continue;
                     }
                 };
@@ -259,7 +304,7 @@ pub fn refresh_archive_with_registry(
                 );
                 let title_only = if archive_map
                     .get(&identity)
-                    .filter(|row| row.source_state == UsageSourceState::Live)
+                    .filter(|row| reusable_summary(row))
                     .and_then(|row| row.source_stat_hash.as_deref())
                     .map(usage_repo::raw_session_fingerprint)
                     == Some(fingerprint.as_str())
@@ -295,7 +340,10 @@ pub fn refresh_archive_with_registry(
                         )?);
                         counters.upserted += 1;
                     }
-                    Err(_) => counters.errors += 1,
+                    Err(_) => {
+                        counters.errors += 1;
+                        issues.insert(RefreshIssue::Parse);
+                    }
                 }
             }
             let group_error = counters.errors > errors_before;
@@ -317,7 +365,11 @@ pub fn refresh_archive_with_registry(
             });
         }
         accumulate(&mut report.total, &counters);
-        report.providers.push(ProviderRefresh { agent, counters });
+        report.providers.push(ProviderRefresh {
+            agent,
+            counters,
+            issues: issues.into_iter().collect(),
+        });
     }
 
     let conn = pool
@@ -337,19 +389,10 @@ pub fn refresh_archive_with_registry(
         usage_repo::upsert_agent_session_source_state(&tx, state)
             .map_err(|error| format!("agent_session_state_upsert_failed:{error}"))?;
     }
-    for agent in AgentSessionAgentId::ALL {
-        if !authoritative_agents.contains(agent.as_str()) {
-            continue;
-        }
-        usage_repo::mark_agent_session_archive_missing_by_identity(
-            &tx,
-            agent.as_str(),
-            seen_by_agent
-                .get(agent.as_str())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-        )
-        .map_err(|error| format!("agent_session_reconcile_failed:{error}"))?;
+    for (agent, seen) in seen_by_agent {
+        report.missing +=
+            usage_repo::mark_agent_session_archive_missing_by_identity(&tx, &agent, &seen)
+                .map_err(|error| format!("agent_session_reconcile_failed:{error}"))?;
     }
     tx.commit()
         .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
@@ -371,6 +414,13 @@ fn summary_to_archive(
             )
         });
     let metadata = summary.source.physical_path.metadata().ok();
+    let mut stat_hash = fingerprint.clone();
+    for revision in required_revisions(summary.agent) {
+        revision.append_to(&mut stat_hash);
+    }
+    if summary.counts_verified {
+        SessionSummaryVersion::DISPLAY_V1.append_to(&mut stat_hash);
+    }
     Ok(UsageSessionArchiveEntry {
         title: Some(archive_title(&archive_id, summary.title.as_deref())),
         archive_id,
@@ -378,7 +428,7 @@ fn summary_to_archive(
         platform: summary.agent.as_str().to_string(),
         cwd: summary.cwd,
         file_path: summary.source.physical_path.to_string_lossy().to_string(),
-        file_hash: Some(fingerprint.clone()),
+        file_hash: Some(fingerprint),
         source_variant: summary.variant,
         source_kind: summary.source.kind.as_str().to_string(),
         source_member_id: summary.source.member_id.unwrap_or_default(),
@@ -389,7 +439,7 @@ fn summary_to_archive(
             .and_then(|value| value.modified().ok())
             .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
             .and_then(|value| i64::try_from(value.as_nanos()).ok()),
-        source_stat_hash: Some(fingerprint),
+        source_stat_hash: Some(stat_hash),
         message_count: i64::from(summary.message_count),
         user_message_count: i64::from(summary.user_message_count),
         assistant_message_count: i64::from(summary.assistant_message_count),

@@ -221,6 +221,21 @@ pub struct AgentSessionArchiveRow {
     pub updated_at: DateTime<Utc>,
     pub source_state: UsageSourceState,
     pub source_fidelity: String,
+    /// The archive used display identities rather than adding overlapping role counts.
+    #[serde(skip)]
+    pub has_display_counts: bool,
+}
+
+impl AgentSessionArchiveRow {
+    /// Indexed messages and the tool-related subset for a verified full snapshot.
+    pub fn indexed_counts(&self) -> Option<(u32, u32)> {
+        if !self.has_display_counts || self.source_fidelity != "full" {
+            return None;
+        }
+        let messages = u32::try_from(self.message_count).ok()?;
+        let tools = u32::try_from(self.tool_use_count).ok()?;
+        (tools <= messages).then_some((messages, tools))
+    }
 }
 
 /// Provider policy shared by literal title search and the returned page.
@@ -1030,6 +1045,19 @@ pub fn get_agent_session_archive_page(
     conn: &Connection,
     query: &AgentSessionArchiveQuery,
 ) -> Result<Vec<AgentSessionArchiveRow>, rusqlite::Error> {
+    use rusqlite::functions::FunctionFlags;
+
+    // 旧归档可混用 Z、偏移量和不同精度；SQLite 内建日期函数会丢失亚毫秒精度。
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DIRECTONLY
+        | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("ccr_session_instant", 1, flags, |ctx| {
+        let time = DateTime::parse_from_rfc3339(&ctx.get::<String>(0)?)
+            .map_err(|err| rusqlite::Error::UserFunctionError(Box::new(err)))?;
+        Ok(time
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+    })?;
     let mut clauses = Vec::<String>::new();
     let mut values = Vec::<Box<dyn rusqlite::types::ToSql>>::new();
     if !query.platforms.is_empty() {
@@ -1061,17 +1089,14 @@ pub fn get_agent_session_archive_page(
     }
     if let Some(prefix) = query.cwd_prefix.as_deref() {
         clauses.push("cwd LIKE ? ESCAPE '\\'".into());
-        values.push(Box::new(format!(
-            "{}%",
-            prefix.replace('%', "\\%").replace('_', "\\_")
-        )));
+        values.push(Box::new(format!("{}%", escape_like(prefix))));
     }
     if let Some(start) = query.started_at.as_deref() {
-        clauses.push("updated_at >= ?".into());
+        clauses.push("ccr_session_instant(updated_at) >= ccr_session_instant(?)".into());
         values.push(Box::new(start.to_string()));
     }
     if let Some(end) = query.ended_at.as_deref() {
-        clauses.push("updated_at <= ?".into());
+        clauses.push("ccr_session_instant(updated_at) <= ccr_session_instant(?)".into());
         values.push(Box::new(end.to_string()));
     }
     if let Some(state) = query.source_state.as_deref() {
@@ -1086,8 +1111,9 @@ pub fn get_agent_session_archive_page(
         query.cursor_updated_at.as_deref(),
         query.cursor_archive_id.as_deref(),
     ) {
-        clauses.push("(updated_at < ? OR (updated_at = ? AND archive_id < ?))".into());
-        values.push(Box::new(updated_at.to_string()));
+        clauses.push(
+            "(ccr_session_instant(updated_at), archive_id) < (ccr_session_instant(?), ?)".into(),
+        );
         values.push(Box::new(updated_at.to_string()));
         values.push(Box::new(archive_id.to_string()));
     }
@@ -1096,20 +1122,22 @@ pub fn get_agent_session_archive_page(
     } else {
         format!(" WHERE {}", clauses.join(" AND "))
     };
-    values.push(Box::new(query.limit.clamp(1, 200) as i64));
+    // 列表最多返回 200 条，给共享服务留一条前瞻记录。
+    values.push(Box::new(query.limit.clamp(1, 201) as i64));
     let sql = format!(
-        "SELECT archive_id, session_id, platform, source_variant, title, cwd,
+        "SELECT archive_id, session_id, platform, source_variant, title, cwd, source_stat_hash,
                 message_count, user_message_count, assistant_message_count,
-                tool_use_count, created_at, updated_at, source_state, source_fidelity
+                tool_use_count, created_at, ccr_session_instant(updated_at) AS activity,
+                source_state, source_fidelity
          FROM usage_session_archive{where_sql}
-         ORDER BY updated_at DESC, archive_id DESC LIMIT ?"
+         ORDER BY activity DESC, archive_id DESC LIMIT ?"
     );
     let parameters: Vec<&dyn rusqlite::types::ToSql> =
         values.iter().map(|value| value.as_ref()).collect();
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(parameters.as_slice(), |row| {
-        let created_at: String = row.get(10)?;
-        let updated_at: String = row.get(11)?;
+        let created_at: String = row.get(11)?;
+        let updated_at: String = row.get(12)?;
         Ok(AgentSessionArchiveRow {
             archive_id: row.get(0)?,
             session_id: row.get(1)?,
@@ -1123,14 +1151,17 @@ pub fn get_agent_session_archive_page(
                 None => row.get(4)?,
             },
             cwd: row.get(5)?,
-            message_count: row.get(6)?,
-            user_message_count: row.get(7)?,
-            assistant_message_count: row.get(8)?,
-            tool_use_count: row.get(9)?,
+            has_display_counts: row
+                .get::<_, Option<String>>(6)?
+                .is_some_and(|hash| SessionSummaryVersion::DISPLAY_V1.is_present(&hash)),
+            message_count: row.get(7)?,
+            user_message_count: row.get(8)?,
+            assistant_message_count: row.get(9)?,
+            tool_use_count: row.get(10)?,
             created_at: parse_datetime(&created_at),
             updated_at: parse_datetime(&updated_at),
-            source_state: UsageSourceState::from_raw(&row.get::<_, String>(12)?),
-            source_fidelity: row.get(13)?,
+            source_state: UsageSourceState::from_raw(&row.get::<_, String>(13)?),
+            source_fidelity: row.get(14)?,
         })
     })?;
     rows.collect()
@@ -1286,8 +1317,8 @@ pub fn mark_session_archive_missing_by_platform(
         }
         changed += tx.execute(
             "UPDATE usage_session_archive
-             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1), updated_at = ?1
-             WHERE platform = ?2 AND file_path = ?3",
+             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1)
+             WHERE platform = ?2 AND file_path = ?3 AND source_state = 'live'",
             params![now, platform, row],
         )?;
     }
@@ -1323,8 +1354,7 @@ pub fn mark_agent_session_archive_missing_by_identity(
         }
         changed += conn.execute(
             "UPDATE usage_session_archive
-             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1),
-                 updated_at = ?1
+             SET source_state = 'missing', raw_deleted_at = COALESCE(raw_deleted_at, ?1)
              WHERE platform = ?2 AND file_path = ?3 AND source_member_id = ?4",
             params![now, platform, path, member],
         )?;
@@ -1340,7 +1370,7 @@ pub fn mark_session_archive_deleted_by_path(
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "UPDATE usage_session_archive
-         SET source_state = 'deleted_by_user', raw_deleted_at = COALESCE(raw_deleted_at, ?1), updated_at = ?1
+         SET source_state = 'deleted_by_user', raw_deleted_at = COALESCE(raw_deleted_at, ?1)
          WHERE platform = ?2 AND file_path = ?3",
         params![now, platform, file_path],
     )

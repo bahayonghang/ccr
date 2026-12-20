@@ -73,6 +73,10 @@ pub struct SessionDetail {
     pub agent: AgentSessionAgentId,
     pub variant: String,
     pub page: AgentSessionMessagePage,
+    /// Displayable messages in this read, only for a full record read to the end.
+    pub total_messages: Option<u32>,
+    /// Tool-related messages on this page, not the number of tool invocations.
+    pub page_tool_messages: usize,
 }
 
 pub fn list_sessions(
@@ -90,6 +94,7 @@ pub fn list_sessions(
         return Err(SessionError::InvalidDateRange);
     }
     let (cursor_updated_at, cursor_archive_id) = decode_cursor(request.cursor.as_deref())?;
+    let limit = request.limit.unwrap_or(80).clamp(1, 200);
     let query = AgentSessionArchiveQuery {
         platforms: request
             .agents
@@ -112,21 +117,22 @@ pub fn list_sessions(
             .filter(|value| value != "all"),
         cursor_updated_at,
         cursor_archive_id,
-        limit: request.limit.unwrap_or(80).clamp(1, 200),
+        // 同一次查询多读一行，区分还有下一页和恰好满页的末页。
+        limit: limit + 1,
     };
     let conn = pool.get().map_err(|_| SessionError::Database)?;
-    let rows = usage_repo::get_agent_session_archive_page(&conn, &query)
+    let mut rows = usage_repo::get_agent_session_archive_page(&conn, &query)
         .map_err(|_| SessionError::Database)?;
+    let has_more = rows.len() > limit;
+    rows.truncate(limit);
     for row in &rows {
         AgentSessionAgentId::parse(&row.platform).ok_or(SessionError::UnknownProvider)?;
         parse_fidelity(&row.source_fidelity)?;
     }
-    let next_cursor = (rows.len() == query.limit)
-        .then(|| {
-            rows.last()
-                .map(|row| encode_cursor(row.updated_at, &row.archive_id))
-        })
-        .flatten();
+    let next_cursor = rows
+        .last()
+        .filter(|_| has_more)
+        .map(|row| encode_cursor(row.updated_at, &row.archive_id));
     Ok(SessionPage {
         items: rows,
         next_cursor,
@@ -146,7 +152,18 @@ pub fn get_detail_with_registry(
         .read_message_page(&source, before_cursor, limit.unwrap_or(100).clamp(1, 200))
         .map_err(|_| SessionError::SourceUnavailable)?;
     page.fidelity = combine_fidelity(fidelity, page.fidelity);
+    // 最新页读到源末尾，序号从零开始且不随窗口淘汰而重排。更早页只读到游标。
+    let total_messages = if before_cursor.is_none() && page.fidelity == AgentSessionFidelity::Full {
+        page.messages
+            .last()
+            .map_or(Some(0), |message| message.ordinal.checked_add(1))
+    } else {
+        None
+    };
+    let page_tool_messages = page.messages.iter().filter(|m| m.is_tool_related()).count();
     Ok(SessionDetail {
+        total_messages,
+        page_tool_messages,
         archive_id: archive_id.to_owned(),
         agent: source.agent,
         variant: source.variant,

@@ -15,7 +15,6 @@ async fn ssh_activity_sidebar_platform_tabs_and_missing_cli_install_link_reach_r
     cx.executor().allow_parking();
     let fixture = Fixture::new(true).await;
     fixture.preferences(true);
-    fixture.transport.set_file("build.fixture.invalid","/home/fixture/.claude/projects/project/session.jsonl","{\"type\":\"user\",\"sessionId\":\"ssh-ui\",\"timestamp\":\"2026-11-02T00:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"remote UI transcript\"}}\n");
     let (handle, shell) = fixture.open(cx);
     ready(cx, handle, &shell).await;
     wait_resource_ui(cx, handle, |window, _| {
@@ -39,14 +38,45 @@ async fn ssh_activity_sidebar_platform_tabs_and_missing_cli_install_link_reach_r
         })
         .unwrap();
     }
+    // 概览有独立快照。此时才加入会话，只统计进入会话页后的目录枚举和正文读取。
+    let projects = "/home/fixture/.claude/projects";
+    let session_path = format!("{projects}/project/session.jsonl");
+    fixture.transport.set_file(
+        "build.fixture.invalid",
+        &session_path,
+        "{\"type\":\"user\",\"sessionId\":\"ssh-ui\",\"timestamp\":\"2026-11-02T00:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"remote UI transcript\"}}\n",
+    );
+    let before_sessions = fixture.transport.batches().len();
+    let session_io = || {
+        let batches = fixture.transport.batches();
+        let ops = &batches[before_sessions..];
+        let count = |op: &str| ops.iter().filter(|line| line.as_str() == op).count();
+        (
+            count(&format!("list {projects}")),
+            count(&format!("get-session {session_path}")),
+        )
+    };
     cx.update_window(handle, |_, window, cx| {
         window.click("nav-agent-sessions", cx)
+    })
+    .unwrap();
+    wait_resource_ui(cx, handle, |window, _| {
+        window
+            .try_find("insights-index-refresh")
+            .is_some_and(|button| button.visible() && button.disabled() != Some(true))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("session-status").is_none());
+        assert!(window.try_find("session-listbox").is_none());
+        assert_eq!(session_io(), (0, 0));
+        window.click("insights-index-refresh", cx);
     })
     .unwrap();
     wait_resource_ui(cx, handle, |window, _| {
         window.try_find("session-listbox").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
+        assert_eq!(session_io(), (1, 1));
         assert!(window.try_find("session-open-trash").is_none());
         window.click("nav-claude-code", cx);
         window.click("tool-platform-sessions", cx);
@@ -55,8 +85,15 @@ async fn ssh_activity_sidebar_platform_tabs_and_missing_cli_install_link_reach_r
     wait_resource_ui(cx, handle, |window, _| {
         window.try_find("session-listbox").is_some()
     });
-    cx.update_window(handle, |_, window, cx| window.click("nav-commands", cx))
-        .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("session-providers-locked").label(),
+            Some("Showing Claude sessions")
+        );
+        assert_eq!(session_io(), (1, 1), "platform must reuse the snapshot");
+        window.click("nav-commands", cx);
+    })
+    .unwrap();
     wait_resource_ui(cx, handle, |window, _| {
         window.try_find("command-start").is_some()
     });

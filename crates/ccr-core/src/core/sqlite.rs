@@ -39,6 +39,22 @@ pub fn create_sqlite_pool(path: &Path, config: Option<PoolConfig>) -> Result<DbP
         .build(manager)
 }
 
+/// Open an existing database for reads and updates without creating a file or
+/// changing its journal mode, including when pooled connections are replaced.
+pub fn open_existing_sqlite_pool(path: &Path) -> Result<DbPool, r2d2::Error> {
+    let timeout = Duration::from_secs(5);
+    let manager = SqliteConnectionManager::file(path)
+        .with_flags(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .with_init(move |conn| {
+            conn.busy_timeout(timeout)?;
+            conn.execute_batch("PRAGMA foreign_keys = ON;")
+        });
+    Pool::builder()
+        .min_idle(Some(1))
+        .connection_timeout(timeout)
+        .build(manager)
+}
+
 /// A short-lived reader for captured domain managers. It must never create the database
 /// or change its journal mode when an export is the first action in this process.
 pub fn open_read_only_sqlite_pool(path: &Path) -> Result<DbPool, r2d2::Error> {

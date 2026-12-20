@@ -157,6 +157,12 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 
 缺少用量数据库时显示明确错误，不伪造零值或自动同步。读取与会话正文均经有界后台运行时；离开页面清除临时正文并拒绝过期结果。打开页面不自动启动用量导入、配额刷新或登录；这些操作需要明确触发，fixture 仍拒绝真实主机导入和外部服务。
 
+「Agent 会话」和平台会话页先显示本机已有归档，再在后台增量更新。缺库时请先用 CCR 工具初始化；打开页面不会创建或迁移归档，也不改写提供方文件。SSH 首次读取须明确点「刷新索引」，切换主机或重连后不能沿用旧授权。
+
+页头的「上次完整索引」只记录本次应用运行中当前环境已确认的完整成功时间（UTC）。没有记录时显示未知；即使没有变化也算完整成功。部分来源失败时只更新可读取的记录，列出受影响的提供方和失败阶段。失败或中断后点「刷新索引」重试。列表按当前筛选和页码更新，点「最新的会话」可回首页。已打开的正文保留原快照，需查看新回复或重新核对来源时重新打开该会话。
+
+列表显示索引时整段会话的消息数，详情显示本次读到的本页消息数。两处的「工具相关」都已计入消息数，不代表调用次数。只有在最新页完整读到会话末尾且能核实总数时，详情才显示总数。旧索引显示「消息数未知」时，仍可打开可读的会话核对。增量刷新会重新解析可能漏掉工具返回的旧摘要，更新最后活动时间，无需删库。
+
 原生观测 fixture 的三个路径须原样使用生成的 `fixture.json` 字段；不要重新拼接或移除 Windows `\\?\` 前缀，否则会改变来源身份。
 
 原生同步验收可在上述参数后追加 `--fixture-usage-import cancel` 或
@@ -168,6 +174,31 @@ just gpui-dev --fixture-profiles <absolute-fixture>/profiles.toml --fixture-regi
 `cancel` 可在运行后 30 秒内点「取消导入」，界面先显示等待清理，再显示已取消。
 `partial` 报告新增 2 条和 1 个来源错误，供核对部分更新及报表条件保留。普通 fixture
 仍禁用导入。
+
+### Agent 会话：混合角色与重型转录夹具（#397、#398）
+
+在 `ccr-desktop` 目录用独立的 PowerShell 会话运行，先确认当前工作树和 `target/` 不经过符号链接或目录联接。以下命令每次都在 `target/` 下新建空目录，将其绝对路径用作隔离根。[生成器](src/features/insights/sessions/heavy_fixture.rs)拒绝写入非空目录，只生成合成数据并建立隔离索引，不读取个人历史，也不启动桌面窗口。
+
+```powershell
+$target = [IO.Directory]::CreateDirectory((Join-Path $PWD 'target'))
+if ($target.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'target 不能是重解析点' }
+$root = New-Item -ItemType Directory -Path (Join-Path $target.FullName "sessions-$([guid]::NewGuid())") -ErrorAction Stop
+$env:CCR_HEAVY_SESSION_FIXTURE_ROOT = $root.FullName
+$env:CCR_HEAVY_FIXTURE_ROLES = '1'
+$env:CCR_HEAVY_FIXTURE_LIST_ROWS = '0'
+python scripts/desktop.py cargo test --locked --lib features::insights::sessions::heavy_fixture::tests::prepare_native_heavy_session_fixture -- --ignored --exact --skip export_bindings
+```
+
+`CCR_HEAVY_FIXTURE_ROLES=1` 加入混合角色样本，`CCR_HEAVY_FIXTURE_LIST_ROWS=0` 关闭默认的 99 条轻量对照会话。核对隔离根中的 `fixture.json`，`session_count` 应为 2：
+
+- `mixed_archive_id` 指向 OpenCode 混合角色样本。源记录有 10 条消息，含连续提问、连续答复、带工具名的助手、工具、系统和未知角色。一个损坏的附加块用于检查详情中的「部分记录」提示。不要把归档摘要的 `message_count` 当作详情消息总数。
+- `heavy_archive_id` 指向 Codex 重型样本，共 120 条消息，最新页 100 条，更早一页 20 条。最新页有 6 条消息至少为 200 KiB，其中 1 条超过 256 KiB，展开也只能看到归档保留的部分。
+
+重型样本可按 `session-message:{ordinal}` 核对工具与代码阅读：21 是附带工具调用的助手说明，22 是未命名的短错误结果，23 是紧随其后的长输出，分别来自 Codex 的 `custom_tool_call_output` 文本块和 `function_call_output` 字符串。24 和 26 分别是闭合与未闭合围栏，25 的正文含错误字样但没有错误标记。27 是超过 96 KiB 的无空格单行，28、29、30 分别是 24 行、25 行和长中文单行的助手消息。31 只有工具报错，没有正文或展开按钮。75 可检查从长输出底部收起时的锚点，112 同时有工具错误和归档截断提示。
+
+[角色阅读](src/features/insights/sessions/tests/role_reading.rs)和[工具阅读](src/features/insights/sessions/tests/tool_reading.rs)无头测试另建临时夹具，检查消息顺序、字号、键盘展收、切换会话和窄窗返回。生成样本和无头测试都不能替代 Windows 原生视觉、键盘和性能验收。只有另获 UI 操作授权后，才可按上方普通隔离夹具的方式启动窗口。
+
+启动时使用同一份 `fixture.json` 中的 `profiles` 和 `registry`，并将 `usage_root`、`archive_db`、`provider_home` 的绝对路径分别原样传给 `--insights-usage-root`、`--insights-archive-db`、`--insights-provider-home`。不要重拼路径或去掉 Windows `\\?\` 前缀。路径传错时重新生成夹具，不要修改归档标识。验收记录中不输出本机路径或对话正文。
 
 ### 签到旧库与恢复（#363）
 

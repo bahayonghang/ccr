@@ -1,5 +1,25 @@
 use super::*;
 
+fn open_configured_catalog(cx: &mut TestAppContext, h: gpui_kit::AnyWindowHandle) {
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-checkin", cx);
+    })
+    .unwrap();
+    wait(cx, h, |w| {
+        w.try_find("checkin-tab-providers")
+            .is_some_and(|tab| tab.visible() && tab.disabled() != Some(true))
+    });
+    cx.update_window(h, |_, w, cx| w.click("checkin-tab-providers", cx))
+        .unwrap();
+    // 页签先于本机快照挂载，等已配站点和目录搜索框都就绪再交互。
+    wait(cx, h, |w| {
+        w.try_find("checkin-provider-address-0").is_some()
+            && w.try_find("catalog-search")
+                .is_some_and(|search| search.disabled() != Some(true))
+    });
+}
+
 pub(super) fn configured(
     root: &std::path::Path,
     provider: &CheckinProvider,
@@ -853,16 +873,8 @@ fn search_matches_aliases_tags_description_and_stacks_with_dialect_and_state_fil
     checkin_repo::insert_account(&db, &account).unwrap();
 
     let h = open_size(cx, &owner, root.path(), 1280., 800.);
+    open_configured_catalog(cx, h);
     cx.update_window(h, |_, w, cx| {
-        w.render_frame(cx);
-        w.click("nav-checkin", cx);
-    })
-    .unwrap();
-    wait(cx, h, |w| w.try_find("checkin-tab-providers").is_some());
-    cx.update_window(h, |_, w, cx| {
-        // 有账户时默认打开总览，切到「提供商」页浏览目录。
-        w.click("checkin-tab-providers", cx);
-        w.render_frame(cx);
         assert!(w.try_find("catalog-summary").is_some());
         // 卡片诚实展示已配置关联账户数，且不重复渲染底栏同类提示文案。
         let card_node = w.find("catalog-builtin-anyrouter");
@@ -1813,15 +1825,8 @@ fn providers_and_catalog_support_bidirectional_locate_and_dialect_source_badges(
     drop(configured(root.path(), &provider));
 
     let h = open_size(cx, &owner, root.path(), 1280., 800.);
+    open_configured_catalog(cx, h);
     cx.update_window(h, |_, w, cx| {
-        w.render_frame(cx);
-        w.click("nav-checkin", cx);
-    })
-    .unwrap();
-    wait(cx, h, |w| w.try_find("checkin-tab-providers").is_some());
-    cx.update_window(h, |_, w, cx| {
-        w.click("checkin-tab-providers", cx);
-        w.render_frame(cx);
         assert_eq!(
             w.find("checkin-provider-dialect-0").label(),
             Some("New API v1")

@@ -21,6 +21,9 @@ use std::time::Duration;
 /// File stem and indexed `session_id` of the synthetic heavy session.
 pub(crate) const HEAVY_SESSION_ID: &str = "rollout-000-heavy";
 
+/// Optional OpenCode companion; unlike Codex JSONL it preserves nonstandard roles.
+const MIXED_SESSION_ID: &str = "synthetic-mixed-roles";
+
 /// Number of messages returned on the first (latest) detail page.
 pub(crate) const HEAVY_PAGE_MESSAGES: usize = 100;
 
@@ -88,6 +91,7 @@ pub(crate) struct HeavySessionFixtureInfo {
     pub(crate) fixture_json: PathBuf,
     pub(crate) heavy_jsonl_path: PathBuf,
     pub(crate) heavy_archive_id: String,
+    pub(crate) mixed_archive_id: Option<String>,
     pub(crate) sibling_archive_ids: Vec<String>,
     pub(crate) page_message_count: usize,
     pub(crate) total_message_count: usize,
@@ -108,8 +112,21 @@ pub(crate) fn build_in_tempdir(
     Services,
     HeavySessionFixtureInfo,
 ) {
+    build_scenario(extra_list_sessions, false)
+}
+
+/// Adds a mixed-role reading session on request without changing the Codex benchmark.
+pub(crate) fn build_scenario(
+    extra_list_sessions: usize,
+    include_roles: bool,
+) -> (
+    tempfile::TempDir,
+    RuntimeOwner,
+    Services,
+    HeavySessionFixtureInfo,
+) {
     let root = tempfile::tempdir().expect("tempdir for heavy session fixture");
-    let info = materialize(root.path(), extra_list_sessions, None);
+    let info = materialize(root.path(), extra_list_sessions, None, include_roles);
     let owner = RuntimeOwner::new().expect("runtime owner");
     let services = Services::new(
         owner.handle(),
@@ -135,6 +152,7 @@ pub(crate) fn materialize(
     root: &Path,
     extra_list_sessions: usize,
     preferences: Option<&NativePreferencesSpec>,
+    include_roles: bool,
 ) -> HeavySessionFixtureInfo {
     fs::create_dir_all(root).expect("create fixture root");
     let profiles = root.join("profiles.toml");
@@ -152,6 +170,9 @@ pub(crate) fn materialize(
 
     let heavy_jsonl_path = sessions_dir.join(format!("{HEAVY_SESSION_ID}.jsonl"));
     write_heavy_session_jsonl(&heavy_jsonl_path);
+    if include_roles {
+        write_mixed_roles(&provider_home).expect("write mixed-role OpenCode bundle");
+    }
 
     let sibling_dir = provider_home.join(".codex/sessions/2026/11/05");
     if extra_list_sessions > 0 {
@@ -173,7 +194,7 @@ pub(crate) fn materialize(
     let listed = sessions::list_sessions(
         &pool,
         SessionListRequest {
-            limit: Some((extra_list_sessions + 1).clamp(1, 200)),
+            limit: Some((extra_list_sessions + 1 + usize::from(include_roles)).clamp(1, 200)),
             ..Default::default()
         },
     )
@@ -185,10 +206,16 @@ pub(crate) fn materialize(
         .find(|row| row.session_id == HEAVY_SESSION_ID)
         .expect("heavy session indexed");
     let heavy_archive_id = heavy_row.archive_id.clone();
+    let mixed_archive_id = listed
+        .items
+        .iter()
+        .find(|row| row.session_id == MIXED_SESSION_ID)
+        .map(|row| row.archive_id.clone());
+    assert_eq!(mixed_archive_id.is_some(), include_roles);
     let sibling_archive_ids: Vec<String> = listed
         .items
         .iter()
-        .filter(|row| row.archive_id != heavy_archive_id)
+        .filter(|row| row.archive_id != heavy_archive_id && row.session_id != MIXED_SESSION_ID)
         .map(|row| row.archive_id.clone())
         .collect();
 
@@ -244,6 +271,7 @@ pub(crate) fn materialize(
         "archive_db": archive_db,
         "provider_home": provider_home,
         "heavy_archive_id": heavy_archive_id,
+        "mixed_archive_id": mixed_archive_id,
         "session_count": listed.items.len(),
         "heavy_page_messages": page_message_count,
         "heavy_total_messages": HEAVY_TOTAL_MESSAGES,
@@ -267,6 +295,7 @@ pub(crate) fn materialize(
         fixture_json,
         heavy_jsonl_path,
         heavy_archive_id,
+        mixed_archive_id,
         sibling_archive_ids,
         page_message_count,
         total_message_count: HEAVY_TOTAL_MESSAGES,
@@ -340,19 +369,30 @@ fn write_heavy_session_jsonl(path: &Path) {
             codex_message_record(&timestamp, role, &content)
         } else {
             let page_idx = ordinal - HEAVY_OLDER_MESSAGES;
-            if let Some(long_pos) = LONG_MESSAGE_PAGE_INDICES
+            if let Some(record) = reading_sample(&timestamp, page_idx) {
+                record
+            } else if let Some(long_pos) = LONG_MESSAGE_PAGE_INDICES
                 .iter()
                 .position(|&idx| idx == page_idx)
             {
                 let target_bytes = LONG_MESSAGE_TARGET_BYTES[long_pos];
                 let content = build_long_payload(ordinal, long_pos, target_bytes);
                 match long_pos {
-                    0 => tool_result_record(&timestamp, "cargo_test", &content),
+                    0 => json!({
+                        "type": "response_item", "timestamp": timestamp,
+                        "payload": { "type": "function_call_output", "call_id": "build",
+                            "name": "cargo_test", "output": content }
+                    }),
                     1 => codex_message_record(&timestamp, "assistant", &content),
                     2 => tool_result_record(&timestamp, "git_diff", &content),
                     3 => tool_result_record(&timestamp, "search_logs", &content),
                     4 => codex_message_record(&timestamp, "assistant", &content),
-                    _ => tool_result_record(&timestamp, "ci_output", &content),
+                    _ => json!({
+                        "type": "response_item", "timestamp": timestamp,
+                        "payload": { "type": "custom_tool_call_output", "call_id": "ci",
+                            "name": "ci_output", "is_error": true,
+                            "output": [{"type": "input_text", "text": content}] }
+                    }),
                 }
             } else if let Some(med_pos) = MEDIUM_MESSAGE_PAGE_INDICES
                 .iter()
@@ -360,7 +400,7 @@ fn write_heavy_session_jsonl(path: &Path) {
             {
                 let lines = MEDIUM_MESSAGE_LINE_COUNTS[med_pos];
                 let content = build_medium_payload(ordinal, lines);
-                if med_pos % 2 == 0 {
+                if med_pos != 0 && med_pos % 2 == 0 {
                     tool_result_record(&timestamp, "rg_search", &content)
                 } else {
                     codex_message_record(&timestamp, "assistant", &content)
@@ -382,6 +422,58 @@ fn write_heavy_session_jsonl(path: &Path) {
         writeln!(writer, "{record}").expect("write message line");
     }
     writer.flush().expect("flush heavy jsonl");
+}
+
+// 用真实 OpenCode 存储束保留系统和未知角色，不给 Codex 解析器塞入会被过滤掉的消息。
+fn write_mixed_roles(home: &Path) -> std::io::Result<()> {
+    let storage = home.join(".local/share/opencode/storage");
+    let session = storage.join("session/synthetic");
+    let messages = storage.join("message").join(MIXED_SESSION_ID);
+    fs::create_dir_all(&session)?;
+    fs::create_dir_all(&messages)?;
+    fs::write(
+        session.join(format!("{MIXED_SESSION_ID}.json")),
+        json!({"id": MIXED_SESSION_ID, "title": "角色阅读 · Mixed roles"}).to_string(),
+    )?;
+    let long_reply = "  [role-body] 进度 progress\n".repeat(30);
+    let rows = [
+        ("system", None, "[role-body] 系统说明"),
+        ("user", None, "[role-body] Question"),
+        ("user", None, "[role-body] 补充条件"),
+        (
+            "assistant",
+            Some(
+                "inspect_workspace_检查构建日志_and_report_each_individual_result_to_the_requester",
+            ),
+            "[role-body] OK",
+        ),
+        ("assistant", None, "[role-body] OK"),
+        ("tool", Some("inspect"), "[role-body] result"),
+        ("assistant", None, "[role-body] 一\n\n  Second paragraph"),
+        (
+            "观察员 Observer 额外说明 Extended review role for mixed language sessions",
+            None,
+            "[role-body] note",
+        ),
+        ("user", None, "[role-body] Next"),
+        ("assistant", None, long_reply.as_str()),
+    ];
+    for (index, (role, tool, body)) in rows.into_iter().enumerate() {
+        let id = format!("mixed-{index:02}");
+        let mut message = json!({"id": id, "role": role});
+        if index == 3 {
+            message["time"] = json!({"created": 1_793_966_400});
+        }
+        fs::write(messages.join(format!("{id}.json")), message.to_string())?;
+        let parts = storage.join("part").join(id);
+        fs::create_dir_all(&parts)?;
+        fs::write(
+            parts.join("body.json"),
+            json!({"text": body, "tool": tool}).to_string(),
+        )?;
+    }
+    // 一个损坏的附加块让详情报告 Partial，但不吞掉同条的完整正文。
+    fs::write(storage.join("part/mixed-00/incomplete.json"), "{")
 }
 
 fn write_sibling_session_jsonl(path: &Path, index: usize) {
@@ -426,6 +518,47 @@ fn codex_message_record(timestamp: &str, role: &str, text: &str) -> serde_json::
             "role": role,
             "content": [{ "type": block_type, "text": text }]
         }
+    })
+}
+
+fn reading_sample(timestamp: &str, index: usize) -> Option<serde_json::Value> {
+    Some(match index {
+        1 => json!({
+            "timestamp": timestamp, "type": "response_item",
+            "payload": { "type": "message", "role": "assistant", "content": [
+                {"type":"output_text", "text":"[tool-body] 检查中"},
+                {"type":"tool_call", "name":"inspect"}
+            ] }
+        }),
+        2 => json!({
+            "type": "response_item", "timestamp": timestamp,
+            "payload": { "type": "custom_tool_call_output", "call_id": "short", "is_error": true,
+                "output": [{"type":"input_text", "text":"  [tool-body] ok\n\t行 🧪"}] }
+        }),
+        4 => codex_message_record(
+            timestamp,
+            "assistant",
+            "[code-body] before\n```rs\n    let a = 1;\n\n\t// 行 🧪  \n```\nafter",
+        ),
+        5 => tool_result_record(timestamp, "read_file", "[tool-body] error: failed"),
+        6 => codex_message_record(
+            timestamp,
+            "assistant",
+            "[code-body] note\n```sh\n  echo 'fixture'\n~~~\n![plain](https://example.invalid)",
+        ),
+        7 => tool_result_record(
+            timestamp,
+            "shell",
+            &format!("{}[line-tail]", "x".repeat(96 * 1024)),
+        ),
+        9 => codex_message_record(timestamp, "assistant", &"  短行\n".repeat(25)),
+        10 => codex_message_record(timestamp, "assistant", &"中文🧪".repeat(4096)),
+        11 => json!({
+            "type": "response_item", "timestamp": timestamp,
+            "payload": { "type": "function_call_output", "call_id": "empty",
+                "is_error": true, "output": "" }
+        }),
+        _ => return None,
     })
 }
 
@@ -548,6 +681,7 @@ mod tests {
             .find(|msg| msg.ordinal == info.clipped_ordinal)
             .expect("clipped message present");
         assert!(clipped.clipped);
+        assert_eq!(clipped.tool_error, Some(true));
         assert!(clipped.content.len() <= MAX_MESSAGE_BYTES);
         assert!(clipped.content.len() >= 250 * 1024);
 
@@ -623,12 +757,13 @@ mod tests {
             height,
             language,
         };
-        let info = materialize(&root, extra_list_sessions, Some(&prefs));
+        let include_roles = std::env::var("CCR_HEAVY_FIXTURE_ROLES").as_deref() == Ok("1");
+        let info = materialize(&root, extra_list_sessions, Some(&prefs), include_roles);
         println!("fixture_json={}", info.fixture_json.display());
         println!("heavy_archive_id={}", info.heavy_archive_id);
         println!(
             "summary: list_sessions={} heavy_page_messages={} total_page_bytes={} total_page_lines={}",
-            extra_list_sessions + 1,
+            extra_list_sessions + 1 + usize::from(include_roles),
             info.page_message_count,
             info.page_total_bytes,
             info.page_total_lines

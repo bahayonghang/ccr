@@ -1,6 +1,8 @@
 //! Agent sessions page: filters, split pane, drill-in and list semantics.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod counts;
+
 use crate::features::insights::{InsightsPage, InsightsView, Surface};
 use crate::runtime::insights::{InsightsPaths, InsightsSnapshot};
 use crate::runtime::{ConfigSource, Services};
@@ -17,6 +19,11 @@ use gpui_kit::{
 };
 use std::sync::Arc;
 use std::time::Duration;
+
+#[path = "background_index_tests.rs"]
+mod background_index;
+#[path = "history_paging_tests.rs"]
+mod history_paging;
 
 /// Services whose archive does not exist: list reads fail, so tests inject snapshots.
 fn empty_services(owner: &RuntimeOwner, root: &std::path::Path) -> Services {
@@ -89,6 +96,7 @@ fn row(index: usize, title: &str) -> AgentSessionArchiveRow {
         source_variant: "claude-code".into(),
         title: Some(title.into()),
         cwd: "D:\\Documents\\research\\thesis".into(),
+        has_display_counts: false,
         message_count: 272,
         user_message_count: 100,
         assistant_message_count: 172,
@@ -157,6 +165,7 @@ fn inject(
     view.snapshot = Some(Arc::new(InsightsSnapshot::Sessions {
         page: SessionPage { items, next_cursor },
         statuses,
+        archive_present: true,
         indexed: true,
     }));
 }
@@ -974,13 +983,13 @@ fn assert_snapshots_exclude_body(
             for needle in forbidden_global {
                 assert!(
                     !field.contains(needle),
-                    "{context}: body text ({needle}) leaked into accessibility snapshot: {field}"
+                    "{context}: body text leaked into accessibility snapshot"
                 );
             }
             if is_transcript_node {
                 assert!(
                     !field.contains("[synthetic-msg-"),
-                    "{context}: message body text leaked into transcript node: {field}"
+                    "{context}: message body text leaked into transcript node"
                 );
             }
         }
@@ -1049,6 +1058,19 @@ async fn open_shell_and_select_session(
         .await;
     }
     (handle, view)
+}
+
+mod role_reading;
+mod tool_reading;
+
+// 还原实际交给排版的各段及段间换行；生产渲染不拼接正文。
+fn displayed_text(message: &super::state::TranscriptMessage, expanded: bool) -> String {
+    message
+        .displayed_blocks(expanded)
+        .iter()
+        .map(|block| block.text.as_ref())
+        .collect::<Vec<&str>>()
+        .join("\n")
 }
 
 /// 虚拟化：重会话打开后只挂载可见附近的 `session-message:*`，滚到底后最后一条消息可见。
@@ -1591,8 +1613,9 @@ fn oversized_message_threshold_and_preview_utf8_boundaries() {
         TranscriptMessage::from_archive(&AgentSessionMessage {
             key: format!("synthetic-{ordinal}"),
             ordinal,
-            role: "tool".into(),
+            role: "assistant".into(),
             tool_name: Some("cargo_test".into()),
+            tool_error: None,
             timestamp: None,
             clipped,
             content,
@@ -1607,8 +1630,8 @@ fn oversized_message_threshold_and_preview_utf8_boundaries() {
     assert!(exact_lines.len() <= FOLD_TRIGGER_BYTES);
     let m_exact = make(1, exact_lines.clone(), false);
     assert!(!m_exact.is_foldable());
-    assert_eq!(m_exact.displayed_content(false).as_ref(), exact_lines);
-    assert_eq!(m_exact.displayed_content(true).as_ref(), exact_lines);
+    assert!(displayed_text(&m_exact, false) == exact_lines);
+    assert!(displayed_text(&m_exact, true) == exact_lines);
 
     // 仅超行数（25 行，但总字节 < 4 KiB）：触发折叠，预览仅含前 12 行与省略号，不含第 25 行。
     let many_short_lines = (1..=FOLD_TRIGGER_LINES + 1)
@@ -1618,12 +1641,12 @@ fn oversized_message_threshold_and_preview_utf8_boundaries() {
     assert!(many_short_lines.len() < FOLD_TRIGGER_BYTES);
     let m_lines = make(2, many_short_lines.clone(), false);
     assert!(m_lines.is_foldable());
-    let preview = m_lines.displayed_content(false);
+    let preview = displayed_text(&m_lines, false);
     assert!(preview.len() <= FOLD_PREVIEW_MAX_BYTES);
     assert!(preview.contains("line-01 ok"));
     assert!(preview.contains(&format!("line-{FOLD_PREVIEW_LINES:02} ok")));
     assert!(!preview.contains("line-25 ok"));
-    assert!(m_lines.displayed_content(true).contains("line-25 ok"));
+    assert!(displayed_text(&m_lines, true).contains("line-25 ok"));
 
     // 仅超字节数（单行无换行，多字节中文 + emoji 超过 4 KiB）：安全截断到有效 UTF-8 边界且 ≤ 1 KiB。
     let mut single_line_cjk = "中文工具输出🧪日志片段-".repeat(200);
@@ -1632,11 +1655,11 @@ fn oversized_message_threshold_and_preview_utf8_boundaries() {
     assert_eq!(single_line_cjk.lines().count(), 1);
     let m_bytes = make(3, single_line_cjk.clone(), false);
     assert!(m_bytes.is_foldable());
-    let cjk_preview = m_bytes.displayed_content(false);
+    let cjk_preview = displayed_text(&m_bytes, false);
     assert!(cjk_preview.len() <= FOLD_PREVIEW_MAX_BYTES);
     assert!(cjk_preview.ends_with('…'));
     assert!(!cjk_preview.contains("TAIL_MARKER_END"));
-    assert!(m_bytes.displayed_content(true).contains("TAIL_MARKER_END"));
+    assert!(displayed_text(&m_bytes, true).contains("TAIL_MARKER_END"));
 }
 
 /// 将指定索引消息滚入视口；若无头哑字形下折行超过视口高度，则继续向该条内部微滚以露出底部折叠按钮。
@@ -1720,7 +1743,7 @@ async fn oversized_message_folds_by_default_and_toggles_via_keyboard_and_pointer
         assert_eq!(toggle.expanded(), Some(false));
         let folded_label = toggle.label().unwrap_or_default().to_string();
         assert!(
-            folded_label.contains("Expand full message")
+            folded_label.contains("Show output")
                 && folded_label.contains("lines")
                 && folded_label.contains("KiB"),
             "folded toggle label must state action and scale, got: {folded_label}"
@@ -1775,15 +1798,11 @@ async fn oversized_message_folds_by_default_and_toggles_via_keyboard_and_pointer
         );
         assert_eq!(window.find(long_toggle.clone()).expanded(), Some(false));
         assert!(
-            !view.read(cx).detail.messages[3]
-                .displayed_content(false)
-                .contains("01000 | TRACE"),
-            "folded preview must omit full tail"
+            displayed_text(&view.read(cx).detail.messages[3], false).is_empty(),
+            "collapsed tools must have no preview"
         );
         assert!(
-            view.read(cx).detail.messages[3]
-                .displayed_content(true)
-                .contains("01000 | TRACE"),
+            displayed_text(&view.read(cx).detail.messages[3], true).contains("01000 | TRACE"),
             "expanded content must retain full tail"
         );
 
@@ -2165,13 +2184,13 @@ async fn clipped_oversized_message_coexists_with_fold_toggle_without_body_leak(
         (
             crate::locales::Language::Chinese,
             "归档中已截断",
-            "展开全文",
+            "展开输出",
             "收起",
         ),
         (
             crate::locales::Language::English,
             "Clipped in archive",
-            "Expand full",
+            "Show output",
             "Collapse",
         ),
     ] {
@@ -2211,6 +2230,11 @@ async fn clipped_oversized_message_coexists_with_fold_toggle_without_body_leak(
             assert!(
                 card_label.contains(expected_clipped),
                 "expected archive-clipped marker in card a11y label, got: {card_label}"
+            );
+            assert!(
+                window
+                    .find(("session-message-error", clipped_ordinal as usize))
+                    .visible()
             );
             assert!(
                 window.find(clipped_id.clone()).visible(),

@@ -720,6 +720,22 @@ pub fn get_catalog_entry_by_id(id: &str) -> Option<&'static CatalogProviderEntry
         .find(|entry| entry.id == id)
 }
 
+// 只预计算随程序发布的目录地址，保留原顺序和所有声明。每次匹配仍检查当前站点。
+pub(super) fn bundled_checkin_entries()
+-> impl Iterator<Item = (&'static CatalogProviderEntry, Option<&'static str>)> {
+    static ENTRIES: LazyLock<Vec<(&CatalogProviderEntry, Option<String>)>> = LazyLock::new(|| {
+        get_providers_catalog()
+            .providers
+            .iter()
+            .filter_map(|entry| {
+                let config = entry.checkin.as_ref()?;
+                Some((entry, normalized_base_url(&config.base_url)))
+            })
+            .collect()
+    });
+    ENTRIES.iter().map(|(entry, url)| (*entry, url.as_deref()))
+}
+
 /// 获取所有内置提供商
 pub fn get_builtin_providers() -> Vec<BuiltinProvider> {
     get_providers_catalog()
@@ -746,17 +762,14 @@ pub fn resolve_builtin_for_provider(provider: &CheckinProvider) -> Option<Builti
     if let Some(id) = &provider.builtin_id {
         return get_builtin_provider_by_id(id);
     }
-    let builtins = get_builtin_providers();
     let derived_id = format!("builtin-{}", provider.name.to_lowercase());
-    let by_name = builtins
-        .iter()
-        .find(|bp| bp.name == provider.name || bp.id == derived_id);
-    by_name.cloned().or_else(|| {
-        let url = normalized_base_url(&provider.base_url)?;
-        builtins
-            .into_iter()
-            .find(|bp| normalized_base_url(&bp.base_url).as_ref() == Some(&url))
-    })
+    bundled_checkin_entries()
+        .find(|(entry, _)| entry.name == provider.name || entry.id == derived_id)
+        .or_else(|| {
+            let url = normalized_base_url(&provider.base_url)?;
+            bundled_checkin_entries().find(|(_, base)| *base == Some(url.as_str()))
+        })
+        .and_then(|(entry, _)| entry.to_builtin_provider())
 }
 
 /// Catalog identities claimed by a saved row, independent of protocol resolution.
@@ -788,11 +801,8 @@ impl CatalogBinding {
         let mut conflict = false;
         let derived_id = format!("builtin-{}", provider.name.to_lowercase());
         let url = normalized_base_url(&provider.base_url);
-        for entry in &get_providers_catalog().providers {
-            let Some(config) = &entry.checkin else {
-                continue;
-            };
-            let same_address = url.is_some() && normalized_base_url(&config.base_url) == url;
+        for (entry, base) in bundled_checkin_entries() {
+            let same_address = url.is_some() && base == url.as_deref();
             if same_address
                 || provider.id == entry.id
                 || provider.builtin_id.as_ref() == Some(&entry.id)
@@ -1469,6 +1479,38 @@ mod tests {
             "https://custom.example".to_string(),
         );
         assert!(resolve_builtin_for_provider(&custom).is_none());
+    }
+
+    #[test]
+    fn legacy_resolution_and_claims_follow_changes_to_the_same_saved_site() {
+        let mut site =
+            CheckinProvider::new("Custom".into(), "https://ANYROUTER.top:443/old/../".into());
+        assert_eq!(
+            resolve_builtin_for_provider(&site).unwrap().id,
+            "builtin-anyrouter"
+        );
+        let binding = CatalogBinding::inspect(&site);
+        assert!(binding.claims("builtin-anyrouter"));
+        assert!(!binding.requires_review());
+
+        site.base_url = "https://anyrouter.top/other".into();
+        assert!(resolve_builtin_for_provider(&site).is_none());
+        assert!(!CatalogBinding::inspect(&site).claims("builtin-anyrouter"));
+
+        site.name = "AnyRouter".into();
+        site.base_url = "https://codex.cab".into();
+        assert_eq!(
+            resolve_builtin_for_provider(&site).unwrap().id,
+            "builtin-anyrouter"
+        );
+        let binding = CatalogBinding::inspect(&site);
+        assert!(binding.claims("builtin-anyrouter"));
+        assert!(binding.claims("builtin-codex-cab"));
+        assert!(binding.requires_review());
+
+        site.builtin_id = Some("builtin-unknown".into());
+        assert!(resolve_builtin_for_provider(&site).is_none());
+        assert!(CatalogBinding::inspect(&site).requires_review());
     }
 
     #[test]

@@ -237,17 +237,19 @@ pub(super) fn list_column(
     beside: bool,
     cx: &mut Context<InsightsView>,
 ) -> AnyElement {
-    let panel = if view.error.is_some() {
-        list_state(view, cx)
+    let panel = if super::has_rows(view) {
+        rows(view, cx)
+    } else if view.cursor.is_some()
+        && let Some(bar) = paging(view, cx)
+    {
+        div()
+            .flex()
+            .flex_col()
+            .child(list_state(view, cx))
+            .child(bar)
+            .into_any_element()
     } else {
-        match view.snapshot.as_deref() {
-            Some(InsightsSnapshot::Sessions {
-                indexed: true,
-                page,
-                ..
-            }) if !page.items.is_empty() => rows(view, cx),
-            _ => list_state(view, cx),
-        }
+        list_state(view, cx)
     };
     column_size(panel, beside, 3., theme::LIST_MIN_WIDTH).into_any_element()
 }
@@ -271,13 +273,17 @@ fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
     // 空快照在重读期间不代表当前筛选无匹配；有缓存行时由列表列直接显示。
     match view.snapshot.as_deref().filter(|_| !view.loading) {
         Some(InsightsSnapshot::Sessions { indexed: false, .. }) => {
+            let running = matches!(
+                view.requests.refresh_status(),
+                crate::runtime::insights::RefreshStatus::Running(_)
+            );
             let refresh = semantics::button(
                 Button::new("session-empty-refresh")
                     .icon(IconName::RefreshCw)
                     .label(text(cx, "Refresh index", "刷新索引"))
                     .on_click(cx.listener(|this, _, _, cx| this.start_archive_refresh(cx))),
-                false,
-                false,
+                running,
+                running,
                 cx,
             );
             badge::empty_panel(
@@ -286,8 +292,8 @@ fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
                 text(cx, "Sessions are not indexed.", "会话尚未索引。"),
                 text(
                     cx,
-                    "Refresh index reads local transcripts into summaries. Nothing is shown until then.",
-                    "刷新索引会把本机记录读成摘要；在此之前这里不显示任何会话。",
+                    "Initialize the archive with CCR tools if needed, then refresh the index.",
+                    "如尚无归档，请先用 CCR 工具初始化，再刷新索引。",
                 ),
                 Some(refresh.into_any_element()),
                 cx,
@@ -348,6 +354,15 @@ fn list_state(view: &InsightsView, cx: &mut Context<InsightsView>) -> AnyElement
             .text_color(cx.theme().muted_foreground)
             .child(if view.loading {
                 text(cx, "Reading the archive.", "正在读取归档。")
+            } else if matches!(
+                view.requests.environment(),
+                ccr_app::runtime::EnvironmentId::Ssh(_)
+            ) {
+                text(
+                    cx,
+                    "Choose Refresh index to read a snapshot from this SSH host.",
+                    "选择“刷新索引”读取当前 SSH 主机的快照。",
+                )
             } else {
                 text(cx, "The archive has not been read.", "还没有读取归档。")
             })
@@ -488,7 +503,7 @@ pub(super) fn session_title(row: &AgentSessionArchiveRow) -> String {
     ccr_store::sessions::providers::archive_title(&row.archive_id, row.title.as_deref())
 }
 
-/// `platform · variant · N messages · N tools`.
+/// Platform, variant and counts from the indexed snapshot.
 pub(super) fn summary_line(row: &AgentSessionArchiveRow, cx: &App) -> String {
     let platform = AgentSessionAgentId::parse(&row.platform)
         .map(agent_name)
@@ -500,17 +515,17 @@ pub(super) fn summary_line(row: &AgentSessionArchiveRow, cx: &App) -> String {
     )
 }
 
-/// `N messages · N tools`; the tool count is omitted when no tool was used.
+/// Tool-related messages are a subset, not an additional invocation count.
 pub(super) fn counts_line(row: &AgentSessionArchiveRow, cx: &App) -> String {
-    let mut line = format!("{} {}", row.message_count, text(cx, "messages", "条消息"));
-    if row.tool_use_count > 0 {
-        line.push_str(&format!(
-            " · {} {}",
-            row.tool_use_count,
-            text(cx, "tools", "次工具")
-        ));
+    let Some((messages, tools)) = row.indexed_counts() else {
+        return text(cx, "Message count unknown", "消息数未知").into();
+    };
+    match (crate::locales::is_chinese(cx), tools) {
+        (true, 0) => format!("已索引 {messages} 条消息"),
+        (true, _) => format!("已索引 {messages} 条消息（工具相关 {tools} 条）"),
+        (false, 0) => format!("Indexed messages: {messages}"),
+        (false, _) => format!("Indexed messages: {messages} ({tools} tool-related)"),
     }
-    line
 }
 
 // 标题可能来自用户正文，只在阅读面展示；辅助标签用摘要和活动时间区分各行。
@@ -533,6 +548,18 @@ fn session_row(
     let activity = text(cx, "Last activity (local)", "最近活动（本地时间）");
     let label = format!("{summary} · {activity} {when}");
     let weak = cx.weak_entity();
+    // 已挂载行的事件可能晚于新页到达；按身份重新定位，不沿用渲染时的行号。
+    let archive_id = row.archive_id.clone();
+    let open = move |view: &mut InsightsView,
+                     window: &mut gpui_kit::Window,
+                     cx: &mut Context<InsightsView>| {
+        if let Some(index) =
+            (0..view.row_count()).find(|&i| view.row_key(i) == Some(archive_id.as_str()))
+        {
+            view.open_session(index, window, cx);
+        }
+    };
+    let accessible_open = open.clone();
     let content = div()
         .flex_1()
         .min_h_0()
@@ -575,7 +602,7 @@ fn session_row(
         .aria_position_in_set(index + 1)
         .aria_size_of_set(total)
         .on_a11y_action(gpui_kit::AccessibleAction::Click, move |_, window, cx| {
-            let _ = weak.update(cx, |this, cx| this.open_session(index, window, cx));
+            let _ = weak.update(cx, |this, cx| accessible_open(this, window, cx));
         })
         .h(crate::theme::data_row_height(
             theme::TWO_LINE_ROW_HEIGHT,
@@ -586,7 +613,7 @@ fn session_row(
         .flex_col()
         .cursor_pointer()
         .hover(|style| style.bg(colors.muted))
-        .on_click(cx.listener(move |this, _, window, cx| this.open_session(index, window, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| open(this, window, cx)))
         .child(content)
         .child(
             div()
