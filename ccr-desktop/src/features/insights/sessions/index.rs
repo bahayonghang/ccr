@@ -64,23 +64,26 @@ impl InsightsView {
         &mut self,
         present: bool,
         revision: u64,
+        entry_attempt: Option<u64>,
         cx: &mut Context<Self>,
     ) {
         self.list_revision = revision;
-        // 只确认来源，不用新摘要替换正在阅读的旧页。失效或无法从新页确认则保留草稿但不开放提交。
-        if let Some(opened) = &self.detail.row
+        // 只同步同一任务的标题；旧页正文、草稿及来源时间仍属于打开时的版本。
+        if let Some(opened) = &mut self.detail.row
             && let Some(InsightsSnapshot::Sessions { page, .. }) = self.snapshot.as_deref()
-            && page.items.iter().any(|row| {
+            && let Some(row) = page.items.iter().find(|row| {
                 row.archive_id == opened.archive_id
-                    && row.source_state == UsageSourceState::Live
+                    && row.platform == opened.platform
                     && row.session_id == opened.session_id
                     && row.source_variant == opened.source_variant
-                    && row.updated_at == opened.updated_at
             })
         {
-            self.detail.source_revision = revision;
+            opened.title.clone_from(&row.title);
+            if row.source_state == UsageSourceState::Live && row.updated_at == opened.updated_at {
+                self.detail.source_revision = revision;
+            }
         }
-        if let Some(attempt) = self.index_on_entry.take()
+        if let Some(attempt) = entry_attempt
             && present
         {
             let _ = self

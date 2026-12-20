@@ -482,6 +482,8 @@ impl InsightsView {
         // Sessions 产品面：列表请求不碰详情槽与会话操作；旧页保留到新页到达，
         // 避免防抖搜索时整列闪空。其他产品面维持单 snapshot 路径。
         let sessions = self.surface == Surface::Sessions;
+        // 资格属于首次提交本身，替换、失败或未准入都不能转给下一次查询。
+        let entry_attempt = self.index_on_entry.take();
         if !sessions {
             self.clear_session_draft();
         }
@@ -578,7 +580,12 @@ impl InsightsView {
                                             archive_present, ..
                                         } = snapshot.as_ref()
                                         {
-                                            this.index_after_cache(*archive_present, revision, cx);
+                                            this.index_after_cache(
+                                                *archive_present,
+                                                revision,
+                                                entry_attempt,
+                                                cx,
+                                            );
                                         }
                                     }
                                     Completion::Failed(error)

@@ -79,6 +79,25 @@ fn retry(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 #[gpui_kit::test]
+async fn replaced_entry_read_does_not_lend_its_scan_to_a_filter(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, _, _) = fixture();
+    let (handle, view) = open_view(cx, services, 1280., 800.);
+    view.update(cx, |this, cx| {
+        this.open_product(InsightsPage::Sessions, cx);
+        this.submit(cx);
+    });
+    cached(cx, handle, &view).await;
+    assert_eq!(
+        view.read_with(cx, |this, _| this.requests.index_snapshot().attempt),
+        0
+    );
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn title_only_refresh_reports_an_update_once(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (root, owner, services, _, id) = fixture();
@@ -88,8 +107,16 @@ async fn title_only_refresh_reports_an_update_once(cx: &mut TestAppContext) {
         [&id],
     )
     .unwrap();
+    let lock = hold_writer(root.path());
     let (handle, view) = open_view(cx, services, 1280., 800.);
     view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    cached(cx, handle, &view).await;
+    cx.update_window(handle, |_, window, cx| {
+        window.click(SharedString::from(format!("insights-row:{id}")), cx);
+    })
+    .unwrap();
+    let generation = view.read_with(cx, |this, _| this.detail.generation);
+    drop(lock);
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
         let this = view.read(cx);
         !this.loading
@@ -98,6 +125,10 @@ async fn title_only_refresh_reports_an_update_once(cx: &mut TestAppContext) {
     })
     .await;
     wait_status(cx, handle, &view, "Index updated").await;
+    view.read_with(cx, |this, _| {
+        assert_eq!(this.detail.generation, generation);
+        assert_eq!(this.detail.row.as_ref().unwrap().title, rows(this)[0].title);
+    });
     retry(cx, handle);
     wait_status(cx, handle, &view, "No changes").await;
     cx.update_window(handle, |_, window, _| window.remove_window())
