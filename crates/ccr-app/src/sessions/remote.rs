@@ -183,16 +183,69 @@ impl SessionSnapshot {
     pub fn root(&self) -> &Path {
         self.directory.path()
     }
+    /// Read a scoped member only from its original publication. Never contact the host for a retry.
+    pub fn read_detail(
+        &self,
+        stored: &super::DetailSource,
+        before: Option<u32>,
+    ) -> Result<super::SessionDetail, Error> {
+        let path = Path::new(&stored.0.file_path);
+        let verify_primary = || {
+            self.verify_source(path)?;
+            // SQLite 在恢复成员时就可能读取旁文件；远端快照只接受独立主库。
+            if path.extension().is_some_and(|ext| ext == "db") {
+                for ext in ["db-wal", "db-shm", "db-journal"] {
+                    match path.with_extension(ext).symlink_metadata() {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                        _ => return Err(Error::Conflict),
+                    }
+                }
+            }
+            Ok(())
+        };
+        verify_primary()?;
+        let (source, fidelity) = stored
+            .restore(&self.registry)
+            .map_err(|_| Error::Conflict)?;
+        let verify_companions = || {
+            // 指纹识别缺失项；逐文件内容版本识别时间与长度均未变的替换。
+            let (hash, files) = self
+                .registry
+                .snapshot_companions(&source)
+                .map_err(|_| Error::Conflict)?;
+            if stored
+                .0
+                .source_stat_hash
+                .as_deref()
+                .map(database::repositories::usage_repo::raw_session_fingerprint)
+                != Some(hash.as_str())
+            {
+                return Err(Error::Conflict);
+            }
+            for file in files {
+                self.verify_source(&file)?;
+            }
+            Ok(())
+        };
+        verify_companions()?;
+        let detail = stored
+            .read_resolved(&self.registry, &source, fidelity, before, Some(100))
+            .map_err(|_| Error::Conflict)?;
+        verify_primary()?;
+        verify_companions()?;
+        Ok(detail)
+    }
+
     /// A local cache edit never becomes fresh authority over the remote source.
     pub fn verify_source(&self, path: &Path) -> Result<(), Error> {
         self.io.check_authority()?;
-        reject_links(path)?;
         let relative = path
             .strip_prefix(self.root())
             .map_err(|_| Error::InvalidPath)?
             .to_string_lossy()
             .replace('\\', "/");
         let expected = self.versions.get(&relative).ok_or(Error::InvalidPath)?;
+        reject_links(path)?;
         let mut bytes = Vec::new();
         std::fs::File::open(path)
             .map_err(|_| Error::Io)?

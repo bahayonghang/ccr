@@ -318,42 +318,11 @@ impl InsightsRequests {
                 })
             }
             InsightsQuery::Detail { archive_id, before } => {
-                if let Some(platform) = self.services.platform_scope {
-                    let expected = match platform {
-                        ccr_app::runtime::Platform::Claude => "claude",
-                        ccr_app::runtime::Platform::Codex => "codex",
-                        _ => return Err(InsightsError::Unsupported),
-                    };
-                    let conn = snapshot.pool.get().map_err(|_| InsightsError::Archive)?;
-                    let row = ccr_db::database::repositories::usage_repo::get_agent_session_archive_source(&conn, &archive_id)
-                        .map_err(|_| InsightsError::Archive)?.ok_or(InsightsError::Unsupported)?;
-                    if row.platform != expected {
-                        return Err(InsightsError::Unsupported);
-                    }
-                }
-                let (source, _) = sessions::resolve_source_with_registry(
-                    &snapshot.pool,
-                    &snapshot.registry,
-                    &archive_id,
-                )
-                .map_err(InsightsError::Session)?;
+                let stored = self.detail_source(&snapshot.pool, &archive_id)?;
                 snapshot
-                    .verify_source(&source.physical_path)
-                    .map_err(|_| InsightsError::Remote)?;
-                let detail = sessions::get_detail_with_registry(
-                    &snapshot.pool,
-                    &snapshot.registry,
-                    &archive_id,
-                    before,
-                    Some(100),
-                )
-                .map_err(InsightsError::Session)?;
-                if let Some(platform) = self.services.platform_scope
-                    && platform.short_name() != detail.agent.as_str()
-                {
-                    return Err(InsightsError::Unsupported);
-                }
-                Ok(InsightsSnapshot::Detail(detail))
+                    .read_detail(&stored, before)
+                    .map(InsightsSnapshot::Detail)
+                    .map_err(|_| InsightsError::Remote)
             }
             _ => Err(InsightsError::Remote),
         }

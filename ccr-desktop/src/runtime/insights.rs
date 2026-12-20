@@ -492,6 +492,25 @@ impl InsightsRequests {
         *cached = Some(pool.clone());
         Ok(pool)
     }
+    fn detail_source(
+        &self,
+        pool: &DbPool,
+        archive_id: &str,
+    ) -> Result<sessions::DetailSource, InsightsError> {
+        let stored =
+            sessions::DetailSource::lookup(pool, archive_id).map_err(InsightsError::Session)?;
+        if let Some(scope) = self.services.platform_scope
+            && !matches!(
+                (scope, stored.platform()),
+                (ccr_app::runtime::Platform::Claude, "claude")
+                    | (ccr_app::runtime::Platform::Codex, "codex")
+            )
+        {
+            return Err(InsightsError::Unsupported);
+        }
+        Ok(stored)
+    }
+
     fn read(&self, query: InsightsQuery) -> Result<InsightsSnapshot, InsightsError> {
         if let Some(platform) = self.services.platform_scope {
             let source =
@@ -526,24 +545,8 @@ impl InsightsRequests {
                 let pool = self.archive_pool(paths)?;
                 let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())
                     .without_environment_overrides();
-                if let Some(platform) = self.services.platform_scope {
-                    let (source, _) =
-                        sessions::resolve_source_with_registry(&pool, &registry, &archive_id)
-                            .map_err(InsightsError::Session)?;
-                    let expected = match platform {
-                        ccr_app::runtime::Platform::Claude => {
-                            ccr_store::sessions::AgentSessionAgentId::Claude
-                        }
-                        ccr_app::runtime::Platform::Codex => {
-                            ccr_store::sessions::AgentSessionAgentId::Codex
-                        }
-                        _ => return Err(InsightsError::Unsupported),
-                    };
-                    if source.agent != expected {
-                        return Err(InsightsError::Unsupported);
-                    }
-                }
-                sessions::get_detail_with_registry(&pool, &registry, &archive_id, before, Some(100))
+                self.detail_source(&pool, &archive_id)?
+                    .read(&registry, before, Some(100))
                     .map(InsightsSnapshot::Detail)
                     .map_err(InsightsError::Session)
             }

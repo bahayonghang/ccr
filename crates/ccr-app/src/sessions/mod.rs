@@ -150,28 +150,104 @@ pub fn get_detail_with_registry(
     before_cursor: Option<u32>,
     limit: Option<usize>,
 ) -> Result<SessionDetail, SessionError> {
-    let (source, fidelity) = resolve_source_with_registry(pool, registry, archive_id)?;
-    let mut page = registry
-        .read_message_page(&source, before_cursor, limit.unwrap_or(100).clamp(1, 200))
-        .map_err(|_| SessionError::SourceUnavailable)?;
-    page.fidelity = combine_fidelity(fidelity, page.fidelity);
-    // 最新页读到源末尾，序号从零开始且不随窗口淘汰而重排。更早页只读到游标。
-    let total_messages = if before_cursor.is_none() && page.fidelity == AgentSessionFidelity::Full {
-        page.messages
-            .last()
-            .map_or(Some(0), |message| message.ordinal.checked_add(1))
-    } else {
-        None
-    };
-    let page_tool_messages = page.messages.iter().filter(|m| m.is_tool_related()).count();
-    Ok(SessionDetail {
-        total_messages,
-        page_tool_messages,
-        archive_id: archive_id.to_owned(),
-        agent: source.agent,
-        variant: source.variant,
-        page,
-    })
+    DetailSource::lookup(pool, archive_id)?.read(registry, before_cursor, limit)
+}
+
+/// Opaque archive metadata. Authorize its platform before restoring this same source.
+pub struct DetailSource(usage_repo::AgentSessionArchiveSource);
+
+impl DetailSource {
+    /// Look up only archive metadata; never open any provider files.
+    pub fn lookup(pool: &DbPool, archive_id: &str) -> Result<Self, SessionError> {
+        if archive_id.is_empty() || archive_id.len() > 128 {
+            return Err(SessionError::InvalidArchiveId);
+        }
+        let conn = pool.get().map_err(|_| SessionError::Database)?;
+        usage_repo::get_agent_session_archive_source(&conn, archive_id)
+            .map_err(|_| SessionError::Database)?
+            .map(Self)
+            .ok_or(SessionError::NotFound)
+    }
+
+    /// Platform recorded in the archive, before any source validation.
+    pub fn platform(&self) -> &str {
+        &self.0.platform
+    }
+
+    /// Restore the authorized local source and read its bounded transcript page.
+    pub fn read(
+        &self,
+        registry: &AgentSessionProviderRegistry,
+        before_cursor: Option<u32>,
+        limit: Option<usize>,
+    ) -> Result<SessionDetail, SessionError> {
+        let (source, fidelity) = self.restore(registry)?;
+        self.read_resolved(registry, &source, fidelity, before_cursor, limit)
+    }
+
+    fn read_resolved(
+        &self,
+        registry: &AgentSessionProviderRegistry,
+        source: &AgentSessionSourceRef,
+        fidelity: AgentSessionFidelity,
+        before_cursor: Option<u32>,
+        limit: Option<usize>,
+    ) -> Result<SessionDetail, SessionError> {
+        let mut page = registry
+            .read_message_page(source, before_cursor, limit.unwrap_or(100).clamp(1, 200))
+            .map_err(|_| SessionError::SourceUnavailable)?;
+        page.fidelity = combine_fidelity(fidelity, page.fidelity);
+        // 最新页读到源末尾，序号从零开始且不随窗口淘汰而重排。更早页只读到游标。
+        let total_messages =
+            if before_cursor.is_none() && page.fidelity == AgentSessionFidelity::Full {
+                page.messages
+                    .last()
+                    .map_or(Some(0), |message| message.ordinal.checked_add(1))
+            } else {
+                None
+            };
+        let page_tool_messages = page.messages.iter().filter(|m| m.is_tool_related()).count();
+        Ok(SessionDetail {
+            total_messages,
+            page_tool_messages,
+            archive_id: self.0.archive_id.clone(),
+            agent: source.agent,
+            variant: source.variant.clone(),
+            page,
+        })
+    }
+
+    fn restore(
+        &self,
+        registry: &AgentSessionProviderRegistry,
+    ) -> Result<(AgentSessionSourceRef, AgentSessionFidelity), SessionError> {
+        let stored = &self.0;
+        let agent =
+            AgentSessionAgentId::parse(&stored.platform).ok_or(SessionError::UnknownProvider)?;
+        let kind = AgentSessionSourceKind::parse(&stored.source_kind)
+            .ok_or(SessionError::UnknownSourceKind)?;
+        let source = registry
+            .restore_source(
+                agent,
+                &stored.source_variant,
+                PathBuf::from(&stored.file_path),
+                kind,
+                (!stored.source_member_id.is_empty()).then(|| stored.source_member_id.clone()),
+            )
+            .map_err(|error| {
+                // 保留既有 owner 的错误分类，不暴露路径或解析器原文。
+                let message = error.to_string();
+                if message.contains("session source is missing")
+                    || message.contains("session source root is unavailable")
+                    || message.contains("session member is missing")
+                {
+                    SessionError::SourceUnavailable
+                } else {
+                    SessionError::SourceValidation
+                }
+            })?;
+        Ok((source, parse_fidelity(&stored.source_fidelity)?))
+    }
 }
 
 /// Resolve only an opaque archive identity. Physical paths remain backend-owned.
@@ -180,39 +256,7 @@ pub fn resolve_source_with_registry(
     registry: &AgentSessionProviderRegistry,
     archive_id: &str,
 ) -> Result<(AgentSessionSourceRef, AgentSessionFidelity), SessionError> {
-    if archive_id.is_empty() || archive_id.len() > 128 {
-        return Err(SessionError::InvalidArchiveId);
-    }
-    let conn = pool.get().map_err(|_| SessionError::Database)?;
-    let stored = usage_repo::get_agent_session_archive_source(&conn, archive_id)
-        .map_err(|_| SessionError::Database)?
-        .ok_or(SessionError::NotFound)?;
-    drop(conn);
-    let agent =
-        AgentSessionAgentId::parse(&stored.platform).ok_or(SessionError::UnknownProvider)?;
-    let kind = AgentSessionSourceKind::parse(&stored.source_kind)
-        .ok_or(SessionError::UnknownSourceKind)?;
-    let source = registry
-        .restore_source(
-            agent,
-            &stored.source_variant,
-            PathBuf::from(&stored.file_path),
-            kind,
-            (!stored.source_member_id.is_empty()).then(|| stored.source_member_id.clone()),
-        )
-        .map_err(|error| {
-            // 保留既有 owner 的错误分类，不暴露路径或解析器原文。
-            let message = error.to_string();
-            if message.contains("session source is missing")
-                || message.contains("session source root is unavailable")
-                || message.contains("session member is missing")
-            {
-                SessionError::SourceUnavailable
-            } else {
-                SessionError::SourceValidation
-            }
-        })?;
-    Ok((source, parse_fidelity(&stored.source_fidelity)?))
+    DetailSource::lookup(pool, archive_id)?.restore(registry)
 }
 
 pub fn parse_fidelity(value: &str) -> Result<AgentSessionFidelity, SessionError> {

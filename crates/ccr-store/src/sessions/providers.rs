@@ -747,8 +747,26 @@ impl AgentSessionProviderRegistry {
     }
 
     pub fn quick_fingerprint(&self, source: &AgentSessionSourceRef) -> Result<String> {
+        self.member_fingerprint(source, None)
+    }
+
+    /// Return the member fingerprint and the exact companion files it covers for snapshot verification.
+    pub fn snapshot_companions(
+        &self,
+        source: &AgentSessionSourceRef,
+    ) -> Result<(String, Vec<PathBuf>)> {
+        let mut files = Vec::new();
+        let hash = self.member_fingerprint(source, Some(&mut files))?;
+        Ok((hash, files))
+    }
+
+    fn member_fingerprint(
+        &self,
+        source: &AgentSessionSourceRef,
+        files: Option<&mut Vec<PathBuf>>,
+    ) -> Result<String> {
         self.validate_stored_source(source)?;
-        let mut state = self.container_state(source)?;
+        let mut state = self.container_state(source, files)?;
         if let Some(name) = self.codex_title(source)? {
             state.push_str(name);
         }
@@ -763,7 +781,7 @@ impl AgentSessionProviderRegistry {
 
     /// Fast container-level state used before any shared SQLite member query.
     pub fn container_fingerprint(&self, source: &AgentSessionSourceRef) -> Result<String> {
-        let mut state = self.container_state(source)?;
+        let mut state = self.container_state(source, None)?;
         if source.agent == AgentSessionAgentId::Codex
             && let Some(names) = &self.codex_names
         {
@@ -772,7 +790,11 @@ impl AgentSessionProviderRegistry {
         Ok(blake3::hash(state.as_bytes()).to_hex().to_string())
     }
 
-    fn container_state(&self, source: &AgentSessionSourceRef) -> Result<String> {
+    fn container_state(
+        &self,
+        source: &AgentSessionSourceRef,
+        mut files: Option<&mut Vec<PathBuf>>,
+    ) -> Result<String> {
         let mut state = String::new();
         if source.agent == AgentSessionAgentId::OpenCode
             && source.kind == AgentSessionSourceKind::SqliteMember
@@ -786,6 +808,10 @@ impl AgentSessionProviderRegistry {
             self.validate_stored_source(source)?;
             state.push_str("bundle-v3;");
             owned::bundle(source, |message, parts| {
+                if let Some(files) = files.as_deref_mut() {
+                    files.push(message.to_owned());
+                    files.extend_from_slice(parts);
+                }
                 append_stat(&mut state, message)?;
                 for part in parts {
                     append_stat(&mut state, part)?;
@@ -797,7 +823,7 @@ impl AgentSessionProviderRegistry {
             source.agent,
             AgentSessionAgentId::Grok | AgentSessionAgentId::Antigravity
         ) {
-            self.validate_with_companions(source, Some(&mut state))?;
+            self.validate_with_companions(source, Some(&mut state), files)?;
         }
         append_stat(&mut state, &source.physical_path)?;
         Ok(state)
@@ -1006,13 +1032,14 @@ impl AgentSessionProviderRegistry {
     }
 
     pub fn validate_stored_source(&self, source: &AgentSessionSourceRef) -> Result<()> {
-        self.validate_with_companions(source, None)
+        self.validate_with_companions(source, None, None)
     }
 
     fn validate_with_companions(
         &self,
         source: &AgentSessionSourceRef,
         state: Option<&mut String>,
+        files: Option<&mut Vec<PathBuf>>,
     ) -> Result<()> {
         if !self
             .roots(source.agent)
@@ -1039,7 +1066,7 @@ impl AgentSessionProviderRegistry {
             if !owned::checked(&source.root, &source.physical_path, false)? {
                 return Err(CcrError::ConfigError("session source is missing".into()));
             }
-            self.check_companions(source, state)?;
+            self.check_companions(source, state, files)?;
         }
         let canonical_root = source
             .root
@@ -1159,6 +1186,7 @@ impl AgentSessionProviderRegistry {
         &self,
         source: &AgentSessionSourceRef,
         mut state: Option<&mut String>,
+        mut files: Option<&mut Vec<PathBuf>>,
     ) -> Result<()> {
         let paths = match source.agent {
             AgentSessionAgentId::Grok => [
@@ -1191,6 +1219,9 @@ impl AgentSessionProviderRegistry {
                 && let Some(out) = state.as_deref_mut()
             {
                 append_stat(out, &path)?;
+                if let Some(files) = files.as_deref_mut() {
+                    files.push(path);
+                }
             }
         }
         Ok(())

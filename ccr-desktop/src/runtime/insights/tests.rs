@@ -8,6 +8,29 @@ use ccr_usage::fixtures::{
 };
 use std::time::Duration;
 
+#[test]
+fn scoped_local_detail_rejects_another_platform_before_restoring_missing_source() {
+    let (_root, owner, services, path, archive_id) = session_operations::tests::fixture();
+    std::fs::remove_file(path).unwrap();
+    let read = |platform| {
+        InsightsRequests::new(&services)
+            .scoped(Some(platform))
+            .read(InsightsQuery::Detail {
+                archive_id: archive_id.clone(),
+                before: None,
+            })
+    };
+    assert!(matches!(
+        read(Platform::Claude),
+        Err(InsightsError::Unsupported)
+    ));
+    assert!(matches!(
+        read(Platform::Codex),
+        Err(InsightsError::Session(SessionError::SourceUnavailable))
+    ));
+    owner.shutdown();
+}
+
 fn key(environment: EnvironmentId) -> RequestKey {
     RequestKey {
         environment,

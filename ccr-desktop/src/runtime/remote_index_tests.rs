@@ -171,6 +171,98 @@ async fn remote_refresh_preserves_archive_identity_and_checks_scope_before_sourc
     f.finish().await;
 }
 
+fn snapshot_dir(root: &std::path::Path) -> std::path::PathBuf {
+    let first = |dir| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+    };
+    first(first(root.join("session-cache-v1/ssh")))
+}
+
+#[tokio::test]
+async fn remote_detail_rejects_replaced_companions_even_with_original_size_and_time() {
+    use crate::runtime::insights::InsightsError;
+    let f = Fixture::new().await;
+    let requests = InsightsRequests::new(&f.services);
+    let grok = ".grok/sessions/demo/chat_history.jsonl";
+    let part = ".local/share/opencode/storage/part/m/p.json";
+    let history = ".gemini/antigravity/history.jsonl";
+    f.set(".grok/sessions/demo/summary.json", "{}");
+    f.set(grok, r#"{"role":"user","content":"message"}"#);
+    f.set(
+        ".local/share/opencode/storage/session/a/s.json",
+        r#"{"id":"s"}"#,
+    );
+    f.set(
+        ".local/share/opencode/storage/message/s/m.json",
+        r#"{"role":"user"}"#,
+    );
+    f.set(part, r#"{"type":"text","text":"message"}"#);
+    f.set(".gemini/antigravity/conversations/a.pb", "fixture");
+    f.set(
+        history,
+        r#"{"conversationId":"a","role":"user","content":"message"}"#,
+    );
+    let refresh = requests.refresh_archive(f.key(1)).unwrap().unwrap();
+    assert!(matches!(
+        super::done(refresh).await.as_ref(),
+        Completion::Success(_)
+    ));
+    let before = f.transport.batches().len();
+    let dir = snapshot_dir(f.root.path());
+    let conn = rusqlite::Connection::open(dir.join("archive.db")).unwrap();
+    for (platform, path) in [("grok", grok), ("opencode", part), ("antigravity", history)] {
+        let archive_id: String = conn
+            .query_row(
+                "SELECT archive_id FROM usage_session_archive WHERE platform=?1",
+                [platform],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let read = |n| {
+            requests
+                .load_for_view(
+                    f.key(n),
+                    InsightsQuery::Detail {
+                        archive_id: archive_id.clone(),
+                        before: None,
+                    },
+                )
+                .unwrap()
+        };
+        assert!(
+            matches!(super::done(read(2)).await.as_ref(), Completion::Success(s) if matches!(s.as_ref(), InsightsSnapshot::Detail(d) if d.page.messages.len()==1)),
+            "{platform}"
+        );
+        let file = dir.join(path);
+        let time = file.metadata().unwrap().modified().unwrap();
+        let changed = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("message", "changed");
+        std::fs::write(&file, changed).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert!(
+            matches!(
+                super::done(read(3)).await.as_ref(),
+                Completion::Failed(InsightsError::Remote)
+            ),
+            "{platform}"
+        );
+    }
+    assert_eq!(before, f.transport.batches().len());
+    drop(conn);
+    f.finish().await;
+}
+
 #[tokio::test]
 async fn ssh_export_requires_live_archive_state_even_when_snapshot_file_exists() {
     use crate::runtime::insights::session_operations::Failure;
@@ -186,18 +278,7 @@ async fn ssh_export_requires_live_archive_state_even_when_snapshot_file_exists()
         super::done(task).await.as_ref(),
         Completion::Success(_)
     ));
-    let host = std::fs::read_dir(f.root.path().join("session-cache-v1/ssh"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let dir = std::fs::read_dir(host)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let dir = snapshot_dir(f.root.path());
     let conn = rusqlite::Connection::open(dir.join("archive.db")).unwrap();
     let id: String = conn
         .query_row("SELECT archive_id FROM usage_session_archive", [], |r| {
