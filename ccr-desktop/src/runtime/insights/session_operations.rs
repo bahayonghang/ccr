@@ -241,6 +241,7 @@ impl InsightsRequests {
         if !self.codex_actions_allowed() {
             return Err(Failure::Unsupported);
         }
+        let _writer = self.services.session_index.local_writer();
         let current = self.prepare_session(&prepared.archive_id)?;
         if current.path != prepared.path
             || current.codex_home != prepared.codex_home
@@ -287,7 +288,8 @@ impl InsightsRequests {
         let archive_updated = (|| {
             let pool = self.archive_pool(paths).map_err(|_| ())?;
             if action == Action::Trash {
-                let conn = pool.get().map_err(|_| ())?;
+                let mut connection = pool.get().map_err(|_| ())?;
+                let conn = connection.transaction().map_err(|_| ())?;
                 let path = prepared.path.to_string_lossy();
                 database::repositories::usage_repo::mark_source_deleted_by_path(
                     &conn, "codex", &path,
@@ -297,6 +299,7 @@ impl InsightsRequests {
                     &conn, "codex", &path,
                 )
                 .map_err(|_| ())?;
+                conn.commit().map_err(|_| ())?;
             } else {
                 let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())
                     .without_environment_overrides();

@@ -257,7 +257,7 @@ pub struct AgentSessionArchiveQuery {
     pub limit: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentSessionArchiveSource {
     pub archive_id: String,
     pub platform: String,
@@ -270,7 +270,7 @@ pub struct AgentSessionArchiveSource {
     pub source_state: UsageSourceState,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentSessionSourceState {
     pub platform: String,
     pub source_path: String,

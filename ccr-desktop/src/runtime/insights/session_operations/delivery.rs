@@ -128,6 +128,7 @@ impl InsightsRequests {
         if !self.codex_actions_allowed() {
             return Err(Failure::Unsupported);
         }
+        let _writer = self.services.session_index.local_writer();
         let item = &prepared.item;
         let paths = self.paths.as_ref().ok_or(Failure::Storage)?;
         if item.codex_home != paths.provider_home.join(".codex") {

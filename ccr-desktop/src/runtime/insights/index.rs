@@ -48,7 +48,16 @@ impl Snapshot {
     }
 }
 
-pub(crate) struct Owner(watch::Sender<Snapshot>);
+pub(crate) struct Owner(watch::Sender<Snapshot>, std::sync::Mutex<()>);
+
+impl Owner {
+    // 只在阻塞任务内串行化文件写入及随后的归档事务，不覆盖 UI 准入和状态通知。
+    pub(super) fn local_writer(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 impl Default for Owner {
     fn default() -> Self {
@@ -62,6 +71,7 @@ impl Default for Owner {
                 remote: None,
             })
             .0,
+            std::sync::Mutex::new(()),
         )
     }
 }
@@ -215,6 +225,7 @@ impl InsightsRequests {
     }
 
     fn refresh_local(&self) -> Result<RefreshReport, InsightsError> {
+        let _writer = self.services.session_index.local_writer();
         let paths = self.paths.as_ref().ok_or(InsightsError::Unconfigured)?;
         let pool = self.archive_pool(paths)?;
         let registry = AgentSessionProviderRegistry::new(paths.provider_home.clone())

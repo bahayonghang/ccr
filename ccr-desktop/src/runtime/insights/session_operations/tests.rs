@@ -5,6 +5,32 @@ use ccr_app::runtime::{Platform, RuntimeOwner};
 use std::time::Duration;
 
 #[test]
+fn local_scan_excludes_trash_without_blocking_status_reads() {
+    let (_root, owner, services, path, id) = fixture();
+    let requests = InsightsRequests::new(&services);
+    let prepared = requests.prepare_session(&id).unwrap();
+    let (started, ready) = std::sync::mpsc::channel();
+    let (done, result) = std::sync::mpsc::channel();
+    let writer = services.session_index.local_writer();
+    let worker = requests.clone();
+    let task = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        let outcome = worker.run_session_operation(&prepared, Action::Trash);
+        done.send(outcome.is_ok()).unwrap();
+    });
+    ready.recv().unwrap();
+    let early = result.recv_timeout(Duration::from_millis(500));
+    let _status = requests.refresh_status();
+    let exists = path.exists();
+    drop(writer);
+    task.join().unwrap();
+    assert!(early.is_err() && exists);
+    assert!(result.recv().unwrap());
+    assert!(!path.exists());
+    owner.shutdown();
+}
+
+#[test]
 fn captured_non_codex_scope_rejects_trash_and_prepared_commands_without_side_effects() {
     let (root, owner, services, path, id) = fixture();
     let global = InsightsRequests::new(&services);

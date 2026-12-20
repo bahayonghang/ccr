@@ -19,6 +19,7 @@ use std::{
 };
 
 // 持有读快照中的完整版本和可空旧值。只有原件未变且摘要仍可复用时才单独写标题。
+#[derive(PartialEq)]
 struct LegacyTitle {
     stored: String,
     previous: Option<String>,
@@ -174,51 +175,85 @@ impl Coverage {
     }
 }
 
+#[derive(PartialEq)]
+struct Baseline {
+    state_map: HashMap<(String, String, String), AgentSessionSourceState>,
+    archive_map: HashMap<(String, String, String), AgentSessionArchiveSource>,
+    titles: HashMap<String, Option<String>>,
+    legacy_titles: HashMap<String, LegacyTitle>,
+}
+
+impl Baseline {
+    fn read(conn: &rusqlite::Connection) -> Result<Self, String> {
+        let mut source_states = usage_repo::get_agent_session_source_states(conn)
+            .map_err(|error| format!("agent_session_state_lookup_failed:{error}"))?;
+        let archives = usage_repo::get_agent_session_refresh_rows(conn)
+            .map_err(|error| format!("agent_session_archive_lookup_failed:{error}"))?;
+        let legacy_titles = LegacyTitle::collect(&archives, &mut source_states);
+        let state_map: HashMap<(String, String, String), AgentSessionSourceState> = source_states
+            .into_iter()
+            .map(|state| {
+                (
+                    (
+                        state.platform.clone(),
+                        state.source_path.clone(),
+                        state.source_kind.clone(),
+                    ),
+                    state,
+                )
+            })
+            .collect();
+        let mut titles = HashMap::new();
+        let archive_map = archives
+            .into_iter()
+            .map(|(row, title)| {
+                titles.insert(row.archive_id.clone(), title);
+                (
+                    (
+                        row.platform.clone(),
+                        row.file_path.clone(),
+                        row.source_member_id.clone(),
+                    ),
+                    row,
+                )
+            })
+            .collect();
+        Ok(Self {
+            state_map,
+            archive_map,
+            titles,
+            legacy_titles,
+        })
+    }
+}
+
+fn data_version(conn: &rusqlite::Connection) -> Result<i64, String> {
+    conn.query_row("PRAGMA main.data_version", [], |row| row.get(0))
+        .map_err(|_| "agent_session_version_failed".to_owned())
+}
+
 pub fn refresh_archive_with_registry(
     pool: &DbPool,
     registry: &AgentSessionProviderRegistry,
 ) -> Result<RefreshReport, String> {
-    let conn = pool
+    let mut conn = pool
         .get()
         .map_err(|error| format!("agent_session_db_unavailable:{error}"))?;
-    let mut source_states = usage_repo::get_agent_session_source_states(&conn)
-        .map_err(|error| format!("agent_session_state_lookup_failed:{error}"))?;
-    let archives = usage_repo::get_agent_session_refresh_rows(&conn)
-        .map_err(|error| format!("agent_session_archive_lookup_failed:{error}"))?;
-    let legacy_titles = LegacyTitle::collect(&archives, &mut source_states);
-    let state_map: HashMap<(String, String, String), AgentSessionSourceState> = source_states
-        .into_iter()
-        .map(|state| {
-            (
-                (
-                    state.platform.clone(),
-                    state.source_path.clone(),
-                    state.source_kind.clone(),
-                ),
-                state,
-            )
-        })
-        .collect();
-    let archive_map: HashMap<(String, String, String), AgentSessionArchiveSource> = archives
-        .into_iter()
-        .map(|(row, _)| {
-            (
-                (
-                    row.platform.clone(),
-                    row.file_path.clone(),
-                    row.source_member_id.clone(),
-                ),
-                row,
-            )
-        })
-        .collect();
+    // 比较同一连接的版本；读提供方时不占用 SQLite 事务，避免与其它写入互等。
+    let version = data_version(&conn)?;
+    let baseline = Baseline::read(&conn)?;
+    let Baseline {
+        state_map,
+        archive_map,
+        legacy_titles,
+        ..
+    } = &baseline;
     // 原字节恢复和旧摘要都不能只凭容器指纹跳过。
     let stale_containers = archive_map
         .values()
         .filter(|row| !reusable_summary(row))
         .map(|row| (row.platform.clone(), row.file_path.clone()))
         .collect::<HashSet<_>>();
-    drop(conn);
     let mut report = RefreshReport {
         total: RefreshCounters::default(),
         providers: Vec::new(),
@@ -418,12 +453,15 @@ pub fn refresh_archive_with_registry(
         });
     }
 
-    let conn = pool
-        .get()
-        .map_err(|error| format!("agent_session_db_unavailable:{error}"))?;
+    #[cfg(test)]
+    super::tests::scan_race::before_commit();
     let tx = conn
-        .unchecked_transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
+    // 只有库发生并发提交时才复核归档；无关写入不应中止扫描。
+    if version != data_version(&tx)? && baseline != Baseline::read(&tx)? {
+        return Err("agent_session_stale_scan".into());
+    }
     for (id, legacy, title) in pending_titles {
         report.titles_updated += legacy.upgrade(&tx, id, &title)?;
     }
@@ -435,7 +473,7 @@ pub fn refresh_archive_with_registry(
         usage_repo::upsert_agent_session_source_state(&tx, state)
             .map_err(|error| format!("agent_session_state_upsert_failed:{error}"))?;
     }
-    report.missing = coverage.reconcile(&tx, &archive_map)?;
+    report.missing = coverage.reconcile(&tx, archive_map)?;
     tx.commit()
         .map_err(|error| format!("agent_session_transaction_failed:{error}"))?;
     Ok(report)
