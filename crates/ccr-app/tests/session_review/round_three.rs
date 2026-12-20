@@ -239,7 +239,7 @@ fn opencode_result_projection_matches_in_both_storages() {
     }
 }
 
-fn both_opencode(root: &Path, role: &str, part: &str) -> rusqlite::Connection {
+pub(super) fn both_opencode(root: &Path, role: &str, part: &str) -> rusqlite::Connection {
     let db = opencode_db(root);
     db.execute_batch("UPDATE session SET title=NULL;").unwrap();
     let storage = root.join(".local/share/opencode/storage");

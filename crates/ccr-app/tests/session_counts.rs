@@ -121,6 +121,11 @@ fn display_counts_coexist_with_activity_version_on_unchanged_members() {
         ),
         (
             format!("{raw}:display-v1:tool-results-v1:transcript-v4:activity-v2"),
+            raw.clone(),
+            Some((1, 1)),
+        ),
+        (
+            format!("{raw}:display-v1:transcript-v5:tool-results-v1:transcript-v4:activity-v2"),
             raw,
             Some((1, 1)),
         ),

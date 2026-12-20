@@ -197,7 +197,7 @@ impl AgentSessionMessage {
     }
 }
 
-// 标题只取保留的消息。超出正文预算的行仍参与计数和活动时间范围。
+// 超出正文预算后仅保留计数、活动时间范围与首个有效请求的短标题。
 struct SummaryMessages {
     retained: Vec<AgentSessionMessage>,
     overflow: SummaryCounts,
@@ -215,6 +215,7 @@ struct SummaryCounts {
     users: u32,
     assistants: u32,
     tool_related: u32,
+    first_request: Option<String>,
     earliest: Option<DateTime<Utc>>,
     latest: Option<DateTime<Utc>>,
     degraded: bool,
@@ -224,6 +225,9 @@ struct SummaryCounts {
 impl SummaryCounts {
     fn record(&mut self, message: &AgentSessionMessage) {
         let role = message.role.as_str();
+        if role == "user" && self.first_request.is_none() {
+            self.first_request = titles::request(message.prose());
+        }
         if let Some(time) = message.timestamp {
             self.earliest = Some(self.earliest.map_or(time, |old| old.min(time)));
             self.latest = Some(self.latest.map_or(time, |old| old.max(time)));
@@ -900,7 +904,7 @@ impl AgentSessionProviderRegistry {
             native_session_id: id,
             agent: source.agent,
             variant: source.variant.clone(),
-            title,
+            title: title.or(overflow.first_request),
             cwd: cwd
                 .or_else(|| source.project_hint.clone())
                 .unwrap_or_default(),
@@ -1847,17 +1851,22 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
                 .find_map(|key| string_at(item, &[key]).filter(|name| !name.trim().is_empty()))
         })
         .or_else(|| nested.get("content").and_then(first_tool_name));
-    if !matches!(role.as_str(), "user" | "assistant" | "tool") {
-        if !matches!(event_type, "" | "message" | "system" | "response_item") {
-            return None;
-        }
-        let text = nested
-            .get("content")
-            .or_else(|| nested.get("text"))
-            .and_then(extract_text)?;
-        return display_message(&role, text, tool_name, message_timestamp(value, nested));
+    let other_role = !matches!(role.as_str(), "user" | "assistant" | "tool");
+    if other_role && !matches!(event_type, "" | "message" | "system" | "response_item") {
+        return None;
     }
-    if matches!(role.as_str(), "user" | "assistant")
+    if [value, nested].iter().any(|item| {
+        matches!(
+            item["type"].as_str(),
+            Some("tool_call" | "tool_use" | "toolCall" | "function_call" | "custom_tool_call")
+        )
+    }) {
+        let name = tool_name
+            .or_else(|| string_at(nested, &["name"]))
+            .or_else(|| string_at(nested, &["function", "name"]));
+        return display_message(&role, String::new(), name, message_timestamp(value, nested));
+    }
+    if role != "tool"
         && let Some(items) = nested.get("content").and_then(Value::as_array)
         && items.iter().any(|item| item["type"] == "tool_result")
     {
@@ -1873,6 +1882,13 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
             }
         }
         return body.finish(role, nested, message_timestamp(value, nested));
+    }
+    if other_role {
+        let text = nested
+            .get("content")
+            .or_else(|| nested.get("text"))
+            .and_then(extract_text)?;
+        return display_message(&role, text, tool_name, message_timestamp(value, nested));
     }
     let result = (role == "tool").then_some(nested);
     let tool_error = result.and_then(result_error);
@@ -2056,6 +2072,9 @@ fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
     } else {
         &value["message"]
     };
+    if private_event(value) || private_event(nested) || private_event(&nested["payload"]) {
+        return None;
+    }
     let timestamp = message_timestamp(value, nested)
         .or_else(|| message_timestamp(nested, &nested["payload"]))
         .or_else(|| message_timestamp(&nested["part"], &nested["result"]));
@@ -2125,7 +2144,10 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
     let mut layers = vec![record];
     for key in ["payload", "result", "return_value"] {
         for index in 0..layers.len() {
-            if let Some(child) = layers[index].get(key).filter(|v| !v.is_null()) {
+            if let Some(child) = layers[index]
+                .get(key)
+                .filter(|v| !v.is_null() && !private_event(v))
+            {
                 layers.push(child);
             }
         }
@@ -2221,6 +2243,7 @@ fn display_message(
 struct MessageParts {
     text: String,
     output: String,
+    has_result: bool,
     clipped: bool,
     name: Option<String>,
     error: Option<bool>,
@@ -2250,6 +2273,7 @@ impl MessageParts {
     }
 
     fn append_result(&mut self, result: &Value, standalone: bool) {
+        self.has_result |= standalone || result.get("output").is_some();
         self.error = self.error.max(result_error(result));
         // 调用的 text/input/参数不是输出；只有独立结果可以用 text 或 content。
         let fields = [
@@ -2286,7 +2310,8 @@ impl MessageParts {
             self.text.clear();
             role = "tool".into();
         }
-        let prose_bytes = (role != "tool" && has_output).then_some(self.text.len());
+        let prose_bytes =
+            (role != "tool" && (self.has_result || has_output)).then_some(self.text.len());
         append_bounded_text(&mut self.text, &self.output, &mut self.clipped);
         if self.text.is_empty() && self.name.is_none() && self.error != Some(true) {
             return None;
@@ -2328,12 +2353,10 @@ fn read_opencode_message_page(
             .map_err(|_| owned::invalid())?;
     owned::verify_owner(&session, "id", &source.physical_path)?;
     owned::bundle(source, |message, parts| {
-        let Ok(value) =
+        let value =
             serde_json::from_reader::<_, Value>(File::open(message).map_err(CcrError::IoError)?)
-        else {
-            window.degraded = true;
-            return Ok(true);
-        };
+                .unwrap_or(Value::Null);
+        window.degraded |= !value.is_object();
         owned::verify_owner(&value, "id", message)?;
         owned::verify_owner(&value, "sessionID", &source.physical_path)?;
         let role = string_at(&value, &["role"]).unwrap_or_else(|| "unknown".into());
@@ -2377,7 +2400,7 @@ fn read_opencode_sqlite_message_window(
         .query_map([member], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(1)?,
                 row.get::<_, i64>(2)?,
             ))
         })
@@ -2396,10 +2419,11 @@ fn read_opencode_sqlite_message_window(
             window.degraded = true;
             continue;
         };
-        let value: Value = serde_json::from_str(&data).unwrap_or_else(|_| {
-            window.degraded = true;
-            Value::Null
-        });
+        let value = data
+            .as_deref()
+            .and_then(|data| serde_json::from_str(data).ok())
+            .unwrap_or(Value::Null);
+        window.degraded |= !value.is_object();
         owned::verify_id(&value, "sessionID", member)?;
         owned::verify_id(&value, "id", &message_id)?;
         let role = string_at(&value, &["role"]).unwrap_or_else(|| "unknown".into());

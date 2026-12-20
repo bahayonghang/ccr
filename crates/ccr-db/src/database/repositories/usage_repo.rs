@@ -192,6 +192,8 @@ impl SessionSummaryVersion {
     pub const TRANSCRIPT_V3: Self = Self("transcript-v3");
     /// The summary checks nested visibility, part identity and embedded result boundaries.
     pub const TRANSCRIPT_V4: Self = Self("transcript-v4");
+    /// The summary checks result wrappers, mixed roles, damaged headers and late requests.
+    pub const TRANSCRIPT_V5: Self = Self("transcript-v5");
     /// The summary counts distinct displayable messages.
     pub const DISPLAY_V1: Self = Self("display-v1");
 
