@@ -90,7 +90,12 @@ fn mixed_content_uses_only_the_users_own_prose_for_search() {
     assert_eq!(messages[1].role, "system");
     assert!(messages[1].segments() == [("notice", false), ("actual", true)]);
     assert_eq!(messages[2].role, "user");
-    assert!(messages[2].segments() == [("actual", true), ("真实请求", false)]);
+    assert_eq!(messages[2].ordinal, 2);
+    assert!(messages[2].segments() == [("note", false), ("actual", true), ("真实请求", false)]);
+    assert!(messages[2].tool_name.is_none() && messages[2].tool_error.is_none());
+    assert!(messages[2].content == "note\nactual\n真实请求");
+    let wire = serde_json::to_value(&messages[2]).unwrap();
+    assert!(wire["content"] == messages[2].content && wire.get("request_title").is_none());
 }
 
 #[test]

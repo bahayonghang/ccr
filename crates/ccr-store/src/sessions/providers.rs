@@ -181,6 +181,9 @@ pub struct AgentSessionMessage {
     /// Embedded output byte ranges in source order. An empty list denotes a bodyless result.
     #[serde(skip)]
     pub output_ranges: Option<Vec<std::ops::Range<usize>>>,
+    /// Short title derived only from user prose, never from other speakers or tool output.
+    #[serde(skip)]
+    pub request_title: Option<String>,
     pub clipped: bool,
 }
 
@@ -211,19 +214,6 @@ impl AgentSessionMessage {
             runs.push((&self.content[cursor..], self.role == "tool"));
         }
         runs
-    }
-
-    fn request_title(&self) -> Option<String> {
-        if self.output_ranges.is_none() {
-            return titles::request(&self.content);
-        }
-        let prose = self
-            .segments()
-            .into_iter()
-            .filter_map(|(text, tool)| (!tool).then_some(text))
-            .collect::<Vec<_>>()
-            .join("\n");
-        titles::request(&prose)
     }
 }
 
@@ -256,7 +246,7 @@ impl SummaryCounts {
     fn record(&mut self, message: &AgentSessionMessage) {
         let role = message.role.as_str();
         if role == "user" && self.first_request.is_none() {
-            self.first_request = message.request_title();
+            self.first_request.clone_from(&message.request_title);
         }
         if let Some(time) = message.timestamp {
             self.earliest = Some(self.earliest.map_or(time, |old| old.min(time)));
@@ -1999,10 +1989,14 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
                 item = next;
                 continue;
             }
-            let (role, content) = speech_content(value, item, role, implied?);
-            if let Some(content) = content {
-                body.visit(content, ContentKind::Prose(role, agent));
-            }
+            let default = role.or(implied)?;
+            let content = item.get("content").or_else(|| item.get("text"));
+            let content = match (content, default) {
+                (None, "user" | "assistant") => value.get("prompt"),
+                _ => content,
+            };
+            let speaker = content.and_then(|v| body.visit_speech(v, default, agent));
+            let role = role.or(speaker).unwrap_or(default);
             return body.finish(role.into(), item, timestamp.or_else(fallback));
         }
         // 只有整条路径都没有普通发言人时，信封的显式工具名才可传给独立结果。
@@ -2177,33 +2171,6 @@ enum MessageKind<'a> {
 
 fn explicit_role(item: &Value) -> Option<&str> {
     item["role"].as_str().filter(|role| visible_role(role))
-}
-
-// 单一消息块的显式发言人优先于外层类型推断。混排中的角色只约束各自的正文。
-fn speech_content<'a>(
-    event: &'a Value,
-    item: &'a Value,
-    role: Option<&'a str>,
-    implied: &'a str,
-) -> (&'a str, Option<&'a Value>) {
-    let content = item.get("content").or_else(|| item.get("text"));
-    let role = role
-        .or_else(|| {
-            let block = match content? {
-                Value::Array(items) if items.len() == 1 => &items[0],
-                block => block,
-            };
-            match message_kind(block)? {
-                MessageKind::Speaker(_) => explicit_role(block),
-                _ => None,
-            }
-        })
-        .unwrap_or(implied);
-    let content = match (content, role) {
-        (None, "user" | "assistant") => event.get("prompt"),
-        _ => content,
-    };
-    (role, content)
 }
 
 fn result_marker(item: &Value) -> bool {
@@ -2453,6 +2420,7 @@ fn tool_result_message(
         tool_name: tool_name.filter(|name| !name.trim().is_empty()),
         tool_error,
         output_ranges: None,
+        request_title: None,
         clipped,
     })
 }
@@ -2481,6 +2449,11 @@ fn display_message(
         ordinal: 0,
         role: role.into(),
         timestamp,
+        request_title: if role == "user" {
+            titles::request(&content)
+        } else {
+            None
+        },
         content,
         tool_name,
         tool_error: None,
@@ -2616,6 +2589,8 @@ impl ResultFacts {
 #[derive(Default)]
 struct MessageParts {
     text: String,
+    // 只在组装正文时记录用户片段；同条发言中的其他正文仍按原序展示。
+    user_runs: Vec<std::ops::Range<usize>>,
     output: String,
     evidence: OutputEvidence,
     // 每组相邻输出对应的正文插入点及输出缓冲区末尾；截断时仍优先保留请求。
@@ -2648,6 +2623,31 @@ impl MessageParts {
         self.visit(part, kind);
     }
 
+    // 只有真正贡献正文的块参与发言人判断。多人混排沿用外层角色，标题另按片段归属提取。
+    fn visit_speech<'a>(
+        &mut self,
+        content: &'a Value,
+        default: &'a str,
+        agent: AgentSessionAgentId,
+    ) -> Option<&'a str> {
+        let mut speaker = None;
+        let blocks = content
+            .as_array()
+            .map_or(std::slice::from_ref(content), Vec::as_slice);
+        for block in blocks {
+            let before = self.text.len();
+            self.visit(block, ContentKind::Prose(default, agent));
+            if !self.text[before..].trim().is_empty() {
+                let current = explicit_role(block).unwrap_or(default);
+                speaker = Some(match speaker {
+                    Some(previous) if previous != current => default,
+                    _ => current,
+                });
+            }
+        }
+        speaker
+    }
+
     // 只沿可展示字段下降；包装层透传上下文，不把普通文本块的标志当成结果状态。
     fn visit(&mut self, part: &Value, kind: ContentKind) {
         if let Some(items) = part.as_array() {
@@ -2675,12 +2675,12 @@ impl MessageParts {
                 }
             }
             Some(MessageKind::Speaker(speaker)) => {
-                if matches!(kind, ContentKind::Prose(role, _) if role == speaker) {
-                    self.visit_ordinary(part, kind);
+                if let ContentKind::Prose(_, agent) = kind {
+                    self.visit_ordinary(part, ContentKind::Prose(speaker, agent));
                 } else if kind.is_message()
                     && let Some(content) = part.get("content")
                 {
-                    // 不把他人的话交给当前发言人，但保留同一序号下的显式结果。
+                    // 工具信封中的发言人不能提供输出，只读取明确的嵌套结果。
                     self.visit(content, ContentKind::ResultsOnly);
                 }
             }
@@ -2732,7 +2732,26 @@ impl MessageParts {
             }
             ContentKind::ResultsOnly | ContentKind::ErrorOnly => return,
         };
+        let start = target.len();
         append_bounded_text(target, text, &mut self.clipped);
+        if matches!(kind, ContentKind::Prose("user", _)) && target.len() > start {
+            match self.user_runs.last_mut() {
+                Some(run) if run.end == start => run.end = target.len(),
+                _ => self.user_runs.push(start..target.len()),
+            }
+        }
+    }
+
+    fn request_title(&self) -> Option<String> {
+        match self.user_runs.as_slice() {
+            [] => None,
+            [run] => titles::request(&self.text[run.clone()]),
+            runs => {
+                // 每块末尾已有分隔符，跨块的启动模板仍按用户原文识别。
+                let prose: String = runs.iter().map(|run| &self.text[run.clone()]).collect();
+                titles::request(&prose)
+            }
+        }
     }
 
     fn append_tool(&mut self, part: &Value, kind: ContentKind) {
@@ -2929,6 +2948,11 @@ impl MessageParts {
         if role != "tool" && has_result && self.text.trim().is_empty() {
             role = "tool".into();
         }
+        let request_title = if role == "user" {
+            self.request_title()
+        } else {
+            None
+        };
         let ranges = self.interleave(role == "tool");
         // 每个块都带一个尾部分隔符，合并完成后只移除最后一个。
         self.text.pop();
@@ -2952,6 +2976,7 @@ impl MessageParts {
             tool_name,
             tool_error,
             output_ranges,
+            request_title,
             clipped: self.clipped,
         })
     }
@@ -3244,6 +3269,7 @@ fn read_antigravity_message_page(
                     tool_name: None,
                     tool_error: None,
                     output_ranges: None,
+                    request_title: None,
                     clipped,
                 }))
             })?;
@@ -3369,8 +3395,7 @@ fn summary_metadata(
     let first_user = || {
         messages
             .iter()
-            .filter(|message| message.role == "user")
-            .find_map(AgentSessionMessage::request_title)
+            .find_map(|message| message.request_title.clone())
     };
     match source.agent {
         AgentSessionAgentId::Grok | AgentSessionAgentId::OpenCode

@@ -1631,6 +1631,7 @@ fn oversized_message_threshold_and_preview_utf8_boundaries() {
             tool_name: Some("cargo_test".into()),
             tool_error: None,
             output_ranges: None,
+            request_title: None,
             timestamp: None,
             clipped,
             content,

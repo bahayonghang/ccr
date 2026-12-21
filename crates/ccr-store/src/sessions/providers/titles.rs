@@ -148,11 +148,7 @@ pub(super) fn codex_request(value: &Value) -> Option<String> {
     } else {
         normalize_message(value, AgentSessionAgentId::Codex)?
     };
-    if message.role == "user" {
-        message.request_title()
-    } else {
-        None
-    }
+    message.request_title
 }
 
 // session_meta 可提供标题但不是正文；其角色与子记录仍须通过同一隐私检查。
