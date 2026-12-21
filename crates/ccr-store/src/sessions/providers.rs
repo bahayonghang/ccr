@@ -1955,7 +1955,7 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
     }
     // Codex 的结果没有 role；即使调用或事件镜像带有角色，也不能重复计入。
     if agent == AgentSessionAgentId::Codex {
-        let payload = &value["payload"];
+        let payload = message_child(value).unwrap_or(&Value::Null);
         let payload_type = payload.get("type").and_then(Value::as_str);
         match (event_type, payload_type) {
             ("event_msg", _) | ("response_item", Some("function_call" | "custom_tool_call")) => {
@@ -1968,72 +1968,79 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
             _ => {}
         }
     }
-    // 先核实消息信封，不能用内层角色把图片等非消息事件提升为返回。
-    let implied_role = match event_type {
-        "system" => Some("system"),
-        "user" | "human" | "turn.prompt" => Some("user"),
-        "assistant" | "text" | "agent_message" => Some("assistant"),
-        "tool_use" | "tool_call" | "tool_result" => Some("tool"),
-        "TurnBegin" if agent == AgentSessionAgentId::Kimi => Some("user"),
-        "" | "message" | "response_item" | "tool" => None,
-        kind if call_label(kind) || text_part(value).is_some() => None,
-        _ => return None,
+    let kind = if event_type == "TurnBegin" && agent == AgentSessionAgentId::Kimi {
+        MessageKind::Ordinary(Some("user"))
+    } else {
+        message_kind(value)?
     };
-    let standalone = result_marker(value);
-    let nested = message_branch(value, standalone)?;
-    let outer_role = value["role"].as_str();
-    let role = outer_role.or(nested["role"].as_str()).or(implied_role);
-    let mut body = MessageParts::default();
-    if let Some(call) = [value, nested].into_iter().find(|item| is_call(item)) {
-        return body.finish(role?.into(), call, message_timestamp(value, nested));
-    }
-    if let Some(tool) = [value, nested]
-        .into_iter()
-        .find(|item| item["type"] == "tool")
-    {
-        body.append_tool(tool, ContentKind::ToolMessage);
-        return body.finish(role?.into(), tool, message_timestamp(value, nested));
-    }
-    if standalone || result_marker(nested) {
-        let envelope = if standalone {
-            ResultEnvelope::Standalone
-        } else if outer_role.or(implied_role).is_none() {
-            ResultEnvelope::Message
-        } else {
-            ResultEnvelope::Speaker
-        };
-        return body.finish_result_envelope(value, nested, envelope);
-    }
-    let role = role?;
-    body.call_name = [nested, value].into_iter().find_map(explicit_tool_name);
-    let mut content = nested.get("content").or_else(|| nested.get("text"));
-    if content.is_none() && matches!(role, "user" | "assistant") {
-        content = value.get("prompt");
-    }
-    if let Some(content) = content {
-        body.append_content(content);
-    }
-    body.finish(role.into(), nested, message_timestamp(value, nested))
+    project_message(value, kind)
 }
 
-// 一次选定消息分支，后续字段不得跨到另一份载荷。被拒的块不提供角色或时间。
-fn message_branch(value: &Value, standalone: bool) -> Option<&Value> {
-    let nested = value
+fn project_message(value: &Value, mut kind: MessageKind) -> Option<AgentSessionMessage> {
+    let mut item = value;
+    let mut role = None;
+    let mut implied = None;
+    let mut timestamp = None;
+    let mut body = MessageParts::default();
+    loop {
+        // 各层显式角色优先于类型推导；只沿同一条可见信封路径取时间和正文。
+        let explicit = item["role"].as_str().filter(|r| visible_role(r));
+        timestamp = timestamp.or_else(|| json_timestamp(&item["timestamp"]));
+        let child = message_child(item);
+        if let MessageKind::Ordinary(speaker) = kind {
+            role = role.or(explicit);
+            implied = implied.or(speaker);
+            body.call_name = explicit_tool_name(item).or(body.call_name);
+            if let Some(next) = child {
+                kind = message_kind(next)?;
+                item = next;
+                continue;
+            }
+            let role = role.or(implied)?;
+            let mut content = item.get("content").or_else(|| item.get("text"));
+            if content.is_none() && matches!(role, "user" | "assistant") {
+                content = value.get("prompt");
+            }
+            if let Some(content) = content {
+                body.append_content(content);
+            }
+            let clock = timestamp.or_else(|| json_timestamp(&value["time"]["created"]));
+            return body.finish(role.into(), item, clock);
+        }
+        // 只有整条路径都没有普通发言人时，信封的显式工具名才可传给独立结果。
+        if role.or(implied).is_some() {
+            body.call_name = None;
+        }
+        let role = role.or(explicit).or(implied).unwrap_or("tool");
+        let fallback = || json_timestamp(&value["time"]["created"]);
+        if matches!(kind, MessageKind::Call) {
+            let clock = timestamp.or_else(|| call_timestamp(item)).or_else(fallback);
+            return display_message(role, String::new(), call_name(item), clock);
+        }
+        if matches!(kind, MessageKind::Tool) {
+            body.append_tool(item, ContentKind::ToolMessage);
+            return body.finish(role.into(), item, timestamp.or_else(fallback));
+        }
+        // 工具角色可包装独立调用；明确的返回则不取调用的名字、参数或时间。
+        let nested = match child.and_then(|v| Some((v, message_kind(v)?))) {
+            Some((_, MessageKind::Call)) if item["type"] == "tool_result" => item,
+            Some((next, next_kind @ (MessageKind::Call | MessageKind::Tool))) => {
+                item = next;
+                kind = next_kind;
+                continue;
+            }
+            Some((next, _)) => next,
+            None => item,
+        };
+        return body.finish_result_envelope(item, nested, timestamp, value);
+    }
+}
+
+fn message_child(value: &Value) -> Option<&Value> {
+    value
         .get("message")
         .filter(|m| m.is_object())
-        .or_else(|| value.get("payload"));
-    match nested {
-        None => Some(value),
-        // 普通消息可独立记录调用；明确返回中的调用不能取代该返回。
-        Some(item) if is_call(item) => Some(if value["type"] == "tool_result" {
-            value
-        } else {
-            item
-        }),
-        Some(item) if item["type"] == "tool" || supported_message_block(item) => Some(item),
-        Some(_) if standalone || is_call(value) || value["type"] == "tool" => Some(value),
-        Some(_) => None,
-    }
+        .or_else(|| value.get("payload"))
 }
 
 fn codex_tool_output(value: &Value, payload: &Value) -> Option<AgentSessionMessage> {
@@ -2102,19 +2109,35 @@ fn tool_block_name(value: &Value) -> Option<String> {
     explicit_tool_name(value)
         .or_else(|| nonblank(&value["name"]))
         .or_else(|| {
-            let function = value.get("function").filter(|item| !private_event(item))?;
+            let function = value.get("function")?;
+            if private_event(function)
+                || (!function["type"].is_null() && function["type"] != "function")
+            {
+                return None;
+            }
             nonblank(&function["name"])
         })
 }
 
-fn call_name(call: &Value) -> Option<String> {
-    tool_block_name(call).or_else(|| {
-        let payload = call.get("payload")?;
-        if private_event(payload) || (payload.get("type").is_some() && !is_call(payload)) {
-            return None;
-        }
-        tool_block_name(payload)
+// 调用只沿选中的对象向下找证据；不能在名字缺失时重新打开同层 payload。
+fn call_layers(call: &Value) -> impl Iterator<Item = &Value> {
+    std::iter::successors(Some(call), |layer| {
+        message_child(layer).filter(|child| match message_kind(child) {
+            Some(MessageKind::Call) => true,
+            Some(MessageKind::Ordinary(None)) => {
+                child.is_object() && (child["type"].is_null() || child["type"] == "message")
+            }
+            _ => false,
+        })
     })
+}
+
+fn call_name(call: &Value) -> Option<String> {
+    call_layers(call).find_map(tool_block_name)
+}
+
+fn call_timestamp(call: &Value) -> Option<DateTime<Utc>> {
+    call_layers(call).find_map(|layer| json_timestamp(&layer["timestamp"]))
 }
 
 fn error_flag(item: &Value) -> Option<bool> {
@@ -2124,21 +2147,40 @@ fn error_flag(item: &Value) -> Option<bool> {
         .max()
 }
 
-// 独立返回能提供名称和错误，无发言人的消息信封只能补显式工具名。
-enum ResultEnvelope {
-    Standalone,
-    Message,
-    Speaker,
+enum MessageKind {
+    Ordinary(Option<&'static str>),
+    Call,
+    Tool,
+    Result,
 }
 
 fn result_marker(item: &Value) -> bool {
     item["type"] == "tool_result" || item["role"].as_str().is_some_and(tool_role)
 }
 
-fn supported_message_block(item: &Value) -> bool {
-    item["type"].is_null()
-        || matches!(item["type"].as_str(), Some("message" | "tool_result"))
-        || text_part(item).is_some()
+// 内外信封与混排块共用类型边界；显式未知角色可见，但角色不能授权图片或私有类型。
+fn message_kind(item: &Value) -> Option<MessageKind> {
+    if private_event(item) {
+        return None;
+    }
+    let speaker = match item["type"].as_str() {
+        Some("system") => Some("system"),
+        Some("user" | "human" | "turn.prompt") => Some("user"),
+        Some("assistant" | "text" | "agent_message") => Some("assistant"),
+        Some("" | "message" | "response_item" | "tool" | "tool_result") => None,
+        Some(label) if call_label(label) => None,
+        _ if item["type"].is_null() || text_part(item).is_some() => None,
+        _ => return None,
+    };
+    Some(if is_call(item) {
+        MessageKind::Call
+    } else if item["type"] == "tool" {
+        MessageKind::Tool
+    } else if result_marker(item) {
+        MessageKind::Result
+    } else {
+        MessageKind::Ordinary(speaker)
+    })
 }
 
 fn text_part(item: &Value) -> Option<&str> {
@@ -2181,12 +2223,12 @@ fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
         return None;
     }
     // 结果载荷的时钟由 kimi_result 在排除私有层和调用后读取。
-    let timestamp = message_timestamp(value, nested).or_else(|| {
-        if matches!(nested["type"].as_str(), Some("ToolResult" | "tool.result")) {
-            None
-        } else {
-            message_timestamp(nested, &nested["payload"])
+    let timestamp = message_timestamp(value, nested).or_else(|| match nested["type"].as_str() {
+        Some("ToolResult" | "tool.result") => None,
+        Some("ToolCall" | "tool.call") => {
+            call_timestamp(nested).or_else(|| json_timestamp(&nested["time"]["created"]))
         }
+        _ => message_timestamp(nested, &nested["payload"]),
     });
     let prompt = |content: &Value| {
         let mut body = MessageParts::default();
@@ -2541,26 +2583,22 @@ impl MessageParts {
             }
             return;
         }
-        if private_event(part) {
+        let Some(block) = message_kind(part) else {
             return;
-        }
-        if is_call(part) {
+        };
+        if matches!(block, MessageKind::Call) {
             if kind.is_message() && self.call_name.is_none() {
                 self.call_name = call_name(part);
             }
             return;
         }
-        if part["type"] == "tool" {
+        if matches!(block, MessageKind::Tool) {
             self.append_tool(part, kind);
         } else if part["type"] == "tool_result" {
             // 显式结果先确定归属，再合并同名备用字段的错误。
             self.record_result(tool_block_name(part), error_flag(part), kind);
             self.visit_output_fields(part, kind);
-        } else if part["role"].as_str().is_some_and(tool_role) {
-            // 角色不能把图片等不支持的块变成文本返回。
-            if !supported_message_block(part) {
-                return;
-            }
+        } else if matches!(block, MessageKind::Result) {
             if self.visit_result_fields(part, kind) {
                 self.record_result(tool_block_name(part), error_flag(part), kind);
             }
@@ -2574,7 +2612,7 @@ impl MessageParts {
             }
         } else if let Some(text) = text_part(part) {
             self.append_text(part, text, kind);
-        } else if kind.is_message() && part["type"].is_null() {
+        } else if kind.is_message() {
             if let Some(content) = part.get("content") {
                 self.visit(content, kind);
             }
@@ -2640,30 +2678,24 @@ impl MessageParts {
         mut self,
         outer: &Value,
         result: &Value,
-        envelope: ResultEnvelope,
+        timestamp: Option<DateTime<Utc>>,
+        event: &Value,
     ) -> Option<AgentSessionMessage> {
-        let standalone = matches!(envelope, ResultEnvelope::Standalone);
         let supplied =
             self.visit_result_fields(result, ContentKind::Output) || self.result.present();
-        let timestamp = message_timestamp(outer, if supplied { result } else { outer });
+        let timestamp =
+            timestamp.or_else(|| message_timestamp(event, if supplied { result } else { outer }));
         self.result.error = self.result.error.max(error_flag(result));
-        if standalone {
-            self.result.error = self.result.error.max(error_flag(outer));
-        }
+        self.result.error = self.result.error.max(error_flag(outer));
         if supplied {
             self.result.inherit(tool_block_name(result));
         } else if outer["type"] != "tool_result" && self.result.error != Some(true) {
             return None;
         }
         // 只有独立结果信封能以自己的错误证明返回；无证据的内层不能在收尾时补名。
-        if standalone {
-            self.result.inherit(tool_block_name(outer));
-            return self.finish("tool".into(), outer, timestamp);
-        }
-        if matches!(envelope, ResultEnvelope::Message) {
-            self.result.inherit(explicit_tool_name(outer));
-        }
-        self.finish("tool".into(), result, timestamp)
+        self.result.inherit(tool_block_name(outer));
+        self.result.inherit(self.call_name.take());
+        self.finish("tool".into(), outer, timestamp)
     }
 
     // 只判断当前层提供的证据，不借用同条消息中其他结果的正文、名称或错误。

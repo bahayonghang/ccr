@@ -19,6 +19,8 @@ mod branch_ownership;
 mod cwd_visibility;
 #[path = "session_review/decimal_clocks.rs"]
 mod decimal_clocks;
+#[path = "session_review/envelope_paths.rs"]
+mod envelope_paths;
 #[path = "session_review/final_projection.rs"]
 mod final_projection;
 #[path = "session_review/kimi_envelopes.rs"]
