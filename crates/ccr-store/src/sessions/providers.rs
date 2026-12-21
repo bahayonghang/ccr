@@ -2370,10 +2370,6 @@ impl KimiBranch {
             std::mem::swap(self, &mut other);
         }
         other.body.result.discard_output();
-        // 共同信封只能为单独的匿名结果补名，不能替两个独立分支建立关联。
-        if self.body.result.owner == Owner::Single(None) && other.body.result.error == Some(true) {
-            self.body.result.owner = Owner::Mixed;
-        }
         self.body.result.merge(other.body.result);
     }
 }
@@ -2515,6 +2511,11 @@ impl ResultFacts {
         self.error = self.error.max(other.error);
         self.error_owner.merge(other.error_owner);
         self.fallback_error.merge(other.fallback_error);
+        // 同层字段与包装分支遵守同一归属规则。独立匿名结果遇到别处的报错后，
+        // 共同信封不能再替它们建立关联；普通文本尚无独立身份，仍可沿本支继承。
+        if self.owner == Owner::Single(None) && self.fallback_error != Owner::Absent {
+            self.owner = Owner::Mixed;
+        }
     }
 
     fn discard_output(&mut self) {
