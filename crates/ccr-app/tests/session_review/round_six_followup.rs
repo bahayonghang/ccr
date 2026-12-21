@@ -103,6 +103,7 @@ fn opencode_result_names_do_not_come_from_neighboring_calls() {
             json!({"type":"tool","tool":"save","state":{"output":"failed","isError":true}}),
         ),
         ("q", json!({"type":"tool_result","is_error":true})),
+        ("r", json!({"text":"named", "tool":"inspect"})),
     ] {
         if id != "m" {
             let header = r#"{"role":"tool"}"#;
@@ -131,7 +132,7 @@ fn opencode_result_names_do_not_come_from_neighboring_calls() {
     for row in rows {
         let detail =
             get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
-        assert_eq!(row.indexed_counts(), Some((4, 4)));
+        assert_eq!(row.indexed_counts(), Some((5, 5)));
         assert_eq!(
             detail
                 .page
@@ -144,6 +145,7 @@ fn opencode_result_names_do_not_come_from_neighboring_calls() {
                 (None, None),
                 (Some("save"), Some(true)),
                 (None, Some(true)),
+                (Some("inspect"), None),
             ]
         );
         assert!(detail.page.messages[1].content == "anonymous");

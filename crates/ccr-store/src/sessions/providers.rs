@@ -2293,8 +2293,15 @@ fn display_message(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ContentKind {
     Prose,
+    ToolMessage,
     Output,
     ErrorOnly,
+}
+
+impl ContentKind {
+    fn is_message(self) -> bool {
+        matches!(self, Self::Prose | Self::ToolMessage)
+    }
 }
 
 // JSON 消息和两种 OpenCode 存储共用正文、调用、结果投影，标题与统计均从可展示消息派生。
@@ -2323,7 +2330,12 @@ impl MessageParts {
             }
             return;
         }
-        self.append_content(part);
+        let kind = if header["role"].as_str().is_some_and(tool_role) {
+            ContentKind::ToolMessage
+        } else {
+            ContentKind::Prose
+        };
+        self.visit(part, kind);
     }
 
     fn append_content(&mut self, content: &Value) {
@@ -2342,7 +2354,7 @@ impl MessageParts {
             return;
         }
         if is_call(part) {
-            if kind == ContentKind::Prose && self.call_name.is_none() {
+            if kind.is_message() && self.call_name.is_none() {
                 self.call_name = call_name(part);
             }
             return;
@@ -2351,32 +2363,43 @@ impl MessageParts {
             self.append_result(part, kind);
         } else if part["type"] == "tool" {
             self.append_tool(part, kind);
-        } else if kind != ContentKind::Prose
+        } else if !kind.is_message()
             && part.get("type").is_none()
             && (part.get("output").is_some() || part.get("content").is_some())
         {
             self.visit_output_fields(part, kind);
         } else if let Some(text) = text_part(part) {
-            match kind {
-                ContentKind::Prose => append_bounded_text(&mut self.text, text, &mut self.clipped),
-                ContentKind::Output => {
-                    append_bounded_text(&mut self.output, text, &mut self.clipped)
-                }
-                ContentKind::ErrorOnly => return,
-            }
-            self.note_prose_name(part, kind);
-        } else if kind == ContentKind::Prose && part.get("type").is_none() {
+            self.append_text(part, text, kind);
+        } else if kind.is_message() && part.get("type").is_none() {
             if let Some(content) = part.get("content") {
-                self.append_content(content);
+                self.visit(content, kind);
             }
-            self.note_prose_name(part, kind);
+            if self.call_name.is_none() {
+                self.call_name = explicit_tool_name(part);
+            }
         }
     }
 
-    fn note_prose_name(&mut self, part: &Value, kind: ContentKind) {
-        if kind == ContentKind::Prose && self.call_name.is_none() {
-            self.call_name = explicit_tool_name(part);
-        }
+    fn append_text(&mut self, part: &Value, text: &str, kind: ContentKind) {
+        let target = match kind {
+            ContentKind::Prose => {
+                if self.call_name.is_none() {
+                    self.call_name = explicit_tool_name(part);
+                }
+                &mut self.text
+            }
+            ContentKind::ToolMessage => {
+                // 工具消息的文本块本身就是返回；只接收这块明确给出的工具名。
+                self.has_result = true;
+                if self.result_name.is_none() {
+                    self.result_name = explicit_tool_name(part);
+                }
+                &mut self.output
+            }
+            ContentKind::Output => &mut self.output,
+            ContentKind::ErrorOnly => return,
+        };
+        append_bounded_text(target, text, &mut self.clipped);
     }
 
     fn append_tool(&mut self, part: &Value, kind: ContentKind) {
@@ -2388,7 +2411,7 @@ impl MessageParts {
         {
             self.record_result(part, error_flag(state), kind);
             self.visit_outputs([&state["output"]], kind);
-        } else if kind == ContentKind::Prose && self.call_name.is_none() {
+        } else if kind.is_message() && self.call_name.is_none() {
             self.call_name = tool_block_name(part);
         }
     }
@@ -2493,7 +2516,6 @@ impl MessageParts {
         if role == "tool" {
             self.result_name = self.result_name.or_else(|| tool_block_name(header));
             self.error = self.error.max(error_flag(header));
-            self.has_result |= !self.text.is_empty();
         }
         let has_result = self.has_result || self.error == Some(true);
         if role != "tool" && self.text.trim().is_empty() && has_result {
