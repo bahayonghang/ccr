@@ -29,6 +29,20 @@ enum HeaderPart {
     Markers,
 }
 
+// serde_json 仍会在解码缓冲区存放整个键；只识别字段，不再复制未知键。
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum HeaderField {
+    Role,
+    Type,
+    Id,
+    Payload,
+    Message,
+    Session,
+    #[serde(other)]
+    Other,
+}
+
 struct Header<'a> {
     part: HeaderPart,
     preview: &'a Cell<Option<u8>>,
@@ -70,25 +84,28 @@ impl<'de> Visitor<'de> for Header<'_> {
     }
 
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Value, M::Error> {
+        use HeaderField as F;
         use HeaderPart::*;
         let mut projected = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
+        while let Some(key) = map.next_key::<F>()? {
             let child = |part| Header {
                 part,
                 preview: self.preview,
             };
-            let field = match (self.part, key.as_str()) {
-                (_, "role" | "type") => Value::from(map.next_value::<Option<String>>()?),
-                (Identity, "id") => Value::String(map.next_value()?),
-                (Root, "payload") => map.next_value_seed(child(Identity))?,
-                (Root, "message") => map.next_value_seed(child(Message))?,
-                (Root, "session") | (Message, "payload") => map.next_value_seed(child(Markers))?,
+            let (key, field) = match (self.part, key) {
+                (_, F::Role) => ("role", Value::from(map.next_value::<Option<String>>()?)),
+                (_, F::Type) => ("type", Value::from(map.next_value::<Option<String>>()?)),
+                (Identity, F::Id) => ("id", Value::String(map.next_value()?)),
+                (Root, F::Payload) => ("payload", map.next_value_seed(child(Identity))?),
+                (Root, F::Message) => ("message", map.next_value_seed(child(Message))?),
+                (Root, F::Session) => ("session", map.next_value_seed(child(Markers))?),
+                (Message, F::Payload) => ("payload", map.next_value_seed(child(Markers))?),
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                     continue;
                 }
             };
-            if projected.insert(key, field).is_some() {
+            if projected.insert(key.to_owned(), field).is_some() {
                 return Err(M::Error::custom("duplicate header field"));
             }
         }
@@ -116,11 +133,41 @@ fn leading_header(file: File) -> std::io::Result<Option<Value>> {
         }
         reader.consume(n);
     }
-    let size = reader.skip_until(b'\n')?;
+    let Some(size) = utf8_line_size(&mut reader)? else {
+        return Ok(None);
+    };
     reader.seek_relative(-i64::try_from(size).map_err(std::io::Error::other)?)?;
+    parse_header(reader.take(size as u64))
+}
+
+// IgnoredAny 跳过的字符串不保证是 UTF-8。定位行尾时核实原始字节，跨块只保留残缺码点。
+fn utf8_line_size(reader: &mut impl BufRead) -> std::io::Result<Option<usize>> {
+    const CHUNK: usize = 8192;
+    let mut buf = Vec::with_capacity(CHUNK + 3);
+    let mut size = 0;
+    loop {
+        let n = reader
+            .by_ref()
+            .take(CHUNK as u64)
+            .read_until(b'\n', &mut buf)?;
+        size += n;
+        let end = n == 0 || buf.last() == Some(&b'\n');
+        match std::str::from_utf8(&buf) {
+            Ok(_) if end => break,
+            Ok(_) => buf.clear(),
+            Err(e) if !end && e.error_len().is_none() => {
+                buf.drain(..e.valid_up_to());
+            }
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some(size))
+}
+
+fn parse_header(input: impl Read) -> std::io::Result<Option<Value>> {
     let preview = Cell::new(None);
     let mut de = serde_json::Deserializer::from_reader(HeaderInput {
-        input: reader.take(size as u64),
+        input,
         preview: &preview,
     });
     let header = Header {

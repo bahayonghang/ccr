@@ -37,25 +37,49 @@ fn rollout_name_lookup_skips_large_non_object_marker_fields() {
     drop(file);
     let registry =
         AgentSessionProviderRegistry::new(root.path().to_owned()).without_environment_overrides();
-    let source = registry
-        .discover(AgentSessionAgentId::Codex)
-        .unwrap()
-        .remove(0);
-    let plain = registry.quick_fingerprint(&source).unwrap();
-    let names = registry.with_local_codex_names(&source).unwrap();
-    let baseline = current_process_rss_bytes().unwrap();
-    let mut peak = baseline;
-    thread::scope(|scope| {
-        let lookup = scope.spawn(|| names.quick_fingerprint(&source).unwrap());
-        while !lookup.is_finished() {
-            peak = peak.max(current_process_rss_bytes().unwrap());
-            thread::sleep(Duration::from_millis(2));
+    let growth = || {
+        let source = registry
+            .discover(AgentSessionAgentId::Codex)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.physical_path.ends_with("rollout.jsonl"))
+            .unwrap();
+        let plain = registry.quick_fingerprint(&source).unwrap();
+        let names = registry.with_local_codex_names(&source).unwrap();
+        let baseline = current_process_rss_bytes().unwrap();
+        let mut peak = baseline;
+        thread::scope(|scope| {
+            let lookup = scope.spawn(|| names.quick_fingerprint(&source).unwrap());
+            while !lookup.is_finished() {
+                peak = peak.max(current_process_rss_bytes().unwrap());
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert!(lookup.join().unwrap() != plain);
+        });
+        peak - baseline
+    };
+    let values = growth();
+    eprintln!("rollout values: sampled RSS growth {values} bytes");
+    assert!(values < 8 * MIB);
+    fs::rename(
+        codex.join("sessions/rollout.jsonl"),
+        codex.join("sessions/values.jsonl"),
+    )
+    .unwrap();
+
+    // 未知键也要解码。让其值足够长，能采到跳过该值时仍存活的键副本。
+    let mut file = fs::File::create(codex.join("sessions/rollout.jsonl")).unwrap();
+    file.write_all(br#"{"type":"session_meta",""#).unwrap();
+    for suffix in [br#"":""#.as_slice(), br#"","payload":{"id":"thread"}}"#] {
+        for _ in 0..16 * MIB / chunk.len() as u64 {
+            file.write_all(&chunk).unwrap();
         }
-        assert!(lookup.join().unwrap() != plain);
-    });
-    let growth = peak - baseline;
-    eprintln!("rollout name lookup: sampled RSS growth {growth} bytes");
-    assert!(growth < 8 * MIB);
+        file.write_all(suffix).unwrap();
+    }
+    drop(file);
+    let key = growth();
+    eprintln!("rollout key: sampled RSS growth {key} bytes");
+    assert!(key < 28 * MIB);
 
     let pool = create_pool(&root.path().join("archive.db"), None).unwrap();
     run_all_migrations(&pool.get().unwrap(), root.path()).unwrap();
@@ -64,8 +88,11 @@ fn rollout_name_lookup_skips_large_non_object_marker_fields() {
             .unwrap()
             .total
             .upserted,
-        1
+        2
     );
     let rows = list_sessions(&pool, Default::default()).unwrap().items;
-    assert!(rows[0].title.as_deref() == Some("confirmed"));
+    assert!(
+        rows.iter()
+            .all(|row| row.title.as_deref() == Some("confirmed"))
+    );
 }

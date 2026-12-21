@@ -18,8 +18,7 @@ fn instructions_header(line: &str, rest: &str) -> bool {
 }
 
 fn question_after_path(rest: &str) -> bool {
-    let mut lines = rest.lines();
-    let Some(next) = lines.next() else {
+    let Some(next) = rest.lines().next() else {
         return false;
     };
     // 工单号不是 Markdown 标题。问句可以引用标签，但不能从完整或残缺的指令块中取标题。
@@ -31,14 +30,15 @@ fn question_after_path(rest: &str) -> bool {
     {
         return false;
     }
-    let mentions_only = |line: &str, question: bool| {
+    let closed = rest.contains("</INSTRUCTIONS>");
+    rest.lines().all(|line| {
         line.match_indices("<INSTRUCTIONS>").all(|(at, tag)| {
+            let before = &line[..at];
             let tail = &line[at + tag.len()..];
-            (line[..at].ends_with('`') && tail.starts_with('`'))
-                || (question && matches!(tail.trim(), "?" | "？"))
+            (before.ends_with('`') && tail.starts_with('`'))
+                || (!closed && !before.trim().is_empty() && matches!(tail.trim(), "?" | "？"))
         })
-    };
-    mentions_only(next, true) && lines.all(|line| mentions_only(line, false))
+    })
 }
 
 /// Return the first usable title line, excluding recognized startup context.

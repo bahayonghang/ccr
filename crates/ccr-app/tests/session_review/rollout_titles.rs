@@ -18,6 +18,51 @@ fn user(text: &str) -> String {
 }
 
 #[test]
+fn ignored_header_strings_still_require_valid_utf8_before_name_lookup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let codex = tmp.path().join(".codex");
+    write(
+        &codex,
+        "session_index.jsonl",
+        r#"{"id":"thread","thread_name":"confirmed"}"#,
+    );
+    fs::create_dir_all(codex.join("sessions")).unwrap();
+    for (id, field, bytes) in [
+        ("bad", "message", b"\xff".as_slice()),
+        ("broken", "session", b"\xe4\xb8"),
+        ("unrelated", "extra", b"\xc0\x80"),
+        ("good", "message", "跨界".as_bytes()),
+    ] {
+        let mut header =
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"thread\"}},\"{field}\":\"")
+                .into_bytes();
+        header.resize(8191, b'x');
+        header.extend_from_slice(bytes);
+        header.extend_from_slice(b"\"}\n");
+        header.extend_from_slice(user("request").as_bytes());
+        fs::write(codex.join(format!("sessions/{id}.jsonl")), header).unwrap();
+    }
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+            .upserted,
+        4
+    );
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    for row in rows {
+        let valid = row.session_id == "good";
+        assert_eq!(row.title.as_deref() == Some("confirmed"), valid);
+        assert_eq!(row.source_fidelity == "full", valid);
+        let detail =
+            get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+        assert!(detail.page.messages.len() == 1 && detail.page.messages[0].content == "request");
+    }
+    assert_eq!(hits(&pool, "request"), 3);
+}
+
+#[test]
 fn rollout_ignores_unrelated_fields_but_checks_nested_private_markers() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
@@ -228,11 +273,18 @@ fn pending_name_index_cannot_freeze_an_archive_fallback_over_an_appended_request
 }
 
 #[test]
-fn quoted_tag_in_follow_up_does_not_hide_a_path_question() {
+fn inline_tag_in_follow_up_does_not_hide_a_path_question() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
     for (id, tail) in [
         ("reference", "请解释 `<INSTRUCTIONS>` 的含义。"),
+        ("literal", "怎么使用 <INSTRUCTIONS>？"),
+        ("block", "  <INSTRUCTIONS>？\n正文\n</INSTRUCTIONS>"),
+        ("unfinished", "  <INSTRUCTIONS>?"),
+        (
+            "closed",
+            "怎么使用 <INSTRUCTIONS>？\nhidden\n</INSTRUCTIONS>",
+        ),
         (
             "template",
             "请解释 `<INSTRUCTIONS>`\n<INSTRUCTIONS>hidden</INSTRUCTIONS>",
@@ -251,11 +303,11 @@ fn quoted_tag_in_follow_up_does_not_hide_a_path_question() {
             .unwrap()
             .total
             .upserted,
-        3
+        7
     );
     assert_eq!(
         ["#399 为什么失败？", "later", "hidden"].map(|q| hits(&pool, q)),
-        [1, 2, 0]
+        [2, 5, 0]
     );
 }
 
