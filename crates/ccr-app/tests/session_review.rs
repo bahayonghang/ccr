@@ -19,6 +19,8 @@ mod cwd_visibility;
 mod decimal_clocks;
 #[path = "session_review/final_projection.rs"]
 mod final_projection;
+#[path = "session_review/local_metadata.rs"]
+mod local_metadata;
 #[path = "session_review/projection_backfill.rs"]
 mod projection_backfill;
 #[path = "session_review/projection_boundaries.rs"]

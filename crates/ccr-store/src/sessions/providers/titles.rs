@@ -80,9 +80,8 @@ pub(super) fn codex_request(value: &Value) -> Option<String> {
 pub(super) fn visible(value: &Value) -> bool {
     (value["type"] == "session_meta" || !private_marker(&value["type"]))
         && !private_marker(&value["role"])
-        && !["message", "payload", "session"]
-            .iter()
-            .any(|key| private_event(&value[*key]))
+        && !super::private_message_fields(value)
+        && !private_event(&value["session"])
 }
 
 pub(super) fn explicit(content: &str) -> Option<String> {

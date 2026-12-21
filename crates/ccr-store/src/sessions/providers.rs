@@ -1912,8 +1912,15 @@ fn private_event(value: &Value) -> bool {
     private_marker(&value["type"]) || private_marker(&value["role"])
 }
 
+fn private_message_fields(value: &Value) -> bool {
+    let hidden = |record: &Value| private_event(record) || private_event(&record["payload"]);
+    private_event(&value["payload"])
+        || hidden(&value["message"])
+        || (value["type"] == "context.append_loop_event" && hidden(&value["event"]))
+}
+
 fn private_message(value: &Value) -> bool {
-    private_event(value) || private_event(&value["message"]) || private_event(&value["payload"])
+    private_event(value) || private_message_fields(value)
 }
 
 fn call_label(label: &str) -> bool {
@@ -2051,32 +2058,42 @@ fn message_timestamp(value: &Value, nested: &Value) -> Option<DateTime<Utc>> {
     [Some(value), Some(nested), value.get("payload")]
         .into_iter()
         .flatten()
-        .filter_map(|record| record.get("timestamp"))
-        .find_map(|time| match time {
-            Value::String(text) => parse_timestamp(text),
-            Value::Number(n) if n.is_f64() => parse_fractional_timestamp(n.as_f64()?),
-            _ => time.as_i64().and_then(parse_unix_timestamp),
-        })
+        .find_map(|record| json_timestamp(&record["timestamp"]))
         .or_else(|| number_at(value, &["time", "created"]).and_then(parse_unix_timestamp))
+}
+
+fn json_timestamp(time: &Value) -> Option<DateTime<Utc>> {
+    match time {
+        Value::String(text) => parse_timestamp(text),
+        Value::Number(n) if n.is_f64() => parse_fractional_timestamp(n.as_f64()?),
+        _ => time.as_i64().and_then(parse_unix_timestamp),
+    }
 }
 
 fn tool_role(role: &str) -> bool {
     matches!(role, "tool" | "tool_result" | "toolResult")
 }
 
+fn nonblank(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+}
+
 fn explicit_tool_name(value: &Value) -> Option<String> {
     ["tool_name", "toolName", "tool"]
         .into_iter()
-        .find_map(|key| string_at(value, &[key]).filter(|name| !name.trim().is_empty()))
+        .find_map(|key| nonblank(&value[key]))
 }
 
 // 仅在调用或结果身份已核实后读取 name，普通发言人的名字不是工具名。
 fn tool_block_name(value: &Value) -> Option<String> {
     explicit_tool_name(value)
-        .or_else(|| string_at(value, &["name"]).filter(|name| !name.trim().is_empty()))
+        .or_else(|| nonblank(&value["name"]))
         .or_else(|| {
-            let function = value.get("function").filter(|fn_| !private_event(fn_))?;
-            string_at(function, &["name"]).filter(|name| !name.trim().is_empty())
+            let function = value.get("function").filter(|item| !private_event(item))?;
+            nonblank(&function["name"])
         })
 }
 
@@ -2131,12 +2148,15 @@ fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
     } else {
         &value["message"]
     };
-    if private_event(value) || private_event(nested) || private_event(&nested["payload"]) {
+    if private_message(value) {
         return None;
     }
-    let timestamp = message_timestamp(value, nested)
-        .or_else(|| message_timestamp(nested, &nested["payload"]))
-        .or_else(|| message_timestamp(&nested["part"], &nested["result"]));
+    // 结果载荷的时钟由 kimi_result 在排除私有层和调用后读取。
+    let timestamp = if matches!(nested["type"].as_str(), Some("ToolResult" | "tool.result")) {
+        json_timestamp(&value["timestamp"]).or_else(|| json_timestamp(&nested["timestamp"]))
+    } else {
+        message_timestamp(value, nested).or_else(|| message_timestamp(nested, &nested["payload"]))
+    };
     let prompt = |content: &Value| {
         let mut body = MessageParts::default();
         body.append_content(content);
@@ -2165,10 +2185,12 @@ fn parse_kimi_loop_event(
 ) -> Option<AgentSessionMessage> {
     let event = value.get("event")?;
     match string_at(event, &["type"]).as_deref() {
-        Some("content.part") => event
-            .get("part")
-            .and_then(kimi_content_part)
-            .and_then(|content| display_message("assistant", content, None, timestamp)),
+        Some("content.part") => {
+            let part = event.get("part")?;
+            let content = kimi_content_part(part)?;
+            let timestamp = timestamp.or_else(|| json_timestamp(&part["timestamp"]));
+            display_message("assistant", content, None, timestamp)
+        }
         Some("tool.call") => display_message("tool", String::new(), call_name(event), timestamp),
         Some("tool.result") => kimi_result(event, timestamp),
         _ => None,
@@ -2203,7 +2225,7 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
     let timestamp = timestamp.or_else(|| {
         layers
             .iter()
-            .find_map(|layer| message_timestamp(layer, layer))
+            .find_map(|layer| json_timestamp(&layer["timestamp"]))
     });
     if !body.result.present() && !body.has_output() && body.result.error != Some(true) {
         return None;
@@ -3145,7 +3167,7 @@ fn summary_metadata(
             }
             Ok((
                 titles::metadata(&value).or_else(first_user),
-                string_at(&value, &["cwd"]).or_else(|| string_at(&value, &["directory"])),
+                nonblank(&value["cwd"]).or_else(|| nonblank(&value["directory"])),
             ))
         }
         AgentSessionAgentId::OpenCode => {
@@ -3169,7 +3191,7 @@ fn summary_metadata(
                 })?;
             Ok((
                 titles::explicit(&value.0).or_else(first_user),
-                (!value.1.is_empty()).then_some(value.1),
+                (!value.1.trim().is_empty()).then_some(value.1),
             ))
         }
         _ => {
@@ -3200,12 +3222,11 @@ fn summary_metadata(
             let cwd = visible.find_map(|value| {
                 if source.agent == AgentSessionAgentId::Codex
                     && value["type"] == "session_meta"
-                    && let Some(cwd) =
-                        string_at(value, &["payload", "cwd"]).filter(|cwd| !cwd.trim().is_empty())
+                    && let Some(cwd) = nonblank(&value["payload"]["cwd"])
                 {
                     return Some(cwd);
                 }
-                string_at(value, &["cwd"]).or_else(|| string_at(value, &["session", "cwd"]))
+                nonblank(&value["cwd"]).or_else(|| nonblank(&value["session"]["cwd"]))
             });
             Ok((title, cwd))
         }
