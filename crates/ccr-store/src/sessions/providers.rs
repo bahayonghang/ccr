@@ -2262,13 +2262,15 @@ fn speech_content(item: &Value) -> Option<&Value> {
     item.get("content").or_else(|| item.get("text"))
 }
 
+fn text_block(item: &Value) -> bool {
+    matches!(
+        item["type"].as_str(),
+        Some("text" | "input_text" | "output_text")
+    )
+}
+
 fn text_part(item: &Value) -> Option<&str> {
-    if !item["type"].is_null()
-        && !matches!(
-            item["type"].as_str(),
-            Some("text" | "input_text" | "output_text")
-        )
-    {
+    if !item["type"].is_null() && !text_block(item) {
         return None;
     }
     item.as_str().or_else(|| item.get("text")?.as_str())
@@ -2718,17 +2720,16 @@ struct MessageParts {
     result: ResultFacts,
     clipped: bool,
     call_name: Option<String>,
+    // 只有 OpenCode 需要逐块核实完整度，包含工具返回与具名包装下的文本叶。
+    opencode_degraded: Option<bool>,
 }
 
 impl MessageParts {
-    fn append_opencode_part(&mut self, header: &Value, mut part: Value, degraded: &mut bool) {
-        // 两种存储都先核验归属，再从内存里的旧包装剔除坏字段，保留已验证的兄弟块。
+    fn append_opencode_part(&mut self, header: &Value, part: &Value, degraded: &mut bool) {
         if !part.is_object() {
             *degraded = true;
             return;
         }
-        check_opencode_part(&mut part, degraded);
-        let part = &part;
         // 私密头仍核对每个文件的归属，但不展开正文。调用头只能补充调用名。
         if private_event(header) {
             return;
@@ -2747,7 +2748,9 @@ impl MessageParts {
                 AgentSessionAgentId::OpenCode,
             )
         };
+        self.opencode_degraded = Some(false);
         self.visit(part, kind);
+        *degraded |= self.opencode_degraded.take().unwrap_or_default();
         // 头部缺失或不可读时仍保留独立核验的正文，但不能由片段自行确认作者。
         if explicit_role(header).is_none() {
             self.user_prose = titles::UserProse::Empty;
@@ -2793,8 +2796,17 @@ impl MessageParts {
     fn visit(&mut self, part: &Value, kind: ContentKind) {
         if let Some(items) = part.as_array() {
             for item in items {
+                if let Some(degraded) = &mut self.opencode_degraded {
+                    *degraded |= !opencode_block_shape(item);
+                }
                 self.visit(item, kind);
             }
+            return;
+        }
+        if let Some(degraded) = &mut self.opencode_degraded
+            && part.is_object()
+            && !check_opencode_part(part, Some(kind), degraded)
+        {
             return;
         }
         match message_kind(part) {
@@ -2836,7 +2848,15 @@ impl MessageParts {
                 part.get("content")
             };
             if let Some(content) = content {
-                self.visit(content, kind);
+                // 只有 content 可嵌套；具名消息的 text 回退也必须是字符串。
+                if let Some(degraded) = &mut self.opencode_degraded
+                    && part.get("content").is_none()
+                    && !content.is_string()
+                {
+                    *degraded = true;
+                } else {
+                    self.visit(content, kind);
+                }
             }
             if kind.accepts_call() && self.call_name.is_none() {
                 self.call_name = explicit_tool_name(part);
@@ -3132,42 +3152,54 @@ impl MessageParts {
     }
 }
 
-fn check_opencode_part(part: &mut Value, degraded: &mut bool) {
-    match part["type"].as_str() {
-        Some("text" | "input_text" | "output_text") => {
-            if !part["text"].is_string() {
-                *degraded = true;
-                *part = Value::Null;
-            }
-        }
-        // 推理、步骤标记等合法类型可以不产生可见消息。
-        Some(kind) if !kind.trim().is_empty() => {}
-        _ if private_event(part) => {}
-        _ => {
-            // 老格式的身份与完整度分开判断；空字段、名称和角色不能为另一个坏字段背书。
-            let mut recognized = matches!(
-                message_kind(part),
-                Some(MessageKind::Call | MessageKind::Result)
-            ) || explicit_tool_name(part).is_some();
-            if let Some(text) = part.get_mut("text") {
-                recognized = true;
-                if !text.is_string() {
-                    *degraded = true;
-                    *text = Value::Null;
-                }
-            }
-            for key in ["content", "output"] {
-                if let Some(field) = part.get_mut(key) {
-                    recognized = true;
-                    check_opencode_block(field, degraded);
-                }
-            }
-            *degraded |= !recognized;
-        }
+// 具名结构只在投影真正访问时检查；损坏的文本块整体跳过，不能改读其 content。
+fn check_opencode_part(part: &Value, kind: Option<ContentKind<'_>>, degraded: &mut bool) -> bool {
+    if private_event(part) {
+        return false;
     }
+    if text_block(part) && !is_call(part) && !part["text"].is_string() {
+        *degraded = true;
+        return false;
+    }
+    if !part["type"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+        check_opencode_legacy(part, kind, degraded);
+    }
+    true
 }
 
-fn check_opencode_block(value: &mut Value, degraded: &mut bool) {
+fn check_opencode_legacy(part: &Value, kind: Option<ContentKind<'_>>, degraded: &mut bool) {
+    let class = message_kind(part);
+    let mut recognized = matches!(class, Some(MessageKind::Call | MessageKind::Result))
+        || explicit_tool_name(part).is_some();
+    if let Some(text) = part.get("text") {
+        recognized = true;
+        *degraded |= !text.is_string();
+    }
+    // 投影会核实读到的块；其余旧字段只检查形状，不提取正文或深入调用参数。
+    for key in ["content", "output"] {
+        let Some(field) = part.get(key) else { continue };
+        recognized = true;
+        let visited = match (&class, kind) {
+            (Some(MessageKind::Call), _) => true,
+            (_, None) => false,
+            (Some(MessageKind::Result), _) => true,
+            (Some(MessageKind::Wrapper), Some(ContentKind::Output)) => part["type"].is_null(),
+            _ => key == "content" && text_part(part).is_none(),
+        };
+        if visited {
+            *degraded |= !opencode_block_shape(field);
+        } else {
+            check_opencode_block(field, degraded);
+        }
+    }
+    *degraded |= !recognized;
+}
+
+fn opencode_block_shape(value: &Value) -> bool {
+    value.is_string() || value.is_array() || value.is_object()
+}
+
+fn check_opencode_block(value: &Value, degraded: &mut bool) {
     match value {
         Value::String(_) => {}
         Value::Array(blocks) => {
@@ -3175,7 +3207,9 @@ fn check_opencode_block(value: &mut Value, degraded: &mut bool) {
                 check_opencode_block(block, degraded);
             }
         }
-        Value::Object(_) => check_opencode_part(value, degraded),
+        Value::Object(_) => {
+            check_opencode_part(value, None, degraded);
+        }
         _ => *degraded = true,
     }
 }
@@ -3235,7 +3269,7 @@ fn read_opencode_message_page(
             owned::verify_owner(&part, "id", part_path)?;
             owned::verify_owner(&part, "sessionID", &source.physical_path)?;
             owned::verify_owner(&part, "messageID", message)?;
-            body.append_opencode_part(&value, part, &mut window.degraded);
+            body.append_opencode_part(&value, &part, &mut window.degraded);
         }
         Ok(body
             .finish(role, &value, timestamp)
@@ -3305,7 +3339,7 @@ fn read_opencode_sqlite_message_window(
             owned::verify_id(&part, "id", &part_id)?;
             owned::verify_id(&part, "sessionID", member)?;
             owned::verify_id(&part, "messageID", &message_id)?;
-            body.append_opencode_part(&value, part, &mut window.degraded);
+            body.append_opencode_part(&value, &part, &mut window.degraded);
         }
         if let Some(message) = body.finish(role, &value, created)
             && !window.push(message)

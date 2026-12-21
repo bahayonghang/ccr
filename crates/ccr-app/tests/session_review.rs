@@ -49,6 +49,8 @@ mod opencode_membership;
 #[cfg(windows)]
 #[path = "session_review/opencode_prefix.rs"]
 mod opencode_prefix;
+#[path = "session_review/opencode_projection.rs"]
+mod opencode_projection;
 #[path = "session_review/opencode_recovery.rs"]
 mod opencode_recovery;
 #[cfg(any(windows, unix))]
