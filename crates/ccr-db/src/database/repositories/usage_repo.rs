@@ -186,12 +186,10 @@ impl SessionSummaryVersion {
     pub const ACTIVITY_V2: Self = Self("activity-v2");
     /// The JSON reader recognizes tool results, including roleless Codex outputs.
     pub const TOOL_RESULTS_V1: Self = Self("tool-results-v1");
-    // 已有 v4–v7 归档都带此标记，删除操作没有改写活动时间。仅用于读取旧行。
-    const LEGACY_ACTIVITY_PRESERVED: Self = Self("transcript-v4");
-    // v8 不再累加 v4，但同样保留删除前的活动时间。
-    const V8_ACTIVITY_PRESERVED: Self = Self("transcript-v8");
-    /// Current transcript projection, including empty results, visible titles and fractional clocks.
-    pub const TRANSCRIPT: Self = Self("transcript-v9");
+    // v4–v7 都带 v4，v8、v9 各自只带一个标记。仅用于识别保留了活动时间的旧删除行。
+    const LEGACY_ACTIVITY_GLOB: &'static str = "*:transcript-v[489]:*";
+    /// Current transcript projection, including decimal clocks, result evidence and visible metadata.
+    pub const TRANSCRIPT: Self = Self("transcript-v10");
     /// The summary counts distinct displayable messages.
     pub const DISPLAY_V1: Self = Self("display-v1");
 
@@ -1144,16 +1142,14 @@ pub fn get_agent_session_archive_page(
                 tool_use_count, COALESCE(ccr_session_instant(created_at), ccr_session_instant(updated_at)),
                 ccr_session_instant(updated_at), source_state, source_fidelity,
                 CASE WHEN source_state IN ('missing','deleted_by_user')
-                     AND instr(COALESCE(source_stat_hash, '') || ':', ':{legacy}:') = 0
-                     AND instr(COALESCE(source_stat_hash, '') || ':', ':{v8}:') = 0
+                     AND (COALESCE(source_stat_hash, '') || ':') NOT GLOB '{legacy}'
                      AND instr(COALESCE(source_stat_hash, '') || ':', ':{revision}:') = 0
                      AND (ccr_session_instant(raw_deleted_at) IS NULL
                           OR ccr_session_instant(updated_at) >= ccr_session_instant(raw_deleted_at))
                      THEN '' ELSE ccr_session_instant(updated_at) END AS activity
          FROM usage_session_archive{where_sql}
          ORDER BY activity DESC, archive_id DESC LIMIT ?",
-        legacy = SessionSummaryVersion::LEGACY_ACTIVITY_PRESERVED.0,
-        v8 = SessionSummaryVersion::V8_ACTIVITY_PRESERVED.0,
+        legacy = SessionSummaryVersion::LEGACY_ACTIVITY_GLOB,
         revision = SessionSummaryVersion::TRANSCRIPT.0
     );
     let parameters: Vec<&dyn rusqlite::types::ToSql> =
