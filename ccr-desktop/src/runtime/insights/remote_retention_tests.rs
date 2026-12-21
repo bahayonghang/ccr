@@ -179,6 +179,193 @@ async fn remote_parse_failure_keeps_cards_and_disables_open_actions(cx: &mut Tes
     runtime.block_on(f.finish());
 }
 
+// 用其他环境的任务占住阻塞池，稳定观察 SSH 的排队态。释放发送端即可继续。
+fn hold_workers(f: &Fixture) -> Vec<std::sync::mpsc::Sender<()>> {
+    use ccr_app::runtime::{BLOCKING_CONCURRENCY, EnvironmentId};
+    let (entered, ready) = std::sync::mpsc::channel();
+    let mut held = Vec::new();
+    for n in 0..BLOCKING_CONCURRENCY {
+        let mut key = f.key(100 + n as u64);
+        key.environment = EnvironmentId::Local("fixture".into());
+        let (release, wait) = std::sync::mpsc::channel();
+        held.push(release);
+        let entered = entered.clone();
+        f.owner
+            .handle()
+            .job(key, move |_, _| {
+                entered.send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(30));
+                Completion::<(), ()>::Success(())
+            })
+            .unwrap();
+    }
+    for _ in 0..BLOCKING_CONCURRENCY {
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    held
+}
+
+#[tokio::test]
+async fn remote_retry_requires_a_new_publication_before_export() {
+    let f = Fixture::new().await;
+    let requests = InsightsRequests::new(&f.services);
+    f.set(
+        ROLLOUT,
+        r#"{"type":"session_meta","payload":{"id":"test"}}
+{"role":"user","timestamp":1735689600,"content":"task"}"#,
+    );
+    let refresh = |n| requests.refresh_archive(f.key(n)).unwrap().unwrap();
+    assert!(matches!(
+        done(refresh(1)).await.as_ref(),
+        Completion::Success(_)
+    ));
+    let published = requests.index_snapshot();
+    let list = requests
+        .load_for_view(f.key(2), InsightsQuery::Sessions(Default::default()))
+        .unwrap();
+    let result = done(list).await;
+    let Completion::Success(snapshot) = result.as_ref() else {
+        panic!("initial read")
+    };
+    let InsightsSnapshot::Sessions { page, .. } = snapshot.as_ref() else {
+        panic!("list")
+    };
+    let id = &page.items[0].archive_id;
+    let export = |n| done(requests.export_session(f.key(n), id.clone()).unwrap());
+    assert!(published.committed > 0 && published.codex_verified(id));
+    assert!(matches!(export(3).await.as_ref(), Completion::Success(_)));
+    f.transport.fail_with("get-session", "ssh_file_too_large");
+    assert!(matches!(
+        done(refresh(4)).await.as_ref(),
+        Completion::Failed(InsightsError::Remote)
+    ));
+    assert!(matches!(
+        export(5).await.as_ref(),
+        Completion::Failed(Failure::Unsupported)
+    ));
+    let held = hold_workers(&f);
+    let check_pending = || {
+        let state = requests.index_snapshot();
+        assert_eq!(state.committed, published.committed);
+        assert_eq!(state.last_success, published.last_success);
+        assert!(!state.codex_verified(id));
+        state.status
+    };
+    let cancelled = refresh(6);
+    assert!(matches!(check_pending(), RefreshStatus::Running(_)));
+    cancelled.request_cancel();
+    assert!(matches!(
+        done(cancelled).await.as_ref(),
+        Completion::Cancelled
+    ));
+    assert!(matches!(check_pending(), RefreshStatus::Interrupted(_)));
+    let retry = refresh(7);
+    assert!(matches!(check_pending(), RefreshStatus::Running(_)));
+    drop(held);
+    assert!(matches!(done(retry).await.as_ref(), Completion::Success(_)));
+    assert!(requests.index_snapshot().committed > published.committed);
+    assert!(matches!(export(8).await.as_ref(), Completion::Success(_)));
+    f.finish().await;
+}
+
+#[gpui_kit::test]
+async fn remote_retry_after_capture_error_keeps_preview_read_only(cx: &mut TestAppContext) {
+    check_remote_retry(cx, false).await;
+}
+
+#[gpui_kit::test]
+async fn remote_retry_after_interruption_keeps_preview_read_only(cx: &mut TestAppContext) {
+    check_remote_retry(cx, true).await;
+}
+
+async fn check_remote_retry(cx: &mut TestAppContext, interrupt: bool) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let f = runtime.block_on(Fixture::new());
+    let (handle, view, receipt) = open_remote_detail(cx, &f).await;
+    let preview = view.update(cx, InsightsView::fixture_session_export);
+    view.update(cx, preview);
+    let held = hold_workers(&f);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("insights-index-refresh", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("session-status").label(), Some("Indexing…"));
+        assert!(window.find("session-export").visible());
+        window.click("session-copy-markdown", cx);
+        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "fixture markdown");
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
+    })
+    .unwrap();
+    let failed = if interrupt {
+        runtime.block_on(f.owner.handle().drain_environment(&f.key(1).environment));
+        "Index interrupted"
+    } else {
+        // 读取超限使捕获直接失败，但不像网络断开那样撤销整个连接。
+        f.transport.fail_with("get-session", "ssh_file_too_large");
+        "Index failed"
+    };
+    drop(held);
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        window
+            .try_find("session-status")
+            .is_some_and(|node| node.label() == Some(failed))
+    })
+    .await;
+    f.set(
+        ROLLOUT,
+        r#"{"role":"user","timestamp":1735689600,"content":"next"}"#,
+    );
+    let check_draft = |cx: &mut TestAppContext, status: &str, recovered: bool| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("session-status").label(), Some(status));
+            assert!(window.find("session-transcript").visible());
+            assert!(window.find("session-markdown-preview").visible());
+            assert!(view.read(cx).has_environment_draft(cx));
+            window.click("session-copy-markdown", cx);
+            assert!(
+                cx.read_from_clipboard().unwrap().text().unwrap() == "sentinel",
+                "stale copy during {status}"
+            );
+            window.click("session-save-markdown", cx);
+            if !recovered {
+                let info = window.find("session-index-info");
+                assert!(info.label().unwrap().starts_with(&receipt));
+                assert!(window.try_find("session-export").is_none());
+                assert!(window.find("session-stale-source").visible());
+            }
+        })
+        .unwrap();
+        assert!(!cx.did_prompt_for_new_path());
+    };
+    check_draft(cx, failed, false);
+    let held = hold_workers(&f);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("insights-index-refresh", cx);
+    })
+    .unwrap();
+    check_draft(cx, "Indexing…", false);
+    drop(held);
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        window.try_find("session-export").is_some()
+    })
+    .await;
+    check_draft(cx, "Index updated", true);
+    let fresh = view.update(cx, InsightsView::fixture_session_export);
+    view.update(cx, fresh);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("session-copy-markdown", cx);
+        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "fixture markdown");
+        window.remove_window();
+    })
+    .unwrap();
+    runtime.block_on(f.finish());
+}
+
 #[gpui_kit::test]
 async fn remote_preview_rejects_a_late_result_after_reconnect(cx: &mut TestAppContext) {
     let runtime = tokio::runtime::Builder::new_current_thread()
