@@ -9,6 +9,8 @@ use ccr_store::sessions::{AgentSessionAgentId, AgentSessionProviderRegistry};
 use serde_json::json;
 use std::{fs, path::Path};
 
+#[path = "session_review/projection_boundaries.rs"]
+mod projection_boundaries;
 #[path = "session_review/recheck.rs"]
 mod recheck;
 #[path = "session_review/round_five.rs"]

@@ -116,12 +116,7 @@ pub struct RefreshReport {
 // OpenCode 则独立读取。统计是否可证实不影响解析版本，部分记录也只补算一次。
 fn required_revisions(agent: AgentSessionAgentId) -> &'static [SessionSummaryVersion] {
     match agent {
-        AgentSessionAgentId::OpenCode => &[
-            SessionSummaryVersion::TRANSCRIPT_V4,
-            SessionSummaryVersion::TRANSCRIPT_V5,
-            SessionSummaryVersion::TRANSCRIPT_V6,
-            SessionSummaryVersion::TRANSCRIPT_V7,
-        ],
+        AgentSessionAgentId::OpenCode => &[SessionSummaryVersion::TRANSCRIPT],
         AgentSessionAgentId::Codex
         | AgentSessionAgentId::Claude
         | AgentSessionAgentId::Pi
@@ -131,10 +126,7 @@ fn required_revisions(agent: AgentSessionAgentId) -> &'static [SessionSummaryVer
         | AgentSessionAgentId::Antigravity => &[
             SessionSummaryVersion::ACTIVITY_V2,
             SessionSummaryVersion::TOOL_RESULTS_V1,
-            SessionSummaryVersion::TRANSCRIPT_V4,
-            SessionSummaryVersion::TRANSCRIPT_V5,
-            SessionSummaryVersion::TRANSCRIPT_V6,
-            SessionSummaryVersion::TRANSCRIPT_V7,
+            SessionSummaryVersion::TRANSCRIPT,
         ],
     }
 }
@@ -746,9 +738,13 @@ impl Scan<'_> {
                 return Ok(());
             }
         }
-        // 命名只是提示；保留已知标题，但不要冻结消息计数、时间或新会话。
+        // 命名索引待重试时，只沿用经过当前隐私检查的历史标题。
         if pending
             && let Some(title) = existing
+                .filter(|row| {
+                    SessionSummaryVersion::TRANSCRIPT
+                        .is_present(row.source_stat_hash.as_deref().unwrap_or_default())
+                })
                 .and_then(|row| self.baseline.titles.get(&row.archive_id))
                 .and_then(Option::as_deref)
                 .and_then(session_title_line)

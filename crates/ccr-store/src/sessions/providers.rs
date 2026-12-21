@@ -206,7 +206,8 @@ impl AgentSessionMessage {
             runs.push((&self.content[range.clone()], true));
             cursor = range.end + 1;
         }
-        if cursor < self.content.len() || runs.is_empty() {
+        // 最后一段输出后仍有一个分隔符时，末尾存在一个空正文块。
+        if cursor <= self.content.len() {
             runs.push((&self.content[cursor..], self.role == "tool"));
         }
         runs
@@ -1925,16 +1926,20 @@ fn visible_role(role: &str) -> bool {
         )
 }
 
+fn private_marker(field: &Value) -> bool {
+    field.as_str().map(str::trim).is_some_and(|kind| {
+        !kind.is_empty()
+            && (matches!(kind, "session_meta" | "turn_context" | "redacted_thinking")
+                || !visible_role(kind))
+    })
+}
+
 fn private_event(value: &Value) -> bool {
-    ["type", "role"]
-        .into_iter()
-        .filter_map(|key| value.get(key)?.as_str())
-        .map(str::trim)
-        .filter(|kind| !kind.is_empty())
-        .any(|kind| {
-            matches!(kind, "session_meta" | "turn_context" | "redacted_thinking")
-                || !visible_role(kind)
-        })
+    private_marker(&value["type"]) || private_marker(&value["role"])
+}
+
+fn private_message(value: &Value) -> bool {
+    private_event(value) || private_event(&value["message"]) || private_event(&value["payload"])
 }
 
 fn is_call(value: &Value) -> bool {
@@ -1960,10 +1965,7 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if private_event(value)
-        || value.get("message").is_some_and(private_event)
-        || value.get("payload").is_some_and(private_event)
-    {
+    if private_message(value) {
         return None;
     }
     // Codex 的结果没有 role；即使调用或事件镜像带有角色，也不能重复计入。
@@ -2011,10 +2013,21 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
     {
         return body.finish(role, call, timestamp);
     }
-    body.call_name = [nested, value].into_iter().find_map(explicit_tool_name);
+    if let Some(tool) = [value, nested]
+        .into_iter()
+        .find(|item| item["type"] == "tool")
+    {
+        body.append_tool(tool, ContentKind::ToolMessage);
+        return body.finish(role, tool, timestamp);
+    }
     if tool_role(&role) || nested["type"] == "tool_result" {
-        body.append_result(nested, ContentKind::Output);
+        body.append_result_envelope(nested, ContentKind::Output);
+        body.has_result = true;
+        if tool_role(&role) && body.result_name.is_none() {
+            body.result_name = explicit_tool_name(value);
+        }
     } else {
+        body.call_name = [nested, value].into_iter().find_map(explicit_tool_name);
         let mut content = nested.get("content").or_else(|| nested.get("text"));
         if content.is_none() && !other_role {
             content = payload
@@ -2204,14 +2217,7 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
             }
         }
     }
-    let mut body = MessageParts {
-        result_name: layers
-            .iter()
-            .copied()
-            .filter(|v| envelope(v))
-            .find_map(tool_block_name),
-        ..Default::default()
-    };
+    let mut body = MessageParts::default();
     for layer in layers.iter().rev() {
         let kind = if body.output.is_empty() {
             ContentKind::Output
@@ -2219,7 +2225,9 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
             ContentKind::ErrorOnly
         };
         if envelope(layer) {
-            body.append_result(layer, kind);
+            body.append_result_envelope(layer, kind);
+            body.has_result |=
+                layer["type"] == "tool_result" || layer["role"].as_str().is_some_and(tool_role);
         } else {
             body.visit_outputs([*layer], kind);
         }
@@ -2229,7 +2237,7 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
             .iter()
             .find_map(|layer| message_timestamp(layer, layer))
     });
-    if body.output.len() <= 1 && body.error != Some(true) {
+    if !body.has_result && body.output.len() <= 1 && body.error != Some(true) {
         return None;
     }
     body.finish("tool".into(), record, timestamp)
@@ -2314,6 +2322,7 @@ struct MessageParts {
     has_result: bool,
     clipped: bool,
     result_name: Option<String>,
+    ambiguous_result: bool,
     call_name: Option<String>,
     error: Option<bool>,
 }
@@ -2359,15 +2368,19 @@ impl MessageParts {
             }
             return;
         }
-        if part["type"] == "tool_result" || part["role"].as_str().is_some_and(tool_role) {
-            self.append_result(part, kind);
-        } else if part["type"] == "tool" {
+        if part["type"] == "tool" {
             self.append_tool(part, kind);
+        } else if part["type"] == "tool_result" || part["role"].as_str().is_some_and(tool_role) {
+            self.record_result(tool_block_name(part), error_flag(part), kind);
+            self.visit_output_fields(part, kind);
         } else if !kind.is_message()
             && part.get("type").is_none()
             && (part.get("output").is_some() || part.get("content").is_some())
         {
-            self.visit_output_fields(part, kind);
+            if self.visit_output_fields(part, kind) {
+                // 数组中的空文本包装块仍占一行，只有整条空返回不产生输出。
+                self.append_text(part, "", kind);
+            }
         } else if let Some(text) = text_part(part) {
             self.append_text(part, text, kind);
         } else if kind.is_message() && part.get("type").is_none() {
@@ -2390,10 +2403,7 @@ impl MessageParts {
             }
             ContentKind::ToolMessage => {
                 // 工具消息的文本块本身就是返回；只接收这块明确给出的工具名。
-                self.has_result = true;
-                if self.result_name.is_none() {
-                    self.result_name = explicit_tool_name(part);
-                }
+                self.record_result(explicit_tool_name(part), None, kind);
                 &mut self.output
             }
             ContentKind::Output => &mut self.output,
@@ -2405,64 +2415,80 @@ impl MessageParts {
     fn append_tool(&mut self, part: &Value, kind: ContentKind) {
         // OpenCode 的调用参数不是结果；只有明确输出或布尔状态才把名字归入结果。
         let state = &part["state"];
-        if !private_event(state)
-            && !is_call(state)
-            && (state.get("output").is_some() || error_flag(state).is_some())
-        {
-            self.record_result(part, error_flag(state), kind);
-            self.visit_outputs([&state["output"]], kind);
-        } else if kind.is_message() && self.call_name.is_none() {
+        if !private_event(state) && !is_call(state) {
+            let before = self.output.len();
+            let blank = self.visit_outputs([&state["output"]], kind);
+            let error = error_flag(state);
+            if self.output.len() > before || blank || error.is_some() {
+                self.record_result(tool_block_name(part), error, kind);
+                return;
+            }
+        }
+        if kind.is_message() && self.call_name.is_none() {
             self.call_name = tool_block_name(part);
         }
     }
 
-    fn record_result(&mut self, result: &Value, error: Option<bool>, kind: ContentKind) {
-        self.has_result = true;
+    fn record_result(&mut self, name: Option<String>, error: Option<bool>, kind: ContentKind) {
         self.error = self.error.max(error);
-        if kind != ContentKind::ErrorOnly && self.result_name.is_none() {
+        // 未选中的字段只能补充错误，不能给已选输出命名。
+        if kind == ContentKind::ErrorOnly {
+            self.ambiguous_result |= error == Some(true) && self.result_name != name;
+            return;
+        }
+        // 一个序号只有一个名称槽；多个结果（包括匿名结果）不能共用不确定的归属。
+        self.ambiguous_result |= self.has_result && self.result_name != name;
+        self.has_result = true;
+        self.result_name = name;
+    }
+
+    fn append_result_envelope(&mut self, result: &Value, kind: ContentKind) {
+        // 同一返回的多层包装不是并列结果，外层只补充内层缺失的名字。
+        self.visit_output_fields(result, kind);
+        self.error = self.error.max(error_flag(result));
+        if self.result_name.is_none() {
             self.result_name = tool_block_name(result);
         }
     }
 
-    fn append_result(&mut self, result: &Value, kind: ContentKind) {
-        self.record_result(result, error_flag(result), kind);
-        self.visit_output_fields(result, kind);
-    }
-
-    fn visit_output_fields(&mut self, result: &Value, kind: ContentKind) {
+    fn visit_output_fields(&mut self, result: &Value, kind: ContentKind) -> bool {
         let fields = [
             result.get("output"),
             result.get("content"),
             result.get("text").filter(|text| text.is_string()),
             (result.is_array() || result.is_string()).then_some(result),
         ];
-        self.visit_outputs(fields.into_iter().flatten(), kind);
+        self.visit_outputs(fields.into_iter().flatten(), kind)
     }
 
+    // 返回是否只读到了显式空文本，区别于完全没有可见文本。
     fn visit_outputs<'a>(
         &mut self,
         fields: impl IntoIterator<Item = &'a Value>,
         kind: ContentKind,
-    ) {
+    ) -> bool {
         // 正文只选首个非空字段；其余字段中显式结果的布尔错误仍有效。
         let before = self.output.len();
+        let mut blank = false;
         for value in fields {
             if kind == ContentKind::ErrorOnly || self.output.len() > before {
                 self.visit(value, ContentKind::ErrorOnly);
             } else {
                 self.visit(value, ContentKind::Output);
                 if self.output.len() == before + 1 {
+                    blank = true;
                     self.output.truncate(before);
                 }
             }
         }
         if kind != ContentKind::Prose || self.output.len() == before {
-            return;
+            return blank && self.output.len() == before;
         }
         match self.insertions.last_mut() {
             Some((at, end)) if *at == self.text.len() => *end = self.output.len(),
             _ => self.insertions.push((self.text.len(), self.output.len())),
         }
+        false
     }
 
     fn interleave(&mut self) -> Vec<std::ops::Range<usize>> {
@@ -2513,7 +2539,7 @@ impl MessageParts {
             let name = call_name(header).or(self.call_name);
             return display_message(&role, String::new(), name, timestamp);
         }
-        if role == "tool" {
+        if role == "tool" && header["type"] != "tool" {
             self.result_name = self.result_name.or_else(|| tool_block_name(header));
             self.error = self.error.max(error_flag(header));
         }
@@ -2526,7 +2552,9 @@ impl MessageParts {
         // 每个块都带一个尾部分隔符，合并完成后只移除最后一个。
         self.text.pop();
         // 结果（包括匿名工具正文）绝不从同条调用补名。
-        let tool_name = if has_result {
+        let tool_name = if self.ambiguous_result {
+            None
+        } else if has_result {
             self.result_name
         } else {
             self.result_name.or(self.call_name)
@@ -3009,11 +3037,12 @@ fn summary_metadata(
             } else {
                 Vec::new()
             };
-            let title = values
-                .iter()
+            let mut visible = values.iter().filter(|value| titles::visible(value));
+            let title = visible
+                .clone()
                 .rev()
                 .find_map(titles::metadata)
-                .or_else(|| values.iter().find_map(titles::legacy_message_title))
+                .or_else(|| visible.find_map(titles::legacy_message_title))
                 .or_else(|| {
                     if source.agent == AgentSessionAgentId::Codex {
                         values.iter().find_map(titles::codex_request)

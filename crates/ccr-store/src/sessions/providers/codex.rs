@@ -65,7 +65,8 @@ impl Names {
                 by_id.incomplete = true;
                 continue;
             };
-            if let Some(id) = value["id"].as_str().filter(|id| valid_member_id(id))
+            if titles::visible(&value)
+                && let Some(id) = value["id"].as_str().filter(|id| valid_member_id(id))
                 && let Some(name) = value["thread_name"].as_str().and_then(titles::explicit)
             {
                 by_id.titles.insert(id.to_owned(), name);
@@ -90,7 +91,7 @@ impl Names {
             let Ok(header) = serde_json::from_str::<Value>(&line) else {
                 return Ok(None);
             };
-            if header["type"] != "session_meta" {
+            if header["type"] != "session_meta" || !titles::visible(&header) {
                 return Ok(None);
             }
             let Some(id) = header["payload"]["id"]
@@ -138,7 +139,7 @@ pub(super) fn events_only(path: &Path) -> Result<bool> {
 }
 
 pub(super) fn event(value: &Value) -> Option<AgentSessionMessage> {
-    if value["type"] != "event_msg" {
+    if value["type"] != "event_msg" || private_message(value) {
         return None;
     }
     let payload = &value["payload"];

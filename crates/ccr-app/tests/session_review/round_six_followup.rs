@@ -61,7 +61,7 @@ fn unchanged_v6_summaries_repair_titles_and_counts_once_without_replacing_siblin
     let before = ids();
     // 模拟未发布候选的旧投影，原件、容器指纹和当前 OMP 摘要保持不变。
     let changed = pool.get().unwrap().execute(
-        "UPDATE usage_session_archive SET source_stat_hash=replace(source_stat_hash, ':transcript-v7', ''), title='stale',tool_use_count=0 WHERE platform!='omp'",
+        "UPDATE usage_session_archive SET source_stat_hash=file_hash || ':activity-v2:tool-results-v1:transcript-v4:transcript-v5:transcript-v6:display-v1', title='stale',tool_use_count=0 WHERE platform!='omp'",
         [],
     ).unwrap();
     assert_eq!(changed, 3);

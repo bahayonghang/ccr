@@ -1,4 +1,4 @@
-use super::{AgentSessionAgentId, normalize_message};
+use super::{AgentSessionAgentId, codex, normalize_message, private_event, private_marker};
 use serde_json::Value;
 
 fn instructions_header(line: &str, rest: &str) -> bool {
@@ -63,15 +63,25 @@ pub(super) fn request(content: &str) -> Option<String> {
 
 // Codex 的用户事件和 response_item 可同时存在，按源顺序取首个请求，不更改消息流。
 pub(super) fn codex_request(value: &Value) -> Option<String> {
-    if value["type"] == "event_msg" && value["payload"]["type"] == "user_message" {
-        return request(value["payload"]["message"].as_str()?);
-    }
-    let message = normalize_message(value, AgentSessionAgentId::Codex)?;
+    let message = if value["type"] == "event_msg" {
+        codex::event(value)?
+    } else {
+        normalize_message(value, AgentSessionAgentId::Codex)?
+    };
     if message.role == "user" {
         message.request_title()
     } else {
         None
     }
+}
+
+// session_meta 可提供标题但不是正文；其角色与子记录仍须通过同一隐私检查。
+pub(super) fn visible(value: &Value) -> bool {
+    (value["type"] == "session_meta" || !private_marker(&value["type"]))
+        && !private_marker(&value["role"])
+        && !["message", "payload", "session"]
+            .iter()
+            .any(|key| private_event(&value[*key]))
 }
 
 pub(super) fn explicit(content: &str) -> Option<String> {

@@ -103,6 +103,9 @@ fn display_counts_coexist_with_activity_version_on_unchanged_members() {
     assert_eq!(both, format!("{raw}:activity-v2:display-v1"));
     assert!(SessionSummaryVersion::ACTIVITY_V2.is_present(&both));
 
+    let mut current = format!("{raw}:display-v1");
+    SessionSummaryVersion::TRANSCRIPT.append_to(&mut current);
+    current.push_str(":tool-results-v1:activity-v2");
     // 旧 file_hash 前缀、其他版本和相似标签均不能证明统计口径。
     for (stat, file, expected) in [
         (raw.clone(), format!("display-v1:{raw}"), None),
@@ -124,13 +127,7 @@ fn display_counts_coexist_with_activity_version_on_unchanged_members() {
             raw.clone(),
             Some((1, 1)),
         ),
-        (
-            format!(
-                "{raw}:display-v1:transcript-v5:tool-results-v1:transcript-v7:transcript-v6:transcript-v4:activity-v2"
-            ),
-            raw,
-            Some((1, 1)),
-        ),
+        (current, raw, Some((1, 1))),
     ] {
         pool.get()
             .unwrap()

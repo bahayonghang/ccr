@@ -186,18 +186,10 @@ impl SessionSummaryVersion {
     pub const ACTIVITY_V2: Self = Self("activity-v2");
     /// The JSON reader recognizes tool results, including roleless Codex outputs.
     pub const TOOL_RESULTS_V1: Self = Self("tool-results-v1");
-    /// The summary uses the visible transcript and provider metadata projection.
-    pub const TRANSCRIPT_V2: Self = Self("transcript-v2");
-    /// The summary uses only visible parts and counts explicitly named tools on any role.
-    pub const TRANSCRIPT_V3: Self = Self("transcript-v3");
-    /// The summary checks nested visibility, part identity and embedded result boundaries.
-    pub const TRANSCRIPT_V4: Self = Self("transcript-v4");
-    /// The summary checks result wrappers, mixed roles, damaged headers and late requests.
-    pub const TRANSCRIPT_V5: Self = Self("transcript-v5");
-    /// The summary distinguishes private headers, calls and explicit bodyless results.
-    pub const TRANSCRIPT_V6: Self = Self("transcript-v6");
-    /// The summary checks nested roles and projects result text, names and errors together.
-    pub const TRANSCRIPT_V7: Self = Self("transcript-v7");
+    // 已有 v4–v7 归档都带此标记，删除操作没有改写活动时间。仅用于读取旧行。
+    const LEGACY_ACTIVITY_PRESERVED: Self = Self("transcript-v4");
+    /// Current transcript projection, including private event headers and result ownership.
+    pub const TRANSCRIPT: Self = Self("transcript-v8");
     /// The summary counts distinct displayable messages.
     pub const DISPLAY_V1: Self = Self("display-v1");
 
@@ -1150,13 +1142,15 @@ pub fn get_agent_session_archive_page(
                 tool_use_count, COALESCE(ccr_session_instant(created_at), ccr_session_instant(updated_at)),
                 ccr_session_instant(updated_at), source_state, source_fidelity,
                 CASE WHEN source_state IN ('missing','deleted_by_user')
+                     AND instr(COALESCE(source_stat_hash, '') || ':', ':{legacy}:') = 0
                      AND instr(COALESCE(source_stat_hash, '') || ':', ':{revision}:') = 0
                      AND (ccr_session_instant(raw_deleted_at) IS NULL
                           OR ccr_session_instant(updated_at) >= ccr_session_instant(raw_deleted_at))
                      THEN '' ELSE ccr_session_instant(updated_at) END AS activity
          FROM usage_session_archive{where_sql}
          ORDER BY activity DESC, archive_id DESC LIMIT ?",
-        revision = SessionSummaryVersion::TRANSCRIPT_V4.0
+        legacy = SessionSummaryVersion::LEGACY_ACTIVITY_PRESERVED.0,
+        revision = SessionSummaryVersion::TRANSCRIPT.0
     );
     let parameters: Vec<&dyn rusqlite::types::ToSql> =
         values.iter().map(|value| value.as_ref()).collect();
