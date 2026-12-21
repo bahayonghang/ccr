@@ -71,6 +71,8 @@ mod round_three;
 mod selected_visibility;
 #[path = "session_review/speaker_boundaries.rs"]
 mod speaker_boundaries;
+#[path = "session_review/trajectory_semantics.rs"]
+mod trajectory_semantics;
 #[path = "session_review/transcript_upgrade.rs"]
 mod transcript_upgrade;
 

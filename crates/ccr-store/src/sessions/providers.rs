@@ -9,6 +9,7 @@ mod codex;
 #[cfg(test)]
 mod jsonl_read_tests;
 mod owned;
+mod trajectory;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
@@ -3263,11 +3264,9 @@ fn read_antigravity_message_page(
     }
     let trajectory = source.physical_path.with_extension("trajectory.json");
     if owned::checked(&source.root, &trajectory, false)? {
-        let value: Value =
-            serde_json::from_reader(File::open(trajectory).map_err(CcrError::IoError)?)
-                .map_err(|_| CcrError::ConfigError("antigravity trajectory is invalid".into()))?;
+        let file = File::open(trajectory).map_err(CcrError::IoError)?;
         let mut window = BoundedMessageWindow::new(source, before, limit);
-        collect_messages_recursive_window(&value, AgentSessionAgentId::Antigravity, &mut window);
+        trajectory::read(file, &mut window, overflow.as_deref_mut())?;
         if window.had_source_messages {
             window.degraded = database;
             return Ok(window.finish());
@@ -3410,42 +3409,6 @@ fn visit_message_table(
         index += 1;
     }
     Ok(degraded)
-}
-
-fn collect_messages_recursive_window(
-    value: &Value,
-    agent: AgentSessionAgentId,
-    window: &mut BoundedMessageWindow,
-) -> bool {
-    if private_event(value) {
-        return true;
-    }
-    if let Some(message) = normalize_message(value, agent)
-        && !window.push(message)
-    {
-        return false;
-    }
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                if !collect_messages_recursive_window(item, agent, window) {
-                    return false;
-                }
-            }
-        }
-        Value::Object(map) => {
-            for item in ["messages", "steps", "trajectory", "events"]
-                .into_iter()
-                .filter_map(|key| map.get(key))
-            {
-                if item.is_array() && !collect_messages_recursive_window(item, agent, window) {
-                    return false;
-                }
-            }
-        }
-        _ => {}
-    }
-    true
 }
 
 fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
