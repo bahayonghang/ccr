@@ -284,7 +284,7 @@ fn legacy_message_title(value: &Value, agent: AgentSessionAgentId) -> Option<Str
     } else {
         let mut user = value["type"] == "user";
         for layer in message_layers(value) {
-            if layer.get("content").is_some() || layer.get("text").is_some() {
+            if super::message_content(value, layer, "user").is_some() {
                 return None;
             }
             match super::message_kind(layer)? {

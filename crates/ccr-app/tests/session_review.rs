@@ -17,6 +17,8 @@ mod antigravity_visibility;
 mod block_projection;
 #[path = "session_review/branch_ownership.rs"]
 mod branch_ownership;
+#[path = "session_review/codex_prompt_title.rs"]
+mod codex_prompt_title;
 #[path = "session_review/cwd_visibility.rs"]
 mod cwd_visibility;
 #[path = "session_review/decimal_clocks.rs"]

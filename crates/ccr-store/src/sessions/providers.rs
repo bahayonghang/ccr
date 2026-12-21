@@ -2035,11 +2035,7 @@ fn project_message(
                 continue;
             }
             let default = role.or(implied)?;
-            let content = speech_content(item);
-            let content = match (content, default) {
-                (None, "user" | "assistant") => value.get("prompt"),
-                _ => content,
-            };
+            let content = message_content(value, item, default);
             break body.visit_speech(content, role, default, agent);
         }
         // 只有整条路径都没有普通发言人时，信封的显式工具名才可传给独立结果。
@@ -2255,6 +2251,14 @@ fn message_kind(item: &Value) -> Option<MessageKind<'_>> {
         explicit_role(item)
             .or(speaker)
             .map_or(MessageKind::Wrapper, MessageKind::Speaker)
+    })
+}
+
+// prompt 只从顶层回退；旧标题也要区分没有正文和正文被拒绝。
+fn message_content<'a>(value: &'a Value, item: &'a Value, role: &str) -> Option<&'a Value> {
+    speech_content(item).or_else(|| match role {
+        "user" | "assistant" => value.get("prompt"),
+        _ => None,
     })
 }
 
