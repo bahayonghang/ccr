@@ -21,6 +21,8 @@ mod cwd_visibility;
 mod decimal_clocks;
 #[path = "session_review/final_projection.rs"]
 mod final_projection;
+#[path = "session_review/kimi_envelopes.rs"]
+mod kimi_envelopes;
 #[path = "session_review/local_metadata.rs"]
 mod local_metadata;
 #[path = "session_review/projection_backfill.rs"]
@@ -31,6 +33,8 @@ mod projection_boundaries;
 mod provider_clocks;
 #[path = "session_review/recheck.rs"]
 mod recheck;
+#[path = "session_review/result_admission.rs"]
+mod result_admission;
 #[path = "session_review/result_identity.rs"]
 mod result_identity;
 #[path = "session_review/result_selection.rs"]

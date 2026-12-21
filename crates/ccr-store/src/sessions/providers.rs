@@ -1972,7 +1972,37 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         .get("message")
         .filter(|entry| entry.is_object())
         .unwrap_or(payload);
-    let mut role = string_at(value, &["role"]).or_else(|| string_at(nested, &["role"]));
+    let outer_role = string_at(value, &["role"]);
+    let standalone = event_type == "tool_result" || outer_role.as_deref().is_some_and(tool_role);
+    // 在读取载荷的角色和时钟前判断结果层；普通消息不能用自己的错误救回被拒块。
+    if (standalone || nested["role"].as_str().is_some_and(tool_role))
+        && !is_call(value)
+        && event_type != "tool"
+    {
+        if event_type != "response_item" && !supported_result_type(value) {
+            return None;
+        }
+        // 普通消息可独立记录调用；明确返回中的调用不能取代该返回。
+        let rejected = if is_call(nested) {
+            event_type == "tool_result"
+        } else {
+            nested["type"] != "tool" && !supported_result_type(nested)
+        };
+        if rejected {
+            if !standalone {
+                return None;
+            }
+            let timestamp = json_timestamp(&value["timestamp"])
+                .or_else(|| json_timestamp(&value["time"]["created"]));
+            return MessageParts::default().finish_result_envelope(
+                value,
+                value,
+                outer_role.unwrap_or_else(|| "tool".into()),
+                timestamp,
+            );
+        }
+    }
+    let mut role = outer_role.or_else(|| string_at(nested, &["role"]));
     if role.is_none() {
         role = match event_type {
             "system" => Some("system".into()),
@@ -2032,7 +2062,7 @@ fn codex_tool_output(value: &Value, payload: &Value) -> Option<AgentSessionMessa
     let mut text = String::new();
     let mut clipped = false;
     for block in blocks {
-        if (output.is_string() || block.get("type").is_some())
+        if (output.is_string() || !block["type"].is_null())
             && !private_event(block)
             && !is_call(block)
             && let Some(value) = text_part(block)
@@ -2113,10 +2143,18 @@ fn error_flag(item: &Value) -> Option<bool> {
         .max()
 }
 
+fn supported_result_type(item: &Value) -> bool {
+    item["type"].is_null()
+        || matches!(item["type"].as_str(), Some("message" | "tool_result"))
+        || text_part(item).is_some()
+}
+
 fn text_part(item: &Value) -> Option<&str> {
-    if item
-        .get("type")
-        .is_some_and(|kind| !matches!(kind.as_str(), Some("text" | "input_text" | "output_text")))
+    if !item["type"].is_null()
+        && !matches!(
+            item["type"].as_str(),
+            Some("text" | "input_text" | "output_text")
+        )
     {
         return None;
     }
@@ -2202,7 +2240,7 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
     // 每层包装最多出现一次。沿用原有的正文优先级：return_value > result > payload，
     // 同类返回优先更完整的包装路径。名称和时钟只沿选中的路径继承。
     const WRAPPERS: &[(&str, u8)] = &[("payload", 1), ("result", 2), ("return_value", 4)];
-    let selected = KimiBranch::read(record, WRAPPERS)?;
+    let selected = KimiBranch::read(record, WRAPPERS, None)?;
     selected
         .body
         .finish("tool".into(), record, timestamp.or(selected.timestamp))
@@ -2216,7 +2254,7 @@ struct KimiBranch {
 }
 
 impl KimiBranch {
-    fn read(layer: &Value, wrappers: &[(&str, u8)]) -> Option<Self> {
+    fn read(layer: &Value, wrappers: &[(&str, u8)], ancestor: Option<&str>) -> Option<Self> {
         if private_event(layer) || is_call(layer) {
             return None;
         }
@@ -2227,7 +2265,7 @@ impl KimiBranch {
             );
         let mut selected = Self::default();
         if envelope {
-            selected.read_envelope(layer, wrappers);
+            selected.read_envelope(layer, wrappers, ancestor);
         } else {
             selected.body.visit_outputs([layer], ContentKind::Output);
         }
@@ -2235,22 +2273,27 @@ impl KimiBranch {
             return None;
         }
         selected.timestamp = json_timestamp(&layer["timestamp"])
-            .or(selected.timestamp)
-            .or_else(|| json_timestamp(&layer["time"]["created"]));
+            .or_else(|| json_timestamp(&layer["time"]["created"]))
+            .or(selected.timestamp);
         Some(selected)
     }
 
-    fn read_envelope(&mut self, layer: &Value, wrappers: &[(&str, u8)]) {
+    fn read_envelope(&mut self, layer: &Value, wrappers: &[(&str, u8)], ancestor: Option<&str>) {
         let supplied = self.body.visit_result_fields(layer, ContentKind::Output);
-        if layer["type"] == "tool_result"
-            || (supplied && layer["role"].as_str().is_some_and(tool_role))
-        {
-            self.body.result.inherit(tool_block_name(layer));
+        // 在选支前沿普通包装层传递名称；独立结果不能把匿名报错归到相邻工具。
+        let independent =
+            layer["type"] == "tool_result" || layer["role"].as_str().is_some_and(tool_role);
+        let name = tool_block_name(layer);
+        let owner = name
+            .as_deref()
+            .or(if independent { None } else { ancestor });
+        if supplied {
+            self.body.result.inherit(name.clone());
         }
         for (i, &(key, priority)) in wrappers.iter().enumerate() {
             if let Some(mut child) = layer
                 .get(key)
-                .and_then(|v| Self::read(v, &wrappers[i + 1..]))
+                .and_then(|v| Self::read(v, &wrappers[i + 1..], owner))
             {
                 child.priority += priority;
                 self.choose(child);
@@ -2260,7 +2303,7 @@ impl KimiBranch {
         if self.body.has_output() || self.body.result.present() || error == Some(true) {
             self.body
                 .result
-                .inherit_envelope(tool_block_name(layer), error);
+                .inherit_envelope(owner.map(str::to_owned), error);
         }
     }
 
@@ -2407,10 +2450,6 @@ impl ResultFacts {
     }
 
     fn inherit_envelope(&mut self, name: Option<String>, error: Option<bool>) {
-        // 报错沿自己的祖先补名，不能借用另一块（包括空返回）的归属。
-        if matches!(self.error_owner, Owner::Single(None)) {
-            self.error_owner = Owner::Single(name.clone());
-        }
         if error == Some(true) {
             self.error_owner.merge(Owner::Single(name.clone()));
         }
@@ -2508,14 +2547,14 @@ impl MessageParts {
             self.visit_output_fields(part, kind);
         } else if part["role"].as_str().is_some_and(tool_role) {
             // 角色不能把图片等不支持的块变成文本返回。
-            if part.get("type").is_some_and(|ty| ty != "message") && text_part(part).is_none() {
+            if !supported_result_type(part) {
                 return;
             }
             if self.visit_result_fields(part, kind) {
                 self.record_result(tool_block_name(part), error_flag(part), kind);
             }
         } else if !kind.is_message()
-            && part.get("type").is_none()
+            && part["type"].is_null()
             && (part.get("output").is_some() || part.get("content").is_some())
         {
             if self.visit_output_fields(part, kind) == OutputEvidence::EmptyText {
@@ -2524,7 +2563,7 @@ impl MessageParts {
             }
         } else if let Some(text) = text_part(part) {
             self.append_text(part, text, kind);
-        } else if kind.is_message() && part.get("type").is_none() {
+        } else if kind.is_message() && part["type"].is_null() {
             if let Some(content) = part.get("content") {
                 self.visit(content, kind);
             }
