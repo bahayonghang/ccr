@@ -1,6 +1,8 @@
 use super::{Completion, Fixture, SessionListRequest, done};
 use crate::runtime::insights::{InsightsQuery, InsightsRequests, InsightsSnapshot};
 
+#[path = "remote_presence_tests.rs"]
+mod presence;
 #[path = "remote_retention_tests.rs"]
 mod retention;
 

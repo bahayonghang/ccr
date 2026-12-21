@@ -46,6 +46,7 @@ impl SessionSnapshot {
             .into_iter()
             .map(|root| (root, 0))
             .collect::<Vec<_>>();
+        let mut present_roots = Vec::new();
         let mut files = BTreeSet::new();
         let mut visited = 0;
         while let Some((path, depth)) = pending.pop() {
@@ -67,11 +68,21 @@ impl SessionSnapshot {
                     _ => {}
                 }
             }
+            // 只有注册表固定根的成功枚举证明已安装；不物化远端返回的任意目录名。
+            if depth == 0 {
+                present_roots.push(path);
+            }
             if files.len() > 4096 {
                 return Err(Error::TooLarge);
             }
         }
-        validate_materialized_paths(files.iter().map(String::as_str))?;
+        validate_materialized_paths(present_roots.iter().chain(&files).map(String::as_str))?;
+        for root in present_roots {
+            let destination = directory.path().join(root);
+            reject_links(&destination)?;
+            std::fs::create_dir_all(&destination).map_err(|_| Error::Io)?;
+            reject_links(&destination)?;
+        }
         let mut total = 0usize;
         let mut versions = BTreeMap::new();
         for path in files {
