@@ -1162,6 +1162,9 @@ impl AgentSessionProviderRegistry {
             ));
         }
         match source.kind {
+            AgentSessionSourceKind::Bundle if source.agent == AgentSessionAgentId::OpenCode => {
+                owned::check_bundle_source(&source.root, &source.physical_path)?;
+            }
             AgentSessionSourceKind::SqliteMember => {
                 let member = source
                     .member_id

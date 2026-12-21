@@ -101,8 +101,34 @@ pub(super) fn matching_files(
     Ok(files)
 }
 
+// 只在恢复 OpenCode 原件时兼容同盘的普通与规范前缀；保留原路径供逐级核验和身份计算。
+fn opencode_relative<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+    if let Ok(relative) = path.strip_prefix(root) {
+        return Some(relative);
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix::{Disk, VerbatimDisk};
+        let mut base = root.components();
+        let mut target = path.components();
+        if let (Some(Component::Prefix(a)), Some(Component::Prefix(b))) =
+            (base.next(), target.next())
+            && matches!((a.kind(), b.kind()), (Disk(x), VerbatimDisk(y)) | (VerbatimDisk(x), Disk(y)) if x == y)
+            && root.is_absolute()
+            && path.is_absolute()
+            && base.all(|part| part != Component::ParentDir && Some(part) == target.next())
+            && target
+                .clone()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Some(target.as_path());
+        }
+    }
+    None
+}
+
 pub(super) fn sqlite(root: &Path, db: &Path, state: &mut String) -> Result<bool> {
-    if db != root.join("opencode.db") || !checked(root, db, false)? {
+    if opencode_relative(root, db) != Some(Path::new("opencode.db")) || !checked(root, db, false)? {
         return Ok(false);
     }
     sqlite_sidecars(root, db, state)?;
@@ -167,17 +193,25 @@ pub(super) fn verify_id(value: &Value, field: &str, expected: &str) -> Result<()
     Ok(())
 }
 
+pub(super) fn check_bundle_source(root: &Path, path: &Path) -> Result<()> {
+    let relative = opencode_relative(root, path).ok_or_else(invalid)?;
+    if !relative.starts_with("storage/session")
+        || relative.components().count() > 2 + OPENCODE_SESSION_DEPTH + 1
+        || !checked(root, path, false)?
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 // 仅从已核验的文件名派生路径。正文中的标识只用于解码时核对，不决定读取范围。
 pub(super) fn bundle(
     source: &AgentSessionSourceRef,
     mut visit: impl FnMut(&Path, &[PathBuf]) -> Result<bool>,
 ) -> Result<()> {
     let root = &source.root;
-    let path = &source.physical_path;
-    if !checked(root, path, false)? || !path.starts_with(root.join("storage/session")) {
-        return Err(invalid());
-    }
-    let id = identifier(path)?;
+    check_bundle_source(root, &source.physical_path)?;
+    let id = identifier(&source.physical_path)?;
     for message in files(root, &root.join("storage/message").join(id), 2)? {
         let mid = identifier(&message)?;
         let parts = files(root, &root.join("storage/part").join(mid), 2)?;

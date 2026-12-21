@@ -37,6 +37,9 @@ mod local_metadata;
 mod message_envelope;
 #[path = "session_review/opencode_membership.rs"]
 mod opencode_membership;
+#[cfg(windows)]
+#[path = "session_review/opencode_prefix.rs"]
+mod opencode_prefix;
 #[path = "session_review/opencode_recovery.rs"]
 mod opencode_recovery;
 #[cfg(any(windows, unix))]
