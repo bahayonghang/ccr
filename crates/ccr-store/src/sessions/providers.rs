@@ -233,6 +233,8 @@ impl AgentSessionMessage {
 struct SummaryMessages {
     retained: Vec<AgentSessionMessage>,
     overflow: SummaryCounts,
+    title: Option<String>,
+    cwd: Option<String>,
 }
 
 impl SummaryMessages {
@@ -985,8 +987,10 @@ impl AgentSessionProviderRegistry {
                 .count(),
         )
         .unwrap_or(u32::MAX);
-        let (title, cwd) = summary_metadata(source, &messages.retained)?;
-        let title = self.codex_title(source)?.map(str::to_owned).or(title);
+        let title = self
+            .codex_title(source)?
+            .map(str::to_owned)
+            .or(messages.title);
         let overflow = messages.overflow;
         let total = u32::try_from(messages.retained.len())
             .ok()
@@ -996,7 +1000,8 @@ impl AgentSessionProviderRegistry {
             agent: source.agent,
             variant: source.variant.clone(),
             title: title.or(overflow.first_request),
-            cwd: cwd
+            cwd: messages
+                .cwd
                 .or_else(|| source.project_hint.clone())
                 .unwrap_or_default(),
             created_at,
@@ -1071,8 +1076,8 @@ impl AgentSessionProviderRegistry {
     ) -> Result<(SummaryMessages, AgentSessionFidelity)> {
         self.validate_stored_source(source)?;
         let mut overflow = SummaryCounts::default();
+        let mut records = Vec::new();
         let mut messages = match source.agent {
-            AgentSessionAgentId::Grok => read_grok_messages(source)?,
             AgentSessionAgentId::OpenCode => {
                 let page = read_opencode_message_page(source, None, usize::MAX)?;
                 overflow.degraded = page.degraded;
@@ -1084,8 +1089,13 @@ impl AgentSessionProviderRegistry {
                 overflow.degraded = page.degraded;
                 page.messages
             }
-            _ => read_jsonl_messages(&source.physical_path, source.agent)?,
+            _ => {
+                // 正文、完整度与搜索字段必须来自同一遍读取，不能复读后把 I/O 故障当成坏行。
+                records = read_jsonl_values(source, &mut overflow.degraded)?;
+                jsonl_messages(&records, source.agent)
+            }
         };
+        let (title, cwd) = summary_metadata(source, &messages, &records)?;
         let mut fidelity = self
             .source_fidelity_with_messages(source, !messages.is_empty() || overflow.messages > 0);
         if overflow.degraded && fidelity == AgentSessionFidelity::Full {
@@ -1099,6 +1109,8 @@ impl AgentSessionProviderRegistry {
             SummaryMessages {
                 retained: messages,
                 overflow,
+                title,
+                cwd,
             },
             fidelity,
         ))
@@ -1213,24 +1225,6 @@ impl AgentSessionProviderRegistry {
             } else {
                 AgentSessionFidelity::Locked
             };
-        }
-        if source.agent == AgentSessionAgentId::Grok
-            && !source
-                .physical_path
-                .with_file_name("chat_history.jsonl")
-                .is_file()
-        {
-            return AgentSessionFidelity::Partial;
-        }
-        let jsonl_path = if source.agent == AgentSessionAgentId::Grok {
-            source.physical_path.with_file_name("chat_history.jsonl")
-        } else {
-            source.physical_path.clone()
-        };
-        if jsonl_path.extension().and_then(|value| value.to_str()) == Some("jsonl")
-            && jsonl_has_malformed_lines(&jsonl_path)
-        {
-            return AgentSessionFidelity::Partial;
         }
         if source.agent == AgentSessionAgentId::Antigravity && !has_messages {
             return AgentSessionFidelity::Partial;
@@ -1773,10 +1767,10 @@ fn native_source_key(source: &AgentSessionSourceRef) -> String {
     hasher.finalize().to_hex()[..20].to_string()
 }
 
-// split 内部会无限重试 Interrupted。把中断作为本次快照失败交还调用方，不在这里轮询。
-struct JsonlInput<R>(R);
+// split 和 JSON 读取会重试 Interrupted。把中断作为本次快照失败交还调用方，不在这里轮询。
+struct SessionInput<R>(R);
 
-impl<R: Read> Read for JsonlInput<R> {
+impl<R: Read> Read for SessionInput<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self.0.read(buf) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Err(std::io::Error::other(e)),
@@ -1789,7 +1783,7 @@ impl<R: Read> Read for JsonlInput<R> {
 fn jsonl_records(input: impl Read) -> impl Iterator<Item = Result<Option<Value>>> {
     #[cfg(test)]
     let input = jsonl_read_tests::Input(input);
-    BufReader::new(JsonlInput(input))
+    BufReader::new(SessionInput(input))
         .split(b'\n')
         .filter_map(|line| {
             let bytes = match line {
@@ -1804,8 +1798,20 @@ fn jsonl_records(input: impl Read) -> impl Iterator<Item = Result<Option<Value>>
         })
 }
 
-fn read_jsonl_values(path: &Path) -> Result<Vec<Value>> {
-    let file = File::open(path).map_err(CcrError::IoError)?;
+fn read_jsonl_values(source: &AgentSessionSourceRef, degraded: &mut bool) -> Result<Vec<Value>> {
+    let file = if source.agent == AgentSessionAgentId::Grok {
+        // Grok 可以只有摘要。只允许伴随文件确实缺失，其他打开失败必须交给刷新重试。
+        match File::open(source.physical_path.with_file_name("chat_history.jsonl")) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                *degraded = true;
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(CcrError::IoError(e)),
+        }
+    } else {
+        File::open(&source.physical_path).map_err(CcrError::IoError)?
+    };
     let mut values = Vec::new();
     let mut malformed = false;
     for record in jsonl_records(file) {
@@ -1818,22 +1824,19 @@ fn read_jsonl_values(path: &Path) -> Result<Vec<Value>> {
     if malformed && values.is_empty() {
         return Err(CcrError::ConfigError("invalid session JSONL".into()));
     }
+    *degraded |= malformed;
     Ok(values)
 }
 
-fn read_jsonl_messages(
-    path: &Path,
-    agent: AgentSessionAgentId,
-) -> Result<Vec<AgentSessionMessage>> {
-    let values = read_jsonl_values(path)?;
+fn jsonl_messages(values: &[Value], agent: AgentSessionAgentId) -> Vec<AgentSessionMessage> {
     let events = agent == AgentSessionAgentId::Codex && !values.iter().any(codex::transcript);
-    Ok(values
+    values
         .iter()
         .filter_map(|value| {
             normalize_message(value, agent)
                 .or_else(|| if events { codex::event(value) } else { None })
         })
-        .collect())
+        .collect()
 }
 
 fn read_jsonl_message_page(
@@ -1884,13 +1887,6 @@ fn read_jsonl_message_page(
     let mut selected = fallback.unwrap_or(ordinary);
     selected.degraded = malformed;
     Ok(selected.finish())
-}
-
-fn jsonl_has_malformed_lines(path: &Path) -> bool {
-    let Ok(file) = File::open(path) else {
-        return true;
-    };
-    jsonl_records(file).any(|record| !matches!(record, Ok(Some(_))))
 }
 
 fn visible_role(role: &str) -> bool {
@@ -2276,15 +2272,6 @@ fn text_part(item: &Value) -> Option<&str> {
         return None;
     }
     item.as_str().or_else(|| item.get("text")?.as_str())
-}
-
-fn read_grok_messages(source: &AgentSessionSourceRef) -> Result<Vec<AgentSessionMessage>> {
-    let transcript = source.physical_path.with_file_name("chat_history.jsonl");
-    if transcript.is_file() {
-        read_jsonl_messages(&transcript, AgentSessionAgentId::Grok)
-    } else {
-        Ok(Vec::new())
-    }
 }
 
 // 只有 Kimi 使用这些专属入口；未命中时仍沿通用 message / payload 链读取。
@@ -3543,6 +3530,7 @@ pub use titles::{archive_title, session_title_line};
 fn summary_metadata(
     source: &AgentSessionSourceRef,
     messages: &[AgentSessionMessage],
+    records: &[Value],
 ) -> Result<(Option<String>, Option<String>)> {
     let first_user = || {
         messages
@@ -3553,10 +3541,12 @@ fn summary_metadata(
         AgentSessionAgentId::Grok | AgentSessionAgentId::OpenCode
             if source.kind != AgentSessionSourceKind::SqliteMember =>
         {
-            let value: Value = serde_json::from_reader(
-                File::open(&source.physical_path).map_err(CcrError::IoError)?,
-            )
-            .unwrap_or(Value::Null);
+            let file = File::open(&source.physical_path).map_err(CcrError::IoError)?;
+            let value: Value = match serde_json::from_reader(BufReader::new(SessionInput(file))) {
+                Ok(value) => value,
+                Err(error) if error.is_io() => return Err(CcrError::IoError(error.into())),
+                Err(_) => Value::Null,
+            };
             if !titles::visible(&value) {
                 return Ok((first_user(), None));
             }
@@ -3590,20 +3580,10 @@ fn summary_metadata(
             ))
         }
         _ => {
-            let values = if source
-                .physical_path
-                .extension()
-                .and_then(|value| value.to_str())
-                == Some("jsonl")
-            {
-                read_jsonl_values(&source.physical_path)?
-            } else {
-                Vec::new()
-            };
-            let (name, cwd) = titles::jsonl(&values, source.agent);
+            let (name, cwd) = titles::jsonl(records, source.agent);
             let title = name.or_else(|| {
                 if source.agent == AgentSessionAgentId::Codex {
-                    values.iter().find_map(titles::codex_request)
+                    records.iter().find_map(titles::codex_request)
                 } else {
                     first_user()
                 }

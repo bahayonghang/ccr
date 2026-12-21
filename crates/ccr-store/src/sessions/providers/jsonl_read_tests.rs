@@ -90,6 +90,68 @@ fn codex_append_after_event_probe_never_counts_a_mirror_twice() {
 }
 
 #[test]
+fn summary_fidelity_and_title_come_from_the_consumed_jsonl_stream() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry =
+        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
+    for (agent, file) in [
+        (
+            AgentSessionAgentId::Grok,
+            ".grok/sessions/demo/chat_history.jsonl",
+        ),
+        (AgentSessionAgentId::Pi, ".pi/agent/sessions/p/log.jsonl"),
+        (AgentSessionAgentId::Kimi, ".kimi/sessions/p/wire.jsonl"),
+    ] {
+        let path = tmp.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if agent == AgentSessionAgentId::Grok {
+            fs::write(path.with_file_name("summary.json"), "{}").unwrap();
+        }
+        let line = br#"{"role":"user","content":"request","timestamp":10}
+"#;
+        fs::write(&path, line).unwrap();
+        let source = registry.discover(agent).unwrap().remove(0);
+        // 微型夹具两次读取就到 EOF，之后任何复读都遇到持续 I/O 故障。
+        let mut calls = 0;
+        ON_READ.set(Some(Box::new(move || {
+            calls += 1;
+            if calls > 2 {
+                Err(io::ErrorKind::Other.into())
+            } else {
+                Ok(())
+            }
+        })));
+        let summary = registry.parse_summary(&source);
+        ON_READ.take();
+        let summary = summary.unwrap();
+        assert_eq!(summary.fidelity, AgentSessionFidelity::Full);
+        assert!(summary.counts_verified && summary.message_count == 1);
+        assert_eq!(summary.title.as_deref(), Some("request"));
+        assert_eq!(summary.updated_at.timestamp(), 10);
+
+        fs::write(&path, [line.as_slice(), b"\xff\n{\n"].concat()).unwrap();
+        let partial = registry.parse_summary(&source).unwrap();
+        assert_eq!(partial.fidelity, AgentSessionFidelity::Partial);
+        assert!(!partial.counts_verified && partial.message_count == 1);
+        for kind in [
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::Other,
+        ] {
+            let mut calls = 0;
+            ON_READ.set(Some(Box::new(move || {
+                calls += 1;
+                assert!(calls <= 2);
+                if calls == 1 { Ok(()) } else { Err(kind.into()) }
+            })));
+            let failed = registry.parse_summary(&source);
+            ON_READ.take();
+            assert!(matches!(failed, Err(CcrError::IoError(_))));
+        }
+    }
+}
+
+#[test]
 fn persistent_jsonl_read_failure_is_not_eof_or_a_recoverable_line() {
     let tmp = tempfile::tempdir().unwrap();
     let registry =

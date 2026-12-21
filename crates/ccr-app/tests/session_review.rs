@@ -29,6 +29,9 @@ mod envelope_paths;
 mod error_ownership;
 #[path = "session_review/final_projection.rs"]
 mod final_projection;
+#[cfg(windows)]
+#[path = "session_review/grok_read_retry.rs"]
+mod grok_read_retry;
 #[path = "session_review/kimi_envelopes.rs"]
 mod kimi_envelopes;
 #[path = "session_review/kimi_field_owners.rs"]
