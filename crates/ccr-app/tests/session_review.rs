@@ -9,6 +9,8 @@ use ccr_store::sessions::{AgentSessionAgentId, AgentSessionProviderRegistry};
 use serde_json::json;
 use std::{fs, path::Path};
 
+#[path = "session_review/decimal_clocks.rs"]
+mod decimal_clocks;
 #[path = "session_review/final_projection.rs"]
 mod final_projection;
 #[path = "session_review/projection_boundaries.rs"]

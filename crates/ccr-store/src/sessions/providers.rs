@@ -3124,13 +3124,29 @@ fn parse_fractional_timestamp(value: f64) -> Option<DateTime<Utc>> {
     if !value.is_finite() {
         return None;
     }
-    // 先拆整数，避免放大整个纪元时间时丢失低位；负小数和进位交给日期运算。
-    let (base, nanos_per_unit) = if value.abs() > 10_000_000_000.0 {
-        (DateTime::from_timestamp_millis(value as i64)?, 1_000_000.0)
+    if value.fract() == 0.0 {
+        return parse_unix_timestamp(value as i64);
+    }
+    let (base, digits) = if value.abs() > 10_000_000_000.0 {
+        (DateTime::from_timestamp_millis(value as i64)?, 6)
     } else {
-        (DateTime::from_timestamp(value as i64, 0)?, 1_000_000_000.0)
+        (DateTime::from_timestamp(value as i64, 0)?, 9)
     };
-    let nanos = (value.fract() * nanos_per_unit).round() as i64;
+    // JSON 和 SQLite REAL 已解码为 f64。按最短可往返十进制取小数，避免把
+    // 纪元秒 .1 的二进制尾差写成 99_999_905ns。多取一位舍入，进位交给日期运算。
+    let decimal = value.to_string();
+    let (_, fraction) = decimal.split_once('.')?;
+    let tenths = fraction
+        .bytes()
+        .chain(std::iter::repeat(b'0'))
+        .take(digits + 1)
+        .fold(0_i64, |n, digit| n * 10 + i64::from(digit - b'0'));
+    let nanos = (tenths + 5) / 10;
+    let nanos = if value.is_sign_negative() {
+        -nanos
+    } else {
+        nanos
+    };
     base.checked_add_signed(chrono::TimeDelta::nanoseconds(nanos))
         .filter(archive_clock)
 }
