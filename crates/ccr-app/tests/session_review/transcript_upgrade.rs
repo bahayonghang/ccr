@@ -1,6 +1,63 @@
 use super::*;
 
 #[test]
+fn refresh_replaces_a_cached_discarded_clock_but_keeps_removed_activity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let dir = tmp.path().join(".pi/agent/sessions/p");
+    for id in ["repair", "gone", "current"] {
+        write(
+            &dir,
+            &format!("{id}.jsonl"),
+            &format!(
+                "{}\n{}\n{}",
+                json!({"role":"user","content":id,"timestamp":10}),
+                r#"{"message":{"role":"tool","output":"actual"},"payload":{"type":"input_image","timestamp":900}}"#,
+                r#"{"type":"system","message":{"role":"tool","type":"tool_result","output":"actual","timestamp":20}}"#,
+            ),
+        );
+    }
+    let scan = || {
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+    };
+    let list = || list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(scan().upserted, 3);
+    let before = list();
+    let original = before
+        .iter()
+        .find(|r| r.title.as_deref() == Some("repair"))
+        .unwrap();
+    pool.get().unwrap().execute_batch(
+        "UPDATE usage_session_archive SET source_stat_hash=file_hash || ':activity-v2:tool-results-v1:transcript-v13:display-v1',
+         message_count=2,tool_use_count=1,updated_at='1970-01-01T00:15:00Z' WHERE title!='current';
+         UPDATE usage_session_archive SET source_state='missing',raw_deleted_at=NULL WHERE title='gone';"
+    ).unwrap();
+    fs::remove_file(dir.join("gone.jsonl")).unwrap();
+    let refresh = scan();
+    let rows = list();
+    let repaired = rows
+        .iter()
+        .find(|r| r.archive_id == original.archive_id)
+        .unwrap();
+    assert_eq!(
+        (
+            refresh.upserted,
+            refresh.unchanged,
+            repaired.indexed_counts(),
+            repaired.updated_at.timestamp()
+        ),
+        (1, 1, Some((3, 2)), 20)
+    );
+    assert!(rows.iter().any(|r| r.title.as_deref() == Some("gone")
+        && r.activity_known
+        && r.updated_at.timestamp() == 900));
+    let warm = scan();
+    assert_eq!((warm.unchanged, warm.parsed, warm.fingerprinted), (2, 0, 0));
+}
+
+#[test]
 fn matching_v12_fingerprint_cannot_freeze_child_clock_or_missing_empty_result() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
