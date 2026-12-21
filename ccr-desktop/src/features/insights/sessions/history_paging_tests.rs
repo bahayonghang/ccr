@@ -1,9 +1,12 @@
 use super::*;
+use crate::runtime::insights::RefreshStatus;
 use ccr_app::sessions::refresh::refresh_archive_with_registry;
 use ccr_db::database::{create_pool, migrations::run_all_migrations};
 use ccr_store::sessions::AgentSessionProviderRegistry;
 use std::fs;
 use std::path::Path;
+
+const PAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn write(home: &Path, relative: &str, data: &str) {
     let path = home.join(relative);
@@ -38,10 +41,8 @@ async fn wait_for_page(
     handle: AnyWindowHandle,
     view: &Entity<InsightsView>,
 ) {
-    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
-        !view.read(cx).loading
-    })
-    .await;
+    cx.wait_for(handle, PAGE_TIMEOUT, |_, cx| !view.read(cx).loading)
+        .await;
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let first = &items(view.read(cx))[0];
@@ -172,6 +173,22 @@ async fn pending_search_never_applies_an_older_cursor_to_the_new_filter(cx: &mut
     owner.shutdown();
 }
 
+fn assert_committed_page(view: &InsightsView, round: u64, unchanged: u64, changed: u64) {
+    let index = view.requests.index_snapshot();
+    assert_eq!(index.attempt, round);
+    assert_eq!(index.committed, round);
+    assert_eq!(view.list_revision, round);
+    let RefreshStatus::Finished(id, report) = index.status else {
+        panic!("expected a completed index run");
+    };
+    assert_eq!(id, round);
+    assert_eq!(report.total.errors, 0);
+    assert_eq!(report.total.discovered, unchanged + changed);
+    assert_eq!(report.total.unchanged, unchanged);
+    assert_eq!(report.total.parsed, changed);
+    assert_eq!(report.total.upserted, changed);
+}
+
 #[gpui_kit::test]
 async fn explicit_refresh_shows_resumed_history_then_pages_and_restarts_filtered_lists(
     cx: &mut TestAppContext,
@@ -189,9 +206,25 @@ async fn explicit_refresh_shows_resumed_history_then_pages_and_restarts_filtered
         r#"{"type":"response_item","timestamp":"2026-11-04T00:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fixture"}]}}"#,
     );
     let (handle, view) = open_indexed(cx, &owner, root.path());
+    // 固定缓存先到的交错。首屏可见不等于自动索引已提交，两段等待共用原超时。
+    let lock = rusqlite::Connection::open(root.path().join("archive.db")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    let started = std::time::Instant::now();
     wait_for_page(cx, handle, &view).await;
+    assert!(view.read_with(cx, |this, _| matches!(
+        this.requests.refresh_status(),
+        RefreshStatus::Running(1)
+    )));
+    drop(lock);
+    let remaining = PAGE_TIMEOUT.saturating_sub(started.elapsed());
+    cx.wait_for(handle, remaining, |_, cx| {
+        let this = view.read(cx);
+        !this.loading && this.list_revision == 1
+    })
+    .await;
     let resumed = view.read_with(cx, |this, _| {
+        assert_committed_page(this, 1, 2, 0);
         let rows = items(this);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].updated_at.to_rfc3339(), "2026-11-05T00:00:00+00:00");
@@ -220,17 +253,23 @@ async fn explicit_refresh_shows_resumed_history_then_pages_and_restarts_filtered
         r#"{"type":"user","timestamp":"2026-12-15T00:00:00Z","message":{"role":"user","content":"fixture"}}"#,
     );
     cx.update_window(handle, |_, window, cx| {
-        window.click("insights-index-refresh", cx)
+        window.render_frame(cx);
+        assert_committed_page(view.read(cx), 1, 2, 0);
+        assert_eq!(window.find("session-status").label(), Some("No changes"));
+        window.click("insights-index-refresh", cx);
+        assert_eq!(view.read(cx).requests.index_snapshot().attempt, 2);
     })
     .unwrap();
     cx.wait_for(handle, Duration::from_secs(20), |_, cx| {
         let this = view.read(cx);
-        !this.loading && this.row_count() == 100
+        !this.loading && this.list_revision == 2 && this.row_count() == 100
     })
     .await;
     wait_for_page(cx, handle, &view).await;
     let first_page = cx
         .update_window(handle, |_, window, cx| {
+            assert_committed_page(view.read(cx), 2, 1, 199);
+            assert_eq!(window.find("session-status").label(), Some("Index updated"));
             let rows = items(view.read(cx));
             assert_eq!(rows[0].archive_id, resumed);
             assert_eq!(rows[0].updated_at.to_rfc3339(), "2027-01-03T00:00:00+00:00");
