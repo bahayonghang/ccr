@@ -67,19 +67,24 @@ fn invalidated_only_listing_is_a_discovery_failure_not_empty() {
     );
 }
 
-fn wal_commit_drops_members(hook: &'static ScanHook) {
-    let tmp = tempfile::tempdir().unwrap();
-    let archive = pool(tmp.path());
-    let registry =
-        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
-    let dir = tmp.path().join(".local/share/opencode");
-    fs::create_dir_all(&dir).unwrap();
+fn wal_writer(dir: &Path) -> std::rc::Rc<rusqlite::Connection> {
+    fs::create_dir_all(dir).unwrap();
     let writer = std::rc::Rc::new(rusqlite::Connection::open(dir.join("opencode.db")).unwrap());
     writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
         CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
         CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER);
         CREATE TABLE part(id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT, time_created INTEGER);
         INSERT INTO session VALUES('first','first','',1,2),('restored','restored','',1,2);").unwrap();
+    writer
+}
+
+fn wal_commit_drops_members(hook: &'static ScanHook) {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = pool(tmp.path());
+    let registry =
+        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
+    let dir = tmp.path().join(".local/share/opencode");
+    let writer = wal_writer(&dir);
     let refresh = || scan(&archive, &registry).unwrap();
     assert_eq!(refresh().total.upserted, 2);
     writer
@@ -117,6 +122,43 @@ fn wal_commit_drops_members(hook: &'static ScanHook) {
             .all(|r| r.source_state == UsageSourceState::Live)
     );
     assert_eq!(refresh().total.fingerprinted, 0);
+}
+
+#[test]
+fn late_sqlite_removal_cannot_replace_a_newer_listing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = pool(tmp.path());
+    let registry =
+        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
+    let writer = wal_writer(&tmp.path().join(".local/share/opencode"));
+    assert_eq!(scan(&archive, &registry).unwrap().total.upserted, 2);
+    writer
+        .execute_batch("DELETE FROM session WHERE id='restored'")
+        .unwrap();
+    let db = writer.clone();
+    let peer = archive.clone();
+    let newer = registry.clone();
+    PAUSE.set(Some(Box::new(move || {
+        db.execute_batch("INSERT INTO session VALUES('restored','returned','',1,3)")
+            .unwrap();
+        assert_eq!(scan(&peer, &newer).unwrap().total.upserted, 2);
+    })));
+    assert_eq!(
+        scan(&archive, &registry).unwrap_err(),
+        "agent_session_stale_scan"
+    );
+    let rows = list_sessions(&archive, Default::default()).unwrap().items;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.source_state == UsageSourceState::Live)
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.title.as_deref() == Some("returned"))
+    );
+    let stable = scan(&archive, &registry).unwrap().total;
+    assert_eq!((stable.unchanged, stable.fingerprinted), (2, 0));
 }
 
 #[test]

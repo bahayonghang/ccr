@@ -142,7 +142,7 @@ fn reusable_summary(row: &AgentSessionArchiveSource) -> bool {
 }
 
 // 成员身份和容器状态的第三项语义不同，不能混用。
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct MemberKey(String, String, String);
 
 impl From<&AgentSessionSourceRef> for MemberKey {
@@ -168,12 +168,26 @@ impl From<&AgentSessionSourceRef> for ContainerKey {
     }
 }
 
-// 独立指纹域：没有归档成员不代表上次成功枚举为空。
-fn empty_fingerprint(hash: &str) -> String {
+// 把成功枚举的成员集合绑定到同一主库和 WAL 版本。空表沿用原来的独立指纹域。
+fn sqlite_listing_fingerprint<'a>(hash: &str, ids: impl IntoIterator<Item = &'a str>) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
+    let mut ids = ids.into_iter().collect::<Vec<_>>();
+    ids.sort_unstable();
+    let mut digest = Sha256::new();
+    if ids.is_empty() {
+        digest.update(b"empty-sqlite:");
+    } else {
+        digest.update(b"members-sqlite:");
+    }
+    digest.update(hash);
+    for id in ids {
+        // 合法成员 ID 不含 NUL。
+        digest.update([0]);
+        digest.update(id);
+    }
     let mut out = String::with_capacity(64);
-    for byte in Sha256::digest(format!("empty-sqlite:{hash}")) {
+    for byte in digest.finalize() {
         let _ = write!(out, "{byte:02x}");
     }
     out
@@ -244,6 +258,10 @@ struct Baseline {
 }
 
 impl Baseline {
+    fn current(&self, row: &AgentSessionArchiveSource) -> bool {
+        reusable_summary(row) && !self.legacy_titles.contains_key(&row.archive_id)
+    }
+
     fn read(conn: &rusqlite::Connection) -> Result<Self, String> {
         let source_states = usage_repo::get_agent_session_source_states(conn)
             .map_err(|_| "agent_session_state_lookup_failed".to_owned())?;
@@ -338,9 +356,7 @@ pub(super) fn refresh_in_scope(
         .archive_map
         .values()
         // 标题修复只撤销跳过资格，不过滤并发校验所需的原始状态。
-        .filter(|row| {
-            !reusable_summary(row) || baseline.legacy_titles.contains_key(&row.archive_id)
-        })
+        .filter(|row| !baseline.current(row))
         .map(|row| (row.platform.clone(), row.file_path.clone()))
         .collect::<HashSet<_>>();
     let mut report = RefreshReport {
@@ -404,6 +420,52 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
+    fn cached_sqlite_members(
+        &self,
+        container: &AgentSessionSourceRef,
+        hash: &str,
+    ) -> Option<Vec<MemberKey>> {
+        let key = ContainerKey::from(container);
+        let state = self.baseline.state_map.get(&key)?;
+        if state.last_error_code.is_some() || state.last_success_at.is_none() {
+            return None;
+        }
+        let mut live = self.baseline.archive_map.iter().filter(|(_, row)| {
+            row.platform == key.0
+                && row.file_path == key.1
+                && row.source_state == UsageSourceState::Live
+        });
+        if state.source_stat_hash == sqlite_listing_fingerprint(hash, []) {
+            return live.next().is_none().then(Vec::new);
+        }
+        let mut members = Vec::new();
+        for (id, row) in live {
+            if row.source_variant == container.variant
+                && row.source_kind == key.2
+                && scan_covers_source(&AgentSessionSourceRef {
+                    member_id: Some(row.source_member_id.clone()),
+                    ..container.clone()
+                })
+            {
+                if !self.baseline.current(row) {
+                    return None;
+                }
+                members.push(id.clone());
+            }
+        }
+        if members.is_empty() {
+            return None;
+        }
+        // 旧指纹只能沿用全员现存的快路径。否则必须有本版本完整枚举的正向证据。
+        let verified = if state.source_stat_hash == hash {
+            !self.stale_containers.contains(&(key.0, key.1))
+        } else {
+            state.source_stat_hash
+                == sqlite_listing_fingerprint(hash, members.iter().map(|id| id.2.as_str()))
+        };
+        verified.then_some(members)
+    }
+
     fn discover(
         &mut self,
         agent: AgentSessionAgentId,
@@ -412,67 +474,17 @@ impl Scan<'_> {
         issues: &mut BTreeSet<RefreshIssue>,
     ) -> Vec<AgentSessionSourceRef> {
         let mut skipped_containers = HashSet::<PathBuf>::new();
-        let mut skipped_members = Vec::<(String, String)>::new();
+        let mut skipped_members = Vec::new();
         for container in registry.shared_sqlite_containers(agent) {
-            let path = container.physical_path.to_string_lossy().to_string();
-            let state_key = ContainerKey::from(&container);
             let Ok(container_hash) = registry.container_fingerprint(&container) else {
                 continue;
             };
+            if let Some(members) = self.cached_sqlite_members(&container, &container_hash) {
+                skipped_members.extend(members);
+                skipped_containers.insert(container.physical_path.clone());
+            }
             self.sqlite_versions
-                .insert(container.physical_path.clone(), container_hash.clone());
-            if self
-                .baseline
-                .state_map
-                .get(&state_key)
-                .is_some_and(|state| {
-                    state.last_error_code.is_none()
-                        && state.last_success_at.is_some()
-                        && state.source_stat_hash == empty_fingerprint(&container_hash)
-                })
-                && !self.baseline.archive_map.values().any(|row| {
-                    row.platform == agent.as_str()
-                        && row.file_path == path
-                        && row.source_state == UsageSourceState::Live
-                })
-            {
-                skipped_containers.insert(container.physical_path);
-                continue;
-            }
-            if self
-                .stale_containers
-                .contains(&(agent.as_str().to_string(), path.clone()))
-                || !self
-                    .baseline
-                    .state_map
-                    .get(&state_key)
-                    .is_some_and(|state| {
-                        state.source_stat_hash == container_hash && state.last_error_code.is_none()
-                    })
-            {
-                continue;
-            }
-            let archived_members = self
-                .baseline
-                .archive_map
-                .values()
-                .filter(|row| {
-                    row.platform == agent.as_str()
-                        && row.file_path == path
-                        && row.source_variant == container.variant
-                        && row.source_kind == container.kind.as_str()
-                        && scan_covers_source(&AgentSessionSourceRef {
-                            member_id: Some(row.source_member_id.clone()),
-                            ..container.clone()
-                        })
-                })
-                .map(|row| (row.file_path.clone(), row.source_member_id.clone()))
-                .collect::<Vec<_>>();
-            if archived_members.is_empty() {
-                continue;
-            }
-            skipped_members.extend(archived_members);
-            skipped_containers.insert(container.physical_path);
+                .insert(container.physical_path, container_hash);
         }
         let mut sources = Vec::new();
         for (variant, root, result, gaps) in
@@ -508,7 +520,10 @@ impl Scan<'_> {
                 if result.as_ref().is_ok_and(Vec::is_empty) {
                     for db in current {
                         if !skipped_containers.contains(&db.physical_path) {
-                            let hash = empty_fingerprint(&self.sqlite_versions[&db.physical_path]);
+                            let hash = sqlite_listing_fingerprint(
+                                &self.sqlite_versions[&db.physical_path],
+                                [],
+                            );
                             self.states.push(container_state(&db, hash, false));
                         }
                     }
@@ -529,11 +544,7 @@ impl Scan<'_> {
         }
         counters.discovered = (sources.len() + skipped_members.len()) as u64;
         counters.unchanged = skipped_members.len() as u64;
-        self.coverage.seen.extend(
-            skipped_members
-                .into_iter()
-                .map(|(path, member)| MemberKey(agent.as_str().into(), path, member)),
-        );
+        self.coverage.seen.extend(skipped_members);
         sources
     }
 
@@ -581,7 +592,8 @@ impl Scan<'_> {
                 continue;
             };
             let state_key = ContainerKey::from(first);
-            if named.is_ok()
+            if kind != AgentSessionSourceKind::SqliteMember
+                && named.is_ok()
                 && !self.stale_containers.contains(&(
                     agent.as_str().to_string(),
                     path.to_string_lossy().to_string(),
@@ -637,7 +649,17 @@ impl Scan<'_> {
             if !group_error {
                 self.record_verified_codex(first, self.entries.get(entries), &mut verified_codex);
             }
-            let mut state = container_state(first, container_hash, group_error || pending);
+            let hash = if kind == AgentSessionSourceKind::SqliteMember && !group_error {
+                sqlite_listing_fingerprint(
+                    &container_hash,
+                    members
+                        .iter()
+                        .filter_map(|source| source.member_id.as_deref()),
+                )
+            } else {
+                container_hash
+            };
+            let mut state = container_state(first, hash, group_error || pending);
             if pending && !group_error {
                 state.last_error_code = Some("codex_name_pending".into());
             }
