@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn oversized_codex_name_line_neither_hides_neighbors_nor_parses_its_tail() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    for id in ["before", "after", "pending"] {
+        let meta = json!({"type":"session_meta","payload":{"id":id}});
+        write(
+            tmp.path(),
+            &format!(".codex/sessions/{id}.jsonl"),
+            &format!("{meta}\n{{\"role\":\"user\",\"content\":\"task\"}}"),
+        );
+    }
+    let name = |id, title| json!({"id":id,"thread_name":title}).to_string();
+    let scan = || {
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+    };
+    let index = ".codex/session_index.jsonl";
+    write(tmp.path(), index, &name("pending", "old"));
+    assert_eq!(scan().upserted, 3);
+    let oversized = "x".repeat(1024 * 1024);
+    write(
+        tmp.path(),
+        index,
+        &format!(
+            "{}\n{oversized} {}\n{}\n{oversized}",
+            name("before", "first"),
+            name("pending", "forged"),
+            name("after", "last")
+        ),
+    );
+    // 缺少可信命名的成员仍报告一次待重试。
+    assert_eq!(scan().errors, 1);
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    for (id, title) in [("before", "first"), ("after", "last"), ("pending", "old")] {
+        let row = rows.iter().find(|row| row.session_id == id).unwrap();
+        assert!(row.title.as_deref() == Some(title), "{id}");
+    }
+    assert_eq!(scan().parsed, 0);
+    write(tmp.path(), index, &name("pending", "repaired"));
+    assert_eq!(scan().errors, 0);
+    assert!(
+        list_sessions(&pool, Default::default())
+            .unwrap()
+            .items
+            .iter()
+            .any(|row| row.session_id == "pending" && row.title.as_deref() == Some("repaired"))
+    );
+}
+
+#[test]
 fn v8_reprojects_only_stale_live_members_once_and_keeps_known_removal_activity() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());

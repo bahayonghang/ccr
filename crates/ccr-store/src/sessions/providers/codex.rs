@@ -40,6 +40,7 @@ impl Names {
         if !owned::checked(&self.home, &index, false)? {
             return Err(owned::invalid());
         }
+        const MAX_LINE_BYTES: usize = 1024 * 1024;
         let mut by_id = NameIndex::default();
         let mut reader = BufReader::new(File::open(index).map_err(CcrError::IoError)?);
         let mut line = Vec::new();
@@ -47,15 +48,18 @@ impl Names {
             line.clear();
             if reader
                 .by_ref()
-                .take(1024 * 1024)
+                .take((MAX_LINE_BYTES + 1) as u64)
                 .read_until(b'\n', &mut line)
                 .map_err(CcrError::IoError)?
                 == 0
             {
                 break;
             }
-            if line.len() == 1024 * 1024 {
-                return Err(owned::invalid());
+            if line.len() > MAX_LINE_BYTES && !line.ends_with(b"\n") {
+                // 不缓存超长行的余段，也不能把余段误当成下一条命名。
+                reader.skip_until(b'\n').map_err(CcrError::IoError)?;
+                by_id.incomplete = true;
+                continue;
             }
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
