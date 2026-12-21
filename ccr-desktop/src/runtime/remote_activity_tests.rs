@@ -8,6 +8,8 @@ use ccr_app::{
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+#[path = "insights/remote_empty_tests.rs"]
+mod remote_empty;
 #[path = "remote_index_tests.rs"]
 mod remote_index;
 

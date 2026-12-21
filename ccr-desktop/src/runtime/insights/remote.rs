@@ -311,7 +311,9 @@ impl InsightsRequests {
                     page,
                     statuses: index::provider_readings(&snapshot.registry, Some(&snapshot.report)),
                     archive_present: true,
-                    indexed: true,
+                    // 每次捕获都用独立空库。只看本快照的完整扫描或实际写入，不用筛选后的页长。
+                    indexed: snapshot.report.total.errors == 0
+                        || snapshot.report.total.upserted > 0,
                 })
             }
             InsightsQuery::Detail { archive_id, before } => {
