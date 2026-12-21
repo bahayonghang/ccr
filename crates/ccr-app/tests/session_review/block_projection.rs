@@ -2,6 +2,175 @@ use super::*;
 
 const PI: &str = ".pi/agent/sessions/p/events.jsonl";
 
+const KIMI: &str = ".kimi/sessions/p/wire.jsonl";
+
+#[test]
+fn one_return_can_inherit_a_name_through_an_intermediate_tool_role() {
+    let messages = result_selection::transcript(
+        KIMI,
+        r#"{"message":{"type":"ToolResult","name":"read","output":[{"role":"tool","content":{"type":"tool_result","text":"actual"}}]}}
+{"message":{"type":"ToolResult","name":"read","output":[{"role":"tool","content":{"type":"tool_result","text":"actual","name":"run","is_error":true}}]}}
+{"message":{"type":"ToolResult","name":"read","output":[{"role":"tool","content":[{"type":"tool_result","text":"actual"},{"type":"tool_result","is_error":true}]}]}}
+{"message":{"type":"ToolResult","name":"read","output":[{"role":"tool","content":"actual"},{"role":"tool","is_error":true}]}}
+{"message":{"type":"ToolResult","name":"read","output":[{"type":"tool","state":{"output":[{"type":"tool_result","text":"actual"}]}}]}}"#,
+    ).page.messages;
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| (m.tool_name.as_deref(), m.tool_error))
+            .collect::<Vec<_>>(),
+        [
+            (Some("read"), None),
+            (Some("run"), Some(true)),
+            (None, Some(true)),
+            (None, Some(true)),
+            (Some("read"), None)
+        ]
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|m| m.role == "tool" && m.content == "actual")
+    );
+}
+
+#[test]
+fn speaker_flags_in_tool_state_cannot_establish_an_error() {
+    let detail = result_selection::transcript(
+        PI,
+        r#"{"role":"assistant","content":["answer",{"type":"tool","state":{"type":"message","role":"assistant","is_error":true}}]}
+{"type":"tool","state":{"role":"observer","isError":true}}
+{"type":"tool","state":{"type":"message","is_error":true}}"#,
+    );
+    let messages = detail.page.messages;
+    assert_eq!((messages.len(), detail.page_tool_messages), (2, 1));
+    assert!(messages[0].role == "assistant" && messages[0].content == "answer");
+    assert!(!messages[0].is_tool_related() && messages[0].tool_error.is_none());
+    assert!(messages[1].role == "tool" && messages[1].content.is_empty());
+    assert_eq!(messages[1].tool_error, Some(true));
+}
+
+#[test]
+fn a_speaker_inside_a_result_can_carry_but_not_supply_a_return() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let speaker = json!({"role":"assistant","name":"Alice","timestamp":900,"is_error":true,
+        "content":["answer", {"type":"tool_result","text":"actual"}]});
+    let records = |kimi: bool| {
+        let wrap = |child| {
+            if kimi {
+                json!({"message":{"type":"ToolResult","payload":child}})
+            } else {
+                json!({"role":"tool","message":child})
+            }
+        };
+        [
+            wrap(speaker.clone()),
+            wrap(json!({"role":"assistant","is_error":true,"content":"answer"})),
+            wrap(
+                json!({"role":"observer","time":{"created":901},"name":"Bob","content":[
+                    {"type":"thinking","text":"hidden"},
+                    {"type":"tool_result","name":"read","is_error":true}
+                ]}),
+            ),
+            wrap(json!({"output":[speaker]})),
+            json!({"role":"user","timestamp":10,"content":"request"}),
+        ]
+        .map(|v| v.to_string())
+        .join("\n")
+    };
+    write(tmp.path(), PI, &records(false));
+    write(tmp.path(), KIMI, &records(true));
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(
+            (row.indexed_counts(), row.updated_at.timestamp()),
+            (Some((4, 3)), 10)
+        );
+        let detail =
+            get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+        let messages = detail.page.messages;
+        assert_eq!(messages.len(), 4);
+        assert!(
+            messages[..3]
+                .iter()
+                .all(|m| m.role == "tool" && m.timestamp.is_none())
+        );
+        assert!(
+            messages[2].content == "actual"
+                && messages[2].tool_name.is_none()
+                && messages[2].tool_error.is_none()
+        );
+        assert!(messages[0].content == "actual" && messages[1].content.is_empty());
+        assert_eq!(
+            (messages[0].tool_name.as_deref(), messages[0].tool_error),
+            (None, None)
+        );
+        assert_eq!(
+            (messages[1].tool_name.as_deref(), messages[1].tool_error),
+            (Some("read"), Some(true))
+        );
+    }
+}
+
+#[test]
+fn opencode_text_parts_share_one_named_return_but_independent_results_do_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let db = round_three::both_opencode(tmp.path(), "tool", r#"{"type":"text","text":"first"}"#);
+    let storage = tmp.path().join(".local/share/opencode/storage");
+    let header = r#"{"role":"tool","toolName":"read"}"#;
+    write(&storage, "message/s/m.json", header);
+    write(&storage, "message/s/n.json", header);
+    db.execute("UPDATE message SET data=?1", [header]).unwrap();
+    db.execute("INSERT INTO message VALUES('n','s',?1,2)", [header])
+        .unwrap();
+    for (message, id, part) in [
+        ("m", "q", r#"{"type":"text","text":"second"}"#),
+        (
+            "m",
+            "r",
+            r#"{"type":"thinking","text":"hidden","is_error":true}"#,
+        ),
+        ("n", "s", r#"{"type":"tool_result","text":"first"}"#),
+        (
+            "n",
+            "t",
+            r#"{"type":"tool_result","text":"second","is_error":true}"#,
+        ),
+    ] {
+        write(&storage, &format!("part/{message}/{id}.json"), part);
+        db.execute(
+            "INSERT INTO part VALUES(?1,'s',?2,?3,2)",
+            [id, message, part],
+        )
+        .unwrap();
+    }
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.indexed_counts(), Some((2, 2)));
+        let detail =
+            get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+        let messages = detail.page.messages;
+        assert!(
+            messages
+                .iter()
+                .all(|m| m.role == "tool" && m.content == "first\nsecond")
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| (m.tool_name.as_deref(), m.tool_error))
+                .collect::<Vec<_>>(),
+            [(Some("read"), None), (None, Some(true))]
+        );
+    }
+}
+
 #[test]
 fn unreadable_opencode_headers_preserve_verified_speech_without_authorship() {
     let tmp = tempfile::tempdir().unwrap();
