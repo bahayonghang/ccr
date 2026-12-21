@@ -21,12 +21,12 @@ mod decimal_clocks;
 mod final_projection;
 #[path = "session_review/local_metadata.rs"]
 mod local_metadata;
-#[path = "session_review/provider_clocks.rs"]
-mod provider_clocks;
 #[path = "session_review/projection_backfill.rs"]
 mod projection_backfill;
 #[path = "session_review/projection_boundaries.rs"]
 mod projection_boundaries;
+#[path = "session_review/provider_clocks.rs"]
+mod provider_clocks;
 #[path = "session_review/recheck.rs"]
 mod recheck;
 #[path = "session_review/result_identity.rs"]
@@ -45,6 +45,8 @@ mod round_six;
 mod round_six_followup;
 #[path = "session_review/round_three.rs"]
 mod round_three;
+#[path = "session_review/transcript_upgrade.rs"]
+mod transcript_upgrade;
 
 fn isolated(root: &Path) -> (DbPool, AgentSessionProviderRegistry) {
     let pool = create_pool(&root.join("archive.db"), None).unwrap();
