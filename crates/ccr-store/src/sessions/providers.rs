@@ -2544,8 +2544,11 @@ impl MessageParts {
             self.error = self.error.max(error_flag(header));
         }
         let has_result = self.has_result || self.error == Some(true);
-        if role != "tool" && self.text.trim().is_empty() && has_result {
-            self.text.clear();
+        if role != "tool" && has_result && self.text.trim().is_empty() {
+            // 空白块随真实输出按原序展开，但不能单独给无正文的结果造出输出。
+            if self.output.len() <= 1 {
+                self.text.clear();
+            }
             role = "tool".into();
         }
         let ranges = self.interleave();

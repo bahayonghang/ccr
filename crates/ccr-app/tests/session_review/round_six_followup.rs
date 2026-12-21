@@ -347,6 +347,32 @@ fn leading_and_trailing_empty_blocks_keep_line_and_output_boundaries() {
 }
 
 #[test]
+fn result_only_messages_keep_surrounding_blank_blocks_without_inventing_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        ".pi/agent/sessions/p/events.jsonl",
+        r#"{"role":"user","content":[{"type":"tool_result","text":"x"},""]}
+{"role":"assistant","content":["",{"type":"tool_call","name":"other","text":"hidden"},{"type":"tool_result","name":"read","text":"  "},{"type":"reasoning","text":"hidden"},{"text":"\t"},""]}
+{"role":"user","content":[" ",{"type":"tool_result","is_error":true},""]}
+{"role":"user","content":"task"}"#,
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    let detail = get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+    assert!(row.title.as_deref() == Some("task"));
+    assert_eq!(row.indexed_counts(), Some((4, 3)));
+    assert_eq!(detail.page_tool_messages, 3);
+    let messages = &detail.page.messages;
+    assert!(messages[..3].iter().all(|m| m.role == "tool"));
+    assert!(messages[0].content == "x\n");
+    assert!(messages[1].content == "\n  \n\t\n");
+    assert_eq!(messages[1].tool_name.as_deref(), Some("read"));
+    assert!(messages[2].content.is_empty() && messages[2].tool_error == Some(true));
+}
+
+#[test]
 fn nested_text_blocks_keep_blank_lines_and_stop_at_private_or_call_roles() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
