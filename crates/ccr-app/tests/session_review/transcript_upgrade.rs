@@ -1,6 +1,64 @@
 use super::*;
 
 #[test]
+fn matching_v12_fingerprint_cannot_freeze_child_clock_or_missing_empty_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    for id in ["live", "gone", "current"] {
+        write(
+            tmp.path(),
+            &format!(".kimi/sessions/{id}/wire.jsonl"),
+            &format!(
+                "{}\n{}\n{}",
+                json!({"type":"turn.prompt","timestamp":50,"input":id}),
+                r#"{"type":"context.append_loop_event","event":{"type":"tool.result","time":{"created":100},"result":{"timestamp":900,"output":"actual"}}}"#,
+                r#"{"message":{"type":"ToolResult","payload":{"timestamp":200,"output":[]}}}"#,
+            ),
+        );
+    }
+    let scan = || {
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+    };
+    let list = || list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(scan().upserted, 3);
+    let live = list()
+        .into_iter()
+        .find(|row| row.title.as_deref() == Some("live"))
+        .unwrap();
+    // 保持原件、容器及成员指纹不变，只还原旧读法实际产生的摘要。
+    pool.get().unwrap().execute_batch(
+        "UPDATE usage_session_archive SET source_stat_hash=file_hash || ':activity-v2:tool-results-v1:transcript-v12:display-v1',
+          message_count=2,tool_use_count=1,updated_at='1970-01-01T00:15:00Z' WHERE title!='current';
+         UPDATE usage_session_archive SET source_state='missing',raw_deleted_at=NULL WHERE title='gone';"
+    ).unwrap();
+    fs::remove_file(tmp.path().join(".kimi/sessions/gone/wire.jsonl")).unwrap();
+    let refresh = scan();
+    let rows = list();
+    let repaired = rows
+        .iter()
+        .find(|row| row.archive_id == live.archive_id)
+        .unwrap();
+    let detail = get_detail_with_registry(&pool, &registry, &live.archive_id, None, None).unwrap();
+    assert_eq!(detail.total_messages, Some(3));
+    assert_eq!(
+        (
+            refresh.upserted,
+            refresh.unchanged,
+            repaired.updated_at.timestamp(),
+            repaired.indexed_counts()
+        ),
+        (1, 1, 200, Some((3, 2)))
+    );
+    assert!(rows.iter().any(|row| row.title.as_deref() == Some("gone")
+        && row.activity_known
+        && row.updated_at.timestamp() == 900));
+    let warm = scan();
+    assert_eq!((warm.unchanged, warm.parsed, warm.fingerprinted), (2, 0, 0));
+}
+
+#[test]
 fn v11_repairs_only_live_kimi_projections_and_preserves_failed_history() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
