@@ -70,6 +70,8 @@ mod recheck;
 mod recursive_speech;
 #[path = "session_review/result_admission.rs"]
 mod result_admission;
+#[path = "session_review/result_evidence.rs"]
+mod result_evidence;
 #[path = "session_review/result_identity.rs"]
 mod result_identity;
 #[path = "session_review/result_provenance.rs"]
@@ -88,10 +90,10 @@ mod round_six;
 mod round_six_followup;
 #[path = "session_review/round_three.rs"]
 mod round_three;
-#[path = "session_review/selected_visibility.rs"]
-mod selected_visibility;
 #[path = "session_review/selected_speech.rs"]
 mod selected_speech;
+#[path = "session_review/selected_visibility.rs"]
+mod selected_visibility;
 #[path = "session_review/speaker_boundaries.rs"]
 mod speaker_boundaries;
 #[path = "session_review/trajectory_semantics.rs"]

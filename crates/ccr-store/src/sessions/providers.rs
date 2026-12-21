@@ -2476,8 +2476,7 @@ impl KimiBranch {
             } else {
                 owner
             };
-            self.body.result.inherit(inherited);
-            self.body.result.record_error(owner, error);
+            self.body.result.finish_wrapper(inherited, error);
         }
     }
 
@@ -2604,7 +2603,7 @@ impl OutputEvidence {
 }
 
 // 未选中字段只保留报错归属，等选中正文补齐信封名后再比较。
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 enum Owner {
     #[default]
     Absent,
@@ -2647,14 +2646,17 @@ impl ResultFacts {
         }
     }
 
-    fn record_error(&mut self, owner: Option<&str>, error: Option<bool>) {
-        // 匿名包装重复报告本支唯一结果的错误，不等于又出现一个匿名结果。
-        let repeated = owner.is_none()
-            && matches!(self.owner, Owner::Single(_))
-            && self.error_owner == self.owner;
-        if error == Some(true) && !repeated {
-            self.error_owner
-                .merge(Owner::Single(owner.map(str::to_owned)));
+    fn finish_wrapper(&mut self, name: Option<&str>, error: Option<bool>) {
+        self.inherit(name);
+        if error == Some(true) {
+            // 匿名包装首次或重复报错都归于本支已核实的结果；多结果不能靠共用包装消歧。
+            let owner = match (&self.owner, name) {
+                (Owner::Single(_), Some(name)) => Owner::Single(Some(name.to_owned())),
+                _ => self.owner.clone(),
+            };
+            if self.error_owner != owner {
+                self.error_owner.merge(owner);
+            }
         }
         self.error = self.error.max(error);
     }
@@ -2911,8 +2913,7 @@ impl MessageParts {
         };
         if supplied || self.result.present() {
             let name = tool_block_name(part);
-            self.result.inherit(name.as_deref());
-            self.result.record_error(name.as_deref(), error);
+            self.result.finish_wrapper(name.as_deref(), error);
         } else if tool && kind.accepts_call() && self.call_name.is_none() {
             self.call_name = tool_block_name(part);
         }
@@ -2979,6 +2980,7 @@ impl MessageParts {
     fn visit_outputs<'a>(&mut self, fields: impl IntoIterator<Item = &'a Value>) -> OutputEvidence {
         // 正文只选首个非空字段；其余字段中显式结果的布尔错误仍有效。
         let before = self.output.len();
+        let was_clipped = self.clipped;
         let outer = std::mem::take(&mut self.evidence);
         let mut evidence = OutputEvidence::Missing;
         let mut parent = std::mem::take(&mut self.result);
@@ -3000,7 +3002,10 @@ impl MessageParts {
                 if field == OutputEvidence::Body {
                     selected.discard_output();
                 } else {
+                    // 整个字段没有输出时，试写的块尾分隔符及其截断标记都不生效。
+                    // 真正输出数组中的空行仍属于 Body，保留其分隔符和裁剪状态。
                     self.output.truncate(before);
+                    self.clipped = was_clipped;
                 }
             }
             selected.merge(std::mem::take(&mut self.result));
