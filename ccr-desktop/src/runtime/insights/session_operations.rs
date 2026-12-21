@@ -8,7 +8,9 @@ use ccr_store::sessions::{
 };
 use tokio::sync::watch;
 mod delivery;
+mod preview;
 pub use delivery::{PreparedRestore, TrashItem};
+pub use preview::Preview;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -85,6 +87,8 @@ impl OperationUpdates {
 pub struct Owner {
     #[cfg(test)]
     after_prepare: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    before_delivery: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     state: Mutex<State>,
     updates: watch::Sender<Arc<State>>,
 }
@@ -93,6 +97,8 @@ impl Default for Owner {
         Self {
             #[cfg(test)]
             after_prepare: Default::default(),
+            #[cfg(test)]
+            before_delivery: Default::default(),
             state: Default::default(),
             updates: watch::channel(Arc::new(State::default())).0,
         }
@@ -223,7 +229,10 @@ impl InsightsRequests {
         })
     }
     // 导出服务会按路径重新打开文件，预览与交付都须在返回前复核原版本。
-    fn local_export_markdown(&self, archive_id: &str) -> Result<CodexSessionExport, Failure> {
+    fn local_export_markdown(
+        &self,
+        archive_id: &str,
+    ) -> Result<(CodexSessionExport, String), Failure> {
         let prepared = self.prepare_session(archive_id)?;
         let service = CodexSessionService::new(prepared.codex_home.clone());
         let export = service
@@ -236,7 +245,7 @@ impl InsightsRequests {
         {
             return Err(Failure::Conflict);
         }
-        Ok(export)
+        Ok((export, prepared.version.clone()))
     }
 
     fn remote_export_markdown(
@@ -244,18 +253,8 @@ impl InsightsRequests {
         snapshot: &sessions::remote::SessionSnapshot,
         archive_id: &str,
     ) -> Result<CodexSessionExport, Failure> {
-        if !self.codex_actions_allowed() {
-            return Err(Failure::Unsupported);
-        }
-        if self.environment() != *snapshot.io().environment()
-            || snapshot.io().check_authority().is_err()
-        {
-            return Err(Failure::Conflict);
-        }
-        // 旧快照仅供阅读；预览和交付都必须通过最近一次显式索引的授权检查。
-        if !self.index_snapshot().codex_verified(archive_id)
-            || !snapshot.report.codex_verified(archive_id)
-        {
+        // 调用方已核实最新报告和发布身份，数据快照自身也须核实该来源。
+        if !snapshot.report.codex_verified(archive_id) {
             return Err(Failure::Unsupported);
         }
         let source = live_codex_source(&snapshot.pool, &snapshot.registry, archive_id)?;
@@ -273,33 +272,6 @@ impl InsightsRequests {
             .verify_source(&source.physical_path)
             .map_err(|_| Failure::Conflict)?;
         Ok(export)
-    }
-    pub fn export_session(
-        &self,
-        key: RequestKey,
-        archive_id: String,
-    ) -> Result<TaskSubscription<Arc<CodexSessionExport>, Failure>, AdmissionError> {
-        let requests = self.clone();
-        let local = EnvironmentPolicy::LocalOnly.admit(&key.environment).is_ok();
-        let remote = (!local).then(|| self.admitted_snapshot(&key.environment));
-        self.services.executor.read(key, move |cancel, _| {
-            if let Some(admitted) = remote {
-                let snapshot = admitted.map_err(|_| Failure::Source)?;
-                if cancel.is_cancelled() {
-                    return Err(Failure::Conflict);
-                }
-                let export = requests.remote_export_markdown(&snapshot, &archive_id)?;
-                snapshot
-                    .io()
-                    .check_authority()
-                    .map_err(|_| Failure::Conflict)?;
-                if cancel.is_cancelled() || requests.environment() != *snapshot.io().environment() {
-                    return Err(Failure::Conflict);
-                }
-                return Ok(Arc::new(export));
-            }
-            requests.local_export_markdown(&archive_id).map(Arc::new)
-        })
     }
     pub fn session_operation_snapshot(&self) -> Arc<State> {
         self.session_operations
@@ -385,7 +357,7 @@ impl InsightsRequests {
         if !self.codex_actions_allowed() {
             return Err(Failure::Unsupported);
         }
-        let _writer = self.services.session_index.local_writer();
+        let _writer = self.services.session_index.writer();
         let current = self.prepare_session(&prepared.archive_id)?;
         if current.path != prepared.path
             || current.codex_home != prepared.codex_home
@@ -465,6 +437,8 @@ impl InsightsRequests {
     }
 }
 
+#[cfg(test)]
+mod delivery_tests;
 #[cfg(test)]
 mod index_interleave_tests;
 #[cfg(test)]

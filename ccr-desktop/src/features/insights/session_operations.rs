@@ -3,8 +3,7 @@
 //! 操作绑定到 Sessions 产品面的详情槽（`detail.archive_id` / `detail.generation`），
 //! 不随列表翻页或筛选失效；废纸篓独立于列表与详情，只由 decision generation 守卫。
 use super::*;
-use crate::runtime::insights::session_operations::{Action, Failure, Prepared, State};
-use ccr_codex::CodexSessionExport;
+use crate::runtime::insights::session_operations::{Action, Failure, Prepared, Preview, State};
 use gpui_kit::component::FocusTrapElement;
 mod delivery;
 
@@ -22,7 +21,7 @@ pub(super) struct ViewState {
     task: Option<Task<()>>,
     observation: Option<Task<()>>,
     pending: Option<(Action, Arc<Prepared>)>,
-    preview: Option<(Arc<ExportOrigin>, Arc<CodexSessionExport>)>,
+    preview: Option<(Arc<ExportOrigin>, Arc<Preview>)>,
     state: Arc<State>,
     busy: bool,
     error: Option<Failure>,
@@ -236,9 +235,12 @@ impl InsightsView {
             && self.session_source_valid()
     }
     // 监听器只持有原操作身份，交付前重新取仍有效的那一份预览。
-    fn deliverable_preview(&self, origin: &Arc<ExportOrigin>) -> Option<&Arc<CodexSessionExport>> {
+    fn deliverable_preview(&self, origin: &Arc<ExportOrigin>) -> Option<&Arc<Preview>> {
         let (current, export) = self.session_ops.preview.as_ref()?;
-        (Arc::ptr_eq(origin, current) && self.export_valid(origin)).then_some(export)
+        (Arc::ptr_eq(origin, current)
+            && self.export_valid(origin)
+            && export.current(&self.requests))
+        .then_some(export)
     }
     fn export_selected_session(&mut self, cx: &mut Context<Self>) {
         let Some(origin) = self.begin_session_export() else {
@@ -270,7 +272,7 @@ impl InsightsView {
     fn finish_session_export(
         &mut self,
         origin: Arc<ExportOrigin>,
-        result: &Completion<Arc<CodexSessionExport>, Failure>,
+        result: &Completion<Arc<Preview>, Failure>,
         cx: &mut Context<Self>,
     ) {
         if !self.same_export_decision(&origin) {
@@ -282,9 +284,10 @@ impl InsightsView {
             return;
         }
         match result {
-            Completion::Success(export) => {
+            Completion::Success(export) if export.current(&self.requests) => {
                 self.session_ops.preview = Some((origin, export.clone()))
             }
+            Completion::Success(_) => self.session_ops.error = Some(Failure::Conflict),
             Completion::Failed(error) | Completion::CleanupFailed(error) => {
                 self.session_ops.error = Some(*error)
             }
@@ -636,13 +639,16 @@ mod tests {
             _: &mut Context<Self>,
         ) -> impl FnOnce(&mut Self, &mut Context<Self>) + use<> {
             let origin = self.begin_session_export().unwrap();
-            let export = Arc::new(CodexSessionExport {
-                session_id: "test".into(),
-                file_name: "fixture.md".into(),
-                content: "fixture markdown".into(),
-                truncated: false,
-                max_messages: 10,
-            });
+            let export = self.requests.fixture_preview(
+                origin.archive_id.clone(),
+                ccr_codex::CodexSessionExport {
+                    session_id: "test".into(),
+                    file_name: "fixture.md".into(),
+                    content: "fixture markdown".into(),
+                    truncated: false,
+                    max_messages: 10,
+                },
+            );
             move |this, cx| this.finish_session_export(origin, &Completion::Success(export), cx)
         }
     }

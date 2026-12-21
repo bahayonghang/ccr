@@ -138,6 +138,8 @@ impl InsightsRequests {
                 cancel.clone(),
             ))
             .map_err(|_| InsightsError::Remote)?;
+        // 只在捕获结束后等待交付，等锁期间连接和取消状态仍可能改变。
+        let publication = self.remote_index.writer();
         snapshot
             .io()
             .check_authority()
@@ -168,8 +170,17 @@ impl InsightsRequests {
             .lock()
             .map_err(|_| InsightsError::Remote)?
             .replace(snapshot.clone());
+        drop(publication);
         drop(previous);
         Ok((snapshot, None))
+    }
+
+    // 只隔离阻塞队列，保留同一个会话索引、连接、快照与操作所有者。
+    #[cfg(test)]
+    pub(crate) fn fixture_on_executor(&self, executor: ccr_app::runtime::RuntimeHandle) -> Self {
+        let mut requests = self.clone();
+        requests.services.executor = executor;
+        requests
     }
 
     #[cfg(test)]

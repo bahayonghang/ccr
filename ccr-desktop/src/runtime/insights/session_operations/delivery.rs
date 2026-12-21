@@ -128,7 +128,7 @@ impl InsightsRequests {
         if !self.codex_actions_allowed() {
             return Err(Failure::Unsupported);
         }
-        let _writer = self.services.session_index.local_writer();
+        let _writer = self.services.session_index.writer();
         let item = &prepared.item;
         let paths = self.paths.as_ref().ok_or(Failure::Storage)?;
         if item.codex_home != paths.provider_home.join(".codex") {
@@ -156,11 +156,12 @@ impl InsightsRequests {
         &self,
         mut key: RequestKey,
         archive_id: String,
-        export: Arc<CodexSessionExport>,
+        export: Arc<Preview>,
         destination: PathBuf,
     ) -> Result<(), Failure> {
         let requests = self.clone();
-        let remote = if matches!(key.environment, ccr_app::runtime::EnvironmentId::Ssh(_)) {
+        let environment = key.environment.clone();
+        if matches!(key.environment, ccr_app::runtime::EnvironmentId::Ssh(_)) {
             let snapshot = self
                 .remote
                 .try_lock()
@@ -172,27 +173,12 @@ impl InsightsRequests {
             {
                 return Err(Failure::Conflict);
             }
-            Some(snapshot)
-        } else {
-            None
-        };
-        // 已显式选择的导出文件属于本机交付，不授予远端会话改写权限。
-        if matches!(key.environment, ccr_app::runtime::EnvironmentId::Ssh(_)) {
+            // 已显式选择的导出文件属于本机交付，不授予远端会话改写权限。
             key.environment =
                 ccr_app::runtime::EnvironmentId::Local("application-session-export".into());
         }
         self.start_session_work(key, move || {
-            let expected = if let Some(snapshot) = &remote {
-                requests.remote_export_markdown(snapshot, &archive_id)?
-            } else {
-                requests.local_export_markdown(&archive_id)?
-            };
-            if expected.session_id != export.session_id
-                || expected.file_name != export.file_name
-                || expected.content != export.content
-                || expected.truncated != export.truncated
-                || expected.max_messages != export.max_messages
-            {
+            if export.environment() != &environment {
                 return Err(Failure::Conflict);
             }
             requests.save_session_export(&archive_id, &export, &destination)
@@ -201,11 +187,11 @@ impl InsightsRequests {
     pub(super) fn save_session_export(
         &self,
         archive_id: &str,
-        export: &CodexSessionExport,
+        export: &Preview,
         destination: &std::path::Path,
     ) -> Result<Outcome, Failure> {
-        // The preview is explicit view-owned data. The retained writer holds it
-        // only until completion; terminal state never contains transcript bytes.
+        // 预览只保留到交付结束，终态不持有正文。
+        export.check_delivery(self, archive_id)?;
         let codex_home = self
             .paths
             .as_ref()
@@ -247,8 +233,22 @@ impl InsightsRequests {
                 return Err(Failure::Storage);
             }
         }
+        #[cfg(test)]
+        if let Some(pause) = self
+            .session_operations
+            .before_delivery
+            .lock()
+            .map_err(|_| Failure::Interrupted)?
+            .take()
+        {
+            pause();
+        }
+        // 仅阻塞任务取写锁；不持有快照锁或观察者借用跨越文件操作。
+        let _writer = self.index_owner(export.environment()).writer();
+        export.revalidate(self)?;
         self.with_session_locks(|| {
             reject_destination_links(destination)?;
+            export.check_delivery(self, archive_id)?;
             match write_guarded_versioned(
                 destination,
                 export.content.as_bytes(),

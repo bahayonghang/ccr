@@ -107,7 +107,7 @@ fn new_scope_stays_busy_without_inheriting_feedback_or_admitting_another_writer(
         generation: 1,
         request_id: 1,
     };
-    let lock = services.session_index.local_writer();
+    let lock = services.session_index.writer();
     requests
         .start_session_operation(key.clone(), prepared.clone(), Action::Clone)
         .unwrap();
@@ -146,7 +146,7 @@ fn local_scan_excludes_trash_without_blocking_status_reads() {
     let prepared = requests.prepare_session(&id).unwrap();
     let (started, ready) = std::sync::mpsc::channel();
     let (done, result) = std::sync::mpsc::channel();
-    let writer = services.session_index.local_writer();
+    let writer = services.session_index.writer();
     let worker = requests.clone();
     let task = std::thread::spawn(move || {
         started.send(()).unwrap();
@@ -365,13 +365,31 @@ fn replacement_after_verification_cannot_supply_preview_or_authorize_save() {
     owner.shutdown();
 }
 
+fn local_preview(requests: &InsightsRequests, id: &str) -> Arc<Preview> {
+    let key = RequestKey {
+        environment: requests.environment(),
+        platform: Platform::Codex,
+        generation: 1,
+        request_id: 1,
+    };
+    let mut read = requests.export_session(key, id.into()).unwrap();
+    let wait = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let Some(ccr_app::runtime::TaskEvent::Terminal(result)) = wait.block_on(read.next()) else {
+        panic!("expected export terminal")
+    };
+    let Completion::Success(export) = result.as_ref() else {
+        panic!("expected preview")
+    };
+    export.clone()
+}
+
 #[test]
 fn stale_local_preview_cannot_authorize_delivery_after_damage() {
     let (root, owner, services, path, id) = fixture();
     let requests = InsightsRequests::new(&services);
-    let export = CodexSessionService::new(root.path().join("home/.codex"))
-        .export_session_markdown(&path, None)
-        .unwrap();
+    let export = local_preview(&requests, &id);
     let target = root.path().join("stale.md");
     std::fs::write(path, "{").unwrap();
     let key = RequestKey {
@@ -382,7 +400,7 @@ fn stale_local_preview_cannot_authorize_delivery_after_damage() {
     };
     let mut updates = requests.observe_session_operations();
     requests
-        .start_session_save(key, id, Arc::new(export), target.clone())
+        .start_session_save(key, id, export, target.clone())
         .unwrap();
     let wait = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -406,13 +424,9 @@ fn stale_local_preview_cannot_authorize_delivery_after_damage() {
 
 #[test]
 fn explicit_markdown_save_is_private_new_file_only_and_fixture_bounded() {
-    let (root, owner, services, path, id) = fixture();
+    let (root, owner, services, _, id) = fixture();
     let requests = InsightsRequests::new(&services);
-    let export = Arc::new(
-        CodexSessionService::new(root.path().join("home/.codex"))
-            .export_session_markdown(&path, None)
-            .unwrap(),
-    );
+    let export = local_preview(&requests, &id);
     let target = root.path().join("export.md");
     requests.save_session_export(&id, &export, &target).unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), export.content);
@@ -447,7 +461,12 @@ fn explicit_markdown_save_is_private_new_file_only_and_fixture_bounded() {
         request_id: 1,
     };
     assert_eq!(
-        requests.start_session_save(key, id, export, root.path().join("remote.md")),
+        requests.start_session_save(
+            key,
+            id.clone(),
+            export.clone(),
+            root.path().join("remote.md")
+        ),
         Err(Failure::LocalOnly)
     );
     assert!(!root.path().join("remote.md").exists());
@@ -474,17 +493,7 @@ fn explicit_markdown_save_is_private_new_file_only_and_fixture_bounded() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), &link).unwrap();
     assert!(matches!(
-        requests.save_session_export(
-            "id",
-            &CodexSessionExport {
-                session_id: "fixture".into(),
-                file_name: "x.md".into(),
-                content: "private".into(),
-                truncated: false,
-                max_messages: 1
-            },
-            &link.join("escape.md")
-        ),
+        requests.save_session_export(&id, &export, &link.join("escape.md")),
         Err(Failure::Storage)
     ));
     assert!(!outside.path().join("escape.md").exists());

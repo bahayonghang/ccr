@@ -10,6 +10,9 @@ use gpui_kit::{
 };
 use std::time::Duration;
 
+#[path = "remote_delivery_tests.rs"]
+mod delivery;
+
 #[tokio::test]
 async fn remote_successful_empty_database_replaces_populated_snapshot() {
     let f = Fixture::new().await;

@@ -36,7 +36,7 @@ fn queued_index_cannot_mask_failed_operation_scan() {
     assert!(healthy.last_success.is_some());
 
     // 与克隆、恢复相同：持写锁时另一视图已获准刷新，当前操作的新成员却未能提交。
-    let writer = services.session_index.local_writer();
+    let writer = services.session_index.writer();
     let mut queued = refresh(2);
     assert!(
         matches!(preview(3), TaskEvent::Terminal(r) if matches!(r.as_ref(), Completion::Success(_)))

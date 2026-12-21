@@ -46,12 +46,19 @@ impl Snapshot {
         self.report = Some(report);
     }
 
+    pub(super) fn matches_publication(&self, snapshot: &Arc<SessionSnapshot>) -> bool {
+        // 首次直接读取可以先于显式刷新；已有报告则必须属于同一份数据。
+        self.remote
+            .as_ref()
+            .is_none_or(|remote| std::ptr::eq(remote.data.as_ptr(), Arc::as_ptr(snapshot)))
+    }
+
     pub(super) fn remote_readings(
         &self,
         snapshot: &Arc<SessionSnapshot>,
     ) -> Vec<AgentSessionProviderStatus> {
         if let Some(remote) = &self.remote
-            && std::ptr::eq(remote.data.as_ptr(), Arc::as_ptr(snapshot))
+            && self.matches_publication(snapshot)
         {
             return remote.readings.to_vec();
         }
@@ -102,7 +109,7 @@ impl Owner {
     }
 
     // 只在阻塞任务内串行化文件写入、归档事务及其版本发布，UI 准入和读取不取写锁。
-    pub(super) fn local_writer(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(super) fn writer(&self) -> std::sync::MutexGuard<'_, ()> {
         self.1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -158,7 +165,7 @@ impl Drop for Run {
 type RefreshTask = TaskSubscription<Arc<RefreshReport>, InsightsError>;
 
 impl InsightsRequests {
-    fn index_owner(&self, environment: &EnvironmentId) -> &Arc<Owner> {
+    pub(super) fn index_owner(&self, environment: &EnvironmentId) -> &Arc<Owner> {
         if matches!(environment, EnvironmentId::Local(_)) {
             &self.services.session_index
         } else {
@@ -236,7 +243,7 @@ impl InsightsRequests {
         self.services
             .executor
             .job(key, move |cancel, _| {
-                let _writer = local.then(|| requests.services.session_index.local_writer());
+                let _writer = local.then(|| requests.services.session_index.writer());
                 let result = if let Some(remote) = remote {
                     requests
                         .capture_remote(remote, cancel, true)
@@ -259,6 +266,8 @@ impl InsightsRequests {
                         .refresh_local()
                         .map(|report| (Arc::new(report), None))
                 };
+                // SSH 的网络捕获不占交付锁，只有报告发布和交付互斥。
+                let _publication = (!local).then(|| requests.remote_index.writer());
                 match result {
                     Ok((report, authority)) => {
                         run.finish(RefreshStatus::Finished(id, report.clone()), authority);

@@ -802,7 +802,7 @@ async fn ssh_sessions_use_remote_sources_large_payload_mtime_export_and_fail_clo
             .contains("remote transcript")
     );
     let mut forged = export.as_ref().clone();
-    forged.content = "forged preview".into();
+    forged.markdown.content = "forged preview".into();
     requests
         .start_session_save(
             f.key(7),
