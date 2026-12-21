@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn absence_without_any_resolvable_ancestor_cannot_reconcile_live_rows() {
+    let archive = tempfile::tempdir().unwrap();
+    let (pool, _) = isolated(archive.path());
+    // 使用相对的临时根，令祖先链耗尽；不访问离线盘符、网络共享或真实主目录。
+    let tmp = tempfile::tempdir_in(".").unwrap();
+    let home = Path::new(tmp.path().file_name().unwrap());
+    let registry = AgentSessionProviderRegistry::new(home.into()).without_environment_overrides();
+    let scan = || refresh_archive_with_registry(&pool, &registry).unwrap();
+    write(
+        home,
+        ".pi/agent/sessions/p/events.jsonl",
+        r#"{"role":"user","content":"task"}"#,
+    );
+    assert_eq!(scan().total.upserted, 1);
+    let saved = tempfile::tempdir_in(".").unwrap();
+    fs::rename(home, saved.path().join("original")).unwrap();
+    let failed = scan();
+    assert_eq!(failed.missing, 0);
+    assert!(failed.total.errors > 0);
+    assert!(registry.has_provider_root(AgentSessionAgentId::Pi).is_err());
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    assert_eq!(row.source_state.as_str(), "live");
+    fs::create_dir(home).unwrap();
+    assert!(!registry.has_provider_root(AgentSessionAgentId::Pi).unwrap());
+    assert_eq!(scan().missing, 1);
+}
+
+#[test]
 fn unchanged_v6_summaries_repair_titles_and_counts_once_without_replacing_siblings() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());

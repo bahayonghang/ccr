@@ -1379,7 +1379,8 @@ fn provider_root_present(root: &Path) -> Result<bool> {
             Err(error) => return Err(CcrError::IoError(error)),
         }
     }
-    Ok(false)
+    // 连一个可解析的目录都没有，无法证明来源已消失。
+    Err(CcrError::ConfigError("unresolved session root".into()))
 }
 
 fn source(
