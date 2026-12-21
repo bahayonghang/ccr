@@ -2658,7 +2658,12 @@ struct MessageParts {
 }
 
 impl MessageParts {
-    fn append_opencode_part(&mut self, header: &Value, part: &Value) {
+    fn append_opencode_part(&mut self, header: &Value, part: &Value, degraded: &mut bool) {
+        // 先核验归属，再区分损坏和合法空内容；坏片段不影响同一消息中的健康片段。
+        if !opencode_part_decodable(part) {
+            *degraded = true;
+            return;
+        }
         // 私密头仍核对每个文件的归属，但不展开正文。调用头只能补充调用名。
         if private_event(header) {
             return;
@@ -3051,6 +3056,26 @@ impl MessageParts {
     }
 }
 
+fn opencode_part_decodable(part: &Value) -> bool {
+    if !part.is_object() {
+        return false;
+    }
+    match part["type"].as_str() {
+        Some("text" | "input_text" | "output_text") => part["text"].is_string(),
+        // 推理、步骤标记等合法类型可以不产生可见消息。
+        Some(kind) if !kind.trim().is_empty() => true,
+        // 老格式可以没有类型，但仍须有可辨认的消息字段。
+        _ => {
+            part["text"].is_string()
+                || !part["content"].is_null()
+                || !part["output"].is_null()
+                || explicit_tool_name(part).is_some()
+                || result_marker(part)
+                || private_event(part)
+        }
+    }
+}
+
 fn opencode_role(header: &Value, degraded: &mut bool) -> String {
     *degraded |= !header.is_object();
     match string_at(header, &["role"]) {
@@ -3106,7 +3131,7 @@ fn read_opencode_message_page(
             owned::verify_owner(&part, "id", part_path)?;
             owned::verify_owner(&part, "sessionID", &source.physical_path)?;
             owned::verify_owner(&part, "messageID", message)?;
-            body.append_opencode_part(&value, &part);
+            body.append_opencode_part(&value, &part, &mut window.degraded);
         }
         Ok(body
             .finish(role, &value, timestamp)
@@ -3137,10 +3162,7 @@ fn read_opencode_sqlite_message_window(
                     .ok()
                     .and_then(|data| serde_json::from_slice(data).ok())
                     .unwrap_or(Value::Null),
-                match row.get_ref(2)? {
-                    rusqlite::types::ValueRef::Real(n) => ClockUnit::Auto.fractional(n),
-                    _ => ClockUnit::Auto.integer(row.get(2)?),
-                },
+                ClockUnit::Auto.sqlite(row.get_ref(2)?),
             ))
         })
         .map_err(|_| CcrError::DatabaseError("opencode message query failed".into()))?;
@@ -3179,7 +3201,7 @@ fn read_opencode_sqlite_message_window(
             owned::verify_id(&part, "id", &part_id)?;
             owned::verify_id(&part, "sessionID", member)?;
             owned::verify_id(&part, "messageID", &message_id)?;
-            body.append_opencode_part(&value, &part);
+            body.append_opencode_part(&value, &part, &mut window.degraded);
         }
         if let Some(message) = body.finish(role, &value, created)
             && !window.push(message)
@@ -3569,6 +3591,16 @@ enum ClockUnit {
 }
 
 impl ClockUnit {
+    fn sqlite(self, value: rusqlite::types::ValueRef<'_>) -> Option<DateTime<Utc>> {
+        use rusqlite::types::ValueRef;
+        match value {
+            ValueRef::Integer(n) => self.integer(n),
+            ValueRef::Real(n) => self.fractional(n),
+            ValueRef::Text(text) => std::str::from_utf8(text).ok().and_then(|s| self.text(s)),
+            _ => None,
+        }
+    }
+
     fn text(self, value: &str) -> Option<DateTime<Utc>> {
         DateTime::parse_from_rfc3339(value)
             .ok()

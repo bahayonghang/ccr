@@ -53,12 +53,7 @@ pub(super) fn decode(
     if !visible_role(&role) || kind.as_deref().is_some_and(private_label) {
         return Ok(None);
     }
-    let timestamp = match row.get_ref(2)? {
-        ValueRef::Integer(n) => unit.integer(n),
-        ValueRef::Real(n) => unit.fractional(n),
-        ValueRef::Text(text) => std::str::from_utf8(text).ok().and_then(|s| unit.text(s)),
-        _ => None,
-    };
+    let timestamp = unit.sqlite(row.get_ref(2)?);
     let tool_name = row
         .get::<_, Option<String>>(3)?
         .filter(|name| !name.trim().is_empty());
