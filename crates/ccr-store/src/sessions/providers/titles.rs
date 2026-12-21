@@ -1,6 +1,35 @@
 use super::{AgentSessionAgentId, codex, normalize_message, private_event, private_marker};
 use serde_json::Value;
 
+const OPEN: &str = "<INSTRUCTIONS>";
+const CLOSE: &str = "</INSTRUCTIONS>";
+
+// 只把未被反引号单独引用的标签当作指令边界，按原文顺序扫描。
+fn instruction_tags(text: &str) -> impl Iterator<Item = (usize, &'static str)> + '_ {
+    text.match_indices('<').filter_map(|(at, _)| {
+        let tag = [OPEN, CLOSE]
+            .into_iter()
+            .find(|tag| text[at..].starts_with(tag))?;
+        let quoted = text[..at].ends_with('`') && text[at + tag.len()..].starts_with('`');
+        (!quoted).then_some((at, tag))
+    })
+}
+
+fn after_instructions(content: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, tag) in instruction_tags(content) {
+        if tag == OPEN {
+            depth += 1;
+        } else {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(&content[at + tag.len()..]);
+            }
+        }
+    }
+    None
+}
+
 fn instructions_header(line: &str, rest: &str) -> bool {
     if line == "# AGENTS.md instructions" {
         return true;
@@ -10,7 +39,7 @@ fn instructions_header(line: &str, rest: &str) -> bool {
     };
     // 问句后可能还有补充要求；Windows 扩展路径前缀里的问号不是问句。
     let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-    rest.starts_with("<INSTRUCTIONS>")
+    rest.starts_with(OPEN)
         || (!path.contains(['?', '？'])
             && (path.starts_with(['/', '\\', '~', '.'])
                 || matches!(path.as_bytes(), [_, b':', b'/' | b'\\', ..])
@@ -30,22 +59,30 @@ fn question_after_path(rest: &str) -> bool {
     {
         return false;
     }
-    let closed = rest.contains("</INSTRUCTIONS>");
-    rest.lines().all(|line| {
-        line.match_indices("<INSTRUCTIONS>").all(|(at, tag)| {
-            let before = &line[..at];
-            let tail = &line[at + tag.len()..];
-            (before.ends_with('`') && tail.starts_with('`'))
-                || (!closed && !before.trim().is_empty() && matches!(tail.trim(), "?" | "？"))
-        })
-    })
+    let mut opened = false;
+    for line in rest.lines() {
+        for (at, tag) in instruction_tags(line) {
+            if tag == CLOSE {
+                if opened {
+                    return false;
+                }
+                continue;
+            }
+            // 仅允许句中紧邻问号的字面标签；随后若真有结束标签，仍按完整块拒绝。
+            if line[..at].trim().is_empty() || !matches!(line[at + tag.len()..].trim(), "?" | "？")
+            {
+                return false;
+            }
+            opened = true;
+        }
+    }
+    true
 }
 
 /// Return the first usable title line, excluding recognized startup context.
 pub fn session_title_line(mut content: &str) -> Option<&str> {
     const REQUEST: &str = "## My request for Codex:";
     const BLOCKS: &[(&str, &str)] = &[
-        ("<INSTRUCTIONS>", "</INSTRUCTIONS>"),
         ("<user_instructions>", "</user_instructions>"),
         ("<environment_context>", "</environment_context>"),
         ("<turn_aborted>", "</turn_aborted>"),
@@ -57,13 +94,15 @@ pub fn session_title_line(mut content: &str) -> Option<&str> {
         let rest = content[line.len()..].trim_start();
         if instructions_header(line, rest) {
             // 路径独占首行时只接受紧随其后的明确问句，不把无标记的模板余文当标题。
-            if !rest.starts_with("<INSTRUCTIONS>")
+            if !rest.starts_with(OPEN)
                 && (!line.starts_with("# AGENTS.md instructions for ")
                     || !question_after_path(rest))
             {
                 return None;
             }
             content = rest;
+        } else if content.starts_with(OPEN) {
+            content = after_instructions(content)?;
         } else if let Some((_, end)) = BLOCKS.iter().find(|(start, _)| content.starts_with(start)) {
             content = content.split_once(end)?.1;
         } else if line == "# Context from my IDE setup:" {
