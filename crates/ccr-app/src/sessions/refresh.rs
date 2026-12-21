@@ -120,6 +120,7 @@ fn required_revisions(agent: AgentSessionAgentId) -> &'static [SessionSummaryVer
             SessionSummaryVersion::TRANSCRIPT_V4,
             SessionSummaryVersion::TRANSCRIPT_V5,
             SessionSummaryVersion::TRANSCRIPT_V6,
+            SessionSummaryVersion::TRANSCRIPT_V7,
         ],
         AgentSessionAgentId::Codex
         | AgentSessionAgentId::Claude
@@ -133,6 +134,7 @@ fn required_revisions(agent: AgentSessionAgentId) -> &'static [SessionSummaryVer
             SessionSummaryVersion::TRANSCRIPT_V4,
             SessionSummaryVersion::TRANSCRIPT_V5,
             SessionSummaryVersion::TRANSCRIPT_V6,
+            SessionSummaryVersion::TRANSCRIPT_V7,
         ],
     }
 }

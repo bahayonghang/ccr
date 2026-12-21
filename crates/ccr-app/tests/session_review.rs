@@ -17,6 +17,8 @@ mod round_five;
 mod round_four;
 #[path = "session_review/round_six.rs"]
 mod round_six;
+#[path = "session_review/round_six_followup.rs"]
+mod round_six_followup;
 #[path = "session_review/round_three.rs"]
 mod round_three;
 

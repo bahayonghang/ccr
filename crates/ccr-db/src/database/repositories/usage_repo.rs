@@ -196,6 +196,8 @@ impl SessionSummaryVersion {
     pub const TRANSCRIPT_V5: Self = Self("transcript-v5");
     /// The summary distinguishes private headers, calls and explicit bodyless results.
     pub const TRANSCRIPT_V6: Self = Self("transcript-v6");
+    /// The summary checks nested roles and projects result text, names and errors together.
+    pub const TRANSCRIPT_V7: Self = Self("transcript-v7");
     /// The summary counts distinct displayable messages.
     pub const DISPLAY_V1: Self = Self("display-v1");
 

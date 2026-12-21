@@ -1925,30 +1925,32 @@ fn visible_role(role: &str) -> bool {
 }
 
 fn private_event(value: &Value) -> bool {
-    value
-        .get("type")
-        .and_then(Value::as_str)
+    ["type", "role"]
+        .into_iter()
+        .filter_map(|key| value.get(key)?.as_str())
         .map(str::trim)
         .filter(|kind| !kind.is_empty())
-        .is_some_and(|kind| {
+        .any(|kind| {
             matches!(kind, "session_meta" | "turn_context" | "redacted_thinking")
                 || !visible_role(kind)
         })
 }
 
 fn is_call(value: &Value) -> bool {
-    matches!(
-        value["type"].as_str().map(str::trim),
-        Some(
-            "tool_call"
-                | "tool_use"
-                | "toolCall"
-                | "ToolCall"
-                | "tool.call"
-                | "function_call"
-                | "custom_tool_call"
+    ["type", "role"].into_iter().any(|key| {
+        matches!(
+            value[key].as_str().map(str::trim),
+            Some(
+                "tool_call"
+                    | "tool_use"
+                    | "toolCall"
+                    | "ToolCall"
+                    | "tool.call"
+                    | "function_call"
+                    | "custom_tool_call"
+            )
         )
-    )
+    })
 }
 
 fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSessionMessage> {
@@ -2001,18 +2003,16 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         return None;
     }
     let timestamp = message_timestamp(value, nested);
-    let mut body = MessageParts {
-        name: [nested, value].into_iter().find_map(explicit_tool_name),
-        ..Default::default()
-    };
+    let mut body = MessageParts::default();
     if let Some(call) = [value, nested, payload]
         .into_iter()
         .find(|item| is_call(item))
     {
         return body.finish(role, call, timestamp);
     }
-    if nested["type"] == "tool_result" {
-        body.append(nested);
+    body.call_name = [nested, value].into_iter().find_map(explicit_tool_name);
+    if tool_role(&role) || nested["type"] == "tool_result" {
+        body.append_result(nested, ContentKind::Output);
     } else {
         let mut content = nested.get("content").or_else(|| nested.get("text"));
         if content.is_none() && !other_role {
@@ -2029,25 +2029,31 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
 }
 
 fn codex_tool_output(value: &Value, payload: &Value) -> Option<AgentSessionMessage> {
-    let joined;
-    let output = match payload.get("output") {
-        Some(Value::String(text)) => text.as_str(),
-        Some(Value::Array(items)) => {
-            joined = join_text(items, |item| match item.get("type")?.as_str()? {
-                "input_text" | "output_text" | "text" => text_part(item).map(str::to_owned),
-                _ => None,
-            })
-            .unwrap_or_default();
-            &joined
+    // Codex 只信任载荷自身的状态，块必须显式声明文本类型。
+    let output = &payload["output"];
+    let blocks = output
+        .as_array()
+        .map_or(std::slice::from_ref(output), Vec::as_slice);
+    let mut text = String::new();
+    let mut clipped = false;
+    for block in blocks {
+        if (output.is_string() || block.get("type").is_some())
+            && !private_event(block)
+            && !is_call(block)
+            && let Some(value) = text_part(block)
+        {
+            append_bounded_text(&mut text, value, &mut clipped);
         }
-        _ => "",
-    };
-    tool_result_message(
-        output,
+    }
+    text.pop();
+    let mut message = tool_result_message(
+        &text,
         string_at(payload, &["name"]),
         error_flag(payload),
         message_timestamp(value, payload),
-    )
+    )?;
+    message.clipped |= clipped;
+    Some(message)
 }
 
 // 保留事件时间优先级；缺失或无效时再读 Pi/OMP 消息和 Codex 载荷。
@@ -2081,56 +2087,21 @@ fn tool_block_name(value: &Value) -> Option<String> {
         .or_else(|| string_at(value, &["function", "name"]).filter(|name| !name.trim().is_empty()))
 }
 
+fn call_name(call: &Value) -> Option<String> {
+    tool_block_name(call).or_else(|| {
+        let payload = call.get("payload")?;
+        if private_event(payload) || (payload.get("type").is_some() && !is_call(payload)) {
+            return None;
+        }
+        tool_block_name(payload)
+    })
+}
+
 fn error_flag(item: &Value) -> Option<bool> {
     ["isError", "is_error"]
         .into_iter()
         .filter_map(|key| item.get(key)?.as_bool())
         .max()
-}
-
-fn content_parts(value: &Value) -> &[Value] {
-    value
-        .as_array()
-        .map_or(std::slice::from_ref(value), Vec::as_slice)
-}
-
-// 只接受当前结果的布尔标记。一个消息含多段结果时，有一段报错就保留警告。
-fn result_error(record: &Value) -> Option<bool> {
-    [
-        record.get("content"),
-        record.get("output"),
-        record.is_array().then_some(record),
-    ]
-    .into_iter()
-    .flatten()
-    .flat_map(content_parts)
-    .filter(|item| item["type"] == "tool_result")
-    .filter_map(result_error)
-    .chain(error_flag(record))
-    .max()
-}
-
-fn result_output(result: &Value) -> Option<String> {
-    ["output", "content", "text"]
-        .into_iter()
-        .filter_map(|key| result.get(key).and_then(result_text))
-        .find(|text| !text.is_empty())
-}
-
-fn result_text(value: &Value) -> Option<String> {
-    if let Some(items) = value.as_array() {
-        return join_text(items, result_text);
-    }
-    if value["type"] == "tool_result" {
-        return result_output(value);
-    }
-    if let Some(text) = text_part(value) {
-        return Some(text.to_owned());
-    }
-    if value.get("type").is_none() {
-        return value.get("content").and_then(result_text);
-    }
-    None
 }
 
 fn text_part(item: &Value) -> Option<&str> {
@@ -2141,11 +2112,6 @@ fn text_part(item: &Value) -> Option<&str> {
         return None;
     }
     item.as_str().or_else(|| item.get("text")?.as_str())
-}
-
-fn join_text(items: &[Value], part: impl Fn(&Value) -> Option<String>) -> Option<String> {
-    let parts: Vec<_> = items.iter().filter_map(part).collect();
-    (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
 fn read_grok_messages(source: &AgentSessionSourceRef) -> Result<Vec<AgentSessionMessage>> {
@@ -2193,12 +2159,7 @@ fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
                 .and_then(|message| message.get("payload"))
                 .and_then(kimi_content_part)
                 .and_then(|content| display_message("assistant", content, None, timestamp)),
-            "ToolCall" => display_message(
-                "tool",
-                String::new(),
-                string_at(nested, &["payload", "function", "name"]),
-                timestamp,
-            ),
+            "ToolCall" => display_message("tool", String::new(), call_name(nested), timestamp),
             "ToolResult" => kimi_result(nested, timestamp),
             _ => normalize_message(value, AgentSessionAgentId::Kimi),
         },
@@ -2215,12 +2176,7 @@ fn parse_kimi_loop_event(
             .get("part")
             .and_then(kimi_content_part)
             .and_then(|content| display_message("assistant", content, None, timestamp)),
-        Some("tool.call") => display_message(
-            "tool",
-            String::new(),
-            string_at(event, &["name"]),
-            timestamp,
-        ),
+        Some("tool.call") => display_message("tool", String::new(), call_name(event), timestamp),
         Some("tool.result") => kimi_result(event, timestamp),
         _ => None,
     }
@@ -2228,40 +2184,54 @@ fn parse_kimi_loop_event(
 
 fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<AgentSessionMessage> {
     // 只沿结果包装层读取，空字段不能遮蔽有效输出。优先内层正文、外层时间；任一明确错误均保留。
+    let envelope = |value: &Value| {
+        value.is_object()
+            && matches!(
+                value["type"].as_str(),
+                None | Some("ToolResult" | "tool.result" | "tool_result")
+            )
+    };
     let mut layers = vec![record];
     for key in ["payload", "result", "return_value"] {
         for index in 0..layers.len() {
-            if let Some(child) = layers[index]
-                .get(key)
-                .filter(|v| !v.is_null() && !private_event(v) && !is_call(v))
+            if envelope(layers[index])
+                && let Some(child) = layers[index]
+                    .get(key)
+                    .filter(|v| !v.is_null() && !private_event(v) && !is_call(v))
             {
                 layers.push(child);
             }
         }
     }
-    let output = layers
-        .iter()
-        .rev()
-        .find_map(|layer| {
-            [
-                layer.get("output"),
-                layer.get("content"),
-                (layer.is_string() || layer.is_array()).then_some(*layer),
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(result_text)
-            .find(|text| !text.is_empty())
-        })
-        .unwrap_or_default();
-    let tool_error = layers.iter().copied().filter_map(result_error).max();
-    let name = layers.iter().copied().find_map(tool_block_name);
+    let mut body = MessageParts {
+        result_name: layers
+            .iter()
+            .copied()
+            .filter(|v| envelope(v))
+            .find_map(tool_block_name),
+        ..Default::default()
+    };
+    for layer in layers.iter().rev() {
+        let kind = if body.output.is_empty() {
+            ContentKind::Output
+        } else {
+            ContentKind::ErrorOnly
+        };
+        if envelope(layer) {
+            body.append_result(layer, kind);
+        } else {
+            body.visit_outputs([*layer], kind);
+        }
+    }
     let timestamp = timestamp.or_else(|| {
         layers
             .iter()
             .find_map(|layer| message_timestamp(layer, layer))
     });
-    tool_result_message(&output, name, tool_error, timestamp)
+    if body.output.len() <= 1 && body.error != Some(true) {
+        return None;
+    }
+    body.finish("tool".into(), record, timestamp)
 }
 
 fn tool_result_message(
@@ -2288,10 +2258,10 @@ fn tool_result_message(
 }
 
 fn kimi_content_part(value: &Value) -> Option<String> {
-    match string_at(value, &["type"]).as_deref() {
-        Some("text") => string_at(value, &["text"]),
-        _ => None,
+    if private_event(value) || is_call(value) || value["type"] != "text" {
+        return None;
     }
+    string_at(value, &["text"])
 }
 
 fn display_message(
@@ -2319,6 +2289,13 @@ fn display_message(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContentKind {
+    Prose,
+    Output,
+    ErrorOnly,
+}
+
 // JSON 消息和两种 OpenCode 存储共用正文、调用、结果投影，标题与统计均从可展示消息派生。
 #[derive(Default)]
 struct MessageParts {
@@ -2328,111 +2305,170 @@ struct MessageParts {
     insertions: Vec<(usize, usize)>,
     has_result: bool,
     clipped: bool,
-    name: Option<String>,
+    result_name: Option<String>,
     call_name: Option<String>,
     error: Option<bool>,
 }
 
 impl MessageParts {
-    fn append_content(&mut self, content: &Value) {
-        for item in content_parts(content) {
-            self.append(item);
+    fn append_opencode_part(&mut self, header: &Value, part: &Value) {
+        // 私密头仍核对每个文件的归属，但不展开正文。调用头只能补充调用名。
+        if private_event(header) {
+            return;
         }
+        if is_call(header) {
+            if self.call_name.is_none() && !private_event(part) && is_call(part) {
+                self.call_name = call_name(part);
+            }
+            return;
+        }
+        self.append_content(part);
     }
 
-    fn append(&mut self, part: &Value) {
+    fn append_content(&mut self, content: &Value) {
+        self.visit(content, ContentKind::Prose);
+    }
+
+    // 只沿可展示字段下降；包装层透传上下文，不把普通文本块的标志当成结果状态。
+    fn visit(&mut self, part: &Value, kind: ContentKind) {
+        if let Some(items) = part.as_array() {
+            for item in items {
+                self.visit(item, kind);
+            }
+            return;
+        }
         if private_event(part) {
             return;
         }
         if is_call(part) {
-            if self.call_name.is_none() {
-                self.call_name = tool_block_name(part);
+            if kind == ContentKind::Prose && self.call_name.is_none() {
+                self.call_name = call_name(part);
             }
             return;
         }
-        if let Some(text) = text_part(part) {
-            append_bounded_text(&mut self.text, text, &mut self.clipped);
-        } else if part["type"] == "tool_result" {
-            if self.name.is_none() {
-                self.name = tool_block_name(part);
-            }
-            self.append_result(part, true);
-            return;
+        if part["type"] == "tool_result" || part["role"].as_str().is_some_and(tool_role) {
+            self.append_result(part, kind);
         } else if part["type"] == "tool" {
-            if let Some(state) = part.get("state") {
-                self.append_result(state, false);
+            self.append_tool(part, kind);
+        } else if kind != ContentKind::Prose
+            && part.get("type").is_none()
+            && (part.get("output").is_some() || part.get("content").is_some())
+        {
+            self.visit_output_fields(part, kind);
+        } else if let Some(text) = text_part(part) {
+            match kind {
+                ContentKind::Prose => append_bounded_text(&mut self.text, text, &mut self.clipped),
+                ContentKind::Output => {
+                    append_bounded_text(&mut self.output, text, &mut self.clipped)
+                }
+                ContentKind::ErrorOnly => return,
             }
-        } else if part.get("type").is_none() {
-            // OpenCode 的无类型块可只含工具名，不能因缺少正文跳过身份。
+            self.note_prose_name(part, kind);
+        } else if kind == ContentKind::Prose && part.get("type").is_none() {
             if let Some(content) = part.get("content") {
                 self.append_content(content);
             }
-        } else {
-            return;
-        }
-        if self.name.is_none() {
-            self.name = explicit_tool_name(part);
+            self.note_prose_name(part, kind);
         }
     }
 
-    fn append_result(&mut self, result: &Value, standalone: bool) {
-        if private_event(result) || is_call(result) {
-            return;
+    fn note_prose_name(&mut self, part: &Value, kind: ContentKind) {
+        if kind == ContentKind::Prose && self.call_name.is_none() {
+            self.call_name = explicit_tool_name(part);
         }
-        self.has_result |= standalone || result.get("output").is_some();
-        self.error = self.error.max(result_error(result));
-        // 调用的 text/input/参数不是输出；只有独立结果可以用 text 或 content。
-        let output = if standalone {
-            result_output(result)
-        } else {
-            result.get("output").and_then(result_text)
-        };
-        if let Some(text) = output.filter(|text| !text.is_empty()) {
-            let before = self.output.len();
-            append_bounded_text(&mut self.output, &text, &mut self.clipped);
-            if self.output.len() > before {
-                match self.insertions.last_mut() {
-                    Some((at, end)) if *at == self.text.len() => *end = self.output.len(),
-                    _ => self.insertions.push((self.text.len(), self.output.len())),
+    }
+
+    fn append_tool(&mut self, part: &Value, kind: ContentKind) {
+        // OpenCode 的调用参数不是结果；只有明确输出或布尔状态才把名字归入结果。
+        let state = &part["state"];
+        if !private_event(state)
+            && !is_call(state)
+            && (state.get("output").is_some() || error_flag(state).is_some())
+        {
+            self.record_result(part, error_flag(state), kind);
+            self.visit_outputs([&state["output"]], kind);
+        } else if kind == ContentKind::Prose && self.call_name.is_none() {
+            self.call_name = tool_block_name(part);
+        }
+    }
+
+    fn record_result(&mut self, result: &Value, error: Option<bool>, kind: ContentKind) {
+        self.has_result = true;
+        self.error = self.error.max(error);
+        if kind != ContentKind::ErrorOnly && self.result_name.is_none() {
+            self.result_name = tool_block_name(result);
+        }
+    }
+
+    fn append_result(&mut self, result: &Value, kind: ContentKind) {
+        self.record_result(result, error_flag(result), kind);
+        self.visit_output_fields(result, kind);
+    }
+
+    fn visit_output_fields(&mut self, result: &Value, kind: ContentKind) {
+        let fields = [
+            result.get("output"),
+            result.get("content"),
+            result.get("text").filter(|text| text.is_string()),
+            (result.is_array() || result.is_string()).then_some(result),
+        ];
+        self.visit_outputs(fields.into_iter().flatten(), kind);
+    }
+
+    fn visit_outputs<'a>(
+        &mut self,
+        fields: impl IntoIterator<Item = &'a Value>,
+        kind: ContentKind,
+    ) {
+        // 正文只选首个非空字段；其余字段中显式结果的布尔错误仍有效。
+        let before = self.output.len();
+        for value in fields {
+            if kind == ContentKind::ErrorOnly || self.output.len() > before {
+                self.visit(value, ContentKind::ErrorOnly);
+            } else {
+                self.visit(value, ContentKind::Output);
+                if self.output.len() == before + 1 {
+                    self.output.truncate(before);
                 }
             }
+        }
+        if kind != ContentKind::Prose || self.output.len() == before {
+            return;
+        }
+        match self.insertions.last_mut() {
+            Some((at, end)) if *at == self.text.len() => *end = self.output.len(),
+            _ => self.insertions.push((self.text.len(), self.output.len())),
         }
     }
 
     fn interleave(&mut self) -> Vec<std::ops::Range<usize>> {
         let mut ranges = Vec::new();
-        if self.output.is_empty() {
+        if self.output.len() <= 1 {
             return ranges;
         }
         if self.text.is_empty() {
             self.text = std::mem::take(&mut self.output);
             return ranges;
         }
-        let budget = MAX_MESSAGE_BYTES.saturating_sub(self.text.len() + 1);
+        let budget = MAX_MESSAGE_BYTES.saturating_sub(self.text.len());
         let limit = self.output.floor_char_boundary(budget);
-        self.clipped |= limit < self.output.len();
+        self.clipped |= limit < self.output.len() - 1;
         let prose = std::mem::take(&mut self.text);
         let (mut start, mut out) = (0, 0);
         for &(at, end) in &self.insertions {
-            if out >= limit {
+            let stop = (end - 1).min(limit);
+            if out >= stop {
                 break;
             }
-            if at > start {
-                append_bounded_text(&mut self.text, &prose[start..at], &mut self.clipped);
-            }
-            let offset = self.text.len() + usize::from(!self.text.is_empty());
-            append_bounded_text(
-                &mut self.text,
-                &self.output[out..end.min(limit)],
-                &mut self.clipped,
-            );
+            self.text.push_str(&prose[start..at]);
+            let offset = self.text.len();
+            self.text.push_str(&self.output[out..stop]);
             ranges.push(offset..self.text.len());
-            start = if at == 0 { 0 } else { at + 1 };
-            out = end + 1;
+            self.text.push('\n');
+            start = at;
+            out = end;
         }
-        if start < prose.len() {
-            append_bounded_text(&mut self.text, &prose[start..], &mut self.clipped);
-        }
+        self.text.push_str(&prose[start..]);
         ranges
     }
 
@@ -2450,12 +2486,13 @@ impl MessageParts {
             role = "tool".into();
         }
         if is_call(header) {
-            let name = tool_block_name(header).or(self.call_name).or(self.name);
+            let name = call_name(header).or(self.call_name);
             return display_message(&role, String::new(), name, timestamp);
         }
         if role == "tool" {
-            self.name = self.name.or_else(|| tool_block_name(header));
+            self.result_name = self.result_name.or_else(|| tool_block_name(header));
             self.error = self.error.max(error_flag(header));
+            self.has_result |= !self.text.is_empty();
         }
         let has_result = self.has_result || self.error == Some(true);
         if role != "tool" && self.text.trim().is_empty() && has_result {
@@ -2463,12 +2500,16 @@ impl MessageParts {
             role = "tool".into();
         }
         let ranges = self.interleave();
-        // 不用同条调用的名字填补匿名结果。
-        if !has_result {
-            self.name = self.name.or(self.call_name);
-        }
+        // 每个块都带一个尾部分隔符，合并完成后只移除最后一个。
+        self.text.pop();
+        // 结果（包括匿名工具正文）绝不从同条调用补名。
+        let tool_name = if has_result {
+            self.result_name
+        } else {
+            self.result_name.or(self.call_name)
+        };
         let output_ranges = (role != "tool" && has_result).then_some(ranges);
-        if self.text.trim().is_empty() && self.name.is_none() && !has_result {
+        if self.text.trim().is_empty() && tool_name.is_none() && !has_result {
             return None;
         }
         Some(AgentSessionMessage {
@@ -2477,7 +2518,7 @@ impl MessageParts {
             role,
             timestamp,
             content: self.text,
-            tool_name: self.name,
+            tool_name,
             tool_error: self.error,
             output_ranges,
             clipped: self.clipped,
@@ -2540,7 +2581,7 @@ fn read_opencode_message_page(
             owned::verify_owner(&part, "id", part_path)?;
             owned::verify_owner(&part, "sessionID", &source.physical_path)?;
             owned::verify_owner(&part, "messageID", message)?;
-            body.append(&part);
+            body.append_opencode_part(&value, &part);
         }
         Ok(body
             .finish(role, &value, timestamp)
@@ -2610,7 +2651,7 @@ fn read_opencode_sqlite_message_window(
             owned::verify_id(&part, "id", &part_id)?;
             owned::verify_id(&part, "sessionID", member)?;
             owned::verify_id(&part, "messageID", &message_id)?;
-            body.append(&part);
+            body.append_opencode_part(&value, &part);
         }
         if let Some(message) = body.finish(role, &value, parse_unix_timestamp(created))
             && !window.push(message)
@@ -3033,25 +3074,15 @@ fn clip_utf8(value: &str, max_bytes: usize) -> (String, bool) {
 }
 
 fn append_bounded_text(output: &mut String, value: &str, clipped: &mut bool) {
-    // 空文本块也占一行；不能在合并正文时吞掉中间的空行。
-    if !output.is_empty() {
-        if output.len() == MAX_MESSAGE_BYTES {
-            *clipped = true;
-            return;
-        }
-        output.push('\n');
-    }
-    let remaining = MAX_MESSAGE_BYTES.saturating_sub(output.len());
-    if value.len() <= remaining {
-        output.push_str(value);
+    // 分隔符放在块尾：首个空块与尚未读到块的状态不同，插入点也不重叠。
+    let Some(remaining) = MAX_MESSAGE_BYTES.checked_sub(output.len()) else {
+        *clipped = true;
         return;
-    }
-    let mut end = remaining;
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
+    };
+    let end = value.floor_char_boundary(remaining);
     output.push_str(&value[..end]);
-    *clipped = true;
+    output.push('\n');
+    *clipped |= end < value.len();
 }
 
 fn read_bounded_text_file(path: &Path) -> Result<(String, bool)> {
