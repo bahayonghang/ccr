@@ -245,7 +245,7 @@ struct SummaryCounts {
 impl SummaryCounts {
     fn record(&mut self, message: &AgentSessionMessage) {
         let role = message.role.as_str();
-        if role == "user" && self.first_request.is_none() {
+        if self.first_request.is_none() {
             self.first_request.clone_from(&message.request_title);
         }
         if let Some(time) = message.timestamp {
@@ -2009,8 +2009,7 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
                 (None, "user" | "assistant") => value.get("prompt"),
                 _ => content,
             };
-            let speaker = content.and_then(|v| body.visit_speech(v, default, agent));
-            break role.or(speaker).unwrap_or(default);
+            break body.visit_speech(content, role, default, agent);
         }
         // 只有整条路径都没有普通发言人时，信封的显式工具名才可传给独立结果。
         if role.or(implied).is_some() {
@@ -2029,7 +2028,7 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
                 .or(implied)
                 .unwrap_or("tool");
             body.append_result(item, ContentKind::ToolMessage);
-            break role;
+            break role.to_owned();
         }
         // 工具角色可包装独立调用；明确的返回则不取调用的名字、参数或时间。
         let nested = match child.and_then(|v| Some((v, message_kind(v)?))) {
@@ -2051,7 +2050,7 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
     {
         return None;
     }
-    body.finish(speaker.into(), item, timestamp.or_else(fallback))
+    body.finish(speaker, item, timestamp.or_else(fallback))
 }
 
 fn message_child(value: &Value) -> Option<&Value> {
@@ -2306,18 +2305,25 @@ fn kimi_speech(
         return None;
     }
     let clock = timestamp.or_else(|| message_timestamp(event, part));
-    let input = match event["type"].as_str()? {
-        "turn.prompt" | "turn.steer" => part,
+    let outer = explicit_role(event).or_else(|| explicit_role(value));
+    let selected = explicit_role(part).or(outer);
+    let (input, role) = match event["type"].as_str()? {
+        "turn.prompt" | "turn.steer" => (part, outer),
         _ if result_marker(part) || part["type"] == "tool" => return None,
-        "TurnBegin" => part.get("user_input")?,
+        "TurnBegin" => (part.get("user_input")?, selected),
         _ if part["type"] == "text" => {
-            return display_message("assistant", string_at(part, &["text"])?, None, clock);
+            return display_message(
+                selected.unwrap_or("assistant"),
+                string_at(part, &["text"])?,
+                None,
+                clock,
+            );
         }
         _ => return None,
     };
     let mut body = MessageParts::default();
-    body.visit(input, ContentKind::Prose("user", AgentSessionAgentId::Kimi));
-    body.finish("user".into(), value, clock)
+    let speaker = body.visit_speech(Some(input), role, "user", AgentSessionAgentId::Kimi);
+    body.finish(speaker, value, clock)
 }
 
 fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<AgentSessionMessage> {
@@ -2611,10 +2617,20 @@ impl ResultFacts {
     }
 }
 
+// 在写入正文的叶子上判定发言人，透明包装、私有块和空白不改变归属。
+#[derive(Default)]
+enum Speakers {
+    #[default]
+    None,
+    One(String),
+    Several,
+}
+
 // JSON 消息和两种 OpenCode 存储共用正文、调用、结果投影，标题与统计均从可展示消息派生。
 #[derive(Default)]
 struct MessageParts {
     text: String,
+    speakers: Speakers,
     // 只在组装正文时记录用户片段；同条发言中的其他正文仍按原序展示。
     user_runs: Vec<std::ops::Range<usize>>,
     output: String,
@@ -2647,31 +2663,27 @@ impl MessageParts {
             )
         };
         self.visit(part, kind);
+        // 头部缺失或不可读时仍保留独立核验的正文，但不能由片段自行确认作者。
+        if explicit_role(header).is_none() {
+            self.user_runs.clear();
+        }
     }
 
-    // 只有真正贡献正文的块参与发言人判断。多人混排沿用外层角色，标题另按片段归属提取。
-    fn visit_speech<'a>(
+    fn visit_speech(
         &mut self,
-        content: &'a Value,
-        default: &'a str,
+        content: Option<&Value>,
+        explicit: Option<&str>,
+        inferred: &str,
         agent: AgentSessionAgentId,
-    ) -> Option<&'a str> {
-        let mut speaker = None;
-        let blocks = content
-            .as_array()
-            .map_or(std::slice::from_ref(content), Vec::as_slice);
-        for block in blocks {
-            let before = self.text.len();
-            self.visit(block, ContentKind::Prose(default, agent));
-            if !self.text[before..].trim().is_empty() {
-                let current = explicit_role(block).unwrap_or(default);
-                speaker = Some(match speaker {
-                    Some(previous) if previous != current => default,
-                    _ => current,
-                });
-            }
+    ) -> String {
+        let default = explicit.unwrap_or(inferred);
+        if let Some(content) = content {
+            self.visit(content, ContentKind::Prose(default, agent));
         }
-        speaker
+        match (explicit, std::mem::take(&mut self.speakers)) {
+            (None, Speakers::One(role)) => role,
+            _ => default.to_owned(),
+        }
     }
 
     // 只沿可展示字段下降；包装层透传上下文，不把普通文本块的标志当成结果状态。
@@ -2728,13 +2740,31 @@ impl MessageParts {
         }
     }
 
+    fn append_prose(&mut self, role: &str, text: &str) {
+        let start = self.text.len();
+        append_bounded_text(&mut self.text, text, &mut self.clipped);
+        if !self.text[start..].trim().is_empty() {
+            match &self.speakers {
+                Speakers::None => self.speakers = Speakers::One(role.to_owned()),
+                Speakers::One(first) if first != role => self.speakers = Speakers::Several,
+                _ => {}
+            }
+        }
+        if role == "user" && self.text.len() > start {
+            match self.user_runs.last_mut() {
+                Some(run) if run.end == start => run.end = self.text.len(),
+                _ => self.user_runs.push(start..self.text.len()),
+            }
+        }
+    }
+
     fn append_text(&mut self, part: &Value, text: &str, kind: ContentKind) {
-        let target = match kind {
-            ContentKind::Prose(..) => {
+        match kind {
+            ContentKind::Prose(role, _) => {
                 if self.call_name.is_none() {
                     self.call_name = explicit_tool_name(part);
                 }
-                &mut self.text
+                return self.append_prose(role, text);
             }
             ContentKind::ToolMessage => {
                 let owner = match explicit_tool_name(part) {
@@ -2742,7 +2772,6 @@ impl MessageParts {
                     None => Owner::TextParts,
                 };
                 self.result.owner.merge(owner);
-                &mut self.output
             }
             ContentKind::Output => {
                 self.evidence = if text.is_empty() && self.evidence < OutputEvidence::EmptyText {
@@ -2750,18 +2779,10 @@ impl MessageParts {
                 } else {
                     OutputEvidence::Body
                 };
-                &mut self.output
             }
             ContentKind::ResultsOnly | ContentKind::ErrorOnly => return,
-        };
-        let start = target.len();
-        append_bounded_text(target, text, &mut self.clipped);
-        if matches!(kind, ContentKind::Prose("user", _)) && target.len() > start {
-            match self.user_runs.last_mut() {
-                Some(run) if run.end == start => run.end = target.len(),
-                _ => self.user_runs.push(start..target.len()),
-            }
         }
+        append_bounded_text(&mut self.output, text, &mut self.clipped);
     }
 
     fn request_title(&self) -> Option<String> {
@@ -2984,11 +3005,8 @@ impl MessageParts {
         if role != "tool" && has_result && self.text.trim().is_empty() {
             role = "tool".into();
         }
-        let request_title = if role == "user" {
-            self.request_title()
-        } else {
-            None
-        };
+        // 混排时消息角色不代表所有正文的归属；首问只取已经核实的用户片段。
+        let request_title = self.request_title();
         let ranges = self.interleave(role == "tool");
         // 每个块都带一个尾部分隔符，合并完成后只移除最后一个。
         self.text.pop();

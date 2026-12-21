@@ -43,6 +43,8 @@ mod projection_boundaries;
 mod provider_clocks;
 #[path = "session_review/recheck.rs"]
 mod recheck;
+#[path = "session_review/recursive_speech.rs"]
+mod recursive_speech;
 #[path = "session_review/result_admission.rs"]
 mod result_admission;
 #[path = "session_review/result_identity.rs"]

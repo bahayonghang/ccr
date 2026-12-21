@@ -3,7 +3,7 @@ use super::*;
 const PI: &str = ".pi/agent/sessions/p/events.jsonl";
 const KIMI: &str = ".kimi/sessions/p/wire.jsonl";
 
-fn archived(
+pub(super) fn archived(
     file: &str,
     records: &str,
     title: &str,
