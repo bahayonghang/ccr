@@ -2427,7 +2427,7 @@ impl KimiBranch {
             // 只有直接给出的空串或空数组能在没有输出时证明返回，空文本片段不等同于它们。
             selected.body.result.inherit(ancestor);
         } else {
-            selected.body.visit_outputs([layer], ContentKind::Output);
+            selected.body.visit_outputs([layer]);
         }
         if !selected.body.has_output() && !selected.body.result.present() {
             return None;
@@ -2441,7 +2441,7 @@ impl KimiBranch {
     }
 
     fn read_envelope(&mut self, layer: &Value, wrappers: &[&str], ancestor: Option<&str>) {
-        let supplied = self.body.visit_result_fields(layer, ContentKind::Output);
+        let supplied = self.body.visit_result_fields(layer);
         // 在选支前沿普通包装层传递名称；独立结果不能把匿名报错归到相邻工具。
         let independent = result_marker(layer);
         let name = tool_block_name(layer);
@@ -2555,7 +2555,6 @@ enum ContentKind<'a> {
     ResultsOnly,
     ToolMessage(&'a Value),
     Output,
-    ErrorOnly,
 }
 
 impl ContentKind<'_> {
@@ -2566,14 +2565,6 @@ impl ContentKind<'_> {
         )
     }
 
-    fn nested_results(self) -> Self {
-        if self == Self::ErrorOnly {
-            self
-        } else {
-            Self::ResultsOnly
-        }
-    }
-
     fn accepts_call(self) -> bool {
         match self {
             Self::Prose(_, agent) => agent != AgentSessionAgentId::Codex,
@@ -2581,6 +2572,14 @@ impl ContentKind<'_> {
             _ => false,
         }
     }
+}
+
+// 只控制是否写入输出缓冲区，不改变独立返回的认定、字段优先级或发言人边界。
+#[derive(Default, PartialEq, Eq)]
+enum OutputMode {
+    #[default]
+    Retain,
+    ErrorOnly,
 }
 
 // 输出缓冲区可能已经截满；可见性和字段优先级只取决于实际读到的块。
@@ -2644,7 +2643,11 @@ impl ResultFacts {
     }
 
     fn record_error(&mut self, owner: Option<&str>, error: Option<bool>) {
-        if error == Some(true) {
+        // 匿名包装重复报告本支唯一结果的错误，不等于又出现一个匿名结果。
+        let repeated = owner.is_none()
+            && matches!(self.owner, Owner::Single(_))
+            && self.error_owner == self.owner;
+        if error == Some(true) && !repeated {
             self.error_owner
                 .merge(Owner::Single(owner.map(str::to_owned)));
         }
@@ -2701,6 +2704,7 @@ struct MessageParts {
     // 只在组装正文时记录用户片段；同条发言中的其他正文仍按原序展示。
     user_runs: Vec<std::ops::Range<usize>>,
     output: String,
+    output_mode: OutputMode,
     evidence: OutputEvidence,
     // 每组相邻输出对应的正文插入点及输出缓冲区末尾；截断时仍优先保留请求。
     insertions: Vec<(usize, usize)>,
@@ -2791,7 +2795,7 @@ impl MessageParts {
                     self.visit_ordinary(part, ContentKind::Prose(speaker, agent));
                 } else if let Some(content) = part.get("content") {
                     // 工具信封中的发言人不能提供输出，只读取明确的嵌套结果。
-                    self.visit(content, kind.nested_results());
+                    self.visit(content, ContentKind::ResultsOnly);
                 }
             }
             Some(MessageKind::Wrapper) => self.visit_ordinary(part, kind),
@@ -2803,7 +2807,7 @@ impl MessageParts {
             && part["type"].is_null()
             && (part.get("output").is_some() || part.get("content").is_some())
         {
-            if self.visit_output_fields(part, kind) == OutputEvidence::EmptyText {
+            if self.visit_output_fields(part) == OutputEvidence::EmptyText {
                 // 数组中的空文本包装块仍占一行，只有整条空返回不产生输出。
                 self.append_text(part, "", kind);
             }
@@ -2866,9 +2870,11 @@ impl MessageParts {
                     OutputEvidence::Body
                 };
             }
-            ContentKind::ResultsOnly | ContentKind::ErrorOnly => return,
+            ContentKind::ResultsOnly => return,
         }
-        append_bounded_text(&mut self.output, text, &mut self.clipped);
+        if self.output_mode == OutputMode::Retain {
+            append_bounded_text(&mut self.output, text, &mut self.clipped);
+        }
     }
 
     fn request_title(&self) -> Option<String> {
@@ -2893,18 +2899,18 @@ impl MessageParts {
             match message_kind(state) {
                 Some(MessageKind::Wrapper | MessageKind::Result) => {
                     let error = error_flag(state);
-                    let evidence = self.visit_outputs([&state["output"]], kind);
+                    let evidence = self.visit_outputs([&state["output"]]);
                     (evidence.proves_result(error), error)
                 }
                 Some(MessageKind::Speaker(_)) => {
                     // 普通发言人只能承载独立返回，自身的文字、名称和标志不属于结果。
-                    self.visit(&state["output"], kind.nested_results());
+                    self.visit(&state["output"], ContentKind::ResultsOnly);
                     (false, None)
                 }
                 _ => (false, None),
             }
         } else {
-            (self.visit_result_fields(part, kind), error_flag(part))
+            (self.visit_result_fields(part), error_flag(part))
         };
         if supplied || self.result.present() {
             let name = tool_block_name(part);
@@ -2937,7 +2943,7 @@ impl MessageParts {
             self.result.present()
         } else {
             self.result.error = self.result.error.max(error_flag(result));
-            self.visit_result_fields(result, ContentKind::Output) || self.result.present()
+            self.visit_result_fields(result) || self.result.present()
         };
         let clock = if supplied && !speaker {
             self.result.inherit(tool_block_name(result).as_deref());
@@ -2958,26 +2964,22 @@ impl MessageParts {
 
     // 只判断当前层提供的证据，不借用同条消息中其他结果的正文、名称或错误。
     // 显式结果块有独立身份；仅有工具角色时，全被过滤的数组不等于空数组。
-    fn visit_result_fields(&mut self, result: &Value, kind: ContentKind) -> bool {
-        let evidence = self.visit_output_fields(result, kind);
+    fn visit_result_fields(&mut self, result: &Value) -> bool {
+        let evidence = self.visit_output_fields(result);
         result["type"] == "tool_result" || evidence.proves_result(error_flag(result))
     }
 
-    fn visit_output_fields(&mut self, result: &Value, kind: ContentKind) -> OutputEvidence {
+    fn visit_output_fields(&mut self, result: &Value) -> OutputEvidence {
         let fields = [
             result.get("output"),
             result.get("content"),
             result.get("text").filter(|text| text.is_string()),
             (result.is_array() || result.is_string()).then_some(result),
         ];
-        self.visit_outputs(fields.into_iter().flatten(), kind)
+        self.visit_outputs(fields.into_iter().flatten())
     }
 
-    fn visit_outputs<'a>(
-        &mut self,
-        fields: impl IntoIterator<Item = &'a Value>,
-        kind: ContentKind,
-    ) -> OutputEvidence {
+    fn visit_outputs<'a>(&mut self, fields: impl IntoIterator<Item = &'a Value>) -> OutputEvidence {
         // 正文只选首个非空字段；其余字段中显式结果的布尔错误仍有效。
         let before = self.output.len();
         let outer = std::mem::take(&mut self.evidence);
@@ -2985,12 +2987,13 @@ impl MessageParts {
         let mut parent = std::mem::take(&mut self.result);
         let mut selected = ResultFacts::default();
         for value in fields {
-            if kind == ContentKind::ErrorOnly || evidence == OutputEvidence::Body {
-                self.visit(value, ContentKind::ErrorOnly);
-                // 等整个弃选字段按本支包装核实归属，再丢弃其中未报错的结果。
-                if kind != ContentKind::ErrorOnly {
-                    self.result.discard_output();
-                }
+            if evidence == OutputEvidence::Body {
+                // 弃选字段完整核实本支归属，但不复制正文，也不消耗已选字段的截断预算。
+                let mode = std::mem::replace(&mut self.output_mode, OutputMode::ErrorOnly);
+                self.visit(value, ContentKind::Output);
+                self.output_mode = mode;
+                self.evidence = OutputEvidence::Missing;
+                self.result.discard_output();
             } else if value.as_array().is_some_and(Vec::is_empty) {
                 evidence = evidence.max(OutputEvidence::EmptyArray);
             } else {

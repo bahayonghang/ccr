@@ -25,6 +25,8 @@ mod decimal_clocks;
 mod display_consistency;
 #[path = "session_review/envelope_paths.rs"]
 mod envelope_paths;
+#[path = "session_review/error_ownership.rs"]
+mod error_ownership;
 #[path = "session_review/final_projection.rs"]
 mod final_projection;
 #[path = "session_review/kimi_envelopes.rs"]
