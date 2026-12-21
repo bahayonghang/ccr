@@ -3,6 +3,61 @@ use super::*;
 const WIRE: &str = ".kimi/sessions/p/wire.jsonl";
 
 #[test]
+fn independent_anonymous_output_does_not_adopt_a_sibling_error_owner() {
+    let messages = result_selection::transcript(
+        WIRE,
+        r#"{"message":{"type":"ToolResult","name":"read","result":{"type":"tool_result","name":"read","is_error":true,"timestamp":900},"return_value":{"type":"tool_result","text":"actual","timestamp":10}}}
+{"type":"context.append_loop_event","event":{"type":"tool.result","name":"read","return_value":{"type":"tool_result","name":"read","is_error":true},"result":{"type":"tool_result","text":"actual"}}}
+{"message":{"type":"ToolResult","name":"read","result":{"type":"tool_result","name":"read","is_error":true},"return_value":[{"type":"tool_result","text":"actual"}]}}
+{"message":{"type":"ToolResult","name":"read","result":{"type":"tool_result","name":"read","is_error":true},"return_value":{"type":"tool_result","name":"read","text":"actual"}}}
+{"message":{"type":"ToolResult","name":"read","result":{"type":"tool_result","text":"actual"}}}
+{"message":{"type":"ToolResult","name":"read","result":{"is_error":true},"return_value":{"text":"actual"}}}"#,
+    ).page.messages;
+    assert!(
+        messages
+            .iter()
+            .all(|m| m.role == "tool" && m.content == "actual")
+    );
+    assert_eq!(messages[0].timestamp.unwrap().timestamp(), 10);
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| (m.tool_name.as_deref(), m.tool_error))
+            .collect::<Vec<_>>(),
+        [
+            (None, Some(true)),
+            (None, Some(true)),
+            (None, Some(true)),
+            (Some("read"), Some(true)),
+            (Some("read"), None),
+            (Some("read"), Some(true))
+        ]
+    );
+}
+
+#[test]
+fn a_transparent_payload_does_not_bind_an_independent_result_to_its_grandparent() {
+    let messages = result_selection::transcript(
+        WIRE,
+        r#"{"message":{"type":"ToolResult","name":"read","result":{"type":"tool_result","name":"read","is_error":true},"payload":{"return_value":{"type":"tool_result","text":"actual"}}}}
+{"message":{"type":"ToolResult","name":"read","result":{"type":"tool_result","name":"read","is_error":true},"payload":{"return_value":{"output":"actual"}}}}
+{"message":{"type":"ToolResult","name":"read","payload":{"return_value":{"type":"tool_result","text":"actual"}}}}"#,
+    ).page.messages;
+    assert!(messages.iter().all(|m| m.content == "actual"));
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| (m.tool_name.as_deref(), m.tool_error))
+            .collect::<Vec<_>>(),
+        [
+            (None, Some(true)),
+            (Some("read"), Some(true)),
+            (Some("read"), None)
+        ]
+    );
+}
+
+#[test]
 fn discarded_wrapper_error_inherits_only_its_own_result_name() {
     let messages = result_selection::transcript(
         WIRE,

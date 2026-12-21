@@ -25,6 +25,8 @@ mod final_projection;
 mod kimi_envelopes;
 #[path = "session_review/local_metadata.rs"]
 mod local_metadata;
+#[path = "session_review/message_envelope.rs"]
+mod message_envelope;
 #[path = "session_review/projection_backfill.rs"]
 mod projection_backfill;
 #[path = "session_review/projection_boundaries.rs"]
