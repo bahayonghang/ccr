@@ -2021,8 +2021,11 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         return body.finish(role, tool, timestamp);
     }
     if tool_role(&role) || nested["type"] == "tool_result" {
-        body.append_result_envelope(nested, ContentKind::Output);
-        body.has_result = true;
+        let supplied = body.append_result_envelope(nested, ContentKind::Output);
+        body.has_result |= supplied || event_type == "tool_result";
+        if !body.has_result {
+            return None;
+        }
         if tool_role(&role) && body.result_name.is_none() {
             body.result_name = explicit_tool_name(value);
         }
@@ -2226,9 +2229,9 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
             ContentKind::ErrorOnly
         };
         if envelope(layer) {
-            body.append_result_envelope(layer, kind);
-            body.has_result |=
-                layer["type"] == "tool_result" || layer["role"].as_str().is_some_and(tool_role);
+            let supplied = body.append_result_envelope(layer, kind);
+            body.has_result |= layer["type"] == "tool_result"
+                || (supplied && layer["role"].as_str().is_some_and(tool_role));
         } else {
             body.visit_outputs([*layer], kind);
         }
@@ -2371,9 +2374,14 @@ impl MessageParts {
         }
         if part["type"] == "tool" {
             self.append_tool(part, kind);
-        } else if part["type"] == "tool_result" || part["role"].as_str().is_some_and(tool_role) {
+        } else if part["type"] == "tool_result" {
+            // 显式结果先确定归属，再合并同名备用字段的错误。
             self.record_result(tool_block_name(part), error_flag(part), kind);
             self.visit_output_fields(part, kind);
+        } else if part["role"].as_str().is_some_and(tool_role) {
+            if self.visit_result_fields(part, kind) {
+                self.record_result(tool_block_name(part), error_flag(part), kind);
+            }
         } else if !kind.is_message()
             && part.get("type").is_none()
             && (part.get("output").is_some() || part.get("content").is_some())
@@ -2443,13 +2451,28 @@ impl MessageParts {
         self.result_name = name;
     }
 
-    fn append_result_envelope(&mut self, result: &Value, kind: ContentKind) {
+    fn append_result_envelope(&mut self, result: &Value, kind: ContentKind) -> bool {
         // 同一返回的多层包装不是并列结果，外层只补充内层缺失的名字。
-        self.visit_output_fields(result, kind);
+        let supplied = self.visit_result_fields(result, kind);
         self.error = self.error.max(error_flag(result));
         if self.result_name.is_none() {
             self.result_name = tool_block_name(result);
         }
+        supplied
+    }
+
+    // 只判断当前层提供的证据，不借用同条消息中其他结果的正文、名称或错误。
+    // 显式结果块有独立身份；仅有工具角色时，全被过滤的数组不等于空数组。
+    fn visit_result_fields(&mut self, result: &Value, kind: ContentKind) -> bool {
+        let before = self.output.len();
+        let empty_text = self.visit_output_fields(result, kind);
+        result["type"] == "tool_result"
+            || self.output.len() > before
+            || empty_text
+            || error_flag(result) == Some(true)
+            || ["content", "output"]
+                .iter()
+                .any(|key| result[*key].as_array().is_some_and(Vec::is_empty))
     }
 
     fn visit_output_fields(&mut self, result: &Value, kind: ContentKind) -> bool {
@@ -2554,7 +2577,7 @@ impl MessageParts {
             return None;
         }
         if tool_role(&role) {
-            self.has_result |= role != "tool";
+            self.has_result |= header["type"] == "tool_result";
             role = "tool".into();
         }
         if is_call(header) {
@@ -2562,8 +2585,10 @@ impl MessageParts {
             return display_message(&role, String::new(), name, timestamp);
         }
         if role == "tool" && header["type"] != "tool" {
-            self.result_name = self.result_name.or_else(|| tool_block_name(header));
             self.error = self.error.max(error_flag(header));
+            if self.has_result || self.error == Some(true) {
+                self.result_name = self.result_name.or_else(|| tool_block_name(header));
+            }
         }
         let has_result = self.has_result || self.error == Some(true);
         if role != "tool" && has_result && self.text.trim().is_empty() {
