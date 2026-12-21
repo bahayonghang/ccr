@@ -2840,9 +2840,13 @@ impl MessageParts {
             && part["type"].is_null()
             && (part.get("output").is_some() || part.get("content").is_some())
         {
-            if self.visit_output_fields(part) == OutputEvidence::EmptyText {
-                // 数组中的空文本包装块仍占一行，只有整条空返回不产生输出。
-                self.append_text(part, "", kind);
+            match self.visit_output_fields(part) {
+                // 透明包装中的显式空数组只证明返回，不占一行，也不提供独立归属。
+                OutputEvidence::EmptyArray => {
+                    self.evidence = self.evidence.max(OutputEvidence::EmptyArray);
+                }
+                OutputEvidence::EmptyText => self.append_text(part, "", kind),
+                OutputEvidence::Missing | OutputEvidence::Body => {}
             }
         } else if let Some(text) = text_part(part) {
             self.append_text(part, text, kind);

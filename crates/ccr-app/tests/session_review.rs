@@ -62,6 +62,8 @@ mod opencode_recovery;
 mod path_identity;
 #[path = "session_review/path_questions.rs"]
 mod path_questions;
+#[path = "session_review/pi_output_wrappers.rs"]
+mod pi_output_wrappers;
 #[path = "session_review/projection_backfill.rs"]
 mod projection_backfill;
 #[path = "session_review/projection_boundaries.rs"]
