@@ -403,6 +403,17 @@ async fn remote_preview_rejects_a_late_result_after_reconnect(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 async fn second_copy_during_snapshot_publication_retires_the_first_click(cx: &mut TestAppContext) {
+    copy_during_publication(cx, false).await;
+}
+
+#[gpui_kit::test]
+async fn second_copy_during_snapshot_publication_keeps_the_failed_validation(
+    cx: &mut TestAppContext,
+) {
+    copy_during_publication(cx, true).await;
+}
+
+async fn copy_during_publication(cx: &mut TestAppContext, fail_first: bool) {
     use gpui_kit::{InputEvent, MouseButton, MouseDownEvent, MouseUpEvent};
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -412,12 +423,23 @@ async fn second_copy_during_snapshot_publication_retires_the_first_click(cx: &mu
     let (handle, view, _) = open_remote_detail(cx, &f).await;
     let markdown = InsightsView::export_for_copy(cx, handle, &view).await;
     let io = (f.transport.io_started(), f.transport.batches().len());
+    let requests = view.read_with(cx, |v, _| v.fixture_copy_requests());
+    let held = fail_first.then(|| hold_workers(&f));
     let late = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
             window.click("session-copy-markdown", cx);
-            let (requests, late) = view.update(cx, |v, _| v.pending_copy_callback(&f.owner));
+            // 校验任务已经受理；仅在读取发布槽时制造争锁，等真实失败终态发布再松锁。
+            let completed = || {
+                drop(held);
+                view.update(cx, |v, _| v.pending_copy_callback(&f.owner))
+            };
+            let late = if fail_first {
+                requests.during_snapshot_publication(completed)
+            } else {
+                completed()
+            };
             // 第二次按下时可用；只在释放时占住已发布快照，不重绘、不切换连接。
             let position = window.find("session-copy-markdown").bounds().center();
             window.dispatch_event(
@@ -448,6 +470,16 @@ async fn second_copy_during_snapshot_publication_retires_the_first_click(cx: &mu
         .unwrap();
     late.await;
     InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
+    if fail_first {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("session-markdown-readonly").is_some());
+            window.click("session-save-markdown", cx);
+        })
+        .unwrap();
+        assert!(!cx.did_prompt_for_new_path());
+        InsightsView::export_for_copy(cx, handle, &view).await;
+    }
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("session-copy-markdown", cx);

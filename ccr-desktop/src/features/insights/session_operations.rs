@@ -30,6 +30,7 @@ enum CopyState {
     Idle,
     Checking {
         request: Arc<CopyRequest>,
+        may_deliver: bool,
         _task: Task<()>,
     },
     Copied,
@@ -264,13 +265,16 @@ impl InsightsView {
         .then_some(export)
     }
     fn copy_session_markdown(&mut self, origin: &Arc<ExportOrigin>, cx: &mut Context<Self>) {
-        // 同一预览的新点击先撤销旧决定，即使随后因快照争锁或写入忙而不能提交。
         if !matches!(&self.session_ops.preview, Some((current, _)) if Arc::ptr_eq(origin, current))
-            || matches!(self.session_ops.copy, CopyState::ReadOnly)
         {
             return;
         }
-        self.session_ops.copy = CopyState::Idle;
+        // 撤销交付不等于取消校验。若本次未能受理，仍需接收这份预览的失败终态。
+        match &mut self.session_ops.copy {
+            CopyState::ReadOnly => return,
+            CopyState::Checking { may_deliver, .. } => *may_deliver = false,
+            CopyState::Idle | CopyState::Copied => self.session_ops.copy = CopyState::Idle,
+        }
         cx.notify();
         let Some(preview) = self.deliverable_preview(origin) else {
             return;
@@ -303,6 +307,7 @@ impl InsightsView {
         });
         self.session_ops.copy = CopyState::Checking {
             request,
+            may_deliver: true,
             _task: task,
         };
     }
@@ -312,14 +317,21 @@ impl InsightsView {
         result: &Completion<(), Failure>,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(&self.session_ops.copy, CopyState::Checking { request, .. } if Arc::ptr_eq(request, pending))
-        {
+        let CopyState::Checking {
+            request,
+            may_deliver,
+            ..
+        } = &self.session_ops.copy
+        else {
+            return;
+        };
+        if !Arc::ptr_eq(request, pending) {
             return;
         }
-        // 只有当前点击能走到这里。校验失败已否定该草稿，不能被写任务或快照争锁冲成空闲。
         self.session_ops.copy = if !matches!(result, Completion::Success(())) {
             CopyState::ReadOnly
-        } else if let Some(preview) = self.deliverable_preview(&pending.origin)
+        } else if *may_deliver
+            && let Some(preview) = self.deliverable_preview(&pending.origin)
             && pending.writer.writer_unchanged()
         {
             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(preview.content.clone()));
