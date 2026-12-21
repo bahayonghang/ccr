@@ -8,12 +8,21 @@ use ccr_codex::CodexSessionExport;
 use gpui_kit::component::FocusTrapElement;
 mod delivery;
 
+// 列表补读可以更新详情的来源版本，但不能让先前生成的 Markdown 跟着换版本。
+struct ExportOrigin {
+    key: RequestKey,
+    archive_id: String,
+    revision: u64,
+    detail: u64,
+    decision: u64,
+}
+
 #[derive(Default)]
 pub(super) struct ViewState {
     task: Option<Task<()>>,
     observation: Option<Task<()>>,
     pending: Option<(Action, Arc<Prepared>)>,
-    preview: Option<Arc<CodexSessionExport>>,
+    preview: Option<(Arc<ExportOrigin>, Arc<CodexSessionExport>)>,
     state: Arc<State>,
     busy: bool,
     error: Option<Failure>,
@@ -200,36 +209,51 @@ impl InsightsView {
         }
         cx.notify();
     }
-    fn export_selected_session(&mut self, cx: &mut Context<Self>) {
+    fn begin_session_export(&mut self) -> Option<Arc<ExportOrigin>> {
         if self.session_ops_active() || self.detail.loading || !self.session_source_valid() {
-            return;
+            return None;
         }
-        let Some((id, generation)) = self.session_scope() else {
-            return;
-        };
+        let (archive_id, detail) = self.session_scope()?;
         self.clear_session_draft();
         self.session_ops.busy = true;
-        match self.requests.export_session(self.session_key(), id.clone()) {
+        Some(Arc::new(ExportOrigin {
+            key: self.session_key(),
+            archive_id,
+            revision: self.detail.source_revision,
+            detail,
+            decision: self.session_ops.decision_generation,
+        }))
+    }
+    fn same_export_decision(&self, origin: &ExportOrigin) -> bool {
+        self.session_ops.decision_generation == origin.decision
+            && self.session_scope_matches(&origin.archive_id, origin.detail)
+    }
+    fn export_valid(&self, origin: &ExportOrigin) -> bool {
+        self.same_export_decision(origin)
+            && !self.detail.loading
+            && self.requests.environment() == origin.key.environment
+            && self.detail.source_revision == origin.revision
+            && self.session_source_valid()
+    }
+    // 监听器只持有原操作身份，交付前重新取仍有效的那一份预览。
+    fn deliverable_preview(&self, origin: &Arc<ExportOrigin>) -> Option<&Arc<CodexSessionExport>> {
+        let (current, export) = self.session_ops.preview.as_ref()?;
+        (Arc::ptr_eq(origin, current) && self.export_valid(origin)).then_some(export)
+    }
+    fn export_selected_session(&mut self, cx: &mut Context<Self>) {
+        let Some(origin) = self.begin_session_export() else {
+            return;
+        };
+        match self
+            .requests
+            .export_session(origin.key.clone(), origin.archive_id.clone())
+        {
             Ok(mut request) => {
                 self.session_ops.task = Some(cx.spawn(async move |weak, cx| {
                     while let Some(event) = request.next().await {
                         if let TaskEvent::Terminal(result) = event {
                             let _ = weak.update(cx, |this, cx| {
-                                if !this.session_scope_matches(&id, generation) {
-                                    return;
-                                }
-                                this.session_ops.busy = false;
-                                match result.as_ref() {
-                                    Completion::Success(export) => {
-                                        this.session_ops.preview = Some(export.clone())
-                                    }
-                                    Completion::Failed(error)
-                                    | Completion::CleanupFailed(error) => {
-                                        this.session_ops.error = Some(*error)
-                                    }
-                                    _ => this.session_ops.error = Some(Failure::Interrupted),
-                                }
-                                cx.notify();
+                                this.finish_session_export(origin, result.as_ref(), cx);
                             });
                             break;
                         }
@@ -240,6 +264,31 @@ impl InsightsView {
                 self.session_ops.busy = false;
                 self.session_ops.error = Some(Failure::Interrupted);
             }
+        }
+        cx.notify();
+    }
+    fn finish_session_export(
+        &mut self,
+        origin: Arc<ExportOrigin>,
+        result: &Completion<Arc<CodexSessionExport>, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.same_export_decision(&origin) {
+            return;
+        }
+        self.session_ops.busy = false;
+        if !self.export_valid(&origin) {
+            cx.notify();
+            return;
+        }
+        match result {
+            Completion::Success(export) => {
+                self.session_ops.preview = Some((origin, export.clone()))
+            }
+            Completion::Failed(error) | Completion::CleanupFailed(error) => {
+                self.session_ops.error = Some(*error)
+            }
+            _ => self.session_ops.error = Some(Failure::Interrupted),
         }
         cx.notify();
     }
@@ -448,7 +497,10 @@ impl InsightsView {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
-        let preview = self.session_ops.preview.as_ref()?;
+        let (origin, preview) = self.session_ops.preview.as_ref()?;
+        let valid = self.deliverable_preview(origin).is_some();
+        let save_origin = origin.clone();
+        let copy_origin = origin.clone();
         let mut root = div()
             .min_h_0()
             .flex_shrink(1.)
@@ -481,8 +533,10 @@ impl InsightsView {
                                 "Save as new Markdown file…",
                                 "另存为新的 Markdown 文件…",
                             ))
-                            .on_click(cx.listener(|this, _, _, cx| this.save_session_markdown(cx))),
-                        self.session_ops_active(),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.save_session_markdown(&save_origin, cx)
+                            })),
+                        !valid || self.session_ops_active(),
                         false,
                         cx,
                     ))
@@ -490,8 +544,8 @@ impl InsightsView {
                         Button::new("session-copy-markdown")
                             .label(text(cx, "Copy Markdown", "复制 Markdown"))
                             .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(preview) = &this.session_ops.preview {
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(preview) = this.deliverable_preview(&copy_origin) {
                                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
                                         preview.content.clone(),
                                     ));
@@ -499,7 +553,7 @@ impl InsightsView {
                                     cx.notify();
                                 }
                             })),
-                        false,
+                        !valid,
                         false,
                         cx,
                     )),
@@ -520,7 +574,7 @@ impl InsightsView {
                     .text_size(cx.theme().mono_font_size)
                     .child(preview.content.clone()),
             );
-        if self.session_ops.copied {
+        if valid && self.session_ops.copied {
             root = root.child(div().flex_shrink_0().child(text(
                 cx,
                 "Markdown copied.",
@@ -574,6 +628,24 @@ mod tests {
         test::{TestAppContextExt, TestWindowExt},
     };
     use std::time::Duration;
+
+    impl InsightsView {
+        // 只模拟导出读取的成功结果，不调用 Codex 操作服务。
+        pub(crate) fn fixture_session_export(
+            &mut self,
+            _: &mut Context<Self>,
+        ) -> impl FnOnce(&mut Self, &mut Context<Self>) + use<> {
+            let origin = self.begin_session_export().unwrap();
+            let export = Arc::new(CodexSessionExport {
+                session_id: "test".into(),
+                file_name: "fixture.md".into(),
+                content: "fixture markdown".into(),
+                truncated: false,
+                max_messages: 10,
+            });
+            move |this, cx| this.finish_session_export(origin, &Completion::Success(export), cx)
+        }
+    }
 
     /// 详情已读到（无论存放在哪个状态槽）。
     fn detail_loaded(view: &InsightsView) -> bool {

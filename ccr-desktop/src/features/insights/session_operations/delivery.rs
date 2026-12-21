@@ -5,34 +5,44 @@ use crate::shell::badge;
 const TRASH_PAGE_SIZE: usize = 6;
 
 impl InsightsView {
-    pub(super) fn save_session_markdown(&mut self, cx: &mut Context<Self>) {
-        if self.session_ops.busy || self.session_ops.state.busy {
+    pub(super) fn save_session_markdown(
+        &mut self,
+        origin: &Arc<ExportOrigin>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session_ops_active() {
             return;
         }
-        let (Some(preview), Some((id, generation)), Some(directory)) = (
-            self.session_ops.preview.clone(),
-            self.session_scope(),
+        let (Some(preview), Some(directory)) = (
+            self.deliverable_preview(origin),
             self.requests.session_save_directory(),
         ) else {
             return;
         };
-        let decision = self.session_ops.decision_generation;
+        let origin = origin.clone();
         let selected = cx.prompt_for_new_path(&directory, Some(&preview.file_name));
         self.session_ops.busy = true;
         self.session_ops.task = Some(cx.spawn(async move |weak, cx| {
             let selected = selected.await;
             let _ = weak.update(cx, |this, cx| {
-                if !this.session_scope_matches(&id, generation)
-                    || this.session_ops.decision_generation != decision
-                {
+                if !this.same_export_decision(&origin) {
                     return;
                 }
                 this.session_ops.busy = false;
+                let Some(preview) = this.deliverable_preview(&origin) else {
+                    cx.notify();
+                    return;
+                };
                 match selected {
                     Ok(Ok(Some(path))) => {
                         this.session_ops.error = this
                             .requests
-                            .start_session_save(this.session_key(), id, preview, path)
+                            .start_session_save(
+                                origin.key.clone(),
+                                origin.archive_id.clone(),
+                                preview.clone(),
+                                path,
+                            )
                             .err();
                         this.observe_session_operations(cx);
                     }

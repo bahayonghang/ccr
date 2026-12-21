@@ -1,8 +1,14 @@
 use super::*;
+use crate::features::insights::{InsightsPage, InsightsView};
 use crate::runtime::insights::{InsightsError, RefreshStatus, session_operations::Failure};
 use ccr_app::runtime::Platform;
 use ccr_app::sessions::refresh::RefreshIssue;
 use ccr_store::sessions::AgentSessionAgentId;
+use gpui_kit::{
+    AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions, point, px,
+    test::{TestAppContextExt, TestWindowExt},
+};
+use std::time::Duration;
 
 #[tokio::test]
 async fn remote_successful_empty_database_replaces_populated_snapshot() {
@@ -44,24 +50,17 @@ async fn remote_successful_empty_database_replaces_populated_snapshot() {
     f.finish().await;
 }
 
-#[gpui_kit::test]
-async fn remote_parse_failure_keeps_cards_and_disables_open_actions(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    use crate::features::insights::{InsightsPage, InsightsView};
-    use gpui_kit::{
-        AppContext, WindowOptions, point, px,
-        test::{TestAppContextExt, TestWindowExt},
-    };
-    use std::time::Duration;
+const ROLLOUT: &str = ".codex/sessions/rollout.jsonl";
+
+async fn open_remote_detail(
+    cx: &mut TestAppContext,
+    f: &Fixture,
+) -> (AnyWindowHandle, Entity<InsightsView>, String) {
     cx.executor().allow_parking();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let f = runtime.block_on(Fixture::new());
-    let path = ".codex/sessions/rollout.jsonl";
-    f.set(path, r#"{"role":"user","content":"task"}"#);
+    f.set(
+        ROLLOUT,
+        r#"{"role":"user","timestamp":1735689600,"content":"task"}"#,
+    );
     let (handle, view) = cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
@@ -100,7 +99,31 @@ async fn remote_parse_failure_keeps_cards_and_disables_open_actions(
         window.try_find("session-export").is_some()
     })
     .await;
-    f.set(path, "{broken");
+    (handle, view, receipt)
+}
+
+#[gpui_kit::test]
+async fn remote_parse_failure_keeps_cards_and_disables_open_actions(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let f = runtime.block_on(Fixture::new());
+    let (handle, view, receipt) = open_remote_detail(cx, &f).await;
+    let preview = view.update(cx, InsightsView::fixture_session_export);
+    view.update(cx, preview);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("session-copy-markdown", cx);
+        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "fixture markdown");
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
+        window.click("session-save-markdown", cx);
+    })
+    .unwrap();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    f.set(ROLLOUT, "{broken");
     cx.update_window(handle, |_, window, cx| {
         window.click("insights-index-refresh", cx)
     })
@@ -119,6 +142,136 @@ async fn remote_parse_failure_keeps_cards_and_disables_open_actions(
         );
         assert!(window.try_find("session-export").is_none());
         assert!(window.find("session-transcript").visible());
+        assert!(window.find("session-markdown-preview").visible());
+        assert!(view.read(cx).has_environment_draft(cx));
+        window.click("session-copy-markdown", cx);
+        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "sentinel");
+        window.click("session-save-markdown", cx);
+        for id in ["session-copy-markdown", "session-save-markdown"] {
+            assert_eq!(window.find(id).focused(), None);
+        }
+    })
+    .unwrap();
+    assert!(!cx.did_prompt_for_new_path());
+
+    // 身份与活动时间未变，补读可恢复新导出入口，不能给失败前的预览续权。
+    f.set(
+        ROLLOUT,
+        r#"{"role":"user","timestamp":1735689600,"content":"next"}"#,
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("insights-index-refresh", cx)
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        window.try_find("session-export").is_some()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.find("session-markdown-preview").visible());
+        window.click("session-copy-markdown", cx);
+        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "sentinel");
+        window.click("session-save-markdown", cx);
+        window.remove_window();
+    })
+    .unwrap();
+    assert!(!cx.did_prompt_for_new_path());
+    runtime.block_on(f.finish());
+}
+
+#[gpui_kit::test]
+async fn remote_preview_rejects_a_late_result_after_reconnect(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let f = runtime.block_on(Fixture::new());
+    let (handle, view, _) = open_remote_detail(cx, &f).await;
+    let late = view.update(cx, InsightsView::fixture_session_export);
+    runtime.block_on(f.workspace.disconnect());
+    runtime
+        .block_on(
+            f.workspace
+                .connect(&f.id, tokio_util::sync::CancellationToken::new()),
+        )
+        .unwrap();
+    let before = f.transport.io_started();
+    view.update(cx, late);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("session-stale-source").visible());
+        assert!(window.try_find("session-markdown-preview").is_none());
+        assert!(!view.read(cx).has_environment_draft(cx));
+        window.remove_window();
+    })
+    .unwrap();
+    assert_eq!(f.transport.io_started(), before);
+    runtime.block_on(f.finish());
+}
+
+#[gpui_kit::test]
+async fn remote_preview_rechecks_the_rendered_copy_and_pending_save_on_disconnect(
+    cx: &mut TestAppContext,
+) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let f = runtime.block_on(Fixture::new());
+    let (handle, view, _) = open_remote_detail(cx, &f).await;
+    let preview = view.update(cx, InsightsView::fixture_session_export);
+    view.update(cx, preview);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("session-save-markdown", cx);
+        window.render_frame(cx);
+        use gpui_kit::{InputEvent, MouseButton, MouseDownEvent, MouseUpEvent};
+        let position = window.find("session-copy-markdown").bounds().center();
+        // 同一帧派发两次，第二次在按下和释放之间失权，不靠重绘禁用按钮。
+        for revoke in [false, true] {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            if revoke {
+                runtime.block_on(f.workspace.disconnect());
+            }
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            let expected = if revoke {
+                "sentinel"
+            } else {
+                "fixture markdown"
+            };
+            assert!(cx.read_from_clipboard().unwrap().text().unwrap() == expected);
+        }
+    })
+    .unwrap();
+    assert!(cx.did_prompt_for_new_path());
+    let destination = f.root.path().join("denied.md");
+    cx.simulate_new_path_selection(|_| Some(destination.clone()));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // 离线时整个会话页都不挂载，不能依赖页内提示来证明动作已拦截。
+        assert!(window.try_find("session-markdown-preview").is_none());
+        assert!(!destination.exists());
         window.remove_window();
     })
     .unwrap();
