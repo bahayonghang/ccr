@@ -2219,7 +2219,7 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
     }
     let mut body = MessageParts::default();
     for layer in layers.iter().rev() {
-        let kind = if body.output.is_empty() {
+        let kind = if !body.has_output() {
             ContentKind::Output
         } else {
             ContentKind::ErrorOnly
@@ -2237,7 +2237,7 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
             .iter()
             .find_map(|layer| message_timestamp(layer, layer))
     });
-    if !body.has_result && body.output.len() <= 1 && body.error != Some(true) {
+    if !body.has_result && !body.has_output() && body.error != Some(true) {
         return None;
     }
     body.finish("tool".into(), record, timestamp)
@@ -2491,10 +2491,30 @@ impl MessageParts {
         false
     }
 
-    fn interleave(&mut self) -> Vec<std::ops::Range<usize>> {
+    fn has_output(&self) -> bool {
+        // 单独一个块尾分隔符不是输出；输出自身的空白则必须保留。
+        self.output.len() > 1
+    }
+
+    fn interleave(&mut self, tool_only: bool) -> Vec<std::ops::Range<usize>> {
         let mut ranges = Vec::new();
-        if self.output.len() <= 1 {
+        if !self.has_output() {
+            if tool_only {
+                self.text.clear();
+            }
             return ranges;
+        }
+        if tool_only {
+            // 空白正文只占输出剩下的空间；两个缓冲区合并后会移除最后一个分隔符。
+            let room = MAX_MESSAGE_BYTES + 1 - self.output.len();
+            if self.text.len() > room {
+                self.clipped = true;
+                self.text
+                    .truncate(self.text.floor_char_boundary(room.saturating_sub(1)));
+                if room > 0 {
+                    self.text.push('\n');
+                }
+            }
         }
         if self.text.is_empty() {
             self.text = std::mem::take(&mut self.output);
@@ -2510,6 +2530,7 @@ impl MessageParts {
             if out >= stop {
                 break;
             }
+            let at = at.min(prose.len());
             self.text.push_str(&prose[start..at]);
             let offset = self.text.len();
             self.text.push_str(&self.output[out..stop]);
@@ -2545,13 +2566,9 @@ impl MessageParts {
         }
         let has_result = self.has_result || self.error == Some(true);
         if role != "tool" && has_result && self.text.trim().is_empty() {
-            // 空白块随真实输出按原序展开，但不能单独给无正文的结果造出输出。
-            if self.output.len() <= 1 {
-                self.text.clear();
-            }
             role = "tool".into();
         }
-        let ranges = self.interleave();
+        let ranges = self.interleave(role == "tool");
         // 每个块都带一个尾部分隔符，合并完成后只移除最后一个。
         self.text.pop();
         // 结果（包括匿名工具正文）绝不从同条调用补名。

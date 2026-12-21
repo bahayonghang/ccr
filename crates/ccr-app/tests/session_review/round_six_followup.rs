@@ -373,6 +373,59 @@ fn result_only_messages_keep_surrounding_blank_blocks_without_inventing_output()
 }
 
 #[test]
+fn result_bytes_take_priority_over_blank_prose_at_the_archive_limit() {
+    const LIMIT: usize = 256 * 1024;
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let result = |text: &str| json!({"type":"tool_result","text":text});
+    let events = [
+        json!([result("x"), " ".repeat(LIMIT)]),
+        json!(["\u{3000}".repeat(LIMIT / 3), result("字x")]),
+        json!(["\t", result("a"), " ".repeat(LIMIT), result("字"), ""]),
+        json!([result(&"x".repeat(LIMIT - 2)), ""]),
+        json!([result(&"x".repeat(LIMIT - 1)), ""]),
+        json!([result(&"x".repeat(LIMIT)), ""]),
+        json!([result(&"x".repeat(LIMIT)), "task"]),
+    ]
+    .map(|content| json!({"role":"user","content":content}).to_string());
+    write(
+        tmp.path(),
+        ".pi/agent/sessions/p/events.jsonl",
+        &events.join("\n"),
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    let detail = get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+    let messages = &detail.page.messages;
+    assert_eq!(messages.len(), 7);
+    assert!(
+        messages[..6]
+            .iter()
+            .all(|m| m.role == "tool" && m.output_ranges.is_none())
+    );
+    assert!(messages[0].content.starts_with("x\n"));
+    assert!(messages[0].content == format!("x\n{}", " ".repeat(LIMIT - 2)));
+    assert!(messages[1].content == format!("{}\n字x", "\u{3000}".repeat((LIMIT - 5) / 3)));
+    assert!(messages[2].content == format!("\t\na\n{}\n字", " ".repeat(LIMIT - 8)));
+    assert!(messages[3].content == format!("{}\n", "x".repeat(LIMIT - 2)));
+    assert!(messages[4].content == format!("{}\n", "x".repeat(LIMIT - 1)));
+    assert!(messages[5].content == "x".repeat(LIMIT));
+    assert!(messages[6].role == "user" && messages[6].content.ends_with("\ntask"));
+    assert!(matches!(
+        messages[6].output_ranges.as_deref(),
+        Some([range]) if *range == (0..LIMIT - 5)
+    ));
+    assert!(row.title.as_deref() == Some("task"));
+    for (message, clipped) in messages
+        .iter()
+        .zip([true, true, true, false, false, true, true])
+    {
+        assert_eq!(message.clipped, clipped, "ordinal {}", message.ordinal);
+        assert!(message.content.len() <= LIMIT);
+    }
+}
+
+#[test]
 fn nested_text_blocks_keep_blank_lines_and_stop_at_private_or_call_roles() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
