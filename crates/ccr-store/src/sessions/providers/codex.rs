@@ -318,7 +318,11 @@ pub(super) fn events_only(path: &Path) -> Result<bool> {
 }
 
 pub(super) fn event(value: &Value) -> Option<AgentSessionMessage> {
-    if value["type"] != "event_msg" || private_message(value) {
+    if value["type"] != "event_msg"
+        || private_message(value)
+        || is_call(value)
+        || is_call(&value["payload"])
+    {
         return None;
     }
     let payload = &value["payload"];
