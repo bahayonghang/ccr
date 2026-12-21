@@ -11,6 +11,8 @@ use std::{fs, path::Path};
 
 #[path = "session_review/antigravity_visibility.rs"]
 mod antigravity_visibility;
+#[path = "session_review/cwd_visibility.rs"]
+mod cwd_visibility;
 #[path = "session_review/decimal_clocks.rs"]
 mod decimal_clocks;
 #[path = "session_review/final_projection.rs"]

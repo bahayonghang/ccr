@@ -3092,7 +3092,7 @@ fn summary_metadata(
                 .clone()
                 .rev()
                 .find_map(titles::metadata)
-                .or_else(|| visible.find_map(titles::legacy_message_title))
+                .or_else(|| visible.clone().find_map(titles::legacy_message_title))
                 .or_else(|| {
                     if source.agent == AgentSessionAgentId::Codex {
                         values.iter().find_map(titles::codex_request)
@@ -3100,7 +3100,8 @@ fn summary_metadata(
                         first_user()
                     }
                 });
-            let cwd = values.iter().find_map(|value| {
+            // 项目路径同样参与搜索，只从通过标题可见性检查的记录中选取。
+            let cwd = visible.find_map(|value| {
                 if source.agent == AgentSessionAgentId::Codex
                     && value["type"] == "session_meta"
                     && let Some(cwd) =
