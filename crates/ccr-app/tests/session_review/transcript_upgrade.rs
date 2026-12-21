@@ -1,6 +1,63 @@
 use super::*;
 
 #[test]
+fn v11_repairs_only_live_kimi_projections_and_preserves_failed_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let dir = tmp.path().join(".kimi/sessions");
+    let data = r#"{"type":"turn.prompt","timestamp":100,"input":"task"}
+{"type":"context.append_loop_event","time":{"created":200},"event":{"type":"tool.result","output":"actual","result":{"type":"input_image","timestamp":900}}}"#;
+    for id in ["repair", "current", "failed", "gone"] {
+        write(&dir, &format!("{id}/wire.jsonl"), &data.replace("task", id));
+    }
+    let scan = || {
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+    };
+    let list = || list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(scan().upserted, 4);
+    let rows = list();
+    let id = |name: &str| {
+        &rows
+            .iter()
+            .find(|r| r.title.as_deref() == Some(name))
+            .unwrap()
+            .archive_id
+    };
+    // 模拟已有指纹和旧投影。故障不能冲掉旧行，缺失记录的历史时间仍可读。
+    let conn = pool.get().unwrap();
+    conn.execute("UPDATE usage_session_archive SET source_stat_hash=file_hash || ':activity-v2:tool-results-v1:transcript-v11:display-v1',
+        title='stale',updated_at='1970-01-01T00:15:00Z' WHERE archive_id!=?1", [id("current")]).unwrap();
+    conn.execute("UPDATE usage_session_archive SET source_state='missing',raw_deleted_at=NULL WHERE archive_id=?1", [id("gone")]).unwrap();
+    drop(conn);
+    fs::remove_file(dir.join("gone/wire.jsonl")).unwrap();
+    write(&dir, "failed/wire.jsonl", "{");
+    let upgraded = scan();
+    assert_eq!(
+        (upgraded.upserted, upgraded.unchanged, upgraded.errors),
+        (1, 1, 1)
+    );
+    let repaired = list();
+    for name in ["repair", "current", "failed", "gone"] {
+        let row = repaired.iter().find(|r| &r.archive_id == id(name)).unwrap();
+        let stale = matches!(name, "gone" | "failed");
+        assert!(row.activity_known);
+        assert_eq!(row.updated_at.timestamp(), if stale { 900 } else { 200 });
+        assert_eq!(
+            row.title.as_deref(),
+            Some(if stale { "stale" } else { name })
+        );
+    }
+    let retry = scan();
+    assert_eq!((retry.errors, retry.upserted, retry.unchanged), (1, 0, 2));
+    write(&dir, "failed/wire.jsonl", &data.replace("task", "failed"));
+    assert_eq!(scan().upserted, 1);
+    let warm = scan();
+    assert_eq!((warm.parsed, warm.fingerprinted, warm.unchanged), (0, 0, 3));
+}
+
+#[test]
 fn v10_reprojects_only_readable_live_members_and_retries_failed_history() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());

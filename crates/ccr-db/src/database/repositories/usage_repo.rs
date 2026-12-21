@@ -188,9 +188,9 @@ impl SessionSummaryVersion {
     pub const TOOL_RESULTS_V1: Self = Self("tool-results-v1");
     // v4–v7 都带 v4，v8 起各自只带一个标记。旧标记仅用于识别保留了活动时间的历史行。
     const LEGACY_ACTIVITY_GLOB: &'static str = "*:transcript-v[489]:*";
-    const LEGACY_ACTIVITY_V10: Self = Self("transcript-v10");
+    const LEGACY_ACTIVITY_V10_V11_GLOB: &'static str = "*:transcript-v1[01]:*";
     /// Current projection of visible messages, tool ownership, clocks and searchable metadata.
-    pub const TRANSCRIPT: Self = Self("transcript-v11");
+    pub const TRANSCRIPT: Self = Self("transcript-v12");
     /// The summary counts distinct displayable messages.
     pub const DISPLAY_V1: Self = Self("display-v1");
 
@@ -1144,7 +1144,7 @@ pub fn get_agent_session_archive_page(
                 ccr_session_instant(updated_at), source_state, source_fidelity,
                 CASE WHEN source_state IN ('missing','deleted_by_user')
                      AND (COALESCE(source_stat_hash, '') || ':') NOT GLOB '{legacy}'
-                     AND instr(COALESCE(source_stat_hash, '') || ':', ':{v10}:') = 0
+                     AND (COALESCE(source_stat_hash, '') || ':') NOT GLOB '{legacy_v10_v11}'
                      AND instr(COALESCE(source_stat_hash, '') || ':', ':{revision}:') = 0
                      AND (ccr_session_instant(raw_deleted_at) IS NULL
                           OR ccr_session_instant(updated_at) >= ccr_session_instant(raw_deleted_at))
@@ -1152,7 +1152,7 @@ pub fn get_agent_session_archive_page(
          FROM usage_session_archive{where_sql}
          ORDER BY activity DESC, archive_id DESC LIMIT ?",
         legacy = SessionSummaryVersion::LEGACY_ACTIVITY_GLOB,
-        v10 = SessionSummaryVersion::LEGACY_ACTIVITY_V10.0,
+        legacy_v10_v11 = SessionSummaryVersion::LEGACY_ACTIVITY_V10_V11_GLOB,
         revision = SessionSummaryVersion::TRANSCRIPT.0
     );
     let parameters: Vec<&dyn rusqlite::types::ToSql> =
