@@ -188,9 +188,9 @@ impl SessionSummaryVersion {
     pub const TOOL_RESULTS_V1: Self = Self("tool-results-v1");
     // v4–v7 都带 v4，v8 起各自只带一个标记。旧标记仅用于识别保留了活动时间的历史行。
     const LEGACY_ACTIVITY_GLOB: &'static str = "*:transcript-v[489]:*";
-    const LEGACY_ACTIVITY_TEENS_GLOB: &'static str = "*:transcript-v1[0-3]:*";
+    const LEGACY_ACTIVITY_TEENS_GLOB: &'static str = "*:transcript-v1[0-4]:*";
     /// Current projection of visible messages, tool ownership, clocks and searchable metadata.
-    pub const TRANSCRIPT: Self = Self("transcript-v14");
+    pub const TRANSCRIPT: Self = Self("transcript-v15");
     /// The summary counts distinct displayable messages.
     pub const DISPLAY_V1: Self = Self("display-v1");
 

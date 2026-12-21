@@ -3,6 +3,61 @@ use super::*;
 const PI: &str = ".pi/agent/sessions/p/events.jsonl";
 
 #[test]
+fn unchanged_sources_repair_stale_mixed_counts_activity_and_first_request_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let dir = tmp.path().join(".pi/agent/sessions/p");
+    let question = "#399 为什么 </INSTRUCTIONS> 会先于 <INSTRUCTIONS>？";
+    let first = json!({"role":"user","timestamp":10,"content":format!("# AGENTS.md instructions for /fixture\n{question}")});
+    for id in ["repair", "current", "gone"] {
+        write(
+            &dir,
+            &format!("{id}.jsonl"),
+            &format!(
+                "{}\n{}\n{}",
+                first,
+                r#"{"role":"user","timestamp":20,"content":"later"}"#,
+                r#"{"type":"message","message":{"type":"assistant","timestamp":40,"content":["answer",{"type":"tool_result","output":"actual"}]}}"#,
+            ),
+        );
+    }
+    let scan = || {
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+    };
+    let list = || list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(scan().upserted, 3);
+    let id = list()
+        .into_iter()
+        .find(|row| row.session_id == "repair")
+        .unwrap()
+        .archive_id;
+    // 保留原件与指纹，复现旧解析器错过末条混排、取到后续请求的摘要。
+    pool.get().unwrap().execute_batch(
+        "UPDATE usage_session_archive SET source_stat_hash=file_hash || ':activity-v2:tool-results-v1:transcript-v14:display-v1',
+         message_count=2,assistant_message_count=0,tool_use_count=0,title='later',updated_at='1970-01-01T00:00:20Z' WHERE session_id!='current';
+         UPDATE usage_session_archive SET source_state='missing',raw_deleted_at=NULL WHERE session_id='gone';"
+    ).unwrap();
+    fs::remove_file(dir.join("gone.jsonl")).unwrap();
+    let refreshed = scan();
+    let rows = list();
+    let row = rows.iter().find(|r| r.archive_id == id).unwrap();
+    assert_eq!(
+        (row.indexed_counts(), row.updated_at.timestamp()),
+        (Some((3, 1)), 40)
+    );
+    assert!(row.title.as_deref() == Some(question));
+    assert_eq!((refreshed.upserted, refreshed.unchanged), (1, 1));
+    assert!(
+        rows.iter()
+            .any(|r| r.session_id == "gone" && r.activity_known && r.updated_at.timestamp() == 20)
+    );
+    let warm = scan();
+    assert_eq!((warm.parsed, warm.fingerprinted, warm.unchanged), (0, 0, 2));
+}
+
+#[test]
 fn provider_dispatch_respects_the_selected_message_before_reading_clocks() {
     for (source, record, role, name, time) in [
         (
