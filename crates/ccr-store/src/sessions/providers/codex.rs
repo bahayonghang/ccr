@@ -2,6 +2,52 @@
 use super::*;
 use std::collections::HashMap;
 
+// rollout 首条元数据可带大段 base_instructions；仅反序列化身份和可见性所需字段。
+#[derive(Deserialize, Serialize)]
+struct RolloutHeader {
+    #[serde(rename = "type")]
+    kind: String,
+    role: Option<String>,
+    payload: HeaderFields,
+    message: Option<HeaderFields>,
+    session: Option<HeaderFields>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct HeaderFields {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    role: Option<String>,
+    id: Option<String>,
+    payload: Option<Box<Self>>,
+}
+
+fn leading_header(file: File) -> std::io::Result<Option<Value>> {
+    let mut reader = BufReader::new(file);
+    // 先跳过空白，再限定到该物理行，不能把截断后恰好完整的 JSON 前缀当作可信 ID。
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(None);
+        }
+        let n = buf
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .count();
+        if n == 0 {
+            break;
+        }
+        reader.consume(n);
+    }
+    let size = reader.skip_until(b'\n')?;
+    reader.seek_relative(-i64::try_from(size).map_err(std::io::Error::other)?)?;
+    match serde_json::from_reader::<_, RolloutHeader>(reader.take(size as u64)) {
+        Ok(header) => Ok(Some(serde_json::to_value(header)?)),
+        Err(error) if error.is_io() => Err(error.into()),
+        Err(_) => Ok(None),
+    }
+}
+
 #[derive(Default)]
 struct NameIndex {
     titles: HashMap<String, String>,
@@ -87,14 +133,7 @@ impl Names {
         }
         // 只信任 rollout 首条 session_meta 的明确 ID，不从文件名、正文或其它事件猜测。
         let file = File::open(&source.physical_path).map_err(CcrError::IoError)?;
-        for line in BufReader::new(file.take(1024 * 1024)).lines() {
-            let line = line.map_err(CcrError::IoError)?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let Ok(header) = serde_json::from_str::<Value>(&line) else {
-                return Ok(None);
-            };
+        if let Some(header) = leading_header(file).map_err(CcrError::IoError)? {
             if header["type"] != "session_meta" || !titles::visible(&header) {
                 return Ok(None);
             }

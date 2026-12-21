@@ -745,9 +745,15 @@ impl Scan<'_> {
                     SessionSummaryVersion::TRANSCRIPT
                         .is_present(row.source_stat_hash.as_deref().unwrap_or_default())
                 })
-                .and_then(|row| self.baseline.titles.get(&row.archive_id))
-                .and_then(Option::as_deref)
-                .and_then(session_title_line)
+                .and_then(|row| {
+                    // 只排除这条归档自己的占位标题，不能按短哈希外形丢弃真实命名。
+                    self.baseline
+                        .titles
+                        .get(&row.archive_id)?
+                        .as_deref()
+                        .and_then(session_title_line)
+                        .filter(|title| *title != archive_title(&row.archive_id, None))
+                })
         {
             summary.title = Some(title.to_owned());
         }

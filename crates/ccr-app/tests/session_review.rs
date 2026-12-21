@@ -33,6 +33,8 @@ mod recheck;
 mod result_identity;
 #[path = "session_review/result_selection.rs"]
 mod result_selection;
+#[path = "session_review/rollout_titles.rs"]
+mod rollout_titles;
 #[path = "session_review/round_five.rs"]
 mod round_five;
 #[path = "session_review/round_four.rs"]

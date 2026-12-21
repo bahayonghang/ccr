@@ -32,8 +32,16 @@ pub fn session_title_line(mut content: &str) -> Option<&str> {
         let line = content.lines().next()?.trim_end();
         let rest = content[line.len()..].trim_start();
         if instructions_header(line, rest) {
+            // 路径独占首行时只接受紧随其后的明确问句，不把无标记的模板余文当标题。
             if !rest.starts_with("<INSTRUCTIONS>") {
-                return None;
+                let next = rest.lines().next()?;
+                if !line.starts_with("# AGENTS.md instructions for ")
+                    || next.starts_with(['<', '#'])
+                    || !next.contains(['?', '？'])
+                    || rest.contains("<INSTRUCTIONS>")
+                {
+                    return None;
+                }
             }
             content = rest;
         } else if let Some((_, end)) = BLOCKS.iter().find(|(start, _)| content.starts_with(start)) {
@@ -59,7 +67,18 @@ pub fn archive_title(archive_id: &str, title: Option<&str>) -> String {
 }
 
 pub(super) fn request(content: &str) -> Option<String> {
-    session_title_line(content).map(|line| line.chars().take(120).collect())
+    const LIMIT: usize = 120;
+    let line = session_title_line(content)?;
+    let mut chars = line.chars();
+    let title: String = chars.by_ref().take(LIMIT).collect();
+    // 只有完整首行已判定为请求时才保留被截掉的问号，不能放宽旧模板的过滤。
+    if instructions_header(&title, "")
+        && let Some(mark) = chars.find(|c| matches!(c, '?' | '？'))
+    {
+        let prefix: String = title.chars().take(LIMIT - 2).collect();
+        return Some(format!("{prefix}…{mark}"));
+    }
+    Some(title)
 }
 
 // Codex 的用户事件和 response_item 可同时存在，按源顺序取首个请求，不更改消息流。
