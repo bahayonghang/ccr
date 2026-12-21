@@ -2288,8 +2288,11 @@ enum KimiEvent<'a> {
 }
 
 fn kimi_event(value: &Value) -> Option<KimiEvent<'_>> {
-    if matches!(value["type"].as_str(), Some("turn.prompt" | "turn.steer")) {
-        return Some(KimiEvent::Prompt(&value["input"]));
+    // 顶层提示先确定正文入口，不能把它的 message 再分派成独立 wire 事件。
+    match value["type"].as_str() {
+        Some("TurnBegin") => return Some(KimiEvent::TopLevelTurn),
+        Some("turn.prompt" | "turn.steer") => return Some(KimiEvent::Prompt(&value["input"])),
+        _ => {}
     }
     let loop_event = value["type"] == "context.append_loop_event";
     let event = &value[if loop_event { "event" } else { "message" }];
@@ -2300,7 +2303,6 @@ fn kimi_event(value: &Value) -> Option<KimiEvent<'_>> {
         (false, Some("ContentPart")) => KimiEvent::Part(event, &event["payload"]),
         (true, Some("content.part")) => KimiEvent::Part(event, &event["part"]),
         (true, _) => KimiEvent::Ignored,
-        _ if value["type"] == "TurnBegin" => KimiEvent::TopLevelTurn,
         _ => return None,
     })
 }

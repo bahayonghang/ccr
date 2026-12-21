@@ -36,6 +36,8 @@ mod grok_read_retry;
 mod kimi_envelopes;
 #[path = "session_review/kimi_field_owners.rs"]
 mod kimi_field_owners;
+#[path = "session_review/kimi_turn_chain.rs"]
+mod kimi_turn_chain;
 #[path = "session_review/local_metadata.rs"]
 mod local_metadata;
 #[path = "session_review/message_envelope.rs"]
