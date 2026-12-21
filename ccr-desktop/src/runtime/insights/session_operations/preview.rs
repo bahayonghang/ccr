@@ -149,11 +149,10 @@ impl Preview {
     }
 
     fn revalidate(&self, requests: &InsightsRequests) -> Result<(), ReadFailure> {
-        if self.revoked.get().is_some() {
-            return Err(ReadFailure::Source(Failure::Conflict));
-        }
+        // 先保留本次来源检查的实际拒绝原因，旧撤权只能阻止原件恢复后的再次交付。
         let (expected, version) = self.binding.read(requests)?;
-        if version != self.local_version
+        if self.revoked.get().is_some()
+            || version != self.local_version
             || expected.session_id != self.session_id
             || expected.file_name != self.file_name
             || expected.content != self.content
