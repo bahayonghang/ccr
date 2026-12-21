@@ -13,6 +13,8 @@ use std::{fs, path::Path};
 mod antigravity_evidence;
 #[path = "session_review/antigravity_visibility.rs"]
 mod antigravity_visibility;
+#[path = "session_review/branch_ownership.rs"]
+mod branch_ownership;
 #[path = "session_review/cwd_visibility.rs"]
 mod cwd_visibility;
 #[path = "session_review/decimal_clocks.rs"]

@@ -1914,9 +1914,12 @@ fn private_event(value: &Value) -> bool {
 
 fn private_message_fields(value: &Value) -> bool {
     let hidden = |record: &Value| private_event(record) || private_event(&record["payload"]);
+    let event = &value["event"];
     private_event(&value["payload"])
         || hidden(&value["message"])
-        || (value["type"] == "context.append_loop_event" && hidden(&value["event"]))
+        || (value["type"] == "context.append_loop_event"
+            && (hidden(event)
+                || (event["type"] == "content.part" && private_event(&event["part"]))))
 }
 
 fn private_message(value: &Value) -> bool {
@@ -2004,22 +2007,18 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         return body.finish(role, tool, timestamp);
     }
     if tool_role(&role) || nested["type"] == "tool_result" || event_type == "tool_result" {
-        body.append_result_envelope(value, nested, &role);
-        if !body.result.present() {
-            return None;
-        }
-    } else {
-        body.call_name = [nested, value].into_iter().find_map(explicit_tool_name);
-        let mut content = nested.get("content").or_else(|| nested.get("text"));
-        if content.is_none() && !other_role {
-            content = payload
-                .get("content")
-                .or_else(|| payload.get("text"))
-                .or_else(|| value.get("prompt"));
-        }
-        if let Some(content) = content {
-            body.append_content(content);
-        }
+        return body.finish_result_envelope(value, nested, role, timestamp);
+    }
+    body.call_name = [nested, value].into_iter().find_map(explicit_tool_name);
+    let mut content = nested.get("content").or_else(|| nested.get("text"));
+    if content.is_none() && !other_role {
+        content = payload
+            .get("content")
+            .or_else(|| payload.get("text"))
+            .or_else(|| value.get("prompt"));
+    }
+    if let Some(content) = content {
+        body.append_content(content);
     }
     body.finish(role, nested, timestamp)
 }
@@ -2153,7 +2152,9 @@ fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
     }
     // 结果载荷的时钟由 kimi_result 在排除私有层和调用后读取。
     let timestamp = if matches!(nested["type"].as_str(), Some("ToolResult" | "tool.result")) {
-        json_timestamp(&value["timestamp"]).or_else(|| json_timestamp(&nested["timestamp"]))
+        json_timestamp(&value["timestamp"])
+            .or_else(|| json_timestamp(&nested["timestamp"]))
+            .or_else(|| json_timestamp(&value["time"]["created"]))
     } else {
         message_timestamp(value, nested).or_else(|| message_timestamp(nested, &nested["payload"]))
     };
@@ -2198,39 +2199,87 @@ fn parse_kimi_loop_event(
 }
 
 fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<AgentSessionMessage> {
-    // 只沿结果包装层读取，空字段不能遮蔽有效输出。优先内层正文、外层时间；任一明确错误均保留。
-    let envelope = |value: &Value| {
-        value.is_object()
+    // 每层包装最多出现一次。沿用原有的正文优先级：return_value > result > payload，
+    // 同类返回优先更完整的包装路径。名称和时钟只沿选中的路径继承。
+    const WRAPPERS: &[(&str, u8)] = &[("payload", 1), ("result", 2), ("return_value", 4)];
+    let selected = KimiBranch::read(record, WRAPPERS)?;
+    selected
+        .body
+        .finish("tool".into(), record, timestamp.or(selected.timestamp))
+}
+
+#[derive(Default)]
+struct KimiBranch {
+    body: MessageParts,
+    timestamp: Option<DateTime<Utc>>,
+    priority: u8,
+}
+
+impl KimiBranch {
+    fn read(layer: &Value, wrappers: &[(&str, u8)]) -> Option<Self> {
+        if private_event(layer) || is_call(layer) {
+            return None;
+        }
+        let envelope = layer.is_object()
             && matches!(
-                value["type"].as_str(),
+                layer["type"].as_str(),
                 None | Some("ToolResult" | "tool.result" | "tool_result")
-            )
-    };
-    let mut layers = vec![record];
-    for key in ["payload", "result", "return_value"] {
-        for index in 0..layers.len() {
-            if envelope(layers[index])
-                && let Some(child) = layers[index]
-                    .get(key)
-                    .filter(|v| !v.is_null() && !private_event(v) && !is_call(v))
+            );
+        let mut selected = Self::default();
+        if envelope {
+            selected.read_envelope(layer, wrappers);
+        } else {
+            selected.body.visit_outputs([layer], ContentKind::Output);
+        }
+        if !selected.body.has_output() && !selected.body.result.present() {
+            return None;
+        }
+        selected.timestamp = json_timestamp(&layer["timestamp"])
+            .or(selected.timestamp)
+            .or_else(|| json_timestamp(&layer["time"]["created"]));
+        Some(selected)
+    }
+
+    fn read_envelope(&mut self, layer: &Value, wrappers: &[(&str, u8)]) {
+        let supplied = self.body.visit_result_fields(layer, ContentKind::Output);
+        if layer["type"] == "tool_result"
+            || (supplied && layer["role"].as_str().is_some_and(tool_role))
+        {
+            self.body.result.inherit(tool_block_name(layer));
+        }
+        for (i, &(key, priority)) in wrappers.iter().enumerate() {
+            if let Some(mut child) = layer
+                .get(key)
+                .and_then(|v| Self::read(v, &wrappers[i + 1..]))
             {
-                layers.push(child);
+                child.priority += priority;
+                self.choose(child);
             }
         }
+        let error = error_flag(layer);
+        if self.body.has_output() || self.body.result.present() || error == Some(true) {
+            self.body
+                .result
+                .inherit_envelope(tool_block_name(layer), error);
+        }
     }
-    let mut body = MessageParts::default();
-    for layer in layers.iter().rev() {
-        body.append_kimi_layer(layer, envelope(layer));
+
+    fn choose(&mut self, mut other: Self) {
+        // 正文胜过空返回，未选中的分支只保留明确的报错及其归属。
+        let rank = |branch: &Self| {
+            let output = branch.body.has_output();
+            (
+                output,
+                !output && branch.body.result.error == Some(true),
+                branch.priority,
+            )
+        };
+        if rank(&other) > rank(self) {
+            std::mem::swap(self, &mut other);
+        }
+        other.body.result.discard_output();
+        self.body.result.merge(other.body.result);
     }
-    let timestamp = timestamp.or_else(|| {
-        layers
-            .iter()
-            .find_map(|layer| json_timestamp(&layer["timestamp"]))
-    });
-    if !body.result.present() && !body.has_output() && body.result.error != Some(true) {
-        return None;
-    }
-    body.finish("tool".into(), record, timestamp)
 }
 
 fn tool_result_message(
@@ -2341,6 +2390,8 @@ impl Owner {
 struct ResultFacts {
     owner: Owner,
     error: Option<bool>,
+    // 字段或数组被舍弃时，只有明确报错的块能参与归属比较。
+    error_owner: Owner,
     fallback_error: Owner,
 }
 
@@ -2355,16 +2406,30 @@ impl ResultFacts {
         }
     }
 
+    fn inherit_envelope(&mut self, name: Option<String>, error: Option<bool>) {
+        // 报错沿自己的祖先补名，不能借用另一块（包括空返回）的归属。
+        if matches!(self.error_owner, Owner::Single(None)) {
+            self.error_owner = Owner::Single(name.clone());
+        }
+        if error == Some(true) {
+            self.error_owner.merge(Owner::Single(name.clone()));
+        }
+        self.error = self.error.max(error);
+        self.inherit(name);
+    }
+
     fn merge(&mut self, other: Self) {
         self.owner.merge(other.owner);
         self.error = self.error.max(other.error);
+        self.error_owner.merge(other.error_owner);
         self.fallback_error.merge(other.fallback_error);
     }
 
     fn discard_output(&mut self) {
-        let owner = std::mem::take(&mut self.owner);
+        self.owner = Owner::Absent;
         if self.error == Some(true) {
-            self.fallback_error.merge(owner);
+            self.fallback_error
+                .merge(std::mem::take(&mut self.error_owner));
         } else {
             self.error = None;
         }
@@ -2442,6 +2507,10 @@ impl MessageParts {
             self.record_result(tool_block_name(part), error_flag(part), kind);
             self.visit_output_fields(part, kind);
         } else if part["role"].as_str().is_some_and(tool_role) {
+            // 角色不能把图片等不支持的块变成文本返回。
+            if part.get("type").is_some_and(|ty| ty != "message") && text_part(part).is_none() {
+                return;
+            }
             if self.visit_result_fields(part, kind) {
                 self.record_result(tool_block_name(part), error_flag(part), kind);
             }
@@ -2508,49 +2577,21 @@ impl MessageParts {
     }
 
     fn record_result(&mut self, name: Option<String>, error: Option<bool>, kind: ContentKind) {
-        let mut facts = ResultFacts {
-            owner: Owner::Single(name),
-            error,
-            ..Default::default()
-        };
+        let mut facts = ResultFacts::default();
+        facts.inherit_envelope(name, error);
         if kind == ContentKind::ErrorOnly {
             facts.discard_output();
         }
         self.result.merge(facts);
     }
 
-    fn append_kimi_layer(&mut self, layer: &Value, envelope: bool) {
-        let mut selected = std::mem::take(&mut self.result);
-        let kind = if self.has_output() {
-            ContentKind::ErrorOnly
-        } else {
-            ContentKind::Output
-        };
-        let supplied = if envelope {
-            self.visit_result_fields(layer, kind)
-        } else {
-            self.visit_outputs([layer], kind);
-            false
-        };
-        if kind == ContentKind::Output && self.has_output() {
-            selected.discard_output();
-        }
-        selected.merge(std::mem::take(&mut self.result));
-        if envelope {
-            selected.error = selected.error.max(error_flag(layer));
-            if selected.present()
-                || self.has_output()
-                || selected.error == Some(true)
-                || layer["type"] == "tool_result"
-                || (supplied && layer["role"].as_str().is_some_and(tool_role))
-            {
-                selected.inherit(tool_block_name(layer));
-            }
-        }
-        self.result = selected;
-    }
-
-    fn append_result_envelope(&mut self, outer: &Value, result: &Value, role: &str) {
+    fn finish_result_envelope(
+        mut self,
+        outer: &Value,
+        result: &Value,
+        role: String,
+        timestamp: Option<DateTime<Utc>>,
+    ) -> Option<AgentSessionMessage> {
         // 独立返回的外层和载荷属于同一条结果；普通消息信封不提供错误或发言人名。
         let supplied = self.visit_result_fields(result, ContentKind::Output);
         let standalone =
@@ -2559,16 +2600,20 @@ impl MessageParts {
         if standalone {
             self.result.error = self.result.error.max(error_flag(outer));
         }
-        if supplied || outer["type"] == "tool_result" || self.result.error == Some(true) {
+        if supplied || self.result.present() {
             self.result.inherit(tool_block_name(result));
+        } else if outer["type"] != "tool_result" && self.result.error != Some(true) {
+            return None;
         }
-        if self.result.present() && tool_role(role) {
-            self.result.inherit(if standalone {
-                tool_block_name(outer)
-            } else {
-                explicit_tool_name(outer)
-            });
+        // 只有独立结果信封能以自己的错误证明返回；无证据的内层不能在收尾时补名。
+        if standalone {
+            self.result.inherit(tool_block_name(outer));
+            return self.finish(role, outer, timestamp);
         }
+        if tool_role(&role) {
+            self.result.inherit(explicit_tool_name(outer));
+        }
+        self.finish(role, result, timestamp)
     }
 
     // 只判断当前层提供的证据，不借用同条消息中其他结果的正文、名称或错误。

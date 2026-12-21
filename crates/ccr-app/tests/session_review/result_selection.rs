@@ -1,6 +1,6 @@
 use super::*;
 
-fn transcript(source: &str, records: &str) -> ccr_app::sessions::SessionDetail {
+pub(super) fn transcript(source: &str, records: &str) -> ccr_app::sessions::SessionDetail {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
     write(tmp.path(), source, records);

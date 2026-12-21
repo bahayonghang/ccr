@@ -101,6 +101,10 @@ fn kimi_private_envelopes_do_not_publish_search_metadata() {
             "nested",
             json!({"type":"context.append_loop_event","event":{"type":"tool.result","payload":{"type":"auth"}}}),
         ),
+        (
+            "part",
+            json!({"type":"context.append_loop_event","event":{"type":"content.part","part":{"role":"reasoning","type":"text","text":"hidden"}}}),
+        ),
     ] {
         let mut record = private;
         record["title"] = json!("excluded-title");
@@ -117,7 +121,7 @@ fn kimi_private_envelopes_do_not_publish_search_metadata() {
             .unwrap()
             .total
             .upserted,
-        3
+        4
     );
     assert_eq!(
         [
@@ -127,6 +131,6 @@ fn kimi_private_envelopes_do_not_publish_search_metadata() {
             "visible-path"
         ]
         .map(|q| matches(&pool, q)),
-        [0, 0, 3, 3]
+        [0, 0, 4, 4]
     );
 }
