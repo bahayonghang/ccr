@@ -71,6 +71,11 @@ pub struct OperationUpdates {
 }
 
 impl OperationUpdates {
+    /// A copy check cannot span a writer, even one that has already finished.
+    pub(crate) fn writer_unchanged(&self) -> bool {
+        matches!(self.updates.has_changed(), Ok(false))
+    }
+
     pub fn borrow(&self) -> Arc<State> {
         self.updates.borrow().project(&self.scope, &self.services)
     }

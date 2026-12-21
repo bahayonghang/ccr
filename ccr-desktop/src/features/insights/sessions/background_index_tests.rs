@@ -428,52 +428,50 @@ async fn local_retry_after_index_failure_never_renews_an_old_preview(cx: &mut Te
         window.try_find("session-export").is_some()
     })
     .await;
-    let fresh_preview = |cx: &mut TestAppContext| {
-        let preview = view.update(cx, InsightsView::fixture_session_export);
-        view.update(cx, preview);
+    let fresh_preview = async |cx: &mut TestAppContext| {
+        let markdown = InsightsView::export_for_copy(cx, handle, &view).await;
+        assert!(markdown.contains("private synthetic transcript"));
         cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("session-copy-markdown", cx);
-            assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "fixture markdown");
-            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
+            window.click("session-copy-markdown", cx)
         })
         .unwrap();
+        InsightsView::expect_session_clipboard(cx, handle, &view, &markdown).await;
+        cx.update(|cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()))
+        });
     };
-    fresh_preview(cx);
+    fresh_preview(cx).await;
     let db = rusqlite::Connection::open(root.path().join("archive.db")).unwrap();
     db.execute_batch("CREATE TRIGGER fail_write BEFORE INSERT ON usage_session_archive BEGIN SELECT RAISE(ABORT, 'fixture'); END").unwrap();
     add_session(root.path(), "retry");
     retry(cx, handle);
     wait_status(cx, handle, &view, "Index failed").await;
-    let read_only = |cx: &mut TestAppContext, status: &str, recovered: bool| {
+    let read_only = async |cx: &mut TestAppContext, status: &str, recovered: bool| {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("session-status").label(), Some(status));
             assert!(window.find("session-markdown-preview").visible());
             window.click("session-copy-markdown", cx);
-            assert!(
-                cx.read_from_clipboard().unwrap().text().unwrap() == "sentinel",
-                "stale copy during {status}"
-            );
             window.click("session-save-markdown", cx);
             assert_eq!(window.try_find("session-export").is_some(), recovered);
         })
         .unwrap();
+        InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
         assert!(!cx.did_prompt_for_new_path());
     };
-    read_only(cx, "Index failed", false);
+    read_only(cx, "Index failed", false).await;
     db.execute_batch("DROP TRIGGER fail_write").unwrap();
     // 暂停在新事务提交前，检查重试准入本身不会恢复旧预览的复制或保存权限。
     let lock = hold_writer(root.path());
     retry(cx, handle);
-    read_only(cx, "Indexing…", false);
+    read_only(cx, "Indexing…", false).await;
     drop(lock);
     cx.wait_for(handle, Duration::from_secs(10), |window, _| {
         window.try_find("session-export").is_some()
     })
     .await;
-    read_only(cx, "Index updated", true);
-    fresh_preview(cx);
+    read_only(cx, "Index updated", true).await;
+    fresh_preview(cx).await;
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap();
     owner.shutdown();

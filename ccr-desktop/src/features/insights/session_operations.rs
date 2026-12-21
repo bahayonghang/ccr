@@ -3,7 +3,9 @@
 //! 操作绑定到 Sessions 产品面的详情槽（`detail.archive_id` / `detail.generation`），
 //! 不随列表翻页或筛选失效；废纸篓独立于列表与详情，只由 decision generation 守卫。
 use super::*;
-use crate::runtime::insights::session_operations::{Action, Failure, Prepared, Preview, State};
+use crate::runtime::insights::session_operations::{
+    Action, Failure, OperationUpdates, Prepared, Preview, State,
+};
 use gpui_kit::component::FocusTrapElement;
 mod delivery;
 
@@ -16,6 +18,24 @@ struct ExportOrigin {
     decision: u64,
 }
 
+// 同一预览的每次点击都有独立身份，握有写任务的观察游标而不占用写槽或保存对话框。
+struct CopyRequest {
+    origin: Arc<ExportOrigin>,
+    writer: OperationUpdates,
+}
+
+#[derive(Default)]
+enum CopyState {
+    #[default]
+    Idle,
+    Checking {
+        request: Arc<CopyRequest>,
+        _task: Task<()>,
+    },
+    Copied,
+    ReadOnly,
+}
+
 #[derive(Default)]
 pub(super) struct ViewState {
     task: Option<Task<()>>,
@@ -25,7 +45,7 @@ pub(super) struct ViewState {
     state: Arc<State>,
     busy: bool,
     error: Option<Failure>,
-    copied: bool,
+    copy: CopyState,
     entry_pending: bool,
     decision_generation: u64,
     focus: Option<FocusHandle>,
@@ -101,7 +121,7 @@ impl InsightsView {
         self.session_ops.restore_return_focus = None;
         self.session_ops.busy = false;
         self.session_ops.error = None;
-        self.session_ops.copied = false;
+        self.session_ops.copy = CopyState::Idle;
         self.session_ops.entry_pending = false;
         self.session_ops.decision_generation += 1;
     }
@@ -238,9 +258,68 @@ impl InsightsView {
     fn deliverable_preview(&self, origin: &Arc<ExportOrigin>) -> Option<&Arc<Preview>> {
         let (current, export) = self.session_ops.preview.as_ref()?;
         (Arc::ptr_eq(origin, current)
+            && !matches!(self.session_ops.copy, CopyState::ReadOnly)
             && self.export_valid(origin)
             && export.current(&self.requests))
         .then_some(export)
+    }
+    fn copy_session_markdown(&mut self, origin: &Arc<ExportOrigin>, cx: &mut Context<Self>) {
+        let Some(preview) = self.deliverable_preview(origin) else {
+            return;
+        };
+        let writer = self.requests.observe_session_operations();
+        if writer.borrow().busy {
+            return;
+        }
+        let Ok(mut validation) = self
+            .requests
+            .validate_session_copy(origin.key.clone(), preview)
+        else {
+            self.session_ops.copy = CopyState::ReadOnly;
+            cx.notify();
+            return;
+        };
+        let request = Arc::new(CopyRequest {
+            origin: origin.clone(),
+            writer,
+        });
+        let pending = request.clone();
+        let task = cx.spawn(async move |weak, cx| {
+            while let Some(event) = validation.next().await {
+                if let TaskEvent::Terminal(result) = event {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.finish_session_copy(&pending, result.as_ref(), cx);
+                    });
+                    break;
+                }
+            }
+        });
+        self.session_ops.copy = CopyState::Checking {
+            request,
+            _task: task,
+        };
+        cx.notify();
+    }
+    fn finish_session_copy(
+        &mut self,
+        pending: &Arc<CopyRequest>,
+        result: &Completion<(), Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(&self.session_ops.copy, CopyState::Checking { request, .. } if Arc::ptr_eq(request, pending))
+        {
+            return;
+        }
+        self.session_ops.copy = match self.deliverable_preview(&pending.origin) {
+            None => CopyState::Idle,
+            Some(_) if !pending.writer.writer_unchanged() => CopyState::Idle,
+            Some(_) if !matches!(result, Completion::Success(())) => CopyState::ReadOnly,
+            Some(preview) => {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(preview.content.clone()));
+                CopyState::Copied
+            }
+        };
+        cx.notify();
     }
     fn export_selected_session(&mut self, cx: &mut Context<Self>) {
         let Some(origin) = self.begin_session_export() else {
@@ -548,15 +627,9 @@ impl InsightsView {
                             .label(text(cx, "Copy Markdown", "复制 Markdown"))
                             .ghost()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(preview) = this.deliverable_preview(&copy_origin) {
-                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                                        preview.content.clone(),
-                                    ));
-                                    this.session_ops.copied = true;
-                                    cx.notify();
-                                }
+                                this.copy_session_markdown(&copy_origin, cx)
                             })),
-                        !valid,
+                        !valid || self.session_ops.state.busy,
                         false,
                         cx,
                     )),
@@ -577,7 +650,22 @@ impl InsightsView {
                     .text_size(cx.theme().mono_font_size)
                     .child(preview.content.clone()),
             );
-        if valid && self.session_ops.copied {
+        if !valid {
+            let message = text(
+                cx,
+                "Read-only preview. Verify the source and export again.",
+                "预览只读，请核实来源后重新导出。",
+            );
+            root = root.child(
+                div()
+                    .id("session-markdown-readonly")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(message)
+                    .flex_shrink_0()
+                    .child(message),
+            );
+        } else if matches!(self.session_ops.copy, CopyState::Copied) {
             root = root.child(div().flex_shrink_0().child(text(
                 cx,
                 "Markdown copied.",
@@ -625,6 +713,7 @@ fn failure(error: Failure, cx: &gpui_kit::App) -> &'static str {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    mod copy;
     use super::*;
     use gpui_kit::{
         TestAppContext, WindowOptions,
@@ -961,6 +1050,13 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("session-copy-markdown", cx);
+        })
+        .unwrap();
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            matches!(view.read(cx).session_ops.copy, CopyState::Copied)
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
             assert!(
                 cx.read_from_clipboard()
                     .unwrap()

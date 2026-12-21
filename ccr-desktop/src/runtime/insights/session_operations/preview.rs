@@ -161,6 +161,20 @@ impl InsightsRequests {
         })
     }
 
+    /// Validate the reviewed preview on a worker without publishing any plaintext.
+    pub(crate) fn validate_session_copy(
+        &self,
+        key: RequestKey,
+        preview: &Arc<Preview>,
+    ) -> Result<TaskSubscription<(), Failure>, AdmissionError> {
+        let requests = self.clone();
+        let preview = Arc::downgrade(preview);
+        self.services.executor.read(key, move |_, _| {
+            let preview = preview.upgrade().ok_or(Failure::Interrupted)?;
+            preview.revalidate(&requests)
+        })
+    }
+
     #[cfg(test)]
     #[allow(clippy::unwrap_used)]
     pub(crate) fn fixture_preview(&self, id: String, markdown: CodexSessionExport) -> Arc<Preview> {

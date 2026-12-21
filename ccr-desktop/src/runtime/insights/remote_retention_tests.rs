@@ -54,16 +54,15 @@ async fn remote_successful_empty_database_replaces_populated_snapshot() {
 }
 
 const ROLLOUT: &str = ".codex/sessions/rollout.jsonl";
+const TASK: &str = r#"{"type":"session_meta","payload":{"id":"fixture"}}
+{"type":"response_item","timestamp":"2025-01-01T00:00:00Z","payload":{"type":"message","role":"user","content":"task"}}"#;
 
 async fn open_remote_detail(
     cx: &mut TestAppContext,
     f: &Fixture,
 ) -> (AnyWindowHandle, Entity<InsightsView>, String) {
     cx.executor().allow_parking();
-    f.set(
-        ROLLOUT,
-        r#"{"role":"user","timestamp":1735689600,"content":"task"}"#,
-    );
+    f.set(ROLLOUT, TASK);
     let (handle, view) = cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
@@ -113,12 +112,16 @@ async fn remote_parse_failure_keeps_cards_and_disables_open_actions(cx: &mut Tes
         .unwrap();
     let f = runtime.block_on(Fixture::new());
     let (handle, view, receipt) = open_remote_detail(cx, &f).await;
-    let preview = view.update(cx, InsightsView::fixture_session_export);
-    view.update(cx, preview);
+    let io = (f.transport.io_started(), f.transport.batches().len());
+    let markdown = InsightsView::export_for_copy(cx, handle, &view).await;
+    assert!(markdown.contains("task"));
     cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("session-copy-markdown", cx);
-        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "fixture markdown");
+        window.click("session-copy-markdown", cx)
+    })
+    .unwrap();
+    InsightsView::expect_session_clipboard(cx, handle, &view, &markdown).await;
+    assert_eq!(io, (f.transport.io_started(), f.transport.batches().len()));
+    cx.update_window(handle, |_, window, cx| {
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
         window.click("session-save-markdown", cx);
     })
@@ -148,20 +151,17 @@ async fn remote_parse_failure_keeps_cards_and_disables_open_actions(cx: &mut Tes
         assert!(window.find("session-markdown-preview").visible());
         assert!(view.read(cx).has_environment_draft(cx));
         window.click("session-copy-markdown", cx);
-        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "sentinel");
         window.click("session-save-markdown", cx);
         for id in ["session-copy-markdown", "session-save-markdown"] {
             assert_eq!(window.find(id).focused(), None);
         }
     })
     .unwrap();
+    InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
     assert!(!cx.did_prompt_for_new_path());
 
     // 身份与活动时间未变，补读可恢复新导出入口，不能给失败前的预览续权。
-    f.set(
-        ROLLOUT,
-        r#"{"role":"user","timestamp":1735689600,"content":"next"}"#,
-    );
+    f.set(ROLLOUT, &TASK.replace("task", "next"));
     cx.update_window(handle, |_, window, cx| {
         window.click("insights-index-refresh", cx)
     })
@@ -173,12 +173,13 @@ async fn remote_parse_failure_keeps_cards_and_disables_open_actions(cx: &mut Tes
     cx.update_window(handle, |_, window, cx| {
         assert!(window.find("session-markdown-preview").visible());
         window.click("session-copy-markdown", cx);
-        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "sentinel");
         window.click("session-save-markdown", cx);
-        window.remove_window();
     })
     .unwrap();
+    InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
     assert!(!cx.did_prompt_for_new_path());
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
     runtime.block_on(f.finish());
 }
 
@@ -288,20 +289,27 @@ async fn check_remote_retry(cx: &mut TestAppContext, interrupt: bool) {
         .unwrap();
     let f = runtime.block_on(Fixture::new());
     let (handle, view, receipt) = open_remote_detail(cx, &f).await;
-    let preview = view.update(cx, InsightsView::fixture_session_export);
-    view.update(cx, preview);
+    let markdown = InsightsView::export_for_copy(cx, handle, &view).await;
+    assert!(markdown.contains("task"));
     let held = hold_workers(&f);
+    // 刷新卡在原阻塞池，复制用独立队列，仍核实同一连接、已发布快照和预览。
+    let reader = ccr_app::runtime::RuntimeOwner::new().unwrap();
+    let io = (f.transport.io_started(), f.transport.batches().len());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("insights-index-refresh", cx);
         window.render_frame(cx);
         assert_eq!(window.find("session-status").label(), Some("Indexing…"));
         assert!(window.find("session-export").visible());
+        view.update(cx, |v, _| v.set_fixture_executor(reader.handle()));
         window.click("session-copy-markdown", cx);
-        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "fixture markdown");
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
     })
     .unwrap();
+    InsightsView::expect_session_clipboard(cx, handle, &view, &markdown).await;
+    assert_eq!(io, (f.transport.io_started(), f.transport.batches().len()));
+    view.update(cx, |v, _| v.set_fixture_executor(f.owner.handle()));
+    reader.shutdown();
+    cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into())));
     let failed = if interrupt {
         runtime.block_on(f.owner.handle().drain_environment(&f.key(1).environment));
         "Index interrupted"
@@ -317,11 +325,8 @@ async fn check_remote_retry(cx: &mut TestAppContext, interrupt: bool) {
             .is_some_and(|node| node.label() == Some(failed))
     })
     .await;
-    f.set(
-        ROLLOUT,
-        r#"{"role":"user","timestamp":1735689600,"content":"next"}"#,
-    );
-    let check_draft = |cx: &mut TestAppContext, status: &str, recovered: bool| {
+    f.set(ROLLOUT, &TASK.replace("task", "next"));
+    let check_draft = async |cx: &mut TestAppContext, status: &str, recovered: bool| {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("session-status").label(), Some(status));
@@ -329,10 +334,6 @@ async fn check_remote_retry(cx: &mut TestAppContext, interrupt: bool) {
             assert!(window.find("session-markdown-preview").visible());
             assert!(view.read(cx).has_environment_draft(cx));
             window.click("session-copy-markdown", cx);
-            assert!(
-                cx.read_from_clipboard().unwrap().text().unwrap() == "sentinel",
-                "stale copy during {status}"
-            );
             window.click("session-save-markdown", cx);
             if !recovered {
                 let info = window.find("session-index-info");
@@ -342,30 +343,31 @@ async fn check_remote_retry(cx: &mut TestAppContext, interrupt: bool) {
             }
         })
         .unwrap();
+        InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
         assert!(!cx.did_prompt_for_new_path());
     };
-    check_draft(cx, failed, false);
+    check_draft(cx, failed, false).await;
     let held = hold_workers(&f);
     cx.update_window(handle, |_, window, cx| {
         window.click("insights-index-refresh", cx);
     })
     .unwrap();
-    check_draft(cx, "Indexing…", false);
+    check_draft(cx, "Indexing…", false).await;
     drop(held);
     cx.wait_for(handle, Duration::from_secs(10), |window, _| {
         window.try_find("session-export").is_some()
     })
     .await;
-    check_draft(cx, "Index updated", true);
-    let fresh = view.update(cx, InsightsView::fixture_session_export);
-    view.update(cx, fresh);
+    check_draft(cx, "Index updated", true).await;
+    let fresh = InsightsView::export_for_copy(cx, handle, &view).await;
+    assert!(fresh.contains("next"));
     cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("session-copy-markdown", cx);
-        assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "fixture markdown");
-        window.remove_window();
+        window.click("session-copy-markdown", cx)
     })
     .unwrap();
+    InsightsView::expect_session_clipboard(cx, handle, &view, &fresh).await;
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
     runtime.block_on(f.finish());
 }
 
@@ -409,16 +411,18 @@ async fn remote_preview_rechecks_the_rendered_copy_and_pending_save_on_disconnec
         .unwrap();
     let f = runtime.block_on(Fixture::new());
     let (handle, view, _) = open_remote_detail(cx, &f).await;
-    let preview = view.update(cx, InsightsView::fixture_session_export);
-    view.update(cx, preview);
+    let markdown = InsightsView::export_for_copy(cx, handle, &view).await;
+    assert!(markdown.contains("task"));
     cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("session-save-markdown", cx);
-        window.render_frame(cx);
-        use gpui_kit::{InputEvent, MouseButton, MouseDownEvent, MouseUpEvent};
-        let position = window.find("session-copy-markdown").bounds().center();
-        // 同一帧派发两次，第二次在按下和释放之间失权，不靠重绘禁用按钮。
-        for revoke in [false, true] {
+        window.click("session-save-markdown", cx)
+    })
+    .unwrap();
+    // 保留选路对话框。每次按下与释放都在同一帧，第二次中途失权，不靠重绘禁用按钮。
+    for revoke in [false, true] {
+        cx.update_window(handle, |_, window, cx| {
+            use gpui_kit::{InputEvent, MouseButton, MouseDownEvent, MouseUpEvent};
+            window.render_frame(cx);
+            let position = window.find("session-copy-markdown").bounds().center();
             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
             window.dispatch_event(
                 MouseDownEvent {
@@ -444,19 +448,19 @@ async fn remote_preview_rechecks_the_rendered_copy_and_pending_save_on_disconnec
                 .to_platform_input(),
                 cx,
             );
-            let expected = if revoke {
-                "sentinel"
-            } else {
-                "fixture markdown"
-            };
-            assert!(cx.read_from_clipboard().unwrap().text().unwrap() == expected);
-        }
-    })
-    .unwrap();
+        })
+        .unwrap();
+        let expected = if revoke { "sentinel" } else { &markdown };
+        InsightsView::expect_session_clipboard(cx, handle, &view, expected).await;
+    }
     assert!(cx.did_prompt_for_new_path());
     let destination = f.root.path().join("denied.md");
     cx.simulate_new_path_selection(|_| Some(destination.clone()));
     cx.run_until_parked();
+    cx.wait_for(handle, Duration::from_secs(10), |_, _| {
+        f.owner.handle().active_tasks() == 0
+    })
+    .await;
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         // 离线时整个会话页都不挂载，不能依赖页内提示来证明动作已拦截。
