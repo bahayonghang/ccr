@@ -264,6 +264,14 @@ impl InsightsView {
         .then_some(export)
     }
     fn copy_session_markdown(&mut self, origin: &Arc<ExportOrigin>, cx: &mut Context<Self>) {
+        // 同一预览的新点击先撤销旧决定，即使随后因快照争锁或写入忙而不能提交。
+        if !matches!(&self.session_ops.preview, Some((current, _)) if Arc::ptr_eq(origin, current))
+            || matches!(self.session_ops.copy, CopyState::ReadOnly)
+        {
+            return;
+        }
+        self.session_ops.copy = CopyState::Idle;
+        cx.notify();
         let Some(preview) = self.deliverable_preview(origin) else {
             return;
         };
@@ -276,7 +284,6 @@ impl InsightsView {
             .validate_session_copy(origin.key.clone(), preview)
         else {
             self.session_ops.copy = CopyState::ReadOnly;
-            cx.notify();
             return;
         };
         let request = Arc::new(CopyRequest {
@@ -298,7 +305,6 @@ impl InsightsView {
             request,
             _task: task,
         };
-        cx.notify();
     }
     fn finish_session_copy(
         &mut self,
@@ -310,14 +316,16 @@ impl InsightsView {
         {
             return;
         }
-        self.session_ops.copy = match self.deliverable_preview(&pending.origin) {
-            None => CopyState::Idle,
-            Some(_) if !pending.writer.writer_unchanged() => CopyState::Idle,
-            Some(_) if !matches!(result, Completion::Success(())) => CopyState::ReadOnly,
-            Some(preview) => {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(preview.content.clone()));
-                CopyState::Copied
-            }
+        // 只有当前点击能走到这里。校验失败已否定该草稿，不能被写任务或快照争锁冲成空闲。
+        self.session_ops.copy = if !matches!(result, Completion::Success(())) {
+            CopyState::ReadOnly
+        } else if let Some(preview) = self.deliverable_preview(&pending.origin)
+            && pending.writer.writer_unchanged()
+        {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(preview.content.clone()));
+            CopyState::Copied
+        } else {
+            CopyState::Idle
         };
         cx.notify();
     }

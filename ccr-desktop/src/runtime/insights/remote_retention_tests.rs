@@ -402,6 +402,65 @@ async fn remote_preview_rejects_a_late_result_after_reconnect(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+async fn second_copy_during_snapshot_publication_retires_the_first_click(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent, MouseButton, MouseDownEvent, MouseUpEvent};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let f = runtime.block_on(Fixture::new());
+    let (handle, view, _) = open_remote_detail(cx, &f).await;
+    let markdown = InsightsView::export_for_copy(cx, handle, &view).await;
+    let io = (f.transport.io_started(), f.transport.batches().len());
+    let late = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
+            window.click("session-copy-markdown", cx);
+            let (requests, late) = view.update(cx, |v, _| v.pending_copy_callback(&f.owner));
+            // 第二次按下时可用；只在释放时占住已发布快照，不重绘、不切换连接。
+            let position = window.find("session-copy-markdown").bounds().center();
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            requests.during_snapshot_publication(|| {
+                window.dispatch_event(
+                    MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            });
+            late
+        })
+        .unwrap();
+    late.await;
+    InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("session-copy-markdown", cx);
+    })
+    .unwrap();
+    InsightsView::expect_session_clipboard(cx, handle, &view, &markdown).await;
+    assert_eq!(io, (f.transport.io_started(), f.transport.batches().len()));
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    runtime.block_on(f.finish());
+}
+
+#[gpui_kit::test]
 async fn remote_preview_rechecks_the_rendered_copy_and_pending_save_on_disconnect(
     cx: &mut TestAppContext,
 ) {
