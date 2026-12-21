@@ -18,6 +18,109 @@ fn user(text: &str) -> String {
 }
 
 #[test]
+fn rollout_ignores_unrelated_fields_but_checks_nested_private_markers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    for (file, extras) in [
+        ("string", json!({"message":"extra","session":"extra"})),
+        (
+            "fields",
+            json!({"message":{"id":42,"payload":"extra"},"session":{"other":"x".repeat(1024*1024)}}),
+        ),
+        (
+            "private",
+            json!({"message":{"payload":{"role":"analysis"}},"session":"extra"}),
+        ),
+        (
+            "hidden",
+            json!({"message":"extra","session":{"type":"credentials"}}),
+        ),
+    ] {
+        let mut header = extras;
+        header["type"] = json!("session_meta");
+        header["payload"] = json!({"id":"thread"});
+        write(
+            tmp.path(),
+            &format!(".codex/sessions/{file}.jsonl"),
+            &format!("{header}\n{}", user("request")),
+        );
+    }
+    write(
+        tmp.path(),
+        ".codex/session_index.jsonl",
+        r#"{"id":"thread","thread_name":"confirmed"}"#,
+    );
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+            .upserted,
+        4
+    );
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(
+        ["string", "fields", "private", "hidden"].map(|id| rows
+            .iter()
+            .find(|row| row.session_id == id)
+            .unwrap()
+            .title
+            .as_deref()
+            == Some("confirmed")),
+        [true, true, false, false]
+    );
+}
+
+#[test]
+fn rollout_identity_requires_objects_even_when_an_array_matches_field_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    for (file, header) in [
+        (
+            "root",
+            json!(["session_meta", null, {"id":"thread"}, null, null]),
+        ),
+        (
+            "payload",
+            json!({"type":"session_meta","payload":[null,null,"thread",null]}),
+        ),
+        (
+            "visible",
+            json!({"type":"session_meta","payload":{"id":"thread"}}),
+        ),
+    ] {
+        write(
+            tmp.path(),
+            &format!(".codex/sessions/{file}.jsonl"),
+            &format!("\n  {header}\n{}", user("request")),
+        );
+    }
+    write(
+        tmp.path(),
+        ".codex/session_index.jsonl",
+        r#"{"id":"thread","thread_name":"confirmed"}"#,
+    );
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+            .upserted,
+        3
+    );
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(
+        ["root", "payload", "visible"].map(|id| rows
+            .iter()
+            .find(|row| row.session_id == id)
+            .unwrap()
+            .title
+            .as_deref()
+            == Some("confirmed")),
+        [false, false, true]
+    );
+    assert_eq!(hits(&pool, "request"), 2);
+}
+
+#[test]
 fn large_rollout_header_uses_its_exact_visible_id_not_a_cutoff_prefix() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
@@ -131,6 +234,13 @@ fn question_after_a_standalone_path_header_does_not_expose_instructions() {
     let header = "# AGENTS.md instructions for /hidden-root";
     for (id, tail) in [
         ("ask", "下一行问题？"),
+        ("issue", "\n#399 为什么失败？"),
+        ("tag", "怎么使用 `<INSTRUCTIONS>`？"),
+        ("literal", "怎么使用 <INSTRUCTIONS>？"),
+        ("truncated", "隐藏问题？ <INSTRUCTIONS>隐藏片段"),
+        ("heading", "## 隐藏标题？"),
+        ("later", "隐藏问题？\n  <INSTRUCTIONS>隐藏片段"),
+        ("inline", "隐藏问题？ <INSTRUCTIONS>隐藏片段</INSTRUCTIONS>"),
         ("setup", "<INSTRUCTIONS>隐藏问题？</INSTRUCTIONS>"),
         ("broken", "<INSTRUCTIONS>隐藏问题？"),
         ("ambiguous", "隐藏片段"),
@@ -146,12 +256,51 @@ fn question_after_a_standalone_path_header_does_not_expose_instructions() {
             .unwrap()
             .total
             .upserted,
-        4
+        11
     );
     assert_eq!(
-        ["下一行问题", "hidden-root", "隐藏"].map(|q| hits(&pool, q)),
-        [1, 0, 0]
+        [
+            "下一行问题",
+            "#399 为什么失败？",
+            "怎么使用 `<INSTRUCTIONS>`？",
+            "怎么使用 <INSTRUCTIONS>？",
+            "hidden-root",
+            "隐藏"
+        ]
+        .map(|q| hits(&pool, q)),
+        [1, 1, 1, 1, 0, 0]
     );
+}
+
+#[test]
+fn clipped_question_at_a_word_boundary_stays_searchable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let prefix = format!("# AGENTS.md instructions for {}", "r".repeat(90));
+    write(
+        tmp.path(),
+        ".codex/sessions/boundary.jsonl",
+        &user(&format!("{prefix} why?")),
+    );
+    write(tmp.path(), ".codex/sessions/template.jsonl", &user(&prefix));
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+            .upserted,
+        2
+    );
+    let title = format!("# AGENTS.md instructions for {}…?", "r".repeat(89));
+    assert_eq!(hits(&pool, &title), 1);
+    assert_eq!(hits(&pool, "instructions for"), 1);
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+            .parsed,
+        0
+    );
+    assert_eq!(hits(&pool, &title), 1);
 }
 
 #[test]

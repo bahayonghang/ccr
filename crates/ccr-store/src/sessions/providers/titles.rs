@@ -17,6 +17,27 @@ fn instructions_header(line: &str, rest: &str) -> bool {
                 || !path.contains(char::is_whitespace)))
 }
 
+fn question_after_path(rest: &str) -> bool {
+    let mut lines = rest.lines();
+    let Some(next) = lines.next() else {
+        return false;
+    };
+    // 工单号不是 Markdown 标题。问句可以引用标签，但不能从完整或残缺的指令块中取标题。
+    if next.starts_with('<')
+        || next
+            .strip_prefix('#')
+            .is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_digit()))
+        || !next.contains(['?', '？'])
+        || lines.any(|s| s.contains("<INSTRUCTIONS>"))
+    {
+        return false;
+    }
+    next.match_indices("<INSTRUCTIONS>").all(|(at, tag)| {
+        let tail = &next[at + tag.len()..];
+        (next[..at].ends_with('`') && tail.starts_with('`')) || matches!(tail.trim(), "?" | "？")
+    })
+}
+
 /// Return the first usable title line, excluding recognized startup context.
 pub fn session_title_line(mut content: &str) -> Option<&str> {
     const REQUEST: &str = "## My request for Codex:";
@@ -33,15 +54,11 @@ pub fn session_title_line(mut content: &str) -> Option<&str> {
         let rest = content[line.len()..].trim_start();
         if instructions_header(line, rest) {
             // 路径独占首行时只接受紧随其后的明确问句，不把无标记的模板余文当标题。
-            if !rest.starts_with("<INSTRUCTIONS>") {
-                let next = rest.lines().next()?;
-                if !line.starts_with("# AGENTS.md instructions for ")
-                    || next.starts_with(['<', '#'])
-                    || !next.contains(['?', '？'])
-                    || rest.contains("<INSTRUCTIONS>")
-                {
-                    return None;
-                }
+            if !rest.starts_with("<INSTRUCTIONS>")
+                && (!line.starts_with("# AGENTS.md instructions for ")
+                    || !question_after_path(rest))
+            {
+                return None;
             }
             content = rest;
         } else if let Some((_, end)) = BLOCKS.iter().find(|(start, _)| content.starts_with(start)) {
@@ -72,7 +89,7 @@ pub(super) fn request(content: &str) -> Option<String> {
     let mut chars = line.chars();
     let title: String = chars.by_ref().take(LIMIT).collect();
     // 只有完整首行已判定为请求时才保留被截掉的问号，不能放宽旧模板的过滤。
-    if instructions_header(&title, "")
+    if instructions_header(title.trim_end(), "")
         && let Some(mark) = chars.find(|c| matches!(c, '?' | '？'))
     {
         let prefix: String = title.chars().take(LIMIT - 2).collect();

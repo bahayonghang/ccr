@@ -1,5 +1,6 @@
 //! Codex 会话投影；不把事件镜像当作独立的第二轮对话。
 use super::*;
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer};
 use std::collections::HashMap;
 
 // rollout 首条元数据可带大段 base_instructions；仅反序列化身份和可见性所需字段。
@@ -8,18 +9,88 @@ struct RolloutHeader {
     #[serde(rename = "type")]
     kind: String,
     role: Option<String>,
-    payload: HeaderFields,
-    message: Option<HeaderFields>,
-    session: Option<HeaderFields>,
+    #[serde(deserialize_with = "header_object")]
+    payload: Option<HeaderIdentity>,
+    #[serde(default, deserialize_with = "header_object")]
+    message: Option<HeaderMessage>,
+    #[serde(default, deserialize_with = "header_object")]
+    session: Option<Markers>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct HeaderFields {
+struct HeaderIdentity {
     #[serde(rename = "type")]
     kind: Option<String>,
     role: Option<String>,
-    id: Option<String>,
-    payload: Option<Box<Self>>,
+    id: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct HeaderMessage {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    role: Option<String>,
+    #[serde(default, deserialize_with = "header_object")]
+    payload: Option<Markers>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Markers {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    role: Option<String>,
+}
+
+// serde 结构体也接受位置数组。只向结构体转交原始对象，非对象不提供身份或私有标记。
+// 不使用 untagged 或 flatten，以免为大段无关字段构造中间树。
+fn header_object<'de, D, T>(de: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = Option<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("rollout header field")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(
+            self,
+            map: M,
+        ) -> std::result::Result<Self::Value, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(map)).map(Some)
+        }
+
+        fn visit_seq<S: SeqAccess<'de>>(
+            self,
+            mut seq: S,
+        ) -> std::result::Result<Self::Value, S::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+    }
+    de.deserialize_any(Object(std::marker::PhantomData))
 }
 
 fn leading_header(file: File) -> std::io::Result<Option<Value>> {
@@ -35,6 +106,9 @@ fn leading_header(file: File) -> std::io::Result<Option<Value>> {
             .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
             .count();
         if n == 0 {
+            if buf[0] != b'{' {
+                return Ok(None);
+            }
             break;
         }
         reader.consume(n);
