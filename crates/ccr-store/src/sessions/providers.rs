@@ -2732,20 +2732,14 @@ struct MessageParts {
 }
 
 impl MessageParts {
-    fn append_opencode_part(&mut self, header: &Value, part: &Value, degraded: &mut bool) {
-        // 先核验归属，再区分损坏和合法空内容；坏片段不影响同一消息中的健康片段。
-        if !opencode_part_decodable(part) {
+    fn append_opencode_part(&mut self, header: &Value, mut part: Value, degraded: &mut bool) {
+        // 两种存储都先核验归属，再从内存里的旧包装剔除坏字段，保留已验证的兄弟块。
+        if !part.is_object() {
             *degraded = true;
-            // 老包装内仍可有独立可读的块，由原投影逐块核验，不能因一个坏块丢掉整组。
-            if !part["type"].is_null()
-                || !matches!(
-                    part.get("content"),
-                    Some(Value::Array(_) | Value::Object(_))
-                )
-            {
-                return;
-            }
+            return;
         }
+        check_opencode_part(&mut part, degraded);
+        let part = &part;
         // 私密头仍核对每个文件的归属，但不展开正文。调用头只能补充调用名。
         if private_event(header) {
             return;
@@ -3146,36 +3140,51 @@ impl MessageParts {
     }
 }
 
-fn opencode_part_decodable(part: &Value) -> bool {
-    if !part.is_object() {
-        return false;
-    }
+fn check_opencode_part(part: &mut Value, degraded: &mut bool) {
     match part["type"].as_str() {
-        Some("text" | "input_text" | "output_text") => part["text"].is_string(),
+        Some("text" | "input_text" | "output_text") => {
+            if !part["text"].is_string() {
+                *degraded = true;
+                *part = Value::Null;
+            }
+        }
         // 推理、步骤标记等合法类型可以不产生可见消息。
-        Some(kind) if !kind.trim().is_empty() => true,
-        // 老格式可省略类型。沿用消息分类，不把任意非空值当成可解码的块。
+        Some(kind) if !kind.trim().is_empty() => {}
+        _ if private_event(part) => {}
         _ => {
-            private_event(part)
-                || matches!(
-                    message_kind(part),
-                    Some(MessageKind::Call | MessageKind::Result)
-                )
-                || explicit_tool_name(part).is_some()
-                || part["text"].is_string()
-                || ["content", "output"]
-                    .into_iter()
-                    .any(|key| part.get(key).is_some_and(opencode_block))
+            // 老格式的身份与完整度分开判断；空字段、名称和角色不能为另一个坏字段背书。
+            let mut recognized = matches!(
+                message_kind(part),
+                Some(MessageKind::Call | MessageKind::Result)
+            ) || explicit_tool_name(part).is_some();
+            if let Some(text) = part.get_mut("text") {
+                recognized = true;
+                if !text.is_string() {
+                    *degraded = true;
+                    *text = Value::Null;
+                }
+            }
+            for key in ["content", "output"] {
+                if let Some(field) = part.get_mut(key) {
+                    recognized = true;
+                    check_opencode_block(field, degraded);
+                }
+            }
+            *degraded |= !recognized;
         }
     }
 }
 
-fn opencode_block(value: &Value) -> bool {
+fn check_opencode_block(value: &mut Value, degraded: &mut bool) {
     match value {
-        Value::String(_) => true,
-        Value::Array(blocks) => blocks.iter().all(opencode_block),
-        Value::Object(_) => opencode_part_decodable(value),
-        _ => false,
+        Value::String(_) => {}
+        Value::Array(blocks) => {
+            for block in blocks {
+                check_opencode_block(block, degraded);
+            }
+        }
+        Value::Object(_) => check_opencode_part(value, degraded),
+        _ => *degraded = true,
     }
 }
 
@@ -3234,7 +3243,7 @@ fn read_opencode_message_page(
             owned::verify_owner(&part, "id", part_path)?;
             owned::verify_owner(&part, "sessionID", &source.physical_path)?;
             owned::verify_owner(&part, "messageID", message)?;
-            body.append_opencode_part(&value, &part, &mut window.degraded);
+            body.append_opencode_part(&value, part, &mut window.degraded);
         }
         Ok(body
             .finish(role, &value, timestamp)
@@ -3304,7 +3313,7 @@ fn read_opencode_sqlite_message_window(
             owned::verify_id(&part, "id", &part_id)?;
             owned::verify_id(&part, "sessionID", member)?;
             owned::verify_id(&part, "messageID", &message_id)?;
-            body.append_opencode_part(&value, &part, &mut window.degraded);
+            body.append_opencode_part(&value, part, &mut window.degraded);
         }
         if let Some(message) = body.finish(role, &value, created)
             && !window.push(message)

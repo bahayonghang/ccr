@@ -37,6 +37,8 @@ mod kimi_field_owners;
 mod local_metadata;
 #[path = "session_review/message_envelope.rs"]
 mod message_envelope;
+#[path = "session_review/opencode_fields.rs"]
+mod opencode_fields;
 #[path = "session_review/opencode_legacy.rs"]
 mod opencode_legacy;
 #[path = "session_review/opencode_membership.rs"]
