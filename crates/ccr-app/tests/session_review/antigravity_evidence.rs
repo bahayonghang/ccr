@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn sqlite_explicit_result_type_uses_the_same_output_contract_as_tool_roles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let dir = tmp.path().join(".gemini/antigravity/conversations");
+    fs::create_dir_all(&dir).unwrap();
+    rusqlite::Connection::open(dir.join("typed.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE steps(sender,text,output,toolName,isError,Type,created_at);
+             INSERT INTO steps VALUES
+             ('user','fallback','actual','read',0,'tool_result',100),
+             ('user','task',NULL,NULL,NULL,NULL,105),
+             ('assistant',NULL,NULL,'run',1,'tool_result',110),
+             ('analysis','hidden','hidden','read',1,'tool_result',900),
+             ('tool_call','arguments','hidden','read',1,'tool_result',108);",
+        )
+        .unwrap();
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    let detail = get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+    assert_eq!(
+        (row.indexed_counts(), row.updated_at.timestamp()),
+        (Some((4, 3)), 110)
+    );
+    assert_eq!(row.title.as_deref(), Some("task"));
+    assert_eq!(
+        (detail.total_messages, detail.page_tool_messages),
+        (Some(4), 3)
+    );
+    let messages = detail.page.messages;
+    assert!(
+        messages[0].role == "tool"
+            && messages[0].content == "actual"
+            && messages[0].tool_error == Some(false)
+    );
+    assert!(
+        messages[2].role == "tool"
+            && messages[2].content.is_empty()
+            && messages[2].tool_error == Some(true)
+    );
+    assert!(messages[3].content.is_empty() && messages[3].tool_error.is_none());
+}
+
+#[test]
 fn sqlite_tool_calls_never_disclose_arguments_as_results() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());

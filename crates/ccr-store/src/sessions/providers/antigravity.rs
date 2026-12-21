@@ -75,7 +75,7 @@ pub(super) fn decode(
             timestamp,
         ));
     }
-    if tool_role(&role) {
+    if tool_role(&role) || kind.as_deref() == Some("tool_result") {
         let error = match row.get_ref(4)? {
             ValueRef::Integer(1) => Some(true),
             ValueRef::Integer(0) => Some(false),
