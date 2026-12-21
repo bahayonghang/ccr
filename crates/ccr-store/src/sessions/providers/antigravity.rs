@@ -10,7 +10,7 @@ fn field(columns: &[String], choices: &[&'static str]) -> &'static str {
         .unwrap_or("NULL")
 }
 
-pub(super) fn projection(columns: &[String]) -> String {
+pub(super) fn projection(columns: &[String]) -> (String, ClockUnit) {
     // 只插入固定白名单中的标识符，不拼接来自数据库的列名。
     let role = field(columns, &["role", "sender"]);
     let body = field(columns, &["content", "text", "message"]);
@@ -31,10 +31,21 @@ pub(super) fn projection(columns: &[String]) -> String {
     let output = field(columns, &["output"]);
     let kind = field(columns, &["type"]);
     // 旧表可能没有类型列或使用数字编码，只有明确的私有标记才排除该行。
-    format!("{role}, {body}, {time}, {tool}, {error}, {output}, CAST({kind} AS TEXT)")
+    let unit = if time.ends_with("_ms") {
+        ClockUnit::Milliseconds
+    } else {
+        ClockUnit::Auto
+    };
+    (
+        format!("{role}, {body}, {time}, {tool}, {error}, {output}, CAST({kind} AS TEXT)"),
+        unit,
+    )
 }
 
-pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgentSessionMessage>> {
+pub(super) fn decode(
+    row: &rusqlite::Row<'_>,
+    unit: ClockUnit,
+) -> rusqlite::Result<Option<AgentSessionMessage>> {
     let role = row
         .get::<_, Option<String>>(0)?
         .unwrap_or_else(|| "unknown".into());
@@ -43,9 +54,9 @@ pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgentSe
         return Ok(None);
     }
     let timestamp = match row.get_ref(2)? {
-        ValueRef::Integer(n) => parse_unix_timestamp(n),
-        ValueRef::Real(n) => parse_fractional_timestamp(n),
-        ValueRef::Text(text) => std::str::from_utf8(text).ok().and_then(parse_timestamp),
+        ValueRef::Integer(n) => unit.integer(n),
+        ValueRef::Real(n) => unit.fractional(n),
+        ValueRef::Text(text) => std::str::from_utf8(text).ok().and_then(|s| unit.text(s)),
         _ => None,
     };
     let tool_name = row

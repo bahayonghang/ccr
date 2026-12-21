@@ -2059,14 +2059,14 @@ fn message_timestamp(value: &Value, nested: &Value) -> Option<DateTime<Utc>> {
         .into_iter()
         .flatten()
         .find_map(|record| json_timestamp(&record["timestamp"]))
-        .or_else(|| number_at(value, &["time", "created"]).and_then(parse_unix_timestamp))
+        .or_else(|| json_timestamp(&value["time"]["created"]))
 }
 
 fn json_timestamp(time: &Value) -> Option<DateTime<Utc>> {
     match time {
-        Value::String(text) => parse_timestamp(text),
-        Value::Number(n) if n.is_f64() => parse_fractional_timestamp(n.as_f64()?),
-        _ => time.as_i64().and_then(parse_unix_timestamp),
+        Value::String(text) => ClockUnit::Auto.text(text),
+        Value::Number(n) if n.is_f64() => ClockUnit::Auto.fractional(n.as_f64()?),
+        _ => ClockUnit::Auto.integer(time.as_i64()?),
     }
 }
 
@@ -2782,7 +2782,7 @@ fn read_opencode_message_page(
         owned::verify_owner(&value, "id", message)?;
         owned::verify_owner(&value, "sessionID", &source.physical_path)?;
         let role = opencode_role(&value, &mut window.degraded);
-        let timestamp = number_at(&value, &["time", "created"]).and_then(parse_unix_timestamp);
+        let timestamp = json_timestamp(&value["time"]["created"]);
         let mut body = MessageParts::default();
         for part_path in parts {
             let part = match serde_json::from_reader::<_, Value>(
@@ -2828,7 +2828,10 @@ fn read_opencode_sqlite_message_window(
                     .ok()
                     .and_then(|data| serde_json::from_slice(data).ok())
                     .unwrap_or(Value::Null),
-                row.get::<_, i64>(2)?,
+                match row.get_ref(2)? {
+                    rusqlite::types::ValueRef::Real(n) => ClockUnit::Auto.fractional(n),
+                    _ => ClockUnit::Auto.integer(row.get(2)?),
+                },
             ))
         })
         .map_err(|_| CcrError::DatabaseError("opencode message query failed".into()))?;
@@ -2869,7 +2872,7 @@ fn read_opencode_sqlite_message_window(
             owned::verify_id(&part, "messageID", &message_id)?;
             body.append_opencode_part(&value, &part);
         }
-        if let Some(message) = body.finish(role, &value, parse_unix_timestamp(created))
+        if let Some(message) = body.finish(role, &value, created)
             && !window.push(message)
         {
             break;
@@ -3070,7 +3073,7 @@ fn visit_message_table(
         CcrError::DatabaseError("antigravity message table is unavailable".into())
     })?;
     let columns = table_columns(&conn, table)?;
-    let projection = antigravity::projection(&columns);
+    let (projection, unit) = antigravity::projection(&columns);
     let sql = format!("SELECT {projection} FROM {table} ORDER BY rowid");
     let query_error = |_| CcrError::DatabaseError("antigravity message query failed".into());
     let mut stmt = conn.prepare(&sql).map_err(query_error)?;
@@ -3078,7 +3081,7 @@ fn visit_message_table(
     let mut degraded = false;
     let mut index = 0;
     while let Some(row) = rows.next().map_err(query_error)? {
-        match antigravity::decode(row) {
+        match antigravity::decode(row, unit) {
             Ok(Some(message)) => {
                 if !visit(index, message) {
                     break;
@@ -3241,67 +3244,65 @@ fn string_at(value: &Value, path: &[&str]) -> Option<String> {
     current.as_str().map(ToString::to_string)
 }
 
-fn number_at(value: &Value, path: &[&str]) -> Option<i64> {
-    let mut current = value;
-    for segment in path {
-        current = current.get(*segment)?;
-    }
-    current
-        .as_i64()
-        .or_else(|| current.as_u64().and_then(|value| i64::try_from(value).ok()))
-}
-
 // chrono 可表示扩展年份，但归档及游标的 RFC 3339 只接受四位 UTC 年份。
 fn archive_clock(time: &DateTime<Utc>) -> bool {
     (0..=9999).contains(&time.year())
 }
 
-fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|value| value.with_timezone(&Utc))
-        .filter(archive_clock)
-        .or_else(|| value.parse::<i64>().ok().and_then(parse_unix_timestamp))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClockUnit {
+    Auto,
+    Milliseconds,
 }
 
-fn parse_fractional_timestamp(value: f64) -> Option<DateTime<Utc>> {
-    if !value.is_finite() {
-        return None;
+impl ClockUnit {
+    fn text(self, value: &str) -> Option<DateTime<Utc>> {
+        DateTime::parse_from_rfc3339(value)
+            .ok()
+            .map(|value| value.with_timezone(&Utc))
+            .filter(archive_clock)
+            .or_else(|| self.integer(value.parse::<i64>().ok()?))
     }
-    if value.fract() == 0.0 {
-        return parse_unix_timestamp(value as i64);
-    }
-    let (base, digits) = if value.abs() > 10_000_000_000.0 {
-        (DateTime::from_timestamp_millis(value as i64)?, 6)
-    } else {
-        (DateTime::from_timestamp(value as i64, 0)?, 9)
-    };
-    // JSON 和 SQLite REAL 已解码为 f64。按最短可往返十进制取小数，避免把
-    // 纪元秒 .1 的二进制尾差写成 99_999_905ns。多取一位舍入，进位交给日期运算。
-    let decimal = value.to_string();
-    let (_, fraction) = decimal.split_once('.')?;
-    let tenths = fraction
-        .bytes()
-        .chain(std::iter::repeat(b'0'))
-        .take(digits + 1)
-        .fold(0_i64, |n, digit| n * 10 + i64::from(digit - b'0'));
-    let nanos = (tenths + 5) / 10;
-    let nanos = if value.is_sign_negative() {
-        -nanos
-    } else {
-        nanos
-    };
-    base.checked_add_signed(chrono::TimeDelta::nanoseconds(nanos))
-        .filter(archive_clock)
-}
 
-fn parse_unix_timestamp(value: i64) -> Option<DateTime<Utc>> {
-    if value.unsigned_abs() > 10_000_000_000 {
-        Utc.timestamp_millis_opt(value).single()
-    } else {
-        Utc.timestamp_opt(value, 0).single()
+    fn fractional(self, value: f64) -> Option<DateTime<Utc>> {
+        if !value.is_finite() {
+            return None;
+        }
+        if value.fract() == 0.0 {
+            return self.integer(value as i64);
+        }
+        let (base, digits) = if self == Self::Milliseconds || value.abs() > 10_000_000_000.0 {
+            (DateTime::from_timestamp_millis(value as i64)?, 6)
+        } else {
+            (DateTime::from_timestamp(value as i64, 0)?, 9)
+        };
+        // JSON 和 SQLite REAL 已解码为 f64。按最短可往返十进制取小数，避免把
+        // 纪元秒 .1 的二进制尾差写成 99_999_905ns。多取一位舍入，进位交给日期运算。
+        let decimal = value.to_string();
+        let (_, fraction) = decimal.split_once('.')?;
+        let tenths = fraction
+            .bytes()
+            .chain(std::iter::repeat(b'0'))
+            .take(digits + 1)
+            .fold(0_i64, |n, digit| n * 10 + i64::from(digit - b'0'));
+        let nanos = (tenths + 5) / 10;
+        let nanos = if value.is_sign_negative() {
+            -nanos
+        } else {
+            nanos
+        };
+        base.checked_add_signed(chrono::TimeDelta::nanoseconds(nanos))
+            .filter(archive_clock)
     }
-    .filter(archive_clock)
+
+    fn integer(self, value: i64) -> Option<DateTime<Utc>> {
+        if self == Self::Milliseconds || value.unsigned_abs() > 10_000_000_000 {
+            Utc.timestamp_millis_opt(value).single()
+        } else {
+            Utc.timestamp_opt(value, 0).single()
+        }
+        .filter(archive_clock)
+    }
 }
 
 fn clip_utf8(value: &str, max_bytes: usize) -> (String, bool) {
