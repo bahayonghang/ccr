@@ -2,6 +2,16 @@ use super::*;
 use ccr_app::environments::io::{EnvironmentIo, Error};
 use tokio_util::sync::CancellationToken;
 
+// 捕获报告总是本轮的；全失败时，阅读数据可以来自同一授权下的上次发布。
+type Capture = (
+    Arc<sessions::remote::SessionSnapshot>,
+    Option<sessions::refresh::RefreshReport>,
+);
+
+pub(super) fn indexed(report: &sessions::refresh::RefreshReport) -> bool {
+    report.total.errors == 0 || report.total.upserted > 0
+}
+
 pub struct PlatformSummary {
     pub platform: ccr_app::runtime::Platform,
     pub cli: bool,
@@ -32,7 +42,9 @@ impl InsightsRequests {
             let sessions = requests
                 .capture_remote(Ok(io.clone()), cancel.clone(), false)
                 .ok();
-            let statuses = sessions.as_ref().map(|s| s.registry.provider_statuses());
+            let statuses = sessions
+                .as_ref()
+                .map(|(s, _)| s.registry.provider_statuses());
             let mut platforms = Vec::new();
             use ccr_app::runtime::Platform;
             for (id, config, tool, agent) in [
@@ -102,7 +114,7 @@ impl InsightsRequests {
         io: Result<EnvironmentIo, Error>,
         cancel: CancellationToken,
         refresh: bool,
-    ) -> Result<Arc<sessions::remote::SessionSnapshot>, InsightsError> {
+    ) -> Result<Capture, InsightsError> {
         let io = io.map_err(|_| InsightsError::Remote)?;
         io.check_authority().map_err(|_| InsightsError::Remote)?;
         // 捕获之间串行；已发布快照的锁不跨越网络、磁盘或旧快照的销毁。
@@ -112,7 +124,7 @@ impl InsightsRequests {
             .map_err(|_| InsightsError::Remote)?;
         io.check_authority().map_err(|_| InsightsError::Remote)?;
         if !refresh && let Some(snapshot) = self.snapshot_at_admission(io.environment())? {
-            return Ok(snapshot);
+            return Ok((snapshot, None));
         }
         // 新快照通过权限检查前保留可用旧快照，读取时仍须重验授权。
         let handle = tokio::runtime::Handle::try_current().map_err(|_| InsightsError::Remote)?;
@@ -130,6 +142,21 @@ impl InsightsRequests {
         if cancel.is_cancelled() || self.environment() != *snapshot.io().environment() {
             return Err(InsightsError::Remote);
         }
+        if refresh && !indexed(&snapshot.report) {
+            // 不能只比主机名：重连后的旧快照没有当前连接的读取权限。
+            let previous = self
+                .remote
+                .lock()
+                .map_err(|_| InsightsError::Remote)?
+                .clone();
+            if let Some(previous) = previous
+                && previous.report.total.upserted > 0
+                && previous.io().environment() == snapshot.io().environment()
+                && previous.io().check_authority().is_ok()
+            {
+                return Ok((previous, Some(snapshot.report)));
+            }
+        }
         let snapshot = Arc::new(snapshot);
         let previous = self
             .remote
@@ -137,7 +164,7 @@ impl InsightsRequests {
             .map_err(|_| InsightsError::Remote)?
             .replace(snapshot.clone());
         drop(previous);
-        Ok(snapshot)
+        Ok((snapshot, None))
     }
 
     #[cfg(test)]
@@ -219,7 +246,7 @@ impl InsightsRequests {
             }
             return result;
         }
-        let snapshot = self.capture_remote(io, cancel.clone(), false)?;
+        let (snapshot, _) = self.capture_remote(io, cancel.clone(), false)?;
         let result = self.read_remote_session(&snapshot, query)?;
         snapshot
             .io()
@@ -284,7 +311,7 @@ impl InsightsRequests {
 
     fn read_remote_session(
         &self,
-        snapshot: &sessions::remote::SessionSnapshot,
+        snapshot: &Arc<sessions::remote::SessionSnapshot>,
         query: InsightsQuery,
     ) -> Result<InsightsSnapshot, InsightsError> {
         let (query, opened) = query.split_opened();
@@ -307,13 +334,14 @@ impl InsightsRequests {
                 let page =
                     sessions::list_sessions_with_opened(&snapshot.pool, request, opened.as_deref())
                         .map_err(InsightsError::Session)?;
+                let state = self.index_snapshot();
+                let report = state.remote_readings(snapshot);
                 Ok(InsightsSnapshot::Sessions {
                     page,
-                    statuses: index::provider_readings(&snapshot.registry, Some(&snapshot.report)),
+                    statuses: index::provider_readings(&snapshot.registry, Some(report)),
                     archive_present: true,
-                    // 每次捕获都用独立空库。只看本快照的完整扫描或实际写入，不用筛选后的页长。
-                    indexed: snapshot.report.total.errors == 0
-                        || snapshot.report.total.upserted > 0,
+                    // 可读性取自准入时的数据快照；失败报告不抹去旧行，也不能证明空库已索引。
+                    indexed: indexed(&snapshot.report),
                 })
             }
             InsightsQuery::Detail { archive_id, before } => {

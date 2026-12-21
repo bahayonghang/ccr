@@ -252,7 +252,10 @@ impl InsightsRequests {
         {
             return Err(Failure::Conflict);
         }
-        if !snapshot.report.codex_verified(archive_id) {
+        // 旧快照仅供阅读；预览和交付都必须通过最近一次显式索引的授权检查。
+        if !self.index_snapshot().codex_verified(archive_id)
+            || !snapshot.report.codex_verified(archive_id)
+        {
             return Err(Failure::Unsupported);
         }
         let source = live_codex_source(&snapshot.pool, &snapshot.registry, archive_id)?;

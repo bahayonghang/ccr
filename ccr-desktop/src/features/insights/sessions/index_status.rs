@@ -19,6 +19,9 @@ pub(super) fn tag(view: &InsightsView, state: &Snapshot, cx: &App) -> Option<Any
         RefreshStatus::Running(_) => (text(cx, "Indexing…", "正在索引…"), Tone::Info),
         RefreshStatus::Failed(..) => (text(cx, "Index failed", "索引失败"), Tone::Danger),
         RefreshStatus::Interrupted(_) => (text(cx, "Index interrupted", "索引中断"), Tone::Danger),
+        RefreshStatus::Finished(..) if state.remote_failed() => {
+            (text(cx, "Index failed", "索引失败"), Tone::Danger)
+        }
         RefreshStatus::Finished(_, r) if r.total.errors > 0 => {
             (text(cx, "Partial failure", "部分来源失败"), Tone::Warning)
         }

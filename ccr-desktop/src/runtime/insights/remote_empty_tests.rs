@@ -1,6 +1,9 @@
 use super::{Completion, Fixture, SessionListRequest, done};
 use crate::runtime::insights::{InsightsQuery, InsightsRequests, InsightsSnapshot};
 
+#[path = "remote_retention_tests.rs"]
+mod retention;
+
 #[tokio::test]
 async fn remote_empty_page_needs_a_complete_snapshot_or_an_indexed_sibling() {
     for (broken, healthy, expected) in [

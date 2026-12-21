@@ -37,14 +37,39 @@ impl Snapshot {
         self.report = Some(report);
     }
 
-    pub(crate) fn codex_verified(&self, id: &str) -> bool {
-        !matches!(
-            self.status,
-            RefreshStatus::Failed(..) | RefreshStatus::Interrupted(_)
-        ) && self
-            .report
+    pub(super) fn remote_readings<'a>(
+        &'a self,
+        snapshot: &'a Arc<SessionSnapshot>,
+    ) -> &'a RefreshReport {
+        if self
+            .remote
             .as_ref()
-            .is_none_or(|report| report.codex_verified(id))
+            .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), Arc::as_ptr(snapshot)))
+            && let Some(report) = self.report.as_deref()
+        {
+            return report;
+        }
+        &snapshot.report
+    }
+
+    pub(crate) fn remote_failed(&self) -> bool {
+        self.remote.is_some()
+            && self
+                .report
+                .as_ref()
+                .is_some_and(|r| !super::remote::indexed(r))
+    }
+
+    pub(crate) fn codex_verified(&self, id: &str) -> bool {
+        !self.remote_failed()
+            && !matches!(
+                self.status,
+                RefreshStatus::Failed(..) | RefreshStatus::Interrupted(_)
+            )
+            && self
+                .report
+                .as_ref()
+                .is_none_or(|report| report.codex_verified(id))
     }
 
     fn stale(&self, environment: &EnvironmentId) -> bool {
@@ -202,11 +227,9 @@ impl InsightsRequests {
                 let result = if let Some(remote) = remote {
                     requests
                         .capture_remote(remote, cancel, true)
-                        .map(|snapshot| {
-                            (
-                                Arc::new(snapshot.report.clone()),
-                                Some(Arc::downgrade(&snapshot)),
-                            )
+                        .map(|(snapshot, failed)| {
+                            let report = failed.unwrap_or_else(|| snapshot.report.clone());
+                            (Arc::new(report), Some(Arc::downgrade(&snapshot)))
                         })
                 } else {
                     requests
