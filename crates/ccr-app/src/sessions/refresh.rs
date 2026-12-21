@@ -493,7 +493,11 @@ impl Scan<'_> {
             if !gaps.is_empty() {
                 counters.errors += 1;
                 issues.insert(RefreshIssue::Discovery);
-                self.coverage.gaps.extend(gaps);
+                // 旧版可能以替换字符存过这个路径。仅用旧拼写保护历史，不据此认领来源。
+                self.coverage.gaps.extend(
+                    gaps.into_iter()
+                        .map(|path| PathBuf::from(path.to_string_lossy().as_ref())),
+                );
             }
             #[cfg(test)]
             if variant == "opencode-sqlite" {
@@ -830,12 +834,17 @@ fn summary_to_archive(
     existing: Option<&AgentSessionArchiveSource>,
     scope: Option<&SnapshotScope<'_>>,
 ) -> Result<UsageSessionArchiveEntry, String> {
+    let file_path = summary
+        .source
+        .physical_path
+        .to_str()
+        .ok_or("agent_session_source_validation_failed")?;
     let archive_id = match (existing, scope) {
         (Some(row), _) => row.archive_id.clone(),
         (None, Some(scope)) => scope.archive_id(&summary.source)?,
         (None, None) => usage_repo::agent_session_archive_id(
             summary.agent.as_str(),
-            &summary.source.physical_path.to_string_lossy(),
+            file_path,
             summary.source.member_id.as_deref().unwrap_or_default(),
         ),
     };
@@ -853,7 +862,7 @@ fn summary_to_archive(
         session_id: summary.native_session_id,
         platform: summary.agent.as_str().to_string(),
         cwd: summary.cwd,
-        file_path: summary.source.physical_path.to_string_lossy().to_string(),
+        file_path: file_path.to_owned(),
         file_hash: Some(fingerprint),
         source_variant: summary.variant,
         source_kind: summary.source.kind.as_str().to_string(),

@@ -39,6 +39,9 @@ mod message_envelope;
 mod opencode_membership;
 #[path = "session_review/opencode_recovery.rs"]
 mod opencode_recovery;
+#[cfg(any(windows, unix))]
+#[path = "session_review/path_identity.rs"]
+mod path_identity;
 #[path = "session_review/path_questions.rs"]
 mod path_questions;
 #[path = "session_review/projection_backfill.rs"]

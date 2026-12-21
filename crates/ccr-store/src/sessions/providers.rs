@@ -146,6 +146,15 @@ pub struct AgentSessionSourceRef {
     pub project_hint: Option<String>,
 }
 
+impl AgentSessionSourceRef {
+    fn check_archive_path(&self) -> Result<()> {
+        if self.root.to_str().is_none() || self.physical_path.to_str().is_none() {
+            return Err(owned::invalid());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSessionSummary {
     pub native_session_id: String,
@@ -655,6 +664,9 @@ impl AgentSessionProviderRegistry {
             } else if !provider_root_present(&root)? {
                 continue;
             }
+            if root.to_str().is_none() {
+                return Err(owned::invalid());
+            }
             match agent {
                 AgentSessionAgentId::Claude
                 | AgentSessionAgentId::Pi
@@ -738,6 +750,14 @@ impl AgentSessionProviderRegistry {
                 }
             }
         }
+        // 归档以文本保存物理路径；替换非法字符会与同一提供方的合法文件共用身份。
+        sources.retain(|source| {
+            if source.check_archive_path().is_ok() {
+                return true;
+            }
+            gaps.push(source.physical_path.clone());
+            false
+        });
         sources.sort_by(|left, right| {
             left.physical_path
                 .cmp(&right.physical_path)
@@ -759,7 +779,7 @@ impl AgentSessionProviderRegistry {
         }
         self.roots(agent)
             .into_iter()
-            .filter(|(variant, _)| variant == "opencode-sqlite")
+            .filter(|(variant, root)| variant == "opencode-sqlite" && root.to_str().is_some())
             .filter_map(|(variant, root)| {
                 let db = root.join("opencode.db");
                 owned::checked(&root, &db, false).unwrap_or(false).then(|| {
@@ -859,6 +879,7 @@ impl AgentSessionProviderRegistry {
         source: &AgentSessionSourceRef,
         mut files: Option<&mut Vec<PathBuf>>,
     ) -> Result<String> {
+        source.check_archive_path()?;
         let mut state = String::new();
         if source.agent == AgentSessionAgentId::OpenCode
             && source.kind == AgentSessionSourceKind::SqliteMember
@@ -1094,6 +1115,7 @@ impl AgentSessionProviderRegistry {
         state: Option<&mut String>,
         files: Option<&mut Vec<PathBuf>>,
     ) -> Result<()> {
+        source.check_archive_path()?;
         if !self
             .roots(source.agent)
             .iter()
@@ -1508,7 +1530,9 @@ fn valid_member_id(value: &str) -> bool {
 
 /// 去掉 Windows canonicalize 产生的 `\\?\` / `\\?\UNC\` 前缀，便于组件比较。
 fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
-    let value = path.to_string_lossy();
+    let Some(value) = path.to_str() else {
+        return path.to_owned();
+    };
     if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{rest}"))
     } else if let Some(rest) = value.strip_prefix(r"\\?\") {
@@ -1740,7 +1764,7 @@ fn native_source_key(source: &AgentSessionSourceRef) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(source.agent.as_str().as_bytes());
     hasher.update(source.variant.as_bytes());
-    hasher.update(source.physical_path.to_string_lossy().as_bytes());
+    hasher.update(source.physical_path.as_os_str().as_encoded_bytes());
     if let Some(member) = &source.member_id {
         hasher.update(member.as_bytes());
     }
