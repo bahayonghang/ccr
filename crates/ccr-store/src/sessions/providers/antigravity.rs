@@ -38,12 +38,8 @@ pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgentSe
     let role = row
         .get::<_, Option<String>>(0)?
         .unwrap_or_else(|| "unknown".into());
-    if !visible_role(&role)
-        || row
-            .get::<_, Option<String>>(6)?
-            .as_deref()
-            .is_some_and(private_label)
-    {
+    let kind = row.get::<_, Option<String>>(6)?;
+    if !visible_role(&role) || kind.as_deref().is_some_and(private_label) {
         return Ok(None);
     }
     let timestamp = match row.get_ref(2)? {
@@ -55,16 +51,29 @@ pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgentSe
     let tool_name = row
         .get::<_, Option<String>>(3)?
         .filter(|name| !name.trim().is_empty());
+    if call_label(&role) || kind.as_deref().is_some_and(call_label) {
+        let speaker = if tool_role(&role) || call_label(&role) {
+            "tool"
+        } else {
+            &role
+        };
+        return Ok(display_message(
+            speaker,
+            String::new(),
+            tool_name,
+            timestamp,
+        ));
+    }
     if tool_role(&role) {
         let error = match row.get_ref(4)? {
             ValueRef::Integer(1) => Some(true),
             ValueRef::Integer(0) => Some(false),
             _ => None,
         };
-        let body = row.get::<_, Option<String>>(1)?;
-        let text = match body {
-            Some(ref text) if !text.is_empty() => body,
-            _ => row.get::<_, Option<String>>(5)?.or(body),
+        let output = row.get::<_, Option<String>>(5)?;
+        let text = match output {
+            Some(ref text) if !text.is_empty() => output,
+            _ => row.get::<_, Option<String>>(1)?.or(output),
         };
         return Ok(tool_result_message(
             text.as_deref(),

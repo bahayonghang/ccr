@@ -9,6 +9,8 @@ use ccr_store::sessions::{AgentSessionAgentId, AgentSessionProviderRegistry};
 use serde_json::json;
 use std::{fs, path::Path};
 
+#[path = "session_review/antigravity_evidence.rs"]
+mod antigravity_evidence;
 #[path = "session_review/antigravity_visibility.rs"]
 mod antigravity_visibility;
 #[path = "session_review/cwd_visibility.rs"]

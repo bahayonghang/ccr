@@ -1048,17 +1048,11 @@ impl AgentSessionProviderRegistry {
             }
             _ => unreachable!("JSONL-backed providers returned above"),
         };
-        let source_fidelity = self.source_fidelity(source)?;
-        page.fidelity = if page.degraded
-            || (source.agent == AgentSessionAgentId::Antigravity
-                && ((!page.had_source_messages && source_fidelity != AgentSessionFidelity::Locked)
-                    || (page.had_source_messages
-                        && source_fidelity == AgentSessionFidelity::Locked)))
-        {
-            AgentSessionFidelity::Partial
-        } else {
-            source_fidelity
-        };
+        self.validate_stored_source(source)?;
+        page.fidelity = self.source_fidelity_with_messages(source, page.had_source_messages);
+        if page.degraded && page.fidelity == AgentSessionFidelity::Full {
+            page.fidelity = AgentSessionFidelity::Partial;
+        }
         Ok(page.into_dto())
     }
 
@@ -1181,22 +1175,9 @@ impl AgentSessionProviderRegistry {
 
     fn source_fidelity(&self, source: &AgentSessionSourceRef) -> Result<AgentSessionFidelity> {
         self.validate_stored_source(source)?;
-        if source.agent == AgentSessionAgentId::Antigravity
-            && source
-                .physical_path
-                .extension()
-                .and_then(|value| value.to_str())
-                == Some("pb")
-        {
-            return Ok(
-                if antigravity_plaintext_fallback_exists(source)
-                    || antigravity_process_key_available()
-                {
-                    AgentSessionFidelity::Partial
-                } else {
-                    AgentSessionFidelity::Locked
-                },
-            );
+        // 发现阶段不读正文，单凭伴随文件不能确认加密来源有可读片段。
+        if encrypted_antigravity(source) {
+            return Ok(AgentSessionFidelity::Locked);
         }
         if source.agent == AgentSessionAgentId::Grok
             && !source
@@ -1214,20 +1195,12 @@ impl AgentSessionProviderRegistry {
         source: &AgentSessionSourceRef,
         has_messages: bool,
     ) -> AgentSessionFidelity {
-        if source.agent == AgentSessionAgentId::Antigravity
-            && source
-                .physical_path
-                .extension()
-                .and_then(|value| value.to_str())
-                == Some("pb")
-        {
-            if has_messages
-                || antigravity_plaintext_fallback_exists(source)
-                || antigravity_process_key_available()
-            {
-                return AgentSessionFidelity::Partial;
-            }
-            return AgentSessionFidelity::Locked;
+        if encrypted_antigravity(source) {
+            return if has_messages {
+                AgentSessionFidelity::Partial
+            } else {
+                AgentSessionFidelity::Locked
+            };
         }
         if source.agent == AgentSessionAgentId::Grok
             && !source
@@ -1943,21 +1916,23 @@ fn private_message(value: &Value) -> bool {
     private_event(value) || private_event(&value["message"]) || private_event(&value["payload"])
 }
 
+fn call_label(label: &str) -> bool {
+    matches!(
+        label.trim(),
+        "tool_call"
+            | "tool_use"
+            | "toolCall"
+            | "ToolCall"
+            | "tool.call"
+            | "function_call"
+            | "custom_tool_call"
+    )
+}
+
 fn is_call(value: &Value) -> bool {
-    ["type", "role"].into_iter().any(|key| {
-        matches!(
-            value[key].as_str().map(str::trim),
-            Some(
-                "tool_call"
-                    | "tool_use"
-                    | "toolCall"
-                    | "ToolCall"
-                    | "tool.call"
-                    | "function_call"
-                    | "custom_tool_call"
-            )
-        )
-    })
+    ["type", "role"]
+        .into_iter()
+        .any(|key| value[key].as_str().is_some_and(call_label))
 }
 
 fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSessionMessage> {
@@ -3358,25 +3333,12 @@ fn antigravity_companions(source: &AgentSessionSourceRef) -> Result<Vec<PathBuf>
     Ok(paths)
 }
 
-fn antigravity_plaintext_fallback_exists(source: &AgentSessionSourceRef) -> bool {
-    let id = source
-        .physical_path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    if source
-        .physical_path
-        .with_extension("trajectory.json")
-        .is_file()
-    {
-        return true;
-    }
-    owned::regular_files(&source.root, &source.root.join("brain").join(id), 3)
-        .is_ok_and(|files| !files.is_empty())
-}
-
-fn antigravity_process_key_available() -> bool {
-    std::env::var_os("ANTIGRAVITY_KEY").is_some_and(|value| !value.is_empty())
+fn encrypted_antigravity(source: &AgentSessionSourceRef) -> bool {
+    source.agent == AgentSessionAgentId::Antigravity
+        && source
+            .physical_path
+            .extension()
+            .is_some_and(|ext| ext == "pb")
 }
 
 #[cfg(test)]
