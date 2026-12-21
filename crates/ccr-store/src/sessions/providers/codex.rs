@@ -1,96 +1,99 @@
 //! Codex 会话投影；不把事件镜像当作独立的第二轮对话。
 use super::*;
-use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer};
-use std::collections::HashMap;
+use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor};
+use std::{cell::Cell, collections::HashMap};
 
-// rollout 首条元数据可带大段 base_instructions；仅反序列化身份和可见性所需字段。
-#[derive(Deserialize, Serialize)]
-struct RolloutHeader {
-    #[serde(rename = "type")]
-    kind: String,
-    role: Option<String>,
-    #[serde(deserialize_with = "header_object")]
-    payload: Option<HeaderIdentity>,
-    #[serde(default, deserialize_with = "header_object")]
-    message: Option<HeaderMessage>,
-    #[serde(default, deserialize_with = "header_object")]
-    session: Option<Markers>,
+// serde_json 的流式 deserialize_option 在 visit_some 前预读值的首字节。
+// 只观察这次预读，不消费或回放输入；分词、转义、跳过和完整性检查均由 serde_json 完成。
+struct HeaderInput<'a, R> {
+    input: R,
+    preview: &'a Cell<Option<u8>>,
 }
 
-#[derive(Deserialize, Serialize)]
-struct HeaderIdentity {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    role: Option<String>,
-    id: String,
+impl<R: Read> Read for HeaderInput<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.input.read(buf)?;
+        if self.preview.get().is_none() {
+            self.preview
+                .set(buf[..n].iter().copied().find(|b| !b.is_ascii_whitespace()));
+        }
+        Ok(n)
+    }
 }
 
-#[derive(Deserialize, Serialize)]
-struct HeaderMessage {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    role: Option<String>,
-    #[serde(default, deserialize_with = "header_object")]
-    payload: Option<Markers>,
+#[derive(Clone, Copy)]
+enum HeaderPart {
+    Root,
+    Identity,
+    Message,
+    Markers,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Markers {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    role: Option<String>,
+struct Header<'a> {
+    part: HeaderPart,
+    preview: &'a Cell<Option<u8>>,
 }
 
-// serde 结构体也接受位置数组。只向结构体转交原始对象，非对象不提供身份或私有标记。
-// 不使用 untagged 或 flatten，以免为大段无关字段构造中间树。
-fn header_object<'de, D, T>(de: D) -> std::result::Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct Object<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
-        type Value = Option<T>;
+impl<'de> DeserializeSeed<'de> for Header<'_> {
+    type Value = Value;
 
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("rollout header field")
-        }
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        de: D,
+    ) -> std::result::Result<Value, D::Error> {
+        self.preview.set(None);
+        de.deserialize_option(self)
+    }
+}
 
-        fn visit_map<M: MapAccess<'de>>(
-            self,
-            map: M,
-        ) -> std::result::Result<Self::Value, M::Error> {
-            T::deserialize(MapAccessDeserializer::new(map)).map(Some)
-        }
+impl<'de> Visitor<'de> for Header<'_> {
+    type Value = Value;
 
-        fn visit_seq<S: SeqAccess<'de>>(
-            self,
-            mut seq: S,
-        ) -> std::result::Result<Self::Value, S::Error> {
-            while seq.next_element::<IgnoredAny>()?.is_some() {}
-            Ok(None)
-        }
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("rollout header object")
+    }
 
-        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
-            Ok(None)
+    fn visit_none<E>(self) -> std::result::Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(
+        self,
+        de: D,
+    ) -> std::result::Result<Value, D::Error> {
+        match self.preview.get() {
+            Some(b'{') => de.deserialize_map(self),
+            Some(_) => IgnoredAny::deserialize(de).map(|_| Value::Null),
+            // 如果读入器不再提供该预读，不得绕过私有标记检查。
+            None => Err(D::Error::custom("missing header lookahead")),
         }
     }
-    de.deserialize_any(Object(std::marker::PhantomData))
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Value, M::Error> {
+        use HeaderPart::*;
+        let mut projected = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let child = |part| Header {
+                part,
+                preview: self.preview,
+            };
+            let field = match (self.part, key.as_str()) {
+                (_, "role" | "type") => Value::from(map.next_value::<Option<String>>()?),
+                (Identity, "id") => Value::String(map.next_value()?),
+                (Root, "payload") => map.next_value_seed(child(Identity))?,
+                (Root, "message") => map.next_value_seed(child(Message))?,
+                (Root, "session") | (Message, "payload") => map.next_value_seed(child(Markers))?,
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                    continue;
+                }
+            };
+            if projected.insert(key, field).is_some() {
+                return Err(M::Error::custom("duplicate header field"));
+            }
+        }
+        Ok(Value::Object(projected))
+    }
 }
 
 fn leading_header(file: File) -> std::io::Result<Option<Value>> {
@@ -115,8 +118,20 @@ fn leading_header(file: File) -> std::io::Result<Option<Value>> {
     }
     let size = reader.skip_until(b'\n')?;
     reader.seek_relative(-i64::try_from(size).map_err(std::io::Error::other)?)?;
-    match serde_json::from_reader::<_, RolloutHeader>(reader.take(size as u64)) {
-        Ok(header) => Ok(Some(serde_json::to_value(header)?)),
+    let preview = Cell::new(None);
+    let mut de = serde_json::Deserializer::from_reader(HeaderInput {
+        input: reader.take(size as u64),
+        preview: &preview,
+    });
+    let header = Header {
+        part: HeaderPart::Root,
+        preview: &preview,
+    };
+    match header
+        .deserialize(&mut de)
+        .and_then(|value| de.end().map(|()| value))
+    {
+        Ok(value) => Ok(Some(value)),
         Err(error) if error.is_io() => Err(error.into()),
         Err(_) => Ok(None),
     }
