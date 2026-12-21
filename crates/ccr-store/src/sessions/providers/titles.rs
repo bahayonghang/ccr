@@ -68,8 +68,9 @@ fn question_after_path(rest: &str) -> bool {
                 }
                 continue;
             }
-            // 仅允许句中紧邻问号的字面标签；随后若真有结束标签，仍按完整块拒绝。
-            if line[..at].trim().is_empty() || !matches!(line[at + tag.len()..].trim(), "?" | "？")
+            // 句中引用的标签后须紧跟问号，问号后可有补充；仍扫描后续标签以排除完整块。
+            if line[..at].trim().is_empty()
+                || !line[at + tag.len()..].trim_start().starts_with(['?', '？'])
             {
                 return false;
             }

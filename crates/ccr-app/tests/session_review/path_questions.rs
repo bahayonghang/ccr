@@ -40,6 +40,54 @@ fn a_quoted_end_cannot_expose_a_complete_or_unfinished_instruction_body() {
 }
 
 #[test]
+fn a_follow_up_after_a_reversed_tag_question_is_searchable_but_instructions_are_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let question = "#399 为什么 </INSTRUCTIONS> 会先于 <INSTRUCTIONS>？请举例。";
+    for (id, body) in [
+        ("ask", question),
+        (
+            "closed",
+            "#399 为什么 </INSTRUCTIONS> 会先于 <INSTRUCTIONS>？隐藏正文。</INSTRUCTIONS>",
+        ),
+        (
+            "unfinished",
+            "#399 为什么 </INSTRUCTIONS> 会先于 <INSTRUCTIONS>隐藏正文？请举例。",
+        ),
+        (
+            "template",
+            "<INSTRUCTIONS>隐藏正文？请举例。</INSTRUCTIONS>",
+        ),
+        ("broken", "<INSTRUCTIONS>隐藏正文？请举例。"),
+    ] {
+        let prompt = format!("# AGENTS.md instructions for /fixture\n{body}");
+        write(
+            tmp.path(),
+            &format!(".codex/sessions/{id}.jsonl"),
+            &format!("{}\n{}", user(&prompt), user("later")),
+        );
+    }
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let search = |query: &str| {
+        list_sessions(
+            &pool,
+            SessionListRequest {
+                query: Some(query.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .items
+    };
+    assert_eq!(
+        [question, "later", "隐藏正文"].map(|q| search(q).len()),
+        [1, 4, 0]
+    );
+    let row = &search("请举例")[0];
+    assert!(row.session_id == "ask" && row.title.as_deref() == Some(question));
+}
+
+#[test]
 fn path_questions_distinguish_tag_order_and_quoted_references() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
