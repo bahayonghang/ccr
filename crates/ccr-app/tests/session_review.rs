@@ -85,6 +85,8 @@ mod round_six_followup;
 mod round_three;
 #[path = "session_review/selected_visibility.rs"]
 mod selected_visibility;
+#[path = "session_review/selected_speech.rs"]
+mod selected_speech;
 #[path = "session_review/speaker_boundaries.rs"]
 mod speaker_boundaries;
 #[path = "session_review/trajectory_semantics.rs"]

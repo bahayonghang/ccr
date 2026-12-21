@@ -144,6 +144,46 @@ pub(super) fn request(content: &str) -> Option<String> {
     Some(title)
 }
 
+// 跨块模板只在用户正文内拼接，独立于展示预算。超长首块直接借用原文取短标题。
+#[derive(Default)]
+pub(super) enum UserProse {
+    #[default]
+    Empty,
+    Fragments(String),
+    Resolved(Option<String>),
+}
+
+impl UserProse {
+    pub(super) fn push(&mut self, mut text: &str) {
+        if matches!(self, Self::Empty) {
+            text = text.trim_start();
+            if text.is_empty() {
+                return;
+            }
+            if text.len() >= super::MAX_MESSAGE_BYTES {
+                *self = Self::Resolved(request(text));
+                return;
+            }
+            *self = Self::Fragments(String::new());
+        }
+        if let Self::Fragments(prose) = self {
+            let mut clipped = false;
+            super::append_bounded_text(prose, text, &mut clipped);
+            if clipped {
+                *self = Self::Resolved(request(prose));
+            }
+        }
+    }
+
+    pub(super) fn title(self) -> Option<String> {
+        match self {
+            Self::Empty => None,
+            Self::Fragments(prose) => request(&prose),
+            Self::Resolved(title) => title,
+        }
+    }
+}
+
 // Codex 的用户事件和 response_item 可同时存在，按源顺序取首个请求，不更改消息流。
 pub(super) fn codex_request(value: &Value) -> Option<String> {
     let message = if value["type"] == "event_msg" {
@@ -205,7 +245,7 @@ pub(super) fn jsonl(
             attached = attached.or_else(session_title).or_else(|| {
                 value["title"]
                     .as_str()
-                    .filter(|_| message.role == "user")
+                    .filter(|_| message.user_speech)
                     .and_then(explicit)
             });
         } else if visible(value) {
@@ -236,11 +276,11 @@ fn legacy_message_title(value: &Value, agent: AgentSessionAgentId) -> Option<Str
     if value["type"] != "user" && !message_layers(value).any(|layer| layer["role"] == "user") {
         return None;
     }
-    // 有正文时复用消息准入和最终角色；只有不带正文的旧命名才单独核对身份。
+    // 有正文时核实实际发言人；只有不带正文的旧命名才单独核对身份。
     let user = if value["type"] == "event_msg" {
         codex::event(value)?.role == "user"
-    } else if let Some(message) = normalize_message(value, agent) {
-        message.role == "user"
+    } else if let Some(message) = super::selected_message(value, agent) {
+        message.user_speech
     } else {
         let mut user = value["type"] == "user";
         for layer in message_layers(value) {

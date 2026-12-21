@@ -1084,7 +1084,6 @@ impl AgentSessionProviderRegistry {
                 overflow.degraded = page.degraded;
                 page.messages
             }
-            AgentSessionAgentId::Kimi => read_kimi_messages(&source.physical_path)?,
             _ => read_jsonl_messages(&source.physical_path, source.agent)?,
         };
         let mut fidelity = self
@@ -1862,11 +1861,7 @@ fn read_jsonl_message_page(
             }
             continue;
         }
-        let parsed = if source.agent == AgentSessionAgentId::Kimi {
-            parse_kimi_value(&value)
-        } else {
-            normalize_message(&value, source.agent)
-        };
+        let parsed = normalize_message(&value, source.agent);
         let Some(message) = parsed else { continue };
         if allow_events && matches!(message.role.as_str(), "user" | "assistant") {
             allow_events = false;
@@ -1961,7 +1956,31 @@ fn call_or_tool(value: &Value) -> bool {
     is_call(value) || value["type"] == "tool"
 }
 
+// 展示角色可以来自外层，旧标题的资格只能来自实际选中的用户发言。
+struct SelectedMessage {
+    message: AgentSessionMessage,
+    user_speech: bool,
+}
+
+impl SelectedMessage {
+    fn single(message: AgentSessionMessage) -> Self {
+        Self {
+            user_speech: message.role == "user",
+            message,
+        }
+    }
+}
+
 fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSessionMessage> {
+    Some(selected_message(value, agent)?.message)
+}
+
+fn selected_message(value: &Value, agent: AgentSessionAgentId) -> Option<SelectedMessage> {
+    if agent == AgentSessionAgentId::Kimi
+        && let Some(event) = kimi_event(value)
+    {
+        return event.project(value);
+    }
     if private_message(value) {
         return None;
     }
@@ -1975,22 +1994,26 @@ fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentS
         {
             match payload["type"].as_str() {
                 Some("function_call_output" | "custom_tool_call_output") if !is_call(payload) => {
-                    return codex_tool_output(value, payload);
+                    return codex_tool_output(value, payload).map(SelectedMessage::single);
                 }
                 Some("message") | None => {}
                 _ => return None,
             }
         }
     }
-    project_message(value, agent)
+    project_message(value, agent, None)
 }
 
-fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSessionMessage> {
-    let mut kind = if value["type"] == "TurnBegin" && agent == AgentSessionAgentId::Kimi {
-        MessageKind::Speaker("user")
-    } else {
-        message_kind(value)?
+fn project_message(
+    value: &Value,
+    agent: AgentSessionAgentId,
+    prompt_role: Option<&str>,
+) -> Option<SelectedMessage> {
+    let mut kind = match prompt_role {
+        Some(role) => MessageKind::Speaker(role),
+        None => message_kind(value)?,
     };
+    let require_body = prompt_role.is_some() || agent == AgentSessionAgentId::Codex;
     let mut item = value;
     let mut role = None;
     let mut implied = None;
@@ -2028,11 +2051,11 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
             body.call_name = None;
         }
         if matches!(kind, MessageKind::Call) {
-            if agent == AgentSessionAgentId::Codex {
+            if require_body {
                 return None;
             }
             let clock = timestamp.or_else(|| call_timestamp(item)).or_else(fallback);
-            return call_message(item, None, clock);
+            return call_message(item, None, clock).map(SelectedMessage::single);
         }
         if matches!(kind, MessageKind::Tool) {
             let role = role
@@ -2055,13 +2078,15 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
             }
             None => item,
         };
-        return body.finish_result_envelope(item, nested, timestamp, value);
+        return body
+            .finish_result_envelope(item, nested, timestamp, value)
+            .map(SelectedMessage::single);
     };
-    // Codex 仅有调用或信封工具名时不是消息，不能让空发言压掉可读的事件流。
-    if agent == AgentSessionAgentId::Codex && !body.has_speech_or_result() {
+    // 提示和 Codex 消息仅有调用或信封工具名时不构成发言。
+    if require_body && !body.has_speech_or_result() {
         return None;
     }
-    body.finish(speaker, item, timestamp.or_else(fallback))
+    body.finish_speech(speaker, item, timestamp.or_else(fallback))
 }
 
 fn message_child(value: &Value) -> Option<&Value> {
@@ -2262,22 +2287,9 @@ fn read_grok_messages(source: &AgentSessionSourceRef) -> Result<Vec<AgentSession
     }
 }
 
-fn read_kimi_messages(path: &Path) -> Result<Vec<AgentSessionMessage>> {
-    Ok(read_jsonl_values(path)?
-        .iter()
-        .filter_map(parse_kimi_value)
-        .collect())
-}
-
-fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
-    match kimi_event(value) {
-        Some(event) => event.project(value),
-        None => normalize_message(value, AgentSessionAgentId::Kimi),
-    }
-}
-
 // 只有 Kimi 使用这些专属入口；未命中时仍沿通用 message / payload 链读取。
 enum KimiEvent<'a> {
+    TopLevelTurn,
     Prompt(&'a Value),
     Turn(&'a Value),
     Part(&'a Value, &'a Value),
@@ -2299,25 +2311,29 @@ fn kimi_event(value: &Value) -> Option<KimiEvent<'_>> {
         (false, Some("ContentPart")) => KimiEvent::Part(event, &event["payload"]),
         (true, Some("content.part")) => KimiEvent::Part(event, &event["part"]),
         (true, _) => KimiEvent::Ignored,
+        _ if value["type"] == "TurnBegin" => KimiEvent::TopLevelTurn,
         _ => return None,
     })
 }
 
 impl KimiEvent<'_> {
-    fn project(self, value: &Value) -> Option<AgentSessionMessage> {
+    fn project(self, value: &Value) -> Option<SelectedMessage> {
         if private_event(value) {
             return None;
         }
         match self {
+            Self::TopLevelTurn if speech_layer(value) && !private_message(value) => {
+                project_message(value, AgentSessionAgentId::Kimi, Some("user"))
+            }
             Self::Call(event) if !private_message(event) => {
                 let clock = message_timestamp(value, event)
                     .or_else(|| call_timestamp(event))
                     .or_else(|| json_timestamp(&event["time"]["created"]));
-                call_message(event, None, clock)
+                call_message(event, None, clock).map(SelectedMessage::single)
             }
             // 多个候选返回由 KimiBranch 各自核实可见性，不用旁支否决正文。
             Self::Result(event) if !is_call(value) => {
-                kimi_result(event, message_timestamp(value, event))
+                kimi_result(event, message_timestamp(value, event)).map(SelectedMessage::single)
             }
             Self::Prompt(input) if speech_layer(value) => kimi_prompt(
                 value,
@@ -2338,6 +2354,7 @@ impl KimiEvent<'_> {
                     None,
                     clock,
                 )
+                .map(SelectedMessage::single)
             }
             _ => None,
         }
@@ -2367,7 +2384,7 @@ fn kimi_prompt(
     input: &Value,
     role: Option<&str>,
     clock: Option<DateTime<Utc>>,
-) -> Option<AgentSessionMessage> {
+) -> Option<SelectedMessage> {
     if private_event(input) || is_call(input) {
         return None;
     }
@@ -2377,7 +2394,7 @@ fn kimi_prompt(
     if !body.has_speech_or_result() {
         return None;
     }
-    body.finish(speaker, value, clock)
+    body.finish_speech(speaker, value, clock)
 }
 
 fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<AgentSessionMessage> {
@@ -2530,17 +2547,18 @@ fn display_message(
     if role != "tool" && content.trim().is_empty() && tool_name.is_none() {
         return None;
     }
+    let request_title = if role == "user" {
+        titles::request(&content)
+    } else {
+        None
+    };
     let (content, clipped) = clip_utf8(&content, MAX_MESSAGE_BYTES);
     Some(AgentSessionMessage {
         key: String::new(),
         ordinal: 0,
         role: role.into(),
         timestamp,
-        request_title: if role == "user" {
-            titles::request(&content)
-        } else {
-            None
-        },
+        request_title,
         content,
         tool_name,
         tool_error: None,
@@ -2701,8 +2719,8 @@ enum Speakers {
 struct MessageParts {
     text: String,
     speakers: Speakers,
-    // 只在组装正文时记录用户片段；同条发言中的其他正文仍按原序展示。
-    user_runs: Vec<std::ops::Range<usize>>,
+    // 用户片段单独限长；展示缓冲区可能早已被其他发言人占满。
+    user_prose: titles::UserProse,
     output: String,
     output_mode: OutputMode,
     evidence: OutputEvidence,
@@ -2749,12 +2767,12 @@ impl MessageParts {
         self.visit(part, kind);
         // 头部缺失或不可读时仍保留独立核验的正文，但不能由片段自行确认作者。
         if explicit_role(header).is_none() {
-            self.user_runs.clear();
+            self.user_prose = titles::UserProse::Empty;
         }
     }
 
     fn has_speech_or_result(&self) -> bool {
-        self.result.present() || !self.text.trim().is_empty()
+        self.result.present() || !matches!(self.speakers, Speakers::None)
     }
 
     fn visit_speech(
@@ -2768,10 +2786,24 @@ impl MessageParts {
         if let Some(content) = content {
             self.visit(content, ContentKind::Prose(default, agent));
         }
-        match (explicit, std::mem::take(&mut self.speakers)) {
-            (None, Speakers::One(role)) => role,
+        match (explicit, &self.speakers) {
+            (None, Speakers::One(role)) => role.clone(),
             _ => default.to_owned(),
         }
+    }
+
+    fn finish_speech(
+        self,
+        role: String,
+        header: &Value,
+        timestamp: Option<DateTime<Utc>>,
+    ) -> Option<SelectedMessage> {
+        let user_speech =
+            role == "user" && matches!(&self.speakers, Speakers::One(speaker) if speaker == "user");
+        Some(SelectedMessage {
+            message: self.finish(role, header, timestamp)?,
+            user_speech,
+        })
     }
 
     // 只沿可展示字段下降；包装层透传上下文，不把普通文本块的标志当成结果状态。
@@ -2830,21 +2862,17 @@ impl MessageParts {
     }
 
     fn append_prose(&mut self, role: &str, text: &str) {
-        let start = self.text.len();
-        append_bounded_text(&mut self.text, text, &mut self.clipped);
-        if !self.text[start..].trim().is_empty() {
+        if !text.trim().is_empty() {
             match &self.speakers {
                 Speakers::None => self.speakers = Speakers::One(role.to_owned()),
                 Speakers::One(first) if first != role => self.speakers = Speakers::Several,
                 _ => {}
             }
         }
-        if role == "user" && self.text.len() > start {
-            match self.user_runs.last_mut() {
-                Some(run) if run.end == start => run.end = self.text.len(),
-                _ => self.user_runs.push(start..self.text.len()),
-            }
+        if role == "user" {
+            self.user_prose.push(text);
         }
+        append_bounded_text(&mut self.text, text, &mut self.clipped);
     }
 
     fn append_text(&mut self, part: &Value, text: &str, kind: ContentKind) {
@@ -2874,18 +2902,6 @@ impl MessageParts {
         }
         if self.output_mode == OutputMode::Retain {
             append_bounded_text(&mut self.output, text, &mut self.clipped);
-        }
-    }
-
-    fn request_title(&self) -> Option<String> {
-        match self.user_runs.as_slice() {
-            [] => None,
-            [run] => titles::request(&self.text[run.clone()]),
-            runs => {
-                // 每块末尾已有分隔符，跨块的启动模板仍按用户原文识别。
-                let prose: String = runs.iter().map(|run| &self.text[run.clone()]).collect();
-                titles::request(&prose)
-            }
         }
     }
 
@@ -3095,12 +3111,13 @@ impl MessageParts {
             }
         }
         let has_result = self.result.present() || self.result.error == Some(true);
-        if role != "tool" && has_result && self.text.trim().is_empty() {
+        let has_speech = !matches!(self.speakers, Speakers::None);
+        if role != "tool" && has_result && !has_speech {
             role = "tool".into();
         }
         // 混排时消息角色不代表所有正文的归属；首问只取已经核实的用户片段。
-        let request_title = self.request_title();
         let ranges = self.interleave(role == "tool");
+        let request_title = self.user_prose.title();
         // 每个块都带一个尾部分隔符，合并完成后只移除最后一个。
         self.text.pop();
         // 结果（包括匿名工具正文）绝不从同条调用补名。
@@ -3111,7 +3128,7 @@ impl MessageParts {
             self.call_name
         };
         let output_ranges = (role != "tool" && has_result).then_some(ranges);
-        if self.text.trim().is_empty() && tool_name.is_none() && !has_result {
+        if !has_speech && tool_name.is_none() && !has_result {
             return None;
         }
         Some(AgentSessionMessage {
