@@ -1,5 +1,5 @@
 use super::{
-    AgentSessionAgentId, codex, is_call, message_layers, normalize_message, private_event,
+    AgentSessionAgentId, call_or_tool, codex, message_layers, normalize_message, private_event,
     private_marker,
 };
 use serde_json::Value;
@@ -154,15 +154,17 @@ pub(super) fn codex_request(value: &Value) -> Option<String> {
     message.request_title
 }
 
+fn rejected(layer: &Value) -> bool {
+    private_event(layer) || call_or_tool(layer)
+}
+
 // session_meta 可提供标题但不是正文；其角色与子记录仍须通过同一隐私检查。
 pub(super) fn visible(value: &Value) -> bool {
-    let call = |layer: &Value| is_call(layer) || layer["type"] == "tool";
-    let rejected = |layer: &Value| private_event(layer) || call(layer);
     // 会话头的载荷独立提供 ID 和目录，即使另有 message 也要核对。
     let header = value["type"] == "session_meta";
     (header || !private_marker(&value["type"]))
         && !private_marker(&value["role"])
-        && !call(value)
+        && !call_or_tool(value)
         && !message_layers(value).skip(1).any(rejected)
         && !(header
             && value["message"].is_object()
@@ -174,11 +176,62 @@ pub(super) fn explicit(content: &str) -> Option<String> {
     session_title_line(content).map(str::to_owned)
 }
 
-// 旧记录可能把会话标题附在消息上。优先使用独立元数据，不把工具输出标题当成改名。
-pub(super) fn legacy_message_title(value: &Value, agent: AgentSessionAgentId) -> Option<String> {
-    if let Some(title) = value["session"]["title"].as_str().and_then(explicit) {
-        return Some(title);
+// 独立命名取最后一次，旧消息附带的标题与目录各取首个；一次判定只读同一条选中链。
+pub(super) fn jsonl(
+    values: &[Value],
+    agent: AgentSessionAgentId,
+) -> (Option<String>, Option<String>) {
+    let mut named = None;
+    let mut attached = None;
+    let mut cwd = None;
+    for value in values {
+        let session_title = || value["session"]["title"].as_str().and_then(explicit);
+        if agent == AgentSessionAgentId::Kimi
+            && let Some(event) = super::kimi_event(value)
+        {
+            // 只在确有候选时复用专属正文投影。调用事件不提供搜索字段。
+            if matches!(event, super::KimiEvent::Call(_))
+                || call_or_tool(value)
+                || message_layers(&value["session"]).any(rejected)
+                || ![value, &value["session"]]
+                    .into_iter()
+                    .any(|v| v["title"].is_string() || v["cwd"].is_string())
+            {
+                continue;
+            }
+            let Some(message) = event.project(value) else {
+                continue;
+            };
+            attached = attached.or_else(session_title).or_else(|| {
+                value["title"]
+                    .as_str()
+                    .filter(|_| message.role == "user")
+                    .and_then(explicit)
+            });
+        } else if visible(value) {
+            named = metadata(value).or(named);
+            if attached.is_none() && named.is_none() {
+                attached = session_title().or_else(|| legacy_message_title(value, agent));
+            }
+        } else {
+            continue;
+        }
+        cwd = cwd.or_else(|| directory(value, agent));
     }
+    (named.or(attached), cwd)
+}
+
+fn directory(value: &Value, agent: AgentSessionAgentId) -> Option<String> {
+    if agent == AgentSessionAgentId::Codex
+        && value["type"] == "session_meta"
+        && let Some(cwd) = super::nonblank(&value["payload"]["cwd"])
+    {
+        return Some(cwd);
+    }
+    super::nonblank(&value["cwd"]).or_else(|| super::nonblank(&value["session"]["cwd"]))
+}
+
+fn legacy_message_title(value: &Value, agent: AgentSessionAgentId) -> Option<String> {
     let title = value.get("title")?.as_str()?;
     if value["type"] != "user" && !message_layers(value).any(|layer| layer["role"] == "user") {
         return None;
@@ -211,11 +264,10 @@ pub(super) fn metadata(value: &Value) -> Option<String> {
         Some("custom-title") => value.get("customTitle"),
         Some("session_info") => value.get("name"),
         Some("session") => None,
-        Some(
-            "user" | "assistant" | "message" | "tool_result" | "tool_use" | "response_item"
-            | "event_msg",
-        ) => return None,
-        _ if value.get("role").is_some() || super::selected_child(value).is_some() => return None,
+        Some("event_msg") => return None,
+        // 正文识别出的发言人和消息包装不能凭顶层 title 冒充会话改名。
+        Some(_) if super::message_kind(value).is_some() => return None,
+        _ if value.get("role").is_some() || super::message_child(value).is_some() => return None,
         _ => None,
     };
     [

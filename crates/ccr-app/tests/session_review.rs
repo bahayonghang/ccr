@@ -53,6 +53,8 @@ mod projection_backfill;
 mod projection_boundaries;
 #[path = "session_review/provider_clocks.rs"]
 mod provider_clocks;
+#[path = "session_review/provider_selection.rs"]
+mod provider_selection;
 #[path = "session_review/recheck.rs"]
 mod recheck;
 #[path = "session_review/recursive_speech.rs"]

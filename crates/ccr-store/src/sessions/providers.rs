@@ -1930,26 +1930,7 @@ fn private_event(value: &Value) -> bool {
 
 // 正文和可搜索元数据只检查实际选中的信封链，不能由同层弃选的载荷决定可见性。
 fn message_layers(value: &Value) -> impl Iterator<Item = &Value> {
-    // TurnBegin 的 payload 是输入信封而非普通消息，下一层固定为 user_input。
-    std::iter::successors(Some((value, false)), |(layer, turn_input)| {
-        let child = if *turn_input {
-            layer.get("user_input")
-        } else {
-            selected_child(layer)
-        }?;
-        Some((child, layer["type"] == "TurnBegin"))
-    })
-    .map(|(layer, _)| layer)
-}
-
-fn selected_child(layer: &Value) -> Option<&Value> {
-    match layer["type"].as_str() {
-        Some("turn.prompt" | "turn.steer") => layer.get("input"),
-        Some("context.append_loop_event") => layer.get("event"),
-        Some("content.part") => layer.get("part"),
-        Some("TurnBegin" | "ContentPart") => layer.get("payload"),
-        _ => message_child(layer),
-    }
+    std::iter::successors(Some(value), |layer| message_child(layer))
 }
 
 fn private_message(value: &Value) -> bool {
@@ -1973,6 +1954,11 @@ fn is_call(value: &Value) -> bool {
     ["type", "role"]
         .into_iter()
         .any(|key| value[key].as_str().is_some_and(call_label))
+}
+
+// type:tool 可由 state 提供返回，但与调用一样不能为发言或会话元数据背书。
+fn call_or_tool(value: &Value) -> bool {
+    is_call(value) || value["type"] == "tool"
 }
 
 fn normalize_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSessionMessage> {
@@ -2030,7 +2016,7 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
                 continue;
             }
             let default = role.or(implied)?;
-            let content = item.get("content").or_else(|| item.get("text"));
+            let content = speech_content(item);
             let content = match (content, default) {
                 (None, "user" | "assistant") => value.get("prompt"),
                 _ => content,
@@ -2072,8 +2058,7 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
         return body.finish_result_envelope(item, nested, timestamp, value);
     };
     // Codex 仅有调用或信封工具名时不是消息，不能让空发言压掉可读的事件流。
-    if agent == AgentSessionAgentId::Codex && !body.result.present() && body.text.trim().is_empty()
-    {
+    if agent == AgentSessionAgentId::Codex && !body.has_speech_or_result() {
         return None;
     }
     body.finish(speaker, item, timestamp.or_else(fallback))
@@ -2252,6 +2237,10 @@ fn message_kind(item: &Value) -> Option<MessageKind<'_>> {
     })
 }
 
+fn speech_content(item: &Value) -> Option<&Value> {
+    item.get("content").or_else(|| item.get("text"))
+}
+
 fn text_part(item: &Value) -> Option<&str> {
     if !item["type"].is_null()
         && !matches!(
@@ -2281,76 +2270,113 @@ fn read_kimi_messages(path: &Path) -> Result<Vec<AgentSessionMessage>> {
 }
 
 fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
-    if private_event(value) {
-        return None;
-    }
-    if matches!(value["type"].as_str(), Some("turn.prompt" | "turn.steer")) {
-        return kimi_speech(value, value, None);
-    }
-    let loop_event = value["type"] == "context.append_loop_event";
-    let nested = if loop_event {
-        &value["event"]
-    } else {
-        &value["message"]
-    };
-    let timestamp = message_timestamp(value, nested);
-    match (loop_event, nested["type"].as_str()) {
-        (false, Some("ToolCall")) | (true, Some("tool.call")) => {
-            if private_message(value) {
-                return None;
-            }
-            let clock = timestamp
-                .or_else(|| call_timestamp(nested))
-                .or_else(|| json_timestamp(&nested["time"]["created"]));
-            call_message(nested, None, clock)
-        }
-        (false, Some("ToolResult")) | (true, Some("tool.result")) => {
-            // 返回有多个候选字段，由 KimiBranch 分支内核实可见性，不能用旁支否决正文。
-            if is_call(value) {
-                return None;
-            }
-            kimi_result(nested, timestamp)
-        }
-        (false, Some("TurnBegin" | "ContentPart")) | (true, Some("content.part")) => {
-            kimi_speech(value, nested, timestamp)
-        }
-        (true, _) => None,
-        _ => normalize_message(value, AgentSessionAgentId::Kimi),
+    match kimi_event(value) {
+        Some(event) => event.project(value),
+        None => normalize_message(value, AgentSessionAgentId::Kimi),
     }
 }
 
-// 正文、身份与时钟共用同一分支；循环事件的 part 不借用旁边的 payload。
-fn kimi_speech(
-    value: &Value,
-    event: &Value,
-    timestamp: Option<DateTime<Utc>>,
-) -> Option<AgentSessionMessage> {
-    let part = selected_child(event)?;
-    if message_layers(value).any(|layer| private_event(layer) || is_call(layer))
-        || result_marker(value)
-        || result_marker(event)
-    {
+// 只有 Kimi 使用这些专属入口；未命中时仍沿通用 message / payload 链读取。
+enum KimiEvent<'a> {
+    Prompt(&'a Value),
+    Turn(&'a Value),
+    Part(&'a Value, &'a Value),
+    Call(&'a Value),
+    Result(&'a Value),
+    Ignored,
+}
+
+fn kimi_event(value: &Value) -> Option<KimiEvent<'_>> {
+    if matches!(value["type"].as_str(), Some("turn.prompt" | "turn.steer")) {
+        return Some(KimiEvent::Prompt(&value["input"]));
+    }
+    let loop_event = value["type"] == "context.append_loop_event";
+    let event = &value[if loop_event { "event" } else { "message" }];
+    Some(match (loop_event, event["type"].as_str()) {
+        (false, Some("ToolCall")) | (true, Some("tool.call")) => KimiEvent::Call(event),
+        (false, Some("ToolResult")) | (true, Some("tool.result")) => KimiEvent::Result(event),
+        (false, Some("TurnBegin")) => KimiEvent::Turn(event),
+        (false, Some("ContentPart")) => KimiEvent::Part(event, &event["payload"]),
+        (true, Some("content.part")) => KimiEvent::Part(event, &event["part"]),
+        (true, _) => KimiEvent::Ignored,
+        _ => return None,
+    })
+}
+
+impl KimiEvent<'_> {
+    fn project(self, value: &Value) -> Option<AgentSessionMessage> {
+        if private_event(value) {
+            return None;
+        }
+        match self {
+            Self::Call(event) if !private_message(event) => {
+                let clock = message_timestamp(value, event)
+                    .or_else(|| call_timestamp(event))
+                    .or_else(|| json_timestamp(&event["time"]["created"]));
+                call_message(event, None, clock)
+            }
+            // 多个候选返回由 KimiBranch 各自核实可见性，不用旁支否决正文。
+            Self::Result(event) if !is_call(value) => {
+                kimi_result(event, message_timestamp(value, event))
+            }
+            Self::Prompt(input) if speech_layer(value) => kimi_prompt(
+                value,
+                input,
+                explicit_role(value),
+                message_timestamp(value, input),
+            ),
+            Self::Turn(event) => {
+                let part = &event["payload"];
+                let (role, clock) = kimi_speech(value, event, part)?;
+                kimi_prompt(value, part.get("user_input")?, role, clock)
+            }
+            Self::Part(event, part) if part["type"] == "text" => {
+                let (role, clock) = kimi_speech(value, event, part)?;
+                display_message(
+                    role.unwrap_or("assistant"),
+                    string_at(part, &["text"])?,
+                    None,
+                    clock,
+                )
+            }
+            _ => None,
+        }
+    }
+}
+
+fn speech_layer(layer: &Value) -> bool {
+    !private_event(layer) && !call_or_tool(layer) && !result_marker(layer)
+}
+
+// 循环事件的 part 不借用旁边的 payload；输入本身还可以包含独立返回。
+fn kimi_speech<'a>(
+    value: &'a Value,
+    event: &'a Value,
+    part: &'a Value,
+) -> Option<(Option<&'a str>, Option<DateTime<Utc>>)> {
+    if ![value, event, part].into_iter().all(speech_layer) {
         return None;
     }
-    let clock = timestamp.or_else(|| message_timestamp(event, part));
-    let outer = explicit_role(event).or_else(|| explicit_role(value));
-    let selected = explicit_role(part).or(outer);
-    let (input, role) = match event["type"].as_str()? {
-        "turn.prompt" | "turn.steer" => (part, outer),
-        _ if result_marker(part) || part["type"] == "tool" => return None,
-        "TurnBegin" => (part.get("user_input")?, selected),
-        _ if part["type"] == "text" => {
-            return display_message(
-                selected.unwrap_or("assistant"),
-                string_at(part, &["text"])?,
-                None,
-                clock,
-            );
-        }
-        _ => return None,
-    };
+    let role = [part, event, value].into_iter().find_map(explicit_role);
+    let clock = message_timestamp(value, event).or_else(|| message_timestamp(event, part));
+    Some((role, clock))
+}
+
+fn kimi_prompt(
+    value: &Value,
+    input: &Value,
+    role: Option<&str>,
+    clock: Option<DateTime<Utc>>,
+) -> Option<AgentSessionMessage> {
+    if private_event(input) || is_call(input) {
+        return None;
+    }
     let mut body = MessageParts::default();
     let speaker = body.visit_speech(Some(input), role, "user", AgentSessionAgentId::Kimi);
+    // 提示中的调用可附在正文上，但提示本身不是独立调用事件。
+    if !body.has_speech_or_result() {
+        return None;
+    }
     body.finish(speaker, value, clock)
 }
 
@@ -2715,6 +2741,10 @@ impl MessageParts {
         }
     }
 
+    fn has_speech_or_result(&self) -> bool {
+        self.result.present() || !self.text.trim().is_empty()
+    }
+
     fn visit_speech(
         &mut self,
         content: Option<&Value>,
@@ -2772,7 +2802,13 @@ impl MessageParts {
         } else if let Some(text) = text_part(part) {
             self.append_text(part, text, kind);
         } else if kind.is_message() {
-            if let Some(content) = part.get("content") {
+            // 普通发言沿用顶层正文选择；工具信封仍只认原有文本块与独立结果。
+            let content = if matches!(kind, ContentKind::Prose(..)) {
+                speech_content(part)
+            } else {
+                part.get("content")
+            };
+            if let Some(content) = content {
                 self.visit(content, kind);
             }
             if kind.accepts_call() && self.call_name.is_none() {
@@ -3514,32 +3550,13 @@ fn summary_metadata(
             } else {
                 Vec::new()
             };
-            let mut visible = values.iter().filter(|value| titles::visible(value));
-            let title = visible
-                .clone()
-                .rev()
-                .find_map(titles::metadata)
-                .or_else(|| {
-                    visible
-                        .clone()
-                        .find_map(|v| titles::legacy_message_title(v, source.agent))
-                })
-                .or_else(|| {
-                    if source.agent == AgentSessionAgentId::Codex {
-                        values.iter().find_map(titles::codex_request)
-                    } else {
-                        first_user()
-                    }
-                });
-            // 项目路径同样参与搜索，只从通过标题可见性检查的记录中选取。
-            let cwd = visible.find_map(|value| {
-                if source.agent == AgentSessionAgentId::Codex
-                    && value["type"] == "session_meta"
-                    && let Some(cwd) = nonblank(&value["payload"]["cwd"])
-                {
-                    return Some(cwd);
+            let (name, cwd) = titles::jsonl(&values, source.agent);
+            let title = name.or_else(|| {
+                if source.agent == AgentSessionAgentId::Codex {
+                    values.iter().find_map(titles::codex_request)
+                } else {
+                    first_user()
                 }
-                nonblank(&value["cwd"]).or_else(|| nonblank(&value["session"]["cwd"]))
             });
             Ok((title, cwd))
         }
