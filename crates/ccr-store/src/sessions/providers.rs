@@ -2027,7 +2027,7 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
                 .or_else(|| explicit_role(item))
                 .or(implied)
                 .unwrap_or("tool");
-            body.append_result(item, ContentKind::ToolMessage);
+            body.append_result(item, ContentKind::ToolMessage(item));
             break role.to_owned();
         }
         // 工具角色可包装独立调用；明确的返回则不取调用的名字、参数或时间。
@@ -2074,8 +2074,10 @@ fn codex_tool_output(value: &Value, payload: &Value) -> Option<AgentSessionMessa
     let mut clipped = false;
     for block in blocks {
         if (output.is_string() || !block["type"].is_null())
-            && !private_event(block)
-            && !is_call(block)
+            && matches!(
+                message_kind(block),
+                Some(MessageKind::Wrapper | MessageKind::Result)
+            )
             && let Some(value) = text_part(block)
         {
             append_bounded_text(&mut text, value, &mut clipped);
@@ -2367,6 +2369,11 @@ impl KimiBranch {
         let mut selected = Self::default();
         if envelope {
             selected.read_envelope(layer, wrappers, ancestor);
+        } else if layer.as_str().is_some_and(str::is_empty)
+            || layer.as_array().is_some_and(Vec::is_empty)
+        {
+            // 只有直接给出的空串或空数组能在没有输出时证明返回，空文本片段不等同于它们。
+            selected.body.result.inherit(ancestor);
         } else {
             selected.body.visit_outputs([layer], ContentKind::Output);
         }
@@ -2390,7 +2397,7 @@ impl KimiBranch {
             .as_deref()
             .or(if independent { None } else { ancestor });
         if supplied && !self.body.result.present() {
-            self.body.result.inherit(owner.map(str::to_owned));
+            self.body.result.inherit(owner);
         }
         for (i, &key) in wrappers.iter().enumerate() {
             if let Some(mut child) = layer
@@ -2408,12 +2415,13 @@ impl KimiBranch {
         let error = error_flag(layer);
         if self.body.has_output() || self.body.result.present() || error == Some(true) {
             // 普通字段的错误可沿包装路径继承；已有独立身份的结果只在经过具名层时补名。
-            self.body.result.record_error(owner, error);
-            if self.body.result.present() {
-                self.body.result.inherit(name);
+            let inherited = if self.body.result.present() {
+                name.as_deref()
             } else {
-                self.body.result.inherit(owner.map(str::to_owned));
-            }
+                owner
+            };
+            self.body.result.inherit(inherited);
+            self.body.result.record_error(owner, error);
         }
     }
 
@@ -2493,7 +2501,7 @@ fn display_message(
 enum ContentKind<'a> {
     Prose(&'a str, AgentSessionAgentId),
     ResultsOnly,
-    ToolMessage,
+    ToolMessage(&'a Value),
     Output,
     ErrorOnly,
 }
@@ -2502,14 +2510,22 @@ impl ContentKind<'_> {
     fn is_message(self) -> bool {
         matches!(
             self,
-            Self::Prose(..) | Self::ResultsOnly | Self::ToolMessage
+            Self::Prose(..) | Self::ResultsOnly | Self::ToolMessage(_)
         )
+    }
+
+    fn nested_results(self) -> Self {
+        if self == Self::ErrorOnly {
+            self
+        } else {
+            Self::ResultsOnly
+        }
     }
 
     fn accepts_call(self) -> bool {
         match self {
             Self::Prose(_, agent) => agent != AgentSessionAgentId::Codex,
-            Self::ToolMessage => true,
+            Self::ToolMessage(_) => true,
             _ => false,
         }
     }
@@ -2536,8 +2552,6 @@ impl OutputEvidence {
 enum Owner {
     #[default]
     Absent,
-    // 同一工具头下的普通文本片段共享一个身份，不等于多个独立的匿名返回。
-    TextParts,
     Single(Option<String>),
     Mixed,
 }
@@ -2567,12 +2581,13 @@ impl ResultFacts {
         self.owner != Owner::Absent
     }
 
-    fn inherit(&mut self, name: Option<String>) {
-        if matches!(
-            self.owner,
-            Owner::Absent | Owner::TextParts | Owner::Single(None)
-        ) {
-            self.owner = Owner::Single(name);
+    fn inherit(&mut self, name: Option<&str>) {
+        // 仅本支的唯一匿名结果和它自己的报错一起补名；旁支报错不得继承共用信封。
+        if self.owner == Owner::Single(None) && self.error_owner == Owner::Single(None) {
+            self.error_owner = Owner::Single(name.map(str::to_owned));
+        }
+        if matches!(self.owner, Owner::Absent | Owner::Single(None)) {
+            self.owner = Owner::Single(name.map(str::to_owned));
         }
     }
 
@@ -2655,7 +2670,7 @@ impl MessageParts {
             return;
         }
         let kind = if header["role"].as_str().is_some_and(tool_role) {
-            ContentKind::ToolMessage
+            ContentKind::ToolMessage(header)
         } else {
             ContentKind::Prose(
                 explicit_role(header).unwrap_or("unknown"),
@@ -2707,12 +2722,7 @@ impl MessageParts {
                     self.visit_ordinary(part, ContentKind::Prose(speaker, agent));
                 } else if let Some(content) = part.get("content") {
                     // 工具信封中的发言人不能提供输出，只读取明确的嵌套结果。
-                    let nested = if kind == ContentKind::ErrorOnly {
-                        ContentKind::ErrorOnly
-                    } else {
-                        ContentKind::ResultsOnly
-                    };
-                    self.visit(content, nested);
+                    self.visit(content, kind.nested_results());
                 }
             }
             Some(MessageKind::Wrapper) => self.visit_ordinary(part, kind),
@@ -2766,10 +2776,11 @@ impl MessageParts {
                 }
                 return self.append_prose(role, text);
             }
-            ContentKind::ToolMessage => {
-                let owner = match explicit_tool_name(part) {
-                    Some(name) => Owner::Single(Some(name)),
-                    None => Owner::TextParts,
+            ContentKind::ToolMessage(header) => {
+                // 普通片段与工具头是同一返回；在合并前补名，不给独立结果或调用补名。
+                let owner = match (explicit_tool_name(part), tool_block_name(header)) {
+                    (Some(part), Some(head)) if part != head => Owner::Mixed,
+                    (part, head) => Owner::Single(part.or(head)),
                 };
                 self.result.owner.merge(owner);
             }
@@ -2800,35 +2811,42 @@ impl MessageParts {
     fn append_result(&mut self, part: &Value, kind: ContentKind) {
         // 先在本支补全唯一结果，再与兄弟块合并；包装角色本身不是第二个结果。
         let mut siblings = std::mem::take(&mut self.result);
+        let before = self.output.len();
         let tool = part["type"] == "tool";
         let (supplied, error) = if tool {
-            // 只有可见的返回状态能提供输出或错误，调用参数和发言人标志均不算。
             let state = &part["state"];
-            if matches!(
-                message_kind(state),
-                Some(MessageKind::Wrapper | MessageKind::Result)
-            ) {
-                let error = error_flag(state);
-                let evidence = self.visit_outputs([&state["output"]], kind);
-                (evidence.proves_result(error), error)
-            } else {
-                (false, None)
+            match message_kind(state) {
+                Some(MessageKind::Wrapper | MessageKind::Result) => {
+                    let error = error_flag(state);
+                    let evidence = self.visit_outputs([&state["output"]], kind);
+                    (evidence.proves_result(error), error)
+                }
+                Some(MessageKind::Speaker(_)) => {
+                    // 普通发言人只能承载独立返回，自身的文字、名称和标志不属于结果。
+                    self.visit(&state["output"], kind.nested_results());
+                    (false, None)
+                }
+                _ => (false, None),
             }
         } else {
             (self.visit_result_fields(part, kind), error_flag(part))
         };
         if supplied || self.result.present() {
             let name = tool_block_name(part);
+            self.result.inherit(name.as_deref());
             self.result.record_error(name.as_deref(), error);
-            self.result.inherit(name);
-            if kind == ContentKind::ErrorOnly {
-                self.result.discard_output();
-            }
         } else if tool && kind.accepts_call() && self.call_name.is_none() {
             self.call_name = tool_block_name(part);
         }
         siblings.merge(std::mem::take(&mut self.result));
         self.result = siblings;
+        // 在最外层混排块记录插入点，涵盖状态中独立返回的输出。
+        if matches!(kind, ContentKind::Prose(..)) && self.output.len() > before {
+            match self.insertions.last_mut() {
+                Some((at, end)) if *at == self.text.len() => *end = self.output.len(),
+                _ => self.insertions.push((self.text.len(), self.output.len())),
+            }
+        }
     }
 
     fn finish_result_envelope(
@@ -2847,7 +2865,7 @@ impl MessageParts {
             self.visit_result_fields(result, ContentKind::Output) || self.result.present()
         };
         let clock = if supplied && !speaker {
-            self.result.inherit(tool_block_name(result));
+            self.result.inherit(tool_block_name(result).as_deref());
             result
         } else {
             outer
@@ -2858,8 +2876,8 @@ impl MessageParts {
             return None;
         }
         // 只有独立结果信封能以自己的错误证明返回；无证据的内层不能在收尾时补名。
-        self.result.inherit(tool_block_name(outer));
-        self.result.inherit(self.call_name.take());
+        self.result.inherit(tool_block_name(outer).as_deref());
+        self.result.inherit(self.call_name.as_deref());
         self.finish("tool".into(), outer, timestamp)
     }
 
@@ -2894,6 +2912,10 @@ impl MessageParts {
         for value in fields {
             if kind == ContentKind::ErrorOnly || evidence == OutputEvidence::Body {
                 self.visit(value, ContentKind::ErrorOnly);
+                // 等整个弃选字段按本支包装核实归属，再丢弃其中未报错的结果。
+                if kind != ContentKind::ErrorOnly {
+                    self.result.discard_output();
+                }
             } else if value.as_array().is_some_and(Vec::is_empty) {
                 evidence = evidence.max(OutputEvidence::EmptyArray);
             } else {
@@ -2915,13 +2937,6 @@ impl MessageParts {
         } else {
             outer
         };
-        if !matches!(kind, ContentKind::Prose(..)) || self.output.len() == before {
-            return evidence;
-        }
-        match self.insertions.last_mut() {
-            Some((at, end)) if *at == self.text.len() => *end = self.output.len(),
-            _ => self.insertions.push((self.text.len(), self.output.len())),
-        }
         evidence
     }
 
@@ -2991,14 +3006,14 @@ impl MessageParts {
         }
         if tool_role(&role) {
             if header["type"] == "tool_result" {
-                self.result.inherit(tool_block_name(header));
+                self.result.inherit(tool_block_name(header).as_deref());
             }
             role = "tool".into();
         }
         if role == "tool" && header["type"] != "tool" {
             self.result.error = self.result.error.max(error_flag(header));
             if self.result.present() || self.result.error == Some(true) {
-                self.result.inherit(tool_block_name(header));
+                self.result.inherit(tool_block_name(header).as_deref());
             }
         }
         let has_result = self.result.present() || self.result.error == Some(true);

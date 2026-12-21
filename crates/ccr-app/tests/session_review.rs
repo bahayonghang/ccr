@@ -49,6 +49,8 @@ mod recursive_speech;
 mod result_admission;
 #[path = "session_review/result_identity.rs"]
 mod result_identity;
+#[path = "session_review/result_provenance.rs"]
+mod result_provenance;
 #[path = "session_review/result_selection.rs"]
 mod result_selection;
 #[path = "session_review/rollout_titles.rs"]
