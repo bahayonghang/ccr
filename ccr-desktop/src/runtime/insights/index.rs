@@ -292,7 +292,11 @@ impl InsightsRequests {
                     state.commit_report(report.clone());
                     RefreshStatus::Finished(state.attempt, report)
                 }
-                Err(error) => RefreshStatus::Failed(state.attempt, error),
+                Err(error) => {
+                    // 等锁的后台任务已经准入，不能等下次准入才撤销旧报告的授权。
+                    state.retrying_failed_index = true;
+                    RefreshStatus::Failed(state.attempt, error)
+                }
             };
             // 已准入的后台任务仍在等写锁，保留其单飞资格与后续终态。
             if !matches!(state.status, RefreshStatus::Running(_)) {

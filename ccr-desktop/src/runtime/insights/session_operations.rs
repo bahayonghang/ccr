@@ -466,4 +466,6 @@ impl InsightsRequests {
 }
 
 #[cfg(test)]
+mod index_interleave_tests;
+#[cfg(test)]
 pub(crate) mod tests;
