@@ -2059,9 +2059,10 @@ fn codex_tool_output(value: &Value, payload: &Value) -> Option<AgentSessionMessa
             append_bounded_text(&mut text, value, &mut clipped);
         }
     }
-    text.pop();
+    // 每个有效文本块都会追加分隔符；全被过滤的非空数组不等于显式空数组。
+    let supplied = text.pop().is_some() || blocks.is_empty();
     let mut message = tool_result_message(
-        &text,
+        supplied.then_some(&text),
         string_at(payload, &["name"]),
         error_flag(payload),
         message_timestamp(value, payload),
@@ -2244,15 +2245,15 @@ fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<Agent
 }
 
 fn tool_result_message(
-    output: &str,
+    output: Option<&str>,
     tool_name: Option<String>,
     tool_error: Option<bool>,
     timestamp: Option<DateTime<Utc>>,
 ) -> Option<AgentSessionMessage> {
-    if output.is_empty() && tool_error != Some(true) {
+    if output.is_none() && tool_error != Some(true) {
         return None;
     }
-    let (content, clipped) = clip_utf8(output, MAX_MESSAGE_BYTES);
+    let (content, clipped) = clip_utf8(output.unwrap_or_default(), MAX_MESSAGE_BYTES);
     Some(AgentSessionMessage {
         key: String::new(),
         ordinal: 0,
@@ -3017,6 +3018,9 @@ fn summary_metadata(
                 File::open(&source.physical_path).map_err(CcrError::IoError)?,
             )
             .unwrap_or(Value::Null);
+            if !titles::visible(&value) {
+                return Ok((first_user(), None));
+            }
             Ok((
                 titles::metadata(&value).or_else(first_user),
                 string_at(&value, &["cwd"]).or_else(|| string_at(&value, &["directory"])),
@@ -3117,12 +3121,18 @@ fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
 }
 
 fn parse_fractional_timestamp(value: f64) -> Option<DateTime<Utc>> {
-    let scale = if value.abs() > 10_000_000_000.0 {
-        1_000.0
+    if !value.is_finite() {
+        return None;
+    }
+    // 先拆整数，避免放大整个纪元时间时丢失低位；负小数和进位交给日期运算。
+    let (base, nanos_per_unit) = if value.abs() > 10_000_000_000.0 {
+        (DateTime::from_timestamp_millis(value as i64)?, 1_000_000.0)
     } else {
-        1_000_000.0
+        (DateTime::from_timestamp(value as i64, 0)?, 1_000_000_000.0)
     };
-    DateTime::from_timestamp_micros((value * scale).round() as i64).filter(archive_clock)
+    let nanos = (value.fract() * nanos_per_unit).round() as i64;
+    base.checked_add_signed(chrono::TimeDelta::nanoseconds(nanos))
+        .filter(archive_clock)
 }
 
 fn parse_unix_timestamp(value: i64) -> Option<DateTime<Utc>> {

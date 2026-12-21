@@ -54,11 +54,17 @@ pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgentSe
             ValueRef::Integer(0) => Some(false),
             _ => None,
         };
-        let text = match row.get::<_, Option<String>>(1)? {
-            Some(text) if !text.is_empty() => text,
-            _ => row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        let body = row.get::<_, Option<String>>(1)?;
+        let text = match body {
+            Some(ref text) if !text.is_empty() => body,
+            _ => row.get::<_, Option<String>>(5)?.or(body),
         };
-        return Ok(tool_result_message(&text, tool_name, error, timestamp));
+        return Ok(tool_result_message(
+            text.as_deref(),
+            tool_name,
+            error,
+            timestamp,
+        ));
     }
     Ok(display_message(&role, row.get(1)?, tool_name, timestamp))
 }

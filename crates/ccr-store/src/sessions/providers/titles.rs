@@ -8,9 +8,10 @@ fn instructions_header(line: &str, rest: &str) -> bool {
     let Some(path) = line.strip_prefix("# AGENTS.md instructions for ") else {
         return false;
     };
-    // 旧标题往往只剩路径行。带相同前缀的自然语言问题不视为启动指令。
+    // 问句后可能还有补充要求；Windows 扩展路径前缀里的问号不是问句。
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
     rest.starts_with("<INSTRUCTIONS>")
-        || (!path.ends_with(['?', '？'])
+        || (!path.contains(['?', '？'])
             && (path.starts_with(['/', '\\', '~', '.'])
                 || matches!(path.as_bytes(), [_, b':', b'/' | b'\\', ..])
                 || !path.contains(char::is_whitespace)))
