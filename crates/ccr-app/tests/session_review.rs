@@ -34,6 +34,8 @@ mod final_projection;
 #[cfg(windows)]
 #[path = "session_review/grok_read_retry.rs"]
 mod grok_read_retry;
+#[path = "session_review/kimi_empty_arrays.rs"]
+mod kimi_empty_arrays;
 #[path = "session_review/kimi_envelopes.rs"]
 mod kimi_envelopes;
 #[path = "session_review/kimi_field_owners.rs"]

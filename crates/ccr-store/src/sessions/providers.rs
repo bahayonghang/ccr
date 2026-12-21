@@ -2433,13 +2433,15 @@ impl KimiBranch {
         let mut selected = Self::default();
         if envelope {
             selected.read_envelope(layer, wrappers, ancestor);
-        } else if layer.as_str().is_some_and(str::is_empty)
-            || layer.as_array().is_some_and(Vec::is_empty)
-        {
-            // 只有直接给出的空串或空数组能在没有输出时证明返回，空文本片段不等同于它们。
-            selected.body.result.inherit(ancestor);
         } else {
-            selected.body.visit_outputs([layer]);
+            let evidence = selected.body.visit_outputs([layer]);
+            // 空数组可穿过透明包装，空串必须直接给出；两者都不能替独立结果补名。
+            if !selected.body.result.present()
+                && evidence.text != OutputText::Body
+                && (evidence.empty_array || layer.as_str().is_some_and(str::is_empty))
+            {
+                selected.body.result.inherit(ancestor);
+            }
         }
         if !selected.body.has_output() && !selected.body.result.present() {
             return None;
@@ -2596,17 +2598,23 @@ enum OutputMode {
 
 // 输出缓冲区可能已经截满；可见性和字段优先级只取决于实际读到的块。
 #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum OutputEvidence {
+enum OutputText {
     #[default]
     Missing,
-    EmptyArray,
-    EmptyText,
+    Empty,
     Body,
+}
+
+// 空数组证明返回但不占行；同一字段里的空文本块还要保留分隔符。
+#[derive(Default, Clone, Copy)]
+struct OutputEvidence {
+    text: OutputText,
+    empty_array: bool,
 }
 
 impl OutputEvidence {
     fn proves_result(self, error: Option<bool>) -> bool {
-        self != Self::Missing || error == Some(true)
+        self.empty_array || self.text != OutputText::Missing || error == Some(true)
     }
 }
 
@@ -2829,13 +2837,10 @@ impl MessageParts {
             && part["type"].is_null()
             && (part.get("output").is_some() || part.get("content").is_some())
         {
-            match self.visit_output_fields(part) {
-                // 透明包装中的显式空数组只证明返回，不占一行，也不提供独立归属。
-                OutputEvidence::EmptyArray => {
-                    self.evidence = self.evidence.max(OutputEvidence::EmptyArray);
-                }
-                OutputEvidence::EmptyText => self.append_text(part, "", kind),
-                OutputEvidence::Missing | OutputEvidence::Body => {}
+            let evidence = self.visit_output_fields(part);
+            self.evidence.empty_array |= evidence.empty_array;
+            if evidence.text == OutputText::Empty {
+                self.append_text(part, "", kind);
             }
         } else if let Some(text) = text_part(part) {
             self.append_text(part, text, kind);
@@ -2886,10 +2891,11 @@ impl MessageParts {
                 self.result.owner.merge(owner);
             }
             ContentKind::Output => {
-                self.evidence = if text.is_empty() && self.evidence < OutputEvidence::EmptyText {
-                    OutputEvidence::EmptyText
+                self.evidence.text = if text.is_empty() && self.evidence.text == OutputText::Missing
+                {
+                    OutputText::Empty
                 } else {
-                    OutputEvidence::Body
+                    OutputText::Body
                 };
             }
             ContentKind::ResultsOnly => return,
@@ -2993,24 +2999,25 @@ impl MessageParts {
         let before = self.output.len();
         let was_clipped = self.clipped;
         let outer = std::mem::take(&mut self.evidence);
-        let mut evidence = OutputEvidence::Missing;
+        let mut evidence = OutputEvidence::default();
         let mut parent = std::mem::take(&mut self.result);
         let mut selected = ResultFacts::default();
         for value in fields {
-            if evidence == OutputEvidence::Body {
+            if evidence.text == OutputText::Body {
                 // 弃选字段完整核实本支归属，但不复制正文，也不消耗已选字段的截断预算。
                 let mode = std::mem::replace(&mut self.output_mode, OutputMode::ErrorOnly);
                 self.visit(value, ContentKind::Output);
                 self.output_mode = mode;
-                self.evidence = OutputEvidence::Missing;
+                self.evidence = OutputEvidence::default();
                 self.result.discard_output();
             } else if value.as_array().is_some_and(Vec::is_empty) {
-                evidence = evidence.max(OutputEvidence::EmptyArray);
+                evidence.empty_array = true;
             } else {
                 self.visit(value, ContentKind::Output);
                 let field = std::mem::take(&mut self.evidence);
-                evidence = evidence.max(field);
-                if field == OutputEvidence::Body {
+                evidence.empty_array |= field.empty_array;
+                evidence.text = evidence.text.max(field.text);
+                if field.text == OutputText::Body {
                     selected.discard_output();
                 } else {
                     // 整个字段没有输出时，试写的块尾分隔符及其截断标记都不生效。
@@ -3023,7 +3030,7 @@ impl MessageParts {
         }
         parent.merge(selected);
         self.result = parent;
-        self.evidence = if evidence == OutputEvidence::Body {
+        self.evidence = if evidence.text == OutputText::Body {
             evidence
         } else {
             outer
