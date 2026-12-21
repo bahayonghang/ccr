@@ -226,7 +226,16 @@ impl DetailSource {
         let mut page = registry
             .read_message_page(source, before_cursor, limit.unwrap_or(100).clamp(1, 200))
             .map_err(|_| SessionError::SourceUnavailable)?;
-        page.fidelity = combine_fidelity(fidelity, page.fidelity);
+        // 锁定后才出现的明文片段只能证明本页部分可读，不能凭密钥存在提升完整度。
+        page.fidelity = if source.agent == AgentSessionAgentId::Antigravity
+            && fidelity == AgentSessionFidelity::Locked
+            && page.fidelity == AgentSessionFidelity::Partial
+            && !page.messages.is_empty()
+        {
+            AgentSessionFidelity::Partial
+        } else {
+            combine_fidelity(fidelity, page.fidelity)
+        };
         // 最新页读到源末尾，序号从零开始且不随窗口淘汰而重排。更早页只读到游标。
         let total_messages =
             if before_cursor.is_none() && page.fidelity == AgentSessionFidelity::Full {

@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn locked_antigravity_summary_allows_only_proven_partial_detail_before_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let root = tmp.path().join(".gemini/antigravity");
+    write(&root, "conversations/a.pb", "fixture");
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    // 固定旧摘要，避免进程级密钥可用性影响合成场景。
+    pool.get().unwrap().execute("UPDATE usage_session_archive SET source_fidelity='locked' WHERE platform='antigravity'", []).unwrap();
+    let list = || {
+        list_sessions(&pool, Default::default())
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    let id = list().archive_id;
+    let open = || get_detail_with_registry(&pool, &registry, &id, None, None).unwrap();
+    let before = open();
+    assert_eq!(before.page.fidelity.as_str(), "locked");
+    assert!(before.page.messages.is_empty());
+    write(
+        &root,
+        "history.jsonl",
+        r#"{"conversationId":"a","role":"tool","content":"part"}"#,
+    );
+    let detail = open();
+    assert_eq!(detail.page.messages.len(), 1);
+    assert_eq!(detail.page.fidelity.as_str(), "partial");
+    assert_eq!(detail.page_tool_messages, 1);
+    assert_eq!(detail.total_messages, None);
+    assert_eq!(list().source_fidelity, "locked");
+    fs::remove_file(root.join("history.jsonl")).unwrap();
+    assert_eq!(open().page.fidelity.as_str(), "locked");
+}
+
+#[test]
 fn oversized_codex_name_line_neither_hides_neighbors_nor_parses_its_tail() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
