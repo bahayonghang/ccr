@@ -6,6 +6,8 @@
 use std::collections::{HashSet, VecDeque};
 mod antigravity;
 mod codex;
+#[cfg(test)]
+mod jsonl_read_tests;
 mod owned;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
@@ -292,6 +294,7 @@ impl BoundedProviderPage {
     }
 }
 
+#[derive(Clone)]
 struct BoundedMessageWindow {
     source_key: String,
     before: Option<u32>,
@@ -1017,19 +1020,13 @@ impl AgentSessionProviderRegistry {
                     fidelity: AgentSessionFidelity::Partial,
                 });
             }
-            let (messages, next_before, malformed) =
-                read_jsonl_message_page(source, &path, before, requested)?;
-            let fidelity = if malformed {
+            let mut page = read_jsonl_message_page(source, &path, before, requested)?;
+            page.fidelity = if page.degraded {
                 AgentSessionFidelity::Partial
             } else {
                 self.source_fidelity(source)?
             };
-            return Ok(AgentSessionMessagePage {
-                has_older: next_before.is_some(),
-                messages,
-                next_before,
-                fidelity,
-            });
+            return Ok(page.into_dto());
         }
         let mut page = match source.agent {
             AgentSessionAgentId::OpenCode => read_opencode_message_page(source, before, requested)?,
@@ -1749,25 +1746,45 @@ fn native_source_key(source: &AgentSessionSourceRef) -> String {
     hasher.finalize().to_hex()[..20].to_string()
 }
 
+// split 内部会无限重试 Interrupted。把中断作为本次快照失败交还调用方，不在这里轮询。
+struct JsonlInput<R>(R);
+
+impl<R: Read> Read for JsonlInput<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.read(buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Err(std::io::Error::other(e)),
+            result => result,
+        }
+    }
+}
+
+// 先消费物理行，再解码 UTF-8。只有已消费的坏行可跳过，底层读错必须结束本次读取。
+fn jsonl_records(input: impl Read) -> impl Iterator<Item = Result<Option<Value>>> {
+    #[cfg(test)]
+    let input = jsonl_read_tests::Input(input);
+    BufReader::new(JsonlInput(input))
+        .split(b'\n')
+        .filter_map(|line| {
+            let bytes = match line {
+                Ok(bytes) => bytes,
+                Err(error) => return Some(Err(CcrError::IoError(error))),
+            };
+            let text = std::str::from_utf8(&bytes).ok();
+            if text.is_some_and(|line| line.trim().is_empty()) {
+                return None;
+            }
+            Some(Ok(text.and_then(|line| serde_json::from_str(line).ok())))
+        })
+}
+
 fn read_jsonl_values(path: &Path) -> Result<Vec<Value>> {
     let file = File::open(path).map_err(CcrError::IoError)?;
     let mut values = Vec::new();
     let mut malformed = false;
-    for line in BufReader::new(file).lines() {
-        let line = match line {
-            Ok(line) => line,
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                malformed = true;
-                continue;
-            }
-            Err(error) => return Err(CcrError::IoError(error)),
-        };
-        if line.trim().is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<Value>(&line) {
-            Ok(value) => values.push(value),
-            Err(_) => malformed = true,
+    for record in jsonl_records(file) {
+        match record? {
+            Some(value) => values.push(value),
+            None => malformed = true,
         }
     }
     // 可恢复的坏行仍走部分记录；完全损坏不能以文件修改时间覆盖上次活动。
@@ -1797,79 +1814,60 @@ fn read_jsonl_message_page(
     path: &Path,
     before: Option<u32>,
     limit: usize,
-) -> Result<(Vec<AgentSessionMessage>, Option<u32>, bool)> {
+) -> Result<BoundedProviderPage> {
     let file = File::open(path).map_err(CcrError::IoError)?;
-    let mut messages = VecDeque::with_capacity(limit.saturating_add(1));
-    let mut ordinal = 0_u32;
+    let length = file.metadata().map_err(CcrError::IoError)?.len();
+    let mut snapshot = file.take(length);
+    let mut ordinary = BoundedMessageWindow::new(source, before, limit);
+    let mut allow_events = source.agent == AgentSessionAgentId::Codex;
+    let mut fallback = None;
     let mut malformed = false;
-    let mut events = None;
-    for line in BufReader::new(file).lines() {
-        let line = match line {
-            Ok(line) => line,
-            Err(_) => {
-                malformed = true;
-                continue;
-            }
+    for record in jsonl_records(&mut snapshot) {
+        let Some(value) = record? else {
+            malformed = true;
+            continue;
         };
-        if line.trim().is_empty() {
+        // 只在首个可见事件处分叉。两页共用同一次读取，追加的正式消息留到下一次打开。
+        if allow_events && value["type"] == "event_msg" {
+            if let Some(event) = codex::event(&value) {
+                fallback.get_or_insert_with(|| ordinary.clone()).push(event);
+            }
             continue;
         }
-        let value = match serde_json::from_str::<Value>(&line) {
-            Ok(value) => value,
-            Err(_) => {
-                malformed = true;
-                continue;
-            }
-        };
         let parsed = if source.agent == AgentSessionAgentId::Kimi {
             parse_kimi_value(&value)
-        } else if source.agent == AgentSessionAgentId::Codex && value["type"] == "event_msg" {
-            let Some(event) = codex::event(&value) else {
-                continue;
-            };
-            if events.is_none() {
-                events = Some(codex::events_only(path)?);
-            }
-            (events == Some(true)).then_some(event)
         } else {
-            let message = normalize_message(&value, source.agent);
-            if message
-                .as_ref()
-                .is_some_and(|m| matches!(m.role.as_str(), "user" | "assistant"))
-            {
-                events = Some(false);
-            }
-            message
+            normalize_message(&value, source.agent)
         };
-        let Some(mut message) = parsed else {
-            continue;
-        };
-        if before.is_some_and(|end| ordinal >= end) {
-            break;
+        let Some(message) = parsed else { continue };
+        if allow_events && matches!(message.role.as_str(), "user" | "assistant") {
+            allow_events = false;
+            fallback = None;
         }
-        message.ordinal = ordinal;
-        message.key = format!("{}:{ordinal}", native_source_key(source));
-        ordinal = ordinal.saturating_add(1);
-        messages.push_back(message);
-        if messages.len() > limit {
-            messages.pop_front();
+        if let Some(events) = &mut fallback
+            && events.wants_more()
+        {
+            events.push(message.clone());
+        }
+        // 即使两页均已到游标，后续正式发言仍可能使前面的事件全部变成镜像。
+        if !ordinary.push(message) && fallback.is_none() {
+            ordinary.degraded = malformed;
+            return Ok(ordinary.finish());
         }
     }
-    let messages = messages.into_iter().collect::<Vec<_>>();
-    let next_before = messages
-        .first()
-        .and_then(|message| (message.ordinal > 0).then_some(message.ordinal));
-    Ok((messages, next_before, malformed))
+    if snapshot.limit() != 0 {
+        return Err(CcrError::IoError(std::io::ErrorKind::UnexpectedEof.into()));
+    }
+    let mut selected = fallback.unwrap_or(ordinary);
+    selected.degraded = malformed;
+    Ok(selected.finish())
 }
 
 fn jsonl_has_malformed_lines(path: &Path) -> bool {
     let Ok(file) = File::open(path) else {
         return true;
     };
-    BufReader::new(file).lines().any(|line| match line {
-        Ok(line) => !line.trim().is_empty() && serde_json::from_str::<Value>(&line).is_err(),
-        Err(_) => true,
-    })
+    jsonl_records(file).any(|record| !matches!(record, Ok(Some(_))))
 }
 
 fn visible_role(role: &str) -> bool {
@@ -3282,26 +3280,13 @@ fn read_antigravity_message_page(
     if owned::checked(&source.root, &history, false)? {
         let file = File::open(&history).map_err(CcrError::IoError)?;
         let mut decoded = false;
-        for line in BufReader::new(file).lines() {
+        for record in jsonl_records(file) {
             if !window.wants_more() {
                 break;
             }
-            let line = match line {
-                Ok(line) => line,
-                Err(_) => {
-                    window.degraded = true;
-                    continue;
-                }
-            };
-            if line.trim().is_empty() {
+            let Some(value) = record? else {
+                window.degraded = true;
                 continue;
-            }
-            let value = match serde_json::from_str::<Value>(&line) {
-                Ok(value) => value,
-                Err(_) => {
-                    window.degraded = true;
-                    continue;
-                }
             };
             decoded = true;
             if string_at(&value, &["conversationId"])

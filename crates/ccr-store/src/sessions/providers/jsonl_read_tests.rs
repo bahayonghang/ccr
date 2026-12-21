@@ -1,0 +1,124 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use std::{cell::RefCell, io};
+
+type ReadAction = Box<dyn FnMut() -> io::Result<()>>;
+thread_local! {
+    static ON_READ: RefCell<Option<ReadAction>> = const { RefCell::new(None) };
+}
+
+// 保留真实文件和缓冲边界，只在当前测试线程的下一次底层读取前注入动作。
+pub(super) struct Input<R>(pub(super) R);
+
+impl<R: Read> Read for Input<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        ON_READ.with_borrow_mut(|action| {
+            if let Some(action) = action {
+                action()?;
+            }
+            self.0.read(buf)
+        })
+    }
+}
+
+#[test]
+fn codex_append_after_event_probe_never_counts_a_mirror_twice() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let registry =
+        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
+    let dir = tmp.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rollout.jsonl");
+    fs::write(
+        &path,
+        r#"{"role":"system","content":"notice"}
+{"type":"event_msg","payload":{"type":"user_message","message":"request"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"answer"}}
+{"type":"response_item","payload":{"type":"function_call_output","output":"result"}}
+"#,
+    )
+    .unwrap();
+    let source = registry
+        .discover(AgentSessionAgentId::Codex)
+        .unwrap()
+        .remove(0);
+    let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    // 让第二次读仍然落在初始文件范围内。
+    writer.write_all(&vec![b' '; 64 * 1024]).unwrap();
+    writer.write_all(b"\n").unwrap();
+    let mut calls = 0;
+    // 第一缓冲区已投影完，旧实现的独立事件探测已读到 EOF，此时原句柄尚未再次读取。
+    ON_READ.set(Some(Box::new(move || {
+        calls += 1;
+        if calls == 2 {
+            writer.write_all(br#"{"type":"response_item","payload":{"type":"message","role":"user","content":"request"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":"answer"}}
+"#)?;
+        }
+        Ok(())
+    })));
+    let first = registry.read_message_page(&source, None, 10).unwrap();
+    ON_READ.take();
+    let current = registry.read_message_page(&source, None, 2).unwrap();
+    assert_eq!(current.next_before, Some(2));
+    let earlier = registry
+        .read_message_page(&source, current.next_before, 2)
+        .unwrap();
+    fn projection(page: &AgentSessionMessagePage) -> Vec<(u32, &str)> {
+        page.messages
+            .iter()
+            .map(|m| (m.ordinal, m.content.as_str()))
+            .collect()
+    }
+    assert_eq!(projection(&earlier), [(0, "notice"), (1, "result")]);
+    assert_eq!(projection(&current), [(2, "request"), (3, "answer")]);
+    assert_eq!(first.fidelity, AgentSessionFidelity::Full);
+    assert_eq!(
+        projection(&first),
+        [(0, "notice"), (1, "request"), (2, "answer"), (3, "result")]
+    );
+
+    let shrink = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    ON_READ.set(Some(Box::new(move || shrink.set_len(0))));
+    let truncated = registry.read_message_page(&source, None, 1);
+    ON_READ.take();
+    assert!(
+        matches!(truncated, Err(CcrError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof)
+    );
+}
+
+#[test]
+fn persistent_jsonl_read_failure_is_not_eof_or_a_recoverable_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry =
+        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
+    let dir = tmp.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let mut line = b"{\"conversationId\":\"a\",\"role\":\"user\",\"content\":\"ok\"}\n".to_vec();
+    line.resize(64 * 1024, b' ');
+    fs::write(dir.join("rollout.jsonl"), &line).unwrap();
+    let home = tmp.path().join(".gemini/antigravity");
+    fs::create_dir_all(home.join("conversations")).unwrap();
+    fs::write(home.join("conversations/a.pb"), "fixture").unwrap();
+    fs::write(home.join("history.jsonl"), line).unwrap();
+    for agent in [AgentSessionAgentId::Codex, AgentSessionAgentId::Antigravity] {
+        let source = registry.discover(agent).unwrap().remove(0);
+        for kind in [
+            io::ErrorKind::Other,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::Interrupted,
+        ] {
+            let mut calls = 0;
+            ON_READ.set(Some(Box::new(move || {
+                calls += 1;
+                assert!(calls <= 2, "retried a failed read without progress");
+                if calls == 1 { Ok(()) } else { Err(kind.into()) }
+            })));
+            let result = registry.read_message_page(&source, None, 1);
+            ON_READ.take();
+            assert!(matches!(result, Err(CcrError::IoError(_))));
+        }
+    }
+}

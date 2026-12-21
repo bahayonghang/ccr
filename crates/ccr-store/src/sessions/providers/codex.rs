@@ -301,22 +301,6 @@ pub(super) fn transcript(value: &Value) -> bool {
             .is_some_and(|message| matches!(message.role.as_str(), "user" | "assistant"))
 }
 
-// 即使镜像出现在第一条消息之前，翻旧页也必须和整段摘要使用相同的序号。
-pub(super) fn events_only(path: &Path) -> Result<bool> {
-    let file = File::open(path).map_err(CcrError::IoError)?;
-    for line in BufReader::new(file).lines() {
-        let line = match line {
-            Ok(line) => line,
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => continue,
-            Err(error) => return Err(CcrError::IoError(error)),
-        };
-        if serde_json::from_str::<Value>(&line).is_ok_and(|value| transcript(&value)) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 pub(super) fn event(value: &Value) -> Option<AgentSessionMessage> {
     if value["type"] != "event_msg" || private_message(value) || is_call(value) {
         return None;
