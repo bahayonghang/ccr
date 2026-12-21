@@ -228,6 +228,38 @@ fn pending_name_index_cannot_freeze_an_archive_fallback_over_an_appended_request
 }
 
 #[test]
+fn quoted_tag_in_follow_up_does_not_hide_a_path_question() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    for (id, tail) in [
+        ("reference", "请解释 `<INSTRUCTIONS>` 的含义。"),
+        (
+            "template",
+            "请解释 `<INSTRUCTIONS>`\n<INSTRUCTIONS>hidden</INSTRUCTIONS>",
+        ),
+        ("partial", "请解释 `<INSTRUCTIONS>` 及 <INSTRUCTIONS>hidden"),
+    ] {
+        let text = format!("# AGENTS.md instructions for /repo\n#399 为什么失败？\n{tail}");
+        write(
+            tmp.path(),
+            &format!(".codex/sessions/{id}.jsonl"),
+            &format!("{}\n{}", user(&text), user("later")),
+        );
+    }
+    assert_eq!(
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+            .upserted,
+        3
+    );
+    assert_eq!(
+        ["#399 为什么失败？", "later", "hidden"].map(|q| hits(&pool, q)),
+        [1, 2, 0]
+    );
+}
+
+#[test]
 fn question_after_a_standalone_path_header_does_not_expose_instructions() {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());

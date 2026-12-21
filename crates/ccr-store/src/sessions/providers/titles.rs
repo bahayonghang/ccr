@@ -28,14 +28,17 @@ fn question_after_path(rest: &str) -> bool {
             .strip_prefix('#')
             .is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_digit()))
         || !next.contains(['?', '？'])
-        || lines.any(|s| s.contains("<INSTRUCTIONS>"))
     {
         return false;
     }
-    next.match_indices("<INSTRUCTIONS>").all(|(at, tag)| {
-        let tail = &next[at + tag.len()..];
-        (next[..at].ends_with('`') && tail.starts_with('`')) || matches!(tail.trim(), "?" | "？")
-    })
+    let mentions_only = |line: &str, question: bool| {
+        line.match_indices("<INSTRUCTIONS>").all(|(at, tag)| {
+            let tail = &line[at + tag.len()..];
+            (line[..at].ends_with('`') && tail.starts_with('`'))
+                || (question && matches!(tail.trim(), "?" | "？"))
+        })
+    };
+    mentions_only(next, true) && lines.all(|line| mentions_only(line, false))
 }
 
 /// Return the first usable title line, excluding recognized startup context.
