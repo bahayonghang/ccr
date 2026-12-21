@@ -1,8 +1,105 @@
 use super::*;
 
 const PI: &str = ".pi/agent/sessions/p/events.jsonl";
-
 const KIMI: &str = ".kimi/sessions/p/wire.jsonl";
+const CODEX: &str = ".codex/sessions/rollout-events.jsonl";
+
+#[test]
+fn codex_event_text_clock_and_request_follow_the_selected_explicit_speaker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        CODEX,
+        r#"{"type":"event_msg","payload":{"type":"user_message","role":"assistant","message":"answer","timestamp":10}}
+{"type":"event_msg","role":"user","message":{"type":"user_message","role":"observer","message":"note","timestamp":20},"payload":{"type":"user_message","message":"ignored","timestamp":900}}
+{"type":"event_msg","message":{"type":"agent_message","role":"user","message":"request","timestamp":30},"payload":{"type":"agent_message","role":"tool_call","message":"ignored","timestamp":901}}
+{"type":"event_msg","message":{"type":"user_message","role":"tool_call","message":"arguments"},"payload":{"type":"user_message","message":"ignored","timestamp":902}}
+{"type":"event_msg","message":{"type":"user_message","role":"analysis","message":"hidden"},"payload":{"type":"user_message","message":"ignored","timestamp":903}}
+{"type":"event_msg","role":"system","payload":{"type":"user_message","message":"notice"}}"#,
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    assert!(row.title.as_deref() == Some("request"));
+    assert_eq!(
+        (row.indexed_counts(), row.updated_at.timestamp()),
+        (Some((4, 0)), 30)
+    );
+    let messages = get_detail_with_registry(&pool, &registry, &row.archive_id, None, None)
+        .unwrap()
+        .page
+        .messages;
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| (m.role.as_str(), m.timestamp.map(|t| t.timestamp())))
+            .collect::<Vec<_>>(),
+        [
+            ("assistant", Some(10)),
+            ("observer", Some(20)),
+            ("user", Some(30)),
+            ("system", None)
+        ]
+    );
+    assert!(
+        messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .eq(["answer", "note", "request", "notice"])
+    );
+}
+
+#[test]
+fn codex_call_only_envelopes_never_displace_events_or_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        CODEX,
+        r#"{"type":"event_msg","timestamp":10,"payload":{"type":"user_message","message":"request"}}
+{"type":"response_item","timestamp":900,"payload":{"type":"message","role":"assistant","toolName":"read","content":[{"type":"function_call","name":"read"}]}}
+{"type":"response_item","timestamp":901,"payload":{"type":"message","role":"assistant","message":{"type":"tool","tool":"run","state":{"status":"running"}}}}
+{"type":"response_item","timestamp":902,"tool_name":"read","payload":{"type":"message","role":"assistant","content":[{"type":"thinking","text":"hidden"}]}}
+{"type":"response_item","timestamp":20,"payload":{"type":"message","role":"assistant","message":{"type":"tool","tool":"run","state":{"output":"actual"}}}}
+{"type":"event_msg","timestamp":30,"payload":{"type":"agent_message","message":"answer"}}"#,
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    assert_eq!(
+        (row.indexed_counts(), row.updated_at.timestamp()),
+        (Some((3, 1)), 30)
+    );
+    assert!(row.title.as_deref() == Some("request"));
+    let page = |before| {
+        get_detail_with_registry(&pool, &registry, &row.archive_id, before, Some(2))
+            .unwrap()
+            .page
+    };
+    let last = page(None);
+    assert_eq!(last.next_before, Some(1));
+    let first = page(last.next_before);
+    let messages = first
+        .messages
+        .into_iter()
+        .chain(last.messages)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| (m.ordinal, m.role.as_str(), m.tool_name.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (0, "user", None),
+            (1, "tool", Some("run")),
+            (2, "assistant", None)
+        ]
+    );
+    assert!(
+        messages[0].content == "request"
+            && messages[1].content == "actual"
+            && messages[2].content == "answer"
+    );
+}
 
 #[test]
 fn one_return_can_inherit_a_name_through_an_intermediate_tool_role() {

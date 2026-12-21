@@ -318,19 +318,25 @@ pub(super) fn events_only(path: &Path) -> Result<bool> {
 }
 
 pub(super) fn event(value: &Value) -> Option<AgentSessionMessage> {
-    if value["type"] != "event_msg"
-        || private_message(value)
-        || is_call(value)
-        || is_call(&value["payload"])
-    {
+    if value["type"] != "event_msg" || private_message(value) || is_call(value) {
         return None;
     }
-    let payload = &value["payload"];
-    let role = match payload["type"].as_str()? {
+    // 与普通消息选择同一分支；只有缺少显式发言人时才按事件类型推断。
+    let payload = message_child(value)?;
+    if is_call(payload) {
+        return None;
+    }
+    let implied = match payload["type"].as_str()? {
         "user_message" => "user",
         "agent_message" => "assistant",
         _ => return None,
     };
+    let role = explicit_role(payload)
+        .or_else(|| explicit_role(value))
+        .unwrap_or(implied);
+    if tool_role(role) {
+        return None;
+    }
     display_message(
         role,
         payload["message"].as_str()?.to_owned(),

@@ -1971,7 +1971,7 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
     let mut timestamp = None;
     let mut body = MessageParts::default();
     let fallback = || json_timestamp(&value["time"]["created"]);
-    loop {
+    let speaker = loop {
         // 各层显式角色优先于类型推导；只沿同一条可见信封路径取时间和正文。
         timestamp = timestamp.or_else(|| json_timestamp(&item["timestamp"]));
         let child = message_child(item);
@@ -1996,8 +1996,7 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
                 _ => content,
             };
             let speaker = content.and_then(|v| body.visit_speech(v, default, agent));
-            let role = role.or(speaker).unwrap_or(default);
-            return body.finish(role.into(), item, timestamp.or_else(fallback));
+            break role.or(speaker).unwrap_or(default);
         }
         // 只有整条路径都没有普通发言人时，信封的显式工具名才可传给独立结果。
         if role.or(implied).is_some() {
@@ -2016,7 +2015,7 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
                 .or(implied)
                 .unwrap_or("tool");
             body.append_result(item, ContentKind::ToolMessage);
-            return body.finish(role.into(), item, timestamp.or_else(fallback));
+            break role;
         }
         // 工具角色可包装独立调用；明确的返回则不取调用的名字、参数或时间。
         let nested = match child.and_then(|v| Some((v, message_kind(v)?))) {
@@ -2032,7 +2031,13 @@ fn project_message(value: &Value, agent: AgentSessionAgentId) -> Option<AgentSes
             None => item,
         };
         return body.finish_result_envelope(item, nested, timestamp, value);
+    };
+    // Codex 仅有调用或信封工具名时不是消息，不能让空发言压掉可读的事件流。
+    if agent == AgentSessionAgentId::Codex && !body.result.present() && body.text.trim().is_empty()
+    {
+        return None;
     }
+    body.finish(speaker.into(), item, timestamp.or_else(fallback))
 }
 
 fn message_child(value: &Value) -> Option<&Value> {
