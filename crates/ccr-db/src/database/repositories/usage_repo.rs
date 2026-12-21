@@ -241,8 +241,12 @@ impl AgentSessionArchiveRow {
             return None;
         }
         let messages = u32::try_from(self.message_count).ok()?;
+        let users = u32::try_from(self.user_message_count).ok()?;
+        let assistants = u32::try_from(self.assistant_message_count).ok()?;
         let tools = u32::try_from(self.tool_use_count).ok()?;
-        (tools <= messages).then_some((messages, tools))
+        // 每条消息只有一个发言角色，但工具相关标记可以与角色重叠。
+        (users.checked_add(assistants)? <= messages && tools <= messages)
+            .then_some((messages, tools))
     }
 }
 

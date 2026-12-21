@@ -21,6 +21,8 @@ mod branch_ownership;
 mod cwd_visibility;
 #[path = "session_review/decimal_clocks.rs"]
 mod decimal_clocks;
+#[path = "session_review/display_consistency.rs"]
+mod display_consistency;
 #[path = "session_review/envelope_paths.rs"]
 mod envelope_paths;
 #[path = "session_review/final_projection.rs"]
