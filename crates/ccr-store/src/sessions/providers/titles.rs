@@ -1,4 +1,7 @@
-use super::{AgentSessionAgentId, codex, normalize_message, private_event, private_marker};
+use super::{
+    AgentSessionAgentId, codex, is_call, message_layers, normalize_message, private_event,
+    private_marker,
+};
 use serde_json::Value;
 
 const OPEN: &str = "<INSTRUCTIONS>";
@@ -153,10 +156,18 @@ pub(super) fn codex_request(value: &Value) -> Option<String> {
 
 // session_meta 可提供标题但不是正文；其角色与子记录仍须通过同一隐私检查。
 pub(super) fn visible(value: &Value) -> bool {
-    (value["type"] == "session_meta" || !private_marker(&value["type"]))
+    let call = |layer: &Value| is_call(layer) || layer["type"] == "tool";
+    let rejected = |layer: &Value| private_event(layer) || call(layer);
+    // 会话头的载荷独立提供 ID 和目录，即使另有 message 也要核对。
+    let header = value["type"] == "session_meta";
+    (header || !private_marker(&value["type"]))
         && !private_marker(&value["role"])
-        && !super::private_message_fields(value)
-        && !private_event(&value["session"])
+        && !call(value)
+        && !message_layers(value).skip(1).any(rejected)
+        && !(header
+            && value["message"].is_object()
+            && message_layers(&value["payload"]).any(rejected))
+        && !message_layers(&value["session"]).any(rejected)
 }
 
 pub(super) fn explicit(content: &str) -> Option<String> {
@@ -164,19 +175,34 @@ pub(super) fn explicit(content: &str) -> Option<String> {
 }
 
 // 旧记录可能把会话标题附在消息上。优先使用独立元数据，不把工具输出标题当成改名。
-pub(super) fn legacy_message_title(value: &Value) -> Option<String> {
+pub(super) fn legacy_message_title(value: &Value, agent: AgentSessionAgentId) -> Option<String> {
     if let Some(title) = value["session"]["title"].as_str().and_then(explicit) {
         return Some(title);
     }
     let title = value.get("title")?.as_str()?;
-    if value["type"] == "user"
-        || value["role"] == "user"
-        || value["message"]["role"] == "user"
-        || value["payload"]["role"] == "user"
-    {
-        return explicit(title);
+    if value["type"] != "user" && !message_layers(value).any(|layer| layer["role"] == "user") {
+        return None;
     }
-    None
+    // 有正文时复用消息准入和最终角色；只有不带正文的旧命名才单独核对身份。
+    let user = if value["type"] == "event_msg" {
+        codex::event(value)?.role == "user"
+    } else if let Some(message) = normalize_message(value, agent) {
+        message.role == "user"
+    } else {
+        let mut user = value["type"] == "user";
+        for layer in message_layers(value) {
+            if layer.get("content").is_some() || layer.get("text").is_some() {
+                return None;
+            }
+            match super::message_kind(layer)? {
+                super::MessageKind::Speaker(role) => user = role == "user",
+                super::MessageKind::Wrapper => {}
+                _ => return None,
+            }
+        }
+        user
+    };
+    if user { explicit(title) } else { None }
 }
 
 pub(super) fn metadata(value: &Value) -> Option<String> {
@@ -184,11 +210,12 @@ pub(super) fn metadata(value: &Value) -> Option<String> {
         Some("session_meta") => value.pointer("/payload/title"),
         Some("custom-title") => value.get("customTitle"),
         Some("session_info") => value.get("name"),
+        Some("session") => None,
         Some(
             "user" | "assistant" | "message" | "tool_result" | "tool_use" | "response_item"
             | "event_msg",
         ) => return None,
-        _ if value.get("role").is_some() => return None,
+        _ if value.get("role").is_some() || super::selected_child(value).is_some() => return None,
         _ => None,
     };
     [

@@ -25,7 +25,6 @@ impl<R: Read> Read for HeaderInput<'_, R> {
 enum HeaderPart {
     Root,
     Identity,
-    Message,
     Markers,
 }
 
@@ -97,9 +96,10 @@ impl<'de> Visitor<'de> for Header<'_> {
                 (_, F::Type) => ("type", Value::from(map.next_value::<Option<String>>()?)),
                 (Identity, F::Id) => ("id", Value::String(map.next_value()?)),
                 (Root, F::Payload) => ("payload", map.next_value_seed(child(Identity))?),
-                (Root, F::Message) => ("message", map.next_value_seed(child(Message))?),
                 (Root, F::Session) => ("session", map.next_value_seed(child(Markers))?),
-                (Message, F::Payload) => ("payload", map.next_value_seed(child(Markers))?),
+                // 仅递归投影信封标记，正文和无关大字段仍流式跳过。
+                (_, F::Message) => ("message", map.next_value_seed(child(Markers))?),
+                (_, F::Payload) => ("payload", map.next_value_seed(child(Markers))?),
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                     continue;

@@ -1902,18 +1902,32 @@ fn private_event(value: &Value) -> bool {
     private_marker(&value["type"]) || private_marker(&value["role"])
 }
 
-fn private_message_fields(value: &Value) -> bool {
-    let hidden = |record: &Value| private_event(record) || private_event(&record["payload"]);
-    let event = &value["event"];
-    private_event(&value["payload"])
-        || hidden(&value["message"])
-        || (value["type"] == "context.append_loop_event"
-            && (hidden(event)
-                || (event["type"] == "content.part" && private_event(&event["part"]))))
+// 正文和可搜索元数据只检查实际选中的信封链，不能由同层弃选的载荷决定可见性。
+fn message_layers(value: &Value) -> impl Iterator<Item = &Value> {
+    // TurnBegin 的 payload 是输入信封而非普通消息，下一层固定为 user_input。
+    std::iter::successors(Some((value, false)), |(layer, turn_input)| {
+        let child = if *turn_input {
+            layer.get("user_input")
+        } else {
+            selected_child(layer)
+        }?;
+        Some((child, layer["type"] == "TurnBegin"))
+    })
+    .map(|(layer, _)| layer)
+}
+
+fn selected_child(layer: &Value) -> Option<&Value> {
+    match layer["type"].as_str() {
+        Some("turn.prompt" | "turn.steer") => layer.get("input"),
+        Some("context.append_loop_event") => layer.get("event"),
+        Some("content.part") => layer.get("part"),
+        Some("TurnBegin" | "ContentPart") => layer.get("payload"),
+        _ => message_child(layer),
+    }
 }
 
 fn private_message(value: &Value) -> bool {
-    private_event(value) || private_message_fields(value)
+    message_layers(value).any(private_event)
 }
 
 fn call_label(label: &str) -> bool {
@@ -2240,65 +2254,70 @@ fn read_kimi_messages(path: &Path) -> Result<Vec<AgentSessionMessage>> {
 }
 
 fn parse_kimi_value(value: &Value) -> Option<AgentSessionMessage> {
-    let record_type = string_at(value, &["type"]).unwrap_or_default();
-    let nested_type = string_at(value, &["message", "type"]).unwrap_or_default();
-    let nested = if record_type == "context.append_loop_event" {
+    if private_event(value) {
+        return None;
+    }
+    if matches!(value["type"].as_str(), Some("turn.prompt" | "turn.steer")) {
+        return kimi_speech(value, value, None);
+    }
+    let loop_event = value["type"] == "context.append_loop_event";
+    let nested = if loop_event {
         &value["event"]
     } else {
         &value["message"]
     };
-    if private_message(value) {
-        return None;
-    }
-    // 结果载荷的时钟由 kimi_result 在排除私有层和调用后读取。
-    let timestamp = message_timestamp(value, nested).or_else(|| match nested["type"].as_str() {
-        Some("ToolResult" | "tool.result") => None,
-        Some("ToolCall" | "tool.call") => {
-            call_timestamp(nested).or_else(|| json_timestamp(&nested["time"]["created"]))
+    let timestamp = message_timestamp(value, nested);
+    match (loop_event, nested["type"].as_str()) {
+        (false, Some("ToolCall")) | (true, Some("tool.call")) => {
+            if private_message(value) {
+                return None;
+            }
+            let clock = timestamp
+                .or_else(|| call_timestamp(nested))
+                .or_else(|| json_timestamp(&nested["time"]["created"]));
+            call_message(nested, None, clock)
         }
-        _ => message_timestamp(nested, &nested["payload"]),
-    });
-    let prompt = |content: &Value| {
-        let mut body = MessageParts::default();
-        body.visit(
-            content,
-            ContentKind::Prose("user", AgentSessionAgentId::Kimi),
-        );
-        body.finish("user".into(), value, timestamp)
-    };
-    match record_type.as_str() {
-        "turn.prompt" | "turn.steer" => prompt(&value["input"]),
-        "context.append_loop_event" => parse_kimi_loop_event(value, timestamp),
-        _ => match nested_type.as_str() {
-            "TurnBegin" => prompt(&nested["payload"]["user_input"]),
-            "ContentPart" => value
-                .get("message")
-                .and_then(|message| message.get("payload"))
-                .and_then(kimi_content_part)
-                .and_then(|content| display_message("assistant", content, None, timestamp)),
-            "ToolCall" => call_message(nested, None, timestamp),
-            "ToolResult" => kimi_result(nested, timestamp),
-            _ => normalize_message(value, AgentSessionAgentId::Kimi),
-        },
+        (false, Some("ToolResult")) | (true, Some("tool.result")) => {
+            // 返回有多个候选字段，由 KimiBranch 分支内核实可见性，不能用旁支否决正文。
+            if is_call(value) {
+                return None;
+            }
+            kimi_result(nested, timestamp)
+        }
+        (false, Some("TurnBegin" | "ContentPart")) | (true, Some("content.part")) => {
+            kimi_speech(value, nested, timestamp)
+        }
+        (true, _) => None,
+        _ => normalize_message(value, AgentSessionAgentId::Kimi),
     }
 }
 
-fn parse_kimi_loop_event(
+// 正文、身份与时钟共用同一分支；循环事件的 part 不借用旁边的 payload。
+fn kimi_speech(
     value: &Value,
+    event: &Value,
     timestamp: Option<DateTime<Utc>>,
 ) -> Option<AgentSessionMessage> {
-    let event = value.get("event")?;
-    match string_at(event, &["type"]).as_deref() {
-        Some("content.part") => {
-            let part = event.get("part")?;
-            let content = kimi_content_part(part)?;
-            let timestamp = timestamp.or_else(|| json_timestamp(&part["timestamp"]));
-            display_message("assistant", content, None, timestamp)
-        }
-        Some("tool.call") => call_message(event, None, timestamp),
-        Some("tool.result") => kimi_result(event, timestamp),
-        _ => None,
+    let part = selected_child(event)?;
+    if message_layers(value).any(|layer| private_event(layer) || is_call(layer))
+        || result_marker(value)
+        || result_marker(event)
+    {
+        return None;
     }
+    let clock = timestamp.or_else(|| message_timestamp(event, part));
+    let input = match event["type"].as_str()? {
+        "turn.prompt" | "turn.steer" => part,
+        _ if result_marker(part) || part["type"] == "tool" => return None,
+        "TurnBegin" => part.get("user_input")?,
+        _ if part["type"] == "text" => {
+            return display_message("assistant", string_at(part, &["text"])?, None, clock);
+        }
+        _ => return None,
+    };
+    let mut body = MessageParts::default();
+    body.visit(input, ContentKind::Prose("user", AgentSessionAgentId::Kimi));
+    body.finish("user".into(), value, clock)
 }
 
 fn kimi_result(record: &Value, timestamp: Option<DateTime<Utc>>) -> Option<AgentSessionMessage> {
@@ -2432,13 +2451,6 @@ fn tool_result_message(
         request_title: None,
         clipped,
     })
-}
-
-fn kimi_content_part(value: &Value) -> Option<String> {
-    if private_event(value) || is_call(value) || value["type"] != "text" {
-        return None;
-    }
-    string_at(value, &["text"])
 }
 
 fn display_message(
@@ -3477,7 +3489,11 @@ fn summary_metadata(
                 .clone()
                 .rev()
                 .find_map(titles::metadata)
-                .or_else(|| visible.clone().find_map(titles::legacy_message_title))
+                .or_else(|| {
+                    visible
+                        .clone()
+                        .find_map(|v| titles::legacy_message_title(v, source.agent))
+                })
                 .or_else(|| {
                     if source.agent == AgentSessionAgentId::Codex {
                         values.iter().find_map(titles::codex_request)
