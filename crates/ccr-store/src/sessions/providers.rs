@@ -2544,7 +2544,8 @@ impl Owner {
     fn merge(&mut self, other: Self) {
         if *self == Self::Absent {
             *self = other;
-        } else if other != Self::Absent && *self != other {
+        } else if other != Self::Absent && (*self != other || *self == Self::Single(None)) {
+            // 只有相同的具名结果能共用归属；两个匿名块不能合成一个可补名的结果。
             *self = Self::Mixed;
         }
     }
