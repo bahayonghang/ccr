@@ -1910,28 +1910,29 @@ fn jsonl_has_malformed_lines(path: &Path) -> bool {
 }
 
 fn visible_role(role: &str) -> bool {
-    let role = role.trim();
-    !role.is_empty()
-        && !matches!(
-            role.to_ascii_lowercase().as_str(),
-            "analysis"
-                | "thinking"
-                | "think"
-                | "reasoning"
-                | "context"
-                | "metadata"
-                | "developer"
-                | "credentials"
-                | "auth"
-        )
+    !role.trim().is_empty() && !private_label(role)
+}
+
+fn private_label(label: &str) -> bool {
+    matches!(
+        label.trim().to_ascii_lowercase().as_str(),
+        "analysis"
+            | "thinking"
+            | "think"
+            | "reasoning"
+            | "context"
+            | "metadata"
+            | "developer"
+            | "credentials"
+            | "auth"
+            | "session_meta"
+            | "turn_context"
+            | "redacted_thinking"
+    )
 }
 
 fn private_marker(field: &Value) -> bool {
-    field.as_str().map(str::trim).is_some_and(|kind| {
-        !kind.is_empty()
-            && (matches!(kind, "session_meta" | "turn_context" | "redacted_thinking")
-                || !visible_role(kind))
-    })
+    field.as_str().is_some_and(private_label)
 }
 
 fn private_event(value: &Value) -> bool {

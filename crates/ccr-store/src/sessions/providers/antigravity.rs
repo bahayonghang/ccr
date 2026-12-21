@@ -29,14 +29,21 @@ pub(super) fn projection(columns: &[String]) -> String {
     let tool = field(columns, &["tool_name", "toolName"]);
     let error = field(columns, &["is_error", "isError"]);
     let output = field(columns, &["output"]);
-    format!("{role}, {body}, {time}, {tool}, {error}, {output}")
+    let kind = field(columns, &["type"]);
+    // 旧表可能没有类型列或使用数字编码，只有明确的私有标记才排除该行。
+    format!("{role}, {body}, {time}, {tool}, {error}, {output}, CAST({kind} AS TEXT)")
 }
 
 pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgentSessionMessage>> {
     let role = row
         .get::<_, Option<String>>(0)?
         .unwrap_or_else(|| "unknown".into());
-    if !visible_role(&role) {
+    if !visible_role(&role)
+        || row
+            .get::<_, Option<String>>(6)?
+            .as_deref()
+            .is_some_and(private_label)
+    {
         return Ok(None);
     }
     let timestamp = match row.get_ref(2)? {
@@ -48,7 +55,7 @@ pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<AgentSe
     let tool_name = row
         .get::<_, Option<String>>(3)?
         .filter(|name| !name.trim().is_empty());
-    if matches!(role.as_str(), "tool" | "tool_result" | "toolResult") {
+    if tool_role(&role) {
         let error = match row.get_ref(4)? {
             ValueRef::Integer(1) => Some(true),
             ValueRef::Integer(0) => Some(false),
