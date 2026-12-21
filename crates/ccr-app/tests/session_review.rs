@@ -25,6 +25,8 @@ mod projection_boundaries;
 mod recheck;
 #[path = "session_review/result_identity.rs"]
 mod result_identity;
+#[path = "session_review/result_selection.rs"]
+mod result_selection;
 #[path = "session_review/round_five.rs"]
 mod round_five;
 #[path = "session_review/round_four.rs"]
