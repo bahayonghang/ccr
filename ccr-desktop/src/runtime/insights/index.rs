@@ -27,8 +27,8 @@ pub(crate) struct Snapshot {
     // 即使观察者合并了 Finished → Running，也要重读已经提交的那次结果。
     pub committed: u64,
     pub attempt: u64,
-    // SSH 捕获失败或中断没有新报告。重试期间旧报告仍可读，但不能重新授权。
-    retrying_failed_capture: bool,
+    // 本地索引或 SSH 捕获失败且无新报告时，重试期间旧报告仍可读，但不能重新授权。
+    retrying_failed_index: bool,
     // 新任务启动或失败不丢弃上次已提交的来源读数和失败标记。
     report: Option<Arc<RefreshReport>>,
     // 不延长远程快照生命周期。重连即使主机标识相同，也不得沿用原连接的成功时间。
@@ -39,7 +39,7 @@ impl Snapshot {
     fn commit_report(&mut self, report: Arc<RefreshReport>) {
         // 排队序号不代表事务提交顺序，归档操作也能提交新版本。
         self.committed = (self.committed + 1).max(self.attempt);
-        self.retrying_failed_capture = false;
+        self.retrying_failed_index = false;
         if report.total.errors == 0 {
             self.last_success = Some(Utc::now());
         }
@@ -76,7 +76,7 @@ impl Snapshot {
     pub(crate) fn codex_verified(&self, id: &str) -> bool {
         !self.remote_failed()
             && !self.failed_without_report()
-            && !self.retrying_failed_capture
+            && !self.retrying_failed_index
             && self
                 .report
                 .as_ref()
@@ -117,7 +117,7 @@ impl Default for Owner {
                 last_success: None,
                 committed: 0,
                 attempt: 0,
-                retrying_failed_capture: false,
+                retrying_failed_index: false,
                 report: None,
                 remote: None,
             })
@@ -224,7 +224,7 @@ impl InsightsRequests {
             }
             state.attempt += 1;
             id = state.attempt;
-            state.retrying_failed_capture = !local && state.failed_without_report();
+            state.retrying_failed_index = state.failed_without_report();
             state.status = RefreshStatus::Running(id);
             true
         }) {

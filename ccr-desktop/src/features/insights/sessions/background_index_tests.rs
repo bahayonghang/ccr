@@ -413,6 +413,73 @@ async fn partial_index_only_allows_actions_on_verified_live_siblings(cx: &mut Te
 }
 
 #[gpui_kit::test]
+async fn local_retry_after_index_failure_never_renews_an_old_preview(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (root, owner, services, _, id) = fixture();
+    let (handle, view) = open_view(cx, services, 1280., 800.);
+    view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
+    cached(cx, handle, &view).await;
+    wait_status(cx, handle, &view, "No changes").await;
+    cx.update_window(handle, |_, window, cx| {
+        window.click(SharedString::from(format!("insights-row:{id}")), cx);
+    })
+    .unwrap();
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        window.try_find("session-export").is_some()
+    })
+    .await;
+    let fresh_preview = |cx: &mut TestAppContext| {
+        let preview = view.update(cx, InsightsView::fixture_session_export);
+        view.update(cx, preview);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("session-copy-markdown", cx);
+            assert!(cx.read_from_clipboard().unwrap().text().unwrap() == "fixture markdown");
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
+        })
+        .unwrap();
+    };
+    fresh_preview(cx);
+    let db = rusqlite::Connection::open(root.path().join("archive.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_write BEFORE INSERT ON usage_session_archive BEGIN SELECT RAISE(ABORT, 'fixture'); END").unwrap();
+    add_session(root.path(), "retry");
+    retry(cx, handle);
+    wait_status(cx, handle, &view, "Index failed").await;
+    let read_only = |cx: &mut TestAppContext, status: &str, recovered: bool| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("session-status").label(), Some(status));
+            assert!(window.find("session-markdown-preview").visible());
+            window.click("session-copy-markdown", cx);
+            assert!(
+                cx.read_from_clipboard().unwrap().text().unwrap() == "sentinel",
+                "stale copy during {status}"
+            );
+            window.click("session-save-markdown", cx);
+            assert_eq!(window.try_find("session-export").is_some(), recovered);
+        })
+        .unwrap();
+        assert!(!cx.did_prompt_for_new_path());
+    };
+    read_only(cx, "Index failed", false);
+    db.execute_batch("DROP TRIGGER fail_write").unwrap();
+    // 暂停在新事务提交前，检查重试准入本身不会恢复旧预览的复制或保存权限。
+    let lock = hold_writer(root.path());
+    retry(cx, handle);
+    read_only(cx, "Indexing…", false);
+    drop(lock);
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        window.try_find("session-export").is_some()
+    })
+    .await;
+    read_only(cx, "Index updated", true);
+    fresh_preview(cx);
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn last_complete_index_survives_partial_failure_and_retries(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (root, owner, services, source, cached_id) = fixture();
