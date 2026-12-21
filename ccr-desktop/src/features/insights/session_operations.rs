@@ -280,7 +280,7 @@ impl InsightsView {
             return;
         };
         let writer = self.requests.observe_session_operations();
-        if writer.borrow().busy {
+        if writer.borrow().busy || !writer.writer_unchanged() {
             return;
         }
         let Ok(mut validation) = self

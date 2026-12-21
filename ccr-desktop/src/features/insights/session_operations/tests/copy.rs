@@ -4,6 +4,7 @@ use gpui_kit::{AnyWindowHandle, ClipboardItem};
 use std::fs;
 
 mod save;
+mod writers;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 

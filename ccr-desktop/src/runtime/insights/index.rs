@@ -100,9 +100,18 @@ impl Snapshot {
     }
 }
 
-pub(crate) struct Owner(watch::Sender<Snapshot>, std::sync::Mutex<()>);
+pub(crate) struct Owner(
+    watch::Sender<Snapshot>,
+    std::sync::Mutex<()>,
+    watch::Sender<usize>,
+);
 
 impl Owner {
+    // 同一归档的独立请求只共享在途写任务数及其变化，不发布视图反馈或伪造索引提交。
+    pub(super) fn session_writers(&self) -> &watch::Sender<usize> {
+        &self.2
+    }
+
     pub(super) fn marker_committed(&self) {
         // 仅归档状态改变，不伪造扫描成功时间。
         self.0.send_modify(|state| state.committed += 1);
@@ -130,6 +139,7 @@ impl Default for Owner {
             })
             .0,
             std::sync::Mutex::new(()),
+            watch::channel(0).0,
         )
     }
 }

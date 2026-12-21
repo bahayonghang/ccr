@@ -66,6 +66,7 @@ impl State {
 /// Project retained and late feedback to the initiating view, preserving global exclusion.
 pub struct OperationUpdates {
     updates: watch::Receiver<Arc<State>>,
+    writers: watch::Receiver<usize>,
     scope: Arc<()>,
     services: Services,
 }
@@ -74,6 +75,8 @@ impl OperationUpdates {
     /// A copy check cannot span a writer, even one that has already finished.
     pub(crate) fn writer_unchanged(&self) -> bool {
         matches!(self.updates.has_changed(), Ok(false))
+            && *self.writers.borrow() == 0
+            && matches!(self.writers.has_changed(), Ok(false))
     }
 
     pub fn borrow(&self) -> Arc<State> {
@@ -128,16 +131,17 @@ pub struct Prepared {
 }
 struct Pending {
     owner: Arc<Owner>,
-    done: bool,
+    writers: watch::Sender<usize>,
+    result: Option<Result<Outcome, Failure>>,
 }
 impl Drop for Pending {
     fn drop(&mut self) {
-        if !self.done {
-            self.owner.update(|s| {
-                s.busy = false;
-                s.result = Some(Err(Failure::Interrupted));
-            });
-        }
+        // 未入队或中途退出也要成对归还计数，并在通知本视图空闲前完成。
+        self.writers.send_modify(|count| *count -= 1);
+        self.owner.update(|s| {
+            s.busy = false;
+            s.result = Some(self.result.take().unwrap_or(Err(Failure::Interrupted)));
+        });
     }
 }
 // 导出、交付和本地操作共用元数据准入，确认时仍复核原件版本。
@@ -287,6 +291,10 @@ impl InsightsRequests {
     pub fn observe_session_operations(&self) -> OperationUpdates {
         OperationUpdates {
             updates: self.session_operations.updates.subscribe(),
+            writers: self
+                .index_owner(&self.environment())
+                .session_writers()
+                .subscribe(),
             scope: self.session_feedback_scope.clone(),
             services: self.services.clone(),
         }
@@ -317,6 +325,8 @@ impl InsightsRequests {
             return Err(Failure::LocalOnly);
         }
         let owner = self.session_operations.clone();
+        let environment = self.environment();
+        let writers = self.index_owner(&environment).session_writers().clone();
         {
             let mut state = owner
                 .state
@@ -325,27 +335,26 @@ impl InsightsRequests {
             if state.busy {
                 return Err(Failure::Busy);
             }
+            writers.send_modify(|count| *count += 1);
             *state = State {
-                scope: Some((self.session_feedback_scope.clone(), self.environment())),
+                scope: Some((self.session_feedback_scope.clone(), environment)),
                 busy: true,
                 result: None,
             };
             owner.updates.send_replace(Arc::new(state.clone()));
         }
         let pending = Pending {
-            owner: owner.clone(),
-            done: false,
+            owner,
+            writers,
+            result: None,
         };
         self.services
             .executor
             .job(key, move |_, _| {
                 let mut pending = pending;
                 let result = work();
-                owner.update(|state| {
-                    state.busy = false;
-                    state.result = Some(result.clone());
-                });
-                pending.done = true;
+                pending.result = Some(result.clone());
+                drop(pending);
                 match result {
                     Ok(value) => Completion::Success(value),
                     Err(error) => Completion::Failed(error),
