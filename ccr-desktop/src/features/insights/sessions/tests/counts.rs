@@ -5,6 +5,9 @@ use ccr_db::database::{DbPool, create_pool, migrations::run_all_migrations};
 use ccr_store::sessions::AgentSessionProviderRegistry;
 use std::path::Path;
 
+#[path = "output_boundaries.rs"]
+mod output_boundaries;
+
 fn index(root: &Path) -> DbPool {
     let pool = create_pool(&root.join("archive.db"), None).unwrap();
     run_all_migrations(&pool.get().unwrap(), root).unwrap();

@@ -102,7 +102,12 @@ impl TranscriptMessage {
         } else {
             (message.content.as_str(), message.content.as_str())
         };
-        let line_count = measured.lines().count();
+        // 工具块末尾的空行也在展开文本中；空结果则没有可展开的行。
+        let line_count = if embedded_output || message.role == "tool" {
+            measured.split('\n').count() - usize::from(measured.is_empty())
+        } else {
+            measured.lines().count()
+        };
         let byte_len = measured.len();
         let content = transcript_text::prepare_message(&message.content, &parts);
         let preview = if message.role != "tool"
