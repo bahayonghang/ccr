@@ -2714,7 +2714,15 @@ impl MessageParts {
         // 先核验归属，再区分损坏和合法空内容；坏片段不影响同一消息中的健康片段。
         if !opencode_part_decodable(part) {
             *degraded = true;
-            return;
+            // 老包装内仍可有独立可读的块，由原投影逐块核验，不能因一个坏块丢掉整组。
+            if !part["type"].is_null()
+                || !matches!(
+                    part.get("content"),
+                    Some(Value::Array(_) | Value::Object(_))
+                )
+            {
+                return;
+            }
         }
         // 私密头仍核对每个文件的归属，但不展开正文。调用头只能补充调用名。
         if private_event(header) {
@@ -3126,15 +3134,28 @@ fn opencode_part_decodable(part: &Value) -> bool {
         Some("text" | "input_text" | "output_text") => part["text"].is_string(),
         // 推理、步骤标记等合法类型可以不产生可见消息。
         Some(kind) if !kind.trim().is_empty() => true,
-        // 老格式可以没有类型，但仍须有可辨认的消息字段。
+        // 老格式可省略类型。沿用消息分类，不把任意非空值当成可解码的块。
         _ => {
-            part["text"].is_string()
-                || !part["content"].is_null()
-                || !part["output"].is_null()
+            private_event(part)
+                || matches!(
+                    message_kind(part),
+                    Some(MessageKind::Call | MessageKind::Result)
+                )
                 || explicit_tool_name(part).is_some()
-                || result_marker(part)
-                || private_event(part)
+                || part["text"].is_string()
+                || ["content", "output"]
+                    .into_iter()
+                    .any(|key| part.get(key).is_some_and(opencode_block))
         }
+    }
+}
+
+fn opencode_block(value: &Value) -> bool {
+    match value {
+        Value::String(_) => true,
+        Value::Array(blocks) => blocks.iter().all(opencode_block),
+        Value::Object(_) => opencode_part_decodable(value),
+        _ => false,
     }
 }
 
