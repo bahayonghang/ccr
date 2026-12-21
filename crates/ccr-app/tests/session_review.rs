@@ -44,6 +44,8 @@ mod kimi_turn_chain;
 mod local_metadata;
 #[path = "session_review/message_envelope.rs"]
 mod message_envelope;
+#[path = "session_review/opencode_blocks.rs"]
+mod opencode_blocks;
 #[path = "session_review/opencode_fields.rs"]
 mod opencode_fields;
 #[path = "session_review/opencode_legacy.rs"]
