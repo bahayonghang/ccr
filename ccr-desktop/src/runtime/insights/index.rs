@@ -15,6 +15,12 @@ use std::sync::{Arc, Weak};
 use tokio::sync::watch;
 
 #[derive(Clone)]
+struct RemotePublication {
+    data: Weak<SessionSnapshot>,
+    readings: Arc<[AgentSessionProviderStatus]>,
+}
+
+#[derive(Clone)]
 pub(crate) struct Snapshot {
     pub status: RefreshStatus,
     pub last_success: Option<DateTime<Utc>>,
@@ -26,7 +32,7 @@ pub(crate) struct Snapshot {
     // 新任务启动或失败不丢弃上次已提交的来源读数和失败标记。
     report: Option<Arc<RefreshReport>>,
     // 不延长远程快照生命周期。重连即使主机标识相同，也不得沿用原连接的成功时间。
-    remote: Option<Weak<SessionSnapshot>>,
+    remote: Option<RemotePublication>,
 }
 
 impl Snapshot {
@@ -40,19 +46,16 @@ impl Snapshot {
         self.report = Some(report);
     }
 
-    pub(super) fn remote_readings<'a>(
-        &'a self,
-        snapshot: &'a Arc<SessionSnapshot>,
-    ) -> &'a RefreshReport {
-        if self
-            .remote
-            .as_ref()
-            .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), Arc::as_ptr(snapshot)))
-            && let Some(report) = self.report.as_deref()
+    pub(super) fn remote_readings(
+        &self,
+        snapshot: &Arc<SessionSnapshot>,
+    ) -> Vec<AgentSessionProviderStatus> {
+        if let Some(remote) = &self.remote
+            && std::ptr::eq(remote.data.as_ptr(), Arc::as_ptr(snapshot))
         {
-            return report;
+            return remote.readings.to_vec();
         }
-        &snapshot.report
+        provider_readings(&snapshot.registry, Some(&snapshot.report))
     }
 
     pub(crate) fn remote_failed(&self) -> bool {
@@ -81,8 +84,8 @@ impl Snapshot {
     }
 
     fn stale(&self, environment: &EnvironmentId) -> bool {
-        self.remote.as_ref().is_some_and(|weak| {
-            weak.upgrade().is_none_or(|snapshot| {
+        self.remote.as_ref().is_some_and(|remote| {
+            remote.data.upgrade().is_none_or(|snapshot| {
                 snapshot.io().environment() != environment
                     || snapshot.io().check_authority().is_err()
             })
@@ -130,7 +133,7 @@ struct Run {
 }
 
 impl Run {
-    fn finish(&self, status: RefreshStatus, remote: Option<Weak<SessionSnapshot>>) {
+    fn finish(&self, status: RefreshStatus, remote: Option<RemotePublication>) {
         self.owner.0.send_if_modified(|state| {
             if !matches!(state.status, RefreshStatus::Running(id) if id == self.id) {
                 return false;
@@ -238,8 +241,18 @@ impl InsightsRequests {
                     requests
                         .capture_remote(remote, cancel, true)
                         .map(|(snapshot, failed)| {
-                            let report = failed.unwrap_or_else(|| snapshot.report.clone());
-                            (Arc::new(report), Some(Arc::downgrade(&snapshot)))
+                            let (report, readings) = failed.unwrap_or_else(|| {
+                                let report = &snapshot.report;
+                                (
+                                    report.clone(),
+                                    provider_readings(&snapshot.registry, Some(report)),
+                                )
+                            });
+                            let publication = RemotePublication {
+                                data: Arc::downgrade(&snapshot),
+                                readings: readings.into(),
+                            };
+                            (Arc::new(report), Some(publication))
                         })
                 } else {
                     requests

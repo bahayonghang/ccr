@@ -466,6 +466,65 @@ async fn remote_preview_rechecks_the_rendered_copy_and_pending_save_on_disconnec
 }
 
 #[tokio::test]
+async fn remote_failed_capture_reports_its_own_empty_provider_alongside_retained_rows() {
+    use ccr_store::sessions::ProviderAvailability;
+
+    let f = Fixture::new().await;
+    let requests = InsightsRequests::new(&f.services);
+    f.set(ROLLOUT, r#"{"role":"user","content":"task"}"#);
+    let refresh = |id| done(requests.refresh_archive(f.key(id)).unwrap().unwrap());
+    assert!(matches!(refresh(1).await.as_ref(), Completion::Success(r) if r.total.upserted == 1));
+    let db = f.root.path().join("empty.db");
+    rusqlite::Connection::open(&db).unwrap().execute_batch(
+        "CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);",
+    ).unwrap();
+    f.transport.set_bytes(
+        "activity.fixture.invalid",
+        "/srv/activity/.local/share/opencode/opencode.db",
+        &std::fs::read(db).unwrap(),
+    );
+    f.set(ROLLOUT, "{broken");
+    assert!(
+        matches!(refresh(2).await.as_ref(), Completion::Success(r) if r.total.errors == 1 && r.total.upserted == 0)
+    );
+    let io = f.transport.io_started();
+    let result = done(
+        requests
+            .load_for_view(f.key(3), InsightsQuery::Sessions(Default::default()))
+            .unwrap(),
+    )
+    .await;
+    let Completion::Success(snapshot) = result.as_ref() else {
+        panic!("retained read")
+    };
+    let InsightsSnapshot::Sessions {
+        page,
+        indexed,
+        statuses,
+        ..
+    } = snapshot.as_ref()
+    else {
+        panic!("list")
+    };
+    assert!(*indexed && page.items.len() == 1);
+    assert!(
+        !requests
+            .index_snapshot()
+            .codex_verified(&page.items[0].archive_id)
+    );
+    let status = statuses
+        .iter()
+        .find(|s| s.agent == AgentSessionAgentId::OpenCode)
+        .unwrap();
+    assert_eq!(
+        (status.availability, status.source_count),
+        (ProviderAvailability::NoData, 0)
+    );
+    assert_eq!(f.transport.io_started(), io);
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn remote_recapture_failure_keeps_only_authorized_read_only_history() {
     let f = Fixture::new().await;
     let requests = InsightsRequests::new(&f.services);

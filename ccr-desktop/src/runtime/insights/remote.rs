@@ -5,7 +5,10 @@ use tokio_util::sync::CancellationToken;
 // 捕获报告总是本轮的；全失败时，阅读数据可以来自同一授权下的上次发布。
 type Capture = (
     Arc<sessions::remote::SessionSnapshot>,
-    Option<sessions::refresh::RefreshReport>,
+    Option<(
+        sessions::refresh::RefreshReport,
+        Vec<AgentSessionProviderStatus>,
+    )>,
 );
 
 pub(super) fn indexed(report: &sessions::refresh::RefreshReport) -> bool {
@@ -154,7 +157,9 @@ impl InsightsRequests {
                 && previous.io().environment() == snapshot.io().environment()
                 && previous.io().check_authority().is_ok()
             {
-                return Ok((previous, Some(snapshot.report)));
+                // 失败快照销毁前固定同轮的根目录读数，不从保留的旧数据推断安装状态。
+                let readings = index::provider_readings(&snapshot.registry, Some(&snapshot.report));
+                return Ok((previous, Some((snapshot.report, readings))));
             }
         }
         let snapshot = Arc::new(snapshot);
@@ -335,10 +340,9 @@ impl InsightsRequests {
                     sessions::list_sessions_with_opened(&snapshot.pool, request, opened.as_deref())
                         .map_err(InsightsError::Session)?;
                 let state = self.index_snapshot();
-                let report = state.remote_readings(snapshot);
                 Ok(InsightsSnapshot::Sessions {
                     page,
-                    statuses: index::provider_readings(&snapshot.registry, Some(report)),
+                    statuses: state.remote_readings(snapshot),
                     archive_present: true,
                     // 可读性取自准入时的数据快照；失败报告不抹去旧行，也不能证明空库已索引。
                     indexed: indexed(&snapshot.report),
