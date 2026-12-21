@@ -3,6 +3,8 @@ use crate::runtime::insights::session_operations::tests::fixture;
 use gpui_kit::{AnyWindowHandle, ClipboardItem};
 use std::fs;
 
+mod save;
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) {
@@ -225,18 +227,17 @@ async fn copy_across_save_conflict(cx: &mut TestAppContext, change_before_copy: 
     assert!(!target.exists());
     InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
     assert!(view.read_with(cx, |v, _| !matches!(v.session_ops.copy, CopyState::Copied)));
-    if change_before_copy {
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.find("session-markdown-preview").visible());
-            assert!(window.try_find("session-markdown-readonly").is_some());
-            window.click("session-save-markdown", cx);
-        })
-        .unwrap();
-        assert!(!cx.did_prompt_for_new_path());
-    } else {
-        expect_read_only(cx, handle, &view).await;
-    }
+    // 先检查只读提示，再次点击复制不能成为本次撤权的原因。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("session-markdown-preview").visible());
+        assert!(window.try_find("session-markdown-readonly").is_some());
+        window.click("session-save-markdown", cx);
+    })
+    .unwrap();
+    assert!(!cx.did_prompt_for_new_path());
+    fs::write(&source, bytes).unwrap();
+    expect_read_only(cx, handle, &view).await;
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap();
     owner.shutdown();

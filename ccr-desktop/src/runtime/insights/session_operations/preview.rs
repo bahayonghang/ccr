@@ -1,7 +1,7 @@
 use super::*;
 use ccr_app::runtime::EnvironmentId;
 use sessions::remote::SessionSnapshot;
-use std::sync::Weak;
+use std::sync::{OnceLock, Weak};
 
 /// A view-owned Markdown projection bound to the source reviewed by the user.
 #[cfg_attr(test, derive(Clone))]
@@ -9,6 +9,8 @@ pub struct Preview {
     pub(crate) markdown: CodexSessionExport,
     binding: Binding,
     local_version: Option<String>,
+    // 只撤销这一次导出的交付资格；不依赖写任务终态是否已被观察或合并。
+    revoked: OnceLock<()>,
 }
 
 impl std::ops::Deref for Preview {
@@ -16,6 +18,20 @@ impl std::ops::Deref for Preview {
 
     fn deref(&self) -> &Self::Target {
         &self.markdown
+    }
+}
+
+// 环境切换或快照争锁只拒绝本次交付，并不证明已核对的原件失效。
+enum ReadFailure {
+    Binding(Failure),
+    Source(Failure),
+}
+
+impl From<ReadFailure> for Failure {
+    fn from(error: ReadFailure) -> Self {
+        match error {
+            ReadFailure::Binding(error) | ReadFailure::Source(error) => error,
+        }
     }
 }
 
@@ -85,24 +101,26 @@ impl Binding {
     fn read(
         &self,
         requests: &InsightsRequests,
-    ) -> Result<(CodexSessionExport, Option<String>), Failure> {
-        let result = if let Some(snapshot) = self.verify(requests)? {
-            (
-                requests.remote_export_markdown(&snapshot, &self.archive_id)?,
-                None,
-            )
+    ) -> Result<(CodexSessionExport, Option<String>), ReadFailure> {
+        let result = if let Some(snapshot) = self.verify(requests).map_err(ReadFailure::Binding)? {
+            let markdown = requests
+                .remote_export_markdown(&snapshot, &self.archive_id)
+                .map_err(ReadFailure::Source)?;
+            (markdown, None)
         } else {
-            let (markdown, version) = requests.local_export_markdown(&self.archive_id)?;
+            let (markdown, version) = requests
+                .local_export_markdown(&self.archive_id)
+                .map_err(ReadFailure::Source)?;
             (markdown, Some(version))
         };
-        self.verify(requests)?;
+        self.verify(requests).map_err(ReadFailure::Binding)?;
         Ok(result)
     }
 }
 
 impl Preview {
     pub(crate) fn current(&self, requests: &InsightsRequests) -> bool {
-        self.binding.verify(requests).is_ok()
+        self.revoked.get().is_none() && self.binding.verify(requests).is_ok()
     }
 
     pub(super) fn environment(&self) -> &EnvironmentId {
@@ -120,7 +138,20 @@ impl Preview {
         self.binding.verify(requests).map(|_| ())
     }
 
-    pub(super) fn revalidate(&self, requests: &InsightsRequests) -> Result<(), Failure> {
+    pub(super) fn revalidate_save(&self, requests: &InsightsRequests) -> Result<(), Failure> {
+        // 仅记录来源复核失败；目标已存在等交付错误也可能返回 Conflict。
+        self.revalidate(requests).map_err(|error| {
+            if matches!(error, ReadFailure::Source(_)) {
+                let _ = self.revoked.set(());
+            }
+            error.into()
+        })
+    }
+
+    fn revalidate(&self, requests: &InsightsRequests) -> Result<(), ReadFailure> {
+        if self.revoked.get().is_some() {
+            return Err(ReadFailure::Source(Failure::Conflict));
+        }
         let (expected, version) = self.binding.read(requests)?;
         if version != self.local_version
             || expected.session_id != self.session_id
@@ -129,7 +160,7 @@ impl Preview {
             || expected.truncated != self.truncated
             || expected.max_messages != self.max_messages
         {
-            return Err(Failure::Conflict);
+            return Err(ReadFailure::Source(Failure::Conflict));
         }
         Ok(())
     }
@@ -157,6 +188,7 @@ impl InsightsRequests {
                 markdown,
                 binding,
                 local_version,
+                revoked: OnceLock::new(),
             }))
         })
     }
@@ -171,7 +203,7 @@ impl InsightsRequests {
         let preview = Arc::downgrade(preview);
         self.services.executor.read(key, move |_, _| {
             let preview = preview.upgrade().ok_or(Failure::Interrupted)?;
-            preview.revalidate(&requests)
+            preview.revalidate(&requests).map_err(Into::into)
         })
     }
 
@@ -182,6 +214,7 @@ impl InsightsRequests {
             markdown,
             binding: Binding::capture(self, self.environment(), id).unwrap(),
             local_version: None,
+            revoked: OnceLock::new(),
         })
     }
 }

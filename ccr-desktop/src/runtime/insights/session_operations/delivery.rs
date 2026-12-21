@@ -245,7 +245,7 @@ impl InsightsRequests {
         }
         // 仅阻塞任务取写锁；不持有快照锁或观察者借用跨越文件操作。
         let _writer = self.index_owner(export.environment()).writer();
-        export.revalidate(self)?;
+        export.revalidate_save(self)?;
         self.with_session_locks(|| {
             reject_destination_links(destination)?;
             export.check_delivery(self, archive_id)?;
