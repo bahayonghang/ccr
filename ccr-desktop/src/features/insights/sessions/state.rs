@@ -608,11 +608,15 @@ impl InsightsView {
         let view = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = view.update(cx, |this, cx| {
-                if this.detail.generation != guard {
+                if this.detail.generation != guard
+                    || window.viewport_size().width >= px(crate::theme::SPLIT_WIDTH)
+                    || this.session_ops_trash_open()
+                {
                     return;
                 }
-                window.focus(&this.session_pane_focus, cx);
-                window.focus_next(cx);
+                // 原生帧循环中 next_frame 回调早于 draw 执行，直接聚焦返回按钮的专用句柄，
+                // 避免在旧帧 tab_stops 中查不到新挂载的 pane 而回卷到侧栏首控件。
+                window.focus(&this.session_back_focus, cx);
             });
         });
     }

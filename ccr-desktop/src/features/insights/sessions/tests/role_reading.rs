@@ -278,3 +278,232 @@ async fn heavy_transcript_separates_new_prompts_without_breaking_the_timeline(
     .unwrap();
     owner.shutdown();
 }
+
+/// 按原生事件路径仅派发 `KeyDown(enter)`（`KeyUp` 在下一帧绘制后才到达），复现 `gpui-pre`
+/// 真实帧序：`pending_next_frame_callbacks` 先于 `window.draw` 执行。
+fn dispatch_enter_key_down(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    let keystroke = gpui_kit::Keystroke::parse("enter").unwrap();
+    window.dispatch_event(
+        gpui_kit::PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        }),
+        cx,
+    );
+}
+
+fn dispatch_enter_key_up(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    let keystroke = gpui_kit::Keystroke::parse("enter").unwrap();
+    window.dispatch_event(
+        gpui_kit::PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke }),
+        cx,
+    );
+}
+
+/// 按原生事件路径点击目标中心点且不插入 `render_frame`，保持 `rendered_frame.tab_stops`
+/// 停留在点击前的旧帧，直到显式调用 `simulate_next_frame` 与 `render_frame`。
+fn dispatch_click_without_draw(
+    window: &mut gpui_kit::Window,
+    id: impl Into<gpui_kit::ElementId>,
+    cx: &mut gpui_kit::App,
+) {
+    let target = window.find(id);
+    assert!(target.visible());
+    let position = target.bounds().center();
+    let modifiers = window.modifiers();
+    window.dispatch_event(
+        gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+            button: gpui_kit::MouseButton::Left,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+            button: gpui_kit::MouseButton::Left,
+            position,
+            modifiers,
+            click_count: 1,
+        }),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+async fn narrow_drill_in_focuses_back_button_before_next_draw_in_shell(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, info) = heavy_fixture::build_scenario(0, true);
+    let mixed_id = info.mixed_archive_id.as_deref().unwrap().to_string();
+    let (handle, view) = open_shell_and_select_session(
+        cx,
+        services,
+        Default::default(),
+        960.,
+        640.,
+        Some(&mixed_id),
+    )
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        // 先返回列表，确保上一帧 tab_stops 中未挂载 session-pane。
+        window.click("insights-back", cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("session-pane").is_none());
+        assert_eq!(window.find("session-listbox").focused(), Some(true));
+        assert_eq!(view.read(cx).selected.as_deref(), Some(mixed_id.as_str()));
+
+        // 键盘 up + enter 钻入：按原生 GPUI 帧序先派发 next_frame 回调再绘制。
+        window.press("up", cx);
+        dispatch_enter_key_down(window, cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        dispatch_enter_key_up(window, cx);
+        assert!(window.try_find("session-list").is_none());
+        assert_eq!(
+            window.find("nav-dashboard").focused(),
+            Some(false),
+            "keyboard drill-in must not wrap focus to sidebar Overview"
+        );
+        assert_eq!(
+            window.find("insights-back").focused(),
+            Some(true),
+            "keyboard drill-in must focus Back to list"
+        );
+
+        // 再次返回列表卸载 session-pane，验证鼠标点击行在同样原生帧序下聚焦返回按钮。
+        window.click("insights-back", cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("session-pane").is_none());
+
+        dispatch_click_without_draw(
+            window,
+            gpui_kit::SharedString::from(format!("insights-row:{mixed_id}")),
+            cx,
+        );
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("session-list").is_none());
+        assert_eq!(
+            window.find("nav-dashboard").focused(),
+            Some(false),
+            "pointer drill-in must not wrap focus to sidebar Overview"
+        );
+        assert_eq!(
+            window.find("insights-back").focused(),
+            Some(true),
+            "pointer drill-in must focus Back to list"
+        );
+
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn narrow_drill_in_deferred_focus_guards_wide_reset_and_trash(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, owner, services, info) = heavy_fixture::build_scenario(0, true);
+    let mixed_id = info.mixed_archive_id.as_deref().unwrap().to_string();
+    let (handle, view) = open_shell_and_select_session(
+        cx,
+        services,
+        Default::default(),
+        960.,
+        640.,
+        Some(&mixed_id),
+    )
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        window.click("insights-back", cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("session-pane").is_none());
+        assert_eq!(window.find("session-listbox").focused(), Some(true));
+
+        // 守卫 1：延迟回调执行前已重置详情，不抢走列表焦点。
+        dispatch_enter_key_down(window, cx);
+        view.update(cx, |this, cx| {
+            this.reset_session_detail();
+            cx.notify();
+        });
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        dispatch_enter_key_up(window, cx);
+        assert!(window.try_find("session-pane").is_none());
+        assert_eq!(
+            window.find("session-listbox").focused(),
+            Some(true),
+            "resetting detail before next_frame must preserve listbox focus"
+        );
+        assert_eq!(window.find("nav-dashboard").focused(), Some(false));
+
+        // 守卫 2：延迟回调执行前已打开废纸篓（详情代次不变且仍为窄窗），不抢走当前焦点。
+        dispatch_enter_key_down(window, cx);
+        window.click("session-open-trash", cx);
+        window.click("nav-agent-sessions", cx);
+        assert_eq!(window.find("nav-agent-sessions").focused(), Some(true));
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        dispatch_enter_key_up(window, cx);
+        assert!(window.find("session-trash-panel").visible());
+        assert!(window.try_find("insights-back").is_none());
+        assert_eq!(
+            window.find("nav-agent-sessions").focused(),
+            Some(true),
+            "opening CCR trash before next_frame must not steal focus"
+        );
+        assert_eq!(window.find("nav-dashboard").focused(), Some(false));
+
+        // 关闭废纸篓并返回列表，准备验证切回宽窗守卫。
+        window.click("session-trash-close", cx);
+        window.render_frame(cx);
+        window.click("insights-back", cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("session-pane").is_none());
+        assert_eq!(window.find("session-listbox").focused(), Some(true));
+
+        // 守卫 3：窄窗触发 drill-in，但在延迟回调执行前已切回宽窗（>= SPLIT_WIDTH），不抢走列表焦点。
+        dispatch_enter_key_down(window, cx);
+    })
+    .unwrap();
+
+    cx.simulate_window_resize(handle, gpui_kit::size(px(1280.), px(800.)));
+
+    cx.update_window(handle, |_, window, cx| {
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        dispatch_enter_key_up(window, cx);
+        assert!(window.find("session-list").visible());
+        assert!(window.find("session-pane").visible());
+        assert!(window.try_find("insights-back").is_none());
+        assert_eq!(
+            window.find("session-listbox").focused(),
+            Some(true),
+            "resizing to wide split before next_frame must not steal listbox focus"
+        );
+        assert_eq!(window.find("nav-dashboard").focused(), Some(false));
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
