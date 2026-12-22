@@ -697,3 +697,87 @@ fn null_type_legacy_and_partial_recovery_preserve_fidelity() {
     );
     check("assistant", json!({"type": "step-start"}), true, None);
 }
+
+#[test]
+fn tool_message_output_fields_preserve_plain_text_ownership_in_both_stores() {
+    let named_header = r#"{"id":"m","role":"tool","toolName":"read","time":{"created":20}}"#;
+    let anon_header = r#"{"id":"m","role":"tool","time":{"created":20}}"#;
+
+    let run_case = |header: &str,
+                    part: serde_json::Value,
+                    expected_body: &str,
+                    expected_name: Option<&str>,
+                    expected_error: Option<bool>| {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pool, registry) = isolated(tmp.path());
+        let raw = part.to_string();
+        let db = round_three::both_opencode(tmp.path(), "tool", &raw);
+        let storage = tmp.path().join(".local/share/opencode/storage");
+        write(&storage, "message/s/m.json", header);
+        db.execute(
+            "UPDATE message SET data=?1, time_created=20 WHERE id='m'",
+            [header],
+        )
+        .unwrap();
+
+        let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+        assert_eq!((report.total.errors, report.total.upserted), (0, 2));
+        let rows = list_sessions(&pool, Default::default()).unwrap().items;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.source_fidelity, "full", "{}", row.source_variant);
+            assert_eq!(row.indexed_counts(), Some((1, 1)), "{}", row.source_variant);
+            assert_eq!(row.updated_at.timestamp(), 20, "{}", row.source_variant);
+            let detail =
+                get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+            assert_eq!(detail.total_messages, Some(1));
+            assert_eq!(detail.page_tool_messages, 1);
+            let msg = &detail.page.messages[0];
+            assert_eq!(msg.role, "tool");
+            assert_eq!(msg.content, expected_body);
+            assert_eq!(
+                msg.tool_name.as_deref(),
+                expected_name,
+                "header={header} part={part} variant={}",
+                row.source_variant
+            );
+            assert_eq!(msg.tool_error, expected_error);
+            assert_eq!(msg.timestamp.unwrap().timestamp(), 20);
+        }
+    };
+
+    // 1. 同数组混合普通文本与独立 tool_result（content 与 output 两条字段路径，具名与匿名头）。
+    let mixed =
+        json!(["first", {"type":"tool_result","name":"inner","text":"second","isError":true}]);
+    for header in [named_header, anon_header] {
+        for part in [json!({"content": mixed}), json!({"output": mixed})] {
+            run_case(header, part, "first\nsecond", None, Some(true));
+        }
+    }
+
+    // 2. 普通文本块自带显式 toolName/tool：与具名头冲突时退回 None，匿名头下保留自身名称。
+    for part in [
+        json!({"content":[{"type":"text","toolName":"write","text":"fragment"}]}),
+        json!({"output":[{"type":"text","toolName":"write","text":"fragment"}]}),
+        json!({"content":{"type":"text","toolName":"write","text":"fragment"}}),
+        json!({"output":{"type":"text","tool":"write","text":"fragment"}}),
+    ] {
+        run_case(named_header, part, "fragment", None, None);
+    }
+    for part in [
+        json!({"content":[{"type":"text","toolName":"inspect","text":"named"}]}),
+        json!({"output":[{"type":"text","toolName":"inspect","text":"named"}]}),
+        json!({"content":{"type":"text","tool":"inspect","text":"named"}}),
+        json!({"output":{"type":"text","toolName":"inspect","text":"named"}}),
+    ] {
+        run_case(anon_header, part, "named", Some("inspect"), None);
+    }
+
+    // 3. 弃选字段与被正文胜出的空字段不污染已选正文的普通文本归属。
+    for part in [
+        json!({"output":"kept","content":{"type":"text","toolName":"write","text":"discarded"}}),
+        json!({"output":{"type":"text","toolName":"write","text":""},"content":"kept"}),
+    ] {
+        run_case(named_header, part, "kept", Some("read"), None);
+    }
+}

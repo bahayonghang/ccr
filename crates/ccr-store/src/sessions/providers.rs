@@ -2450,7 +2450,9 @@ impl KimiBranch {
         if envelope {
             selected.read_envelope(layer, wrappers, ancestor);
         } else {
-            let evidence = selected.body.visit_outputs([layer]);
+            let evidence = selected
+                .body
+                .visit_outputs([layer], ContentKind::Output(None));
             // 空数组可穿过透明包装，空串必须直接给出；两者都不能替独立结果补名。
             if !selected.body.result.present()
                 && evidence.text != OutputText::Body
@@ -2584,7 +2586,7 @@ enum ContentKind<'a> {
     Prose(&'a str, AgentSessionAgentId),
     ResultsOnly,
     ToolMessage(&'a Value),
-    Output,
+    Output(Option<&'a Value>),
 }
 
 impl ContentKind<'_> {
@@ -2596,7 +2598,14 @@ impl ContentKind<'_> {
     }
 
     fn accepts_output(self) -> bool {
-        matches!(self, Self::Output | Self::ToolMessage(_))
+        matches!(self, Self::Output(_) | Self::ToolMessage(_))
+    }
+
+    fn output_kind(self) -> Self {
+        match self {
+            Self::ToolMessage(header) | Self::Output(Some(header)) => Self::Output(Some(header)),
+            _ => Self::Output(None),
+        }
     }
 
     fn accepts_call(self) -> bool {
@@ -2863,23 +2872,11 @@ impl MessageParts {
             && matches!(type_field(part), TypeField::Untyped)
             && (part.get("output").is_some() || part.get("content").is_some())
         {
-            let mut siblings = matches!(kind, ContentKind::ToolMessage(_))
-                .then(|| std::mem::take(&mut self.result));
-            let evidence = self.visit_output_fields(part);
+            let evidence = self.visit_output_fields(part, kind.output_kind());
             self.evidence.empty_array |= evidence.empty_array;
             if evidence.text == OutputText::Empty {
-                self.append_text(&Value::Null, "", kind);
-            } else if evidence.text == OutputText::Body
-                && let ContentKind::ToolMessage(header) = kind
-                && !self.result.present()
-            {
-                self.result
-                    .owner
-                    .merge(Owner::Single(tool_block_name(header)));
-            }
-            if let Some(mut siblings) = siblings.take() {
-                siblings.merge(std::mem::take(&mut self.result));
-                self.result = siblings;
+                // 叶子的归属已在 visit_output_fields 中按实际文本块记录；此处只补回空行分隔符。
+                self.append_text(&Value::Null, "", ContentKind::Output(None));
             }
         } else if let Some(text) = text_part(part) {
             self.append_text(part, text, kind);
@@ -2913,6 +2910,15 @@ impl MessageParts {
         append_bounded_text(&mut self.text, text, &mut self.clipped);
     }
 
+    fn record_tool_text_owner(&mut self, part: &Value, header: &Value) {
+        // 普通片段与工具头是同一返回；在合并前补名，不给独立结果或调用补名。
+        let owner = match (explicit_tool_name(part), tool_block_name(header)) {
+            (Some(part), Some(head)) if part != head => Owner::Mixed,
+            (part, head) => Owner::Single(part.or(head)),
+        };
+        self.result.owner.merge(owner);
+    }
+
     fn append_text(&mut self, part: &Value, text: &str, kind: ContentKind) {
         match kind {
             ContentKind::Prose(role, _) => {
@@ -2922,14 +2928,14 @@ impl MessageParts {
                 return self.append_prose(role, text);
             }
             ContentKind::ToolMessage(header) => {
-                // 普通片段与工具头是同一返回；在合并前补名，不给独立结果或调用补名。
-                let owner = match (explicit_tool_name(part), tool_block_name(header)) {
-                    (Some(part), Some(head)) if part != head => Owner::Mixed,
-                    (part, head) => Owner::Single(part.or(head)),
-                };
-                self.result.owner.merge(owner);
+                self.record_tool_text_owner(part, header);
             }
-            ContentKind::Output => {
+            ContentKind::Output(header) => {
+                if let Some(header) = header
+                    && self.output_mode == OutputMode::Retain
+                {
+                    self.record_tool_text_owner(part, header);
+                }
                 self.evidence.text = if text.is_empty() && self.evidence.text == OutputText::Missing
                 {
                     OutputText::Empty
@@ -2954,7 +2960,8 @@ impl MessageParts {
             match message_kind(state) {
                 Some(MessageKind::Wrapper | MessageKind::Result) => {
                     let error = error_flag(state);
-                    let evidence = self.visit_outputs([&state["output"]]);
+                    let evidence =
+                        self.visit_outputs([&state["output"]], ContentKind::Output(None));
                     (evidence.proves_result(error), error)
                 }
                 Some(MessageKind::Speaker(_)) => {
@@ -3019,21 +3026,25 @@ impl MessageParts {
     // 只判断当前层提供的证据，不借用同条消息中其他结果的正文、名称或错误。
     // 显式结果块有独立身份；仅有工具角色时，全被过滤的数组不等于空数组。
     fn visit_result_fields(&mut self, result: &Value) -> bool {
-        let evidence = self.visit_output_fields(result);
+        let evidence = self.visit_output_fields(result, ContentKind::Output(None));
         result["type"] == "tool_result" || evidence.proves_result(error_flag(result))
     }
 
-    fn visit_output_fields(&mut self, result: &Value) -> OutputEvidence {
+    fn visit_output_fields(&mut self, result: &Value, kind: ContentKind) -> OutputEvidence {
         let fields = [
             result.get("output"),
             result.get("content"),
             result.get("text").filter(|text| text.is_string()),
             (result.is_array() || result.is_string()).then_some(result),
         ];
-        self.visit_outputs(fields.into_iter().flatten())
+        self.visit_outputs(fields.into_iter().flatten(), kind)
     }
 
-    fn visit_outputs<'a>(&mut self, fields: impl IntoIterator<Item = &'a Value>) -> OutputEvidence {
+    fn visit_outputs<'a>(
+        &mut self,
+        fields: impl IntoIterator<Item = &'a Value>,
+        kind: ContentKind,
+    ) -> OutputEvidence {
         // 正文只选首个非空字段；其余字段中显式结果的布尔错误仍有效。
         let before = self.output.len();
         let was_clipped = self.clipped;
@@ -3045,12 +3056,12 @@ impl MessageParts {
             if evidence.text == OutputText::Body {
                 // 弃选字段完整核实本支归属，但不复制正文，也不消耗已选字段的截断预算。
                 let mode = std::mem::replace(&mut self.output_mode, OutputMode::ErrorOnly);
-                self.visit(value, ContentKind::Output);
+                self.visit(value, ContentKind::Output(None));
                 self.output_mode = mode;
                 self.evidence = OutputEvidence::default();
                 self.result.discard_output();
             } else {
-                self.visit(value, ContentKind::Output);
+                self.visit(value, kind);
                 let field = std::mem::take(&mut self.evidence);
                 evidence.empty_array |= field.empty_array;
                 evidence.text = evidence.text.max(field.text);
