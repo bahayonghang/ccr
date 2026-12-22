@@ -227,3 +227,106 @@ fn neutral_message_empty_arrays_prove_opencode_returns_and_activity() {
         }
     }
 }
+
+#[test]
+fn damaged_text_in_call_and_named_result_blocks_degrades_fidelity() {
+    // 2A: 带调用角色的文本块缺字符串 text 必须降级并跳过，不能因 !is_call 免检。
+    for part in [
+        json!({"type":"text","role":"tool_call","text":null}),
+        json!({"type":"text","role":"tool_call","name":"run","text":null}),
+        json!({"type":"input_text","role":"function_call","text":123}),
+        json!({"type":"output_text","role":"tool_use","text":false}),
+        json!({"type":"text","role":"tool_call","text":null,"content":{"type":"tool_result","text":"excluded"}}),
+    ] {
+        check("assistant", part, false, None);
+    }
+    check(
+        "tool_call",
+        json!({"type":"text","role":"tool_call","name":"run","text":null}),
+        false,
+        Some(("tool", "", None, None)),
+    );
+    // 正向与隔离对照：有效字符串 text 的调用块不暴露正文，具名调用与私密块不受影响。
+    check(
+        "assistant",
+        json!({"type":"text","role":"tool_call","name":"run","text":"arguments","arguments":{"text":null}}),
+        true,
+        Some(("assistant", "", Some("run"), None)),
+    );
+    check(
+        "assistant",
+        json!({"type":"text","role":"tool_call","text":"arguments"}),
+        true,
+        None,
+    );
+    check(
+        "assistant",
+        json!({"type":"tool_call","name":"run","arguments":{"text":null},"text":null}),
+        true,
+        Some(("assistant", "", Some("run"), None)),
+    );
+    check(
+        "assistant",
+        json!({"type":"text","role":"reasoning","text":null}),
+        true,
+        None,
+    );
+
+    // 2B: 具名结果块（如 {type:'message',role:'tool'} / {type:'tool_result'}）同样消费 text，坏 text 必须降级。
+    for part in [
+        json!({"type":"message","role":"tool","text":123}),
+        json!({"type":"message","role":"tool","text":null}),
+        json!({"type":"message","role":"tool","text":{"text":"excluded"}}),
+    ] {
+        check("assistant", part, false, None);
+    }
+    check(
+        "assistant",
+        json!({"type":"message","role":"tool","output":"kept","text":123}),
+        false,
+        Some(("tool", "kept", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"type":"message","role":"tool","content":[],"text":123}),
+        false,
+        Some(("tool", "", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"type":"tool_result","text":123}),
+        false,
+        Some(("tool", "", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"type":"tool_result","content":"kept","text":123}),
+        false,
+        Some(("tool", "kept", None, None)),
+    );
+    // 正向对照：合法字符串 text、省略 text 及 type:tool（仅消费 state.output）保持完整。
+    check(
+        "assistant",
+        json!({"type":"message","role":"tool","text":"kept"}),
+        true,
+        Some(("tool", "kept", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"type":"tool_result","text":"kept"}),
+        true,
+        Some(("tool", "kept", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"type":"tool_result","is_error":true}),
+        true,
+        Some(("tool", "", None, Some(true))),
+    );
+    check(
+        "assistant",
+        json!({"type":"tool","role":"tool","text":123,"state":{"output":"kept"}}),
+        true,
+        Some(("tool", "kept", None, None)),
+    );
+}

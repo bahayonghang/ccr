@@ -3174,7 +3174,7 @@ fn check_opencode_block(part: &mut Value, degraded: &mut bool) {
     if private_event(part) {
         return;
     }
-    if text_block(part) && !is_call(part) && !part["text"].is_string() {
+    if text_block(part) && !part["text"].is_string() {
         // 损坏的文本块整体跳过，不能改读其 content。
         *degraded = true;
         *part = Value::Null;
@@ -3192,6 +3192,7 @@ fn check_opencode_fields(part: &mut Value, degraded: &mut bool) {
             let tool = matches!(class, Some(MessageKind::Result | MessageKind::Call));
             check_opencode_legacy(part, tool, degraded);
         }
+        check_opencode_text(part, degraded);
         for key in ["content", "output"] {
             if let Some(field) = part.get_mut(key) {
                 check_opencode_block(field, degraded);
@@ -3214,12 +3215,11 @@ fn check_opencode_fields(part: &mut Value, degraded: &mut bool) {
 }
 
 // 旧格式的身份和字段完整度分开核实，调用名不能替损坏的字段背书。
-fn check_opencode_legacy(part: &mut Value, tool: bool, degraded: &mut bool) {
+fn check_opencode_legacy(part: &Value, tool: bool, degraded: &mut bool) {
     let supplied = ["text", "content", "output"]
         .iter()
         .any(|key| part.get(key).is_some());
     *degraded |= !tool && !supplied && explicit_tool_name(part).is_none();
-    check_opencode_text(part, degraded);
 }
 
 // 具名工具只认状态里的输出；调用、步骤和私有状态不授权展开其他字段。
