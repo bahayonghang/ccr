@@ -3,6 +3,7 @@ use crate::runtime::insights::session_operations::tests::fixture;
 use gpui_kit::{AnyWindowHandle, ClipboardItem};
 use std::fs;
 
+mod admission;
 mod save;
 mod writers;
 
