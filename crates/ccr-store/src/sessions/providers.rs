@@ -8,6 +8,7 @@ mod antigravity;
 mod codex;
 #[cfg(test)]
 mod jsonl_read_tests;
+mod opencode;
 mod owned;
 mod trajectory;
 use std::fs::{self, File};
@@ -1056,7 +1057,7 @@ impl AgentSessionProviderRegistry {
             return Ok(page.into_dto());
         }
         let mut page = match source.agent {
-            AgentSessionAgentId::OpenCode => read_opencode_message_page(source, before, requested)?,
+            AgentSessionAgentId::OpenCode => opencode::read_page(source, before, requested)?,
             AgentSessionAgentId::Antigravity => {
                 read_antigravity_message_page(source, before, requested, None)?
             }
@@ -1096,7 +1097,7 @@ impl AgentSessionProviderRegistry {
         let mut records = Vec::new();
         let messages = match source.agent {
             AgentSessionAgentId::OpenCode => {
-                let page = read_opencode_message_page(source, None, usize::MAX)?;
+                let page = opencode::read_page(source, None, usize::MAX)?;
                 overflow.degraded = page.degraded;
                 page.messages
             }
@@ -2765,39 +2766,6 @@ struct MessageParts {
 }
 
 impl MessageParts {
-    fn append_opencode_part(&mut self, header: &Value, mut part: Value, degraded: &mut bool) {
-        if !part.is_object() {
-            *degraded = true;
-            return;
-        }
-        // 私密头仍核对每个文件的归属，但不展开正文。
-        if private_event(header) {
-            return;
-        }
-        check_opencode_block(&mut part, degraded);
-        // 调用头下所有片段都要核验，但只有调用片段能补名。
-        if is_call(header) {
-            if self.call_name.is_none() && is_call(&part) && !private_event(&part) {
-                self.call_name = call_name(&part);
-            }
-            return;
-        }
-        let kind = if header["role"].as_str().is_some_and(tool_role) {
-            ContentKind::ToolMessage(header)
-        } else {
-            ContentKind::Prose(
-                explicit_role(header).unwrap_or("unknown"),
-                AgentSessionAgentId::OpenCode,
-            )
-        };
-        self.opencode_parts = true;
-        self.visit(&part, kind);
-        // 头部缺失或不可读时仍保留独立核验的正文，但不能由片段自行确认作者。
-        if explicit_role(header).is_none() {
-            self.user_prose = titles::UserProse::Empty;
-        }
-    }
-
     fn has_speech_or_result(&self) -> bool {
         self.result.present() || !matches!(self.speakers, Speakers::None)
     }
@@ -3201,249 +3169,6 @@ impl MessageParts {
             clipped: self.clipped,
         })
     }
-}
-
-// 两种存储核对归属后，在已解码的片段上单独核验一次。每个子字段只走一条分支，
-// 不依赖正文的选取、裁剪或调用名是否已知，也不把坏块改成能证明返回的空数组。
-fn check_opencode_block(part: &mut Value, degraded: &mut bool) {
-    match part {
-        Value::String(_) => return,
-        Value::Array(items) => {
-            for item in items {
-                check_opencode_block(item, degraded);
-            }
-            return;
-        }
-        Value::Object(_) => {}
-        _ => {
-            *degraded = true;
-            return;
-        }
-    }
-    if private_event(part) {
-        return;
-    }
-    if text_block(part) && !part["text"].is_string() {
-        // 损坏的文本块整体跳过，不能改读其 content。
-        *degraded = true;
-        *part = Value::Null;
-        return;
-    }
-    check_opencode_fields(part, degraded);
-}
-
-// 只按块自身的格式核验字段，不用外层是否允许展示正文来判断完整度。
-fn check_opencode_fields(part: &mut Value, degraded: &mut bool) {
-    let kind = type_field(part);
-    if matches!(kind, TypeField::Invalid) {
-        *degraded = true;
-        *part = Value::Null;
-        return;
-    }
-    let class = message_kind(part);
-    let legacy = matches!(kind, TypeField::Untyped);
-    if legacy || matches!(class, Some(MessageKind::Result)) {
-        if legacy {
-            let tool = matches!(class, Some(MessageKind::Result | MessageKind::Call));
-            check_opencode_legacy(part, tool, degraded);
-        }
-        check_opencode_text(part, degraded);
-        for key in ["content", "output"] {
-            if let Some(field) = part.get_mut(key) {
-                check_opencode_block(field, degraded);
-            }
-        }
-        return;
-    }
-    match class {
-        Some(MessageKind::Tool) => check_opencode_state(part, degraded),
-        Some(MessageKind::Wrapper) if text_block(part) => {}
-        Some(MessageKind::Speaker(_) | MessageKind::Wrapper) => {
-            if let Some(content) = part.get_mut("content") {
-                check_opencode_block(content, degraded);
-            } else {
-                check_opencode_text(part, degraded);
-            }
-        }
-        _ => {}
-    }
-}
-
-// 旧格式的身份和字段完整度分开核实，调用名不能替损坏的字段背书。
-fn check_opencode_legacy(part: &Value, tool: bool, degraded: &mut bool) {
-    let supplied = ["text", "content", "output"]
-        .iter()
-        .any(|key| part.get(key).is_some());
-    *degraded |= !tool && !supplied && explicit_tool_name(part).is_none();
-}
-
-// 具名工具只认状态里的输出；调用、步骤和私有状态不授权展开其他字段。
-fn check_opencode_state(part: &mut Value, degraded: &mut bool) {
-    let Some(state) = part.get_mut("state") else {
-        return;
-    };
-    if state.is_object() && !private_event(state) && matches!(type_field(state), TypeField::Invalid)
-    {
-        // 损坏的 state 清空后再投影，确保不提供输出或结果错误标志，同时保留外层 type:tool 调用名。
-        *degraded = true;
-        *state = Value::Null;
-        return;
-    }
-    if matches!(
-        message_kind(state),
-        Some(MessageKind::Wrapper | MessageKind::Result | MessageKind::Speaker(_))
-    ) && let Some(output) = state.get_mut("output").filter(|v| !v.is_null())
-    {
-        check_opencode_block(output, degraded);
-    }
-}
-
-fn check_opencode_text(part: &mut Value, degraded: &mut bool) {
-    if let Some(text) = part.get_mut("text")
-        && !text.is_string()
-    {
-        // 只有 content 可嵌套；坏的 text 回退不能成为可搜索的请求。
-        *degraded = true;
-        *text = Value::Null;
-    }
-}
-
-fn opencode_role(header: &Value, degraded: &mut bool) -> String {
-    *degraded |= !header.is_object();
-    match string_at(header, &["role"]) {
-        Some(role) if role.trim().is_empty() => {
-            *degraded = true;
-            "unknown".into()
-        }
-        role => role.unwrap_or_else(|| "unknown".into()),
-    }
-}
-
-// 只有已读到的坏 JSON 可以局部降级；底层读错必须让本次快照失败并保留重试机会。
-fn read_opencode_companion(path: &Path) -> Result<Option<Value>> {
-    let file = File::open(path).map_err(CcrError::IoError)?;
-    match serde_json::from_reader(BufReader::new(SessionInput(file))) {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.is_io() => Err(CcrError::IoError(error.into())),
-        Err(_) => Ok(None),
-    }
-}
-
-fn read_opencode_message_page(
-    source: &AgentSessionSourceRef,
-    before: Option<u32>,
-    limit: usize,
-) -> Result<BoundedProviderPage> {
-    let mut window = BoundedMessageWindow::new(source, before, limit);
-    if source.kind == AgentSessionSourceKind::SqliteMember {
-        read_opencode_sqlite_message_window(
-            &source.physical_path,
-            source.member_id.as_deref().unwrap_or_default(),
-            &mut window,
-        )?;
-        return Ok(window.finish());
-    }
-
-    if !owned::checked(&source.root, &source.physical_path, false)? {
-        return Err(owned::invalid());
-    }
-    let session: Value =
-        serde_json::from_reader(File::open(&source.physical_path).map_err(CcrError::IoError)?)
-            .map_err(|_| owned::invalid())?;
-    owned::verify_owner(&session, "id", &source.physical_path)?;
-    owned::bundle(source, |message, parts| {
-        let value = read_opencode_companion(message)?.unwrap_or(Value::Null);
-        owned::verify_owner(&value, "id", message)?;
-        owned::verify_owner(&value, "sessionID", &source.physical_path)?;
-        let role = opencode_role(&value, &mut window.degraded);
-        let timestamp = json_timestamp(&value["time"]["created"]);
-        let mut body = MessageParts::default();
-        for part_path in parts {
-            let Some(part) = read_opencode_companion(part_path)? else {
-                window.degraded = true;
-                continue;
-            };
-            owned::verify_owner(&part, "id", part_path)?;
-            owned::verify_owner(&part, "sessionID", &source.physical_path)?;
-            owned::verify_owner(&part, "messageID", message)?;
-            body.append_opencode_part(&value, part, &mut window.degraded);
-        }
-        Ok(body
-            .finish(role, &value, timestamp)
-            .is_none_or(|message| window.push(message)))
-    })?;
-    Ok(window.finish())
-}
-
-fn read_opencode_sqlite_message_window(
-    path: &Path,
-    member: &str,
-    window: &mut BoundedMessageWindow,
-) -> Result<()> {
-    let conn = open_sqlite_read_only(path)?;
-    let message_error = || CcrError::DatabaseError("opencode message query failed".into());
-    let part_error = || CcrError::DatabaseError("opencode part query failed".into());
-    let mut message_stmt = conn
-        .prepare(
-            "SELECT id, data, time_created FROM message WHERE session_id = ?1 \
-             ORDER BY time_created, id",
-        )
-        .map_err(|_| message_error())?;
-    let mut rows = message_stmt.query([member]).map_err(|_| message_error())?;
-    let mut part_stmt = conn
-        .prepare(
-            "SELECT id, data FROM part WHERE session_id = ?1 AND message_id = ?2 \
-             ORDER BY time_created, id",
-        )
-        .map_err(|_| part_error())?;
-    // 区分 SQLite 语句执行/行迭代故障与合法取行后的列值解码失败；前者必须上抛保留旧摘要。
-    while let Some(row) = rows.next().map_err(|_| message_error())? {
-        if !window.wants_more() {
-            break;
-        }
-        let Ok(message_id) = row.get::<_, String>(0) else {
-            window.degraded = true;
-            continue;
-        };
-        // 头损坏时仍按主键验证独立 part；可解码的 BLOB 也须检查归属与私有类型。
-        let value = row
-            .get_ref(1)
-            .map_err(|_| message_error())?
-            .as_bytes()
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(bytes).ok())
-            .unwrap_or(Value::Null);
-        let created = ClockUnit::Auto.sqlite(row.get_ref(2).map_err(|_| message_error())?);
-        owned::verify_id(&value, "sessionID", member)?;
-        owned::verify_id(&value, "id", &message_id)?;
-        let role = opencode_role(&value, &mut window.degraded);
-        let mut body = MessageParts::default();
-        let mut part_rows = part_stmt
-            .query(params![member, message_id])
-            .map_err(|_| part_error())?;
-        while let Some(part_row) = part_rows.next().map_err(|_| part_error())? {
-            let (Ok(part_id), Ok(part)) =
-                (part_row.get::<_, String>(0), part_row.get::<_, String>(1))
-            else {
-                window.degraded = true;
-                continue;
-            };
-            let part: Value = serde_json::from_str(&part).unwrap_or_else(|_| {
-                window.degraded = true;
-                Value::Null
-            });
-            owned::verify_id(&part, "id", &part_id)?;
-            owned::verify_id(&part, "sessionID", member)?;
-            owned::verify_id(&part, "messageID", &message_id)?;
-            body.append_opencode_part(&value, part, &mut window.degraded);
-        }
-        if let Some(message) = body.finish(role, &value, created)
-            && !window.push(message)
-        {
-            break;
-        }
-    }
-    Ok(())
 }
 
 fn read_antigravity_message_page(

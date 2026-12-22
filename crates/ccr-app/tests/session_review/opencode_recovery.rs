@@ -83,6 +83,8 @@ fn opencode_blank_and_damaged_headers_never_delegate_authorship_to_parts() {
             let detail =
                 get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
             assert_eq!(row.source_fidelity, "partial");
+            assert_eq!(detail.page.fidelity.as_str(), "partial");
+            assert_eq!((row.message_count, row.user_message_count), (1, 0));
             assert!(row.indexed_counts().is_none() && detail.total_messages.is_none());
             assert_ne!(row.title.as_deref(), Some("verified"));
             assert_eq!(detail.page.messages.len(), 1);
@@ -140,6 +142,8 @@ fn opencode_missing_clocks_do_not_discard_messages_or_date_them() {
         ]
     );
     assert_eq!(row.updated_at.timestamp(), 1735689600);
+    assert_eq!(row.source_fidelity, "full");
+    assert_eq!(detail.page.fidelity.as_str(), "full");
     assert_eq!(row.indexed_counts(), Some((4, 0)));
     assert_eq!(detail.total_messages, Some(4));
 }
