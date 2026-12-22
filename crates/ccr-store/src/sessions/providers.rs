@@ -3287,7 +3287,9 @@ fn check_opencode_state(part: &mut Value, degraded: &mut bool) {
     };
     if state.is_object() && !private_event(state) && matches!(type_field(state), TypeField::Invalid)
     {
+        // 损坏的 state 清空后再投影，确保不提供输出或结果错误标志，同时保留外层 type:tool 调用名。
         *degraded = true;
+        *state = Value::Null;
         return;
     }
     if matches!(

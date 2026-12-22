@@ -481,7 +481,9 @@ fn tool_message_headers_project_empty_arrays_and_legacy_output_without_leaking_w
         }
         let report = refresh_archive_with_registry(&pool, &registry).unwrap();
         assert_eq!((report.total.errors, report.total.upserted), (0, 2));
-        for row in list_sessions(&pool, Default::default()).unwrap().items {
+        let rows = list_sessions(&pool, Default::default()).unwrap().items;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
             assert_eq!(row.source_fidelity, "full");
             assert_eq!(row.indexed_counts(), Some((1, 1)));
             let detail =
@@ -525,7 +527,9 @@ fn tool_message_headers_project_empty_arrays_and_legacy_output_without_leaking_w
             .unwrap();
         let report = refresh_archive_with_registry(&pool, &registry).unwrap();
         assert_eq!((report.total.errors, report.total.upserted), (0, 2));
-        for row in list_sessions(&pool, Default::default()).unwrap().items {
+        let rows = list_sessions(&pool, Default::default()).unwrap().items;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
             assert_eq!(row.source_fidelity, "full");
             assert_eq!(row.indexed_counts(), Some((0, 0)));
             let detail =
@@ -559,9 +563,20 @@ fn assert_invalid_part_type_matrix(bad_types: &[serde_json::Value]) {
             json!({"role": "tool", "output": {"type": bad_type, "output": "hello"}}),
             json!({"role": "tool", "output": {"type": bad_type, "output": []}}),
             json!({"type": "tool", "state": {"type": bad_type, "output": "hello"}}),
+            json!({"type": "tool", "state": {"type": bad_type, "output": "hello", "isError": true}}),
+            json!({"type": "tool", "state": {"type": bad_type, "isError": true}}),
             json!({"type": bad_type, "role": "tool_call", "name": "run"}),
         ] {
             check("assistant", part, false, None);
+        }
+        // type:tool 外层合法时，损坏的 state 仅降级并屏蔽输出与错误标志，同时保留外层调用名。
+        for header in ["assistant", "tool"] {
+            for part in [
+                json!({"type": "tool", "tool": "run", "state": {"type": bad_type, "output": "hello", "isError": true}}),
+                json!({"type": "tool", "tool": "run", "state": {"type": bad_type, "isError": true}}),
+            ] {
+                check(header, part, false, Some((header, "", Some("run"), None)));
+            }
         }
         check(
             "tool_call",
