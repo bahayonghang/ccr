@@ -3384,29 +3384,19 @@ fn read_opencode_sqlite_message_window(
         if !window.wants_more() {
             break;
         }
-        let message_id = match row.get::<_, String>(0) {
-            Ok(id) => id,
-            Err(rusqlite::Error::SqliteFailure(..)) => return Err(message_error()),
-            Err(_) => {
-                window.degraded = true;
-                continue;
-            }
+        let Ok(message_id) = row.get::<_, String>(0) else {
+            window.degraded = true;
+            continue;
         };
         // 头损坏时仍按主键验证独立 part；可解码的 BLOB 也须检查归属与私有类型。
-        let value = match row.get_ref(1) {
-            Ok(data) => data
-                .as_bytes()
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(bytes).ok())
-                .unwrap_or(Value::Null),
-            Err(rusqlite::Error::SqliteFailure(..)) => return Err(message_error()),
-            Err(_) => Value::Null,
-        };
-        let created = match row.get_ref(2) {
-            Ok(time) => ClockUnit::Auto.sqlite(time),
-            Err(rusqlite::Error::SqliteFailure(..)) => return Err(message_error()),
-            Err(_) => None,
-        };
+        let value = row
+            .get_ref(1)
+            .map_err(|_| message_error())?
+            .as_bytes()
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or(Value::Null);
+        let created = ClockUnit::Auto.sqlite(row.get_ref(2).map_err(|_| message_error())?);
         owned::verify_id(&value, "sessionID", member)?;
         owned::verify_id(&value, "id", &message_id)?;
         let role = opencode_role(&value, &mut window.degraded);
@@ -3415,15 +3405,11 @@ fn read_opencode_sqlite_message_window(
             .query(params![member, message_id])
             .map_err(|_| part_error())?;
         while let Some(part_row) = part_rows.next().map_err(|_| part_error())? {
-            let (part_id, part) = match (part_row.get::<_, String>(0), part_row.get::<_, String>(1))
-            {
-                (Ok(id), Ok(raw)) => (id, raw),
-                (Err(rusqlite::Error::SqliteFailure(..)), _)
-                | (_, Err(rusqlite::Error::SqliteFailure(..))) => return Err(part_error()),
-                _ => {
-                    window.degraded = true;
-                    continue;
-                }
+            let (Ok(part_id), Ok(part)) =
+                (part_row.get::<_, String>(0), part_row.get::<_, String>(1))
+            else {
+                window.degraded = true;
+                continue;
             };
             let part: Value = serde_json::from_str(&part).unwrap_or_else(|_| {
                 window.degraded = true;

@@ -417,6 +417,11 @@ fn sqlite_bad_row_values_still_degrade_to_partial_and_take_the_fast_path() {
             "unknown",
             "first",
         ),
+        (
+            r#"UPDATE message SET data = CAST(x'ff' AS TEXT) WHERE id = 'm';"#,
+            "unknown",
+            "first",
+        ),
     ];
 
     for (mutation, expected_role, expected_body) in cases {
