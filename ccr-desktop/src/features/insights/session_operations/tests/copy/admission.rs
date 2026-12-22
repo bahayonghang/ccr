@@ -16,8 +16,10 @@ fn hold_workers(owner: &RuntimeOwner, key: &RequestKey) -> Vec<mpsc::Sender<()>>
         owner
             .handle()
             .job(key.clone(), move |_, _| {
-                entered.send(()).unwrap();
-                let _ = wait.recv_timeout(TIMEOUT);
+                // 只有测试端释放发送器（含断言失败时的栈展开）才能让出工作线程。
+                if entered.send(()).is_ok() {
+                    let _ = wait.recv();
+                }
                 Completion::<(), ()>::Success(())
             })
             .unwrap();
@@ -46,7 +48,8 @@ fn refuse(
                     .job(key.clone(), |_, _| Completion::<(), ()>::Success(()))
                     .unwrap();
             }
-            Some((reader, held))
+            // 元组按字段顺序析构：即使点击时断言失败，也先放行工作线程再关闭运行时。
+            Some((held, reader))
         }
         AdmissionError::Stopped => {
             reader.shutdown();
@@ -56,7 +59,7 @@ fn refuse(
     view.update(cx, |v, _| v.set_fixture_executor(executor));
     click(cx, handle, "session-copy-markdown");
     view.update(cx, |v, _| v.set_fixture_executor(owner.handle()));
-    if let Some((reader, held)) = active {
+    if let Some((held, reader)) = active {
         drop(held);
         reader.shutdown();
     }
@@ -104,7 +107,7 @@ async fn stopped_reader_reports_shutdown_without_revoking_preview(cx: &mut TestA
 async fn manual_retry(cx: &mut TestAppContext, reason: AdmissionError) {
     let (_root, owner, services, _, id) = fixture();
     let (handle, view) = open_preview(cx, services, id).await;
-    let reviewed = view.read_with(cx, |v, _| v.session_ops.preview.as_ref().unwrap().1.clone());
+    let reviewed = reviewed_preview(cx, &view);
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
     refuse(cx, handle, &view, &owner, reason);
     InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;

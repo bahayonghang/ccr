@@ -8,8 +8,10 @@ impl InsightsRequests {
         let (reached, ready) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         *self.session_operations.before_delivery.lock().unwrap() = Some(Box::new(move || {
-            reached.send(()).unwrap();
-            wait.recv_timeout(Duration::from_secs(30)).unwrap();
+            if reached.send(()).is_ok() {
+                // 显式放行或栈展开导致发送端断开；超时只由等候就绪的测试端处理。
+                let _ = wait.recv();
+            }
         }));
         (ready, release)
     }
