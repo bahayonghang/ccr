@@ -11,27 +11,7 @@ fn expect_no_feedback(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 #[gpui_kit::test]
 async fn independent_views_reject_a_copy_across_a_completed_writer(cx: &mut TestAppContext) {
     let (root, owner, services, source, id) = fixture();
-    let (a, reader) = open_preview(cx, services.clone(), id.clone()).await;
-    let (b, writer) = open_sessions(cx, services);
-    // 两个独立 new 的视图都完成第二轮入页索引的补读，再核对同一版本。
-    cx.wait_for(b, TIMEOUT, |_, cx| {
-        [&reader, &writer].into_iter().all(|view| {
-            let v = view.read(cx);
-            !v.loading && v.list_revision == 2
-        })
-    })
-    .await;
-    let content = InsightsView::export_for_copy(cx, a, &reader).await;
-    cx.update_window(b, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(SharedString::from(format!("insights-row:{id}")), cx);
-    })
-    .unwrap();
-    cx.wait_for(b, TIMEOUT, |window, _| {
-        window.try_find("session-export").is_some()
-    })
-    .await;
-    assert!(InsightsView::export_for_copy(cx, b, &writer).await == content);
+    let ((a, reader), (b, writer), content) = open_matching_previews(cx, services, id).await;
     let bytes = fs::read_to_string(&source).unwrap();
     for source_changed in [false, true] {
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));

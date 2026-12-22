@@ -65,15 +65,7 @@ async fn save_revocation_overrides_refusal_and_late_copy_only_on_reviewed_previe
     cx: &mut TestAppContext,
 ) {
     let (root, owner, services, source, id) = fixture();
-    let (a, view) = open_preview(cx, services.clone(), id.clone()).await;
-    let (b, other) = open_preview(cx, services, id).await;
-    // 第二个视图入页时会重新索引，先让两个视图都核对同一版本。
-    cx.wait_for(a, TIMEOUT, |_, cx| {
-        let v = view.read(cx);
-        !v.loading && v.list_revision == 2
-    })
-    .await;
-    let reviewed = InsightsView::export_for_copy(cx, a, &view).await;
+    let ((a, view), (b, other), reviewed) = open_matching_previews(cx, services, id).await;
     save_new_file(cx, b, &root.path().join("other.md"), &reviewed).await;
     let original = fs::read_to_string(&source).unwrap();
     let target = root.path().join("rejected.md");

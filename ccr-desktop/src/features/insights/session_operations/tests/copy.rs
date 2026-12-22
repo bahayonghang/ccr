@@ -157,18 +157,14 @@ impl InsightsView {
     }
 }
 
-async fn open_preview(
+type PreviewWindow = (AnyWindowHandle, Entity<InsightsView>);
+
+async fn select_and_export(
     cx: &mut TestAppContext,
-    services: Services,
-    id: String,
-) -> (AnyWindowHandle, Entity<InsightsView>) {
-    cx.executor().allow_parking();
-    let (handle, view) = open_sessions(cx, services);
-    cx.wait_for(handle, TIMEOUT, |_, cx| {
-        let view = view.read(cx);
-        !view.loading && view.list_revision > 0
-    })
-    .await;
+    handle: AnyWindowHandle,
+    view: &Entity<InsightsView>,
+    id: &str,
+) -> String {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click(SharedString::from(format!("insights-row:{id}")), cx);
@@ -178,8 +174,39 @@ async fn open_preview(
         window.try_find("session-export").is_some()
     })
     .await;
-    InsightsView::export_for_copy(cx, handle, &view).await;
+    InsightsView::export_for_copy(cx, handle, view).await
+}
+
+async fn open_preview(cx: &mut TestAppContext, services: Services, id: String) -> PreviewWindow {
+    cx.executor().allow_parking();
+    let (handle, view) = open_sessions(cx, services);
+    cx.wait_for(handle, TIMEOUT, |_, cx| {
+        let view = view.read(cx);
+        !view.loading && view.list_revision > 0
+    })
+    .await;
+    select_and_export(cx, handle, &view, &id).await;
     (handle, view)
+}
+
+async fn open_matching_previews(
+    cx: &mut TestAppContext,
+    services: Services,
+    id: String,
+) -> (PreviewWindow, PreviewWindow, String) {
+    let (a, first) = open_preview(cx, services.clone(), id.clone()).await;
+    let (b, second) = open_sessions(cx, services);
+    // 第二个视图可能先显示版本 1 的缓存。等两个列表都补读版本 2，再重新导出并在第二个视图选中同一原件。
+    cx.wait_for(b, TIMEOUT, |_, cx| {
+        [&first, &second].into_iter().all(|view| {
+            let v = view.read(cx);
+            !v.loading && v.list_revision == 2
+        })
+    })
+    .await;
+    let content = InsightsView::export_for_copy(cx, a, &first).await;
+    assert!(select_and_export(cx, b, &second, &id).await == content);
+    ((a, first), (b, second), content)
 }
 
 async fn expect_read_only(
