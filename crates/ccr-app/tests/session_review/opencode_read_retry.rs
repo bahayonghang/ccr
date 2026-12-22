@@ -2,6 +2,7 @@ use super::*;
 
 const HEADER: &str = "message/s/m.json";
 const PART: &str = "part/m/p.json";
+const INVALID_PART: &str = "part/m/bad part.json";
 
 fn bundle(home: &Path) -> std::path::PathBuf {
     let root = home.join(".local/share/opencode/storage");
@@ -21,7 +22,11 @@ fn bundle(home: &Path) -> std::path::PathBuf {
 
 #[test]
 fn malformed_json_still_allows_partial_readings_and_the_fast_path() {
-    for (broken, role, body) in [(HEADER, "unknown", "first"), (PART, "user", "other")] {
+    for (broken, role, body) in [
+        (HEADER, "unknown", "first"),
+        (PART, "user", "other"),
+        (INVALID_PART, "user", "first"),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let (pool, registry) = isolated(tmp.path());
         let root = bundle(tmp.path());
@@ -45,6 +50,26 @@ fn malformed_json_still_allows_partial_readings_and_the_fast_path() {
         assert!(m.role == role && m.content == body);
         let next = scan();
         assert_eq!((next.parsed, next.unchanged), (0, 1));
+    }
+}
+
+#[test]
+fn decoded_parts_require_valid_filename_ids_even_for_json_null() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let root = bundle(tmp.path());
+    let scan = || {
+        refresh_archive_with_registry(&pool, &registry)
+            .unwrap()
+            .total
+    };
+    assert_eq!(scan().upserted, 1);
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    for payload in ["null", r#"{"type":"text","text":"unverified"}"#] {
+        write(&root, INVALID_PART, payload);
+        let c = scan();
+        assert_eq!((c.errors, c.partial, c.upserted), (1, 0, 0));
+        assert!(get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).is_err());
     }
 }
 
