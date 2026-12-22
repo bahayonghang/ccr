@@ -3319,53 +3319,66 @@ fn read_opencode_sqlite_message_window(
     window: &mut BoundedMessageWindow,
 ) -> Result<()> {
     let conn = open_sqlite_read_only(path)?;
+    let message_error = || CcrError::DatabaseError("opencode message query failed".into());
+    let part_error = || CcrError::DatabaseError("opencode part query failed".into());
     let mut message_stmt = conn
         .prepare(
             "SELECT id, data, time_created FROM message WHERE session_id = ?1 \
              ORDER BY time_created, id",
         )
-        .map_err(|_| CcrError::DatabaseError("opencode message query failed".into()))?;
-    let rows = message_stmt
-        .query_map([member], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                // 头损坏时仍按主键验证独立 part；可解码的 BLOB 也须检查归属与私有类型。
-                row.get_ref(1)?
-                    .as_bytes()
-                    .ok()
-                    .and_then(|data| serde_json::from_slice(data).ok())
-                    .unwrap_or(Value::Null),
-                ClockUnit::Auto.sqlite(row.get_ref(2)?),
-            ))
-        })
-        .map_err(|_| CcrError::DatabaseError("opencode message query failed".into()))?;
+        .map_err(|_| message_error())?;
+    let mut rows = message_stmt.query([member]).map_err(|_| message_error())?;
     let mut part_stmt = conn
         .prepare(
             "SELECT id, data FROM part WHERE session_id = ?1 AND message_id = ?2 \
              ORDER BY time_created, id",
         )
-        .map_err(|_| CcrError::DatabaseError("opencode part query failed".into()))?;
-    for row in rows {
+        .map_err(|_| part_error())?;
+    // 区分 SQLite 语句执行/行迭代故障与合法取行后的列值解码失败；前者必须上抛保留旧摘要。
+    while let Some(row) = rows.next().map_err(|_| message_error())? {
         if !window.wants_more() {
             break;
         }
-        let Ok((message_id, value, created)) = row else {
-            window.degraded = true;
-            continue;
+        let message_id = match row.get::<_, String>(0) {
+            Ok(id) => id,
+            Err(rusqlite::Error::SqliteFailure(..)) => return Err(message_error()),
+            Err(_) => {
+                window.degraded = true;
+                continue;
+            }
+        };
+        // 头损坏时仍按主键验证独立 part；可解码的 BLOB 也须检查归属与私有类型。
+        let value = match row.get_ref(1) {
+            Ok(data) => data
+                .as_bytes()
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                .unwrap_or(Value::Null),
+            Err(rusqlite::Error::SqliteFailure(..)) => return Err(message_error()),
+            Err(_) => Value::Null,
+        };
+        let created = match row.get_ref(2) {
+            Ok(time) => ClockUnit::Auto.sqlite(time),
+            Err(rusqlite::Error::SqliteFailure(..)) => return Err(message_error()),
+            Err(_) => None,
         };
         owned::verify_id(&value, "sessionID", member)?;
         owned::verify_id(&value, "id", &message_id)?;
         let role = opencode_role(&value, &mut window.degraded);
         let mut body = MessageParts::default();
-        let part_rows = part_stmt
-            .query_map(params![member, message_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|_| CcrError::DatabaseError("opencode part query failed".into()))?;
-        for part in part_rows {
-            let Ok((part_id, part)) = part else {
-                window.degraded = true;
-                continue;
+        let mut part_rows = part_stmt
+            .query(params![member, message_id])
+            .map_err(|_| part_error())?;
+        while let Some(part_row) = part_rows.next().map_err(|_| part_error())? {
+            let (part_id, part) = match (part_row.get::<_, String>(0), part_row.get::<_, String>(1))
+            {
+                (Ok(id), Ok(raw)) => (id, raw),
+                (Err(rusqlite::Error::SqliteFailure(..)), _)
+                | (_, Err(rusqlite::Error::SqliteFailure(..))) => return Err(part_error()),
+                _ => {
+                    window.degraded = true;
+                    continue;
+                }
             };
             let part: Value = serde_json::from_str(&part).unwrap_or_else(|_| {
                 window.degraded = true;
