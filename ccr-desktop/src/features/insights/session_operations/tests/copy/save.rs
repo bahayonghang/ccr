@@ -1,6 +1,45 @@
 use super::*;
 
 #[gpui_kit::test]
+async fn a_path_choice_is_not_a_writer_and_cannot_outlive_copy_revocation(cx: &mut TestAppContext) {
+    let (root, owner, services, source, id) = fixture();
+    let (handle, view) = open_preview(cx, services, id).await;
+    let writes = view.read_with(cx, |v, _| v.requests.observe_session_operations());
+    let markdown = view.read_with(cx, |v, _| {
+        v.session_ops.preview.as_ref().unwrap().1.content.clone()
+    });
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
+    click(cx, handle, "session-save-markdown");
+    assert!(cx.did_prompt_for_new_path());
+    click(cx, handle, "session-copy-markdown");
+    InsightsView::expect_session_clipboard(cx, handle, &view, &markdown).await;
+    cx.simulate_new_path_selection(|_| None);
+    cx.wait_for(handle, TIMEOUT, |_, cx| !view.read(cx).session_ops_active())
+        .await;
+    assert!(writes.writer_unchanged());
+
+    // 打开第二次选路后，已受理的复制复核失败。原件还原也不能授权这次选路。
+    click(cx, handle, "session-save-markdown");
+    assert!(cx.did_prompt_for_new_path());
+    let original = fs::read_to_string(&source).unwrap();
+    fs::write(&source, format!("{original}\n")).unwrap();
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
+    click(cx, handle, "session-copy-markdown");
+    InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
+    fs::write(&source, original).unwrap();
+    let target = root.path().join("stale-choice.md");
+    cx.simulate_new_path_selection(|_| Some(target.clone()));
+    cx.wait_for(handle, TIMEOUT, |_, cx| !view.read(cx).session_ops_active())
+        .await;
+    assert!(writes.writer_unchanged());
+    assert!(!target.exists());
+    expect_read_only(cx, handle, &view).await;
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn wrong_environment_rejects_save_without_revoking_the_local_source(cx: &mut TestAppContext) {
     let (root, owner, services, _, id) = fixture();
     let local = services.environment();
@@ -147,6 +186,16 @@ async fn rejected_save_revokes_only_the_reviewed_preview(cx: &mut TestAppContext
             == reviewed.content
     );
     release.send(()).unwrap();
+    // 不泵 GPUI 观察队列：还原原件后，下一帧就必须只读，不能靠收到冲突通知才撤权。
+    wait_for_workers(&owner);
+    fs::write(&source, original).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(view.read(cx).session_ops.state.busy);
+        assert!(window.find("session-markdown-preview").visible());
+        assert!(window.find("session-markdown-readonly").visible());
+    })
+    .unwrap();
     cx.wait_for(handle, TIMEOUT, |_, cx| {
         matches!(
             view.read(cx).session_ops.state.result,
@@ -155,16 +204,6 @@ async fn rejected_save_revokes_only_the_reviewed_preview(cx: &mut TestAppContext
     })
     .await;
     assert!(!target.exists());
-    // 先还原原件，不能靠下一次复制校验才撤权，也不能由还原自动续权。
-    fs::write(&source, original).unwrap();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        let current = view.read(cx).session_ops.preview.as_ref().unwrap();
-        assert!(Arc::ptr_eq(&current.1, &reviewed));
-        assert!(window.find("session-markdown-preview").visible());
-        assert!(window.try_find("session-markdown-readonly").is_some());
-    })
-    .unwrap();
     expect_read_only(cx, handle, &view).await;
     let fresh = InsightsView::export_for_copy(cx, handle, &view).await;
     assert!(fresh == reviewed.content);
