@@ -15,7 +15,7 @@ async fn independent_views_reject_a_copy_across_a_completed_writer(cx: &mut Test
     let bytes = fs::read_to_string(&source).unwrap();
     for source_changed in [false, true] {
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
-        let late = hold_copy_callback(cx, a, &reader, &owner);
+        let late = hold_copy_callback(cx, a, &reader, Completion::Success(())).await;
         let target = if source_changed {
             fs::write(&source, format!("{bytes}\n")).unwrap();
             root.path().join("denied.md")

@@ -22,6 +22,12 @@ struct ExportOrigin {
     decision: u64,
 }
 
+#[cfg(test)]
+struct CopyDeliveryBarrier {
+    terminal: tokio::sync::oneshot::Sender<Arc<Completion<(), Failure>>>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
 #[derive(Default)]
 pub(super) struct ViewState {
     task: Option<Task<()>>,
@@ -34,7 +40,7 @@ pub(super) struct ViewState {
     delivery: PreviewDelivery,
     copy_task: Option<Task<()>>,
     #[cfg(test)]
-    before_copy_delivery: Option<tokio::sync::oneshot::Receiver<()>>,
+    before_copy_delivery: Option<CopyDeliveryBarrier>,
     entry_pending: bool,
     decision_generation: u64,
     focus: Option<FocusHandle>,
@@ -294,8 +300,9 @@ impl InsightsView {
             while let Some(event) = validation.next().await {
                 if let TaskEvent::Terminal(result) = event {
                     #[cfg(test)]
-                    if let Some(wait) = before_delivery {
-                        let _ = wait.await;
+                    if let Some(barrier) = before_delivery {
+                        let _ = barrier.terminal.send(result.clone());
+                        let _ = barrier.release.await;
                     }
                     let _ = weak.update(cx, |this, cx| {
                         this.finish_session_copy(&origin, pending, &writer, result.as_ref(), cx);

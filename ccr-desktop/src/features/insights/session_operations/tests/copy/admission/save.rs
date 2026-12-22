@@ -70,7 +70,7 @@ async fn save_revocation_overrides_refusal_and_late_copy_only_on_reviewed_previe
     let original = fs::read_to_string(&source).unwrap();
     let target = root.path().join("rejected.md");
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
-    let late = hold_copy_callback(cx, a, &view, &owner);
+    let late = hold_copy_callback(cx, a, &view, Completion::Success(())).await;
     for reason in [AdmissionError::Full, AdmissionError::Stopped] {
         refuse(cx, a, &view, &owner, reason);
         expect_refusal(cx, a, reason);

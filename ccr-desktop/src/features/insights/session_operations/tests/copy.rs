@@ -2,6 +2,7 @@ use super::*;
 use crate::runtime::insights::session_operations::tests::fixture;
 use gpui_kit::{AnyWindowHandle, ClipboardItem};
 use std::{fs, path::Path, sync::mpsc};
+use tokio::sync::oneshot;
 
 mod admission;
 mod save;
@@ -54,18 +55,33 @@ fn reviewed_preview(cx: &TestAppContext, view: &Entity<InsightsView>) -> Arc<Pre
     view.read_with(cx, |v, _| v.session_ops.preview.as_ref().unwrap().1.clone())
 }
 
-// 校验先在真实工作线程完成；选路和写入通知需要泵 GPUI 队列，只暂停这一次复制交付。
-fn hold_copy_callback(
+// 先确认真实校验结果，再让选路和写入通知继续运行；只暂停这一次复制交付。
+async fn hold_copy_callback(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
     view: &Entity<InsightsView>,
-    owner: &ccr_app::runtime::RuntimeOwner,
-) -> tokio::sync::oneshot::Sender<()> {
-    let (release, wait) = tokio::sync::oneshot::channel();
-    view.update(cx, |v, _| v.session_ops.before_copy_delivery = Some(wait));
+    expected: Completion<(), Failure>,
+) -> oneshot::Sender<()> {
+    let (terminal, mut ready) = oneshot::channel();
+    let (release, wait) = oneshot::channel();
+    view.update(cx, |v, _| {
+        v.session_ops.before_copy_delivery = Some(CopyDeliveryBarrier {
+            terminal,
+            release: wait,
+        });
+    });
     click(cx, handle, "session-copy-markdown");
-    wait_for_workers(owner);
-    assert!(view.read_with(cx, |v, _| v.session_ops.copy_task.is_some()));
+    cx.wait_for(handle, TIMEOUT, |_, _| match ready.try_recv() {
+        Ok(result) => {
+            assert_eq!(result.as_ref(), &expected);
+            true
+        }
+        Err(oneshot::error::TryRecvError::Empty) => false,
+        Err(oneshot::error::TryRecvError::Closed) => {
+            panic!("copy callback dropped before terminal")
+        }
+    })
+    .await;
     release
 }
 
@@ -340,7 +356,12 @@ async fn copy_across_save_conflict(cx: &mut TestAppContext, change_before_copy: 
         change();
     }
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
-    let late = hold_copy_callback(cx, handle, &view, &owner);
+    let expected = if change_before_copy {
+        Completion::Failed(Failure::Conflict)
+    } else {
+        Completion::Success(())
+    };
+    let late = hold_copy_callback(cx, handle, &view, expected).await;
     if !change_before_copy {
         change();
     }
