@@ -48,6 +48,8 @@ mod local_metadata;
 mod message_envelope;
 #[path = "session_review/opencode_blocks.rs"]
 mod opencode_blocks;
+#[path = "session_review/opencode_fidelity.rs"]
+mod opencode_fidelity;
 #[path = "session_review/opencode_fields.rs"]
 mod opencode_fields;
 #[path = "session_review/opencode_legacy.rs"]

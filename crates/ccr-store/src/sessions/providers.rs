@@ -2728,6 +2728,8 @@ struct MessageParts {
     user_prose: titles::UserProse,
     output: String,
     output_mode: OutputMode,
+    // OpenCode 的具名中性消息块在结果内也沿 content 透传；其他提供方仍只透传无类型包装。
+    opencode_parts: bool,
     evidence: OutputEvidence,
     // 每组相邻输出对应的正文插入点及输出缓冲区末尾；截断时仍优先保留请求。
     insertions: Vec<(usize, usize)>,
@@ -2742,9 +2744,16 @@ impl MessageParts {
             *degraded = true;
             return;
         }
-        // 私密头仍核对每个文件的归属，但不展开正文。调用头只能补充调用名。
-        let call = is_call(header);
-        if private_event(header) || (call && !is_call(&part)) {
+        // 私密头仍核对每个文件的归属，但不展开正文。
+        if private_event(header) {
+            return;
+        }
+        check_opencode_block(&mut part, degraded);
+        // 调用头下所有片段都要核验，但只有调用片段能补名。
+        if is_call(header) {
+            if self.call_name.is_none() && is_call(&part) && !private_event(&part) {
+                self.call_name = call_name(&part);
+            }
             return;
         }
         let kind = if header["role"].as_str().is_some_and(tool_role) {
@@ -2755,13 +2764,7 @@ impl MessageParts {
                 AgentSessionAgentId::OpenCode,
             )
         };
-        check_opencode_block(&mut part, kind, degraded);
-        if call {
-            if self.call_name.is_none() && !private_event(&part) {
-                self.call_name = call_name(&part);
-            }
-            return;
-        }
+        self.opencode_parts = true;
         self.visit(&part, kind);
         // 头部缺失或不可读时仍保留独立核验的正文，但不能由片段自行确认作者。
         if explicit_role(header).is_none() {
@@ -2844,8 +2847,8 @@ impl MessageParts {
             }
         } else if let Some(text) = text_part(part) {
             self.append_text(part, text, kind);
-        } else if kind.is_message() {
-            // 普通发言沿用顶层正文选择；工具信封仍只认原有文本块与独立结果。
+        } else if kind.is_message() || self.opencode_parts {
+            // 包装不改变外层展示权限；只有普通发言可回退到 text。
             let content = if matches!(kind, ContentKind::Prose(..)) {
                 speech_content(part)
             } else {
@@ -3152,12 +3155,12 @@ impl MessageParts {
 
 // 两种存储核对归属后，在已解码的片段上单独核验一次。每个子字段只走一条分支，
 // 不依赖正文的选取、裁剪或调用名是否已知，也不把坏块改成能证明返回的空数组。
-fn check_opencode_block(part: &mut Value, kind: ContentKind<'_>, degraded: &mut bool) {
+fn check_opencode_block(part: &mut Value, degraded: &mut bool) {
     match part {
         Value::String(_) => return,
         Value::Array(items) => {
             for item in items {
-                check_opencode_block(item, kind, degraded);
+                check_opencode_block(item, degraded);
             }
             return;
         }
@@ -3176,42 +3179,36 @@ fn check_opencode_block(part: &mut Value, kind: ContentKind<'_>, degraded: &mut 
         *part = Value::Null;
         return;
     }
-    check_opencode_fields(part, kind, degraded);
+    check_opencode_fields(part, degraded);
 }
 
-fn check_opencode_fields(part: &mut Value, kind: ContentKind<'_>, degraded: &mut bool) {
-    let legacy = part["type"].as_str().is_none_or(|s| s.trim().is_empty());
+// 只按块自身的格式核验字段，不用外层是否允许展示正文来判断完整度。
+fn check_opencode_fields(part: &mut Value, degraded: &mut bool) {
     let class = message_kind(part);
-    // 发言人承载的独立返回在新旧两种包装中都走同一条 content 链。
-    let context = match class {
-        Some(MessageKind::Tool) => return check_opencode_state(part, degraded),
-        Some(MessageKind::Result) => ContentKind::Output,
-        Some(MessageKind::Speaker(_)) if !matches!(kind, ContentKind::Prose(..)) => {
-            ContentKind::ResultsOnly
+    let legacy = part["type"].as_str().is_none_or(|s| s.trim().is_empty());
+    if legacy || matches!(class, Some(MessageKind::Result)) {
+        if legacy {
+            let tool = matches!(class, Some(MessageKind::Result | MessageKind::Call));
+            check_opencode_legacy(part, tool, degraded);
         }
-        Some(MessageKind::Speaker(_) | MessageKind::Wrapper)
-            if kind.is_message() && !text_block(part) =>
-        {
-            kind
-        }
-        _ if legacy => kind,
-        _ => return,
-    };
-    let result = matches!(class, Some(MessageKind::Result));
-    if legacy {
-        let tool = result || matches!(class, Some(MessageKind::Call));
-        check_opencode_legacy(part, tool, degraded);
-    }
-    if legacy || result {
         for key in ["content", "output"] {
             if let Some(field) = part.get_mut(key) {
-                check_opencode_block(field, context, degraded);
+                check_opencode_block(field, degraded);
             }
         }
-    } else if let Some(content) = part.get_mut("content") {
-        check_opencode_block(content, context, degraded);
-    } else if matches!(context, ContentKind::Prose(..)) {
-        check_opencode_text(part, degraded);
+        return;
+    }
+    match class {
+        Some(MessageKind::Tool) => check_opencode_state(part, degraded),
+        Some(MessageKind::Wrapper) if text_block(part) => {}
+        Some(MessageKind::Speaker(_) | MessageKind::Wrapper) => {
+            if let Some(content) = part.get_mut("content") {
+                check_opencode_block(content, degraded);
+            } else {
+                check_opencode_text(part, degraded);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3229,13 +3226,12 @@ fn check_opencode_state(part: &mut Value, degraded: &mut bool) {
     let Some(state) = part.get_mut("state") else {
         return;
     };
-    let context = match message_kind(state) {
-        Some(MessageKind::Wrapper | MessageKind::Result) => ContentKind::Output,
-        Some(MessageKind::Speaker(_)) => ContentKind::ResultsOnly,
-        _ => return,
-    };
-    if let Some(output) = state.get_mut("output").filter(|v| !v.is_null()) {
-        check_opencode_block(output, context, degraded);
+    if matches!(
+        message_kind(state),
+        Some(MessageKind::Wrapper | MessageKind::Result | MessageKind::Speaker(_))
+    ) && let Some(output) = state.get_mut("output").filter(|v| !v.is_null())
+    {
+        check_opencode_block(output, degraded);
     }
 }
 
