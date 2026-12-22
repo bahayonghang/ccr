@@ -22,10 +22,14 @@ SENSITIVE_MODULES = (
     "crates/ccr-cli/src/managers/settings.rs",
     "crates/ccr-cli/src/platforms/claude.rs",
     "crates/ccr-codex/src/platforms/codex.rs",
+    "crates/ccr-codex/src/services/codex_auth_service.rs",
     "crates/ccr-codex/src/services/codex_oauth_token_service.rs",
     "crates/ccr-codex/src/services/codex_oauth_pending_store.rs",
-    "ccr-ui/src-tauri/src/commands/codex_auth.rs",
+    "crates/ccr-codex/src/services/codex_registry_store.rs",
+    "crates/ccr-codex/src/services/codex_runtime_service.rs",
     "crates/ccr-codex/src/services/codex_quota_service.rs",
+    "ccr-ui/src-tauri/src/commands/codex.rs",
+    "ccr-ui/src-tauri/src/commands/codex_auth.rs",
 )
 DIRECT_ASYNC_WRITE = re.compile(r"(?:tokio::fs|async_fs)::write\s*\(")
 ATOMIC_WRITE = re.compile(
@@ -34,28 +38,38 @@ ATOMIC_WRITE = re.compile(
 )
 
 
-def main() -> int:
+def check_secret_writes(root: Path = REPO_ROOT) -> list[str]:
     violations: list[str] = []
     for relative in SENSITIVE_MODULES:
-        path = REPO_ROOT / relative
+        path = root / relative
+        if not path.is_file():
+            continue
         source = path.read_text(encoding="utf-8")
         for match in DIRECT_ASYNC_WRITE.finditer(source):
             line = source.count("\n", 0, match.start()) + 1
-            violations.append(f"{relative}:{line}: direct async write is forbidden")
+            violations.append(
+                f"{relative}:{line}: direct async write is forbidden; "
+                "use AtomicWriter::new(...).secret(true) or AsyncAtomicWriter::new(...).secret(true)"
+            )
         for match in ATOMIC_WRITE.finditer(source):
             if ".secret(true)" not in match.group(0):
                 line = source.count("\n", 0, match.start()) + 1
                 violations.append(
-                    f"{relative}:{line}: sensitive AtomicWriter call lacks .secret(true)"
+                    f"{relative}:{line}: sensitive AtomicWriter call lacks .secret(true); "
+                    "chain .secret(true) before .write*"
                 )
+    return violations
 
+
+def main() -> int:
+    violations = check_secret_writes()
     if violations:
         print("Sensitive persistence policy violations:", file=sys.stderr)
         for violation in violations:
             print(f"  {violation}", file=sys.stderr)
         return 1
 
-    print("Sensitive persistence policy check passed")
+    print(f"Sensitive persistence policy check passed ({len(SENSITIVE_MODULES)} modules)")
     return 0
 
 
