@@ -1,6 +1,6 @@
 use super::{
-    isolated, json, list_sessions, refresh_archive_with_registry, selected_visibility::archived,
-    write,
+    get_detail_with_registry, isolated, json, list_sessions, refresh_archive_with_registry,
+    selected_visibility::archived, write,
 };
 
 const CODEX: &str = ".codex/sessions/rollout.jsonl";
@@ -10,6 +10,22 @@ const LATE_SPEECH: &str = r#"{"role":"system","content":"系统通知","timestam
 {"type":"response_item","timestamp":20,"payload":{"type":"function_call_output","output":"工具返回"}}
 {"type":"response_item","timestamp":30,"payload":{"type":"message","role":"user","content":"正式问题"}}
 {"type":"response_item","timestamp":40,"payload":{"type":"message","role":"assistant","content":"正式回答"}}"#;
+
+fn messages(detail: &ccr_app::sessions::SessionDetail) -> Vec<(u32, &str, &str, i64)> {
+    detail
+        .page
+        .messages
+        .iter()
+        .map(|m| {
+            (
+                m.ordinal,
+                m.role.as_str(),
+                m.content.as_str(),
+                m.timestamp.unwrap().timestamp(),
+            )
+        })
+        .collect()
+}
 
 #[test]
 fn early_event_names_the_rollout_without_counting_or_dating_its_transcript() {
@@ -27,6 +43,33 @@ fn early_event_names_the_rollout_without_counting_or_dating_its_transcript() {
     assert_eq!(
         (row.created_at.timestamp(), row.updated_at.timestamp()),
         (10, 40)
+    );
+
+    let page = |before| {
+        get_detail_with_registry(&pool, &registry, &row.archive_id, before, Some(2)).unwrap()
+    };
+    let latest = page(None);
+    assert_eq!(latest.total_messages, Some(4));
+    assert_eq!(latest.page_tool_messages, 0);
+    assert_eq!(latest.page.next_before, Some(2));
+    assert!(latest.page.has_older);
+    assert_eq!(
+        messages(&latest),
+        [
+            (2, "user", "正式问题", 30),
+            (3, "assistant", "正式回答", 40)
+        ]
+    );
+
+    // 两个候选都已读到游标 2，之后的正式发言仍须排除“早期问题”。
+    let earlier = page(latest.page.next_before);
+    assert_eq!(earlier.total_messages, None);
+    assert_eq!(earlier.page_tool_messages, 1);
+    assert_eq!(earlier.page.next_before, None);
+    assert!(!earlier.page.has_older);
+    assert_eq!(
+        messages(&earlier),
+        [(0, "system", "系统通知", 10), (1, "tool", "工具返回", 20)]
     );
 }
 
@@ -58,6 +101,30 @@ fn events_remain_readable_alongside_non_speakers_and_independent_returns() {
     assert_eq!(
         (row.created_at.timestamp(), row.updated_at.timestamp()),
         (10, 50)
+    );
+
+    let page = |before| {
+        get_detail_with_registry(&pool, &registry, &row.archive_id, before, Some(3)).unwrap()
+    };
+    let latest = page(None);
+    assert_eq!(latest.total_messages, Some(5));
+    assert_eq!(latest.page_tool_messages, 1);
+    assert_eq!(latest.page.next_before, Some(2));
+    assert_eq!(
+        messages(&latest),
+        [
+            (2, "observer", "note", 30),
+            (3, "tool", "result", 40),
+            (4, "assistant", "回答", 50),
+        ]
+    );
+    let earlier = page(latest.page.next_before);
+    assert_eq!(earlier.total_messages, None);
+    assert_eq!(earlier.page_tool_messages, 0);
+    assert_eq!(earlier.page.next_before, None);
+    assert_eq!(
+        messages(&earlier),
+        [(0, "user", "真实问题", 10), (1, "system", "notice", 20)]
     );
 }
 
