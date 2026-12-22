@@ -35,7 +35,7 @@ ccr-types = { path = "../../crates/ccr-types" }
 ccr-db = { path = "../../crates/ccr-db" }
 
 # Tauri framework
-tauri = { version = "=2.11.5", features = ["tray-icon"] }
+tauri = { version = "=2.11.6", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 
 # Serialization
