@@ -781,3 +781,275 @@ fn tool_message_output_fields_preserve_plain_text_ownership_in_both_stores() {
         run_case(named_header, part, "kept", Some("read"), None);
     }
 }
+
+#[test]
+fn tool_typed_headers_preserve_empty_array_results_and_header_ownership_in_both_stores() {
+    let headers = [
+        (
+            r#"{"id":"n","role":"tool","type":"tool","time":{"created":20}}"#,
+            None,
+        ),
+        (
+            r#"{"id":"n","role":"tool","type":"tool","toolName":"read","time":{"created":20}}"#,
+            Some("read"),
+        ),
+        (
+            r#"{"id":"n","role":"tool","type":"tool","toolName":"read","isError":true,"time":{"created":20}}"#,
+            Some("read"),
+        ),
+    ];
+    let parts = [
+        (json!({"type":"message","content":[]}), ""),
+        (json!({"content":[]}), ""),
+        (json!({"output":[]}), ""),
+        (json!({"output":{"type":"message","content":[]}}), ""),
+        (json!({"output":""}), ""),
+        (json!({"output":"ok"}), "ok"),
+        (json!({"type":"text","text":"ok"}), "ok"),
+    ];
+
+    for (header, expected_name) in headers {
+        for (part, expected_body) in &parts {
+            let tmp = tempfile::tempdir().unwrap();
+            let (pool, registry) = isolated(tmp.path());
+            let db = round_three::both_opencode(
+                tmp.path(),
+                "user",
+                r#"{"type":"text","text":"earlier"}"#,
+            );
+            let storage = tmp.path().join(".local/share/opencode/storage");
+            write(
+                &storage,
+                "message/s/m.json",
+                r#"{"id":"m","role":"user","time":{"created":10}}"#,
+            );
+            db.execute("UPDATE message SET time_created=10 WHERE id='m'", [])
+                .unwrap();
+            let next_part = part.to_string();
+            write(&storage, "message/s/n.json", header);
+            write(&storage, "part/n/q.json", &next_part);
+            db.execute("INSERT INTO message VALUES('n','s',?1,20)", [header])
+                .unwrap();
+            db.execute("INSERT INTO part VALUES('q','s','n',?1,20)", [&next_part])
+                .unwrap();
+
+            let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+            assert_eq!((report.total.errors, report.total.upserted), (0, 2));
+            let rows = list_sessions(&pool, Default::default()).unwrap().items;
+            assert_eq!(rows.len(), 2);
+            for row in rows {
+                assert_eq!(row.source_fidelity, "full", "{}", row.source_variant);
+                assert_eq!(
+                    row.indexed_counts(),
+                    Some((2, 1)),
+                    "header={header} part={part} variant={}",
+                    row.source_variant
+                );
+                assert_eq!(row.updated_at.timestamp(), 20, "{}", row.source_variant);
+                let detail =
+                    get_detail_with_registry(&pool, &registry, &row.archive_id, None, None)
+                        .unwrap();
+                assert_eq!(detail.total_messages, Some(2));
+                assert_eq!(detail.page_tool_messages, 1);
+                let last = &detail.page.messages[1];
+                assert_eq!(last.role, "tool");
+                assert_eq!(last.content, *expected_body);
+                assert_eq!(
+                    last.tool_name.as_deref(),
+                    expected_name,
+                    "header={header} part={part} variant={}",
+                    row.source_variant
+                );
+                assert!(last.tool_error.is_none() && last.output_ranges.is_none() && !last.clipped);
+                assert_eq!(last.timestamp.unwrap().timestamp(), 20);
+            }
+        }
+    }
+
+    // 独立单消息核对：不得静默丢弃并认证 Full / 0。
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    let part = r#"{"type":"message","content":[]}"#;
+    let db = round_three::both_opencode(tmp.path(), "tool", part);
+    let storage = tmp.path().join(".local/share/opencode/storage");
+    let header = r#"{"id":"m","role":"tool","type":"tool","time":{"created":20}}"#;
+    write(&storage, "message/s/m.json", header);
+    db.execute(
+        "UPDATE message SET data=?1, time_created=20 WHERE id='m'",
+        [header],
+    )
+    .unwrap();
+    let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+    assert_eq!((report.total.errors, report.total.upserted), (0, 2));
+    let rows = list_sessions(&pool, Default::default()).unwrap().items;
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.source_fidelity, "full");
+        assert_eq!(row.indexed_counts(), Some((1, 1)));
+        assert_eq!(row.updated_at.timestamp(), 20);
+    }
+}
+
+#[test]
+fn neutral_message_wrappers_never_leak_tool_name_or_advance_activity_in_both_stores() {
+    let assert_suppressed = |header_m: &str, header_n: &str, part: &serde_json::Value| {
+        let raw = part.to_string();
+
+        // 1. 独立消息：必须为 Full / (0, 0)，不发射消息、不泄露 excluded。
+        let tmp = tempfile::tempdir().unwrap();
+        let (pool, registry) = isolated(tmp.path());
+        let db = round_three::both_opencode(tmp.path(), "tool", &raw);
+        let storage = tmp.path().join(".local/share/opencode/storage");
+        write(&storage, "message/s/m.json", header_m);
+        db.execute(
+            "UPDATE message SET data=?1, time_created=20 WHERE id='m'",
+            [header_m],
+        )
+        .unwrap();
+        let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+        assert_eq!((report.total.errors, report.total.upserted), (0, 2));
+        let rows = list_sessions(&pool, Default::default()).unwrap().items;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.source_fidelity, "full", "{}", row.source_variant);
+            assert_eq!(
+                row.indexed_counts(),
+                Some((0, 0)),
+                "header={header_m} part={part} variant={}",
+                row.source_variant
+            );
+            let detail =
+                get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+            assert_eq!(detail.total_messages, Some(0));
+            assert_eq!(detail.page_tool_messages, 0);
+            assert!(detail.page.messages.is_empty());
+        }
+
+        // 2. 紧跟较早用户消息后：不得推进活动时间（保持 10 而非 20）或增加消息数。
+        let tmp = tempfile::tempdir().unwrap();
+        let (pool, registry) = isolated(tmp.path());
+        let db =
+            round_three::both_opencode(tmp.path(), "user", r#"{"type":"text","text":"earlier"}"#);
+        let storage = tmp.path().join(".local/share/opencode/storage");
+        write(
+            &storage,
+            "message/s/m.json",
+            r#"{"id":"m","role":"user","time":{"created":10}}"#,
+        );
+        db.execute("UPDATE message SET time_created=10 WHERE id='m'", [])
+            .unwrap();
+        write(&storage, "message/s/n.json", header_n);
+        write(&storage, "part/n/q.json", &raw);
+        db.execute("INSERT INTO message VALUES('n','s',?1,20)", [header_n])
+            .unwrap();
+        db.execute("INSERT INTO part VALUES('q','s','n',?1,20)", [&raw])
+            .unwrap();
+        let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+        assert_eq!((report.total.errors, report.total.upserted), (0, 2));
+        let rows = list_sessions(&pool, Default::default()).unwrap().items;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.source_fidelity, "full", "{}", row.source_variant);
+            assert_eq!(row.indexed_counts(), Some((1, 0)), "{}", row.source_variant);
+            assert_eq!(
+                row.updated_at.timestamp(),
+                10,
+                "header={header_n} part={part} variant={}",
+                row.source_variant
+            );
+            let detail =
+                get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+            assert_eq!(detail.total_messages, Some(1));
+            assert_eq!(detail.page_tool_messages, 0);
+            assert_eq!(detail.page.messages.len(), 1);
+            assert_eq!(detail.page.messages[0].role, "user");
+            assert!(detail.page.messages[0].tool_name.is_none());
+        }
+    };
+
+    for (header_m, header_n) in [
+        (
+            r#"{"id":"m","role":"tool","time":{"created":20}}"#,
+            r#"{"id":"n","role":"tool","time":{"created":20}}"#,
+        ),
+        (
+            r#"{"id":"m","role":"tool","toolName":"read","time":{"created":20}}"#,
+            r#"{"id":"n","role":"tool","toolName":"read","time":{"created":20}}"#,
+        ),
+        (
+            r#"{"id":"m","role":"tool","type":"tool","time":{"created":20}}"#,
+            r#"{"id":"n","role":"tool","type":"tool","time":{"created":20}}"#,
+        ),
+        (
+            r#"{"id":"m","role":"tool","type":"tool","toolName":"read","time":{"created":20}}"#,
+            r#"{"id":"n","role":"tool","type":"tool","toolName":"read","time":{"created":20}}"#,
+        ),
+    ] {
+        for part in [
+            json!({"type":"message","content":[{"type":"reasoning"}],"toolName":"excluded"}),
+            json!({"type":"message","content":[{"type":"step-start"}],"toolName":"excluded"}),
+            json!({"type":"message","toolName":"excluded"}),
+        ] {
+            assert_suppressed(header_m, header_n, &part);
+        }
+    }
+
+    for part in [
+        json!({"type":"message","content":[],"toolName":"excluded"}),
+        json!({"type":"message","content":[{"type":"reasoning"}],"toolName":"excluded"}),
+        json!({"type":"message","toolName":"excluded"}),
+    ] {
+        assert_suppressed(
+            r#"{"id":"m","role":"assistant","time":{"created":20}}"#,
+            r#"{"id":"n","role":"assistant","time":{"created":20}}"#,
+            &part,
+        );
+    }
+
+    // role:tool 头（含 type:tool）+ 中性包装空数组带未授权 toolName：保留空结果身份但绝不泄露 excluded。
+    let empty_part = json!({"type":"message","content":[],"toolName":"excluded"}).to_string();
+    for (header, expected_name) in [
+        (r#"{"id":"m","role":"tool","time":{"created":20}}"#, None),
+        (
+            r#"{"id":"m","role":"tool","toolName":"read","time":{"created":20}}"#,
+            Some("read"),
+        ),
+        (
+            r#"{"id":"m","role":"tool","type":"tool","time":{"created":20}}"#,
+            None,
+        ),
+        (
+            r#"{"id":"m","role":"tool","type":"tool","toolName":"read","time":{"created":20}}"#,
+            Some("read"),
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pool, registry) = isolated(tmp.path());
+        let db = round_three::both_opencode(tmp.path(), "tool", &empty_part);
+        let storage = tmp.path().join(".local/share/opencode/storage");
+        write(&storage, "message/s/m.json", header);
+        db.execute(
+            "UPDATE message SET data=?1, time_created=20 WHERE id='m'",
+            [header],
+        )
+        .unwrap();
+        let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+        assert_eq!((report.total.errors, report.total.upserted), (0, 2));
+        let rows = list_sessions(&pool, Default::default()).unwrap().items;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.source_fidelity, "full", "{}", row.source_variant);
+            assert_eq!(row.indexed_counts(), Some((1, 1)), "{}", row.source_variant);
+            assert_eq!(row.updated_at.timestamp(), 20, "{}", row.source_variant);
+            let detail =
+                get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+            assert_eq!(detail.total_messages, Some(1));
+            assert_eq!(detail.page_tool_messages, 1);
+            let msg = &detail.page.messages[0];
+            assert_eq!(msg.role, "tool");
+            assert!(msg.content.is_empty());
+            assert_eq!(msg.tool_name.as_deref(), expected_name);
+            assert!(msg.tool_error.is_none());
+        }
+    }
+}

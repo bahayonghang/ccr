@@ -2890,7 +2890,12 @@ impl MessageParts {
             if let Some(content) = content {
                 self.visit(content, kind);
             }
-            if kind.accepts_call() && self.call_name.is_none() {
+            // 仅非 Codex 普通发言上下文中的无类型旧块允许由显式工具名兜底调用身份；
+            // 具名中性包装（如 type:message）与 ToolMessage 非调用包装不得泄露 toolName。
+            if matches!(kind, ContentKind::Prose(_, agent) if agent != AgentSessionAgentId::Codex)
+                && matches!(type_field(part), TypeField::Untyped)
+                && self.call_name.is_none()
+            {
                 self.call_name = explicit_tool_name(part);
             }
         }
@@ -3156,8 +3161,10 @@ impl MessageParts {
             }
             role = "tool".into();
         }
-        if role == "tool" && header["type"] != "tool" {
-            self.result.error = self.result.error.max(error_flag(header));
+        if role == "tool" {
+            if header["type"] != "tool" {
+                self.result.error = self.result.error.max(error_flag(header));
+            }
             if self.result.present() || self.evidence.empty_array || self.result.error == Some(true)
             {
                 self.result.inherit(tool_block_name(header).as_deref());
