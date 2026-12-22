@@ -1,6 +1,5 @@
 use super::{
-    AgentSessionAgentId, call_or_tool, codex, message_layers, normalize_message, private_event,
-    private_marker,
+    AgentSessionAgentId, call_or_tool, codex, message_layers, private_event, private_marker,
 };
 use serde_json::Value;
 
@@ -184,16 +183,6 @@ impl UserProse {
     }
 }
 
-// Codex 的用户事件和 response_item 可同时存在，按源顺序取首个请求，不更改消息流。
-pub(super) fn codex_request(value: &Value) -> Option<String> {
-    let message = if value["type"] == "event_msg" {
-        codex::event(value)?
-    } else {
-        normalize_message(value, AgentSessionAgentId::Codex)?
-    };
-    message.request_title
-}
-
 fn rejected(layer: &Value) -> bool {
     private_event(layer) || call_or_tool(layer)
 }
@@ -217,14 +206,30 @@ pub(super) fn explicit(content: &str) -> Option<String> {
 }
 
 // 独立命名取最后一次，旧消息附带的标题与目录各取首个；一次判定只读同一条选中链。
-pub(super) fn jsonl(
-    values: &[Value],
-    agent: AgentSessionAgentId,
-) -> (Option<String>, Option<String>) {
-    let mut named = None;
-    let mut attached = None;
-    let mut cwd = None;
-    for value in values {
+#[derive(Default)]
+pub(super) struct JsonlMetadata {
+    named: Option<String>,
+    attached: Option<String>,
+    cwd: Option<String>,
+}
+
+impl JsonlMetadata {
+    pub(super) fn record_unprojected(&mut self, value: &Value, agent: AgentSessionAgentId) {
+        self.record(value, agent, || {
+            if value["type"] == "event_msg" {
+                codex::event(value).map(|message| message.role == "user")
+            } else {
+                super::selected_message(value, agent).map(|message| message.user_speech)
+            }
+        });
+    }
+
+    pub(super) fn record(
+        &mut self,
+        value: &Value,
+        agent: AgentSessionAgentId,
+        user_speech: impl FnOnce() -> Option<bool>,
+    ) {
         let session_title = || value["session"]["title"].as_str().and_then(explicit);
         if agent == AgentSessionAgentId::Kimi
             && let Some(event) = super::kimi_event(value)
@@ -237,28 +242,49 @@ pub(super) fn jsonl(
                     .into_iter()
                     .any(|v| v["title"].is_string() || v["cwd"].is_string())
             {
-                continue;
+                return;
             }
             let Some(message) = event.project(value) else {
-                continue;
+                return;
             };
-            attached = attached.or_else(session_title).or_else(|| {
-                value["title"]
-                    .as_str()
-                    .filter(|_| message.user_speech)
-                    .and_then(explicit)
-            });
+            if self.attached.is_none() {
+                self.attached = session_title().or_else(|| {
+                    value["title"]
+                        .as_str()
+                        .filter(|_| message.user_speech)
+                        .and_then(explicit)
+                });
+            }
         } else if visible(value) {
-            named = metadata(value).or(named);
-            if attached.is_none() && named.is_none() {
-                attached = session_title().or_else(|| legacy_message_title(value, agent));
+            if let Some(name) = metadata(value) {
+                self.named = Some(name);
+            }
+            if self.attached.is_none() && self.named.is_none() {
+                self.attached =
+                    session_title().or_else(|| legacy_message_title(value, user_speech));
             }
         } else {
-            continue;
+            return;
         }
-        cwd = cwd.or_else(|| directory(value, agent));
+        if self.cwd.is_none() {
+            self.cwd = directory(value, agent);
+        }
     }
-    (named.or(attached), cwd)
+
+    pub(super) fn finish(self) -> (Option<String>, Option<String>) {
+        (self.named.or(self.attached), self.cwd)
+    }
+}
+
+pub(super) fn jsonl(
+    values: &[Value],
+    agent: AgentSessionAgentId,
+) -> (Option<String>, Option<String>) {
+    let mut metadata = JsonlMetadata::default();
+    for value in values {
+        metadata.record_unprojected(value, agent);
+    }
+    metadata.finish()
 }
 
 fn directory(value: &Value, agent: AgentSessionAgentId) -> Option<String> {
@@ -271,16 +297,19 @@ fn directory(value: &Value, agent: AgentSessionAgentId) -> Option<String> {
     super::nonblank(&value["cwd"]).or_else(|| super::nonblank(&value["session"]["cwd"]))
 }
 
-fn legacy_message_title(value: &Value, agent: AgentSessionAgentId) -> Option<String> {
+fn legacy_message_title(
+    value: &Value,
+    user_speech: impl FnOnce() -> Option<bool>,
+) -> Option<String> {
     let title = value.get("title")?.as_str()?;
     if value["type"] != "user" && !message_layers(value).any(|layer| layer["role"] == "user") {
         return None;
     }
     // 有正文时核实实际发言人；只有不带正文的旧命名才单独核对身份。
-    let user = if value["type"] == "event_msg" {
-        codex::event(value)?.role == "user"
-    } else if let Some(message) = super::selected_message(value, agent) {
-        message.user_speech
+    let user = if let Some(user) = user_speech() {
+        user
+    } else if value["type"] == "event_msg" {
+        return None;
     } else {
         let mut user = value["type"] == "user";
         for layer in message_layers(value) {

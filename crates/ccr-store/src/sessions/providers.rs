@@ -243,7 +243,7 @@ impl SummaryMessages {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SummaryCounts {
     messages: u32,
     users: u32,
@@ -1075,9 +1075,26 @@ impl AgentSessionProviderRegistry {
         source: &AgentSessionSourceRef,
     ) -> Result<(SummaryMessages, AgentSessionFidelity)> {
         self.validate_stored_source(source)?;
+        let mut summary = match source.agent {
+            AgentSessionAgentId::Codex => codex::summary(source)?,
+            _ => Self::summary_from_messages(source)?,
+        };
+        let has_messages = !summary.retained.is_empty() || summary.overflow.messages > 0;
+        let mut fidelity = self.source_fidelity_with_messages(source, has_messages);
+        if summary.overflow.degraded && fidelity == AgentSessionFidelity::Full {
+            fidelity = AgentSessionFidelity::Partial;
+        }
+        for (ordinal, message) in summary.retained.iter_mut().enumerate() {
+            message.ordinal = ordinal as u32;
+            message.key = format!("{}:{}", native_source_key(source), ordinal);
+        }
+        Ok((summary, fidelity))
+    }
+
+    fn summary_from_messages(source: &AgentSessionSourceRef) -> Result<SummaryMessages> {
         let mut overflow = SummaryCounts::default();
         let mut records = Vec::new();
-        let mut messages = match source.agent {
+        let messages = match source.agent {
             AgentSessionAgentId::OpenCode => {
                 let page = read_opencode_message_page(source, None, usize::MAX)?;
                 overflow.degraded = page.degraded;
@@ -1092,28 +1109,19 @@ impl AgentSessionProviderRegistry {
             _ => {
                 // 正文、完整度与搜索字段必须来自同一遍读取，不能复读后把 I/O 故障当成坏行。
                 records = read_jsonl_values(source, &mut overflow.degraded)?;
-                jsonl_messages(&records, source.agent)
+                records
+                    .iter()
+                    .filter_map(|value| normalize_message(value, source.agent))
+                    .collect()
             }
         };
         let (title, cwd) = summary_metadata(source, &messages, &records)?;
-        let mut fidelity = self
-            .source_fidelity_with_messages(source, !messages.is_empty() || overflow.messages > 0);
-        if overflow.degraded && fidelity == AgentSessionFidelity::Full {
-            fidelity = AgentSessionFidelity::Partial;
-        }
-        for (ordinal, message) in messages.iter_mut().enumerate() {
-            message.ordinal = ordinal as u32;
-            message.key = format!("{}:{}", native_source_key(source), ordinal);
-        }
-        Ok((
-            SummaryMessages {
-                retained: messages,
-                overflow,
-                title,
-                cwd,
-            },
-            fidelity,
-        ))
+        Ok(SummaryMessages {
+            retained: messages,
+            overflow,
+            title,
+            cwd,
+        })
     }
 
     pub fn validate_stored_source(&self, source: &AgentSessionSourceRef) -> Result<()> {
@@ -1826,17 +1834,6 @@ fn read_jsonl_values(source: &AgentSessionSourceRef, degraded: &mut bool) -> Res
     }
     *degraded |= malformed;
     Ok(values)
-}
-
-fn jsonl_messages(values: &[Value], agent: AgentSessionAgentId) -> Vec<AgentSessionMessage> {
-    let events = agent == AgentSessionAgentId::Codex && !values.iter().any(codex::transcript);
-    values
-        .iter()
-        .filter_map(|value| {
-            normalize_message(value, agent)
-                .or_else(|| if events { codex::event(value) } else { None })
-        })
-        .collect()
 }
 
 fn read_jsonl_message_page(
@@ -3719,14 +3716,7 @@ fn summary_metadata(
         }
         _ => {
             let (name, cwd) = titles::jsonl(records, source.agent);
-            let title = name.or_else(|| {
-                if source.agent == AgentSessionAgentId::Codex {
-                    records.iter().find_map(titles::codex_request)
-                } else {
-                    first_user()
-                }
-            });
-            Ok((title, cwd))
+            Ok((name.or_else(first_user), cwd))
         }
     }
 }
