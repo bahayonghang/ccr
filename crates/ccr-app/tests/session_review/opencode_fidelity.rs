@@ -3,7 +3,12 @@ use super::*;
 type Message<'a> = (&'a str, &'a str, Option<&'a str>, Option<bool>);
 
 #[track_caller]
-fn check(header: &str, part: serde_json::Value, full: bool, expected: Option<Message<'_>>) {
+pub(super) fn check(
+    header: &str,
+    part: serde_json::Value,
+    full: bool,
+    expected: Option<Message<'_>>,
+) {
     let tmp = tempfile::tempdir().unwrap();
     let (pool, registry) = isolated(tmp.path());
     let _db = round_three::both_opencode(tmp.path(), header, &part.to_string());
@@ -12,7 +17,8 @@ fn check(header: &str, part: serde_json::Value, full: bool, expected: Option<Mes
     let rows = list_sessions(&pool, Default::default()).unwrap().items;
     assert_eq!(rows.len(), 2);
     let count = u32::from(expected.is_some());
-    let tools = u32::from(expected.is_some_and(|(role, ..)| role == "tool"));
+    let tools =
+        u32::from(expected.is_some_and(|(role, _, name, _)| role == "tool" || name.is_some()));
     let readings = rows
         .iter()
         .map(|row| {
@@ -132,4 +138,92 @@ fn call_headers_check_non_call_parts_without_borrowing_names_or_output() {
         call,
     );
     check("analysis", json!({"type":"text","text":null}), true, None);
+}
+
+#[test]
+fn neutral_message_empty_arrays_prove_opencode_returns_and_activity() {
+    let empty_return = Some(("tool", "", None, None));
+    for part in [
+        json!({"type":"tool","state":{"output":[]}}),
+        json!({"type":"tool","state":{"output":{"type":"message","content":[]}}}),
+        json!({"type":"tool","state":{"output":[{"type":"message","content":[]}]}}),
+        json!({"role":"tool","output":{"type":"message","content":[]}}),
+        json!({"role":"tool","output":{"type":"message","content":{"type":"message","content":[]}}}),
+        json!({"role":"tool","output":{"type":"message","content":[],"name":"excluded","isError":true}}),
+    ] {
+        check("assistant", part, true, empty_return);
+    }
+    check(
+        "assistant",
+        json!({"type":"tool","tool":"read","state":{"output":{"type":"message","content":[]}}}),
+        true,
+        Some(("tool", "", Some("read"), None)),
+    );
+    check(
+        "assistant",
+        json!({"type":"tool","state":{"output":["first",{"type":"message","content":[]},"last"]}}),
+        true,
+        Some(("tool", "first\nlast", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"role":"tool","name":"outer","output":[{"type":"message","content":[]},{"type":"tool_result","name":"inner","isError":true}]}),
+        true,
+        Some(("tool", "", Some("inner"), Some(true))),
+    );
+    // 非空数组只含私密块、调用或发言人时，以及普通发言中的空数组，都不能证明返回。
+    for part in [
+        json!({"role":"tool","output":{"type":"message","content":[{"role":"assistant","content":[]}]}}),
+        json!({"type":"tool","state":{"output":{"type":"message","content":[{"type":"reasoning","content":[]},{"type":"tool_call","content":[]}]}}}),
+        json!({"type":"message","content":[]}),
+    ] {
+        check("assistant", part, true, None);
+    }
+
+    // 同时核实两存储中包装空数组返回可推进最新活动时间，不丢失消息与工具计数。
+    for part in [
+        json!({"type":"tool","state":{"output":{"type":"message","content":[]}}}),
+        json!({"role":"tool","output":{"type":"message","content":[]}}),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pool, registry) = isolated(tmp.path());
+        let db =
+            round_three::both_opencode(tmp.path(), "user", r#"{"type":"text","text":"earlier"}"#);
+        let storage = tmp.path().join(".local/share/opencode/storage");
+        write(
+            &storage,
+            "message/s/m.json",
+            r#"{"id":"m","role":"user","time":{"created":10}}"#,
+        );
+        db.execute("UPDATE message SET time_created=10 WHERE id='m'", [])
+            .unwrap();
+        let next_header = r#"{"id":"n","role":"assistant","time":{"created":20}}"#;
+        let next_part = part.to_string();
+        write(&storage, "message/s/n.json", next_header);
+        write(&storage, "part/n/q.json", &next_part);
+        db.execute("INSERT INTO message VALUES('n','s',?1,20)", [next_header])
+            .unwrap();
+        db.execute("INSERT INTO part VALUES('q','s','n',?1,20)", [&next_part])
+            .unwrap();
+
+        let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+        assert_eq!((report.total.errors, report.total.upserted), (0, 2));
+        let rows = list_sessions(&pool, Default::default()).unwrap().items;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.source_fidelity, "full", "{}", row.source_variant);
+            assert_eq!(row.indexed_counts(), Some((2, 1)), "{}", row.source_variant);
+            assert_eq!(row.updated_at.timestamp(), 20, "{}", row.source_variant);
+            let detail =
+                get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+            assert_eq!(detail.total_messages, Some(2));
+            assert_eq!(detail.page_tool_messages, 1);
+            let last = &detail.page.messages[1];
+            assert_eq!(last.role, "tool");
+            assert!(
+                last.content.is_empty() && last.tool_name.is_none() && last.tool_error.is_none()
+            );
+            assert_eq!(last.timestamp.unwrap().timestamp(), 20);
+        }
+    }
 }

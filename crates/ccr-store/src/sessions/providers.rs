@@ -2810,6 +2810,9 @@ impl MessageParts {
     // 只沿可展示字段下降；包装层透传上下文，不把普通文本块的标志当成结果状态。
     fn visit(&mut self, part: &Value, kind: ContentKind) {
         if let Some(items) = part.as_array() {
+            if items.is_empty() && kind == ContentKind::Output {
+                self.evidence.empty_array = true;
+            }
             for item in items {
                 self.visit(item, kind);
             }
@@ -3013,8 +3016,6 @@ impl MessageParts {
                 self.output_mode = mode;
                 self.evidence = OutputEvidence::default();
                 self.result.discard_output();
-            } else if value.as_array().is_some_and(Vec::is_empty) {
-                evidence.empty_array = true;
             } else {
                 self.visit(value, ContentKind::Output);
                 let field = std::mem::take(&mut self.evidence);

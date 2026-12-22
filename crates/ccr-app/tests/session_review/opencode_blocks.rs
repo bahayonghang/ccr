@@ -7,35 +7,12 @@ fn verify(
     full: bool,
     expected: Option<(&str, &str, Option<&str>)>,
 ) {
-    let tmp = tempfile::tempdir().unwrap();
-    let (pool, registry) = isolated(tmp.path());
-    let _db = round_three::both_opencode(tmp.path(), header, &part.to_string());
-    let report = refresh_archive_with_registry(&pool, &registry).unwrap();
-    assert_eq!((report.total.errors, report.total.upserted), (0, 2));
-    let rows = list_sessions(&pool, Default::default()).unwrap().items;
-    assert_eq!(rows.len(), 2);
-    let count = u32::from(expected.is_some());
-    let tools = u32::from(expected.is_some_and(|(_, _, name)| name.is_some()));
-    let fidelity = if full { "full" } else { "partial" };
-    for row in rows {
-        let detail =
-            get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
-        assert_eq!(
-            (row.source_fidelity.as_str(), detail.page.fidelity.as_str()),
-            (fidelity, fidelity),
-            "{}",
-            row.source_variant
-        );
-        assert_eq!(row.indexed_counts(), full.then_some((count, tools)));
-        assert_eq!(detail.total_messages, full.then_some(count));
-        assert_eq!(detail.page.messages.len(), count as usize);
-        assert_eq!(detail.page_tool_messages, tools as usize);
-        if let Some((role, body, name)) = expected {
-            let m = &detail.page.messages[0];
-            assert!(m.role == role && m.content == body && m.tool_name.as_deref() == name);
-            assert!(m.tool_error.is_none() && m.output_ranges.is_none() && !m.clipped);
-        }
-    }
+    opencode_fidelity::check(
+        header,
+        part,
+        full,
+        expected.map(|(role, body, name)| (role, body, name, None)),
+    );
 }
 
 #[test]
