@@ -295,10 +295,94 @@ impl Names {
     }
 }
 
-pub(super) fn transcript(value: &Value) -> bool {
-    value["type"] != "event_msg"
-        && normalize_message(value, AgentSessionAgentId::Codex)
-            .is_some_and(|message| matches!(message.role.as_str(), "user" | "assistant"))
+// 首次有效事件才需要回退候选；正式发言一旦出现，就同时排除过去和将来的镜像。
+pub(super) enum Selection<T> {
+    Undecided,
+    WithEvents(T),
+    Transcript,
+}
+
+impl<T: Clone> Selection<T> {
+    pub(super) fn accepts_events(&self) -> bool {
+        !matches!(self, Self::Transcript)
+    }
+
+    pub(super) fn fallback_for_event(&mut self, ordinary: &T) -> Option<&mut T> {
+        if matches!(self, Self::Undecided) {
+            *self = Self::WithEvents(ordinary.clone());
+        }
+        self.fallback()
+    }
+
+    // 只核对已投影的普通消息；空壳、私密记录、调用和独立返回都不能证明有发言。
+    pub(super) fn fallback_for_ordinary(
+        &mut self,
+        message: &AgentSessionMessage,
+    ) -> Option<&mut T> {
+        if matches!(message.role.as_str(), "user" | "assistant") {
+            *self = Self::Transcript;
+        }
+        self.fallback()
+    }
+
+    fn fallback(&mut self) -> Option<&mut T> {
+        match self {
+            Self::WithEvents(target) => Some(target),
+            _ => None,
+        }
+    }
+
+    pub(super) fn finish(self, ordinary: T) -> T {
+        match self {
+            Self::WithEvents(target) => target,
+            _ => ordinary,
+        }
+    }
+}
+
+pub(super) fn summary(source: &AgentSessionSourceRef) -> Result<SummaryMessages> {
+    let mut ordinary = SummaryCounts::default();
+    let mut selection = Selection::Undecided;
+    let mut metadata = titles::JsonlMetadata::default();
+    let mut first_request = None;
+    for value in read_jsonl_values(source, &mut ordinary.degraded)? {
+        let is_event = value["type"] == "event_msg";
+        if is_event && !selection.accepts_events() && first_request.is_some() {
+            // 已有首问的镜像只需核对元数据；仅旧标题需要再确认发言人。
+            metadata.record_unprojected(&value, AgentSessionAgentId::Codex);
+            continue;
+        }
+        let selected = if is_event {
+            event(&value).map(SelectedMessage::single)
+        } else {
+            selected_message(&value, AgentSessionAgentId::Codex)
+        };
+        metadata.record(&value, AgentSessionAgentId::Codex, || {
+            selected.as_ref().map(|message| message.user_speech)
+        });
+        let Some(SelectedMessage { mut message, .. }) = selected else {
+            continue;
+        };
+        // 首问按源顺序独立取证，镜像也可以提供标题，但不能贡献计数或时间。
+        first_request = first_request.or(message.request_title.take());
+        if is_event {
+            if let Some(fallback) = selection.fallback_for_event(&ordinary) {
+                fallback.record(&message);
+            }
+        } else {
+            if let Some(fallback) = selection.fallback_for_ordinary(&message) {
+                fallback.record(&message);
+            }
+            ordinary.record(&message);
+        }
+    }
+    let (name, cwd) = metadata.finish();
+    Ok(SummaryMessages {
+        retained: Vec::new(),
+        overflow: selection.finish(ordinary),
+        title: name.or(first_request),
+        cwd,
+    })
 }
 
 pub(super) fn event(value: &Value) -> Option<AgentSessionMessage> {

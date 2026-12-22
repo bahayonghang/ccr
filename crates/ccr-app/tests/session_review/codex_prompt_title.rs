@@ -1,6 +1,131 @@
-use super::{json, selected_visibility::archived};
+use super::{
+    isolated, json, list_sessions, refresh_archive_with_registry, selected_visibility::archived,
+    write,
+};
 
 const CODEX: &str = ".codex/sessions/rollout.jsonl";
+
+const LATE_SPEECH: &str = r#"{"role":"system","content":"系统通知","timestamp":10}
+{"type":"event_msg","timestamp":900,"payload":{"type":"user_message","message":"早期问题"}}
+{"type":"response_item","timestamp":20,"payload":{"type":"function_call_output","output":"工具返回"}}
+{"type":"response_item","timestamp":30,"payload":{"type":"message","role":"user","content":"正式问题"}}
+{"type":"response_item","timestamp":40,"payload":{"type":"message","role":"assistant","content":"正式回答"}}"#;
+
+#[test]
+fn early_event_names_the_rollout_without_counting_or_dating_its_transcript() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(tmp.path(), CODEX, LATE_SPEECH);
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    assert_eq!(row.title.as_deref(), Some("早期问题"));
+    assert_eq!(row.indexed_counts(), Some((4, 1)));
+    assert_eq!(
+        (row.user_message_count, row.assistant_message_count),
+        (1, 1)
+    );
+    assert_eq!(
+        (row.created_at.timestamp(), row.updated_at.timestamp()),
+        (10, 40)
+    );
+}
+
+#[test]
+fn events_remain_readable_alongside_non_speakers_and_independent_returns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        CODEX,
+        r#"{"type":"response_item","timestamp":901,"payload":{"type":"message","role":"user","content":[]}}
+{"type":"response_item","timestamp":902,"cwd":"/hidden","message":{"type":"message","role":"analysis","content":"hidden"},"payload":{"type":"message","role":"user","content":"discarded"}}
+{"type":"response_item","timestamp":903,"cwd":"/call","payload":{"type":"function_call","role":"assistant","name":"run","arguments":"private"}}
+{"type":"event_msg","cwd":"/work","message":{"type":"agent_message","role":"user","message":"真实问题","timestamp":10},"payload":{"type":"agent_message","message":"discarded","timestamp":904}}
+{"role":"system","content":"notice","timestamp":20}
+{"role":"observer","content":"note","timestamp":30}
+{"type":"response_item","timestamp":40,"payload":{"type":"custom_tool_call_output","output":"result"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"回答","timestamp":50}}"#,
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    assert_eq!(row.title.as_deref(), Some("真实问题"));
+    assert_eq!(row.cwd, "/work");
+    assert_eq!(row.indexed_counts(), Some((5, 1)));
+    assert_eq!(
+        (row.user_message_count, row.assistant_message_count),
+        (1, 1)
+    );
+    assert_eq!(
+        (row.created_at.timestamp(), row.updated_at.timestamp()),
+        (10, 50)
+    );
+}
+
+#[test]
+fn assistant_speech_suppresses_later_events_but_not_the_first_request_title() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        CODEX,
+        r#"{"type":"response_item","timestamp":10,"payload":{"type":"message","role":"assistant","content":"answer"}}
+{"type":"event_msg","timestamp":900,"payload":{"type":"user_message","message":"问题"}}"#,
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    assert_eq!(row.title.as_deref(), Some("问题"));
+    assert_eq!(row.indexed_counts(), Some((1, 0)));
+    assert_eq!(
+        (row.user_message_count, row.assistant_message_count),
+        (0, 1)
+    );
+    assert_eq!(row.updated_at.timestamp(), 10);
+}
+
+#[test]
+fn a_suppressed_event_can_still_carry_a_verified_user_title_and_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        CODEX,
+        r#"{"type":"response_item","timestamp":10,"payload":{"type":"message","role":"user","content":"问题"}}
+{"type":"event_msg","timestamp":900,"title":"命名","cwd":"/work","payload":{"type":"agent_message","role":"user","message":"重复问题"}}"#,
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    assert_eq!(row.title.as_deref(), Some("命名"));
+    assert_eq!(row.cwd, "/work");
+    assert_eq!(row.indexed_counts(), Some((1, 0)));
+    assert_eq!(
+        (row.user_message_count, row.assistant_message_count),
+        (1, 0)
+    );
+    assert_eq!(row.updated_at.timestamp(), 10);
+}
+
+#[test]
+fn system_and_tool_records_keep_the_session_name_and_their_own_clocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pool, registry) = isolated(tmp.path());
+    write(
+        tmp.path(),
+        CODEX,
+        r#"{"type":"session_meta","timestamp":900,"payload":{"title":"工具记录","cwd":"/demo"}}
+{"role":"system","content":"notice","timestamp":10}
+{"type":"response_item","timestamp":20,"payload":{"type":"function_call_output","output":"result"}}"#,
+    );
+    refresh_archive_with_registry(&pool, &registry).unwrap();
+    let row = &list_sessions(&pool, Default::default()).unwrap().items[0];
+    assert_eq!(row.title.as_deref(), Some("工具记录"));
+    assert_eq!(row.cwd, "/demo");
+    assert_eq!(row.indexed_counts(), Some((2, 1)));
+    assert_eq!(
+        (row.user_message_count, row.assistant_message_count),
+        (0, 0)
+    );
+    assert_eq!(row.updated_at.timestamp(), 20);
+}
 
 #[test]
 fn rejected_body_is_not_a_title_only_user_record() {

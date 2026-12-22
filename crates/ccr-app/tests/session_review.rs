@@ -313,6 +313,7 @@ fn codex_event_only_transcript_pages_without_counting_mirrors() {
             .remove(0)
     };
     let row = scan();
+    assert_eq!(row.title.as_deref(), Some("question"));
     assert_eq!(row.indexed_counts(), Some((2, 0)));
     assert_eq!(row.updated_at.timestamp(), 1735689601);
     let page = |before| {
