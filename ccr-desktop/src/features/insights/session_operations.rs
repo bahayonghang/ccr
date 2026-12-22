@@ -33,6 +33,8 @@ pub(super) struct ViewState {
     error: Option<Failure>,
     delivery: PreviewDelivery,
     copy_task: Option<Task<()>>,
+    #[cfg(test)]
+    before_copy_delivery: Option<tokio::sync::oneshot::Receiver<()>>,
     entry_pending: bool,
     decision_generation: u64,
     focus: Option<FocusHandle>,
@@ -284,11 +286,17 @@ impl InsightsView {
                 return;
             }
         };
+        #[cfg(test)]
+        let before_delivery = self.session_ops.before_copy_delivery.take();
         let pending = self.session_ops.delivery.admitted();
         let origin = origin.clone();
         self.session_ops.copy_task = Some(cx.spawn(async move |weak, cx| {
             while let Some(event) = validation.next().await {
                 if let TaskEvent::Terminal(result) = event {
+                    #[cfg(test)]
+                    if let Some(wait) = before_delivery {
+                        let _ = wait.await;
+                    }
                     let _ = weak.update(cx, |this, cx| {
                         this.finish_session_copy(&origin, pending, &writer, result.as_ref(), cx);
                     });
@@ -519,6 +527,19 @@ impl InsightsView {
         if !running && error.is_none() && outcome.is_none() {
             return None;
         }
+        // 状态行的可访问名称只用本地化提示，原有会话标识仍只显示在正文里。
+        let feedback_line = |id: &'static str, message: &'static str, session_id: Option<&str>| {
+            let line = div()
+                .id(id)
+                .test_support()
+                .role(gpui_kit::Role::Label)
+                .aria_label(message);
+            if let Some(session_id) = session_id {
+                line.child(format!("{message} {session_id}"))
+            } else {
+                line.child(message)
+            }
+        };
         let mut root = div()
             .id("session-feedback")
             .test_support()
@@ -529,17 +550,13 @@ impl InsightsView {
             .text_size(crate::theme::text_size(theme::META_SIZE))
             .text_color(cx.theme().muted_foreground);
         if running {
-            root = root.child(text(
-                cx,
-                "Session operation is running.",
-                "会话操作正在运行。",
-            ));
+            let line = text(cx, "Session operation is running.", "会话操作正在运行。");
+            root = root.child(feedback_line("session-feedback-running", line, None));
         }
         if let Some(error) = error {
             root = root.child(
-                div()
-                    .text_color(theme::tone_colors(theme::Tone::Danger, cx.theme().mode).ink)
-                    .child(failure(error, cx)),
+                feedback_line("session-feedback-error", failure(error, cx), None)
+                    .text_color(theme::tone_colors(theme::Tone::Danger, cx.theme().mode).ink),
             );
         }
         if let Some(outcome) = outcome {
@@ -561,7 +578,11 @@ impl InsightsView {
                     "会话已移入 CCR 废纸篓，可打开废纸篓恢复。",
                 ),
             };
-            root = root.child(format!("{line} {}", outcome.session_id));
+            root = root.child(feedback_line(
+                "session-feedback-outcome",
+                line,
+                Some(&outcome.session_id),
+            ));
             if outcome.action == Action::Trash {
                 root = root.child(format!(
                     "{}: {}",

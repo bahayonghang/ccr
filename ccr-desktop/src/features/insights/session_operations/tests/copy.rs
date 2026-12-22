@@ -1,13 +1,108 @@
 use super::*;
 use crate::runtime::insights::session_operations::tests::fixture;
 use gpui_kit::{AnyWindowHandle, ClipboardItem};
-use std::fs;
+use std::{fs, path::Path, sync::mpsc};
 
 mod admission;
 mod save;
 mod writers;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+struct FeedbackLine {
+    id: &'static str,
+    message: &'static str,
+}
+
+const SAVED: FeedbackLine = FeedbackLine {
+    id: "session-feedback-outcome",
+    message: "Markdown saved to the selected new file.",
+};
+const CONFLICT: FeedbackLine = FeedbackLine {
+    id: "session-feedback-error",
+    message: "The session or trash changed, or the destination already exists. Read again or choose a new file.",
+};
+const RUNNING: FeedbackLine = FeedbackLine {
+    id: "session-feedback-running",
+    message: "Session operation is running.",
+};
+
+async fn expect_feedback(cx: &mut TestAppContext, handle: AnyWindowHandle, expected: FeedbackLine) {
+    cx.wait_for(handle, TIMEOUT, |window, _| {
+        window.try_find("session-feedback").is_some_and(|status| {
+            if expected.id != RUNNING.id && window.try_find(RUNNING.id).is_some() {
+                return false;
+            }
+            assert!(status.visible());
+            assert_eq!(status.role(), Some(gpui_kit::Role::Status));
+            let line = window.find(expected.id);
+            assert!(line.visible());
+            assert_eq!(line.role(), Some(gpui_kit::Role::Label));
+            assert_eq!(line.label(), Some(expected.message));
+            true
+        })
+    })
+    .await;
+}
+
+fn choose_save_path(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &Path) {
+    click(cx, handle, "session-save-markdown");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(target.to_owned()));
+}
+
+fn reviewed_preview(cx: &TestAppContext, view: &Entity<InsightsView>) -> Arc<Preview> {
+    view.read_with(cx, |v, _| v.session_ops.preview.as_ref().unwrap().1.clone())
+}
+
+// 校验先在真实工作线程完成；选路和写入通知需要泵 GPUI 队列，只暂停这一次复制交付。
+fn hold_copy_callback(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<InsightsView>,
+    owner: &ccr_app::runtime::RuntimeOwner,
+) -> tokio::sync::oneshot::Sender<()> {
+    let (release, wait) = tokio::sync::oneshot::channel();
+    view.update(cx, |v, _| v.session_ops.before_copy_delivery = Some(wait));
+    click(cx, handle, "session-copy-markdown");
+    wait_for_workers(owner);
+    assert!(view.read_with(cx, |v, _| v.session_ops.copy_task.is_some()));
+    release
+}
+
+async fn pause_save(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<InsightsView>,
+    target: &Path,
+) -> mpsc::Sender<()> {
+    let (ready, release) = view.read_with(cx, |v, _| v.requests.pause_delivery());
+    choose_save_path(cx, handle, target);
+    // 仅等待选路时复制仍可用；须等实际写入受理后再阻塞测试线程。
+    cx.wait_for(handle, TIMEOUT, |window, _| {
+        window.find("session-copy-markdown").disabled() == Some(true)
+    })
+    .await;
+    ready.recv_timeout(TIMEOUT).unwrap();
+    release
+}
+
+async fn save_before_notification(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<InsightsView>,
+    owner: &ccr_app::runtime::RuntimeOwner,
+    target: &Path,
+) {
+    let release = pause_save(cx, handle, view, target).await;
+    release.send(()).unwrap();
+    wait_for_workers(owner);
+    // 工作线程已完成，但不泵观察队列；下一帧仍显示写入中，撤权却必须已经生效。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(RUNNING.id).label(), Some(RUNNING.message));
+    })
+    .unwrap();
+}
 
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) {
     cx.update_window(handle, |_, window, cx| {
@@ -45,9 +140,7 @@ impl InsightsView {
             window.try_find("session-markdown-preview").is_some()
         })
         .await;
-        view.read_with(cx, |v, _| {
-            v.session_ops.preview.as_ref().unwrap().1.content.clone()
-        })
+        reviewed_preview(cx, view).content.clone()
     }
 
     pub(crate) async fn expect_session_clipboard(
@@ -164,11 +257,9 @@ async fn late_copy_is_rejected_after_another_click_new_preview_or_scope(cx: &mut
                 window.try_find("session-markdown-preview").is_some()
             })
             .await;
-            let fresh = view.read_with(cx, |v, _| {
-                v.session_ops.preview.as_ref().unwrap().1.content.clone()
-            });
+            let fresh = reviewed_preview(cx, &view);
             click(cx, handle, "session-copy-markdown");
-            InsightsView::expect_session_clipboard(cx, handle, &view, &fresh).await;
+            InsightsView::expect_session_clipboard(cx, handle, &view, &fresh.content).await;
         }
     }
     cx.update_window(handle, |_, window, _| window.remove_window())
@@ -180,9 +271,7 @@ async fn late_copy_is_rejected_after_another_click_new_preview_or_scope(cx: &mut
 async fn a_new_copy_supersedes_a_failed_check_on_the_same_preview(cx: &mut TestAppContext) {
     let (_root, owner, services, source, id) = fixture();
     let (handle, view) = open_preview(cx, services, id).await;
-    let markdown = view.read_with(cx, |v, _| {
-        v.session_ops.preview.as_ref().unwrap().1.content.clone()
-    });
+    let markdown = reviewed_preview(cx, &view);
     let original = fs::read_to_string(&source).unwrap();
     fs::write(&source, format!("{original}\n")).unwrap();
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
@@ -193,7 +282,7 @@ async fn a_new_copy_supersedes_a_failed_check_on_the_same_preview(cx: &mut TestA
     fs::write(&source, original).unwrap();
     click(cx, handle, "session-copy-markdown");
     late_failure.await;
-    InsightsView::expect_session_clipboard(cx, handle, &view, &markdown).await;
+    InsightsView::expect_session_clipboard(cx, handle, &view, &markdown.content).await;
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("session-markdown-readonly").is_none());
@@ -224,37 +313,22 @@ async fn copy_across_save_conflict(cx: &mut TestAppContext, change_before_copy: 
         change();
     }
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
-    click(cx, handle, "session-copy-markdown");
-    let late = view.update(cx, |v, _| v.pending_copy_callback(&owner));
+    let late = hold_copy_callback(cx, handle, &view, &owner);
     if !change_before_copy {
         change();
     }
     let target = root.path().join("denied.md");
-    view.read_with(cx, |v, _| {
-        let (origin, preview) = v.session_ops.preview.as_ref().unwrap();
-        v.requests
-            .start_session_save(
-                origin.key.clone(),
-                origin.archive_id.clone(),
-                preview.clone(),
-                target.clone(),
-            )
-            .unwrap();
-        wait_for_workers(&owner);
-        assert!(matches!(
-            v.requests.session_operation_snapshot().result,
-            Some(Err(Failure::Conflict))
-        ));
-    });
+    save_before_notification(cx, handle, &view, &owner, &target).await;
     assert!(!target.exists());
-    late.await;
+    late.send(()).unwrap();
     InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
-    assert!(view.read_with(cx, |v, _| v.session_ops.delivery.feedback().is_none()));
+    expect_feedback(cx, handle, CONFLICT).await;
     // 先检查只读提示，再次点击复制不能成为本次撤权的原因。
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("session-markdown-preview").visible());
-        assert!(window.try_find("session-markdown-readonly").is_some());
+        assert!(window.find("session-markdown-readonly").visible());
+        assert!(window.try_find("session-markdown-refused").is_none());
         window.click("session-save-markdown", cx);
     })
     .unwrap();
@@ -312,7 +386,7 @@ async fn copy_during_writer(cx: &mut TestAppContext, fail_first: bool) {
     })
     .unwrap();
     InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
-    cx.wait_for(handle, TIMEOUT, |_, cx| matches!(&view.read(cx).session_ops.state.result, Some(Ok(v)) if v.action == Action::Save)).await;
+    expect_feedback(cx, handle, SAVED).await;
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
@@ -337,25 +411,14 @@ async fn copy_during_writer(cx: &mut TestAppContext, fail_first: bool) {
 async fn copy_does_not_compete_with_an_admitted_save(cx: &mut TestAppContext) {
     let (root, owner, services, source, id) = fixture();
     let (handle, view) = open_preview(cx, services, id).await;
-    let (ready, release) = view.read_with(cx, |v, _| v.requests.pause_delivery());
     let target = root.path().join("accepted.md");
-    click(cx, handle, "session-save-markdown");
-    assert!(cx.did_prompt_for_new_path());
-    cx.simulate_new_path_selection(|_| Some(target.clone()));
-    cx.wait_for(handle, TIMEOUT, |_, cx| {
-        view.read(cx).session_ops.state.busy
-    })
-    .await;
-    ready.recv_timeout(TIMEOUT).unwrap();
+    let release = pause_save(cx, handle, &view, &target).await;
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
     click(cx, handle, "session-copy-markdown");
     InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
-    assert!(view.read_with(cx, |v, _| v.session_ops.state.busy));
+    expect_feedback(cx, handle, RUNNING).await;
     release.send(()).unwrap();
-    cx.wait_for(handle, TIMEOUT, |_, cx| {
-        matches!(&view.read(cx).session_ops.state.result, Some(Ok(v)) if v.action == Action::Save)
-    })
-    .await;
+    expect_feedback(cx, handle, SAVED).await;
     click(cx, handle, "session-copy-markdown");
     let saved = fs::read_to_string(target).unwrap();
     InsightsView::expect_session_clipboard(cx, handle, &view, &saved).await;
@@ -367,13 +430,7 @@ async fn copy_does_not_compete_with_an_admitted_save(cx: &mut TestAppContext) {
     fs::write(&source, format!("{bytes}\n")).unwrap();
     let denied = root.path().join("denied.md");
     cx.simulate_new_path_selection(|_| Some(denied.clone()));
-    cx.wait_for(handle, TIMEOUT, |_, cx| {
-        matches!(
-            view.read(cx).session_ops.state.result,
-            Some(Err(Failure::Conflict))
-        )
-    })
-    .await;
+    expect_feedback(cx, handle, CONFLICT).await;
     assert!(!denied.exists());
     expect_read_only(cx, handle, &view).await;
     cx.update_window(handle, |_, window, _| window.remove_window())
