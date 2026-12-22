@@ -335,7 +335,7 @@ def local_aggregate_failures(justfile: str) -> list[str]:
             failures.append(f"local {platform} CI must use the ordered check-only steps: {', '.join(EXPECTED_CI_STEPS)}")
     desktop = recipe_block(justfile, "tauri-ci")
     for command in (
-        "cargo --config .cargo/tauri-ci.toml clippy --manifest-path ccr-ui/src-tauri/Cargo.toml --bin ccr-desktop -- -D warnings",
+        "cargo --config .cargo/tauri-ci.toml clippy --manifest-path ccr-ui/src-tauri/Cargo.toml --bin ccr-desktop -- -D warnings -D clippy::unwrap_used",
         "cargo --config .cargo/tauri-ci.toml test --manifest-path ccr-ui/src-tauri/Cargo.toml --all-features -- --skip export_bindings",
         "just tauri-bindings-check",
         "just tauri-command-inventory-check",

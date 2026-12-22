@@ -1722,7 +1722,7 @@ tauri-command-inventory-check:
 tauri-ci: dependency-governance-check
     cargo fmt --manifest-path ccr-ui/src-tauri/Cargo.toml -- --check
     cargo --config .cargo/tauri-ci.toml check --manifest-path ccr-ui/src-tauri/Cargo.toml --bin ccr-desktop
-    cargo --config .cargo/tauri-ci.toml clippy --manifest-path ccr-ui/src-tauri/Cargo.toml --bin ccr-desktop -- -D warnings
+    cargo --config .cargo/tauri-ci.toml clippy --manifest-path ccr-ui/src-tauri/Cargo.toml --bin ccr-desktop -- -D warnings -D clippy::unwrap_used
     cargo --config .cargo/tauri-ci.toml test --manifest-path ccr-ui/src-tauri/Cargo.toml --all-features -- --skip export_bindings
     just tauri-bindings-check
     just tauri-command-inventory-check

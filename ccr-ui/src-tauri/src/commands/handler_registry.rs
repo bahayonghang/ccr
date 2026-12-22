@@ -2533,4 +2533,69 @@ mod tests {
                 .any(|entry| entry == "main-command-inventory")
         );
     }
+
+    fn find_raw_tauri_command_line(source: &str) -> Option<usize> {
+        for (index, raw_line) in source.lines().enumerate() {
+            let trimmed = raw_line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed.starts_with("#[cfg(test)]") {
+                break;
+            }
+            let code_only = trimmed.split("//").next().unwrap_or(trimmed);
+            let compact: String = code_only.chars().filter(|ch| !ch.is_whitespace()).collect();
+            if compact.contains("#[tauri::command") || compact.contains("#[::tauri::command") {
+                return Some(index + 1);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn raw_tauri_command_guard_rejects_unwrapped_attribute() {
+        let sample = "#[tauri::command]\npub async fn demo() -> Result<(), String> { Ok(()) }\n";
+        assert_eq!(find_raw_tauri_command_line(sample), Some(1));
+
+        let valid = "#[ccr_tauri_command_macros::command]\npub async fn demo() -> Result<(), String> { Ok(()) }\n";
+        assert_eq!(find_raw_tauri_command_line(valid), None);
+    }
+
+    #[test]
+    fn all_tauri_commands_use_ccr_macro_instead_of_raw_tauri_command() {
+        fn collect_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("commands dir should be readable") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    collect_rs(&path, out);
+                } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let commands_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands");
+        let mut files = Vec::new();
+        collect_rs(&commands_dir, &mut files);
+        files.sort();
+
+        let mut violations = Vec::new();
+        for path in files {
+            let source = std::fs::read_to_string(&path).expect("command source should read");
+            if let Some(line) = find_raw_tauri_command_line(&source) {
+                let rel = path
+                    .strip_prefix(&commands_dir)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                violations.push(format!("{rel}:{line}"));
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "Raw #[tauri::command] is forbidden; use #[ccr_tauri_command_macros::command] instead at: {}",
+            violations.join(", ")
+        );
+    }
 }
