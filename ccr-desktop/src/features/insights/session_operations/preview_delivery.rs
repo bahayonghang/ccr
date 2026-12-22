@@ -1,5 +1,7 @@
 //! 每份导出预览独立决定交付。这里只接收即时核验事实，不持有正文、任务或运行时。
 
+use ccr_app::runtime::{AdmissionError, Completion};
+
 #[derive(Clone, Copy)]
 pub(super) struct PreviewCheck {
     pub(super) same_preview: bool,
@@ -13,11 +15,27 @@ pub(super) struct Validation(u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Feedback {
     Copied,
+    Refused(AdmissionError),
 }
 
 pub(super) enum CopyResult {
     Failed,
     Verified { writer_unchanged: bool },
+}
+
+impl CopyResult {
+    // 任务已受理：取消和工作线程异常也没有完成复核，不能当作队列拒绝。
+    pub(super) fn from_terminal<E>(
+        terminal: &Completion<(), E>,
+        writer_unchanged: impl FnOnce() -> bool,
+    ) -> Self {
+        match terminal {
+            Completion::Success(()) => Self::Verified {
+                writer_unchanged: writer_unchanged(),
+            },
+            _ => Self::Failed,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,9 +78,9 @@ impl PreviewDelivery {
         validation
     }
 
-    pub(super) fn admission_failed(&mut self) {
-        self.pending = None;
-        self.read_only = true;
+    // 未受理不是来源校验失败，也没有新校验接管旧请求的失败终态。
+    pub(super) fn refused(&mut self, reason: AdmissionError) {
+        self.feedback = Some(Feedback::Refused(reason));
     }
 
     pub(super) fn finish(
@@ -76,7 +94,10 @@ impl PreviewDelivery {
         }
         self.pending = None;
         match result {
-            CopyResult::Failed => self.read_only = true,
+            CopyResult::Failed => {
+                self.read_only = true;
+                self.feedback = None;
+            }
             CopyResult::Verified { writer_unchanged } => {
                 if validation.0 == self.latest_click && self.eligible(check) && writer_unchanged {
                     self.feedback = Some(Feedback::Copied);
@@ -132,6 +153,67 @@ mod tests {
             );
             assert!(!delivery.eligible(CURRENT));
             assert!(!delivery.click(CURRENT));
+        }
+    }
+
+    #[test]
+    fn refusal_supersedes_only_success_and_retry_requires_its_own_validation() {
+        for reason in [AdmissionError::Full, AdmissionError::Stopped] {
+            let mut delivery = PreviewDelivery::default();
+            let first = start(&mut delivery);
+            assert!(delivery.click(CURRENT));
+            delivery.refused(reason);
+            assert_eq!(
+                delivery.finish(first, CURRENT, VERIFIED),
+                CopyAction::Finish
+            );
+            assert_eq!(delivery.feedback(), Some(Feedback::Refused(reason)));
+            assert!(delivery.eligible(CURRENT));
+
+            let retry = start(&mut delivery);
+            assert_eq!(delivery.feedback(), None);
+            assert_eq!(
+                delivery.finish(first, CURRENT, VERIFIED),
+                CopyAction::Ignore
+            );
+            assert_eq!(
+                delivery.finish(retry, CURRENT, VERIFIED),
+                CopyAction::Deliver
+            );
+            assert_eq!(delivery.feedback(), Some(Feedback::Copied));
+
+            let failure = start(&mut delivery);
+            assert!(delivery.click(CURRENT));
+            delivery.refused(reason);
+            assert_eq!(
+                delivery.finish(failure, CURRENT, CopyResult::Failed),
+                CopyAction::Finish
+            );
+            assert!(!delivery.eligible(CURRENT));
+            assert_eq!(delivery.feedback(), None);
+            assert!(!delivery.click(CURRENT));
+        }
+    }
+
+    #[test]
+    fn admitted_terminal_failures_override_any_later_refusal() {
+        for terminal in [
+            Completion::WorkerFailed,
+            Completion::Cancelled,
+            Completion::Failed(()),
+            Completion::CleanupFailed(()),
+        ] {
+            let mut delivery = PreviewDelivery::default();
+            let pending = start(&mut delivery);
+            assert!(delivery.click(CURRENT));
+            delivery.refused(AdmissionError::Stopped);
+            let result = CopyResult::from_terminal(&terminal, || true);
+            assert_eq!(
+                delivery.finish(pending, CURRENT, result),
+                CopyAction::Finish
+            );
+            assert_eq!(delivery.feedback(), None);
+            assert!(!delivery.eligible(CURRENT));
         }
     }
 

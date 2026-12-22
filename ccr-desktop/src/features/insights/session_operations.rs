@@ -274,13 +274,15 @@ impl InsightsView {
         if writer.borrow().busy || !writer.writer_unchanged() {
             return;
         }
-        let Ok(mut validation) = self
+        let mut validation = match self
             .requests
             .validate_session_copy(origin.key.clone(), &preview.1)
-        else {
-            self.session_ops.delivery.admission_failed();
-            self.session_ops.copy_task = None;
-            return;
+        {
+            Ok(validation) => validation,
+            Err(reason) => {
+                self.session_ops.delivery.refused(reason);
+                return;
+            }
         };
         let pending = self.session_ops.delivery.admitted();
         let origin = origin.clone();
@@ -307,12 +309,7 @@ impl InsightsView {
             return;
         };
         let check = self.preview_check(origin, preview);
-        let result = match result {
-            Completion::Success(()) => CopyResult::Verified {
-                writer_unchanged: writer.writer_unchanged(),
-            },
-            _ => CopyResult::Failed,
-        };
+        let result = CopyResult::from_terminal(result, || writer.writer_unchanged());
         match self.session_ops.delivery.finish(pending, check, result) {
             CopyAction::Ignore => return,
             CopyAction::Deliver => {
@@ -654,27 +651,45 @@ impl InsightsView {
                     .text_size(cx.theme().mono_font_size)
                     .child(preview.content.clone()),
             );
+        let status = |id: &'static str, message: &'static str| {
+            div()
+                .id(id)
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .aria_label(message)
+                .flex_shrink_0()
+                .child(message)
+        };
         if !valid {
-            let message = text(
-                cx,
-                "Read-only preview. Verify the source and export again.",
-                "预览只读，请核实来源后重新导出。",
-            );
-            root = root.child(
-                div()
-                    .id("session-markdown-readonly")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(message)
-                    .flex_shrink_0()
-                    .child(message),
-            );
-        } else if self.session_ops.delivery.feedback() == Some(Feedback::Copied) {
-            root = root.child(div().flex_shrink_0().child(text(
-                cx,
-                "Markdown copied.",
-                "Markdown 已复制。",
-            )));
+            root = root.child(status(
+                "session-markdown-readonly",
+                text(
+                    cx,
+                    "Read-only preview. Verify the source and export again.",
+                    "预览只读，请核实来源后重新导出。",
+                ),
+            ));
+        } else if let Some(feedback) = self.session_ops.delivery.feedback() {
+            match feedback {
+                Feedback::Copied => {
+                    root = root.child(div().flex_shrink_0().child(text(
+                        cx,
+                        "Markdown copied.",
+                        "Markdown 已复制。",
+                    )));
+                }
+                Feedback::Refused(reason) => {
+                    let message = match reason {
+                        AdmissionError::Full => {
+                            text(cx, "Read queue busy. Retry.", "读取队列繁忙，请重试")
+                        }
+                        AdmissionError::Stopped => {
+                            text(cx, "Application is shutting down", "应用正在退出")
+                        }
+                    };
+                    root = root.child(status("session-markdown-refused", message));
+                }
+            }
         }
         Some(root.into_any_element())
     }
