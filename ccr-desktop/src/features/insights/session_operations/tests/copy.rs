@@ -31,10 +31,7 @@ impl InsightsView {
         owner: &ccr_app::runtime::RuntimeOwner,
     ) -> Task<()> {
         wait_for_workers(owner);
-        let CopyState::Checking { _task, .. } = &mut self.session_ops.copy else {
-            panic!("expected pending copy callback")
-        };
-        std::mem::replace(_task, Task::ready(()))
+        self.session_ops.copy_task.take().unwrap()
     }
 
     pub(crate) async fn export_for_copy(
@@ -59,7 +56,7 @@ impl InsightsView {
         expected: &str,
     ) {
         cx.wait_for(handle, TIMEOUT, |_, cx| {
-            !matches!(view.read(cx).session_ops.copy, CopyState::Checking { .. })
+            view.read(cx).session_ops.copy_task.is_none()
         })
         .await;
         cx.update(|cx| assert!(cx.read_from_clipboard().unwrap().text().unwrap() == expected));
@@ -179,6 +176,33 @@ async fn late_copy_is_rejected_after_another_click_new_preview_or_scope(cx: &mut
 }
 
 #[gpui_kit::test]
+async fn a_new_copy_supersedes_a_failed_check_on_the_same_preview(cx: &mut TestAppContext) {
+    let (_root, owner, services, source, id) = fixture();
+    let (handle, view) = open_preview(cx, services, id).await;
+    let markdown = view.read_with(cx, |v, _| {
+        v.session_ops.preview.as_ref().unwrap().1.content.clone()
+    });
+    let original = fs::read_to_string(&source).unwrap();
+    fs::write(&source, format!("{original}\n")).unwrap();
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
+    click(cx, handle, "session-copy-markdown");
+    let late_failure = view.update(cx, |v, _| v.pending_copy_callback(&owner));
+
+    // 旧校验已失败但还没回调。还原原件后，在同一份预览上受理新校验。
+    fs::write(&source, original).unwrap();
+    click(cx, handle, "session-copy-markdown");
+    late_failure.await;
+    InsightsView::expect_session_clipboard(cx, handle, &view, &markdown).await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("session-markdown-readonly").is_none());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn late_copy_cannot_outlive_a_save_conflict_on_the_same_preview(cx: &mut TestAppContext) {
     copy_across_save_conflict(cx, false).await;
 }
@@ -200,11 +224,7 @@ async fn copy_across_save_conflict(cx: &mut TestAppContext, change_before_copy: 
     }
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
     click(cx, handle, "session-copy-markdown");
-    wait_for_workers(&owner);
-    assert!(view.read_with(cx, |v, _| matches!(
-        v.session_ops.copy,
-        CopyState::Checking { .. }
-    )));
+    let late = view.update(cx, |v, _| v.pending_copy_callback(&owner));
     if !change_before_copy {
         change();
     }
@@ -226,8 +246,9 @@ async fn copy_across_save_conflict(cx: &mut TestAppContext, change_before_copy: 
         ));
     });
     assert!(!target.exists());
+    late.await;
     InsightsView::expect_session_clipboard(cx, handle, &view, "sentinel").await;
-    assert!(view.read_with(cx, |v, _| !matches!(v.session_ops.copy, CopyState::Copied)));
+    assert!(view.read_with(cx, |v, _| v.session_ops.delivery.feedback().is_none()));
     // 先检查只读提示，再次点击复制不能成为本次撤权的原因。
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

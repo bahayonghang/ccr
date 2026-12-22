@@ -36,7 +36,10 @@ fn messages_and_parts_follow_each_stores_order_not_insertion_order() {
         };
         assert_eq!(row.source_fidelity, "full");
         assert_eq!(row.indexed_counts(), Some((3, 0)));
-        assert_eq!((row.user_message_count, row.assistant_message_count), (1, 2));
+        assert_eq!(
+            (row.user_message_count, row.assistant_message_count),
+            (1, 2)
+        );
         assert_eq!(detail.page.fidelity.as_str(), "full");
         assert_eq!(detail.total_messages, Some(3));
         assert_eq!(
