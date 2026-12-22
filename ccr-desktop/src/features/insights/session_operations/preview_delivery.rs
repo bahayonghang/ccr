@@ -1,5 +1,7 @@
 //! 每份导出预览独立决定交付。这里只接收即时核验事实，不持有正文、任务或运行时。
 
+use std::path::PathBuf;
+
 #[derive(Clone, Copy)]
 pub(super) struct PreviewCheck {
     pub(super) same_preview: bool,
@@ -27,6 +29,14 @@ pub(super) enum CopyAction {
     Deliver,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SaveAction {
+    Ignore,
+    Finish,
+    PromptFailed,
+    Write(PathBuf),
+}
+
 #[derive(Default)]
 pub(super) struct PreviewDelivery {
     read_only: bool,
@@ -38,6 +48,25 @@ pub(super) struct PreviewDelivery {
 impl PreviewDelivery {
     pub(super) fn eligible(&self, check: PreviewCheck) -> bool {
         check.same_preview && !self.read_only && check.view_eligible && check.runtime_current
+    }
+
+    // 选路不占写入资格，也不改变在途复制。旧预览的回调不能结束新预览的操作。
+    pub(super) fn save_selection(
+        &self,
+        check: PreviewCheck,
+        selection: Result<Option<PathBuf>, ()>,
+    ) -> SaveAction {
+        if !check.same_preview {
+            return SaveAction::Ignore;
+        }
+        if !self.eligible(check) {
+            return SaveAction::Finish;
+        }
+        match selection {
+            Ok(Some(path)) => SaveAction::Write(path),
+            Ok(None) => SaveAction::Finish,
+            Err(()) => SaveAction::PromptFailed,
+        }
     }
 
     pub(super) fn feedback(&self) -> Option<Feedback> {
@@ -175,6 +204,45 @@ mod tests {
             delivery.finish(pending, CURRENT, VERIFIED),
             CopyAction::Deliver
         );
+    }
+
+    #[test]
+    fn a_path_choice_rechecks_the_preview_without_superseding_a_copy() {
+        let mut delivery = PreviewDelivery::default();
+        let pending = start(&mut delivery);
+        let path = || Ok(Some(PathBuf::from("draft.md")));
+        let stale = PreviewCheck {
+            same_preview: false,
+            ..CURRENT
+        };
+        let changed_scope = PreviewCheck {
+            view_eligible: false,
+            ..CURRENT
+        };
+        assert_eq!(delivery.save_selection(stale, path()), SaveAction::Ignore);
+        for check in [changed_scope, CONTENDED] {
+            assert_eq!(delivery.save_selection(check, path()), SaveAction::Finish);
+            assert_eq!(delivery.save_selection(check, Err(())), SaveAction::Finish);
+        }
+        assert_eq!(
+            delivery.save_selection(CURRENT, Ok(None)),
+            SaveAction::Finish
+        );
+        assert_eq!(
+            delivery.finish(pending, CURRENT, VERIFIED),
+            CopyAction::Deliver
+        );
+        assert_eq!(
+            delivery.save_selection(CURRENT, path()),
+            SaveAction::Write(PathBuf::from("draft.md"))
+        );
+
+        let pending = start(&mut delivery);
+        assert_eq!(
+            delivery.finish(pending, CURRENT, CopyResult::Failed),
+            CopyAction::Finish
+        );
+        assert_eq!(delivery.save_selection(CURRENT, path()), SaveAction::Finish);
     }
 
     #[test]
