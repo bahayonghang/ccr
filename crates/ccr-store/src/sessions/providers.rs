@@ -1847,8 +1847,8 @@ fn read_jsonl_message_page(
     let length = file.metadata().map_err(CcrError::IoError)?.len();
     let mut snapshot = file.take(length);
     let mut ordinary = BoundedMessageWindow::new(source, before, limit);
-    let mut allow_events = source.agent == AgentSessionAgentId::Codex;
-    let mut fallback = None;
+    let is_codex = source.agent == AgentSessionAgentId::Codex;
+    let mut selection = codex::Selection::Undecided;
     let mut malformed = false;
     for record in jsonl_records(&mut snapshot) {
         let Some(value) = record? else {
@@ -1856,18 +1856,23 @@ fn read_jsonl_message_page(
             continue;
         };
         // 只在首个可见事件处分叉。两页共用同一次读取，追加的正式消息留到下一次打开。
-        if allow_events && value["type"] == "event_msg" {
-            if let Some(event) = codex::event(&value) {
-                fallback.get_or_insert_with(|| ordinary.clone()).push(event);
+        if is_codex && value["type"] == "event_msg" {
+            if selection.accepts_events()
+                && let Some(event) = codex::event(&value)
+                && let Some(events) = selection.fallback_for_event(&ordinary)
+            {
+                events.push(event);
             }
             continue;
         }
-        let parsed = normalize_message(&value, source.agent);
-        let Some(message) = parsed else { continue };
-        if allow_events && matches!(message.role.as_str(), "user" | "assistant") {
-            allow_events = false;
-            fallback = None;
-        }
+        let Some(message) = normalize_message(&value, source.agent) else {
+            continue;
+        };
+        let mut fallback = if is_codex {
+            selection.fallback_for_ordinary(&message)
+        } else {
+            None
+        };
         if let Some(events) = &mut fallback
             && events.wants_more()
         {
@@ -1882,7 +1887,7 @@ fn read_jsonl_message_page(
     if snapshot.limit() != 0 {
         return Err(CcrError::IoError(std::io::ErrorKind::UnexpectedEof.into()));
     }
-    let mut selected = fallback.unwrap_or(ordinary);
+    let mut selected = selection.finish(ordinary);
     selected.degraded = malformed;
     Ok(selected.finish())
 }

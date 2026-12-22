@@ -21,6 +21,7 @@ async fn queued_ssh_save_requires_the_reviewed_publication_at_delivery() {
         "late-publication",
         "late-failure",
         "late-reconnect",
+        "late-contention",
     ]
     .into_iter()
     .enumerate()
@@ -68,7 +69,7 @@ async fn queued_ssh_save_requires_the_reviewed_publication_at_delivery() {
         }
         assert!(updates.borrow().busy && !target.exists());
         match change {
-            "none" | "before-admission" => (),
+            "none" | "before-admission" | "late-contention" => (),
             "late-failure" => {
                 f.transport.fail_with("get-session", "ssh_file_too_large");
                 assert!(matches!(
@@ -108,7 +109,19 @@ async fn queued_ssh_save_requires_the_reviewed_publication_at_delivery() {
         let io = f.transport.batches().len();
         drop(held);
         if let Some((_, release)) = pause {
-            release.send(()).unwrap();
+            if change == "late-contention" {
+                // 已通过选址和初次绑定，单独让写任务复核时争不到已发布的快照。
+                requests.during_snapshot_publication(|| {
+                    release.send(()).unwrap();
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while updates.borrow().busy {
+                        assert!(std::time::Instant::now() < deadline);
+                        std::thread::yield_now();
+                    }
+                });
+            } else {
+                release.send(()).unwrap();
+            }
         }
         tokio::time::timeout(Duration::from_secs(10), async {
             while updates.borrow_and_update().busy {
@@ -117,6 +130,11 @@ async fn queued_ssh_save_requires_the_reviewed_publication_at_delivery() {
         })
         .await
         .unwrap();
+        if change == "late-contention" {
+            assert!(preview.current(&requests));
+            let copy = requests.validate_session_copy(f.key(8), preview).unwrap();
+            assert!(matches!(done(copy).await.as_ref(), Completion::Success(())));
+        }
         assert_eq!(io, f.transport.batches().len());
         match updates.borrow().result.as_ref().unwrap() {
             Ok(_) => {

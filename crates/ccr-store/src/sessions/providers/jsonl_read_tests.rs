@@ -90,6 +90,51 @@ fn codex_append_after_event_probe_never_counts_a_mirror_twice() {
 }
 
 #[test]
+fn codex_earlier_page_needs_the_tail_only_while_events_can_change_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry =
+        AgentSessionProviderRegistry::new(tmp.path().into()).without_environment_overrides();
+    let dir = tmp.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rollout.jsonl");
+    let event = r#"{"type":"event_msg","payload":{"type":"user_message","message":"question"}}"#;
+    let notice = r#"{"role":"system","content":"notice"}"#;
+    let answer = r#"{"role":"assistant","content":"answer"}"#;
+    // 让游标前的候选都留在首个缓冲区，后续读取遇到持续故障。
+    let tail = " ".repeat(64 * 1024);
+    for (prefix, decided) in [
+        (format!("{event}\n{notice}"), false),
+        (format!("{event}\n{notice}\n{answer}"), true),
+        (notice.to_owned(), true),
+    ] {
+        fs::write(&path, format!("{prefix}\n{tail}")).unwrap();
+        let source = registry
+            .discover(AgentSessionAgentId::Codex)
+            .unwrap()
+            .remove(0);
+        let mut calls = 0;
+        ON_READ.set(Some(Box::new(move || {
+            calls += 1;
+            assert!(calls <= 2, "retried a failed read without progress");
+            if calls == 1 {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::Other.into())
+            }
+        })));
+        let result = registry.read_message_page(&source, Some(1), 1);
+        ON_READ.take();
+        if decided {
+            let page = result.unwrap();
+            assert_eq!(page.messages[0].content, "notice");
+            assert_eq!(page.next_before, None);
+        } else {
+            assert!(matches!(result, Err(CcrError::IoError(_))));
+        }
+    }
+}
+
+#[test]
 fn summary_fidelity_and_title_come_from_the_consumed_jsonl_stream() {
     let tmp = tempfile::tempdir().unwrap();
     let registry =

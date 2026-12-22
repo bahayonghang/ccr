@@ -1,6 +1,7 @@
 //! Explicit native file delivery and metadata-only recoverable trash UI.
 use super::*;
 use crate::shell::badge;
+use preview_delivery::SaveAction;
 
 const TRASH_PAGE_SIZE: usize = 6;
 
@@ -13,42 +14,43 @@ impl InsightsView {
         if self.session_ops_active() {
             return;
         }
-        let (Some(preview), Some(directory)) = (
-            self.deliverable_preview(origin),
-            self.requests.session_save_directory(),
-        ) else {
+        let Some(preview) = self.deliverable_preview(origin) else {
+            return;
+        };
+        let Some(directory) = self.requests.session_save_directory() else {
             return;
         };
         let origin = origin.clone();
         let selected = cx.prompt_for_new_path(&directory, Some(&preview.file_name));
         self.session_ops.busy = true;
         self.session_ops.task = Some(cx.spawn(async move |weak, cx| {
-            let selected = selected.await;
+            let selection = match selected.await {
+                Ok(Ok(path)) => Ok(path),
+                _ => Err(()),
+            };
             let _ = weak.update(cx, |this, cx| {
-                if !this.same_export_decision(&origin) {
-                    return;
-                }
-                this.session_ops.busy = false;
-                let Some(preview) = this.deliverable_preview(&origin) else {
-                    cx.notify();
+                let Some(preview) = this.session_ops.preview.as_ref() else {
                     return;
                 };
-                match selected {
-                    Ok(Ok(Some(path))) => {
+                let check = this.preview_check(&origin, preview);
+                match this.session_ops.delivery.save_selection(check, selection) {
+                    SaveAction::Ignore => return,
+                    SaveAction::Finish => {}
+                    SaveAction::PromptFailed => this.session_ops.error = Some(Failure::Storage),
+                    SaveAction::Write(path) => {
                         this.session_ops.error = this
                             .requests
                             .start_session_save(
                                 origin.key.clone(),
                                 origin.archive_id.clone(),
-                                preview.clone(),
+                                preview.1.clone(),
                                 path,
                             )
                             .err();
                         this.observe_session_operations(cx);
                     }
-                    Ok(Ok(None)) => (), // Cancel is not a failure and never admits a writer.
-                    _ => this.session_ops.error = Some(Failure::Storage),
                 }
+                this.session_ops.busy = false;
                 cx.notify();
             });
         }));
