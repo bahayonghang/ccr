@@ -535,3 +535,165 @@ fn tool_message_headers_project_empty_arrays_and_legacy_output_without_leaking_w
     }
 }
 
+fn assert_invalid_part_type_matrix(bad_types: &[serde_json::Value]) {
+    for bad_type in bad_types {
+        for header in ["assistant", "user", "tool"] {
+            check(
+                header,
+                json!({"type": bad_type, "text": "hello"}),
+                false,
+                None,
+            );
+        }
+        for header in ["assistant", "tool"] {
+            for part in [
+                json!({"type": bad_type}),
+                json!({"type": bad_type, "content": "hello"}),
+                json!({"type": bad_type, "output": "hello"}),
+            ] {
+                check(header, part, false, None);
+            }
+        }
+        for part in [
+            json!({"type": bad_type, "role": "tool", "output": "hello"}),
+            json!({"role": "tool", "output": {"type": bad_type, "output": "hello"}}),
+            json!({"role": "tool", "output": {"type": bad_type, "output": []}}),
+            json!({"type": "tool", "state": {"type": bad_type, "output": "hello"}}),
+            json!({"type": bad_type, "role": "tool_call", "name": "run"}),
+        ] {
+            check("assistant", part, false, None);
+        }
+        check(
+            "tool_call",
+            json!({"type": bad_type, "role": "tool_call", "name": "run"}),
+            false,
+            Some(("tool", "", None, None)),
+        );
+    }
+}
+
+#[test]
+fn non_string_part_types_degrade_instead_of_certifying_full_zero() {
+    assert_invalid_part_type_matrix(&[json!(123), json!(true)]);
+    for bad_type in [json!(false), json!([]), json!({})] {
+        check(
+            "assistant",
+            json!({"type": bad_type, "text": "hello"}),
+            false,
+            None,
+        );
+        check(
+            "assistant",
+            json!({"role": "tool", "output": {"type": bad_type, "output": "hello"}}),
+            false,
+            None,
+        );
+        check(
+            "tool",
+            json!({"type": bad_type, "content": "hello"}),
+            false,
+            None,
+        );
+    }
+}
+
+#[test]
+fn blank_part_types_degrade_instead_of_certifying_full_zero() {
+    assert_invalid_part_type_matrix(&[json!(""), json!("   ")]);
+}
+
+#[test]
+fn null_type_legacy_and_partial_recovery_preserve_fidelity() {
+    // 正向对照：缺失或 null 的 type 仍按无类型 legacy 统一校验与投影。
+    check(
+        "assistant",
+        json!({"type": null, "text": "hello"}),
+        true,
+        Some(("assistant", "hello", None, None)),
+    );
+    check(
+        "user",
+        json!({"type": null, "text": "hello"}),
+        true,
+        Some(("user", "hello", None, None)),
+    );
+    check(
+        "tool",
+        json!({"type": null, "text": "hello"}),
+        true,
+        Some(("tool", "hello", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"type": null, "content": "hello"}),
+        true,
+        Some(("assistant", "hello", None, None)),
+    );
+    check(
+        "tool",
+        json!({"type": null, "output": "hello"}),
+        true,
+        Some(("tool", "hello", None, None)),
+    );
+    check(
+        "tool",
+        json!({"type": null, "output": []}),
+        true,
+        Some(("tool", "", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"role": "tool", "output": {"type": null, "output": "hello"}}),
+        true,
+        Some(("tool", "hello", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"role": "tool", "output": {"type": null, "output": []}}),
+        true,
+        Some(("tool", "", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"type": null, "role": "tool_call", "name": "run"}),
+        true,
+        Some(("assistant", "", Some("run"), None)),
+    );
+    check("assistant", json!({"type": null}), false, None);
+
+    // 局部恢复与私密/非展示步对照：坏 type 不阻断健康兄弟块，私密角色与具名非展示步仍为完整空。
+    check(
+        "assistant",
+        json!({"content": [
+            {"type": 123, "text": "dropped"},
+            {"type": "", "text": "dropped"},
+            {"type": "   ", "text": "dropped"},
+            {"type": null, "text": "kept"}
+        ]}),
+        false,
+        Some(("assistant", "kept", None, None)),
+    );
+    check(
+        "tool",
+        json!({"output": [
+            {"type": "", "output": "dropped"},
+            {"type": 123, "text": "dropped"},
+            {"type": null, "output": "kept"}
+        ]}),
+        false,
+        Some(("tool", "kept", None, None)),
+    );
+    check(
+        "assistant",
+        json!({"type": 123, "role": "reasoning", "text": "hidden"}),
+        true,
+        None,
+    );
+    check(
+        "assistant",
+        json!({"type": "", "role": "analysis", "content": "hidden"}),
+        true,
+        None,
+    );
+    check("assistant", json!({"type": "step-start"}), true, None);
+}

@@ -2219,6 +2219,21 @@ enum MessageKind<'a> {
     Result,
 }
 
+enum TypeField<'a> {
+    Untyped,
+    Named(&'a str),
+    Invalid,
+}
+
+// 缺失或 null 的 type 才按无类型旧块处理；非字符串与纯空白 type 视为损坏并统一拒绝。
+fn type_field(item: &Value) -> TypeField<'_> {
+    match &item["type"] {
+        Value::Null => TypeField::Untyped,
+        Value::String(label) if !label.trim().is_empty() => TypeField::Named(label),
+        _ => TypeField::Invalid,
+    }
+}
+
 fn explicit_role(item: &Value) -> Option<&str> {
     item["role"].as_str().filter(|role| visible_role(role))
 }
@@ -2232,14 +2247,15 @@ fn message_kind(item: &Value) -> Option<MessageKind<'_>> {
     if private_event(item) {
         return None;
     }
-    let speaker = match item["type"].as_str() {
-        Some("system") => Some("system"),
-        Some("user" | "human" | "turn.prompt") => Some("user"),
-        Some("assistant" | "agent_message") => Some("assistant"),
-        Some("" | "message" | "response_item" | "tool" | "tool_result" | "text") => None,
-        Some(label) if call_label(label) => None,
-        _ if item["type"].is_null() || text_part(item).is_some() => None,
-        _ => return None,
+    let speaker = match type_field(item) {
+        TypeField::Named("system") => Some("system"),
+        TypeField::Named("user" | "human" | "turn.prompt") => Some("user"),
+        TypeField::Named("assistant" | "agent_message") => Some("assistant"),
+        TypeField::Named("message" | "response_item" | "tool" | "tool_result" | "text")
+        | TypeField::Untyped => None,
+        TypeField::Named(label) if call_label(label) => None,
+        TypeField::Named(_) if text_part(item).is_some() => None,
+        TypeField::Named(_) | TypeField::Invalid => return None,
     };
     Some(if is_call(item) {
         MessageKind::Call
@@ -2274,7 +2290,7 @@ fn text_block(item: &Value) -> bool {
 }
 
 fn text_part(item: &Value) -> Option<&str> {
-    if !item["type"].is_null() && !text_block(item) {
+    if !matches!(type_field(item), TypeField::Untyped) && !text_block(item) {
         return None;
     }
     item.as_str().or_else(|| item.get("text")?.as_str())
@@ -2844,7 +2860,7 @@ impl MessageParts {
 
     fn visit_ordinary(&mut self, part: &Value, kind: ContentKind) {
         if kind.accepts_output()
-            && part["type"].is_null()
+            && matches!(type_field(part), TypeField::Untyped)
             && (part.get("output").is_some() || part.get("content").is_some())
         {
             let mut siblings = matches!(kind, ContentKind::ToolMessage(_))
@@ -3203,8 +3219,14 @@ fn check_opencode_block(part: &mut Value, degraded: &mut bool) {
 
 // 只按块自身的格式核验字段，不用外层是否允许展示正文来判断完整度。
 fn check_opencode_fields(part: &mut Value, degraded: &mut bool) {
+    let kind = type_field(part);
+    if matches!(kind, TypeField::Invalid) {
+        *degraded = true;
+        *part = Value::Null;
+        return;
+    }
     let class = message_kind(part);
-    let legacy = part["type"].as_str().is_none_or(|s| s.trim().is_empty());
+    let legacy = matches!(kind, TypeField::Untyped);
     if legacy || matches!(class, Some(MessageKind::Result)) {
         if legacy {
             let tool = matches!(class, Some(MessageKind::Result | MessageKind::Call));
@@ -3245,6 +3267,11 @@ fn check_opencode_state(part: &mut Value, degraded: &mut bool) {
     let Some(state) = part.get_mut("state") else {
         return;
     };
+    if state.is_object() && !private_event(state) && matches!(type_field(state), TypeField::Invalid)
+    {
+        *degraded = true;
+        return;
+    }
     if matches!(
         message_kind(state),
         Some(MessageKind::Wrapper | MessageKind::Result | MessageKind::Speaker(_))
