@@ -1,5 +1,6 @@
 //! 两种存储只交付已核对归属的消息头和片段；可见消息共用同一个组装和分页流程。
 use super::*;
+use rusqlite::types::ValueRef;
 
 pub(super) fn read_page(
     source: &AgentSessionSourceRef,
@@ -19,6 +20,24 @@ pub(super) fn read_page(
     Ok(window.finish())
 }
 
+// None 表示无法定位；有键但载荷损坏时保留键，按 JSON null 恢复。
+// 归属冲突和底层读取失败只走 Err，不能混入上述两类可恢复的记录。
+struct Record<'a> {
+    id: &'a str,
+    data: Value,
+}
+
+impl<'a> Record<'a> {
+    fn checked(id: &'a str, data: Value, session: &str, message: Option<&str>) -> Result<Self> {
+        owned::verify_id(&data, "id", id)?;
+        owned::verify_id(&data, "sessionID", session)?;
+        if let Some(message) = message {
+            owned::verify_id(&data, "messageID", message)?;
+        }
+        Ok(Self { id, data })
+    }
+}
+
 enum Projection<'a> {
     Private,
     Call,
@@ -31,33 +50,18 @@ struct Message<'a> {
     degraded: bool,
 }
 
-impl Message<'_> {
-    fn accept(&mut self, mut part: Value) {
-        if !part.is_object() {
-            self.degraded = true;
-            return;
-        }
-        // 私密头仍核对每个片段的归属，但不展开正文。
-        if matches!(self.projection, Projection::Private) {
-            return;
-        }
-        check_block(&mut part, &mut self.degraded);
-        if let Projection::Content(kind) = self.projection {
-            self.body.visit(&part, kind);
-        } else if self.body.call_name.is_none() && is_call(&part) && !private_event(&part) {
-            // 调用头下所有片段都要核验，但只有调用片段能补名。
-            self.body.call_name = call_name(&part);
-        }
-    }
-}
-
 // 片段按存储顺序逐个读入；读取失败时不交付半条消息，过滤掉的消息不占序号。
 fn assemble(
     window: &mut BoundedMessageWindow,
-    header: &Value,
+    record: Option<Record<'_>>,
     timestamp: Option<DateTime<Utc>>,
-    read_parts: impl FnOnce(&mut Message<'_>) -> Result<()>,
+    read_parts: impl FnOnce(&str, &mut Message<'_>) -> Result<()>,
 ) -> Result<bool> {
+    let Some(record) = record else {
+        window.degraded = true;
+        return Ok(window.wants_more());
+    };
+    let header = &record.data;
     let mut degraded = !header.is_object();
     let author = match header["role"].as_str() {
         Some(role) if role.trim().is_empty() => {
@@ -84,7 +88,7 @@ fn assemble(
         },
         degraded,
     };
-    read_parts(&mut message)?;
+    read_parts(record.id, &mut message)?;
     window.degraded |= message.degraded;
     // 未核实的作者不能由片段自行确认，也不能据此提供首问。
     if author.is_none() {
@@ -96,119 +100,126 @@ fn assemble(
         .is_none_or(|message| window.push(message)))
 }
 
-// 两种存储核对归属后，在已解码的片段上单独核验一次。每个子字段只走一条分支，
-// 不依赖正文的选取、裁剪或调用名是否已知，也不把坏块改成能证明返回的空数组。
-fn check_block(part: &mut Value, degraded: &mut bool) {
-    match part {
-        Value::String(_) => return,
-        Value::Array(items) => {
-            for item in items {
-                check_block(item, degraded);
+impl Message<'_> {
+    fn accept(&mut self, record: Option<Record<'_>>) {
+        let Some(mut part) = record.map(|r| r.data).filter(Value::is_object) else {
+            self.degraded = true;
+            return;
+        };
+        // 私密头仍核对每个片段的归属，但不展开正文。
+        if matches!(self.projection, Projection::Private) {
+            return;
+        }
+        self.check_block(&mut part);
+        if let Projection::Content(kind) = self.projection {
+            self.body.visit(&part, kind);
+        } else if self.body.call_name.is_none() && is_call(&part) && !private_event(&part) {
+            // 调用头下所有片段都要核验，但只有调用片段能补名。
+            self.body.call_name = call_name(&part);
+        }
+    }
+
+    // 只清空损坏的分支，保留兄弟片段和数组位置；全被过滤的数组不是显式空返回。
+    fn discard(&mut self, field: &mut Value) {
+        self.degraded = true;
+        *field = Value::Null;
+    }
+
+    // 各字段只按块自身的格式核验一次，不受正文选取、裁剪或调用名是否已知影响。
+    fn check_block(&mut self, part: &mut Value) {
+        match part {
+            Value::String(_) => return,
+            Value::Array(items) => {
+                for item in items {
+                    self.check_block(item);
+                }
+                return;
+            }
+            Value::Object(_) if private_event(part) => return,
+            Value::Object(_) => {}
+            _ => return self.discard(part),
+        }
+        let kind = type_field(part);
+        if matches!(kind, TypeField::Invalid) || (text_block(part) && !part["text"].is_string()) {
+            // 损坏的文本块整体跳过，不能改读其 content 或借用其调用名。
+            return self.discard(part);
+        }
+        let class = message_kind(part);
+        let legacy = matches!(kind, TypeField::Untyped);
+        if legacy || matches!(class, Some(MessageKind::Result)) {
+            // 旧格式的身份和字段完整度分开核实，调用名不能替损坏的字段背书。
+            if legacy
+                && !matches!(class, Some(MessageKind::Result | MessageKind::Call))
+                && !["text", "content", "output"]
+                    .iter()
+                    .any(|key| part.get(key).is_some())
+                && explicit_tool_name(part).is_none()
+            {
+                return self.discard(part);
+            }
+            self.check_text(part);
+            for key in ["content", "output"] {
+                if let Some(field) = part.get_mut(key) {
+                    self.check_block(field);
+                }
             }
             return;
         }
-        Value::Object(_) => {}
-        _ => {
-            *degraded = true;
+        match class {
+            Some(MessageKind::Tool) => self.check_state(part),
+            Some(MessageKind::Wrapper) if text_block(part) => {}
+            Some(MessageKind::Speaker(_) | MessageKind::Wrapper) => {
+                if let Some(content) = part.get_mut("content") {
+                    self.check_block(content);
+                } else {
+                    self.check_text(part);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 具名工具只认状态里的输出；调用、步骤和私有状态不授权展开其他字段。
+    fn check_state(&mut self, part: &mut Value) {
+        let Some(state) = part.get_mut("state") else {
+            return;
+        };
+        if private_event(state) {
             return;
         }
-    }
-    if private_event(part) {
-        return;
-    }
-    if text_block(part) && !part["text"].is_string() {
-        // 损坏的文本块整体跳过，不能改读其 content。
-        *degraded = true;
-        *part = Value::Null;
-        return;
-    }
-    check_fields(part, degraded);
-}
-
-// 只按块自身的格式核验字段，不用外层是否允许展示正文来判断完整度。
-fn check_fields(part: &mut Value, degraded: &mut bool) {
-    let kind = type_field(part);
-    if matches!(kind, TypeField::Invalid) {
-        *degraded = true;
-        *part = Value::Null;
-        return;
-    }
-    let class = message_kind(part);
-    let legacy = matches!(kind, TypeField::Untyped);
-    if legacy || matches!(class, Some(MessageKind::Result)) {
-        if legacy {
-            let tool = matches!(class, Some(MessageKind::Result | MessageKind::Call));
-            check_legacy(part, tool, degraded);
+        if matches!(type_field(state), TypeField::Invalid) {
+            // 状态不再提供输出或错误，但保留已核实的外层调用名。
+            return self.discard(state);
         }
-        check_text(part, degraded);
-        for key in ["content", "output"] {
-            if let Some(field) = part.get_mut(key) {
-                check_block(field, degraded);
-            }
+        if matches!(
+            message_kind(state),
+            Some(MessageKind::Wrapper | MessageKind::Result | MessageKind::Speaker(_))
+        ) && let Some(output) = state.get_mut("output").filter(|v| !v.is_null())
+        {
+            self.check_block(output);
         }
-        return;
     }
-    match class {
-        Some(MessageKind::Tool) => check_state(part, degraded),
-        Some(MessageKind::Wrapper) if text_block(part) => {}
-        Some(MessageKind::Speaker(_) | MessageKind::Wrapper) => {
-            if let Some(content) = part.get_mut("content") {
-                check_block(content, degraded);
-            } else {
-                check_text(part, degraded);
-            }
+
+    fn check_text(&mut self, part: &mut Value) {
+        if let Some(text) = part.get_mut("text")
+            && !text.is_string()
+        {
+            // 只有 content 可嵌套；坏的 text 回退不能成为可搜索的请求。
+            self.discard(text);
         }
-        _ => {}
-    }
-}
-
-// 旧格式的身份和字段完整度分开核实，调用名不能替损坏的字段背书。
-fn check_legacy(part: &Value, tool: bool, degraded: &mut bool) {
-    let supplied = ["text", "content", "output"]
-        .iter()
-        .any(|key| part.get(key).is_some());
-    *degraded |= !tool && !supplied && explicit_tool_name(part).is_none();
-}
-
-// 具名工具只认状态里的输出；调用、步骤和私有状态不授权展开其他字段。
-fn check_state(part: &mut Value, degraded: &mut bool) {
-    let Some(state) = part.get_mut("state") else {
-        return;
-    };
-    if state.is_object() && !private_event(state) && matches!(type_field(state), TypeField::Invalid)
-    {
-        // 损坏的 state 清空后再投影，确保不提供输出或结果错误标志，同时保留外层 type:tool 调用名。
-        *degraded = true;
-        *state = Value::Null;
-        return;
-    }
-    if matches!(
-        message_kind(state),
-        Some(MessageKind::Wrapper | MessageKind::Result | MessageKind::Speaker(_))
-    ) && let Some(output) = state.get_mut("output").filter(|v| !v.is_null())
-    {
-        check_block(output, degraded);
-    }
-}
-
-fn check_text(part: &mut Value, degraded: &mut bool) {
-    if let Some(text) = part.get_mut("text")
-        && !text.is_string()
-    {
-        // 只有 content 可嵌套；坏的 text 回退不能成为可搜索的请求。
-        *degraded = true;
-        *text = Value::Null;
     }
 }
 
 // 只有已读到的坏 JSON 可以局部降级；底层读错必须让本次快照失败并保留重试机会。
-fn read_companion(path: &Path) -> Result<Option<Value>> {
+fn read_companion<'a>(path: &'a Path, session: &str, message: Option<&str>) -> Result<Record<'a>> {
+    let id = owned::identifier(path)?;
     let file = File::open(path).map_err(CcrError::IoError)?;
-    match serde_json::from_reader(BufReader::new(SessionInput(file))) {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.is_io() => Err(CcrError::IoError(error.into())),
-        Err(_) => Ok(None),
-    }
+    let data = match serde_json::from_reader(BufReader::new(SessionInput(file))) {
+        Ok(value) => value,
+        Err(error) if error.is_io() => return Err(CcrError::IoError(error.into())),
+        Err(_) => Value::Null,
+    };
+    Record::checked(id, data, session, message)
 }
 
 fn read_bundle(source: &AgentSessionSourceRef, window: &mut BoundedMessageWindow) -> Result<()> {
@@ -219,25 +230,38 @@ fn read_bundle(source: &AgentSessionSourceRef, window: &mut BoundedMessageWindow
         serde_json::from_reader(File::open(&source.physical_path).map_err(CcrError::IoError)?)
             .map_err(|_| owned::invalid())?;
     owned::verify_owner(&session, "id", &source.physical_path)?;
+    let member = owned::identifier(&source.physical_path)?;
     owned::bundle(source, |message, parts| {
-        let header = read_companion(message)?.unwrap_or(Value::Null);
-        owned::verify_owner(&header, "id", message)?;
-        owned::verify_owner(&header, "sessionID", &source.physical_path)?;
-        let timestamp = json_timestamp(&header["time"]["created"]);
-        assemble(window, &header, timestamp, |assembly| {
+        let header = read_companion(message, member, None)?;
+        let timestamp = json_timestamp(&header.data["time"]["created"]);
+        assemble(window, Some(header), timestamp, |message_id, assembly| {
             for part_path in parts {
-                let Some(part) = read_companion(part_path)? else {
-                    assembly.degraded = true;
-                    continue;
-                };
-                owned::verify_owner(&part, "id", part_path)?;
-                owned::verify_owner(&part, "sessionID", &source.physical_path)?;
-                owned::verify_owner(&part, "messageID", message)?;
-                assembly.accept(part);
+                let part = read_companion(part_path, member, Some(message_id))?;
+                assembly.accept(Some(part));
             }
             Ok(())
         })
     })
+}
+
+// 只在成功取行后解码列值。主键必须是文本，不能用载荷中的 id 代替。
+// 消息头还接受可解码的 BLOB，以免绕过归属和可见性核验；片段仍按文本列读取。
+fn sqlite_record<'a>(
+    key: ValueRef<'a>,
+    payload: ValueRef<'_>,
+    member: &str,
+    message: Option<&str>,
+) -> Result<Option<Record<'a>>> {
+    let Ok(id) = key.as_str() else {
+        return Ok(None);
+    };
+    let bytes = match payload {
+        ValueRef::Text(bytes) => Some(bytes),
+        ValueRef::Blob(bytes) if message.is_none() => Some(bytes),
+        _ => None,
+    };
+    let data = bytes.and_then(|bytes| serde_json::from_slice(bytes).ok());
+    Record::checked(id, data.unwrap_or(Value::Null), member, message).map(Some)
 }
 
 fn read_sqlite(path: &Path, member: &str, window: &mut BoundedMessageWindow) -> Result<()> {
@@ -262,37 +286,24 @@ fn read_sqlite(path: &Path, member: &str, window: &mut BoundedMessageWindow) -> 
         if !window.wants_more() {
             break;
         }
-        let Ok(message_id) = row.get::<_, String>(0) else {
-            window.degraded = true;
-            continue;
-        };
-        // 头损坏时仍按主键验证独立 part；可解码的 BLOB 也须检查归属与私有类型。
-        let header = row
-            .get_ref(1)
-            .map_err(|_| message_error())?
-            .as_bytes()
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(bytes).ok())
-            .unwrap_or(Value::Null);
+        let header = sqlite_record(
+            row.get_ref(0).map_err(|_| message_error())?,
+            row.get_ref(1).map_err(|_| message_error())?,
+            member,
+            None,
+        )?;
         let created = ClockUnit::Auto.sqlite(row.get_ref(2).map_err(|_| message_error())?);
-        owned::verify_id(&header, "sessionID", member)?;
-        owned::verify_id(&header, "id", &message_id)?;
-        let more = assemble(window, &header, created, |assembly| {
+        let more = assemble(window, header, created, |message_id, assembly| {
             let mut part_rows = part_stmt
                 .query(params![member, message_id])
                 .map_err(|_| part_error())?;
             while let Some(part_row) = part_rows.next().map_err(|_| part_error())? {
-                let (Ok(part_id), Ok(part)) =
-                    (part_row.get::<_, String>(0), part_row.get::<_, String>(1))
-                else {
-                    assembly.degraded = true;
-                    continue;
-                };
-                let part = serde_json::from_str(&part).unwrap_or(Value::Null);
-                owned::verify_id(&part, "id", &part_id)?;
-                owned::verify_id(&part, "sessionID", member)?;
-                owned::verify_id(&part, "messageID", &message_id)?;
-                assembly.accept(part);
+                assembly.accept(sqlite_record(
+                    part_row.get_ref(0).map_err(|_| part_error())?,
+                    part_row.get_ref(1).map_err(|_| part_error())?,
+                    member,
+                    Some(message_id),
+                )?);
             }
             Ok(())
         })?;
