@@ -61,6 +61,8 @@ mod opencode_membership;
 mod opencode_prefix;
 #[path = "session_review/opencode_projection.rs"]
 mod opencode_projection;
+#[path = "session_review/opencode_read_retry.rs"]
+mod opencode_read_retry;
 #[path = "session_review/opencode_recovery.rs"]
 mod opencode_recovery;
 #[cfg(any(windows, unix))]

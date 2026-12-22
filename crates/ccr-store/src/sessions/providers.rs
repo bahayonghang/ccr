@@ -3256,6 +3256,16 @@ fn opencode_role(header: &Value, degraded: &mut bool) -> String {
     }
 }
 
+// 只有已读到的坏 JSON 可以局部降级；底层读错必须让本次快照失败并保留重试机会。
+fn read_opencode_companion(path: &Path) -> Result<Option<Value>> {
+    let file = File::open(path).map_err(CcrError::IoError)?;
+    match serde_json::from_reader(BufReader::new(SessionInput(file))) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is_io() => Err(CcrError::IoError(error.into())),
+        Err(_) => Ok(None),
+    }
+}
+
 fn read_opencode_message_page(
     source: &AgentSessionSourceRef,
     before: Option<u32>,
@@ -3279,23 +3289,16 @@ fn read_opencode_message_page(
             .map_err(|_| owned::invalid())?;
     owned::verify_owner(&session, "id", &source.physical_path)?;
     owned::bundle(source, |message, parts| {
-        let value =
-            serde_json::from_reader::<_, Value>(File::open(message).map_err(CcrError::IoError)?)
-                .unwrap_or(Value::Null);
+        let value = read_opencode_companion(message)?.unwrap_or(Value::Null);
         owned::verify_owner(&value, "id", message)?;
         owned::verify_owner(&value, "sessionID", &source.physical_path)?;
         let role = opencode_role(&value, &mut window.degraded);
         let timestamp = json_timestamp(&value["time"]["created"]);
         let mut body = MessageParts::default();
         for part_path in parts {
-            let part = match serde_json::from_reader::<_, Value>(
-                File::open(part_path).map_err(CcrError::IoError)?,
-            ) {
-                Ok(value) => value,
-                Err(_) => {
-                    window.degraded = true;
-                    continue;
-                }
+            let Some(part) = read_opencode_companion(part_path)? else {
+                window.degraded = true;
+                continue;
             };
             owned::verify_owner(&part, "id", part_path)?;
             owned::verify_owner(&part, "sessionID", &source.physical_path)?;
