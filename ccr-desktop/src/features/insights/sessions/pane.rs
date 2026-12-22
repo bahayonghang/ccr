@@ -131,7 +131,7 @@ fn detail_decisions(
     } else {
         area.flex_shrink_0()
     };
-    // 窄窗 drill-in 需要明确的返回。
+    // 窄窗 drill-in 需要明确的返回；绑定专用 FocusHandle，避免 next_frame 先于 draw 时依赖旧帧 tab_stops。
     if !beside {
         area = area.child(
             semantics::button(
@@ -139,6 +139,7 @@ fn detail_decisions(
                     .icon(IconName::ArrowLeft)
                     .label(text(cx, "Back to list", "返回列表"))
                     .ghost()
+                    .track_focus(&view.session_back_focus)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.back_to_session_list(window, cx)),
                     ),
