@@ -179,6 +179,33 @@ async fn late_copy_is_rejected_after_another_click_new_preview_or_scope(cx: &mut
 }
 
 #[gpui_kit::test]
+async fn a_new_copy_supersedes_a_failed_check_on_the_same_preview(cx: &mut TestAppContext) {
+    let (_root, owner, services, source, id) = fixture();
+    let (handle, view) = open_preview(cx, services, id).await;
+    let markdown = view.read_with(cx, |v, _| {
+        v.session_ops.preview.as_ref().unwrap().1.content.clone()
+    });
+    let original = fs::read_to_string(&source).unwrap();
+    fs::write(&source, format!("{original}\n")).unwrap();
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into())));
+    click(cx, handle, "session-copy-markdown");
+    let late_failure = view.update(cx, |v, _| v.pending_copy_callback(&owner));
+
+    // 旧校验已失败但还没回调。还原原件后，在同一份预览上受理新校验。
+    fs::write(&source, original).unwrap();
+    click(cx, handle, "session-copy-markdown");
+    late_failure.await;
+    InsightsView::expect_session_clipboard(cx, handle, &view, &markdown).await;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("session-markdown-readonly").is_none());
+        window.remove_window();
+    })
+    .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn late_copy_cannot_outlive_a_save_conflict_on_the_same_preview(cx: &mut TestAppContext) {
     copy_across_save_conflict(cx, false).await;
 }
