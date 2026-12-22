@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
+import path from 'node:path'
 
 import { beforeAll, describe, expect, it } from 'vitest'
 
@@ -460,5 +461,33 @@ describe('theme contrast contract', () => {
     expect(source).not.toMatch(/data-resolved-flavor=["'](?:frappe|macchiato|latte|mocha)["']/)
     expect(source).not.toMatch(/\[data-flavor=["'](?:paper|graphite|catppuccin)["']\]/)
     expect(source).not.toMatch(/\[data-accent=["'](?:sage|sky|mauve|slate)["']\]/)
+  })
+
+  it('禁止回流已废弃主题分支（guofeng / catgirl / NEKO）', async () => {
+    const retiredThemePattern = /\b(?:guofeng|catgirl|neko)\b/i
+    const allowedExts = new Set(['.ts', '.tsx', '.css', '.html', '.json'])
+    const offenders: string[] = []
+
+    const walk = async (dir: string): Promise<void> => {
+      const entries = await readdir(dir, { withFileTypes: true })
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          await walk(full)
+          continue
+        }
+        if (!allowedExts.has(path.extname(entry.name).toLowerCase())) continue
+        const content = await readFile(full, 'utf8')
+        if (retiredThemePattern.test(content)) {
+          offenders.push(full.replace(/\\/g, '/'))
+        }
+      }
+    }
+
+    await walk('src')
+    expect(
+      offenders,
+      `发现已废弃主题分支（guofeng/catgirl/NEKO），请遵循 ccr-ui/DESIGN.md（airy-glass workbench）移除：\n${offenders.join('\n')}`
+    ).toEqual([])
   })
 })

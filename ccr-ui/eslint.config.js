@@ -123,8 +123,6 @@ export default [
       '**/src-tauri/gen/**',
       '**/.vite/**',
       '**/docs/**',
-      // 未迁移的 .vue 文件在 React 基座阶段退出检查管线，由各视图子任务改写后重新纳入
-      '**/*.vue',
       // ts-rs 生成的 TypeScript 绑定（漂移守卫走 just tauri-bindings-check，不走 lint）
       // 架构边界违规夹具（tests/fixtures/arch-violations）只做定向自检（check:arch-boundaries），不进常规 lint
       'tests/fixtures/**',
@@ -292,7 +290,7 @@ export default [
   {
     // 类型安全 no-unsafe-* 系列（08-22-arch-quality-perf 批次 4，R4，error 级）。
     // 需类型感知（projectService）lint。tsconfig include 覆盖 src/** 与 tests/**，
-    // 作用域与之对齐；src/types/generated/** 与 **/*.vue 已在全局 ignore。
+    // 作用域与之对齐；src/types/generated/** 已在全局 ignore。
     // 耗时：type-aware 单遍约 +3.5s（详见 implement.md 批次 4 证据块），低于 2× 预算（design.md §1），
     // 故保留在常规 lint 内，无需拆分 lint:typecheck。
     name: 'app/type-safe-rules',
@@ -383,7 +381,7 @@ export default [
   {
     // 规模与复杂度阈值（08-22-arch-quality-perf 批次 3，暂定值，取值与反馈轮依据见 thresholds.md）。
     // 只作用于 src/**/*.{ts,tsx,mts}：tests/ 与 scripts/ 不在测量集合内（distribution.md 活文件集 217 个）。
-    // src/types/generated/** 与 **/*.vue 已在全局 ignore。超限文件的逐文件豁免见下方的逐文件覆盖块。
+    // src/types/generated/** 已在全局 ignore。超限文件的逐文件豁免见下方的逐文件覆盖块。
     name: 'app/threshold-rules',
     files: ['src/**/*.{ts,tsx,mts}'],
     rules: {
