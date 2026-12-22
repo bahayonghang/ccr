@@ -5,7 +5,7 @@ description: "Bump and synchronize CCR workspace version across crates, ccr-desk
 
 # Version Bump Flow
 
-根 `Cargo.toml` 的 `[workspace.package].version` 是单一版本真相源；实际同步落点（含 workspace crates、`ccr-desktop/Cargo.toml`、`ccr-ui/package.json`、`ccr-ui/src-tauri/`、`ccr-ui/src/config/appMeta.ts`、`ccr-ui/README.md`、`ccr-vscode/package.json`）以 `scripts/version/version-sync.{sh,ps1}` 为准。
+根 `Cargo.toml` 的 `[workspace.package].version` 是单一版本真相源；实际同步落点以 `scripts/version/version-sync.{sh,ps1}` 为准。
 
 ## 流程
 

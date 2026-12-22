@@ -3,11 +3,7 @@ description: "Implement a Rust change in CCR with a minimal diff and targeted ve
 agent: implementer
 ---
 
-Implement the requested Rust change in this repository.
+Implement the requested Rust change with a minimal diff:
 
-Checklist:
-- Read `.github/copilot-instructions.md` and `.github/instructions/rust.instructions.md`.
-- Touch the smallest possible set of files.
-- Reuse existing abstractions and keep behavior stable unless the task explicitly changes it.
-- Add or update regression tests when behavior changes.
-- Run the narrowest relevant `cargo` or `just` verification and summarize the evidence.
+- Follow `.github/copilot-instructions.md` and `.github/instructions/rust.instructions.md`.
+- Add or update regression tests when behavior changes, run the narrowest `cargo` / `just` verification, and report the evidence.

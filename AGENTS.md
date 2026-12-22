@@ -29,15 +29,12 @@ Managed by mini-trellis. Edits outside this block are preserved.
 # CCR Repository Guidelines
 
 ## Non-Obvious Constraints
-- **Usage boundary**: `crates/ccr-usage` owns read-only SQLite projections over the installed `llmusage` CLI DB; desktop adapters own CLI sync, NDJSON, and DTO/error mapping only (upstream `llmusage` crate dependency is blocked by tests).
+- **Usage boundary**: `crates/ccr-usage` owns read-only SQLite projections over the installed `llmusage` CLI DB; desktop adapters own CLI sync, NDJSON, and DTO/error mapping only.
 - **Visual truth**: `ccr-ui/DESIGN.md` (and `ccr-desktop/DESIGN.md` + `CONTEXT.md` for GPUI) are the visual sources of truth. Tool availability does not grant UI operation authorization.
-- **Version source**: `workspace.package.version` in root `Cargo.toml` (`just version-sync` / `just version-check`).
 - **Safety**: Never commit personal configs, tokens, or home-directory runtime files; use fixtures. Preserve secret masking, backups before destructive changes, file locking, and atomic writes in config/sync flows.
 - **External mirrors & review**: Ignore nested instruction files under `ref/`. `xhigh`/`low`/`medium` are Codex `model_reasoning_effort` values only. Report all findings in code/UI reviews without pre-filtering by severity.
 
-## Verification & Tooling
-- **Package managers**: `bun` for `ccr-ui/` and `docs/`; `npm` for `ccr-vscode/`.
-- **Gates (narrow first)**: `just lint-strict`, `just test`, `just frontend-check-quick`, `just ui-check`, `just docs-check`, `just gpui-ci`, `just vscode-ci`; `just ci` for full acceptance.
+## Verification Discipline
 - **Rust tests**: Keep default parallelism with `--skip export_bindings` (e.g. `cargo test --workspace --all-features -- --skip export_bindings`); binding generation runs in its separate export gate. Set `CCR_LOG_LEVEL=debug` for runtime debug logs.
 - Keep repair commands (`just fmt`, `just version-sync`) separate from validation and inspect diffs afterwards.
 
@@ -51,16 +48,7 @@ Applies to Claude Code, Codex, Grok Build, Kimi Code, and OMP (`docs/agents/harn
 - Keep repository-delivered files, locally generated integration, and verified native loading/trust separate; a fresh checkout needs separate initialization and trust checks.
 - Strong-model review owns root cause, security, permission boundaries, and final acceptance.
 
-## Agent skills
-
-### Issue tracker
-
-Issues, specs, and tickets are tracked in GitHub Issues for `bahayonghang/ccr` via `gh`. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Five canonical triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`) are mapped 1:1. See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context layout (`GLOSSARY.md` and `docs/adr/` at repo root, with `ccr-desktop/CONTEXT.md` owning GPUI UI wording). See `docs/agents/domain.md`.
+## Agent Skill References
+- Issue tracker (`bahayonghang/ccr` via `gh`): `docs/agents/issue-tracker.md`
+- Canonical triage labels (1:1 mapping): `docs/agents/triage-labels.md`
+- Domain docs (`GLOSSARY.md`, `docs/adr/`, `ccr-desktop/CONTEXT.md`): `docs/agents/domain.md`

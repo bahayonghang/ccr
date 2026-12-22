@@ -57,19 +57,19 @@ BANNED_RESIDUE_GLOBS: tuple[tuple[str, str], ...] = (
     ("code_map.md", "retired root directory-layout restatement"),
     ("*/code_map.md", "retired subsystem directory-layout restatement"),
     ("ccr-ui/.tmp-*.mjs", "temporary local UI probe script"),
+    ("ccr-ui/**/*.vue", "retired Vue SFC; ccr-ui uses React 19 (.tsx) — do not add .vue files"),
 )
 
 # Byte ceilings ratcheted down after approved instruction pruning (CRLF-safe).
 GUIDANCE_BYTE_CEILINGS: dict[str, int] = {
-    "AGENTS.md": 7_060,
-    "ccr-ui/AGENTS.md": 1_360,
-    "crates/AGENTS.md": 760,
-    "ccr-vscode/AGENTS.md": 750,
-    "docs/AGENTS.md": 460,
-    ".github/copilot-instructions.md": 1_815,
-    ".github/instructions/rust.instructions.md": 658,
-    ".github/instructions/ui.instructions.md": 755,
-    ".github/instructions/docs.instructions.md": 755,
+    "AGENTS.md": 6_360,
+    "ccr-ui/AGENTS.md": 680,
+    "crates/AGENTS.md": 470,
+    "ccr-vscode/AGENTS.md": 555,
+    ".github/copilot-instructions.md": 960,
+    ".github/instructions/rust.instructions.md": 450,
+    ".github/instructions/ui.instructions.md": 420,
+    ".github/instructions/docs.instructions.md": 490,
 }
 
 MD_LINK_RE = re.compile(r"!?\[[^\]\n]*\]\(([^)\n]+)\)")
