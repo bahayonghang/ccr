@@ -20,7 +20,12 @@ pub(super) fn read_page(
     Ok(window.finish())
 }
 
-// None 表示无法定位；有键但载荷损坏时保留键，按 JSON null 恢复。
+enum RecordKind<'a> {
+    Header,
+    Part { message_id: &'a str },
+}
+
+// 无法定位或无法解码的片段可跳过；消息头损坏时保留键，按 JSON null 恢复。
 // 归属冲突和底层读取失败只走 Err，不能混入上述两类可恢复的记录。
 struct Record<'a> {
     id: &'a str,
@@ -28,11 +33,11 @@ struct Record<'a> {
 }
 
 impl<'a> Record<'a> {
-    fn checked(id: &'a str, data: Value, session: &str, message: Option<&str>) -> Result<Self> {
+    fn checked(id: &'a str, data: Value, session: &str, kind: RecordKind<'_>) -> Result<Self> {
         owned::verify_id(&data, "id", id)?;
         owned::verify_id(&data, "sessionID", session)?;
-        if let Some(message) = message {
-            owned::verify_id(&data, "messageID", message)?;
+        if let RecordKind::Part { message_id } = kind {
+            owned::verify_id(&data, "messageID", message_id)?;
         }
         Ok(Self { id, data })
     }
@@ -211,15 +216,13 @@ impl Message<'_> {
 }
 
 // 只有已读到的坏 JSON 可以局部降级；底层读错必须让本次快照失败并保留重试机会。
-fn read_companion<'a>(path: &'a Path, session: &str, message: Option<&str>) -> Result<Record<'a>> {
-    let id = owned::identifier(path)?;
+fn read_companion(path: &Path) -> Result<Option<Value>> {
     let file = File::open(path).map_err(CcrError::IoError)?;
-    let data = match serde_json::from_reader(BufReader::new(SessionInput(file))) {
-        Ok(value) => value,
-        Err(error) if error.is_io() => return Err(CcrError::IoError(error.into())),
-        Err(_) => Value::Null,
-    };
-    Record::checked(id, data, session, message)
+    match serde_json::from_reader(BufReader::new(SessionInput(file))) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is_io() => Err(CcrError::IoError(error.into())),
+        Err(_) => Ok(None),
+    }
 }
 
 fn read_bundle(source: &AgentSessionSourceRef, window: &mut BoundedMessageWindow) -> Result<()> {
@@ -232,12 +235,26 @@ fn read_bundle(source: &AgentSessionSourceRef, window: &mut BoundedMessageWindow
     owned::verify_owner(&session, "id", &source.physical_path)?;
     let member = owned::identifier(&source.physical_path)?;
     owned::bundle(source, |message, parts| {
-        let header = read_companion(message, member, None)?;
+        let header = Record::checked(
+            owned::identifier(message)?,
+            read_companion(message)?.unwrap_or(Value::Null),
+            member,
+            RecordKind::Header,
+        )?;
         let timestamp = json_timestamp(&header.data["time"]["created"]);
         assemble(window, Some(header), timestamp, |message_id, assembly| {
             for part_path in parts {
-                let part = read_companion(part_path, member, Some(message_id))?;
-                assembly.accept(Some(part));
+                // 路径已核验；只有坏 JSON 跳过标识核对，合法的 JSON null 也必须核对。
+                let part = match read_companion(part_path)? {
+                    Some(data) => Some(Record::checked(
+                        owned::identifier(part_path)?,
+                        data,
+                        member,
+                        RecordKind::Part { message_id },
+                    )?),
+                    None => None,
+                };
+                assembly.accept(part);
             }
             Ok(())
         })
@@ -250,18 +267,18 @@ fn sqlite_record<'a>(
     key: ValueRef<'a>,
     payload: ValueRef<'_>,
     member: &str,
-    message: Option<&str>,
+    kind: RecordKind<'_>,
 ) -> Result<Option<Record<'a>>> {
     let Ok(id) = key.as_str() else {
         return Ok(None);
     };
     let bytes = match payload {
         ValueRef::Text(bytes) => Some(bytes),
-        ValueRef::Blob(bytes) if message.is_none() => Some(bytes),
+        ValueRef::Blob(bytes) if matches!(kind, RecordKind::Header) => Some(bytes),
         _ => None,
     };
     let data = bytes.and_then(|bytes| serde_json::from_slice(bytes).ok());
-    Record::checked(id, data.unwrap_or(Value::Null), member, message).map(Some)
+    Record::checked(id, data.unwrap_or(Value::Null), member, kind).map(Some)
 }
 
 fn read_sqlite(path: &Path, member: &str, window: &mut BoundedMessageWindow) -> Result<()> {
@@ -290,7 +307,7 @@ fn read_sqlite(path: &Path, member: &str, window: &mut BoundedMessageWindow) -> 
             row.get_ref(0).map_err(|_| message_error())?,
             row.get_ref(1).map_err(|_| message_error())?,
             member,
-            None,
+            RecordKind::Header,
         )?;
         let created = ClockUnit::Auto.sqlite(row.get_ref(2).map_err(|_| message_error())?);
         let more = assemble(window, header, created, |message_id, assembly| {
@@ -302,7 +319,7 @@ fn read_sqlite(path: &Path, member: &str, window: &mut BoundedMessageWindow) -> 
                     part_row.get_ref(0).map_err(|_| part_error())?,
                     part_row.get_ref(1).map_err(|_| part_error())?,
                     member,
-                    Some(message_id),
+                    RecordKind::Part { message_id },
                 )?);
             }
             Ok(())
