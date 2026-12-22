@@ -330,3 +330,208 @@ fn damaged_text_in_call_and_named_result_blocks_degrades_fidelity() {
         Some(("tool", "kept", None, None)),
     );
 }
+
+#[test]
+fn tool_message_headers_project_empty_arrays_and_legacy_output_without_leaking_wrappers() {
+    // 1. role:tool 消息头下，中性包装空数组、无类型空数组及旧 output 均产生可见工具返回并按头归属。
+    for (part, expected_body) in [
+        (json!({"type":"message","content":[]}), ""),
+        (json!({"content":[]}), ""),
+        (
+            json!({"type":"message","content":{"type":"message","content":[]}}),
+            "",
+        ),
+        (
+            json!({"type":"message","content":[],"name":"excluded","toolName":"excluded","isError":true}),
+            "",
+        ),
+        (json!({"output":[]}), ""),
+        (json!({"output":{"type":"message","content":[]}}), ""),
+        (json!({"output":"ok"}), "ok"),
+        (
+            json!({"output":"ok","name":"excluded","toolName":"excluded","isError":true}),
+            "ok",
+        ),
+        (
+            json!({"output":"","name":"excluded","toolName":"excluded","isError":true}),
+            "",
+        ),
+    ] {
+        check(
+            "tool",
+            part.clone(),
+            true,
+            Some(("tool", expected_body, None, None)),
+        );
+
+        // 同时核实带工具名与无工具名两种头，以及两存储下摘要计数、活动时间与详情一致。
+        for (header, expected_name) in [
+            (r#"{"id":"n","role":"tool","time":{"created":20}}"#, None),
+            (
+                r#"{"id":"n","role":"tool","toolName":"read","time":{"created":20}}"#,
+                Some("read"),
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (pool, registry) = isolated(tmp.path());
+            let db = round_three::both_opencode(
+                tmp.path(),
+                "user",
+                r#"{"type":"text","text":"earlier"}"#,
+            );
+            let storage = tmp.path().join(".local/share/opencode/storage");
+            write(
+                &storage,
+                "message/s/m.json",
+                r#"{"id":"m","role":"user","time":{"created":10}}"#,
+            );
+            db.execute("UPDATE message SET time_created=10 WHERE id='m'", [])
+                .unwrap();
+            let next_part = part.to_string();
+            write(&storage, "message/s/n.json", header);
+            write(&storage, "part/n/q.json", &next_part);
+            db.execute("INSERT INTO message VALUES('n','s',?1,20)", [header])
+                .unwrap();
+            db.execute("INSERT INTO part VALUES('q','s','n',?1,20)", [&next_part])
+                .unwrap();
+
+            let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+            assert_eq!((report.total.errors, report.total.upserted), (0, 2));
+            let rows = list_sessions(&pool, Default::default()).unwrap().items;
+            assert_eq!(rows.len(), 2);
+            for row in rows {
+                assert_eq!(row.source_fidelity, "full", "{}", row.source_variant);
+                assert_eq!(row.indexed_counts(), Some((2, 1)), "{}", row.source_variant);
+                assert_eq!(row.updated_at.timestamp(), 20, "{}", row.source_variant);
+                let detail =
+                    get_detail_with_registry(&pool, &registry, &row.archive_id, None, None)
+                        .unwrap();
+                assert_eq!(detail.total_messages, Some(2));
+                assert_eq!(detail.page_tool_messages, 1);
+                let last = &detail.page.messages[1];
+                assert_eq!(last.role, "tool");
+                assert_eq!(last.content, expected_body);
+                assert_eq!(last.tool_name.as_deref(), expected_name);
+                assert!(last.tool_error.is_none() && last.output_ranges.is_none() && !last.clipped);
+                assert_eq!(last.timestamp.unwrap().timestamp(), 20);
+            }
+        }
+    }
+
+    // 2. 同消息多片段：空数组不添行也不抢占归属；不同独立结果冲突时退回通用角色。
+    for (parts, expected_body, expected_name, expected_error) in [
+        (
+            vec![
+                json!({"type":"message","content":[]}),
+                json!({"type":"text","text":"hello"}),
+            ],
+            "hello",
+            Some("read"),
+            None,
+        ),
+        (
+            vec![
+                json!({"type":"message","content":[]}),
+                json!({"type":"tool_result","name":"inner","isError":true}),
+            ],
+            "",
+            Some("inner"),
+            Some(true),
+        ),
+        (
+            vec![
+                json!({"output":"first"}),
+                json!({"type":"tool_result","name":"inner","text":"second","isError":true}),
+            ],
+            "first\nsecond",
+            None,
+            Some(true),
+        ),
+        (
+            vec![
+                json!({"type":"tool","tool":"neighbor"}),
+                json!({"type":"message","content":[]}),
+            ],
+            "",
+            Some("read"),
+            None,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pool, registry) = isolated(tmp.path());
+        let first = parts[0].to_string();
+        let db = round_three::both_opencode(tmp.path(), "tool", &first);
+        let storage = tmp.path().join(".local/share/opencode/storage");
+        let header = r#"{"id":"m","role":"tool","toolName":"read","time":{"created":20}}"#;
+        write(&storage, "message/s/m.json", header);
+        db.execute(
+            "UPDATE message SET data=?1, time_created=20 WHERE id='m'",
+            [header],
+        )
+        .unwrap();
+        for (idx, part) in parts.iter().enumerate().skip(1) {
+            let pid = format!("q{idx}");
+            let raw = part.to_string();
+            write(&storage, &format!("part/m/{pid}.json"), &raw);
+            db.execute(
+                "INSERT INTO part VALUES(?1,'s','m',?2,20)",
+                [pid.as_str(), raw.as_str()],
+            )
+            .unwrap();
+        }
+        let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+        assert_eq!((report.total.errors, report.total.upserted), (0, 2));
+        for row in list_sessions(&pool, Default::default()).unwrap().items {
+            assert_eq!(row.source_fidelity, "full");
+            assert_eq!(row.indexed_counts(), Some((1, 1)));
+            let detail =
+                get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+            assert_eq!(detail.total_messages, Some(1));
+            assert_eq!(detail.page_tool_messages, 1);
+            let msg = &detail.page.messages[0];
+            assert_eq!(msg.role, "tool");
+            assert_eq!(msg.content, expected_body);
+            assert_eq!(msg.tool_name.as_deref(), expected_name);
+            assert_eq!(msg.tool_error, expected_error);
+        }
+    }
+
+    // 3. 负对照：普通发言人头（user/assistant/unknown）空数组不生成消息；工具头纯私密/调用数组不作为返回。
+    for role in ["user", "assistant", "unknown"] {
+        for part in [
+            json!({"type":"message","content":[]}),
+            json!({"content":[]}),
+        ] {
+            check(role, part, true, None);
+        }
+    }
+    for part in [
+        json!({"type":"message","content":[{"type":"reasoning"}]}),
+        json!({"output":[{"type":"reasoning"}]}),
+        json!({"output":[{"type":"tool_call","name":"run","content":[]}]}),
+    ] {
+        check("tool", part.clone(), true, None);
+        let tmp = tempfile::tempdir().unwrap();
+        let (pool, registry) = isolated(tmp.path());
+        let raw = part.to_string();
+        let db = round_three::both_opencode(tmp.path(), "tool", &raw);
+        let header = r#"{"id":"m","role":"tool","toolName":"read","time":{"created":20}}"#;
+        write(
+            tmp.path(),
+            ".local/share/opencode/storage/message/s/m.json",
+            header,
+        );
+        db.execute("UPDATE message SET data=?1 WHERE id='m'", [header])
+            .unwrap();
+        let report = refresh_archive_with_registry(&pool, &registry).unwrap();
+        assert_eq!((report.total.errors, report.total.upserted), (0, 2));
+        for row in list_sessions(&pool, Default::default()).unwrap().items {
+            assert_eq!(row.source_fidelity, "full");
+            assert_eq!(row.indexed_counts(), Some((0, 0)));
+            let detail =
+                get_detail_with_registry(&pool, &registry, &row.archive_id, None, None).unwrap();
+            assert!(detail.page.messages.is_empty());
+        }
+    }
+}
+

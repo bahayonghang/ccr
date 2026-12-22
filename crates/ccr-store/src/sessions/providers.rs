@@ -2579,6 +2579,10 @@ impl ContentKind<'_> {
         )
     }
 
+    fn accepts_output(self) -> bool {
+        matches!(self, Self::Output | Self::ToolMessage(_))
+    }
+
     fn accepts_call(self) -> bool {
         match self {
             Self::Prose(_, agent) => agent != AgentSessionAgentId::Codex,
@@ -2810,7 +2814,7 @@ impl MessageParts {
     // 只沿可展示字段下降；包装层透传上下文，不把普通文本块的标志当成结果状态。
     fn visit(&mut self, part: &Value, kind: ContentKind) {
         if let Some(items) = part.as_array() {
-            if items.is_empty() && kind == ContentKind::Output {
+            if items.is_empty() && kind.accepts_output() {
                 self.evidence.empty_array = true;
             }
             for item in items {
@@ -2839,14 +2843,27 @@ impl MessageParts {
     }
 
     fn visit_ordinary(&mut self, part: &Value, kind: ContentKind) {
-        if !kind.is_message()
+        if kind.accepts_output()
             && part["type"].is_null()
             && (part.get("output").is_some() || part.get("content").is_some())
         {
+            let mut siblings = matches!(kind, ContentKind::ToolMessage(_))
+                .then(|| std::mem::take(&mut self.result));
             let evidence = self.visit_output_fields(part);
             self.evidence.empty_array |= evidence.empty_array;
             if evidence.text == OutputText::Empty {
-                self.append_text(part, "", kind);
+                self.append_text(&Value::Null, "", kind);
+            } else if evidence.text == OutputText::Body
+                && let ContentKind::ToolMessage(header) = kind
+                && !self.result.present()
+            {
+                self.result
+                    .owner
+                    .merge(Owner::Single(tool_block_name(header)));
+            }
+            if let Some(mut siblings) = siblings.take() {
+                siblings.merge(std::mem::take(&mut self.result));
+                self.result = siblings;
             }
         } else if let Some(text) = text_part(part) {
             self.append_text(part, text, kind);
@@ -3114,7 +3131,8 @@ impl MessageParts {
         }
         if role == "tool" && header["type"] != "tool" {
             self.result.error = self.result.error.max(error_flag(header));
-            if self.result.present() || self.result.error == Some(true) {
+            if self.result.present() || self.evidence.empty_array || self.result.error == Some(true)
+            {
                 self.result.inherit(tool_block_name(header).as_deref());
             }
         }
