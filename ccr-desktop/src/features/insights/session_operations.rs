@@ -7,7 +7,11 @@ use crate::runtime::insights::session_operations::{
     Action, Failure, OperationUpdates, Prepared, Preview, State,
 };
 use gpui_kit::component::FocusTrapElement;
+use preview_delivery::{
+    CopyAction, CopyResult, Feedback, PreviewCheck, PreviewDelivery, Validation,
+};
 mod delivery;
+mod preview_delivery;
 
 // 列表补读可以更新详情的来源版本，但不能让先前生成的 Markdown 跟着换版本。
 struct ExportOrigin {
@@ -16,25 +20,6 @@ struct ExportOrigin {
     revision: u64,
     detail: u64,
     decision: u64,
-}
-
-// 同一预览的每次点击都有独立身份，握有写任务的观察游标而不占用写槽或保存对话框。
-struct CopyRequest {
-    origin: Arc<ExportOrigin>,
-    writer: OperationUpdates,
-}
-
-#[derive(Default)]
-enum CopyState {
-    #[default]
-    Idle,
-    Checking {
-        request: Arc<CopyRequest>,
-        may_deliver: bool,
-        _task: Task<()>,
-    },
-    Copied,
-    ReadOnly,
 }
 
 #[derive(Default)]
@@ -46,7 +31,8 @@ pub(super) struct ViewState {
     state: Arc<State>,
     busy: bool,
     error: Option<Failure>,
-    copy: CopyState,
+    delivery: PreviewDelivery,
+    copy_task: Option<Task<()>>,
     entry_pending: bool,
     decision_generation: u64,
     focus: Option<FocusHandle>,
@@ -122,7 +108,8 @@ impl InsightsView {
         self.session_ops.restore_return_focus = None;
         self.session_ops.busy = false;
         self.session_ops.error = None;
-        self.session_ops.copy = CopyState::Idle;
+        self.session_ops.delivery = PreviewDelivery::default();
+        self.session_ops.copy_task = None;
         self.session_ops.entry_pending = false;
         self.session_ops.decision_generation += 1;
     }
@@ -255,90 +242,87 @@ impl InsightsView {
             && self.detail.source_revision == origin.revision
             && self.session_source_valid()
     }
-    // 监听器只持有原操作身份，交付前重新取仍有效的那一份预览。
+    // 监听器只持有原操作身份。每次渲染、点击或回调都重新取即时事实。
+    fn preview_check(
+        &self,
+        origin: &Arc<ExportOrigin>,
+        (current, preview): &(Arc<ExportOrigin>, Arc<Preview>),
+    ) -> PreviewCheck {
+        PreviewCheck {
+            same_preview: Arc::ptr_eq(origin, current),
+            view_eligible: self.export_valid(origin),
+            runtime_current: preview.current(&self.requests),
+        }
+    }
     fn deliverable_preview(&self, origin: &Arc<ExportOrigin>) -> Option<&Arc<Preview>> {
-        let (current, export) = self.session_ops.preview.as_ref()?;
-        (Arc::ptr_eq(origin, current)
-            && !matches!(self.session_ops.copy, CopyState::ReadOnly)
-            && self.export_valid(origin)
-            && export.current(&self.requests))
-        .then_some(export)
+        let preview = self.session_ops.preview.as_ref()?;
+        self.session_ops
+            .delivery
+            .eligible(self.preview_check(origin, preview))
+            .then_some(&preview.1)
     }
     fn copy_session_markdown(&mut self, origin: &Arc<ExportOrigin>, cx: &mut Context<Self>) {
-        if !matches!(&self.session_ops.preview, Some((current, _)) if Arc::ptr_eq(origin, current))
-        {
-            return;
-        }
-        // 撤销交付不等于取消校验。若本次未能受理，仍需接收这份预览的失败终态。
-        match &mut self.session_ops.copy {
-            CopyState::ReadOnly => return,
-            CopyState::Checking { may_deliver, .. } => *may_deliver = false,
-            CopyState::Idle | CopyState::Copied => self.session_ops.copy = CopyState::Idle,
-        }
-        cx.notify();
-        let Some(preview) = self.deliverable_preview(origin) else {
+        let Some(preview) = self.session_ops.preview.as_ref() else {
             return;
         };
+        let check = self.preview_check(origin, preview);
+        cx.notify();
+        if !self.session_ops.delivery.click(check) {
+            return;
+        }
         let writer = self.requests.observe_session_operations();
         if writer.borrow().busy || !writer.writer_unchanged() {
             return;
         }
         let Ok(mut validation) = self
             .requests
-            .validate_session_copy(origin.key.clone(), preview)
+            .validate_session_copy(origin.key.clone(), &preview.1)
         else {
-            self.session_ops.copy = CopyState::ReadOnly;
+            self.session_ops.delivery.admission_failed();
+            self.session_ops.copy_task = None;
             return;
         };
-        let request = Arc::new(CopyRequest {
-            origin: origin.clone(),
-            writer,
-        });
-        let pending = request.clone();
-        let task = cx.spawn(async move |weak, cx| {
+        let pending = self.session_ops.delivery.admitted();
+        let origin = origin.clone();
+        self.session_ops.copy_task = Some(cx.spawn(async move |weak, cx| {
             while let Some(event) = validation.next().await {
                 if let TaskEvent::Terminal(result) = event {
                     let _ = weak.update(cx, |this, cx| {
-                        this.finish_session_copy(&pending, result.as_ref(), cx);
+                        this.finish_session_copy(&origin, pending, &writer, result.as_ref(), cx);
                     });
                     break;
                 }
             }
-        });
-        self.session_ops.copy = CopyState::Checking {
-            request,
-            may_deliver: true,
-            _task: task,
-        };
+        }));
     }
     fn finish_session_copy(
         &mut self,
-        pending: &Arc<CopyRequest>,
+        origin: &Arc<ExportOrigin>,
+        pending: Validation,
+        writer: &OperationUpdates,
         result: &Completion<(), Failure>,
         cx: &mut Context<Self>,
     ) {
-        let CopyState::Checking {
-            request,
-            may_deliver,
-            ..
-        } = &self.session_ops.copy
-        else {
+        let Some(preview) = self.session_ops.preview.as_ref() else {
             return;
         };
-        if !Arc::ptr_eq(request, pending) {
-            return;
+        let check = self.preview_check(origin, preview);
+        let result = match result {
+            Completion::Success(()) => CopyResult::Verified {
+                writer_unchanged: writer.writer_unchanged(),
+            },
+            _ => CopyResult::Failed,
+        };
+        match self.session_ops.delivery.finish(pending, check, result) {
+            CopyAction::Ignore => return,
+            CopyAction::Deliver => {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                    preview.1.content.clone(),
+                ));
+            }
+            CopyAction::Finish => {}
         }
-        self.session_ops.copy = if !matches!(result, Completion::Success(())) {
-            CopyState::ReadOnly
-        } else if *may_deliver
-            && let Some(preview) = self.deliverable_preview(&pending.origin)
-            && pending.writer.writer_unchanged()
-        {
-            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(preview.content.clone()));
-            CopyState::Copied
-        } else {
-            CopyState::Idle
-        };
+        self.session_ops.copy_task = None;
         cx.notify();
     }
     fn export_selected_session(&mut self, cx: &mut Context<Self>) {
@@ -685,7 +669,7 @@ impl InsightsView {
                     .flex_shrink_0()
                     .child(message),
             );
-        } else if matches!(self.session_ops.copy, CopyState::Copied) {
+        } else if self.session_ops.delivery.feedback() == Some(Feedback::Copied) {
             root = root.child(div().flex_shrink_0().child(text(
                 cx,
                 "Markdown copied.",
@@ -1073,7 +1057,7 @@ mod tests {
         })
         .unwrap();
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
-            matches!(view.read(cx).session_ops.copy, CopyState::Copied)
+            view.read(cx).session_ops.delivery.feedback() == Some(Feedback::Copied)
         })
         .await;
         cx.update_window(handle, |_, window, cx| {
