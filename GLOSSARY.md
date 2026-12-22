@@ -1,6 +1,28 @@
 # CCR
 
-CCR 跨平台 AI CLI 配置、用量与本机签到管理的统一领域术语（GPUI 界面专属措辞见 `ccr-desktop/CONTEXT.md`）。
+CCR 跨平台 AI CLI 配置、Agent 会话、用量与本机签到管理的统一领域术语（GPUI 界面专属措辞见 `ccr-desktop/CONTEXT.md`）。
+
+## Agent 会话与导出
+
+**Agent 会话**（Agent session）：
+Claude Code、Codex 等编码工具留下的一段交互记录。这里的 Agent 指编码工具本身，不是子代理。
+_Avoid_: 会话（跨平台讨论时）、子代理会话
+
+**会话消息**（Session message）：
+**Agent 会话**中可独立展示和计数的一条记录。普通发言和工具返回可以同属一条消息，消息中的每个片段不单独计数。
+_Avoid_: 原始记录、工具调用次数（指消息数时）
+
+**事件镜像**（Event mirror）：
+Codex 的 **Agent 会话**已有正式用户或助手发言时，不再作为**会话消息**重复展示或计数的发言事件。事件中的首个真实请求仍可用作标题。
+_Avoid_: 无效事件、重复标题
+
+**导出预览**（Export preview）：
+用户从特定版本的 **Agent 会话**生成并查看的 Markdown 草稿。即使内容相同，重新导出也会生成另一份预览。
+_Avoid_: 已保存文件、归档原件
+
+**预览交付资格**（Preview delivery eligibility）：
+一份**导出预览**可供用户请求复制或保存的资格，不代表本次交付已经通过来源复核。一次请求未获受理不等同于原件失效。
+_Avoid_: 来源已验证、交付成功
 
 ## 签到与目录
 
