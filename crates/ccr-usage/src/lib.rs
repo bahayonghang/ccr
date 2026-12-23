@@ -14,6 +14,7 @@ mod paths;
 mod queries;
 pub mod snapshot;
 mod source;
+mod sync_status;
 mod timezone;
 
 pub use capabilities::{
@@ -38,3 +39,4 @@ pub use queries::{
     TaggedProviderBreakdown, TokenSummary, UsagePeriodSummary, UsageRecordDto, generated_at,
 };
 pub use source::{SourceKind, canonical_source_id, parse_source_filter, platform_scope_label};
+pub use sync_status::{SyncRunState, UsageSyncStatus};

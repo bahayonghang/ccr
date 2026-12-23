@@ -34,7 +34,15 @@ async fn ssh_activity_sidebar_platform_tabs_and_missing_cli_install_link_reach_r
             window.try_find(id.clone()).is_some()
         });
         cx.update_window(handle, |_, window, _| {
-            assert!(window.try_find("overview-kpis").is_none())
+            // SSH 概览没有本机读数，也没有本机数据状态和它的处理入口。
+            for id in [
+                "overview-kpis",
+                "overview-last-sync",
+                "overview-sync-usage",
+                "overview-open-install",
+            ] {
+                assert!(window.try_find(id).is_none(), "SSH shows {id}");
+            }
         })
         .unwrap();
     }

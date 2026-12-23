@@ -4,6 +4,7 @@ use ccr_app::environments::EnvironmentPolicy;
 use ccr_app::runtime::EnvironmentId;
 pub mod capabilities;
 pub mod claude_workbench;
+pub mod data_status;
 pub mod import;
 pub(crate) mod index;
 pub mod observer;
@@ -28,8 +29,8 @@ use ccr_app::{
 use ccr_db::database::{self, DbPool};
 use ccr_store::sessions::{AgentSessionProviderRegistry, AgentSessionProviderStatus};
 use ccr_usage::{
-    AppPaths, LogsPage, LogsQuery, QueryFilter, RecordedCost, ReportTimezone, SourceDailySeries,
-    SourceKind, UsageError, UsageRecordContext,
+    AppPaths, LogsPage, LogsQuery, QueryFilter, RecordedCost, SourceDailySeries, SourceKind,
+    UsageError, UsageRecordContext,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use std::{
@@ -184,43 +185,8 @@ pub struct WorkbenchReport {
     /// Every source with records in the range, most requests first.
     pub platforms: Vec<WorkbenchPlatform>,
     pub days: Vec<WorkbenchDay>,
-    /// Raw RFC3339 finish time of the last successful sync run.
-    pub last_sync_at: Option<String>,
-    /// `last_sync_at` in the report timezone, computed here so rendering stays pure.
-    pub freshness: SyncFreshness,
     /// All-history activity; `None` only when the usage projection cannot be read.
     pub activity: Option<HomeInsightsSnapshot>,
-}
-
-/// How current the imported usage is, in the report timezone.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SyncFreshness {
-    /// `MM-DD HH:mm`; `None` when no readable sync time is recorded.
-    pub local: Option<String>,
-    /// The last sync's local date precedes the report date, or no sync is known.
-    pub stale: bool,
-}
-
-impl SyncFreshness {
-    /// Convert a stored sync time for one report clock. A value that is not
-    /// RFC3339 has no known instant, so it carries no time and counts as stale.
-    pub fn at(last_sync_at: Option<&str>, clock: ReportClock) -> Self {
-        let Some(instant) = last_sync_at.and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
-        else {
-            return Self {
-                local: None,
-                stale: true,
-            };
-        };
-        let local = match clock.timezone {
-            ReportTimezone::Utc => instant.naive_utc(),
-            ReportTimezone::Local => instant.with_timezone(&chrono::Local).naive_local(),
-        };
-        Self {
-            local: Some(local.format("%m-%d %H:%M").to_string()),
-            stale: local.date() < clock.date(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -656,24 +622,15 @@ impl InsightsRequests {
             ..QueryFilter::default()
         };
         // 当前读数与上一周期取自同一个数据库版本，导入期间也不会错位。
-        let (series, last_sync_at, recorded_cost, comparison) =
-            dashboard.with_read_snapshot(|dashboard| {
-                let series = dashboard.source_daily_series(&filter)?;
-                let overview = if self.services.benchmark_clock().is_some() {
-                    dashboard.overview_at(&filter, clock.as_of)
-                } else {
-                    dashboard.overview(&filter)
-                };
-                Ok((
-                    series,
-                    overview.ok().and_then(|payload| payload.last_sync_at),
-                    dashboard
-                        .recorded_cost(&filter)
-                        .unwrap_or(RecordedCost::Unavailable),
-                    read_comparison(dashboard, &filter, clock.as_of),
-                ))
-            })?;
-        let freshness = SyncFreshness::at(last_sync_at.as_deref(), clock);
+        let (series, recorded_cost, comparison) = dashboard.with_read_snapshot(|dashboard| {
+            Ok((
+                dashboard.source_daily_series(&filter)?,
+                dashboard
+                    .recorded_cost(&filter)
+                    .unwrap_or(RecordedCost::Unavailable),
+                read_comparison(dashboard, &filter, clock.as_of),
+            ))
+        })?;
         let (activity, sessions_indexed, session_count, session_scope) =
             self.activity_window(paths, &dashboard, clock, days);
         let dates = window_dates(since, as_of);
@@ -697,8 +654,6 @@ impl InsightsRequests {
             other_requests: requests.saturating_sub(drawn_requests),
             platforms,
             days: days_by_source,
-            last_sync_at,
-            freshness,
             activity,
         })
     }
