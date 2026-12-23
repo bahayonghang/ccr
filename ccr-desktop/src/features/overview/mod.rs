@@ -390,14 +390,10 @@ impl OverviewView {
     }
 }
 
-fn current_language(cx: &App) -> Language {
-    cx.try_global::<Language>().copied().unwrap_or_default()
-}
-
 impl Render for OverviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders = self.renders.wrapping_add(1);
-        let language = current_language(cx);
+        let language = Language::current(cx);
         let model = self.ensure_read_model(language);
         let model_ref = model.as_deref();
         let exact_count = if self.show_exact {
@@ -657,14 +653,6 @@ pub(super) fn grouped(value: i64) -> String {
         text.insert(0, '-');
     }
     text
-}
-
-pub(super) fn format_usd(value: f64) -> String {
-    if value.abs() >= 100.0 {
-        format!("${value:.2}")
-    } else {
-        format!("${value:.4}")
-    }
 }
 
 #[cfg(test)]

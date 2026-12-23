@@ -1,8 +1,8 @@
 //! Rendered Overview contracts in Kit's headless harness; native pixels stay out of scope.
 use super::model::{
-    ExactRow, ExactRowModel, HeatCellModel, HeatModel, LeadersModel, OverviewReadModel, WeekChange,
-    activity_scope, build_exact_rows, exact_rows, format_average, heat_bucket, heat_thresholds,
-    latest_record, path_leaf, peak, trimmed_start, week_change,
+    ExactRow, ExactRowModel, HeatCellModel, HeatModel, KpiDirection, KpiNoteModel, LeadersModel,
+    OverviewReadModel, activity_scope, build_exact_rows, exact_rows, format_average, heat_bucket,
+    heat_thresholds, latest_record, path_leaf, peak, trimmed_start,
 };
 use super::*;
 use crate::locales::Language;
@@ -12,9 +12,12 @@ use crate::runtime::{
 };
 use ccr_app::{
     runtime::RuntimeOwner,
-    usage::home::{HomeInsightsSnapshot, InsightsAgentTally, InsightsTotals, InsightsWindow},
+    usage::{
+        home::{HomeInsightsSnapshot, InsightsAgentTally, InsightsTotals, InsightsWindow},
+        read::{PreviousPeriod, UsageComparison},
+    },
 };
-use ccr_usage::{InsightsDay, InsightsTally};
+use ccr_usage::{InsightsDay, InsightsTally, RecordedCost, UsagePeriodSummary};
 use chrono::NaiveDate;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext, WindowOptions,
@@ -169,13 +172,36 @@ fn activity_fixture() -> HomeInsightsSnapshot {
     }
 }
 
+/// 紧邻 2026-10-31 – 2026-11-06 的上一周期。
+fn previous_period(summary: Result<Option<UsagePeriodSummary>, String>) -> UsageComparison {
+    let date = |day| NaiveDate::from_ymd_opt(2026, 10, day).unwrap_or_else(|| panic!("date"));
+    UsageComparison {
+        includes_today: true,
+        previous: PreviousPeriod::Bounded {
+            since: date(24),
+            until: date(30),
+            summary,
+        },
+    }
+}
+
+fn previous_summary() -> UsagePeriodSummary {
+    UsagePeriodSummary {
+        recorded_cost: RecordedCost::Known(1.2),
+        tokens: 1200,
+        requests: 100,
+        active_days: 5,
+    }
+}
+
 fn report_fixture(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
     WorkbenchReport {
         as_of: "2026-11-06".into(),
         window_days: 7,
         requests: 120,
         tokens: 900,
-        cost_usd: Some(1.5),
+        recorded_cost: RecordedCost::Known(1.5),
+        comparison: previous_period(Ok(Some(previous_summary()))),
         sessions_indexed: true,
         session_count: Some(4),
         session_scope: SessionScope::Window,
@@ -388,17 +414,6 @@ fn activity_summary_reads_only_the_53_week_window() {
 }
 
 #[test]
-fn week_change_never_divides_by_zero() {
-    assert_eq!(week_change(0, 0), WeekChange::Same);
-    assert_eq!(week_change(5, 5), WeekChange::Same);
-    assert_eq!(week_change(5, 0), WeekChange::New);
-    assert_eq!(week_change(120, 100), WeekChange::Up(20));
-    assert_eq!(week_change(50, 100), WeekChange::Down(50));
-    assert_eq!(week_change(0, 10), WeekChange::Down(100));
-    assert_eq!(week_change(1001, 1000), WeekChange::Up(0));
-}
-
-#[test]
 fn leaders_rank_real_requests_and_shorten_project_paths() {
     let activity = activity_fixture();
     let leaders = LeadersModel::build(&activity, Language::English);
@@ -442,6 +457,36 @@ fn read_model_builds_complete_english_and_chinese_projections() {
     assert!(en.header.sync_description.contains("Last successful sync"));
     assert!(zh.header.sync_description.contains("上次成功同步"));
     assert!(!zh.header.sync_description.contains("Last successful sync"));
+
+    // 对比行的可见部分：周期、方向符号与百分比；持平没有方向。
+    let change = |note: &KpiNoteModel| {
+        let change = note.change.as_ref().unwrap_or_else(|| panic!("change"));
+        (
+            note.text.to_string(),
+            change.direction,
+            change.amount.to_string(),
+        )
+    };
+    assert_eq!(
+        change(&en.kpis.requests.note),
+        (
+            "vs previous 7 days".into(),
+            Some(KpiDirection::Up),
+            "20%".into()
+        )
+    );
+    assert_eq!(
+        change(&zh.kpis.tokens.note),
+        ("较前 7 天".into(), Some(KpiDirection::Down), "25%".into())
+    );
+    let mut level = report.clone();
+    level.requests = 100;
+    let level = OverviewReadModel::build(&level, Language::Chinese, "");
+    assert_eq!(
+        change(&level.kpis.requests.note),
+        ("较前 7 天".into(), None, "持平 0%".into())
+    );
+    assert!(zh.kpis.sessions.note.change.is_none());
 
     let en_heat = en.heat.as_ref().unwrap_or_else(|| panic!("en heat"));
     let zh_heat = zh.heat.as_ref().unwrap_or_else(|| panic!("zh heat"));
@@ -623,15 +668,13 @@ fn columns_end_together_and_the_chart_keeps_no_dead_zone(cx: &mut TestAppContext
                 activity.bottom() - body.bottom(),
                 px(theme::SECTION_GAP + 1.)
             );
-            // 右栏三个面板依次排列，洞察行在两列之下且 1:1 等高。
-            assert!(
-                window.find("overview-actions").bounds().bottom()
-                    <= window.find("overview-week").bounds().top()
+            // 右栏剩余两个面板以固定间距依次排列，洞察行在两列之下且 1:1 等高。
+            assert_eq!(
+                window.find("overview-data-source").bounds().top()
+                    - window.find("overview-actions").bounds().bottom(),
+                px(16.)
             );
-            assert!(
-                window.find("overview-week").bounds().bottom()
-                    <= window.find("overview-data-source").bounds().top()
-            );
+            assert!(window.try_find("overview-week").is_none());
             let distribution = window.find("overview-distribution").bounds();
             let leaders = window.find("overview-leaders").bounds();
             assert!(distribution.top() >= main.bottom());
@@ -667,35 +710,225 @@ fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut Test
         assert!(window.try_find("overview-heat-grid").is_some());
         assert!(window.try_find("overview-insights-row").is_some());
         assert_eq!(
-            window.find("overview-week-sessions").value(),
-            Some("Sessions: Unavailable")
-        );
-        assert_eq!(
             window.find("overview-total-sessions").value(),
             Some("Sessions: Session count unavailable")
         );
+        assert_eq!(
+            window.find("overview-total-sessions-note").label(),
+            Some("Sessions · Session count unavailable")
+        );
+        // 归档读不出只影响会话，用量指标的对比照常。
+        assert_eq!(
+            window.find("overview-total-requests-note").label(),
+            Some("Requests · vs previous 7 days · Up +20% · Previous value 100")
+        );
         show(&view, degraded(SessionScope::Unindexed), window, cx);
         assert_eq!(
-            window.find("overview-week-sessions").value(),
-            Some("Sessions: Not indexed")
+            window.find("overview-total-sessions").value(),
+            Some("Sessions: Archive not indexed")
         );
-        // 读得到时才给对比；前期为 0 写 new，不做除法。
+        // 读得到时只写范围：会话没有周期对比。
         show(&view, report_fixture(Some(activity_fixture())), window, cx);
         assert_eq!(
-            window.find("overview-week-requests").value(),
-            Some("Requests: last 7 days 120, prior 7 days 100, up 20%")
+            window.find("overview-total-sessions").value(),
+            Some("Sessions · 7D: 4")
         );
         assert_eq!(
-            window.find("overview-week-sessions").value(),
-            Some("Sessions: last 7 days 4, prior 7 days 4, no change")
-        );
-        assert_eq!(
-            window.find("overview-week-active-days").value(),
-            Some("Active days: last 7 days 3, prior 7 days 0, new")
+            window.find("overview-total-sessions-note").label(),
+            Some("Sessions · 7 days")
         );
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("archive unavailable: {e}"));
+    stage.owner.shutdown();
+}
+
+const KPI_IDS: [&str; 4] = [
+    "overview-total-cost",
+    "overview-total-requests",
+    "overview-total-tokens",
+    "overview-total-sessions",
+];
+
+fn note_label(window: &Window, id: &str) -> String {
+    window
+        .find(SharedString::from(format!("{id}-note")))
+        .label()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// 每格读数与说明相对指标带顶部的位置。
+fn kpi_rows(window: &Window) -> Vec<(Pixels, Pixels, Pixels)> {
+    let band = window.find("overview-kpis").bounds();
+    KPI_IDS
+        .iter()
+        .map(|id| {
+            let reading = window.find(*id).bounds();
+            let note = window
+                .find(SharedString::from(format!("{id}-note")))
+                .bounds();
+            (
+                reading.top() - band.top(),
+                reading.size.height,
+                note.top() - reading.top(),
+            )
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn kpi_readings_share_one_size_and_row_position(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    for (width, columns) in [(1280., 4), (960., 2)] {
+        // 应用默认界面字号 14px。
+        cx.update(theme::init);
+        let (handle, view) = stage.open(cx, width, 800.);
+        cx.update_window(handle, |_, window, cx| {
+            // 数字、文字状态与“无法比较”混排时，四格仍然同尺寸、同位置。
+            for (scope, recorded_cost) in [
+                (SessionScope::Window, RecordedCost::Known(1.5)),
+                (SessionScope::Unindexed, RecordedCost::Unavailable),
+                (SessionScope::Unavailable, RecordedCost::Partial(1.5)),
+            ] {
+                let report = WorkbenchReport {
+                    session_scope: scope,
+                    session_count: (scope == SessionScope::Window).then_some(4),
+                    recorded_cost,
+                    ..report_fixture(None)
+                };
+                show(&view, report, window, cx);
+                let rows = kpi_rows(window);
+                for row in rows.chunks(columns) {
+                    assert!(row.iter().all(|cell| *cell == row[0]), "{width}: {rows:?}");
+                }
+                // 28px 读数，行高 1.2 倍。
+                for (_, height, offset) in &rows {
+                    assert!((f32::from(*height) - 33.6).abs() < 0.5, "{rows:?}");
+                    assert_eq!(*offset, rows[0].2);
+                }
+            }
+            // 界面字号 14 → 20：读数按同一比例变为 40px。
+            gpui_kit::component::Theme::global_mut(cx).font_size = px(20.);
+            show(&view, report_fixture(None), window, cx);
+            for (_, height, _) in kpi_rows(window) {
+                assert!((f32::from(height) - 48.).abs() < 0.5, "{height:?}");
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("kpi geometry {width}: {e}"));
+    }
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn kpis_state_why_a_previous_period_cannot_be_compared(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        let zero = UsagePeriodSummary {
+            recorded_cost: RecordedCost::Known(0.),
+            tokens: 0,
+            requests: 0,
+            active_days: 0,
+        };
+        for (language, summary, reason) in [
+            (Language::English, Ok(None), "No records in previous period"),
+            (Language::Chinese, Ok(None), "上一周期无记录"),
+            (
+                Language::English,
+                Err("query".to_string()),
+                "Previous period could not be read",
+            ),
+            (
+                Language::Chinese,
+                Err("query".to_string()),
+                "上一周期读取失败",
+            ),
+            (Language::English, Ok(Some(zero)), "Previous value was zero"),
+            (Language::Chinese, Ok(Some(zero)), "上期基数为零"),
+        ] {
+            cx.set_global(language);
+            let report = WorkbenchReport {
+                comparison: previous_period(summary),
+                ..report_fixture(None)
+            };
+            show(&view, report, window, cx);
+            for id in &KPI_IDS[..3] {
+                let label = note_label(window, id);
+                assert!(label.contains(reason), "{id}: {label}");
+                assert!(!label.contains('%'), "{id}: {label}");
+            }
+        }
+        // 估算覆盖不完整只影响费用；请求与 Token 仍可比较。
+        let uncovered = |current, previous| WorkbenchReport {
+            recorded_cost: current,
+            comparison: previous_period(Ok(Some(UsagePeriodSummary {
+                recorded_cost: previous,
+                ..previous_summary()
+            }))),
+            ..report_fixture(None)
+        };
+        for (language, reason) in [
+            (Language::English, "Cost coverage incomplete"),
+            (Language::Chinese, "估算覆盖不完整"),
+        ] {
+            cx.set_global(language);
+            for (current, previous) in [
+                (RecordedCost::Partial(1.5), RecordedCost::Known(1.2)),
+                (RecordedCost::Mixed(1.5), RecordedCost::Known(1.2)),
+                (RecordedCost::Unavailable, RecordedCost::Known(1.2)),
+                (RecordedCost::Known(1.5), RecordedCost::Partial(1.2)),
+            ] {
+                show(&view, uncovered(current, previous), window, cx);
+                let label = note_label(window, "overview-total-cost");
+                assert!(label.contains(reason), "{current:?}: {label}");
+                assert!(!label.contains('%'), "{current:?}: {label}");
+                assert!(note_label(window, "overview-total-requests").contains("+20%"));
+            }
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("kpi reasons: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn kpis_follow_the_range_and_take_no_input(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        for days in [7, 30, 90] {
+            let report = WorkbenchReport {
+                window_days: days,
+                ..report_fixture(None)
+            };
+            show(&view, report, window, cx);
+            assert_eq!(
+                note_label(window, "overview-total-cost"),
+                format!("Recorded cost · vs previous {days} days · Up +25% · Previous value $1.2")
+            );
+            assert_eq!(
+                window.find("overview-total-sessions").value(),
+                Some(format!("Sessions · {days}D: 4").as_str())
+            );
+        }
+        // 只读：点击不产生导航，Tab 也不会停在指标上。
+        for id in KPI_IDS {
+            window.click(id, cx);
+            assert!(!view.read(cx).has_pending(), "{id}");
+        }
+        view.update(cx, |this, cx| this.focus_main(window, cx));
+        for _ in 0..20 {
+            window.render_frame(cx);
+            for id in KPI_IDS {
+                assert_ne!(window.find(id).focused(), Some(true), "{id}");
+            }
+            window.press("tab", cx);
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("kpi input: {e}"));
     stage.owner.shutdown();
 }
 
@@ -709,7 +942,11 @@ fn missing_projection_states_its_reason_and_draws_no_insights(cx: &mut TestAppCo
             window.find("overview-activity-unavailable").label(),
             Some("Activity unavailable")
         );
-        assert!(window.find("overview-week-unavailable").visible());
+        // 对比来自用量汇总，不依赖活动投影。
+        assert_eq!(
+            window.find("overview-total-tokens-note").label(),
+            Some("Tokens · vs previous 7 days · Down −25% · Previous value 1200")
+        );
         assert!(window.try_find("overview-heatmap").is_none());
         assert!(window.try_find("overview-insights-row").is_none());
         // 主列与右栏仍然等高，KPI 与图表不受影响。
@@ -812,7 +1049,7 @@ fn no_report_keeps_columns_level_without_placeholder_panels(cx: &mut TestAppCont
         window.render_frame(cx);
         for id in [
             "overview-activity",
-            "overview-week",
+            "overview-kpis",
             "overview-insights-row",
             "overview-last-sync",
         ] {
@@ -863,8 +1100,16 @@ fn chinese_copy_keeps_scopes_and_freshness(cx: &mut TestAppContext) {
             Some("2026-11-06 · 9 次请求")
         );
         assert_eq!(
-            window.find("overview-week-active-days").value(),
-            Some("活跃天数: 近 7 日 3, 前 7 日 0, 新增")
+            window.find("overview-total-cost").value(),
+            Some("记录费用: USD 1.5")
+        );
+        assert_eq!(
+            window.find("overview-total-cost-note").label(),
+            Some("记录费用 · 较前 7 天 · 增加 +25% · 上期读数 $1.2")
+        );
+        assert_eq!(
+            window.find("overview-total-sessions-note").label(),
+            Some("会话 · 7 日")
         );
         assert_eq!(
             window.find("overview-dist-caption").label(),
@@ -947,14 +1192,14 @@ fn narrow_window_is_a_single_column_without_page_overflow(cx: &mut TestAppContex
             px(theme::SECTION_GAP + 1.)
         );
         let source = window.find("overview-data-source").bounds();
-        assert!(source.top() >= window.find("overview-week").bounds().bottom());
+        assert!(source.top() >= window.find("overview-actions").bounds().bottom());
         assert!(window.find("overview-source-state").bounds().bottom() <= source.bottom());
         for id in [
             "overview-kpis",
             "overview-platform-band",
             "overview-usage",
             "overview-activity",
-            "overview-week",
+            "overview-actions",
             "overview-data-source",
             "overview-distribution",
             "overview-leaders",
@@ -1136,7 +1381,8 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 window_days: 7,
                 requests: 1002,
                 tokens: 338926579,
-                cost_usd: None,
+                recorded_cost: RecordedCost::Unavailable,
+                comparison: previous_period(Ok(None)),
                 sessions_indexed: true,
                 session_count: Some(3),
                 session_scope: SessionScope::Window,
@@ -1178,7 +1424,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
         );
         assert_eq!(
             window.find("overview-total-cost").value(),
-            Some("Cost: Cost unavailable")
+            Some("Recorded cost: Estimate unavailable")
         );
         assert!(window.try_find("overview-exact-table").is_none());
         view.update(cx, |this, cx| this.focus_main(window, cx));
@@ -1636,8 +1882,8 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
             Some("最忙日: 2026-11-04 · 20 次请求")
         );
         assert_eq!(
-            window.find("overview-week-requests").value(),
-            Some("请求: 近 7 日 120, 前 7 日 100, 上升 20%")
+            window.find("overview-total-requests-note").label(),
+            Some("请求 · 较前 7 天 · 增加 +20% · 上期读数 100")
         );
         assert_eq!(
             window.find("overview-exact-quiet-11-06").value(),
@@ -1675,6 +1921,8 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
             "latest record",
             "Longest streak",
             "Busiest day",
+            "previous",
+            "Recorded cost",
         ] {
             assert!(
                 !zh_snapshot_text.iter().any(|text| text.contains(stale_en)),
@@ -1713,7 +1961,15 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
             })
             .flatten()
             .collect();
-        for stale_zh in ["次请求", "最近 53 周", "峰值 ", "上次成功同步", "无记录"] {
+        for stale_zh in [
+            "次请求",
+            "最近 53 周",
+            "峰值 ",
+            "上次成功同步",
+            "无记录",
+            "较前",
+            "记录费用",
+        ] {
             assert!(
                 !en_snapshot_text.iter().any(|text| text.contains(stale_zh)),
                 "stale Chinese copy {stale_zh:?} remained after switching to English: {en_snapshot_text:?}"

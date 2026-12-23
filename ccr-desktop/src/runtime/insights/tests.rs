@@ -3,8 +3,12 @@
 use super::*;
 use crate::runtime::ConfigSource;
 use ccr_app::runtime::{Completion, Platform, RuntimeOwner, TaskEvent};
-use ccr_usage::fixtures::{
-    SeedBucket, SeedEvent, create_projection_db, seed_bucket, seed_event, seed_run_log,
+use ccr_app::usage::read::PreviousPeriod;
+use ccr_usage::{
+    RecordedCost, UsagePeriodSummary,
+    fixtures::{
+        SeedBucket, SeedEvent, create_projection_db, seed_bucket, seed_event, seed_run_log,
+    },
 };
 use std::time::Duration;
 
@@ -350,7 +354,7 @@ async fn workbench_reads_seeded_usage_and_does_not_invent_sessions(
     };
     assert_eq!(report.requests, 2);
     assert_eq!(report.tokens, 100);
-    assert_eq!(report.cost_usd, Some(0.123456789));
+    assert_eq!(report.recorded_cost, RecordedCost::Known(0.123456789));
     assert!(!report.sessions_indexed);
     assert_eq!(report.session_count, None);
     assert_eq!(report.session_scope, SessionScope::Unavailable);
@@ -482,6 +486,125 @@ fn workbench_counts_only_sessions_inside_each_selected_range() {
     owner.shutdown();
 }
 
+/// 报告时区中 `days_ago` 天前的中午，写成用量桶的起始时刻。
+fn bucket_on(days_ago: i64) -> SeedBucket {
+    let day = chrono::Local::now().date_naive() - chrono::Duration::days(days_ago);
+    SeedBucket {
+        hour_start: (local_day_start(day) + chrono::Duration::hours(12))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string(),
+        ..Default::default()
+    }
+}
+
+fn seed_usage(root: &std::path::Path, buckets: &[SeedBucket]) {
+    let paths = create_projection_db(&root.join("llmusage"));
+    let pool = database::create_pool(&paths.db_path, None).unwrap();
+    let conn = pool.get().unwrap();
+    for bucket in buckets {
+        seed_bucket(&conn, bucket);
+    }
+}
+
+#[test]
+fn workbench_and_usage_page_compare_the_same_previous_period() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    seed_usage(
+        root.path(),
+        &[
+            bucket_on(0),
+            SeedBucket {
+                event_count: 4,
+                total_tokens: 200,
+                cost_with_cache_usd: 0.2,
+                ..bucket_on(7)
+            },
+            SeedBucket {
+                event_count: 6,
+                total_tokens: 300,
+                cost_with_cache_usd: 0.4,
+                ..bucket_on(40)
+            },
+        ],
+    );
+    let requests = InsightsRequests::new(&services(&owner, root.path()));
+    let previous = |cost, tokens, requests| UsagePeriodSummary {
+        recorded_cost: RecordedCost::Known(cost),
+        tokens,
+        requests,
+        active_days: 1,
+    };
+    // 上一周期紧邻所选范围且等长：第 7 天属于 7D 的上期，第 40 天属于 30D 的上期。
+    for (days, expected) in [
+        (7, Some(previous(0.2, 200, 4))),
+        (30, Some(previous(0.4, 300, 6))),
+        (90, None),
+    ] {
+        let clock = requests.report_clock();
+        let (since, until) = clock.window(i64::from(days));
+        let report = requests.read_workbench(days).unwrap();
+        let PreviousPeriod::Bounded { summary, .. } = &report.comparison.previous else {
+            panic!("{days}D has explicit bounds");
+        };
+        assert_eq!(summary, &Ok(expected), "{days}D");
+        let InsightsSnapshot::Usage(page) = requests
+            .read(InsightsQuery::UsagePage {
+                filter: QueryFilter {
+                    since: Some(since),
+                    until: Some(until),
+                    timezone: clock.timezone,
+                    ..Default::default()
+                },
+                as_of: clock.as_of,
+            })
+            .unwrap()
+        else {
+            panic!("usage page snapshot");
+        };
+        assert_eq!(Some(&report.comparison), page.comparison.as_ref());
+        assert_eq!(Some(report.recorded_cost), page.recorded_cost);
+        assert_eq!(report.requests, page.overview.total_events);
+        assert_eq!(report.tokens, page.overview.total.total_tokens);
+    }
+    owner.shutdown();
+}
+
+#[test]
+fn workbench_keeps_current_readings_when_the_previous_period_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    // 上一周期的 Token 求和溢出，只有这一段读取失败。
+    let overflowing = |project: &str, total_tokens| SeedBucket {
+        project_hash: project.into(),
+        total_tokens,
+        ..bucket_on(7)
+    };
+    seed_usage(
+        root.path(),
+        &[
+            SeedBucket {
+                pricing_status: "unknown".into(),
+                ..bucket_on(0)
+            },
+            overflowing("p1", i64::MAX),
+            overflowing("p2", 1),
+        ],
+    );
+    let requests = InsightsRequests::new(&services(&owner, root.path()));
+    let report = requests.read_workbench(7).unwrap();
+    assert_eq!((report.requests, report.tokens), (2, 100));
+    assert_eq!(report.recorded_cost, RecordedCost::Unavailable);
+    assert!(matches!(
+        report.comparison.previous,
+        PreviousPeriod::Bounded {
+            summary: Err(_),
+            ..
+        }
+    ));
+    owner.shutdown();
+}
+
 #[gpui_kit::test]
 async fn failed_usage_projection_yields_no_activity(cx: &mut gpui_kit::TestAppContext) {
     cx.executor().allow_parking();
@@ -606,7 +729,7 @@ async fn workbench_folds_stored_source_aliases_without_inventing_daily_bars(
     };
     assert_eq!(report.requests, 12);
     assert_eq!(report.tokens, 120);
-    assert_eq!(report.cost_usd, Some(0.75));
+    assert_eq!(report.recorded_cost, RecordedCost::Known(0.75));
     assert!(!report.sessions_indexed);
     assert!(
         report

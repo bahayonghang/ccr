@@ -1,16 +1,16 @@
 //! KPI band: cost, requests, tokens and sessions in one ruled panel.
 use super::{
     Node,
-    model::{KpiBandModel, KpiCellModel},
+    model::{KpiBandModel, KpiCellModel, KpiDirection, KpiNoteModel},
 };
 use crate::theme;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::{
     App, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
 };
 
-/// One panel, four columns separated by hairlines; cost is the primary reading.
+/// One panel, four equal readings separated by hairlines.
 pub(super) fn render_kpis(model: &KpiBandModel, stacked: bool, cx: &App) -> Node {
     let cost = kpi_cell(&model.cost, cx);
     let requests = kpi_cell(&model.requests, cx);
@@ -54,7 +54,8 @@ pub(super) fn render_kpis(model: &KpiBandModel, stacked: bool, cx: &App) -> Node
     panel
 }
 
-/// A KPI column: 12px muted label, the reading, and a 12px note from real data.
+/// One read-only cell: 12px muted label, the shared-size reading, and one 12px note.
+/// 三行的行高都固定，数字与文字状态混排时基线仍然对齐。
 fn kpi_cell(cell: &KpiCellModel, cx: &App) -> gpui_kit::Div {
     div()
         .flex_1()
@@ -65,37 +66,70 @@ fn kpi_cell(cell: &KpiCellModel, cx: &App) -> gpui_kit::Div {
         .p(px(theme::SECTION_GAP))
         .child(
             div()
-                .text_size(crate::theme::text_size(theme::META_SIZE))
+                .text_size(theme::text_size(theme::META_SIZE))
                 .text_color(cx.theme().muted_foreground)
                 .child(cell.label),
         )
-        .child(reading(cell))
-        .child(
-            div()
-                .text_size(crate::theme::text_size(theme::META_SIZE))
-                .text_color(cx.theme().muted_foreground)
-                .child(cell.note.clone()),
-        )
+        .child(reading(cell, cx))
+        .child(note(&cell.note, cx))
 }
 
 /// A labelled reading whose exact value stays in its accessible value and tooltip.
-fn reading(cell: &KpiCellModel) -> Node {
-    let description = cell.description.clone();
-    let weight = if cell.semibold {
-        gpui_kit::FontWeight::SEMIBOLD
-    } else {
-        gpui_kit::FontWeight::MEDIUM
-    };
-    div()
+fn reading(cell: &KpiCellModel, cx: &App) -> Node {
+    let element = div()
         .id(cell.id)
         .test_support()
         .role(gpui_kit::Role::Label)
-        .aria_label(description.clone())
-        .aria_value(description.clone())
+        .aria_label(cell.detail.clone())
+        .aria_value(cell.description.clone())
         .font_features(theme::tabular_figures())
-        .font_weight(weight)
-        .text_size(theme::text_size(cell.size))
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_size(theme::text_size(theme::OVERVIEW_KPI_SIZE))
         .line_height(gpui_kit::relative(1.2))
-        .child(cell.short.clone())
-        .tooltip(crate::shell::flat_tooltip::flat(description))
+        .whitespace_nowrap()
+        .child(cell.reading.clone())
+        .tooltip(crate::shell::flat_tooltip::flat(cell.detail.clone()));
+    if cell.is_state {
+        element.text_color(cx.theme().muted_foreground)
+    } else {
+        element
+    }
+}
+
+/// 说明位：范围或原因为纯文字；对比在“较前 N 天”后接中性色的方向符号与百分比。
+fn note(note: &KpiNoteModel, cx: &App) -> Node {
+    let ink = cx.theme().secondary_foreground;
+    let element = div()
+        .id(note.id.clone())
+        .test_support()
+        .role(gpui_kit::Role::Label)
+        .aria_label(note.description.clone())
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(4.))
+        .text_size(theme::text_size(theme::META_SIZE))
+        .text_color(cx.theme().muted_foreground)
+        .font_features(theme::tabular_figures())
+        .child(note.text.clone());
+    let Some(change) = &note.change else {
+        return element;
+    };
+    let arrow = change.direction.map(|direction| {
+        Icon::new(match direction {
+            KpiDirection::Up => IconName::ArrowUp,
+            KpiDirection::Down => IconName::ArrowDown,
+        })
+        .size(theme::text_size(theme::META_SIZE))
+        .text_color(ink)
+    });
+    element.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .text_color(ink)
+            .children(arrow)
+            .child(change.amount.clone()),
+    )
 }

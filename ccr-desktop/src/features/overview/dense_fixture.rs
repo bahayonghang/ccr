@@ -595,7 +595,9 @@ mod tests {
                 report.other_requests > 0,
                 "{days}D must include secondary sources"
             );
-            assert!(report.cost_usd.is_some_and(|cost| cost > 0.0));
+            assert!(
+                matches!(report.recorded_cost, ccr_usage::RecordedCost::Known(cost) if cost > 0.0)
+            );
             assert!(report.sessions_indexed);
             assert!(report.session_count.is_some_and(|count| count > 0));
             assert!(
