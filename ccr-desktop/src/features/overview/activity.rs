@@ -1,22 +1,19 @@
-//! Activity panel (53-week request heat map) and the seven-day comparison.
+//! Activity panel (53-week request heat map).
 use super::{
     Geometry, Node,
     hover_tooltip::HoverTooltipController,
-    model::{
-        HEAT_DAYS, HEAT_WEEKS, HeatCellModel, HeatModel, HeatReadingModel, WeekChangeKind,
-        WeekModel, WeekRowModel,
-    },
+    model::{HEAT_DAYS, HEAT_WEEKS, HeatCellModel, HeatModel, HeatReadingModel},
     panel,
 };
 use crate::{
     locales::{is_chinese, text},
     shell::badge,
-    theme::{self, Tone},
+    theme,
 };
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, ThemeMode};
+use gpui_kit::component::{ActiveTheme, IconName, ThemeMode};
 use gpui_kit::{
-    AnyElement, App, Bounds, Canvas, Corners, Div, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Bounds, Canvas, Corners, InteractiveElement, IntoElement, ParentElement,
     Pixels, Point, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, canvas,
     div, fill, point, px, relative, size,
 };
@@ -28,7 +25,6 @@ pub(super) const HEAT_MAX_SCROLL: f32 =
     HEAT_WEEKS as f32 * (theme::HEATMAP_CELL_MAX + theme::HEATMAP_GAP);
 /// 网格右侧放得下摘要所需的宽度。
 const SUMMARY_MIN_WIDTH: f32 = 200.;
-const WEEK_VALUE_WIDTH: f32 = 56.;
 
 impl Geometry {
     /// 阅读面板内宽：主列宽减去两侧 1px 边框与 16px 内边距。
@@ -399,129 +395,4 @@ fn summary_reading(reading: &HeatReadingModel, share: f32, cx: &App) -> Node {
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(reading.value.clone()),
         )
-}
-
-/// Seven-day comparison. Sessions follow the honesty rule: an unknown count is
-/// named as unknown and never drawn as zero.
-pub(super) fn week_panel(week: Option<&WeekModel>, cx: &App) -> Node {
-    let frame = panel("overview-week", cx)
-        .flex_shrink_0()
-        .gap(px(theme::CONTROL_GAP))
-        .text_size(crate::theme::text_size(theme::META_SIZE))
-        .font_features(theme::tabular_figures())
-        .child(badge::section_heading(
-            text(cx, "7-day comparison", "近 7 日对比"),
-            None,
-            cx,
-        ));
-    let Some(week) = week else {
-        return frame.child(
-            div()
-                .id("overview-week-unavailable")
-                .test_support()
-                .text_color(cx.theme().muted_foreground)
-                .child(text(cx, "Comparison unavailable", "对比不可用")),
-        );
-    };
-    let mut table = div()
-        .id("overview-week-table")
-        .test_support()
-        .role(Role::Table)
-        .aria_label(text(cx, "7-day comparison", "近 7 日对比"))
-        .flex()
-        .flex_col()
-        .gap(px(theme::CONTROL_GAP))
-        .child(week_header(cx));
-    for row in &week.rows {
-        table = table.child(week_row(row, cx));
-    }
-    frame.child(table)
-}
-
-fn value_cell(content: impl IntoElement) -> Div {
-    div()
-        .flex_shrink_0()
-        .w(px(WEEK_VALUE_WIDTH))
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(px(2.))
-        .whitespace_nowrap()
-        .child(content)
-}
-
-fn week_header(cx: &App) -> Div {
-    div()
-        .flex()
-        .gap(px(4.))
-        .text_color(cx.theme().muted_foreground)
-        .child(div().flex_1().min_w_0())
-        .child(value_cell(text(cx, "Last 7", "近 7 日")))
-        .child(value_cell(text(cx, "Prior 7", "前 7 日")))
-        .child(value_cell(text(cx, "Change", "变化")))
-}
-
-fn week_row(row: &WeekRowModel, cx: &App) -> Node {
-    match row {
-        WeekRowModel::Numeric {
-            id,
-            label,
-            description,
-            current_text,
-            previous_text,
-            change_kind,
-            change_text,
-        } => div()
-            .id(*id)
-            .test_support()
-            .role(Role::Row)
-            .aria_label(description.clone())
-            .aria_value(description.clone())
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(*label),
-            )
-            .child(value_cell(current_text.clone()))
-            .child(value_cell(previous_text.clone()))
-            .child(change_cell(*change_kind, change_text.clone(), cx)),
-        WeekRowModel::State {
-            id,
-            label,
-            state,
-            description,
-        } => div()
-            .id(*id)
-            .test_support()
-            .role(Role::Row)
-            .aria_label(description.clone())
-            .aria_value(description.clone())
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(4.))
-            .child(div().text_color(cx.theme().muted_foreground).child(*label))
-            .child(
-                div()
-                    .text_color(cx.theme().secondary_foreground)
-                    .child(*state),
-            ),
-    }
-}
-
-// 变化方向只用形状表达，墨色保持中性，不用红绿暗示好坏。
-fn change_cell(kind: WeekChangeKind, text: SharedString, cx: &App) -> Div {
-    let ink = theme::tone_colors(Tone::Neutral, cx.theme().mode).ink;
-    let arrow = |name: IconName| Icon::new(name).size(px(theme::META_SIZE)).text_color(ink);
-    let cell = value_cell(div()).text_color(ink);
-    match kind {
-        WeekChangeKind::New | WeekChangeKind::Same => cell.child(text),
-        WeekChangeKind::Up => cell.child(arrow(IconName::ArrowUp)).child(text),
-        WeekChangeKind::Down => cell.child(arrow(IconName::ArrowDown)).child(text),
-    }
 }

@@ -3,13 +3,18 @@
 //! 所有字符串格式化、日期解析、四分位计算、连续天数、精确值行折叠与榜单筛选都在
 //! 本模块一次完成；`render()` 只克隆引用计数的 `SharedString` 并在绘制期按当前主题
 //! 模式动态取色，保证滚动零重算且浅/深色主题即时切换。
-use super::{compact_count, format_usd, grouped, platform_title};
+use super::{compact_count, grouped, platform_title};
 use crate::{
+    features::{
+        usage_copy::{self, ChangeCopy, ChangeOutcome},
+        workbench::format_recorded_cost,
+    },
     locales::Language,
     runtime::insights::{SessionScope, WorkbenchDay, WorkbenchPlatform, WorkbenchReport},
     theme,
 };
 use ccr_app::usage::home::HomeInsightsSnapshot;
+use ccr_usage::{RecordedCost, UsagePeriodSummary};
 use chrono::NaiveDate;
 use gpui_kit::SharedString;
 use std::collections::BTreeMap;
@@ -28,7 +33,7 @@ fn is_zh(language: Language) -> bool {
 
 #[inline]
 fn pick(language: Language, en: &'static str, zh: &'static str) -> &'static str {
-    if is_zh(language) { zh } else { en }
+    language.pick(en, zh)
 }
 
 /// Static display name for chart series identifiers (all four are known).
@@ -49,7 +54,6 @@ pub(super) struct OverviewReadModel {
     pub(super) platforms: Option<PlatformBandModel>,
     pub(super) chart: DailyChartModel,
     pub(super) heat: Option<HeatModel>,
-    pub(super) week: Option<WeekModel>,
     pub(super) source: DataSourceModel,
     pub(super) insights: Option<InsightsModel>,
 }
@@ -65,10 +69,6 @@ impl OverviewReadModel {
             .activity
             .as_ref()
             .and_then(|activity| HeatModel::build(activity, language));
-        let week = report
-            .activity
-            .as_ref()
-            .map(|activity| WeekModel::build(report, activity, language));
         let source = build_data_source(report, language, zone);
         let insights = report
             .activity
@@ -80,7 +80,6 @@ impl OverviewReadModel {
             platforms,
             chart,
             heat,
-            week,
             source,
             insights,
         }
@@ -169,14 +168,87 @@ fn build_sync_line(
 pub(super) struct KpiCellModel {
     pub(super) id: &'static str,
     pub(super) label: &'static str,
+    /// Exact value with its label.
     pub(super) description: SharedString,
-    pub(super) short: SharedString,
-    pub(super) note: SharedString,
-    pub(super) size: f32,
-    pub(super) semibold: bool,
+    /// Exact value plus derived readings, for the tooltip.
+    pub(super) detail: SharedString,
+    pub(super) reading: SharedString,
+    /// The reading is a word such as “未索引”, not a number.
+    pub(super) is_state: bool,
+    pub(super) note: KpiNoteModel,
 }
 
-/// Precomputed four-column KPI band.
+/// 读数下方的一行说明：统计范围、状态原因，或与上一周期的对比。
+pub(super) struct KpiNoteModel {
+    pub(super) id: SharedString,
+    pub(super) text: SharedString,
+    pub(super) change: Option<KpiChangeModel>,
+    pub(super) description: SharedString,
+}
+
+/// 百分比变化；方向只用符号表达，不带好坏含义。
+pub(super) struct KpiChangeModel {
+    pub(super) direction: Option<KpiDirection>,
+    pub(super) amount: SharedString,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KpiDirection {
+    Up,
+    Down,
+}
+
+impl KpiNoteModel {
+    fn text(id: &str, label: &str, text: SharedString) -> Self {
+        Self {
+            id: format!("{id}-note").into(),
+            description: format!("{label} · {text}").into(),
+            text,
+            change: None,
+        }
+    }
+
+    /// `change` 只在读到上一周期时求值；读不到时写原因，不出现百分比。
+    fn comparison(
+        id: &str,
+        label: &str,
+        report: &WorkbenchReport,
+        language: Language,
+        change: impl FnOnce(&UsagePeriodSummary) -> ChangeCopy,
+    ) -> Self {
+        let change = match usage_copy::previous_summary(&report.comparison.previous, language) {
+            Ok(previous) => change(previous),
+            Err(reason) => return Self::text(id, label, reason.into()),
+        };
+        let (direction, amount) = match &change.outcome {
+            ChangeOutcome::Up(amount) => (Some(KpiDirection::Up), amount.clone()),
+            ChangeOutcome::Down(amount) => (Some(KpiDirection::Down), amount.clone()),
+            ChangeOutcome::Unchanged => (None, change.text()),
+            ChangeOutcome::Incomparable(reason) => {
+                return Self {
+                    description: format!("{label} · {}", change.description()).into(),
+                    ..Self::text(id, label, (*reason).into())
+                };
+            }
+        };
+        let period = if is_zh(language) {
+            format!("较前 {} 天", report.window_days)
+        } else {
+            format!("vs previous {} days", report.window_days)
+        };
+        Self {
+            id: format!("{id}-note").into(),
+            description: format!("{label} · {period} · {}", change.description()).into(),
+            text: period.into(),
+            change: Some(KpiChangeModel {
+                direction,
+                amount: amount.into(),
+            }),
+        }
+    }
+}
+
+/// Precomputed four-reading KPI band.
 pub(super) struct KpiBandModel {
     pub(super) cost: KpiCellModel,
     pub(super) requests: KpiCellModel,
@@ -186,140 +258,165 @@ pub(super) struct KpiBandModel {
 
 impl KpiBandModel {
     pub(super) fn build(report: &WorkbenchReport, language: Language) -> Self {
-        let zh = is_zh(language);
-        let days = f64::from(report.window_days.max(1));
-        let span: SharedString = if zh {
+        let span: SharedString = if is_zh(language) {
             format!("{} 日", report.window_days)
         } else {
             format!("{} days", report.window_days)
         }
         .into();
-        // 派生值（日均 = 总量 ÷ 窗口天数）必须带“日均 / avg”标签。
-        let average = |value: String| -> SharedString {
-            if zh {
-                format!("{span} · 日均 {value}")
-            } else {
-                format!("{span} · avg {value}/day")
-            }
-            .into()
-        };
-        let cost_label = pick(language, "Cost", "成本");
-        let cost = match report.cost_usd {
-            Some(value) => KpiCellModel {
-                id: "overview-total-cost",
-                label: cost_label,
-                description: format!("{cost_label}: USD {value}").into(),
-                short: format_usd(value).into(),
-                // 日均只是辅助说明：≥$1 时两位小数即可，小额仍保留精度。
-                note: average({
-                    let daily = value / days;
-                    if daily.abs() >= 1.0 {
-                        format!("${daily:.2}")
-                    } else {
-                        format_usd(daily)
-                    }
-                }),
-                size: theme::KPI_PRIMARY_SIZE,
-                semibold: true,
-            },
-            None => {
-                let unavailable = pick(language, "Cost unavailable", "成本不可用");
-                KpiCellModel {
-                    id: "overview-total-cost",
-                    label: cost_label,
-                    description: format!("{cost_label}: {unavailable}").into(),
-                    short: SharedString::new_static("–"),
-                    note: SharedString::new_static(unavailable),
-                    size: theme::KPI_PRIMARY_SIZE,
-                    semibold: true,
-                }
-            }
-        };
-        let requests_label = pick(language, "Requests", "请求");
-        let requests = KpiCellModel {
-            id: "overview-total-requests",
-            label: requests_label,
-            description: format!("{requests_label}: {}", grouped(report.requests)).into(),
-            short: compact_count(report.requests).into(),
-            note: average(format_average(report.requests as f64 / days)),
-            size: theme::KPI_SIZE,
-            semibold: false,
-        };
-        let tokens_label = pick(language, "Tokens", "Token");
-        let tokens = KpiCellModel {
-            id: "overview-total-tokens",
-            label: tokens_label,
-            description: format!("{tokens_label}: {}", grouped(report.tokens)).into(),
-            short: compact_count(report.tokens).into(),
-            note: span.clone(),
-            size: theme::KPI_SIZE,
-            semibold: false,
-        };
-        let sessions = build_session_kpi(report, &span, language);
         Self {
-            cost,
-            requests,
-            tokens,
-            sessions,
+            cost: build_cost_kpi(report, &span, language),
+            requests: build_count_kpi(
+                "overview-total-requests",
+                pick(language, "Requests", "请求"),
+                report,
+                &span,
+                language,
+                report.requests,
+                |previous| previous.requests,
+            ),
+            tokens: build_count_kpi(
+                "overview-total-tokens",
+                pick(language, "Tokens", "Token"),
+                report,
+                &span,
+                language,
+                report.tokens,
+                |previous| previous.tokens,
+            ),
+            sessions: build_session_kpi(report, span, language),
         }
     }
 }
 
-fn build_session_kpi(
-    report: &WorkbenchReport,
-    span: &SharedString,
-    language: Language,
-) -> KpiCellModel {
-    let zh = is_zh(language);
-    let title = match report.session_scope {
-        SessionScope::Window if zh => format!("会话 · {} 日", report.window_days),
-        SessionScope::Window => format!("Sessions · {}D", report.window_days),
-        SessionScope::AllHistory => pick(language, "Sessions · all time", "会话 · 全历史").into(),
-        SessionScope::Unindexed | SessionScope::Unavailable => {
-            pick(language, "Sessions", "会话").into()
+/// 派生值（日均 = 总量 ÷ 窗口天数）必须带“日均 / avg”标签，只出现在 tooltip。
+fn daily_average(span: &str, value: &str, language: Language) -> String {
+    if is_zh(language) {
+        format!("{span} · 日均 {value}")
+    } else {
+        format!("{span} · avg {value}/day")
+    }
+}
+
+fn build_cost_kpi(report: &WorkbenchReport, span: &str, language: Language) -> KpiCellModel {
+    let id = "overview-total-cost";
+    let label = pick(language, "Recorded cost", "记录费用");
+    let coverage = usage_copy::cost_coverage(report.recorded_cost, language);
+    let amount = match report.recorded_cost {
+        RecordedCost::Unavailable => None,
+        RecordedCost::Partial(amount)
+        | RecordedCost::Mixed(amount)
+        | RecordedCost::Known(amount) => Some(amount),
+    };
+    let (reading, description, detail) = match amount {
+        Some(amount) => {
+            let daily = format_recorded_cost(amount / f64::from(report.window_days.max(1)));
+            let description = format!("{label}: USD {amount}");
+            let detail = format!(
+                "{description} · {coverage} · {}",
+                daily_average(span, &daily, language)
+            );
+            (format_recorded_cost(amount).into(), description, detail)
+        }
+        None => {
+            let description = format!("{label}: {coverage}");
+            let state = pick(language, "Unavailable", "不可用");
+            (
+                SharedString::new_static(state),
+                description.clone(),
+                description,
+            )
         }
     };
-    let (short, exact, size, note): (SharedString, String, f32, SharedString) =
-        match (report.session_scope, report.session_count) {
-            (SessionScope::Window, Some(count)) => (
-                compact_count(count).into(),
-                grouped(count),
-                theme::KPI_SIZE,
-                span.clone(),
-            ),
-            (SessionScope::AllHistory, Some(count)) => (
-                compact_count(count).into(),
-                grouped(count),
-                theme::KPI_SIZE,
-                SharedString::new_static(pick(language, "all time", "全历史")),
-            ),
-            (SessionScope::Unindexed, _) => {
-                let reason = pick(language, "Archive not indexed", "归档未索引");
-                (
-                    SharedString::new_static(pick(language, "Unindexed", "未索引")),
-                    reason.into(),
-                    theme::KPI_STATE_SIZE,
-                    SharedString::new_static(reason),
-                )
-            }
-            _ => {
-                let reason = pick(language, "Session count unavailable", "会话数不可用");
-                (
-                    SharedString::new_static(pick(language, "Unavailable", "不可用")),
-                    reason.into(),
-                    theme::KPI_STATE_SIZE,
-                    SharedString::new_static(reason),
-                )
-            }
-        };
     KpiCellModel {
-        id: "overview-total-sessions",
-        label: pick(language, "Sessions", "会话"),
-        description: format!("{title}: {exact}").into(),
-        short,
-        note,
-        size,
-        semibold: false,
+        id,
+        label,
+        description: description.into(),
+        detail: detail.into(),
+        reading,
+        is_state: amount.is_none(),
+        note: KpiNoteModel::comparison(id, label, report, language, |previous| {
+            ChangeCopy::cost(report.recorded_cost, previous.recorded_cost, language)
+        }),
+    }
+}
+
+fn build_count_kpi(
+    id: &'static str,
+    label: &'static str,
+    report: &WorkbenchReport,
+    span: &str,
+    language: Language,
+    value: i64,
+    previous: fn(&UsagePeriodSummary) -> i64,
+) -> KpiCellModel {
+    let description = format!("{label}: {}", grouped(value));
+    let average = format_average(value as f64 / f64::from(report.window_days.max(1)));
+    KpiCellModel {
+        id,
+        label,
+        detail: format!(
+            "{description} · {}",
+            daily_average(span, &average, language)
+        )
+        .into(),
+        description: description.into(),
+        reading: compact_count(value).into(),
+        is_state: false,
+        note: KpiNoteModel::comparison(id, label, report, language, |summary| {
+            ChangeCopy::count(value, previous(summary), language)
+        }),
+    }
+}
+
+/// 会话只写所选范围的数量；没有周期对比。
+fn build_session_kpi(
+    report: &WorkbenchReport,
+    span: SharedString,
+    language: Language,
+) -> KpiCellModel {
+    let id = "overview-total-sessions";
+    let label = pick(language, "Sessions", "会话");
+    let count = report
+        .session_count
+        .filter(|_| report.session_scope == SessionScope::Window);
+    let (reading, description, note): (SharedString, String, SharedString) = match count {
+        Some(count) => {
+            let title = if is_zh(language) {
+                format!("{label} · {} 日", report.window_days)
+            } else {
+                format!("{label} · {}D", report.window_days)
+            };
+            (
+                compact_count(count).into(),
+                format!("{title}: {}", grouped(count)),
+                span,
+            )
+        }
+        None => {
+            let (state, reason) = if report.session_scope == SessionScope::Unindexed {
+                (
+                    pick(language, "Unindexed", "未索引"),
+                    pick(language, "Archive not indexed", "归档未索引"),
+                )
+            } else {
+                (
+                    pick(language, "Unavailable", "不可用"),
+                    pick(language, "Session count unavailable", "会话数不可用"),
+                )
+            };
+            (state.into(), format!("{label}: {reason}"), reason.into())
+        }
+    };
+    let description: SharedString = description.into();
+    KpiCellModel {
+        id,
+        label,
+        detail: description.clone(),
+        description,
+        reading,
+        is_state: count.is_none(),
+        note: KpiNoteModel::text(id, label, note),
     }
 }
 
@@ -1002,193 +1099,6 @@ fn build_heat_summary(
     )
     .into();
     (readings, sentence)
-}
-
-/// Period-over-period change, never a division by zero.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WeekChange {
-    /// 前期为 0、本期不为 0：没有可比的基数。
-    New,
-    Same,
-    Up(i64),
-    Down(i64),
-}
-
-pub(super) fn week_change(current: i64, previous: i64) -> WeekChange {
-    if current == previous {
-        return WeekChange::Same;
-    }
-    if previous <= 0 {
-        return WeekChange::New;
-    }
-    let percent = ((current - previous).abs() as f64 / previous as f64 * 100.).round() as i64;
-    if current > previous {
-        WeekChange::Up(percent)
-    } else {
-        WeekChange::Down(percent)
-    }
-}
-
-/// Direction marker for rendering week-over-week change icons without color semantics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WeekChangeKind {
-    New,
-    Same,
-    Up,
-    Down,
-}
-
-/// Preformatted row in the 7-day comparison table.
-pub(super) enum WeekRowModel {
-    Numeric {
-        id: &'static str,
-        label: &'static str,
-        description: SharedString,
-        current_text: SharedString,
-        previous_text: SharedString,
-        change_kind: WeekChangeKind,
-        change_text: SharedString,
-    },
-    State {
-        id: &'static str,
-        label: &'static str,
-        state: &'static str,
-        description: SharedString,
-    },
-}
-
-/// Precomputed 7-day comparison rows (`requests`, `sessions`, `active_days`).
-pub(super) struct WeekModel {
-    pub(super) rows: [WeekRowModel; 3],
-}
-
-impl WeekModel {
-    fn build(
-        report: &WorkbenchReport,
-        activity: &HomeInsightsSnapshot,
-        language: Language,
-    ) -> Self {
-        let (current, previous) = (&activity.last_7_days, &activity.previous_7_days);
-        let sessions_label = pick(language, "Sessions", "会话");
-        let sessions = match session_state(report, activity, language) {
-            Some(state) => WeekRowModel::State {
-                id: "overview-week-sessions",
-                label: sessions_label,
-                state,
-                description: format!("{sessions_label}: {state}").into(),
-            },
-            None => build_week_numeric_row(
-                "overview-week-sessions",
-                sessions_label,
-                current.sessions,
-                previous.sessions,
-                language,
-            ),
-        };
-        Self {
-            rows: [
-                build_week_numeric_row(
-                    "overview-week-requests",
-                    pick(language, "Requests", "请求"),
-                    current.requests,
-                    previous.requests,
-                    language,
-                ),
-                sessions,
-                build_week_numeric_row(
-                    "overview-week-active-days",
-                    pick(language, "Active days", "活跃天数"),
-                    current.active_days,
-                    previous.active_days,
-                    language,
-                ),
-            ],
-        }
-    }
-}
-
-fn session_state(
-    report: &WorkbenchReport,
-    activity: &HomeInsightsSnapshot,
-    language: Language,
-) -> Option<&'static str> {
-    match report.session_scope {
-        SessionScope::Unavailable => Some(pick(language, "Unavailable", "不可用")),
-        SessionScope::Unindexed => Some(pick(language, "Not indexed", "未索引")),
-        SessionScope::Window | SessionScope::AllHistory if !activity.sessions_indexed => {
-            Some(pick(language, "Not indexed", "未索引"))
-        }
-        SessionScope::Window | SessionScope::AllHistory => None,
-    }
-}
-
-// 四舍五入到 0 的非零变化写“<1%”，不能和持平混淆。
-fn percent_text(percent: i64) -> SharedString {
-    if percent == 0 {
-        SharedString::new_static("<1%")
-    } else {
-        format!("{}%", grouped(percent)).into()
-    }
-}
-
-// 七位数以上才压缩，避免撑破 56px 列；精确值保留在行的无障碍标签里。
-fn week_count(value: i64) -> SharedString {
-    if value.abs() >= 1_000_000 {
-        compact_count(value).into()
-    } else {
-        grouped(value).into()
-    }
-}
-
-fn build_week_numeric_row(
-    id: &'static str,
-    label: &'static str,
-    current: i64,
-    previous: i64,
-    language: Language,
-) -> WeekRowModel {
-    let change = week_change(current, previous);
-    let (change_kind, change_text, spoken) = match change {
-        WeekChange::New => {
-            let text = pick(language, "new", "新增");
-            (
-                WeekChangeKind::New,
-                SharedString::new_static(text),
-                text.to_string(),
-            )
-        }
-        WeekChange::Same => (
-            WeekChangeKind::Same,
-            SharedString::new_static("= 0%"),
-            pick(language, "no change", "持平").to_string(),
-        ),
-        WeekChange::Up(percent) => {
-            let pct = percent_text(percent);
-            let spoken = format!("{} {pct}", pick(language, "up", "上升"));
-            (WeekChangeKind::Up, pct, spoken)
-        }
-        WeekChange::Down(percent) => {
-            let pct = percent_text(percent);
-            let spoken = format!("{} {pct}", pick(language, "down", "下降"));
-            (WeekChangeKind::Down, pct, spoken)
-        }
-    };
-    let description = format!(
-        "{label}: {} {}, {} {}, {spoken}",
-        pick(language, "last 7 days", "近 7 日"),
-        grouped(current),
-        pick(language, "prior 7 days", "前 7 日"),
-        grouped(previous),
-    );
-    WeekRowModel::Numeric {
-        id,
-        label,
-        description: description.into(),
-        current_text: week_count(current),
-        previous_text: week_count(previous),
-        change_kind,
-        change_text,
-    }
 }
 
 /// Precomputed right-rail data source report lines.

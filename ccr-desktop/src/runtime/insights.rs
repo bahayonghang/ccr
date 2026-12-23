@@ -17,9 +17,11 @@ use ccr_app::{
     usage::{
         home::{
             HomeInsightsSnapshot, InsightsSessionCounts, assemble_home_insights,
-            merge_home_insights,
+            count_sessions_between, merge_home_insights,
         },
-        read::{UsageSnapshot, read_dashboard_at, read_usage_page_at},
+        read::{
+            UsageComparison, UsageSnapshot, read_comparison, read_dashboard_at, read_usage_page_at,
+        },
         report_clock::ReportClock,
     },
 };
@@ -27,7 +29,7 @@ use ccr_db::database::{self, DbPool};
 use ccr_store::sessions::{AgentSessionProviderRegistry, AgentSessionProviderStatus};
 use ccr_usage::{
     AppPaths, HomeOverviewPlatformStats, HomeOverviewSeriesItem, LogsPage, LogsQuery, QueryFilter,
-    ReportTimezone, SourceKind, UsageError, UsageRecordContext,
+    RecordedCost, ReportTimezone, SourceKind, UsageError, UsageRecordContext,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use std::{
@@ -159,8 +161,8 @@ impl From<UsageError> for InsightsError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionScope {
+    /// The count covers exactly the selected report range.
     Window,
-    AllHistory,
     Unindexed,
     Unavailable,
 }
@@ -171,7 +173,10 @@ pub struct WorkbenchReport {
     pub window_days: u16,
     pub requests: i64,
     pub tokens: i64,
-    pub cost_usd: Option<f64>,
+    /// Recorded cost with its estimate coverage, the same reading as the Usage page.
+    pub recorded_cost: RecordedCost,
+    /// Requests, tokens and recorded cost of the adjacent, equally long period.
+    pub comparison: UsageComparison,
     pub sessions_indexed: bool,
     pub session_count: Option<i64>,
     pub session_scope: SessionScope,
@@ -697,18 +702,24 @@ impl InsightsRequests {
             until: Some(as_of),
             ..QueryFilter::default()
         };
-        let home = dashboard.home_overview(&filter)?;
-        let overview = if self.services.benchmark_clock().is_some() {
-            dashboard.overview_at(&filter, clock.as_of)
-        } else {
-            dashboard.overview(&filter)
-        }
-        .ok();
-        let cost_usd = overview
-            .as_ref()
-            .map(|payload| payload.total_cost_usd)
-            .filter(|cost| cost.is_finite());
-        let last_sync_at = overview.and_then(|payload| payload.last_sync_at);
+        // 当前读数与上一周期取自同一个数据库版本，导入期间也不会错位。
+        let (home, last_sync_at, recorded_cost, comparison) =
+            dashboard.with_read_snapshot(|dashboard| {
+                let home = dashboard.home_overview(&filter)?;
+                let overview = if self.services.benchmark_clock().is_some() {
+                    dashboard.overview_at(&filter, clock.as_of)
+                } else {
+                    dashboard.overview(&filter)
+                };
+                Ok((
+                    home,
+                    overview.ok().and_then(|payload| payload.last_sync_at),
+                    dashboard
+                        .recorded_cost(&filter)
+                        .unwrap_or(RecordedCost::Unavailable),
+                    read_comparison(dashboard, &filter, clock.as_of),
+                ))
+            })?;
         let freshness = SyncFreshness::at(last_sync_at.as_deref(), clock);
         let (activity, sessions_indexed, session_count, session_scope) =
             self.activity_window(paths, &dashboard, clock, days);
@@ -722,7 +733,8 @@ impl InsightsRequests {
             window_days: days,
             requests: home.summary.total_requests,
             tokens: home.summary.total_tokens,
-            cost_usd,
+            recorded_cost,
+            comparison,
             sessions_indexed,
             session_count,
             session_scope,
@@ -761,11 +773,11 @@ impl InsightsRequests {
             return (None, false, None, SessionScope::Unavailable);
         };
         // assemble 会消费投影；留一份给归档读取失败时的纯用量快照。
-        let assembled = self
-            .archive_pool(paths)
-            .ok()
-            .and_then(|pool| assemble_home_insights(projected.clone(), &pool, clock.as_of).ok());
-        let Some(snapshot) = assembled else {
+        let assembled = self.archive_pool(paths).ok().and_then(|pool| {
+            let snapshot = assemble_home_insights(projected.clone(), &pool, clock.as_of).ok()?;
+            Some((snapshot, pool))
+        });
+        let Some((snapshot, pool)) = assembled else {
             let usage_only =
                 merge_home_insights(projected, InsightsSessionCounts::default(), clock.as_of);
             return (Some(usage_only), false, None, SessionScope::Unavailable);
@@ -773,12 +785,18 @@ impl InsightsRequests {
         if !snapshot.sessions_indexed {
             return (Some(snapshot), false, None, SessionScope::Unindexed);
         }
-        let (count, scope) = if days == 7 {
-            (snapshot.last_7_days.sessions, SessionScope::Window)
+        // 会话与用量使用同一报告时区的日期边界；范围读不出时不退回全部历史。
+        let (since, until) = clock.window(i64::from(days));
+        let count = dashboard
+            .report_range_utc(clock.timezone, since, until)
+            .ok()
+            .and_then(|(start, end)| count_sessions_between(&pool, start, end).ok());
+        let scope = if count.is_some() {
+            SessionScope::Window
         } else {
-            (snapshot.totals.sessions, SessionScope::AllHistory)
+            SessionScope::Unavailable
         };
-        (Some(snapshot), true, Some(count), scope)
+        (Some(snapshot), true, count, scope)
     }
 
     pub fn load(
