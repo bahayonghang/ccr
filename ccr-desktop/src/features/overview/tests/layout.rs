@@ -526,6 +526,88 @@ fn platform_columns_fit_the_narrow_panel_at_every_font_size(cx: &mut TestAppCont
     stage.owner.shutdown();
 }
 
+/// 大字号下状态词与长数字都留在自己的格子里，四格仍同尺寸、同基线。
+#[gpui_kit::test]
+fn readings_fit_their_cells_at_every_font_size(cx: &mut TestAppContext) {
+    // 字宽取自 Segoe UI Semibold（数字按 tnum 等宽），中文每字 1em；无头字体的字宽不同，不能直接量。
+    let ems = |reading: &str| match reading {
+        "Out of date" => 5.21,
+        "Unindexed" => 4.90,
+        "Unavailable" => 5.28,
+        "未更新" | "未索引" | "不可用" => 3.,
+        "$123456.78" => 5.41,
+        "1000.0M" => 4.05,
+        "1000.0B" => 3.73,
+        other => panic!("no measured width for {other}"),
+    };
+    let stage = Stage::boot(cx);
+    let outdated = NaiveDate::from_ymd_opt(2026, 10, 30);
+    for (width, columns) in [(960., 2), (1040., 4), (1280., 4), (1865., 1), (2048., 1)] {
+        let (handle, view) = open(&stage, cx, width, 1080.);
+        cx.update_window(handle, |_, window, cx| {
+            for (language, font) in [Language::English, Language::Chinese]
+                .into_iter()
+                .flat_map(|language| [12., 14., 16., 18., 20.].map(|font| (language, font)))
+            {
+                cx.set_global(language);
+                Theme::global_mut(cx).font_size = px(font);
+                for (scope, recorded_cost) in [
+                    (
+                        SessionScope::Stale(outdated),
+                        RecordedCost::Known(123_456.78),
+                    ),
+                    (SessionScope::Stale(None), RecordedCost::Unavailable),
+                    (SessionScope::Unindexed, RecordedCost::Known(123_456.78)),
+                    (SessionScope::Unreadable, RecordedCost::Unavailable),
+                ] {
+                    let label = format!("{width} {font}px {scope:?}");
+                    let report = WorkbenchReport {
+                        requests: 999_999_999,
+                        tokens: 999_999_999_999,
+                        session_scope: scope,
+                        session_count: None,
+                        recorded_cost,
+                        ..sources(1)
+                    };
+                    show(&view, report, window, cx);
+                    let model = view
+                        .read(cx)
+                        .read_model
+                        .as_ref()
+                        .map(|cached| Arc::clone(&cached.model))
+                        .unwrap_or_else(|| panic!("model"));
+                    let kpis = &model.kpis;
+                    let readings = [&kpis.cost, &kpis.requests, &kpis.tokens, &kpis.sessions]
+                        .map(|cell| at(window, cell.id));
+                    for (cell, bounds) in [&kpis.cost, &kpis.requests, &kpis.tokens, &kpis.sessions]
+                        .into_iter()
+                        .zip(readings)
+                    {
+                        // 行高是字号的 1.2 倍。
+                        let size = f32::from(bounds.size.height) / 1.2;
+                        let text = ems(&cell.reading) * size;
+                        assert!(
+                            text <= f32::from(bounds.size.width),
+                            "{label}: {} needs {text} in {bounds:?}",
+                            cell.reading
+                        );
+                        // 只在放不下时收小，且不小于默认字号的 28px。
+                        let floor = 28. * font.min(14.) / 14.;
+                        assert!(size >= floor - 0.5, "{label}: {size}");
+                        assert_eq!(bounds.size.height, readings[0].size.height, "{label}");
+                    }
+                    for row in readings.chunks(columns) {
+                        assert!(row.iter().all(|cell| cell.top() == row[0].top()), "{label}");
+                    }
+                }
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("readings {width}: {e}"));
+    }
+    stage.owner.shutdown();
+}
+
 fn resize(cx: &mut TestAppContext, handle: AnyWindowHandle, width: f32, height: f32) {
     cx.simulate_window_resize(handle, client(width, height));
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))

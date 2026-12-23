@@ -10,9 +10,13 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 use gpui_kit::{
-    App, Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    px,
+    App, Context, Div, InteractiveElement, ParentElement, Pixels, StatefulInteractiveElement,
+    Styled, div, px,
 };
+
+/// 一格至少放得下这么多字宽（读数字号的倍数）：最长的状态词 “Unavailable” 在 Segoe UI
+/// Semibold 下为 5.28em，六位数费用为 5.41em。
+const READING_EMS: f32 = 5.5;
 
 /// Arrangement of the four readings.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,17 +29,33 @@ pub(super) enum KpiLayout {
     Column,
 }
 
-/// One panel, four equal readings separated by hairlines.
+/// 四格共用的读数字号：随界面字号缩放，格子放不下时一起收小，但不因此小于默认字号的 28px。
+/// 只看格宽，不看当前读数，所以数据变化时字号不变。
+fn reading_size(layout: KpiLayout, panel_width: f32, cx: &App) -> Pixels {
+    let columns = match layout {
+        KpiLayout::Grid => 2.,
+        KpiLayout::Row => 4.,
+        KpiLayout::Column => 1.,
+    };
+    // 面板两侧 1px 边框、格间 1px 分隔线、格内两侧 16px 内边距。
+    let cell = (panel_width - 2.) / columns - 1. - 2. * theme::SECTION_GAP;
+    let scaled = theme::text_size(theme::OVERVIEW_KPI_SIZE).to_pixels(cx.theme().font_size);
+    scaled.min(px((cell / READING_EMS).max(theme::OVERVIEW_KPI_SIZE)))
+}
+
+/// One panel of `panel_width`, four equal readings separated by hairlines.
 #[inline(never)]
 pub(super) fn render_kpis(
     model: &KpiBandModel,
     layout: KpiLayout,
+    panel_width: f32,
     cx: &mut Context<OverviewView>,
 ) -> Node {
-    let cost = kpi_cell(&model.cost, cx);
-    let requests = kpi_cell(&model.requests, cx);
-    let tokens = kpi_cell(&model.tokens, cx);
-    let sessions = kpi_cell(&model.sessions, cx);
+    let size = reading_size(layout, panel_width, cx);
+    let cost = kpi_cell(&model.cost, size, cx);
+    let requests = kpi_cell(&model.requests, size, cx);
+    let tokens = kpi_cell(&model.tokens, size, cx);
+    let sessions = kpi_cell(&model.sessions, size, cx);
     let panel = card("overview-kpis", cx).flex_shrink_0().flex();
     let hairline = cx.theme().border;
     match layout {
@@ -79,7 +99,7 @@ pub(super) fn render_kpis(
 
 /// One read-only cell: 12px muted label, the shared-size reading, and one 12px note.
 /// 三行的行高都固定，数字与文字状态混排时基线仍然对齐。
-fn kpi_cell(cell: &KpiCellModel, cx: &mut Context<OverviewView>) -> gpui_kit::Div {
+fn kpi_cell(cell: &KpiCellModel, size: Pixels, cx: &mut Context<OverviewView>) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -93,12 +113,12 @@ fn kpi_cell(cell: &KpiCellModel, cx: &mut Context<OverviewView>) -> gpui_kit::Di
                 .text_color(cx.theme().muted_foreground)
                 .child(cell.label),
         )
-        .child(reading(cell, cx))
+        .child(reading(cell, size, cx))
         .child(note(&cell.note, cx))
 }
 
 /// A labelled reading whose exact value stays in its accessible value and tooltip.
-fn reading(cell: &KpiCellModel, cx: &App) -> Node {
+fn reading(cell: &KpiCellModel, size: Pixels, cx: &App) -> Node {
     let element = div()
         .id(cell.id)
         .test_support()
@@ -107,7 +127,7 @@ fn reading(cell: &KpiCellModel, cx: &App) -> Node {
         .aria_value(cell.description.clone())
         .font_features(theme::tabular_figures())
         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-        .text_size(theme::text_size(theme::OVERVIEW_KPI_SIZE))
+        .text_size(size)
         .line_height(gpui_kit::relative(1.2))
         .whitespace_nowrap()
         .child(cell.reading.clone())
