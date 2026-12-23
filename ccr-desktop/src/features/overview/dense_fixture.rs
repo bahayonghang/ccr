@@ -598,15 +598,20 @@ mod tests {
 
             assert_eq!(report.window_days, days);
             assert_eq!(report.days.len(), usize::from(days));
-            assert!(
-                report
-                    .days
+            // 四个主要来源每天都有记录，另有没有平台色的来源供图表合并。
+            for id in ["claude", "codex", "antigravity", "opencode"] {
+                let source = report
+                    .platforms
                     .iter()
-                    .all(|d| d.claude > 0 && d.codex > 0 && d.antigravity > 0 && d.opencode > 0),
-                "every day in {days}D must have all 4 primary sources"
-            );
+                    .find(|source| source.id == id)
+                    .unwrap_or_else(|| panic!("{id} in {days}D"));
+                assert!(
+                    source.requests_by_day.iter().all(|requests| *requests > 0),
+                    "every day in {days}D must have {id}"
+                );
+            }
             assert!(
-                report.other_requests > 0,
+                report.platforms.len() > 4,
                 "{days}D must include secondary sources"
             );
             assert!(

@@ -197,10 +197,10 @@ pub struct WorkbenchReport {
     /// Sessions of the period in `comparison`, only when the scope is `Window`.
     /// `None` there means the previous period could not be read.
     pub previous_session_count: Option<i64>,
-    pub other_requests: i64,
     /// Every source with records in the range, most requests first.
     pub platforms: Vec<WorkbenchPlatform>,
-    pub days: Vec<WorkbenchDay>,
+    /// Every day of the range as `MM-DD`, oldest first.
+    pub days: Vec<String>,
     /// All-history activity; `None` only when the usage projection cannot be read.
     pub activity: Option<HomeInsightsSnapshot>,
 }
@@ -213,15 +213,6 @@ pub struct WorkbenchPlatform {
     /// One value per day of the range, aligned with [`WorkbenchReport::days`];
     /// the values add up to `requests`.
     pub requests_by_day: Vec<i64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkbenchDay {
-    pub label: String,
-    pub claude: i64,
-    pub codex: i64,
-    pub antigravity: i64,
-    pub opencode: i64,
 }
 
 /// `[since, until]` 的每个本地日，写成投影使用的 `YYYY-MM-DD`；最多 366 天。
@@ -253,28 +244,6 @@ fn workbench_platforms(series: Vec<SourceDailySeries>, dates: &[String]) -> Vec<
                 requests: source.requests,
                 tokens: source.tokens,
             }
-        })
-        .collect()
-}
-
-fn workbench_days(platforms: &[WorkbenchPlatform], dates: &[String]) -> Vec<WorkbenchDay> {
-    let requests = |id: &str, index: usize| {
-        platforms
-            .iter()
-            .find(|platform| platform.id == id)
-            .and_then(|platform| platform.requests_by_day.get(index))
-            .copied()
-            .unwrap_or(0)
-    };
-    dates
-        .iter()
-        .enumerate()
-        .map(|(index, date)| WorkbenchDay {
-            label: date.get(5..10).unwrap_or(date).to_string(),
-            claude: requests("claude", index),
-            codex: requests("codex", index),
-            antigravity: requests("antigravity", index),
-            opencode: requests("opencode", index),
         })
         .collect()
 }
@@ -680,12 +649,7 @@ impl InsightsRequests {
         };
         let dates = window_dates(since, as_of);
         let platforms = workbench_platforms(series, &dates);
-        let days_by_source = workbench_days(&platforms, &dates);
-        let requests: i64 = platforms.iter().map(|platform| platform.requests).sum();
-        let drawn_requests: i64 = days_by_source
-            .iter()
-            .map(|day| day.claude + day.codex + day.antigravity + day.opencode)
-            .sum();
+        let requests = platforms.iter().map(|platform| platform.requests).sum();
         Ok(WorkbenchReport {
             as_of: as_of.format("%Y-%m-%d").to_string(),
             window_days: days,
@@ -700,9 +664,12 @@ impl InsightsRequests {
             session_count,
             session_scope,
             previous_session_count,
-            other_requests: requests.saturating_sub(drawn_requests),
             platforms,
-            days: days_by_source,
+            // 日期是 `YYYY-MM-DD`，界面只写月日。
+            days: dates
+                .iter()
+                .map(|date| date.get(5..).unwrap_or(date).to_string())
+                .collect(),
             activity,
         })
     }

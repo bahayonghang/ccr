@@ -56,7 +56,8 @@ pub const KPI_PRIMARY_SIZE: f32 = 32.;
 pub const KPI_SIZE: f32 = 24.;
 /// The four Overview readings share one size.
 pub const OVERVIEW_KPI_SIZE: f32 = 28.;
-pub const OVERVIEW_CHART_HEIGHT: f32 = 216.;
+/// 逐日图的整体高度，含上方半行、日期行与刻度。
+pub const OVERVIEW_CHART_HEIGHT: f32 = 232.;
 pub const CHART_BAR_RADIUS: f32 = 2.;
 /// 图表系列相对平台身份色的饱和度系数；身份色相不变，只降低饱和度。
 pub const CHART_SERIES_SATURATION: f32 = 0.72;
@@ -747,9 +748,10 @@ pub fn nav_alphas(mode: ThemeMode) -> [f32; 3] {
     }
 }
 
-/// Navigation row fills of the main sidebar, which sits directly on the window
-/// material: the same tints as [`nav_colors`], pre-composited onto `window-bg`
-/// instead of `sheet` when the window is opaque.
+/// Navigation row fills of the main sidebar. Translucent chains use the same tints
+/// as [`nav_colors`] over the sidebar's ground (the Kit `sidebar` slot: the bare
+/// material, or `sheet` over Acrylic and Vibrancy). Opaque chains pre-composite them
+/// onto `window-bg`, which the sidebar shows there.
 pub fn sidebar_nav_colors(cx: &App) -> NavColors {
     let scheme = color_scheme(cx);
     let translucent = installed_plan(cx).uses_translucent_tokens();
@@ -794,7 +796,8 @@ pub fn sidebar_muted(cx: &App) -> Hsla {
 }
 
 /// 系统材质合成后的窗口底色样本（DESIGN.md「系统材质样本」）：亮、暗、彩色。它们是材质输出，
-/// 不是壁纸原色；侧栏直接落在上面，内容区与概览卡片再依次叠加 `sheet` 和 `card-bg`。
+/// 不是壁纸原色；侧栏直接落在上面，内容区与概览卡片再依次叠加 `sheet` 和 `card-bg`。Acrylic 与
+/// Vibrancy 没有固定底色，不在其中。
 #[cfg(test)]
 pub(crate) fn material_samples(mode: ThemeMode) -> [(&'static str, u32); 3] {
     if mode.is_dark() {
@@ -812,21 +815,39 @@ pub(crate) fn material_samples(mode: ThemeMode) -> [(&'static str, u32); 3] {
     }
 }
 
+/// Every source with an identity color, in chart stacking order (bottom to top).
+///
+/// 图表的系列选择、图例、悬停提示与精确数值表都沿用这个顺序，相邻颜色的可区分性由
+/// `platform_palette_tests` 检查。
+pub const PLATFORM_ORDER: [&str; 7] = [
+    "claude",
+    "grok",
+    "codex",
+    "antigravity",
+    "opencode",
+    "kimi_code",
+    "pi",
+];
+
 /// Platform identity ink shared by navigation icons, identity dots and usage
 /// series. Agents without an approved identity (such as omp) stay muted.
 pub fn platform_color(id: &str, mode: ThemeMode) -> Hsla {
+    identity_color(id, mode).unwrap_or_else(|| rgb(palette(mode).muted).into())
+}
+
+fn identity_color(id: &str, mode: ThemeMode) -> Option<Hsla> {
     let (light, dark) = match id {
         "claude" => (0xa15840, 0xe3987b),
         "codex" => (0x547458, 0x89bd91),
-        "grok" => (0x726985, 0xb9abd7),
-        "antigravity" | "gemini" => (0x617081, 0xa9c1dc),
+        "grok" => (0x785dc7, 0xdcc6ff),
+        "antigravity" | "gemini" => (0x1b3b90, 0x5691ed),
         "opencode" => (0x735f52, 0xc9b6a8),
         // 会话家族 id 是 kimi，用量来源 id 是 kimi_code（平台对比与图表系列）。
-        "kimi" | "kimi_code" => (0xa3467f, 0xd775ae),
-        "pi" => (0x7b56b0, 0xac88e7),
-        _ => return rgb(palette(mode).muted).into(),
+        "kimi" | "kimi_code" => (0x6e0d4e, 0xcb6ab4),
+        "pi" => (0x504f03, 0xb4a206),
+        _ => return None,
     };
-    rgb(if mode.is_dark() { dark } else { light }).into()
+    Some(rgb(if mode.is_dark() { dark } else { light }).into())
 }
 
 /// Semantic tone of a status tag; colour always accompanies the tag's text.
@@ -902,12 +923,16 @@ fn over(base: u32, ink: u32, alpha: f32) -> u32 {
 }
 
 /// Chart series ink: the platform identity hue with reduced saturation, shared
-/// by bars and legend swatches so the legend always matches the plot.
+/// by bars and legend swatches so the legend always matches the plot. Sources
+/// without an identity color, and the merged “other” series, share one neutral.
 pub fn chart_series(id: &str, mode: ThemeMode) -> Hsla {
-    let identity = platform_color(id, mode);
-    Hsla {
-        s: identity.s * CHART_SERIES_SATURATION,
-        ..identity
+    match identity_color(id, mode) {
+        Some(identity) => Hsla {
+            s: identity.s * CHART_SERIES_SATURATION,
+            ..identity
+        },
+        // 不用 muted：它与 OpenCode 系列几乎同色，而“其他”可能紧挨在 OpenCode 上方。
+        None => rgb(if mode.is_dark() { 0x7d7d7d } else { 0x888888 }).into(),
     }
 }
 
@@ -1102,7 +1127,8 @@ pub fn install_chain(cx: &mut App) {
 /// | `scrim` | `overlay` |
 /// | `sheet-edge` | `border`, `sidebar_border`, `title_bar_border`, `status_bar_border` |
 /// | `control-edge` | `input` |
-/// | transparent (on the material) | `sidebar`, `title_bar`, `status_bar` |
+/// | transparent (on the material) | `title_bar`, `status_bar`, `sidebar` |
+/// | `sheet` | `sidebar` over Acrylic and Vibrancy only |
 fn apply_palette(cx: &mut App) {
     font_catalog(cx);
     let font_family = native_font(cx);
@@ -1170,7 +1196,12 @@ fn apply_palette(cx: &mut App) {
         c.secondary_active = l.press.color();
         c.accent = l.hover.color();
         c.accent_foreground = color(p.text);
-        c.sidebar = clear;
+        // 亮度不受控的材质（Acrylic、Vibrancy）上没有墨水能适配明暗两端，侧栏退回内容区的面层。
+        c.sidebar = if plan.has_fixed_luminance() {
+            clear
+        } else {
+            l.sheet.color()
+        };
         c.sidebar_foreground = color(p.text);
         c.sidebar_border = l.sheet_edge.color();
         c.sidebar_accent = l.hover.color();
@@ -1207,6 +1238,9 @@ fn apply_palette(cx: &mut App) {
         c.status_bar_border = l.sheet_edge.color();
     });
 }
+
+#[cfg(test)]
+mod platform_palette_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1681,7 +1715,7 @@ mod tests {
     fn chart_series_keep_identity_hue_and_graphic_contrast_on_reading_surface() {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let reading = channels(palette(mode).surface);
-            for id in ["claude", "codex", "antigravity", "opencode"] {
+            for id in PLATFORM_ORDER {
                 let identity = platform_color(id, mode);
                 let series = chart_series(id, mode);
                 assert_eq!(series.h, identity.h, "{id} keeps its identity hue");
@@ -1841,7 +1875,13 @@ mod tests {
             );
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
                 Theme::change(mode, None, cx);
-                for plan in [MaterialPlan::Mica, MaterialPlan::Opaque] {
+                for plan in [
+                    MaterialPlan::Mica,
+                    MaterialPlan::MicaAlt,
+                    MaterialPlan::Acrylic,
+                    MaterialPlan::Vibrancy,
+                    MaterialPlan::Opaque,
+                ] {
                     crate::material::install(
                         crate::material::MaterialDecision {
                             tier: crate::material::OsTier::Windows11,
@@ -1873,7 +1913,12 @@ mod tests {
                     assert_eq!(kit.popover.a, 1., "{label}");
                     assert_eq!(kit.muted, expected.well.color(), "{label}");
                     assert_eq!(kit.border, expected.sheet_edge.color(), "{label}");
-                    assert_eq!(kit.sidebar.a, 0., "{label}: sidebar shows the material");
+                    // 亮度不受控的材质上侧栏退回面层，其余直接露出材质或 window-bg。
+                    let sidebar = match plan {
+                        MaterialPlan::Acrylic | MaterialPlan::Vibrancy => expected.sheet.color(),
+                        _ => gpui_kit::transparent_black(),
+                    };
+                    assert_eq!(kit.sidebar, sidebar, "{label}: sidebar ground");
                     assert_eq!(kit.input, expected.control_edge.color(), "{label}");
                     assert_eq!(kit.secondary_hover, expected.hover.color(), "{label}");
                     assert!(!Theme::global(cx).shadow, "{label}: no component shadows");

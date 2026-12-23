@@ -1258,7 +1258,8 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // 只有内容区铺 sheet；顶边与起始边各 1px sheet-edge 细线，顶角齐平，不画阴影。
+            // 内容区铺一层 sheet，侧栏底色由侧栏自己决定；顶边与起始边各 1px sheet-edge 细线，
+            // 顶角齐平，不画阴影。
             .bg(sheet_bg)
             .border_t(px(theme::SHEET_EDGE))
             .border_l(px(theme::SHEET_EDGE))
