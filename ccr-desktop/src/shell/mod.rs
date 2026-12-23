@@ -316,7 +316,7 @@ impl Shell {
             this.window_bounds_changed(window, cx);
         });
         let weak_shell = cx.weak_entity();
-        let sidebar = cx.new(|_| sidebar::SidebarView::new(weak_shell.clone()));
+        let sidebar = cx.new(|cx| sidebar::SidebarView::new(weak_shell.clone(), cx));
         let status_bar = cx.new(|cx| status::StatusBarView::new(weak_shell.clone(), cx));
         let lens_bar = cx.new(|cx| page_header::LensBar::new(weak_shell, cx));
         let configurations =
@@ -476,54 +476,6 @@ impl Shell {
     #[cfg(test)]
     pub(crate) fn insights_view(&self) -> Entity<crate::features::insights::InsightsView> {
         self.insights.clone()
-    }
-
-    fn nav_items() -> [(&'static str, Destination, &'static str, &'static str); 13] {
-        [
-            (
-                "nav-dashboard",
-                Destination::Dashboard,
-                "Overview",
-                "运行概览",
-            ),
-            (
-                "nav-agent-sessions",
-                Destination::AgentSessions,
-                "Agent sessions",
-                "Agent 会话",
-            ),
-            (
-                "nav-mcp-manager",
-                Destination::McpManager,
-                "MCP Manager",
-                "MCP 管理",
-            ),
-            (
-                "nav-claude-code",
-                Destination::ClaudeCode,
-                "Claude Code",
-                "Claude Code",
-            ),
-            ("nav-codex", Destination::Codex, "Codex", "Codex"),
-            ("nav-grok", Destination::Grok, "Grok", "Grok"),
-            (
-                "nav-antigravity",
-                Destination::Antigravity,
-                "Antigravity",
-                "Antigravity",
-            ),
-            (
-                "nav-opencode",
-                Destination::OpenCode,
-                "OpenCode",
-                "OpenCode",
-            ),
-            ("nav-commands", Destination::Commands, "Commands", "命令"),
-            ("nav-checkin", Destination::Checkin, "Check-ins", "签到管理"),
-            ("nav-sync", Destination::Sync, "Sync", "同步"),
-            ("nav-usage", Destination::Usage, "Usage", "用量"),
-            ("nav-settings", Destination::Settings, "Settings", "设置"),
-        ]
     }
 
     fn go(

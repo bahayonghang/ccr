@@ -219,7 +219,7 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 
 默认窗口 1280×800 logical px，最小 960×640。无营销 hero、插画背景或页脚 CTA。侧栏 216px，页内分段胶囊行无边框、无固定高度，底部任务状态区 28px；主内容 padding 24px，窄窗 16px。间距来自 4/8/12/16/24/32。
 
-侧栏上方是产品名和工作台状态，功能分组为运行概览、配置中心、平台、工具、设置。默认首页是运行概览：先看本机是否已连上用量库和会话归档，再看该窗口内已经读到的请求、token、成本和会话，最后是可执行的下一步。平台井只在读取成功后出现；某个来源没有记录就显示无记录，库不存在或查询失败时不铺零值。会话未索引写“未索引”，不把归档里的未知写成 0。工作台初次进入使用浅色；设置里仍可改回跟随系统或深色。这些读数井是实色，不是嵌套玻璃，也不是营销卡片墙。
+侧栏上方是产品名和工作台状态，12px 版本号紧跟产品名。目的地按用途分组：运行概览单列在最上方，不带标题；「活动」含用量、Agent 会话；「平台」含 Claude Code、Codex、Grok、Antigravity、OpenCode；「管理」含 MCP 管理、命令、签到管理、同步；设置固定在底部，不随中间区域滚动。默认首页是运行概览：先看本机是否已连上用量库和会话归档，再看该窗口内已经读到的请求、token、成本和会话，最后是可执行的下一步。平台井只在读取成功后出现；某个来源没有记录就显示无记录，库不存在或查询失败时不铺零值。会话未索引写“未索引”，不把归档里的未知写成 0。工作台初次进入使用浅色；设置里仍可改回跟随系统或深色。这些读数井是实色，不是嵌套玻璃，也不是营销卡片墙。
 
 运行概览自上而下：
 
@@ -497,11 +497,12 @@ The sidebar keeps all 13 destinations. Each 32px row has one 16px Lucide icon,
 an 8px gap and a left-aligned label; all icons share one alignment column.
 Group headings omit the trailing hairline and group routes by whitespace: each
 heading uses 12px regular (`400`) muted ink (≥ 4.5:1 on the window material reference `window-bg`),
-left-aligns with the navigation icon column, sits 16px below the previous row
-(12px top padding plus the 4px row gap), and places its first row 4px below the
+left-aligns with the navigation icon column, sits 24px below the previous row
+(20px top padding plus the 4px row gap), and places its first row 4px below the
 heading. The brand row has 12px of breathing room above the first destination.
-The rail has 12px padding and 4px row gaps. Settings stays pinned above a 12px
-version line, separated from the routes by its top hairline. Selection shares the
+The rail has 12px padding and 4px row gaps. The 12px version number sits beside
+the product name. Settings stays pinned to the bottom, separated from the
+scrollable routes by its top hairline. Selection shares the
 Fluent `6px` neutral selection surface (`nav-selection`, hover/press stepped neutrally)
 paired with a `3px` wide rounded accent indicator pill (`1.5px` end radius) flush along
 the row's inner left edge, no drop shadow, no inset highlight rim, and no opaque border.
@@ -645,7 +646,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 - **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；focus 显示 2px 环；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
 - **输入**：14px 文本、8px 角、border-control；focus/invalid 分别使用 focus/danger 与文字。支持组合输入、选区、复制粘贴、撤销与系统编辑键。密码遮蔽默认开启，明文不得进入截图或日志。
-- **导航**：主侧栏与设置侧栏统一采用 Fluent 6px 圆角中性选区底（`nav-selection`，不叠加整行主色调填充）+ 左侧紧贴内缘的 `3px` 宽强调色圆角竖条（`1.5px` 圆角、上下各缩进 `8px`、无阴影、不挤压 `10px` 图标左边距）；未选中 `400`、选中 `600`（禁用 `500` 字重），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。分组标题去掉右侧 hairline，以留白分组（组前 16px、标题到首行 4px），使用 12px regular（`400`）muted 墨水（对 `window-bg` 参照 ≥4.5:1）并与导航图标列左对齐；Settings 上方保留分隔 hairline 与 12px 版本行。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
+- **导航**：主侧栏与设置侧栏统一采用 Fluent 6px 圆角中性选区底（`nav-selection`，不叠加整行主色调填充）+ 左侧紧贴内缘的 `3px` 宽强调色圆角竖条（`1.5px` 圆角、上下各缩进 `8px`、无阴影、不挤压 `10px` 图标左边距）；未选中 `400`、选中 `600`（禁用 `500` 字重），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。分组标题去掉右侧 hairline，以留白分组（行间距 4px、组前 24px、标题到首行 4px），使用 12px regular（`400`）muted 墨水（对 `window-bg` 参照 ≥4.5:1）并与导航图标列左对齐；Settings 固定在底部，上方保留分隔 hairline；12px muted 版本号位于品牌名称旁，可访问名称为「CCR 版本号」。侧栏中间区域放不下时可滚动：默认界面字号下 1280×800 完整显示全部目的地，960×640 或更大字号下滚动，设置始终可见；键盘焦点移到被滚动隐藏的目的地时自动滚入视野，鼠标点击不触发滚动。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
 - **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
 - **任务反馈**：queued/running/cancel_requested/terminal 状态可见。页内进度文本与可恢复错误优先，toast 不作为唯一结果渠道。取消请求不得立即写“已取消”。
 - **确认**：只用于不可逆/敏感操作的业务确认，列明对象和后果；普通导航与展开不用弹窗。确认区域挂载后将初始焦点转入真实决策按钮，即使此前焦点在侧栏；取消或离页后的延迟回调不得重新抢焦点。Tab/Shift+Tab 留在决定子树，Esc 返回安全状态，焦点回到触发者。测试须覆盖从外部焦点真实打开的路径，不能手动把焦点塞进确认框后声称初始转移通过。

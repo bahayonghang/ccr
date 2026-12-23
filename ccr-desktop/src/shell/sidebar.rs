@@ -4,24 +4,112 @@ use crate::{locales::text, theme};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{ActiveTheme, IconNamed};
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
-    Styled, WeakEntity, Window, div, px,
+    Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
+
+/// 侧栏目的地：控件 id、目的地、英文名、中文名。
+type NavItem = (&'static str, Destination, &'static str, &'static str);
+
+/// 侧栏分组：可选标题（id、英文、中文）与组内目的地。
+struct NavGroup {
+    heading: Option<(&'static str, &'static str, &'static str)>,
+    items: &'static [NavItem],
+}
+
+/// 可滚动区的分组；显示顺序也是上下键与 Tab 的顺序。
+const ROUTE_GROUPS: [NavGroup; 4] = [
+    NavGroup {
+        heading: None,
+        items: &[(
+            "nav-dashboard",
+            Destination::Dashboard,
+            "Overview",
+            "运行概览",
+        )],
+    },
+    NavGroup {
+        heading: Some(("nav-group-activity", "Activity", "活动")),
+        items: &[
+            ("nav-usage", Destination::Usage, "Usage", "用量"),
+            (
+                "nav-agent-sessions",
+                Destination::AgentSessions,
+                "Agent sessions",
+                "Agent 会话",
+            ),
+        ],
+    },
+    NavGroup {
+        heading: Some(("nav-group-platforms", "Platforms", "平台")),
+        items: &[
+            (
+                "nav-claude-code",
+                Destination::ClaudeCode,
+                "Claude Code",
+                "Claude Code",
+            ),
+            ("nav-codex", Destination::Codex, "Codex", "Codex"),
+            ("nav-grok", Destination::Grok, "Grok", "Grok"),
+            (
+                "nav-antigravity",
+                Destination::Antigravity,
+                "Antigravity",
+                "Antigravity",
+            ),
+            (
+                "nav-opencode",
+                Destination::OpenCode,
+                "OpenCode",
+                "OpenCode",
+            ),
+        ],
+    },
+    NavGroup {
+        heading: Some(("nav-group-management", "Management", "管理")),
+        items: &[
+            (
+                "nav-mcp-manager",
+                Destination::McpManager,
+                "MCP Manager",
+                "MCP 管理",
+            ),
+            ("nav-commands", Destination::Commands, "Commands", "命令"),
+            ("nav-checkin", Destination::Checkin, "Check-ins", "签到管理"),
+            ("nav-sync", Destination::Sync, "Sync", "同步"),
+        ],
+    },
+];
+
+/// 固定在底部、不随中间区域滚动的设置入口。
+const SETTINGS_ITEM: NavItem = ("nav-settings", Destination::Settings, "Settings", "设置");
 
 pub(super) struct SidebarView {
     shell: WeakEntity<Shell>,
     brand: std::sync::Arc<gpui_kit::Image>,
+    /// 滚动区内每个目的地一个焦点，按显示顺序排列。
+    route_focus: Vec<FocusHandle>,
+    scroll: ScrollHandle,
+    /// 上一帧获得焦点的行（滚动区内的子元素序号）；只有它变化时才滚动，不与滚轮争抢。
+    focused_route: Option<usize>,
     renders: usize,
 }
 
 impl SidebarView {
-    pub(super) fn new(shell: WeakEntity<Shell>) -> Self {
+    pub(super) fn new(shell: WeakEntity<Shell>, cx: &mut Context<Self>) -> Self {
         Self {
             shell,
             brand: std::sync::Arc::new(gpui_kit::Image::from_bytes(
                 gpui_kit::ImageFormat::Png,
                 include_bytes!("../../../ccr-ui/public/icons/icon.png").to_vec(),
             )),
+            route_focus: ROUTE_GROUPS
+                .iter()
+                .flat_map(|group| group.items)
+                .map(|_| cx.focus_handle())
+                .collect(),
+            scroll: ScrollHandle::new(),
+            focused_route: None,
             renders: 0,
         }
     }
@@ -29,10 +117,24 @@ impl SidebarView {
     pub(super) fn render_count(&self) -> usize {
         self.renders
     }
+
+    /// 键盘把焦点移到另一行时，把该行滚入可视区；设置入口不在滚动区内。
+    fn reveal_keyboard_focus(&mut self, focused: Option<usize>, window: &Window) {
+        if focused == self.focused_route {
+            return;
+        }
+        self.focused_route = focused;
+        // 鼠标按下也会移动焦点，此时滚动会让行离开指针，点击就落空了。
+        if let Some(child) = focused
+            && window.last_input_was_keyboard()
+        {
+            self.scroll.scroll_to_item(child);
+        }
+    }
 }
 
 impl Render for SidebarView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders = self.renders.wrapping_add(1);
         let Some(shell) = self.shell.upgrade() else {
             return div().size_full().into_any_element();
@@ -88,77 +190,52 @@ impl Render for SidebarView {
             .gap(px(theme::NAV_ROW_GAP));
         if !diag.skip_chrome {
             navigation = navigation.child(brand_header(self.brand.clone(), fixture, cx));
-            let items = Shell::nav_items();
-            let (primary, pinned) = items.split_at(12);
             let mut routes = div()
                 .id("shell-nav-routes")
                 .test_support()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&self.scroll)
                 .flex()
                 .flex_col()
                 .gap(px(theme::NAV_ROW_GAP));
-            for (index, (id, destination, en, zh)) in primary.iter().copied().enumerate() {
-                if index == 1 {
-                    routes = routes.child(section_title(
-                        "nav-group-configuration",
-                        "Configuration",
-                        "配置中心",
-                        cx,
-                    ));
-                } else if index == 3 {
-                    routes = routes.child(section_title(
-                        "nav-group-platforms",
-                        "Platforms",
-                        "平台",
-                        cx,
-                    ));
-                } else if index == 8 {
-                    routes = routes.child(section_title("nav-group-tools", "Tools", "工具", cx));
+            let mut route_focus = self.route_focus.iter();
+            // 分组标题也是滚动区的子元素，序号要把它们算进去。
+            let mut child = 0;
+            let mut focused_route = None;
+            for group in &ROUTE_GROUPS {
+                if let Some((id, en, zh)) = group.heading {
+                    routes = routes.child(section_title(id, en, zh, cx));
+                    child += 1;
                 }
-                routes = routes.child(nav_button(
-                    self.shell.clone(),
-                    id,
-                    destination,
-                    active_destination == destination,
-                    en,
-                    zh,
-                    cx,
-                ));
+                for (item, focus) in group.items.iter().zip(&mut route_focus) {
+                    if focus.is_focused(window) {
+                        focused_route = Some(child);
+                    }
+                    child += 1;
+                    routes = routes.child(
+                        nav_button(self.shell.clone(), *item, active_destination == item.1, cx)
+                            .track_focus(focus),
+                    );
+                }
             }
+            self.reveal_keyboard_focus(focused_route, window);
             navigation = navigation.child(routes);
-            for (id, destination, en, zh) in pinned.iter().copied() {
-                navigation = navigation.child(
-                    div()
-                        .id("shell-settings-dock")
-                        .test_support()
-                        .flex_shrink_0()
-                        .border_t_1()
-                        .border_color(cx.theme().sidebar_border)
-                        .pt(px(theme::NAV_ROW_GAP))
-                        .child(nav_button(
-                            self.shell.clone(),
-                            id,
-                            destination,
-                            active_destination == destination,
-                            en,
-                            zh,
-                            cx,
-                        )),
-                );
-            }
-            let version = format!("CCR {}", env!("CARGO_PKG_VERSION"));
             navigation = navigation.child(
                 div()
-                    .id("shell-version")
+                    .id("shell-settings-dock")
                     .test_support()
-                    .aria_label(version.clone())
                     .flex_shrink_0()
-                    .px(px(theme::CONTROL_GAP))
-                    .text_size(crate::theme::text_size(theme::META_SIZE))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(version),
+                    .border_t_1()
+                    .border_color(cx.theme().sidebar_border)
+                    .pt(px(theme::NAV_ROW_GAP))
+                    .child(nav_button(
+                        self.shell.clone(),
+                        SETTINGS_ITEM,
+                        active_destination == SETTINGS_ITEM.1,
+                        cx,
+                    )),
             );
         }
         navigation.into_any_element()
@@ -171,6 +248,11 @@ fn brand_header(
     fixture: bool,
     cx: &gpui_kit::App,
 ) -> impl IntoElement {
+    let context = if fixture {
+        text(cx, "Demo data", "演示数据")
+    } else {
+        text(cx, "Workbench", "运行工作台")
+    };
     div()
         .h(px(theme::NAV_BRAND_HEIGHT))
         .mb(px(theme::CONTROL_GAP))
@@ -194,21 +276,43 @@ fn brand_header(
                 .flex_col()
                 .child(
                     div()
-                        .text_size(crate::theme::text_size(16.))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child("CCR"),
+                        .flex()
+                        .items_baseline()
+                        .gap(px(theme::CONTROL_GAP))
+                        .child(
+                            div()
+                                .id("shell-brand-name")
+                                .test_support()
+                                .flex_shrink_0()
+                                .text_size(crate::theme::text_size(16.))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child("CCR"),
+                        )
+                        .child(brand_version(cx)),
                 )
                 .child(
                     div()
+                        .id("shell-brand-context")
+                        .test_support()
+                        .aria_label(context)
                         .text_color(cx.theme().muted_foreground)
                         .text_size(crate::theme::text_size(theme::META_SIZE))
-                        .child(if fixture {
-                            text(cx, "Demo data", "演示数据")
-                        } else {
-                            text(cx, "Workbench", "运行工作台")
-                        }),
+                        .child(context),
                 ),
         )
+}
+
+/// 版本号只显示数字，可访问名称带产品名，读屏时不会只听到一串数字。
+fn brand_version(cx: &gpui_kit::App) -> impl IntoElement {
+    div()
+        .id("shell-version")
+        .test_support()
+        .role(gpui_kit::Role::Label)
+        .aria_label(concat!("CCR ", env!("CARGO_PKG_VERSION")))
+        .flex_shrink_0()
+        .text_size(crate::theme::text_size(theme::META_SIZE))
+        .text_color(cx.theme().muted_foreground)
+        .child(env!("CARGO_PKG_VERSION"))
 }
 
 // 平台图标默认中性，hover / 选中时显示平台身份色；非平台图标选中时为主色。
@@ -238,11 +342,8 @@ fn nav_icon_colors(
 #[inline(never)]
 fn nav_button(
     shell: WeakEntity<Shell>,
-    id: &'static str,
-    destination: Destination,
+    (id, destination, en, zh): NavItem,
     selected: bool,
-    en: &'static str,
-    zh: &'static str,
     cx: &gpui_kit::App,
 ) -> gpui_kit::base::Button {
     let colors = cx.theme();
@@ -378,11 +479,11 @@ fn section_title(
     cx: &gpui_kit::App,
 ) -> impl IntoElement {
     let label = text(cx, en, zh);
-    // 去掉右侧 hairline，用留白分组：组前 16px（容器行距 4px + 顶部内边距 12px），
+    // 去掉右侧 hairline，用留白分组：组前 24px（容器行距 4px + 顶部内边距 20px），
     // 标题到首行 4px（仅容器行距），文字左缘与导航图标列对齐（10px）。
     div()
         .flex_shrink_0()
-        .pt(px(theme::SECTION_GAP - theme::NAV_ROW_GAP))
+        .pt(px(theme::NAV_GROUP_GAP - theme::NAV_ROW_GAP))
         .pl(px(NAV_ICON_INSET))
         .pr(px(theme::CONTROL_GAP))
         .child(
@@ -461,10 +562,15 @@ mod tests {
                         "Claude Code",
                     ),
                 ] {
-                    let mut row = nav_button(weak.clone(), id, dest, selected, en, zh, cx);
+                    let mut row = nav_button(weak.clone(), (id, dest, en, zh), selected, cx);
                     assert!(
                         row.style().box_shadow.is_none(),
                         "sidebar nav_button ({id}) must not carry rim or drop shadow"
+                    );
+                    assert_eq!(
+                        row.style().text.font_weight,
+                        Some(gpui_kit::FontWeight(if selected { 600. } else { 400. })),
+                        "sidebar nav_button ({id}) weight"
                     );
                 }
 
@@ -500,6 +606,7 @@ mod tests {
                     quads.iter().any(|quad| {
                         quad.bounds == claude_bounds
                             && quad.background == gpui_kit::Background::from(nav.selected)
+                            && quad.corner_radii.top_left.as_f32() == 6. * window.scale_factor()
                     }),
                     "missing neutral selection fill on selected sidebar row"
                 );
@@ -570,7 +677,7 @@ mod tests {
                     gpui_kit::rgb(theme::palette(mode).muted).into();
                 assert_eq!(cx.theme().muted_foreground, expected_muted);
 
-                let mut heading = section_title_label("probe-group", "Configuration", cx);
+                let mut heading = section_title_label("probe-group", "Activity", cx);
                 let style = heading.style();
                 assert_eq!(
                     style.text.font_size,
@@ -584,22 +691,22 @@ mod tests {
                 assert!(style.box_shadow.is_none());
             }
 
-            // 中英文分组标题文案保持不变。
+            // 中英文分组标题文案。
             for (language, expected) in [
                 (
                     crate::locales::Language::English,
                     [
-                        ("nav-group-configuration", "Configuration"),
+                        ("nav-group-activity", "Activity"),
                         ("nav-group-platforms", "Platforms"),
-                        ("nav-group-tools", "Tools"),
+                        ("nav-group-management", "Management"),
                     ],
                 ),
                 (
                     crate::locales::Language::Chinese,
                     [
-                        ("nav-group-configuration", "配置中心"),
+                        ("nav-group-activity", "活动"),
                         ("nav-group-platforms", "平台"),
-                        ("nav-group-tools", "工具"),
+                        ("nav-group-management", "管理"),
                     ],
                 ),
             ] {

@@ -624,7 +624,7 @@ fn f6_tab_navigation_does_not_intercept_search_editing(cx: &mut TestAppContext) 
         window.press("f6", cx); // status -> navigation
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.press("down", cx);
-        assert_eq!(window.find("nav-agent-sessions").focused(), Some(true));
+        assert_eq!(window.find("nav-usage").focused(), Some(true));
         window.press("up", cx);
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.press("f6", cx); // navigation -> main
@@ -632,7 +632,7 @@ fn f6_tab_navigation_does_not_intercept_search_editing(cx: &mut TestAppContext) 
         window.press("shift-f6", cx);
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.press("tab", cx);
-        assert_eq!(window.find("nav-agent-sessions").focused(), Some(true));
+        assert_eq!(window.find("nav-usage").focused(), Some(true));
         window.press("shift-tab", cx);
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.click("status-usage", cx);
@@ -1723,17 +1723,17 @@ fn workbench_navigation_exposes_thirteen_destinations(cx: &mut TestAppContext) {
         window.press("down", cx);
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.press("down", cx);
-        assert_eq!(window.find("nav-agent-sessions").focused(), Some(true));
+        assert_eq!(window.find("nav-usage").focused(), Some(true));
         assert_eq!(window.find("nav-claude-code").checked(), Some(true));
-        assert_eq!(window.find("nav-agent-sessions").checked(), Some(false));
+        assert_eq!(window.find("nav-usage").checked(), Some(false));
+        window.press("enter", cx);
+        assert!(window.find("page-usage").visible());
+        assert_eq!(window.find("nav-usage").checked(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("nav-agent-sessions").focused(), Some(true));
+        assert_eq!(window.find("nav-usage").checked(), Some(true));
         window.press("enter", cx);
         assert!(window.find("page-agent-sessions").visible());
-        assert_eq!(window.find("nav-agent-sessions").checked(), Some(true));
-        window.press("tab", cx);
-        assert_eq!(window.find("nav-mcp-manager").focused(), Some(true));
-        assert_eq!(window.find("nav-agent-sessions").checked(), Some(true));
-        window.press("enter", cx);
-        assert!(window.find("page-mcp-manager").visible());
         window.click("nav-claude-code", cx);
         window.click("tool-profiles", cx);
         window.click("configuration-filter", cx);
@@ -4049,37 +4049,46 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
 ) {
     use gpui_kit::{Bounds, ScrollDelta, point, px, size};
 
-    const GROUPS: [(&str, &str, &str, &str); 3] = [
+    // 标题 id、英文、中文、上一组末行、本组首行。
+    const GROUPS: [(&str, &str, &str, &str, &str); 3] = [
         (
-            "nav-group-configuration",
-            "Configuration",
+            "nav-group-activity",
+            "Activity",
+            "活动",
             "nav-dashboard",
-            "nav-agent-sessions",
+            "nav-usage",
         ),
         (
             "nav-group-platforms",
             "Platforms",
-            "nav-mcp-manager",
+            "平台",
+            "nav-agent-sessions",
             "nav-claude-code",
         ),
-        ("nav-group-tools", "Tools", "nav-opencode", "nav-commands"),
+        (
+            "nav-group-management",
+            "Management",
+            "管理",
+            "nav-opencode",
+            "nav-mcp-manager",
+        ),
     ];
     const HIERARCHY: [&str; 15] = [
         "nav-dashboard",
-        "nav-group-configuration",
+        "nav-group-activity",
+        "nav-usage",
         "nav-agent-sessions",
-        "nav-mcp-manager",
         "nav-group-platforms",
         "nav-claude-code",
         "nav-codex",
         "nav-grok",
         "nav-antigravity",
         "nav-opencode",
-        "nav-group-tools",
+        "nav-group-management",
+        "nav-mcp-manager",
         "nav-commands",
         "nav-checkin",
         "nav-sync",
-        "nav-usage",
     ];
 
     fn assert_group_layout(
@@ -4104,10 +4113,31 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
                 prev_bounds.bottom() < next_bounds.top(),
                 "{viewport_tag} {mode:?}: hierarchy broken between {prev_id} ({prev_bounds:?}) and {next_id} ({next_bounds:?})"
             );
+            // 组内相邻目的地行距 4px，行高 32px。
+            if !prev_id.starts_with("nav-group-") && !next_id.starts_with("nav-group-") {
+                let gap = f32::from(next_bounds.top()) - f32::from(prev_bounds.bottom());
+                assert!(
+                    (gap - 4.0).abs() <= 0.5,
+                    "{viewport_tag} {mode:?}: row gap {prev_id} -> {next_id} expected 4px, got {gap:.2}px"
+                );
+            }
+        }
+        for (id, bounds) in &positions {
+            if !id.starts_with("nav-group-") {
+                assert_eq!(
+                    bounds.size.height,
+                    px(32.),
+                    "{viewport_tag} {mode:?}: {id} row height"
+                );
+            }
         }
 
-        // 每个分组标题：无右侧 hairline、与导航图标列左对齐、组前 16px、标题到首行 4px。
-        for (heading_id, label, prev_id, first_id) in GROUPS {
+        // 每个分组标题：无右侧 hairline、与导航图标列左对齐、组前 24px、标题到首行 4px。
+        for (heading_id, english, chinese, prev_id, first_id) in GROUPS {
+            let label = match cx.global::<ccr_gpui::locales::Language>() {
+                ccr_gpui::locales::Language::English => english,
+                ccr_gpui::locales::Language::Chinese => chinese,
+            };
             let heading_node = window.find(heading_id);
             assert_eq!(
                 heading_node.label(),
@@ -4142,8 +4172,8 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
 
             let top_gap = f32::from(heading.top()) - f32::from(prev_row.bottom());
             assert!(
-                (top_gap - 16.0).abs() <= 0.5,
-                "{viewport_tag} {mode:?}: {heading_id} top gap expected 16px, got {top_gap:.2}px (prev bottom {:.2}, heading top {:.2})",
+                (top_gap - 24.0).abs() <= 0.5,
+                "{viewport_tag} {mode:?}: {heading_id} top gap expected 24px, got {top_gap:.2}px (prev bottom {:.2}, heading top {:.2})",
                 f32::from(prev_row.bottom()),
                 f32::from(heading.top())
             );
@@ -4176,7 +4206,7 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
             );
         }
 
-        // Settings 上方的分隔 hairline 与版本行保持不变。
+        // Settings 上方保留分隔 hairline；版本号与品牌名称同一行，不再占用侧栏底部。
         let routes = window.find("shell-nav-routes").bounds();
         let dock = window.find("shell-settings-dock").bounds();
         let settings = window.find("nav-settings").bounds();
@@ -4188,24 +4218,42 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
             routes.bottom() <= dock.top() + px(0.5),
             "{viewport_tag} {mode:?}: routes overlap settings dock: {routes:?} {dock:?}"
         );
+        let brand = window.find("shell-brand-name").bounds();
+        let context = window.find("shell-brand-context");
         assert!(
-            settings.bottom() <= version.top() + px(0.5),
-            "{viewport_tag} {mode:?}: settings overlaps version line: {settings:?} {version:?}"
+            version.left() >= brand.right()
+                && version.right() <= sidebar.right()
+                && version.top() < brand.bottom()
+                && version.bottom() > brand.top(),
+            "{viewport_tag} {mode:?}: version is not beside the brand name: {version:?} {brand:?}"
         );
         assert!(
-            version.bottom() <= sidebar.bottom() + px(0.5),
-            "{viewport_tag} {mode:?}: version line clipped by sidebar: {version:?} {sidebar:?}"
+            version.bottom() <= context.bounds().top() + px(0.5)
+                && context.bounds().bottom() <= routes.top(),
+            "{viewport_tag} {mode:?}: brand block overlaps: {version:?} {context:?} {routes:?}"
+        );
+        assert_eq!(
+            context.label(),
+            Some(match cx.global::<ccr_gpui::locales::Language>() {
+                ccr_gpui::locales::Language::English => "Demo data",
+                ccr_gpui::locales::Language::Chinese => "演示数据",
+            }),
+            "{viewport_tag} {mode:?}: demo data marker lost"
+        );
+        // 设置入口贴住侧栏底部内边距，下方不再有其他内容。
+        let below = f32::from(sidebar.bottom()) - f32::from(settings.bottom());
+        assert!(
+            (below - 12.0).abs() <= 0.5,
+            "{viewport_tag} {mode:?}: settings is not pinned to the bottom: {below:.2}px"
         );
         assert!(
             settings.bottom() <= status.top() || settings.right() <= status.left(),
             "{viewport_tag} {mode:?}: settings overlaps status bar: {settings:?} {status:?}"
         );
-        assert!(
-            window
-                .find("shell-version")
-                .label()
-                .is_some_and(|text| text.starts_with("CCR ")),
-            "{viewport_tag} {mode:?}: version line missing CCR prefix"
+        assert_eq!(
+            window.find("shell-version").label(),
+            Some(concat!("CCR ", env!("CARGO_PKG_VERSION"))),
+            "{viewport_tag} {mode:?}: version lost its accessible name"
         );
         let dock_scaled = dock.scale(scale);
         let border = Theme::global(cx).sidebar_border;
@@ -4270,6 +4318,13 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
                 let mode = Theme::global(cx).mode;
                 assert_group_layout(window, cx, viewport_tag, mode);
             }
+            cx.set_global(ccr_gpui::locales::Language::Chinese);
+            cx.refresh_windows();
+            window.render_frame(cx);
+            assert_group_layout(window, cx, viewport_tag, Theme::global(cx).mode);
+            cx.set_global(ccr_gpui::locales::Language::English);
+            cx.refresh_windows();
+            window.render_frame(cx);
 
             if viewport_tag == "960x640" {
                 ccr_gpui::theme::apply(ccr_gpui::theme::Preference::Light, window, cx);
@@ -4277,7 +4332,7 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
                 let routes = window.find("shell-nav-routes").bounds();
                 let settings_before = window.find("nav-settings").bounds();
                 let version_before = window.find("shell-version").bounds();
-                let usage_before = window.find("nav-usage").bounds();
+                let sync_before = window.find("nav-sync").bounds();
 
                 window.scroll(
                     "nav-dashboard",
@@ -4287,16 +4342,16 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
                 window.simulate_next_frame(cx);
                 window.render_frame(cx);
 
-                let usage_after = window.find("nav-usage").bounds();
-                let tools_after = window.find("nav-group-tools").bounds();
+                let sync_after = window.find("nav-sync").bounds();
+                let management_after = window.find("nav-group-management").bounds();
                 assert!(
-                    usage_after.top() < usage_before.top(),
-                    "960x640 sidebar routes did not scroll vertically: before={usage_before:?} after={usage_after:?}"
+                    sync_after.top() < sync_before.top(),
+                    "960x640 sidebar routes did not scroll vertically: before={sync_before:?} after={sync_after:?}"
                 );
                 assert!(
-                    tools_after.top() >= routes.top() - px(0.5)
-                        && usage_after.bottom() <= routes.bottom() + px(0.5),
-                    "960x640 scrolled Tools group outside routes viewport: routes={routes:?} tools={tools_after:?} usage={usage_after:?}"
+                    management_after.top() >= routes.top() - px(0.5)
+                        && sync_after.bottom() <= routes.bottom() + px(0.5),
+                    "960x640 scrolled Management group outside routes viewport: routes={routes:?} management={management_after:?} sync={sync_after:?}"
                 );
                 assert_eq!(
                     window.find("nav-settings").bounds(),
@@ -4314,6 +4369,215 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
             window.remove_window();
         })
         .unwrap_or_else(|e| panic!("sidebar group headings {viewport_tag}: {e}"));
+    }
+    owner.shutdown();
+}
+
+/// 侧栏显示顺序，也是上下键的移动顺序；设置固定在底部。
+const SIDEBAR_ORDER: [&str; 13] = [
+    "nav-dashboard",
+    "nav-usage",
+    "nav-agent-sessions",
+    "nav-claude-code",
+    "nav-codex",
+    "nav-grok",
+    "nav-antigravity",
+    "nav-opencode",
+    "nav-mcp-manager",
+    "nav-commands",
+    "nav-checkin",
+    "nav-sync",
+    "nav-settings",
+];
+
+/// 控件是否完整落在自己的可视区内：设置入口对照侧栏，其余对照中间滚动区。
+fn fully_shown(window: &gpui_kit::Window, id: &'static str) -> bool {
+    let viewport = window
+        .find(if id == "nav-settings" {
+            "shell-navigation"
+        } else {
+            "shell-nav-routes"
+        })
+        .bounds();
+    let row = window.find(id).bounds();
+    let slack = gpui_kit::px(0.5);
+    row.top() >= viewport.top() - slack && row.bottom() <= viewport.bottom() + slack
+}
+
+#[gpui_kit::test]
+fn sidebar_keeps_settings_visible_and_reveals_keyboard_focus_at_every_size(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{Bounds, ScrollDelta, point, px, size};
+
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    cx.update(gpui_kit::init);
+    // 宽、高、界面字号、中间区域是否需要滚动。
+    for (width, height, ui_size, scrolls) in [
+        (1280., 800., 14, false),
+        (960., 640., 14, true),
+        (1280., 800., 20, true),
+        (960., 640., 20, true),
+    ] {
+        let tag = format!("{width}x{height}@{ui_size}");
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(width), px(height)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        Shell::new(
+                            Services::new(
+                                owner.handle(),
+                                ConfigSource::Fixture {
+                                    profiles: root.path().join("profiles.toml"),
+                                    registry: root.path().join("config.toml"),
+                                    delay: Duration::ZERO,
+                                },
+                            ),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap_or_else(|e| panic!("window {tag}: {e}"))
+        });
+        wait_for_environment(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            ccr_gpui::theme::apply_typography(
+                &ccr_gpui::runtime::preferences::TypographyPreferences {
+                    ui_size,
+                    ..Default::default()
+                },
+                cx,
+            );
+            cx.refresh_windows();
+            window.render_frame(cx);
+
+            let hidden = SIDEBAR_ORDER
+                .into_iter()
+                .filter(|id| !fully_shown(window, id))
+                .collect::<Vec<_>>();
+            assert_eq!(!hidden.is_empty(), scrolls, "{tag}: hidden {hidden:?}");
+
+            // 设置入口始终完整可见，摘要在两行高度内不裁切。
+            let settings = window.find("nav-settings").bounds();
+            let summary = window.find("nav-settings-summary").bounds();
+            assert!(fully_shown(window, "nav-settings"), "{tag}: {settings:?}");
+            assert!(settings.bottom() <= px(height), "{tag}: {settings:?}");
+            assert!(
+                summary.top() >= settings.top()
+                    && summary.bottom() <= settings.bottom()
+                    && summary.right() <= settings.right(),
+                "{tag}: summary clipped {summary:?} in {settings:?}"
+            );
+            // 品牌区随字号放大后，版本号仍在侧栏内，也不压住滚动区。
+            let version = window.find("shell-version").bounds();
+            let context = window.find("shell-brand-context").bounds();
+            assert!(
+                version.right() <= window.find("shell-navigation").bounds().right()
+                    && context.bottom() <= window.find("shell-nav-routes").bounds().top(),
+                "{tag}: brand block {version:?} {context:?}"
+            );
+
+            // 从首行开始，沿显示顺序往下再往上，每一站都完整可见。
+            window.click("nav-dashboard", cx);
+            window.render_frame(cx);
+            for (step, id) in SIDEBAR_ORDER.into_iter().enumerate() {
+                if step > 0 {
+                    window.press("down", cx);
+                    window.render_frame(cx);
+                }
+                assert_eq!(window.find(id).focused(), Some(true), "{tag}: down to {id}");
+                assert!(fully_shown(window, id), "{tag}: {id} hidden after down");
+            }
+            for id in SIDEBAR_ORDER.into_iter().rev().skip(1) {
+                window.press("up", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find(id).focused(), Some(true), "{tag}: up to {id}");
+                assert!(fully_shown(window, id), "{tag}: {id} hidden after up");
+            }
+            assert_eq!(
+                window.find("nav-settings").bounds(),
+                settings,
+                "{tag}: scrolling moved the settings entry"
+            );
+
+            if scrolls {
+                // 滚轮仍可自由滚动：焦点没变时不会被拉回去；再按键才滚回焦点处。
+                window.scroll(
+                    "shell-nav-routes",
+                    ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+                    cx,
+                );
+                window.render_frame(cx);
+                cx.refresh_windows();
+                window.render_frame(cx);
+                assert!(!fully_shown(window, "nav-dashboard"), "{tag}: wheel pinned");
+                assert!(
+                    fully_shown(window, "nav-sync"),
+                    "{tag}: wheel did not reach the end"
+                );
+                window.press("tab", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("nav-usage").focused(), Some(true), "{tag}: tab");
+                assert!(
+                    fully_shown(window, "nav-usage"),
+                    "{tag}: tab left focus hidden"
+                );
+
+                // F6 绕一圈回到侧栏首行时，同样滚回可见。
+                window.scroll(
+                    "shell-nav-routes",
+                    ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+                    cx,
+                );
+                for _ in 0..3 {
+                    window.press("f6", cx);
+                    window.render_frame(cx);
+                }
+                assert_eq!(
+                    window.find("nav-dashboard").focused(),
+                    Some(true),
+                    "{tag}: f6"
+                );
+                assert!(
+                    fully_shown(window, "nav-dashboard"),
+                    "{tag}: f6 left focus hidden"
+                );
+
+                // 鼠标点击半露的行只激活它，不在按下时把行从指针下移走。
+                window.scroll(
+                    "shell-nav-routes",
+                    ScrollDelta::Pixels(point(px(0.), px(-16.))),
+                    cx,
+                );
+                window.render_frame(cx);
+                window.click("nav-usage", cx);
+                window.render_frame(cx);
+                let before = window.find("nav-dashboard").bounds();
+                assert!(!fully_shown(window, "nav-dashboard"), "{tag}: not clipped");
+                window.click("nav-dashboard", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("nav-dashboard").checked(), Some(true), "{tag}");
+                assert_eq!(
+                    window.find("nav-dashboard").bounds(),
+                    before,
+                    "{tag}: click scrolled"
+                );
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("sidebar geometry {tag}: {e}"));
     }
     owner.shutdown();
 }
