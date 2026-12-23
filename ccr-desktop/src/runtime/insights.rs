@@ -14,14 +14,18 @@ pub mod session_operations;
 use super::Services;
 use ccr_app::{
     runtime::{AdmissionError, Completion, RequestKey, TaskSubscription},
-    sessions::{self, SessionDetail, SessionError, SessionListRequest, SessionPage},
+    sessions::{
+        self, SessionDetail, SessionError, SessionListRequest, SessionPage,
+        archive_index::{ArchiveCoverage, ArchiveIndex, SessionWindow, read_session_window},
+    },
     usage::{
         home::{
             HomeInsightsSnapshot, InsightsSessionCounts, assemble_home_insights,
-            count_sessions_between, merge_home_insights,
+            merge_home_insights,
         },
         read::{
-            UsageComparison, UsageSnapshot, read_comparison, read_dashboard_at, read_usage_page_at,
+            PreviousPeriod, UsageComparison, UsageSnapshot, read_comparison, read_dashboard_at,
+            read_usage_page_at,
         },
         report_clock::ReportClock,
     },
@@ -160,11 +164,20 @@ impl From<UsageError> for InsightsError {
     }
 }
 
+/// What the session reading of one report range means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionScope {
     /// The count covers exactly the selected report range.
     Window,
+    /// The count covers the range, but the last complete index ended on this earlier date.
+    Through(NaiveDate),
+    /// Not a measured count: the last complete index precedes the range, or its date
+    /// is unknown.
+    Stale(Option<NaiveDate>),
     Unindexed,
+    /// A local archive exists but cannot be read.
+    Unreadable,
+    /// No session count for this environment.
     Unavailable,
 }
 
@@ -181,6 +194,9 @@ pub struct WorkbenchReport {
     pub sessions_indexed: bool,
     pub session_count: Option<i64>,
     pub session_scope: SessionScope,
+    /// Sessions of the period in `comparison`, only when the scope is `Window`.
+    /// `None` there means the previous period could not be read.
+    pub previous_session_count: Option<i64>,
     pub other_requests: i64,
     pub platforms: Vec<WorkbenchPlatform>,
     pub days: Vec<WorkbenchDay>,
@@ -358,6 +374,9 @@ pub enum InsightsSnapshot {
         statuses: Vec<AgentSessionProviderStatus>,
         /// A compatible, initialized archive exists, even if it has no summaries yet.
         archive_present: bool,
+        /// Saved index state of the local archive; `None` for SSH snapshots, which keep
+        /// their own in-process completion time.
+        index: Option<ArchiveIndex>,
         /// False means the archive has no indexed summaries. An empty page is not a measured zero.
         indexed: bool,
     },
@@ -439,41 +458,54 @@ impl InsightsRequests {
             next_cursor: None,
             off_page_title: None,
         };
-        if !paths
-            .archive_db
-            .try_exists()
-            .map_err(|_| InsightsError::Archive)?
-        {
+        // 空表本身不能证明索引完成，已保存的完整索引时间可以。
+        let (index, pool) = self.local_archive_index(paths)?;
+        let archive_present = pool.is_some();
+        let Some(pool) = pool.filter(|_| index != ArchiveIndex::Unindexed) else {
             return Ok(InsightsSnapshot::Sessions {
                 page: empty,
                 statuses,
-                archive_present: false,
+                archive_present,
+                index: Some(index),
                 indexed: false,
             });
-        }
-        let pool = self.archive_pool(paths)?;
-        let has_rows = {
-            let conn = pool.get().map_err(|_| InsightsError::Archive)?;
-            database::repositories::usage_repo::has_any_session_archive(&conn)
-                .map_err(|_| InsightsError::Archive)?
         };
-        if !has_rows {
-            // 空表本身不能证明索引完成，当前归档的完整扫描回执可以。
-            return Ok(InsightsSnapshot::Sessions {
-                page: empty,
-                statuses,
-                archive_present: true,
-                indexed: self.index_snapshot().last_success.is_some(),
-            });
-        }
         let page = sessions::list_sessions_with_opened(&pool, request, opened)
             .map_err(InsightsError::Session)?;
         Ok(InsightsSnapshot::Sessions {
             page,
             statuses,
             archive_present: true,
+            index: Some(index),
             indexed: true,
         })
+    }
+
+    /// The local archive if its file exists. `None` is an archive that was never created.
+    fn existing_archive(&self, paths: &InsightsPaths) -> Result<Option<DbPool>, InsightsError> {
+        if !paths
+            .archive_db
+            .try_exists()
+            .map_err(|_| InsightsError::Archive)?
+        {
+            return Ok(None);
+        }
+        self.archive_pool(paths).map(Some)
+    }
+
+    /// The saved index state, and the archive unless its file does not exist.
+    fn local_archive_index(
+        &self,
+        paths: &InsightsPaths,
+    ) -> Result<(ArchiveIndex, Option<DbPool>), InsightsError> {
+        let Some(pool) = self.existing_archive(paths)? else {
+            return Ok((ArchiveIndex::Unindexed, None));
+        };
+        let index = {
+            let conn = pool.get().map_err(|_| InsightsError::Archive)?;
+            ArchiveIndex::read(&conn).map_err(|_| InsightsError::Archive)?
+        };
+        Ok((index, Some(pool)))
     }
 
     fn archive_pool(&self, paths: &InsightsPaths) -> Result<DbPool, InsightsError> {
@@ -678,8 +710,21 @@ impl InsightsRequests {
                 read_comparison(dashboard, &filter, clock.as_of),
             ))
         })?;
-        let (activity, sessions_indexed, session_count, session_scope) =
-            self.activity_window(paths, &dashboard, clock, days);
+        let activity = self.read_activity(paths, &dashboard, clock);
+        let sessions = self.read_sessions_in(paths, &dashboard, clock, (since, as_of), &comparison);
+        let (session_scope, session_count, previous_session_count) = match sessions {
+            Err(scope) => (scope, None, None),
+            Ok(window) => match window.coverage {
+                ArchiveCoverage::Unindexed => (SessionScope::Unindexed, None, None),
+                ArchiveCoverage::Stale(date) => (SessionScope::Stale(date), None, None),
+                ArchiveCoverage::Through(date) => {
+                    (SessionScope::Through(date), Some(window.count), None)
+                }
+                ArchiveCoverage::Full => {
+                    (SessionScope::Window, Some(window.count), window.previous)
+                }
+            },
+        };
         let series = dense_days(&home.series, since, as_of);
         let drawn_requests: i64 = series
             .iter()
@@ -692,9 +737,13 @@ impl InsightsRequests {
             tokens: home.summary.total_tokens,
             recorded_cost,
             comparison,
-            sessions_indexed,
+            sessions_indexed: matches!(
+                session_scope,
+                SessionScope::Window | SessionScope::Through(_) | SessionScope::Stale(_)
+            ),
             session_count,
             session_scope,
+            previous_session_count,
             other_requests: home.summary.total_requests.saturating_sub(drawn_requests),
             platforms: workbench_platforms(&home.by_platform, &series),
             days: series,
@@ -702,56 +751,70 @@ impl InsightsRequests {
         })
     }
 
-    /// All-history activity plus the session reading for the selected window.
-    /// Each source degrades alone: without the usage projection there is no
-    /// activity, and without the archive the usage half stays while sessions
-    /// read as unavailable.
-    fn activity_window(
+    /// All-history activity. Without the usage projection there is none; without the
+    /// archive the usage half stays.
+    fn read_activity(
         &self,
         paths: &InsightsPaths,
         dashboard: &ccr_usage::Dashboard,
         clock: ReportClock,
-        days: u16,
-    ) -> (
-        Option<HomeInsightsSnapshot>,
-        bool,
-        Option<i64>,
-        SessionScope,
-    ) {
-        let Ok(projected) = dashboard.insights(
-            &QueryFilter {
-                timezone: clock.timezone,
-                ..Default::default()
-            },
-            clock.date(),
-        ) else {
-            return (None, false, None, SessionScope::Unavailable);
-        };
+    ) -> Option<HomeInsightsSnapshot> {
+        let projected = dashboard
+            .insights(
+                &QueryFilter {
+                    timezone: clock.timezone,
+                    ..Default::default()
+                },
+                clock.date(),
+            )
+            .ok()?;
         // assemble 会消费投影；留一份给归档读取失败时的纯用量快照。
-        let assembled = self.archive_pool(paths).ok().and_then(|pool| {
-            let snapshot = assemble_home_insights(projected.clone(), &pool, clock.as_of).ok()?;
-            Some((snapshot, pool))
-        });
-        let Some((snapshot, pool)) = assembled else {
-            let usage_only =
-                merge_home_insights(projected, InsightsSessionCounts::default(), clock.as_of);
-            return (Some(usage_only), false, None, SessionScope::Unavailable);
-        };
-        if !snapshot.sessions_indexed {
-            return (Some(snapshot), false, None, SessionScope::Unindexed);
-        }
-        // 会话与用量使用同一报告时区的日期边界；范围读不出时不退回全部历史。
-        let (since, until) = clock.window(i64::from(days));
-        let count = dashboard
-            .report_range_utc(clock.timezone, since, until)
+        self.archive_pool(paths)
             .ok()
-            .and_then(|(start, end)| count_sessions_between(&pool, start, end).ok());
-        let scope = if count.is_some() {
-            SessionScope::Window
-        } else {
-            SessionScope::Unavailable
+            .and_then(|pool| assemble_home_insights(projected.clone(), &pool, clock.as_of).ok())
+            .or_else(|| {
+                Some(merge_home_insights(
+                    projected,
+                    InsightsSessionCounts::default(),
+                    clock.as_of,
+                ))
+            })
+    }
+
+    /// Session readings for the report dates, or the reason there are none.
+    fn read_sessions_in(
+        &self,
+        paths: &InsightsPaths,
+        dashboard: &ccr_usage::Dashboard,
+        clock: ReportClock,
+        dates: (NaiveDate, NaiveDate),
+        comparison: &UsageComparison,
+    ) -> Result<SessionWindow, SessionScope> {
+        // SSH 环境没有本机归档可读，本机的索引时间也不适用。
+        if EnvironmentPolicy::LocalOnly
+            .admit(&self.environment())
+            .is_err()
+        {
+            return Err(SessionScope::Unavailable);
+        }
+        let pool = self
+            .existing_archive(paths)
+            .map_err(|_| SessionScope::Unreadable)?
+            .ok_or(SessionScope::Unindexed)?;
+        // 会话与用量使用同一报告时区的日期边界；范围读不出时不退回全部历史。
+        let range = |since, until| {
+            dashboard
+                .report_range_utc(clock.timezone, since, until)
+                .ok()
         };
-        (Some(snapshot), true, count, scope)
+        let current = range(dates.0, dates.1).ok_or(SessionScope::Unavailable)?;
+        // 上一周期直接取用量对比的日期，两者始终是同一段。
+        let previous = match comparison.previous {
+            PreviousPeriod::Bounded { since, until, .. } => range(since, until),
+            PreviousPeriod::AllHistory | PreviousPeriod::IncompleteBounds => None,
+        };
+        read_session_window(&pool, clock, dates, current, previous)
+            .map_err(|_| SessionScope::Unreadable)
     }
 
     pub fn load(

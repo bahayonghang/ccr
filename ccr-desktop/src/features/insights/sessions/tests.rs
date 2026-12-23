@@ -173,6 +173,7 @@ fn inject(
         },
         statuses,
         archive_present: true,
+        index: None,
         indexed: true,
     }));
 }
