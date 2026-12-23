@@ -4,6 +4,7 @@ use ccr_app::environments::EnvironmentPolicy;
 use ccr_app::runtime::EnvironmentId;
 pub mod capabilities;
 pub mod claude_workbench;
+pub mod data_status;
 pub mod import;
 pub(crate) mod index;
 pub mod observer;
