@@ -218,7 +218,7 @@ impl OverviewView {
                     .child(coverage.clone()),
             );
         }
-        let mut root = div()
+        let root = div()
             .flex_auto()
             .flex()
             .flex_col()
@@ -256,16 +256,8 @@ impl OverviewView {
                                 cx,
                             ))),
                     ),
-            );
-        if let Some(empty) = chart.empty_message {
-            root = root.child(
-                div()
-                    .py(px(theme::SECTION_GAP))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(empty),
-            );
-        } else {
-            root = root.child(
+            )
+            .child(
                 // 图表的尺寸只在这里给出；柱子、刻度和日期都按它计算。
                 reading_area("overview-chart-plot", cx)
                     .flex_auto()
@@ -289,7 +281,6 @@ impl OverviewView {
                             ),
                     ),
             );
-        }
         root.when(self.show_exact, |el| {
             el.child(
                 // 不向上外扩，与上方的绘图区实色面留出间隙。
@@ -332,13 +323,7 @@ impl OverviewView {
         }
 
         let mut inner = div().min_w(px(640.)).flex().flex_col().child(header);
-        if chart.days_empty {
-            inner = inner.child(div().text_color(cx.theme().muted_foreground).child(text(
-                cx,
-                "Daily breakdown unavailable",
-                "逐日明细不可用",
-            )));
-        } else if row_count > 0 {
+        if row_count > 0 {
             let rows_model = Arc::clone(&chart.exact_rows);
             let list = uniform_list(
                 "overview-exact-rows",
