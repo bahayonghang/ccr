@@ -154,10 +154,10 @@ impl OverviewView {
                 tabs,
                 cx,
             ));
-        let board = match selected {
-            Leaders::Models => &leaders.models,
-            Leaders::Projects => &leaders.projects,
-            Leaders::Agents => &leaders.agents,
+        let (board, name) = match selected {
+            Leaders::Models => (&leaders.models, text(cx, "Top models", "模型排行")),
+            Leaders::Projects => (&leaders.projects, text(cx, "Top projects", "项目排行")),
+            Leaders::Agents => (&leaders.agents, text(cx, "Top agents", "Agent 排行")),
         };
         if let Some(note) = board.partial_attribution_note.as_ref() {
             frame = frame.child(caption_line("overview-leaders-note", note.clone(), cx));
@@ -176,6 +176,7 @@ impl OverviewView {
             .id("overview-leaders-list")
             .test_support()
             .role(Role::List)
+            .aria_label(name)
             .flex()
             .flex_col();
         for row in &board.rows {

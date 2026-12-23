@@ -112,15 +112,17 @@ fn show(
 }
 
 /// 系统无障碍接口给 `Role::Label` 取名时只读 value，只设 `aria_label` 的文字在读屏器里没有名称；
-/// 标题则需要自己的 `aria_label`。每次显示报告或状态后都检查一遍当前页面。
+/// 标题和列表则需要自己的 `aria_label`。每次显示报告或状态后都检查一遍当前页面。
 fn assert_names_reach_the_system(window: &Window) {
     use gpui_kit::test::TestQueryExt;
     let named = |name: Option<&str>| name.is_some_and(|name| !name.is_empty());
     for text in window.find_all_by_role(Role::Label) {
         assert!(named(text.value()), "{:?} has no system name", text.path());
     }
-    for heading in window.find_all_by_role(Role::Heading) {
-        assert!(named(heading.label()), "{:?} has no name", heading.path());
+    for role in [Role::Heading, Role::List] {
+        for node in window.find_all_by_role(role) {
+            assert!(named(node.label()), "{:?} has no name", node.path());
+        }
     }
 }
 
