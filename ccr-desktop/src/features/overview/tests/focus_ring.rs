@@ -1,4 +1,4 @@
-//! 焦点环只在键盘操作时显示，精确数值行例外。
+//! 焦点环只在键盘操作时显示，精确数值行例外；页头胶囊的名称。
 use super::*;
 use gpui_kit::VisualTestContext;
 
@@ -207,5 +207,28 @@ fn page_buttons_hide_the_ring_but_exact_rows_never_do(cx: &mut TestAppContext) {
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("page rings: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn the_capsule_says_summary_while_the_page_stays_overview(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let handle = open_shell(&stage, cx).await;
+    cx.update_window(handle, |_, window, cx| {
+        for (language, summary, monitoring, page) in [
+            (Language::English, "Summary", "Monitoring", "Overview"),
+            (Language::Chinese, "汇总", "监控", "运行概览"),
+        ] {
+            cx.set_global(language);
+            window.refresh();
+            window.render_frame(cx);
+            assert_eq!(window.find("tool-overview").label(), Some(summary));
+            assert_eq!(window.find("tool-monitoring").label(), Some(monitoring));
+            assert_eq!(window.find("nav-dashboard").label(), Some(page));
+            assert!(window.find("overview-heading").visible());
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("capsule names: {e}"));
     stage.owner.shutdown();
 }

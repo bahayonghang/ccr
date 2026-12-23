@@ -265,7 +265,7 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 
 运行概览自上而下：
 
-1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（Overview / Monitoring）在左，整页作用的 7D/30D/90D 范围胶囊与“重新读取 / Reload”在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写用量数据状态，例如 `Last successful sync (any source) MM-DD HH:mm / 上次成功同步（任意来源）MM-DD HH:mm`（报告时区）。重新读取只重读本机数据，不启动导入；它是 refresh-cw 图标加文字的 ghost 按钮。
+1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（“汇总 / 监控”，英文 Summary / Monitoring；标题和侧栏仍写“运行概览 / Overview”）在左，整页作用的 7D/30D/90D 范围胶囊与“重新读取 / Reload”在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写用量数据状态，例如 `Last successful sync (any source) MM-DD HH:mm / 上次成功同步（任意来源）MM-DD HH:mm`（报告时区）。重新读取只重读本机数据，不启动导入；它是 refresh-cw 图标加文字的 ghost 按钮。
    - **更新**：切换范围、重新读取和后台重读（导入或会话索引完成）都保留当前内容，只有第一次读取用加载占位。更新中范围胶囊显示目标范围，状态行把“本机用量 / Local usage”换成“正在更新 / Updating”，范围仍写当前内容的“截至某日的 N 日”；两者几乎等宽，开始更新时面板不跳动。失败时继续显示上一次成功的内容，状态行写“更新失败：原因 · 当前显示：…”，范围胶囊回到该内容的范围。只认最后一次选择，迟到的旧响应丢弃。切换执行环境一定清空，不留另一环境的读数和数据状态。
    - **滚动**：更新中和失败时各处滚动不动。成功后页面和热力图保持原位，超出新内容时停在有效范围内；精确数值表只在范围改变时回到顶部。热力图第一次出现时露出最新一周。
    - **播报**：状态行是 `Role::Status` 加 polite live region，正在更新、更新完成和更新失败都在这里播报。无障碍名称写全：“正在更新… · 当前显示：… / Updating… · Showing: …”和“已更新 · … / Updated · …”。
@@ -582,7 +582,7 @@ Context tabs (lenses) render as a content-width segmented capsule, without a
 full-width bar, bottom border or fixed 48px height. There is exactly one h1
 per page, mounted in one of two ways:
 
-- **Embedded (Dashboard: Overview and Monitoring; MCP Manager: MCP Manager
+- **Embedded (Dashboard: Summary and Monitoring; MCP Manager: MCP Manager
   and Configuration converter).** The shell owns the lens
   state and a small `page_header::LensBar` view; it hands that view to the
   page once, and the page renders it inside its own heading row, so the title

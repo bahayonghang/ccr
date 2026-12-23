@@ -992,13 +992,8 @@ impl Shell {
                 ),
             ],
             Destination::Dashboard => vec![
-                ("tool-overview", Lens::Primary, "Overview", "运行概览"),
-                (
-                    "tool-monitoring",
-                    Lens::Monitoring,
-                    "Monitoring",
-                    "全局监控",
-                ),
+                ("tool-overview", Lens::Primary, "Summary", "汇总"),
+                ("tool-monitoring", Lens::Monitoring, "Monitoring", "监控"),
             ],
             Destination::Commands
             | Destination::AgentSessions
