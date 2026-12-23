@@ -191,7 +191,6 @@ pub struct WorkbenchReport {
     pub recorded_cost: RecordedCost,
     /// Requests, tokens and recorded cost of the adjacent, equally long period.
     pub comparison: UsageComparison,
-    pub sessions_indexed: bool,
     pub session_count: Option<i64>,
     pub session_scope: SessionScope,
     /// Sessions of the period in `comparison`, only when the scope is `Window`.
@@ -201,7 +200,8 @@ pub struct WorkbenchReport {
     pub platforms: Vec<WorkbenchPlatform>,
     /// Every day of the range as `MM-DD`, oldest first.
     pub days: Vec<String>,
-    /// All-history activity; `None` only when the usage projection cannot be read.
+    /// All-history usage activity, without session counts; `None` only when the usage
+    /// projection cannot be read.
     pub activity: Option<HomeInsightsSnapshot>,
 }
 
@@ -632,7 +632,7 @@ impl InsightsRequests {
                 read_comparison(dashboard, &filter, clock.as_of),
             ))
         })?;
-        let activity = self.read_activity(paths, &dashboard, clock);
+        let activity = self.read_activity(&dashboard, clock);
         let sessions = self.read_sessions_in(paths, &dashboard, clock, (since, as_of), &comparison);
         let (session_scope, session_count, previous_session_count) = match sessions {
             Err(scope) => (scope, None, None),
@@ -657,10 +657,6 @@ impl InsightsRequests {
             tokens: platforms.iter().map(|platform| platform.tokens).sum(),
             recorded_cost,
             comparison,
-            sessions_indexed: matches!(
-                session_scope,
-                SessionScope::Window | SessionScope::Through(_) | SessionScope::Stale(_)
-            ),
             session_count,
             session_scope,
             previous_session_count,
@@ -674,11 +670,9 @@ impl InsightsRequests {
         })
     }
 
-    /// All-history activity. Without the usage projection there is none; without the
-    /// archive the usage half stays.
+    /// All-history usage activity; `None` when the usage projection cannot be read.
     fn read_activity(
         &self,
-        paths: &InsightsPaths,
         dashboard: &ccr_usage::Dashboard,
         clock: ReportClock,
     ) -> Option<HomeInsightsSnapshot> {
@@ -691,17 +685,12 @@ impl InsightsRequests {
                 clock.date(),
             )
             .ok()?;
-        // assemble 会消费投影；留一份给归档读取失败时的纯用量快照。
-        self.archive_pool(paths)
-            .ok()
-            .and_then(|pool| assemble_home_insights(projected.clone(), &pool, clock.as_of).ok())
-            .or_else(|| {
-                Some(merge_home_insights(
-                    projected,
-                    InsightsSessionCounts::default(),
-                    clock.as_of,
-                ))
-            })
+        // 会话指标由 `read_sessions_in` 按所选范围读取，这里只要用量部分，不查归档。
+        Some(merge_home_insights(
+            projected,
+            InsightsSessionCounts::default(),
+            clock.as_of,
+        ))
     }
 
     /// Session readings for the report dates, or the reason there are none.

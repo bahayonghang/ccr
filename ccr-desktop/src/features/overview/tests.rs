@@ -245,7 +245,6 @@ fn report_fixture(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
         tokens: 900,
         recorded_cost: RecordedCost::Known(1.5),
         comparison: previous_period(PreviousSummary::Recorded(previous_summary())),
-        sessions_indexed: true,
         session_count: Some(4),
         session_scope: SessionScope::Window,
         previous_session_count: Some(4),
@@ -838,17 +837,10 @@ fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut Test
     let stage = Stage::boot(cx);
     let (handle, view) = stage.open(cx, 1280., 800.);
     cx.update_window(handle, |_, window, cx| {
-        let degraded = |scope| {
-            let mut activity = activity_fixture();
-            activity.sessions_indexed = false;
-            activity.last_7_days.sessions = 0;
-            activity.previous_7_days.sessions = 0;
-            WorkbenchReport {
-                sessions_indexed: false,
-                session_count: None,
-                session_scope: scope,
-                ..report_fixture(Some(activity))
-            }
+        let degraded = |scope| WorkbenchReport {
+            session_count: None,
+            session_scope: scope,
+            ..report_fixture(Some(activity_fixture()))
         };
         show(&view, degraded(SessionScope::Unavailable), window, cx);
         assert!(window.find("overview-activity").visible());
@@ -1467,7 +1459,6 @@ async fn overview_ranges_keep_the_shown_totals_and_preserve_exact_metrics(cx: &m
                 tokens: 338926579,
                 recorded_cost: RecordedCost::Unavailable,
                 comparison: previous_period(PreviousSummary::NoRecords),
-                sessions_indexed: true,
                 session_count: Some(3),
                 session_scope: SessionScope::Window,
                 previous_session_count: Some(4),
@@ -1728,7 +1719,6 @@ async fn overview_ranges_keep_the_shown_totals_and_preserve_exact_metrics(cx: &m
                 let mut report = current.clone();
                 report.session_scope = scope;
                 report.session_count = None;
-                report.sessions_indexed = false;
                 this.show_report(Arc::new(report));
                 cx.notify();
             });

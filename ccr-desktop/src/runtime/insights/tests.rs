@@ -359,7 +359,6 @@ async fn workbench_reads_seeded_usage_and_does_not_invent_sessions(
     assert_eq!(report.requests, 2);
     assert_eq!(report.tokens, 100);
     assert_eq!(report.recorded_cost, RecordedCost::Known(0.123456789));
-    assert!(!report.sessions_indexed);
     assert_eq!(report.session_count, None);
     assert_eq!(report.session_scope, SessionScope::Unindexed);
     // 没有归档时用量部分照常：活动快照仍在，只是会话未知。
@@ -413,7 +412,6 @@ async fn unreadable_archive_keeps_activity_and_only_sessions_degrade(
     let report = requests.read_workbench(7).unwrap();
     assert_eq!(report.session_scope, SessionScope::Unreadable);
     assert_eq!(report.session_count, None);
-    assert!(!report.sessions_indexed);
     let activity = report.activity.expect("activity survives the archive");
     assert!(!activity.sessions_indexed);
     assert_eq!(activity.totals.sessions, 0);
@@ -684,9 +682,8 @@ async fn failed_usage_projection_yields_no_activity(cx: &mut gpui_kit::TestAppCo
         .execute_batch("DROP TABLE usage_bucket_30m")
         .unwrap();
     let requests = InsightsRequests::new(&services(&owner, root.path()));
-    let paths = requests.paths.clone().unwrap();
     assert_eq!(
-        requests.read_activity(&paths, &dashboard, requests.report_clock()),
+        requests.read_activity(&dashboard, requests.report_clock()),
         None
     );
     owner.shutdown();
@@ -746,7 +743,7 @@ async fn workbench_folds_stored_source_aliases_into_one_daily_series(
     assert_eq!(report.requests, 17);
     assert_eq!(report.tokens, 170);
     assert_eq!(report.recorded_cost, RecordedCost::Known(1.0));
-    assert!(!report.sessions_indexed);
+    assert_eq!(report.session_scope, SessionScope::Unindexed);
     for raw in ["antigravity_ide", "antigravity_app", "omp"] {
         assert!(
             report.platforms.iter().all(|platform| platform.id != raw),

@@ -865,7 +865,6 @@ mod tests {
             assert!(
                 matches!(report.recorded_cost, ccr_usage::RecordedCost::Known(cost) if cost > 0.0)
             );
-            assert!(report.sessions_indexed);
             assert!(report.session_count.is_some_and(|count| count > 0));
             assert_eq!(report.session_scope, SessionScope::Window);
             if days == 7 {
@@ -908,8 +907,6 @@ mod tests {
                 assert!(activity.models.len() >= 8);
                 assert!(activity.projects.len() >= 8);
                 assert!(activity.agents.len() >= 5);
-                assert!(activity.last_7_days.sessions > 0);
-                assert!(activity.previous_7_days.sessions > 0);
             }
         }
 
