@@ -444,22 +444,8 @@ pub(super) fn format_average(value: f64) -> String {
     }
 }
 
-/// 有工作台的平台，按侧栏顺序。只要有记录就单独成行。
-const WORKBENCH_PLATFORMS: [Platform; 5] = [
-    Platform::Claude,
-    Platform::Codex,
-    Platform::Grok,
-    Platform::Gemini,
-    Platform::OpenCode,
-];
 /// 平台行上限；合计行与“没有记录”说明不占名额。
 const PLATFORM_ROW_LIMIT: usize = 6;
-
-fn workbench_platform(source: &str) -> Option<Platform> {
-    WORKBENCH_PLATFORMS
-        .into_iter()
-        .find(|platform| workbench::source(*platform).is_some_and(|kind| kind.as_str() == source))
-}
 
 /// Requests and share of one comparison row, plus its full accessible name.
 pub(super) struct PlatformReadingModel {
@@ -527,14 +513,14 @@ fn build_platforms(report: &WorkbenchReport, language: Language) -> PlatformList
     recorded.sort_by_key(|platform| std::cmp::Reverse(platform.requests));
     let total = recorded.iter().map(|platform| platform.requests).sum();
 
-    // 工作台平台先占名额，其他来源按请求数补满；两组都保持原有的请求数顺序。
+    // 有工作台的平台只要有记录就单独成行：先占名额，其他来源按请求数补满；两组都保持原有的请求数顺序。
     let reserved = recorded
         .iter()
-        .filter(|platform| workbench_platform(&platform.id).is_some())
+        .filter(|platform| workbench::from_source(&platform.id).is_some())
         .count();
     let mut free = PLATFORM_ROW_LIMIT.saturating_sub(reserved);
     let (listed, rest): (Vec<_>, Vec<_>) = recorded.into_iter().partition(|platform| {
-        if workbench_platform(&platform.id).is_some() {
+        if workbench::from_source(&platform.id).is_some() {
             return true;
         }
         let fits = free > 0;
@@ -558,12 +544,12 @@ fn build_platforms(report: &WorkbenchReport, language: Language) -> PlatformList
         }
         .into()
     });
-    let missing: Vec<_> = WORKBENCH_PLATFORMS
+    let missing: Vec<_> = workbench::PLATFORMS
         .into_iter()
         .filter(|platform| {
             !listed
                 .iter()
-                .any(|row| workbench_platform(&row.id) == Some(*platform))
+                .any(|row| workbench::from_source(&row.id) == Some(*platform))
         })
         .map(workbench::name)
         .collect();
@@ -599,7 +585,7 @@ fn build_platform_row(
         source: platform.id.clone().into(),
         daily: Arc::from(platform.requests_by_day.as_slice()),
         reading: PlatformReadingModel::new(&title, platform.requests, total, language),
-        destination: workbench_platform(&platform.id),
+        destination: workbench::from_source(&platform.id),
         title: title.into(),
     }
 }

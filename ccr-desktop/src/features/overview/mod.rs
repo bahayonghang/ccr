@@ -12,8 +12,9 @@ mod platforms;
 mod plot;
 
 use crate::{
-    features::data_status::{
-        SessionArchiveCopy, UsageReloaded, UsageStatusAction, UsageStatusCopy,
+    features::{
+        data_status::{SessionArchiveCopy, UsageReloaded, UsageStatusAction, UsageStatusCopy},
+        workbench,
     },
     locales::Language,
     runtime::insights::{
@@ -770,7 +771,7 @@ fn remote_platform(row: &crate::runtime::insights::remote::PlatformSummary, cx: 
         .test_support()
         .child(format!(
             "{} · CLI: {} · {}: {} · {}: {}",
-            crate::features::workbench::name(row.platform),
+            workbench::name(row.platform),
             if row.cli {
                 crate::locales::text(cx, "available", "已安装")
             } else {
@@ -986,13 +987,12 @@ pub(super) fn compact_count(value: i64) -> String {
     value.to_string()
 }
 
+/// 有工作台的平台沿用工作台的名称，这里只补没有工作台的来源。
 fn platform_title(id: &str) -> String {
+    if let Some(platform) = workbench::from_source(id) {
+        return workbench::name(platform).into();
+    }
     match id {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "antigravity" => "Antigravity",
-        "opencode" => "OpenCode",
-        "grok" => "Grok",
         "kimi_code" => "Kimi",
         "pi" => "Pi",
         "zcode" => "Zcode",

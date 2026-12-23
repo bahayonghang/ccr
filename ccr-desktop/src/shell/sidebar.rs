@@ -999,4 +999,16 @@ mod tests {
         .unwrap_or_else(|e| panic!("sidebar headings typography test: {e}"));
         owner.shutdown();
     }
+
+    #[test]
+    fn platforms_follow_the_shared_workbench_order_and_names() {
+        let listed: Vec<_> = ROUTE_GROUPS
+            .iter()
+            .flat_map(|group| group.items)
+            .filter_map(|(_, destination, name, _)| Some((destination.platform()?, *name)))
+            .collect();
+        let expected = crate::features::workbench::PLATFORMS
+            .map(|platform| (platform, crate::features::workbench::name(platform)));
+        assert_eq!(listed, expected);
+    }
 }
