@@ -314,7 +314,7 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 - **周期对比**：记录费用、请求、Token 和会话在各自说明位与紧邻的等长上一周期对比，写“较前 N 天 / vs previous N days”加中性墨色的上下箭头和百分比，不用红绿表示好坏；相等写“持平 0% / Unchanged 0%”，舍入为 0 的变化写“<0.1%”。无法比较时只写原因，不写百分比：上一周期无记录、上一周期读取失败、上期基数为零、估算覆盖不完整（仅费用）。周期与算法来自 `ccr_app::usage::read::read_comparison` 和 `PeriodChange`，文案来自 `features/usage_copy.rs`，用量页与概览共用，不另写一套。tooltip 与无障碍标签附上期读数。会话只有在归档覆盖到截止日时才显示对比，日期与用量的上一周期相同。
 - **请求分布**：Hourly（24 柱）/ Weekday（7 柱，周一在前）胶囊，高度 160px，中性柱加 primary 峰值柱，说明写“Peak 14:00 · N requests · All history”。全为 0 时画虚线基线加文字。
 - **排行**：Models / Projects / Agents 胶囊，取请求数大于 0 的前 8 行。名称单行省略并带 tooltip；Projects 显示路径末段，Agents 用平台显示名。行高 28px，比例条中性底、primary 填充，以当前榜首为满格；数字 tnum 右对齐。无行时写“No records”。
-- **无障碍**：每张面板是以自己标题命名的 `Role::Group`，标题文字不再单独播报；指标带没有可见标题，名为“指标 / Key figures”。逐日图的绘图区读作一张图（`Role::Image`），名称写范围与图中合计，逐日数值由精确数值表读出；图例是列表。只有名称、没有角色的节点不会进入无障碍树，新增节点两者都要写。
+- **无障碍**：每张面板是以自己标题命名的 `Role::Group`，标题文字不再单独播报；指标带没有可见标题，名为“指标 / Key figures”。逐日图的绘图区读作一张图（`Role::Image`），名称写范围与图中合计，逐日数值由精确数值表读出；图例是列表。只有名称、没有角色的节点不会进入无障碍树，新增节点两者都要写。Windows 给纯文字节点（`Role::Label`）取名时只读 value，单设 `aria_label` 时读屏器拿到空名称；纯文字一律用 `shell/semantics.rs` 的 `named_text`，它同时写入两处。
 - **口径**：四个指标、周期对比与逐日图跟随页面范围胶囊；活动面板标 53 周；分布与排行标 All history。不同口径的读数必须写明，不能放在同一口径标题下。全平台聚合数据不用平台身份色。
 
 主列表与详情默认 3:2，列表至少 360px，详情至少 320px；空间不足时详情转为内容区内单页 drill-in，带明确返回操作，不把普通溢出塞进 modal。列表行单行 36px / 两行 56–60px，表头 32px，表格独立滚动；不要让整个窗口横向滚动。分页与 virtualization 必须保留键盘选择和 stable ID。
@@ -799,17 +799,25 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 ## Known Gaps and Native QA
 
-2026-12-23，大字号下的指标读数（[工单 #421](https://github.com/bahayonghang/ccr/issues/421) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试覆盖窗口宽 960、1040、1280、1865、2048，界面字号 12–20，中英文的全部状态词和长数字：读数不超出格子，四格字号相同。无头环境没有真实字体，拉丁字符宽度取自 Segoe UI Semibold，中文按每字 1em 计算。**未验证**：原生窗口截图；界面字体改为其他字体时的实际宽度。
+2026-12-23，运行概览与侧栏重构的原生验收（[工单 #421](https://github.com/bahayonghang/ccr/issues/421) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。环境：Windows 11 build 26300、系统深色、透明效果开启、高对比度关闭；同一个 Release 构建（SHA-256 `2607f5de…`）；合成数据与隔离目录，截图仅存本机。
+- **已实测**：960×640、1280×800、2048×1080 × 深浅主题 × 中英文共 12 张截图，2048×1080 一屏放下全部面板，五个平台图标都正常显示；960×800、1280×640；150% 缩放显示器，以及窗口在 125% 与 150% 显示器之间往返；只有一天有记录、9 个来源、五个平台都有记录、会话归档过期、同步未正常结束五种数据；Mica、Mica Alt、OLED 纯黑、应用内关闭透明效果、Acrylic 配明暗两种背景。壁纸为彩色时，浅色 Mica 侧栏为 `#F9F0F2` 一类的淡色，文字可读。
+- **键盘与无障碍树**：真实按键走完概览、侧栏、设置和执行环境，Tab 31 步回到起点；F6 与 Shift+F6 双向循环；精确数值表可逐行进入；同步入口可到达并打开；执行环境菜单向上展开，方向键、Home、End 有效，Esc 后焦点回到状态块。窗口切走再切回后焦点保留、不显示焦点环。UI Automation 树中的文字、标题、列表和控件都有名称，选中、展开与焦点状态正确。
+- **滚动**：按 #260 的测量规程，7D 与 90D × 精确数值表收起与展开各测两轮，窗口 p95 最高 5.28 ms，单帧最大 6.20 ms，[记录](../.trellis/research/gpui-overview-scroll-260-baseline.md)。
+- **发现并修正**：Acrylic 下概览面板在背景明暗相反时不可读，改为实色；纯文字、标题和排行列表在系统无障碍树中没有名称。
+- **已知限制**：窗口首次激活时，UI Automation 客户端读不到键盘焦点，切走再切回后正常；焦点本身和焦点环不受影响。原因推断在上游无障碍适配库，本次没有改动它。
+- **未验证**：100% 与 200% 缩放、系统高对比度、系统层面关闭透明效果（都需要更改系统设置）；live region 属性与系统读屏器的实际播报；macOS 与 Linux。
 
-2026-12-23，运行概览三档布局（[工单 #416](https://github.com/bahayonghang/ccr/issues/416) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试在 960×640、1280×800、2048×1080、2560×1440 四种窗口读取真实窗口的面板边界，确认：三档排列与列宽；0、1、6、9 个来源且字号 14/20px 时，图表与平台对比下边误差不超过 1px；2048×1080 扣除标题栏后不滚动，项目页签带归属说明时也一样；跨档拖动后滚动、焦点和展开状态不变。无头环境没有真实字体，每字固定 0.6em；396px 面板的列宽按 Segoe UI 的实际字宽核对。**未验证**：原生窗口截图与真实字体下的换行。
+2026-12-23，大字号下的指标读数（[工单 #421](https://github.com/bahayonghang/ccr/issues/421) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试覆盖窗口宽 960、1040、1280、1865、2048，界面字号 12–20，中英文的全部状态词和长数字：读数不超出格子，四格字号相同。无头环境没有真实字体，拉丁字符宽度取自 Segoe UI Semibold，中文按每字 1em 计算。**未验证**：大字号的原生窗口截图；界面字体改为其他字体时的实际宽度。
 
-2026-12-23，执行环境移到侧栏底部，删除状态栏（[工单 #418](https://github.com/bahayonghang/ccr/issues/418) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试覆盖：用量数据提示的出现条件、与页头文案一致、重读时机，以及提示不变时侧栏不重绘；切到 SSH 再返回；F6 / Shift+F6 从六个起点的双向循环；960×640 与 1280×800、界面字号 14 与 20 下状态块、设置和目的地互不遮挡，菜单不超出窗口；六个材质样本上的文字与圆点对比度。1280×800 默认字号下显示提示时，全部目的地仍无需滚动。**未验证**：原生窗口截图；系统读屏器对连接状态变化的实际播报。
+2026-12-23，运行概览三档布局（[工单 #416](https://github.com/bahayonghang/ccr/issues/416) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试在 960×640、1280×800、2048×1080、2560×1440 四种窗口读取真实窗口的面板边界，确认：三档排列与列宽；0、1、6、9 个来源且字号 14/20px 时，图表与平台对比下边误差不超过 1px；2048×1080 扣除标题栏后不滚动，项目页签带归属说明时也一样；跨档拖动后滚动、焦点和展开状态不变。无头环境没有真实字体，每字固定 0.6em；396px 面板的列宽按 Segoe UI 的实际字宽核对。三种窗口尺寸的原生截图见本节首条，真实字体下换行正常。
 
-2026-12-23，切换范围不清空页面，焦点环与胶囊命名（[工单 #419](https://github.com/bahayonghang/ccr/issues/419) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试覆盖：更新中、失败和成功后的内容、范围胶囊与四处滚动位置；连续切换与迟到响应；本机与 SSH 双向切换；精确数值行的焦点去向；真实外壳中首次打开、Tab、方向键、F6、鼠标点击和窗口重新激活时已绘制的焦点环。**未验证**：原生窗口截图；系统读屏器对 live region 的实际播报；Alt+Tab 切回窗口的真实输入顺序。
+2026-12-23，执行环境移到侧栏底部，删除状态栏（[工单 #418](https://github.com/bahayonghang/ccr/issues/418) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试覆盖：用量数据提示的出现条件、与页头文案一致、重读时机，以及提示不变时侧栏不重绘；切到 SSH 再返回；F6 / Shift+F6 从六个起点的双向循环；960×640 与 1280×800、界面字号 14 与 20 下状态块、设置和目的地互不遮挡，菜单不超出窗口；六个材质样本上的文字与圆点对比度。1280×800 默认字号下显示提示时，全部目的地仍无需滚动。原生截图见本节首条。**未验证**：系统读屏器对连接状态变化的实际播报。
 
-2026-12-23，逐日请求图与平台色（[工单 #412](https://github.com/bahayonghang/ccr/issues/412) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：7D/30D/90D 下柱宽不超过 48px，柱子、刻度与日期互不重叠；同日相差近千倍的两个来源都可见，且柱子不超过刻度上限；改变图表和平台行尺寸后，柱子、刻度、悬停和趋势一致。色差与对比度由 `src/theme/platform_palette_tests.rs` 检查。**未验证**：原生窗口截图。
+2026-12-23，切换范围不清空页面，焦点环与胶囊命名（[工单 #419](https://github.com/bahayonghang/ccr/issues/419) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试覆盖：更新中、失败和成功后的内容、范围胶囊与四处滚动位置；连续切换与迟到响应；本机与 SSH 双向切换；精确数值行的焦点去向；真实外壳中首次打开、Tab、方向键、F6、鼠标点击和窗口重新激活时已绘制的焦点环。原生截图见本节首条。**未验证**：系统读屏器对 live region 的实际播报。
 
-2026-12-23，运行概览面板改用设置页卡片，侧栏去掉面层（[工单 #409](https://github.com/bahayonghang/ccr/issues/409) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：侧栏在 Mica 与 Mica Alt 下没有任何底色，在 Acrylic 与 Vibrancy 下恰好一层 `sheet`，在高对比度与 OLED 下只有 `window-bg`；内容区只有一层 `sheet`；概览面板是唯一新增的半透明层，绘图区、表格和列表不透明；六个材质样本上的对比度达标。同日在 Windows 11、125% 缩放下采集了 Mica Alt 与 Acrylic × 深浅主题的原生截图（合成数据，仅存本机），发现 Acrylic 侧栏在背景明暗相反时不可读，随后把 Acrylic 侧栏退回面层。**未验证**：退回面层后的 Acrylic 原生截图；有彩色壁纸时的真实观感，因为当时系统的 Mica / Mica Alt 只给出中性灰（浅 `#F3F3F3` / `#E8E8E8`，深 `#202020` / `#202020`）；macOS Vibrancy 实机。
+2026-12-23，逐日请求图与平台色（[工单 #412](https://github.com/bahayonghang/ccr/issues/412) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：7D/30D/90D 下柱宽不超过 48px，柱子、刻度与日期互不重叠；同日相差近千倍的两个来源都可见，且柱子不超过刻度上限；改变图表和平台行尺寸后，柱子、刻度、悬停和趋势一致。色差与对比度由 `src/theme/platform_palette_tests.rs` 检查。原生截图见本节首条。
+
+2026-12-23，运行概览面板改用设置页卡片，侧栏去掉面层（[工单 #409](https://github.com/bahayonghang/ccr/issues/409) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：侧栏在 Mica 与 Mica Alt 下没有任何底色，在 Acrylic 与 Vibrancy 下恰好一层 `sheet`，在高对比度与 OLED 下只有 `window-bg`；内容区只有一层 `sheet`；概览面板是唯一新增的半透明层，绘图区、表格和列表不透明；六个材质样本上的对比度达标。同日在 Windows 11、125% 缩放下采集了 Mica Alt 与 Acrylic × 深浅主题的原生截图（合成数据，仅存本机），发现 Acrylic 侧栏在背景明暗相反时不可读，随后把 Acrylic 侧栏退回面层。退回面层后的 Acrylic 截图和彩色壁纸下的观感见本节首条。**未验证**：macOS Vibrancy 实机。
 
 2026-12-08，设置页双栏重构、Fluent 导航统一与跨平台原生材质体系（[父规格 #350](https://github.com/bahayonghang/ccr/issues/350) · `#351–#357`）已完成全量工程门禁（`just gpui-ci`、`just desktop-test-ui`、`tests/style_guard.rs` 新增设置/侧栏 `400/600` 字重与主题外色值字面量守卫、`tests/icon_assets.rs` 与 `6×6` 对比度单测全绿）及 Windows 11 Build 26300（120 DPI、release SHA-256 `639e77f3…`）原生验证：
 - **已实测通过**：轨 A 非激活 `1280×800` / `960×640` × 浅/深/OLED 截图及全部 4 个设置分页 UIA 无障碍树快照（外观 56 / 工作台偏好 34 / 执行环境 34 / 诊断 36 节点）；沙箱 `PrintWindow(PW_RENDERFULLCONTENT=2)` 覆盖浅/深 × Mica / Mica Alt / Acrylic / Solid（即时与 ClearType）+ OLED 覆写 + Terracotta 强调色 + 诊断页读数 + 实时搜索跳转高亮；`DwmGetWindowAttribute`（attr 20/38/33）核验全部明暗、背板与实时进程内 `Acrylic → Mica → Acrylic → Solid ClearType` 切换（首轮由独立视觉子代理捕获 `gpui-pre-windows` 离开 Acrylic 未关闭 `ACCENT_ENABLE_ACRYLICBLURBEHIND` 导致的黑底回归，已在 `src/material.rs` 无 fork 修正并复拍 14/14 PASS，离开 Acrylic 后 `attr33` 恢复 `0 = DWMWCP_DEFAULT`）；ETW `Microsoft-Windows-DXGI` Event 42 实测 60s 空闲仅呈现 `1` 帧（对照主动切页 `6` 帧），满足 `<= 1` 帧预算。[原生验收记录](../.trellis/research/gpui-settings-350/native.md)
