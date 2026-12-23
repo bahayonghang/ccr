@@ -2,10 +2,12 @@
 //!
 //! This module builds a throwaway `llmusage.db` whose schema covers every
 //! table required by the projection queries in this crate: `usage_bucket_30m`,
-//! `usage_event`, `usage_event_raw`, `run_log`, `source_file`,
+//! `usage_event`, `usage_event_raw`, `run_log`, `worker_lock`, `source_file`,
 //! `source_sync_status` and `meta`. Column sets follow the real SQL in
 //! `src/db.rs` and the capability gates in `src/capabilities.rs` (schema
-//! version 19, including the current upstream range indexes).
+//! version 19, including the current upstream range indexes). `run_log` and
+//! `worker_lock` are copied from upstream `src/store/migrations.rs` and
+//! `src/store/lock.rs` (bahayonghang/llmuasage, main@adf657d).
 //!
 //! Consumers: this crate's own tests and `ccr-ui/src-tauri` service tests via
 //! the `test-fixtures` feature. Helpers panic on failure by design (test-only
@@ -89,10 +91,25 @@ pub fn create_projection_db(root: &Path) -> AppPaths {
             event_key TEXT PRIMARY KEY,
             raw_json TEXT NOT NULL
         );
-        CREATE TABLE run_log(
+        CREATE TABLE run_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             command TEXT NOT NULL,
             status TEXT NOT NULL,
-            finished_at TEXT NOT NULL
+            summary TEXT,
+            error TEXT,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            duration_ms INTEGER
+        );
+        CREATE TABLE worker_lock (
+            lock_name TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            lease_expires_at TEXT NOT NULL,
+            holder_pid INTEGER,
+            holder_kind TEXT,
+            acquired_at TEXT,
+            updated_at TEXT NOT NULL,
+            generation INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE source_file(source TEXT NOT NULL, state TEXT NOT NULL);
         CREATE TABLE source_sync_status(
@@ -305,11 +322,7 @@ pub fn seed_run_log(conn: &Connection, source: &str, kind: &str, completed_at: &
         "history" => "history_completed_at",
         other => panic!("unsupported sync kind '{other}', expected 'recent' or 'history'"),
     };
-    conn.execute(
-        "INSERT INTO run_log(command, status, finished_at) VALUES ('sync', 'success', ?1)",
-        params![completed_at],
-    )
-    .expect("run_log row should insert");
+    seed_run(conn, "sync", "success", completed_at, Some(completed_at));
     conn.execute(
         "INSERT OR IGNORE INTO source_sync_status(source) VALUES (?1)",
         params![source],
@@ -321,6 +334,62 @@ pub fn seed_run_log(conn: &Connection, source: &str, kind: &str, completed_at: &
         params![source, completed_at],
     )
     .expect("source_sync_status column should update");
+}
+
+/// Appends one `run_log` row. Upstream writes `running` rows without a finish
+/// time and later sets `success`, `failed` or `aborted`. Both times are
+/// second-precision UTC (`now_utc`), e.g. `2026-07-01T10:00:00Z`.
+pub fn seed_run(
+    conn: &Connection,
+    command: &str,
+    status: &str,
+    started_at: &str,
+    finished_at: Option<&str>,
+) {
+    conn.execute(
+        "INSERT INTO run_log(command, status, started_at, finished_at) VALUES (?1, ?2, ?3, ?4)",
+        params![command, status, started_at, finished_at],
+    )
+    .expect("run_log row should insert");
+}
+
+/// Puts the single upstream worker lock in place. Upstream writes these times
+/// with sub-second precision (`Utc::now().to_rfc3339()`).
+pub fn seed_worker_lock(conn: &Connection, acquired_at: &str, lease_expires_at: &str) {
+    conn.execute(
+        "INSERT OR REPLACE INTO worker_lock(
+             lock_name, owner_id, lease_expires_at, holder_pid, holder_kind,
+             acquired_at, updated_at, generation
+         ) VALUES ('sync-worker', 'fixture-owner', ?2, 1, 'cli', ?1, ?1, 1)",
+        params![acquired_at, lease_expires_at],
+    )
+    .expect("worker_lock row should insert");
+}
+
+/// Damages only the `run_log` content, so sync records can no longer be read
+/// while the schema and every other table stay intact.
+pub fn corrupt_run_log(paths: &AppPaths) {
+    let conn = Connection::open(&paths.db_path).expect("fixture db should reopen");
+    let (page, size): (usize, usize) = conn
+        .query_row(
+            "SELECT rootpage, (SELECT page_size FROM pragma_page_size)
+             FROM sqlite_master WHERE name = 'run_log'",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, u32>(0)? as usize,
+                    row.get::<_, u32>(1)? as usize,
+                ))
+            },
+        )
+        .expect("run_log root page");
+    // 合入 WAL，保证随后改写的就是读取方看到的页。
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    drop(conn);
+    let mut bytes = std::fs::read(&paths.db_path).expect("fixture db bytes");
+    let start = (page - 1) * size;
+    bytes[start..start + size].fill(0xff);
+    std::fs::write(&paths.db_path, bytes).expect("fixture db bytes should rewrite");
 }
 
 /// Inserts one `source_file` row (diagnostics aggregates per-source file
@@ -350,11 +419,7 @@ mod tests {
             ("sync --rebuild", "success", "2026-07-02T10:00:00Z"),
             ("sync --rebuild", "failed", "2026-07-03T10:00:00Z"),
         ] {
-            conn.execute(
-                "INSERT INTO run_log(command,status,finished_at) VALUES (?1,?2,?3)",
-                params![command, status, at],
-            )
-            .expect("insert");
+            seed_run(&conn, command, status, at, Some(at));
         }
         drop(conn);
         let dashboard = Dashboard::open(paths).expect("dashboard");
