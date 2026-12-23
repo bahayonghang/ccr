@@ -67,6 +67,16 @@
   // overview / trends_daily / model_breakdown / provider_breakdown /
   // project_breakdown / source_breakdown / heatmap / logs / diagnostics /
   // home_overview / source_daily_series / insights, all gated through ensure_feature_for_filter.
+  //
+  // Not feature-gated: `usage_sync_status` degrades by table and column instead (see Contracts),
+  // and `report_range_utc` only converts dates and reads no table.
+  pub fn usage_sync_status(&self, now: DateTime<Utc>) -> Result<UsageSyncStatus, UsageError>;
+  pub fn report_range_utc(
+      &self,
+      timezone: ReportTimezone,
+      since: NaiveDate,
+      until: NaiveDate,
+  ) -> Result<(DateTime<Utc>, DateTime<Utc>), UsageError>;
   pub fn provider_breakdown(
       &self,
       filter: &QueryFilter,
@@ -115,6 +125,8 @@
 - `Dashboard::open` opens one `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI` connection, registers the DST-aware SQLite function, reads schema/required columns once into an immutable capability snapshot, and reuses both for every section. Section feature gates must not reopen the database.
 - Date API bounds are inclusive local calendar dates. Query SQL converts them to typed RFC 3339 UTC half-open bounds (`timestamp >= ? AND timestamp < ?`), preserving `hour_start` and `event_at` index use. Local grouping uses the machine IANA zone with historical DST rules; an unavailable or unknown IANA zone is an explicit `UsageError::Query`, never a current-offset fallback.
 - `overview` performs one bucket conditional aggregate and one run-log conditional aggregate. `home_overview` and `source_daily_series` share one date/source bucket aggregate. `home_overview.series` keeps its four fixed platform fields because Tauri and the generated TypeScript types use them; `source_daily_series` returns every source with records, folds stored aliases through `SourceKind::parse_id`, and its days add up to the source total. The GPUI Overview reads only `source_daily_series`. Project breakdown uses bucket `project_hash`/`project_label`/`project_ref`; `project_path` exists only on `usage_event` and must not be probed on buckets.
+- `Dashboard::usage_sync_status` reads `run_log` and `worker_lock` in one read snapshot and never goes through `ensure_feature_for_filter`. Older databases degrade by table and column: without `run_log(command, status, finished_at)` both fields are `None`; without `run_log.id`, or for a running record without `run_log.started_at` or `worker_lock(lock_name, acquired_at, lease_expires_at)`, only `latest` is `None`. A failed read is an error, never "no import recorded".
+- `Dashboard::report_range_utc` turns the closed report dates `[since, until]` into half-open UTC bounds in the report time zone, so other local stores can be counted over the same days.
 - `Dashboard::provider_breakdown` groups `usage_bucket_30m` by `provider_label`, returns token splits and both cache-aware/cache-free costs, and maps empty provider labels to `provider = null`.
 - `AppPaths::discover()` honors `LLMUSAGE_HOME`, otherwise uses `<home>/.llmusage`; Tauri may use `AppPaths::from_root(existing_root)` to preserve its existing path contract.
 - A provider filter must apply to overview, daily trends, model breakdown, source breakdown, project breakdown, heatmap, and logs through the shared `QueryFilter`.
