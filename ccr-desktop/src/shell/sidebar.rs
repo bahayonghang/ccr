@@ -316,7 +316,7 @@ fn brand_version(cx: &gpui_kit::App) -> impl IntoElement {
 }
 
 // 平台图标默认中性，hover / 选中时显示平台身份色；非平台图标选中时为主色。
-fn nav_icon_colors(
+pub(super) fn nav_icon_colors(
     destination: Destination,
     selected: bool,
     cx: &gpui_kit::App,
