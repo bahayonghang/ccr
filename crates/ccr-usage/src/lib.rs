@@ -35,8 +35,8 @@ pub use paths::{AppPaths, discover_llmusage_paths};
 pub use queries::{
     DailyTrendDto, HeatmapPoint, HomeOverviewPayload, HomeOverviewPlatformStats,
     HomeOverviewSeriesItem, HomeOverviewSummary, ModelBreakdown, OverviewPayload, ProjectBreakdown,
-    ProviderBreakdownDto, RecordedCost, SourceBreakdownDto, TaggedProviderBreakdown, TokenSummary,
-    UsagePeriodSummary, UsageRecordDto, generated_at,
+    ProviderBreakdownDto, RecordedCost, SourceBreakdownDto, SourceDailySeries, SourceDay,
+    TaggedProviderBreakdown, TokenSummary, UsagePeriodSummary, UsageRecordDto, generated_at,
 };
 pub use source::{SourceKind, canonical_source_id, parse_source_filter, platform_scope_label};
 pub use sync_status::{SyncRunState, UsageSyncStatus};

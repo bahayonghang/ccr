@@ -1195,6 +1195,11 @@ impl Render for Shell {
                         OverviewLink::Install => {
                             this.go(Destination::Usage, Lens::Install, window, cx);
                         }
+                        OverviewLink::Platform(platform) => {
+                            if let Some(destination) = Destination::for_platform(platform) {
+                                this.go(destination, Lens::Primary, window, cx);
+                            }
+                        }
                     }
                 });
             });

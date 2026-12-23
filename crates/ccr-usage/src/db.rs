@@ -14,7 +14,8 @@ use crate::{
         DailyTrendDto, HeatmapPoint, HomeOverviewPayload, HomeOverviewPlatformStats,
         HomeOverviewSeriesItem, HomeOverviewSummary, ModelBreakdown, OverviewPayload,
         ProjectBreakdown, ProviderBreakdownDto, RecordedCost, SourceBreakdownDto,
-        TaggedProviderBreakdown, TokenSummary, UsagePeriodSummary, UsageRecordDto,
+        SourceDailySeries, SourceDay, TaggedProviderBreakdown, TokenSummary, UsagePeriodSummary,
+        UsageRecordDto,
     },
     source::{SourceKind, merged_antigravity_sql, parse_source_filter},
     sync_status::{USAGE_IMPORT_COMMANDS, UsageSyncStatus},
@@ -1109,45 +1110,18 @@ impl Dashboard {
             String,
             std::collections::BTreeMap<String, HomeOverviewPlatformStats>,
         >::new();
-
-        let zone = self.zone(filter.timezone);
-        let sql_filter = filter.bucket_filter(None, &zone, self.schema_version())?;
-        let local_date = zone.local_date_expr("hour_start");
-        let source = merged_antigravity_sql("source");
-        let sql = format!(
-            r#"
-            SELECT
-                {local_date},
-                {source} AS canonical_source,
-                COALESCE(SUM(event_count), 0),
-                COALESCE(SUM(total_tokens), 0)
-            FROM usage_bucket_30m
-            {}
-            GROUP BY 1, canonical_source
-            ORDER BY 1 ASC, 2 ASC
-        "#,
-            sql_filter.where_sql()
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(sql_filter.param_refs()), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })?;
-        for row in rows {
-            let (date, source, requests, tokens) = row?;
-            let stats = HomeOverviewPlatformStats {
-                sessions: 0,
-                requests,
-                tokens,
-            };
+        for (source, day) in self.source_days(filter)? {
             let total = by_platform.entry(source.clone()).or_default();
-            total.requests += requests;
-            total.tokens += tokens;
-            by_day.entry(date).or_default().insert(source, stats);
+            total.requests += day.requests;
+            total.tokens += day.tokens;
+            by_day.entry(day.date).or_default().insert(
+                source,
+                HomeOverviewPlatformStats {
+                    sessions: 0,
+                    requests: day.requests,
+                    tokens: day.tokens,
+                },
+            );
         }
         let series = by_day
             .into_iter()
@@ -1176,6 +1150,80 @@ impl Dashboard {
             by_platform,
             series,
         })
+    }
+
+    /// Daily series of every source with records, most requests first (ties by id).
+    ///
+    /// Stored aliases are folded into their canonical source, so a source appears
+    /// once and its days add up to its total.
+    pub fn source_daily_series(
+        &self,
+        filter: &QueryFilter,
+    ) -> Result<Vec<SourceDailySeries>, UsageError> {
+        self.ensure_feature_for_filter(FeatureKey::HomeOverview, filter)?;
+        let mut by_source = std::collections::BTreeMap::<
+            String,
+            std::collections::BTreeMap<String, SourceDay>,
+        >::new();
+        for (source, day) in self.source_days(filter)? {
+            let entry = by_source
+                .entry(canonical_source_key(&source))
+                .or_default()
+                .entry(day.date.clone())
+                .or_insert_with(|| SourceDay {
+                    date: day.date.clone(),
+                    ..SourceDay::default()
+                });
+            entry.requests += day.requests;
+            entry.tokens += day.tokens;
+        }
+        let mut series = by_source
+            .into_iter()
+            .map(|(source, days)| SourceDailySeries {
+                source,
+                requests: days.values().map(|day| day.requests).sum(),
+                tokens: days.values().map(|day| day.tokens).sum(),
+                days: days.into_values().collect(),
+            })
+            .filter(|source| source.requests > 0 || source.tokens > 0)
+            .collect::<Vec<_>>();
+        // 稳定排序：请求数相同时保留 id 顺序。
+        series.sort_by_key(|source| std::cmp::Reverse(source.requests));
+        Ok(series)
+    }
+
+    /// 按 (本地日, 归并后的来源) 分组的读数，日期升序；首页投影与来源序列共用。
+    fn source_days(&self, filter: &QueryFilter) -> Result<Vec<(String, SourceDay)>, UsageError> {
+        let zone = self.zone(filter.timezone);
+        let sql_filter = filter.bucket_filter(None, &zone, self.schema_version())?;
+        let local_date = zone.local_date_expr("hour_start");
+        let source = merged_antigravity_sql("source");
+        let sql = format!(
+            r#"
+            SELECT
+                {local_date},
+                {source} AS canonical_source,
+                COALESCE(SUM(event_count), 0),
+                COALESCE(SUM(total_tokens), 0)
+            FROM usage_bucket_30m
+            {}
+            GROUP BY 1, canonical_source
+            ORDER BY 1 ASC, 2 ASC
+        "#,
+            sql_filter.where_sql()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(sql_filter.param_refs()), |row| {
+            Ok((
+                row.get(1)?,
+                SourceDay {
+                    date: row.get(0)?,
+                    requests: row.get(2)?,
+                    tokens: row.get(3)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Home Insights snapshot as of the local date `as_of`.
@@ -2250,6 +2298,126 @@ mod tests {
         assert_eq!(payload.by_platform["antigravity_beta"].requests, 1);
         assert_eq!(payload.summary.platforms, 3);
         assert_eq!(payload.summary.total_requests, 18);
+    }
+
+    /// `(来源, 总请求, [(日期, 请求)])`，便于与手算表逐项对照。
+    type DailyRequests<'a> = (&'a str, i64, Vec<(&'a str, i64)>);
+
+    fn daily_requests(series: &[SourceDailySeries]) -> Vec<DailyRequests<'_>> {
+        series
+            .iter()
+            .map(|source| {
+                (
+                    source.source.as_str(),
+                    source.requests,
+                    source
+                        .days
+                        .iter()
+                        .map(|day| (day.date.as_str(), day.requests))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn source_daily_series_covers_every_recorded_source_and_sums_to_its_total() {
+        use crate::fixtures::{SeedBucket, seed_bucket};
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let paths = crate::fixtures::create_projection_db(temp.path());
+        let conn = Connection::open(&paths.db_path).expect("fixture db should open");
+        // 8 个归并后的来源：Codex 是 Claude 的 50 倍；Grok 最少；Pi 只有一天有记录。
+        for (source, date, requests) in [
+            ("codex", "2026-07-01", 100),
+            ("codex", "2026-07-03", 400),
+            ("claude", "2026-07-01", 4),
+            ("claude", "2026-07-02", 6),
+            ("antigravity", "2026-07-01", 2),
+            ("antigravity_ide", "2026-07-01", 3),
+            ("antigravity_app", "2026-07-02", 4),
+            ("opencode", "2026-07-02", 8),
+            ("kimi_code", "2026-07-03", 7),
+            ("omp", "2026-07-02", 5),
+            ("pi", "2026-07-02", 1),
+            ("grok", "2026-07-03", 1),
+            ("mystery", "2026-07-01", 2),
+            ("zcode", "2026-07-01", 0),
+        ] {
+            seed_bucket(
+                &conn,
+                &SeedBucket {
+                    source: source.into(),
+                    hour_start: format!("{date}T12:00:00Z"),
+                    event_count: requests,
+                    total_tokens: requests * 10,
+                    ..Default::default()
+                },
+            );
+        }
+        drop(conn);
+        let dashboard = Dashboard::open(paths).expect("dashboard should open fixture db");
+        let series = dashboard
+            .source_daily_series(&utc_filter(None))
+            .expect("daily series should query");
+
+        assert_eq!(
+            daily_requests(&series),
+            vec![
+                ("codex", 500, vec![("2026-07-01", 100), ("2026-07-03", 400)]),
+                ("claude", 10, vec![("2026-07-01", 4), ("2026-07-02", 6)]),
+                ("antigravity", 9, vec![("2026-07-01", 5), ("2026-07-02", 4)]),
+                ("opencode", 8, vec![("2026-07-02", 8)]),
+                ("kimi_code", 7, vec![("2026-07-03", 7)]),
+                ("pi", 6, vec![("2026-07-02", 6)]),
+                ("mystery", 2, vec![("2026-07-01", 2)]),
+                ("grok", 1, vec![("2026-07-03", 1)]),
+            ]
+        );
+        for source in &series {
+            assert_eq!(source.tokens, source.requests * 10, "{}", source.source);
+            assert_eq!(
+                source.days.iter().map(|day| day.tokens).sum::<i64>(),
+                source.tokens,
+                "{}",
+                source.source
+            );
+        }
+        // 与原有首页投影同源：合计一致，四字段结构照旧。
+        let home = dashboard
+            .home_overview(&utc_filter(None))
+            .expect("home overview should query");
+        assert_eq!(
+            series.iter().map(|source| source.requests).sum::<i64>(),
+            home.summary.total_requests
+        );
+        assert_eq!(home.by_platform["grok"].requests, 1);
+
+        // 日期与来源筛选照常生效。
+        let day = NaiveDate::from_ymd_opt(2026, 7, 2);
+        let scoped = dashboard
+            .source_daily_series(&QueryFilter {
+                since: day,
+                until: day,
+                ..utc_filter(Some(SourceKind::Antigravity))
+            })
+            .expect("scoped daily series should query");
+        assert_eq!(
+            daily_requests(&scoped),
+            vec![("antigravity", 4, vec![("2026-07-02", 4)])]
+        );
+    }
+
+    #[test]
+    fn source_daily_series_is_empty_without_records() {
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let paths = crate::fixtures::create_projection_db(temp.path());
+        let dashboard = Dashboard::open(paths).expect("dashboard should open fixture db");
+        assert_eq!(
+            dashboard
+                .source_daily_series(&utc_filter(None))
+                .expect("daily series should query"),
+            Vec::new()
+        );
     }
 
     #[test]

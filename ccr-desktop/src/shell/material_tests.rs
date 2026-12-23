@@ -25,13 +25,13 @@ fn host(high_contrast: bool) -> SystemConditions {
 }
 
 /// 不透明底色上叠一层颜色（sRGB 空间，与窗口合成一致）。
-pub(super) fn over(base: [f32; 3], layer: Hsla) -> [f32; 3] {
+pub(crate) fn over(base: [f32; 3], layer: Hsla) -> [f32; 3] {
     let ink = Rgba::from(layer);
     let ink_channels = [ink.r, ink.g, ink.b];
     [0, 1, 2].map(|i| base[i] * (1. - ink.a) + ink_channels[i] * ink.a)
 }
 
-pub(super) fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
     let luminance = |color: [f32; 3]| {
         let [r, g, b] = color.map(|c| {
             if c <= 0.04045 {
