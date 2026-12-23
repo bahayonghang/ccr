@@ -5,7 +5,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, InteractiveElement, Interactivity, IntoElement, MouseMoveEvent, PlatformInput, RenderOnce,
-    StatefulInteractiveElement, Styled, Window, point, px,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window, point, px,
 };
 
 /// Exposes an element (usually a Kit `Button`) as a stateful interactive
@@ -18,6 +18,19 @@ impl<T: InteractiveElement> InteractiveElement for Builder<T> {
     }
 }
 impl<T: InteractiveElement> StatefulInteractiveElement for Builder<T> {}
+
+/// Marks an element as plain text that assistive technology reads as `name`.
+///
+/// 系统无障碍接口给 `Role::Label` 取名时只读 value，单设 `aria_label` 时读屏器拿到空名称，所以两处同写。
+pub(crate) trait NamedText: StatefulInteractiveElement + Sized {
+    fn named_text(self, name: impl Into<SharedString>) -> Self {
+        let name = name.into();
+        self.role(Role::Label)
+            .aria_label(name.clone())
+            .aria_value(name)
+    }
+}
+impl<T: StatefulInteractiveElement> NamedText for T {}
 
 pub fn button(button: Button, disabled: bool, busy: bool, cx: &App) -> Button {
     let mut button = button.rounded(ButtonRounded::Size(gpui_kit::px(crate::theme::PILL_RADIUS)));

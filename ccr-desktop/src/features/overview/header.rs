@@ -5,7 +5,10 @@ use super::{
 };
 use crate::{
     locales::{service_error, text},
-    shell::{badge, page_header, semantics},
+    shell::{
+        badge, page_header,
+        semantics::{self, NamedText},
+    },
     theme::{self, Tone},
 };
 use gpui_kit::base::TestSupportExt;
@@ -96,6 +99,7 @@ impl OverviewView {
                         .test_support()
                         .role(gpui_kit::Role::Heading)
                         .aria_level(1)
+                        .aria_label(text(cx, "Overview", "运行概览"))
                         .text_size(crate::theme::text_size(theme::TITLE_SIZE))
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .child(text(cx, "Overview", "运行概览")),
@@ -277,8 +281,7 @@ fn data_status_line(
     div()
         .id(id)
         .test_support()
-        .role(gpui_kit::Role::Label)
-        .aria_label(line.clone())
+        .named_text(line.clone())
         .min_w_0()
         .flex()
         .items_center()

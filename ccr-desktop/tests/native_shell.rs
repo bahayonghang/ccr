@@ -4492,6 +4492,11 @@ fn sidebar_keeps_settings_visible_and_reveals_keyboard_focus_at_every_size(
                     && summary.right() <= settings.right(),
                 "{tag}: summary clipped {summary:?} in {settings:?}"
             );
+            // 系统无障碍接口给纯文字取名时读 value：带产品名，不只是一串数字。
+            assert_eq!(
+                window.find("shell-version").value(),
+                Some(concat!("CCR ", env!("CARGO_PKG_VERSION")))
+            );
             // 品牌区随字号放大后，版本号仍在侧栏内，也不压住滚动区。
             let version = window.find("shell-version").bounds();
             let context = window.find("shell-brand-context").bounds();

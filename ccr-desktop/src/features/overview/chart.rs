@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     locales::{Language, text},
-    shell::semantics,
+    shell::semantics::{self, NamedText},
     theme,
 };
 use gpui_kit::base::TestSupportExt;
@@ -215,8 +215,7 @@ impl OverviewView {
                 div()
                     .id("overview-chart-coverage")
                     .test_support()
-                    .role(gpui_kit::Role::Label)
-                    .aria_label(coverage.clone())
+                    .named_text(coverage.clone())
                     .text_size(crate::theme::text_size(theme::META_SIZE))
                     .text_color(cx.theme().muted_foreground)
                     .child(coverage.clone()),

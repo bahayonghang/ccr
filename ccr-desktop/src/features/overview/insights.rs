@@ -9,7 +9,7 @@ use crate::{
     locales::text,
     shell::{
         badge, page_header,
-        semantics::{self, KeyboardRing},
+        semantics::{self, KeyboardRing, NamedText},
     },
     theme,
 };
@@ -154,10 +154,10 @@ impl OverviewView {
                 tabs,
                 cx,
             ));
-        let board = match selected {
-            Leaders::Models => &leaders.models,
-            Leaders::Projects => &leaders.projects,
-            Leaders::Agents => &leaders.agents,
+        let (board, name) = match selected {
+            Leaders::Models => (&leaders.models, text(cx, "Top models", "模型排行")),
+            Leaders::Projects => (&leaders.projects, text(cx, "Top projects", "项目排行")),
+            Leaders::Agents => (&leaders.agents, text(cx, "Top agents", "Agent 排行")),
         };
         if let Some(note) = board.partial_attribution_note.as_ref() {
             frame = frame.child(caption_line("overview-leaders-note", note.clone(), cx));
@@ -167,8 +167,7 @@ impl OverviewView {
                 div()
                     .id("overview-leaders-empty")
                     .test_support()
-                    .role(Role::Label)
-                    .aria_label(board.empty_message)
+                    .named_text(board.empty_message)
                     .text_color(cx.theme().muted_foreground)
                     .child(board.empty_message),
             );
@@ -177,6 +176,7 @@ impl OverviewView {
             .id("overview-leaders-list")
             .test_support()
             .role(Role::List)
+            .aria_label(name)
             .flex()
             .flex_col();
         for row in &board.rows {
@@ -229,8 +229,7 @@ fn caption_line(id: &'static str, caption: SharedString, cx: &App) -> Node {
     div()
         .id(id)
         .test_support()
-        .role(Role::Label)
-        .aria_label(caption.clone())
+        .named_text(caption.clone())
         .mt_auto()
         .text_size(crate::theme::text_size(theme::META_SIZE))
         .text_color(cx.theme().muted_foreground)
@@ -346,8 +345,7 @@ fn bar_a11y_slot(item: &DistributionBarModel) -> Node {
     div()
         .id(item.id.clone())
         .test_support()
-        .role(Role::Label)
-        .aria_label(item.detail.clone())
+        .named_text(item.detail.clone())
         .flex_1()
         .min_w_0()
         .h_full()
@@ -378,8 +376,7 @@ fn empty_distribution(cx: &App) -> Node {
     div()
         .id("overview-dist-empty")
         .test_support()
-        .role(Role::Label)
-        .aria_label(message)
+        .named_text(message)
         .h(px(theme::DISTRIBUTION_HEIGHT))
         .flex()
         .items_center()
