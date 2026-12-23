@@ -572,13 +572,22 @@ fn f6_tab_navigation_does_not_intercept_search_editing(cx: &mut TestAppContext) 
             window.click("tool-monitoring", cx);
             assert_eq!(window.find("tool-monitoring").checked(), Some(true));
             assert_eq!(window.find("tool-overview").checked(), Some(false));
-            window.click("status-overview", cx);
+            window.click("nav-dashboard", cx);
             assert_eq!(window.find("tool-overview").checked(), Some(true));
-            assert!(
-                window
-                    .find("status-clock")
-                    .label()
-                    .is_some_and(|value| { value.len() == 5 && value.as_bytes()[2] == b':' })
+            // 状态栏整条删除：时钟和编号链接都不留，页面一直铺到窗口底边。
+            for id in [
+                "status-clock",
+                "status-overview",
+                "status-usage",
+                "status-sessions",
+                "status-commands",
+            ] {
+                assert!(window.try_find(id).is_none(), "{id} is still shown");
+            }
+            assert_eq!(
+                window.find("page-dashboard").bounds().bottom(),
+                window.viewport_size().height,
+                "the page leaves a gap at the window bottom"
             );
         }
         // 键盘激活：嵌入式胶囊随页面切换换父节点（Kit 按钮焦点状态按元素路径保存），
@@ -615,13 +624,20 @@ fn f6_tab_navigation_does_not_intercept_search_editing(cx: &mut TestAppContext) 
         window.press("left", cx);
         window.press("backspace", cx);
         assert_eq!(window.find("configuration-filter").value(), Some("原生取"));
-        window.press("f6", cx); // main -> status
-        assert_eq!(window.find("shell-status").focused(), Some(true));
+        window.press("f6", cx); // main -> status block
+        assert_eq!(window.find("environment-switcher").focused(), Some(true));
+        // 状态块只有切换按钮一个停靠点，前一站是设置，后一站回到内容区。
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("nav-settings").focused(), Some(true));
         window.press("tab", cx);
         assert_eq!(window.find("environment-switcher").focused(), Some(true));
         window.press("tab", cx);
-        assert_eq!(window.find("status-overview").focused(), Some(true));
-        window.press("f6", cx); // status -> navigation
+        assert_eq!(window.find("shell-sidebar").focused(), None);
+        assert_eq!(window.find("shell-environment").focused(), Some(false));
+        assert_eq!(window.find("shell-navigation").focused(), Some(false));
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("environment-switcher").focused(), Some(true));
+        window.press("f6", cx); // status block -> navigation
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.press("down", cx);
         assert_eq!(window.find("nav-usage").focused(), Some(true));
@@ -635,11 +651,9 @@ fn f6_tab_navigation_does_not_intercept_search_editing(cx: &mut TestAppContext) 
         assert_eq!(window.find("nav-usage").focused(), Some(true));
         window.press("shift-tab", cx);
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
-        window.click("status-usage", cx);
+        window.click("nav-usage", cx);
         assert_eq!(window.find("nav-usage").checked(), Some(true));
         assert_eq!(window.find("tool-report").checked(), Some(true));
-        window.click("status-commands", cx);
-        assert_eq!(window.find("nav-commands").checked(), Some(true));
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("interaction: {e}"));
@@ -865,18 +879,19 @@ fn sheet_keeps_its_start_corner_beside_a_transparent_sidebar(cx: &mut TestAppCon
                     }),
                     "sidebar paints a sheet layer on {page}"
                 );
-                // 状态栏不画底色：sheet 底部只有 1px 顶边细线，没有横贯的实色条。
+                // 内容区一直铺到窗口底边，没有横贯的实色条。
                 assert!(
                     !quads.iter().any(|quad| {
                         let shown = visible(quad);
                         quad.background != gpui_kit::Background::from(layers.sheet.color())
                             && shown.size.width.as_f32() > 500. * scale
                             && shown.size.height.as_f32() > 2. * scale
-                            && shown.size.height.as_f32() < 40. * scale
+                            // 按整块高度判断：卡片圆角拆出的底部条带不算横条。
+                            && quad.bounds.size.height.as_f32() < 40. * scale
                             && shown.origin.y.as_f32()
                                 > paper.bounds.bottom_right().y.as_f32() - 40. * scale
                     }),
-                    "status background covers the sheet bottom on {page}"
+                    "an opaque strip covers the sheet bottom on {page}"
                 );
             }
         }
@@ -1209,12 +1224,6 @@ async fn usage_filters_keep_applied_dates_and_scope_during_rapid_navigation(
     });
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
-        window.scroll(
-            "nav-dashboard",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-400.))),
-            cx,
-        );
-        window.simulate_next_frame(cx);
         window.render_frame(cx);
         window.click("nav-usage", cx);
         assert_eq!(window.find("nav-usage").checked(), Some(true));
@@ -1632,16 +1641,17 @@ fn workbench_navigation_exposes_thirteen_destinations(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let settings = window.find("nav-settings").bounds();
-        let status = window.find("shell-status").bounds();
+        let environment = window.find("shell-environment").bounds();
         assert!(
             settings.size.height >= gpui_kit::px(24.),
             "settings dock is clipped: {settings:?}"
         );
-        // 状态区属于纸面列，侧栏列与之并列：两者不能相交，设置项也不能被侧栏裁切。
+        // 设置在上、执行环境在下，两者不相交，也不能被侧栏裁切。
         assert!(
-            settings.bottom() <= status.top() || settings.right() <= status.left(),
-            "settings dock overlaps the status line: {settings:?} {status:?}"
+            settings.bottom() <= environment.top(),
+            "settings dock overlaps the environment block: {settings:?} {environment:?}"
         );
+        assert!(environment.bottom() <= window.find("shell-sidebar").bounds().bottom());
         assert!(
             settings.bottom() <= window.find("shell-navigation").bounds().bottom(),
             "settings dock is clipped by the navigation rail: {settings:?}"
@@ -3538,7 +3548,7 @@ async fn usage_rankings_heatmap_and_records_share_scope_in_both_entries(cx: &mut
 }
 
 /// Ticket #263: scrolling Overview must re-render the page view without
-/// re-rendering the cached sidebar or status bar sibling views; scrolling a
+/// re-rendering the cached sidebar sibling view; scrolling a
 /// platform page must also keep the toolbar-mounted cached LensBar clean.
 #[gpui_kit::test]
 fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAppContext) {
@@ -3652,7 +3662,7 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
         window.draw(cx).clear(cx);
 
         let before = shell.read(cx).chrome_render_counts(cx);
-        assert!(before.sidebar > 0 && before.status > 0 && before.overview > 0);
+        assert!(before.sidebar > 0 && before.overview > 0);
 
         for _ in 0..5 {
             window.dispatch_event(
@@ -3676,10 +3686,6 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
         assert_eq!(
             after.sidebar, before.sidebar,
             "cached sidebar re-rendered during overview scroll: before={before:?} after={after:?}"
-        );
-        assert_eq!(
-            after.status, before.status,
-            "cached status bar re-rendered during overview scroll: before={before:?} after={after:?}"
         );
 
         // 确认滚轮事件确实推动了概览视口偏移，而非空滚。
@@ -3755,10 +3761,6 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
             "sidebar re-rendered on platform page scroll: before={before:?} after={after:?}"
         );
         assert_eq!(
-            after.status, before.status,
-            "status bar re-rendered on platform page scroll: before={before:?} after={after:?}"
-        );
-        assert_eq!(
             after.lens_bar, before.lens_bar,
             "cached toolbar LensBar re-rendered on platform page scroll: before={before:?} after={after:?}"
         );
@@ -3816,11 +3818,11 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
         .unwrap_or_else(|e| panic!("window: {e}"))
     });
 
-    // 启动初期环境尚未加载完成时状态栏应呈现加载文案，加载完成后状态栏重渲染并同步为 Local · Ready。
-    let initial_status_count = cx
+    // 启动初期环境尚未加载完成时侧栏底部应呈现加载文案，加载完成后重渲染并同步为 Local · Ready。
+    let initial_count = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            shell.read(cx).chrome_render_counts(cx).status
+            shell.read(cx).chrome_render_counts(cx).sidebar
         })
         .unwrap_or_else(|e| panic!("initial status: {e}"));
     wait_for_environment(cx, handle);
@@ -3833,43 +3835,43 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
         // 不调用 window.refresh() 的真实指针点击：只有外壳显式 notify_chrome 时，cached chrome 视图计数才会增长。
         let click_no_refresh =
             |window: &mut gpui_kit::Window, id: &'static str, cx: &mut gpui_kit::App| {
-            let center = window.find(id).bounds().center();
-            window.dispatch_event(
-                MouseMoveEvent {
-                    position: center,
-                    pressed_button: None,
-                    modifiers: Default::default(),
-                }
-                .to_platform_input(),
-                cx,
-            );
-            window.dispatch_event(
-                MouseDownEvent {
-                    button: MouseButton::Left,
-                    position: center,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                    first_mouse: false,
-                }
-                .to_platform_input(),
-                cx,
-            );
-            window.dispatch_event(
-                MouseUpEvent {
-                    button: MouseButton::Left,
-                    position: center,
-                    modifiers: Default::default(),
-                    click_count: 1,
-                }
-                .to_platform_input(),
-                cx,
-            );
-            window.draw(cx).clear(cx);
-            window.draw(cx).clear(cx);
-        };
+                let center = window.find(id).bounds().center();
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: center,
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: center,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: center,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            };
 
         let after_env = shell.read(cx).chrome_render_counts(cx);
-        assert!(after_env.status > initial_status_count);
+        assert!(after_env.sidebar > initial_count);
         assert_eq!(
             window.find("environment-current-name").label(),
             Some("Local")
@@ -3921,24 +3923,24 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
             Some("Profiles")
         );
 
-        // 3) 切换执行环境菜单：无 window.refresh() 下打开与关闭菜单都刷新状态栏缓存。
+        // 3) 切换执行环境菜单：无 window.refresh() 下打开与关闭菜单都刷新侧栏缓存。
         let before_menu = shell.read(cx).chrome_render_counts(cx);
         click_no_refresh(window, "environment-switcher", cx);
         let after_menu_open = shell.read(cx).chrome_render_counts(cx);
         assert!(
-            after_menu_open.status > before_menu.status,
-            "status bar cache must invalidate when opening environment menu without window.refresh()"
+            after_menu_open.sidebar > before_menu.sidebar,
+            "sidebar cache must invalidate when opening environment menu without window.refresh()"
         );
         assert!(window.try_find("environment-menu").is_some());
         click_no_refresh(window, "environment-local", cx);
         let after_menu = shell.read(cx).chrome_render_counts(cx);
         assert!(
-            after_menu.status > after_menu_open.status,
-            "status bar cache must invalidate when closing environment menu without window.refresh()"
+            after_menu.sidebar > after_menu_open.sidebar,
+            "sidebar cache must invalidate when closing environment menu without window.refresh()"
         );
         assert!(window.try_find("environment-menu").is_none());
 
-        // 4) 切换主题与语言：无 window.refresh() 下侧栏与状态栏缓存主动失效并同步全部文案。
+        // 4) 切换主题与语言：无 window.refresh() 下侧栏缓存主动失效并同步全部文案。
         click_no_refresh(window, "nav-settings", cx);
         assert_eq!(window.find("nav-settings").checked(), Some(true));
         assert_eq!(
@@ -3953,10 +3955,6 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
         assert!(
             after_theme.sidebar > before_theme.sidebar,
             "sidebar cache must invalidate on theme switch without window.refresh()"
-        );
-        assert!(
-            after_theme.status > before_theme.status,
-            "status bar cache must invalidate on theme switch without window.refresh()"
         );
         assert_eq!(
             window.find("nav-settings-summary").label(),
@@ -3981,10 +3979,6 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
         assert!(
             after_lang.sidebar > before_lang.sidebar,
             "sidebar cache must invalidate on language switch without window.refresh()"
-        );
-        assert!(
-            after_lang.status > before_lang.status,
-            "status bar cache must invalidate on language switch without window.refresh()"
         );
         assert_eq!(
             window.find("nav-settings-summary").label(),
@@ -4208,8 +4202,8 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
         let dock = window.find("shell-settings-dock").bounds();
         let settings = window.find("nav-settings").bounds();
         let version = window.find("shell-version").bounds();
-        let status = window.find("shell-status").bounds();
-        let sidebar = window.find("shell-navigation").bounds();
+        let environment = window.find("shell-environment").bounds();
+        let sidebar = window.find("shell-sidebar").bounds();
 
         assert!(
             routes.bottom() <= dock.top() + px(0.5),
@@ -4237,15 +4231,16 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
             }),
             "{viewport_tag} {mode:?}: demo data marker lost"
         );
-        // 设置入口贴住侧栏底部内边距，下方不再有其他内容。
-        let below = f32::from(sidebar.bottom()) - f32::from(settings.bottom());
+        // 执行环境贴住侧栏底部内边距，设置紧挨在它上方。
+        let below = f32::from(sidebar.bottom()) - f32::from(environment.bottom());
         assert!(
             (below - 12.0).abs() <= 0.5,
-            "{viewport_tag} {mode:?}: settings is not pinned to the bottom: {below:.2}px"
+            "{viewport_tag} {mode:?}: environment is not pinned to the bottom: {below:.2}px"
         );
+        let between = f32::from(environment.top()) - f32::from(settings.bottom());
         assert!(
-            settings.bottom() <= status.top() || settings.right() <= status.left(),
-            "{viewport_tag} {mode:?}: settings overlaps status bar: {settings:?} {status:?}"
+            (between - 4.0).abs() <= 0.5,
+            "{viewport_tag} {mode:?}: settings and environment gap: {between:.2}px"
         );
         assert_eq!(
             window.find("shell-version").label(),
@@ -4481,7 +4476,7 @@ fn sidebar_keeps_settings_visible_and_reveals_keyboard_focus_at_every_size(
             let version = window.find("shell-version").bounds();
             let context = window.find("shell-brand-context").bounds();
             assert!(
-                version.right() <= window.find("shell-navigation").bounds().right()
+                version.right() <= window.find("shell-sidebar").bounds().right()
                     && context.bottom() <= window.find("shell-nav-routes").bounds().top(),
                 "{tag}: brand block {version:?} {context:?}"
             );

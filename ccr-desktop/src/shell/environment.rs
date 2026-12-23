@@ -10,6 +10,13 @@ use gpui_kit::component::FocusTrapElement;
 #[cfg(test)]
 mod tests;
 
+/// 菜单底边与切换按钮上沿的间距，以及菜单与窗口边缘的最小留白。
+const MENU_GAP: f32 = 4.;
+const MENU_MARGIN: f32 = 8.;
+
+/// 由侧栏写入、外壳读取的按钮位置。
+pub(super) type TriggerBounds = std::rc::Rc<std::cell::Cell<gpui_kit::Bounds<gpui_kit::Pixels>>>;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ConnectionState {
     Disconnected,
@@ -38,6 +45,8 @@ pub(super) struct ActiveEnvironment {
     pub menu: bool,
     pub menu_press: bool,
     pub trigger_focus: FocusHandle,
+    /// 侧栏最近一次绘制的切换按钮位置（窗口坐标），菜单从它的上沿向上展开。
+    pub trigger_bounds: TriggerBounds,
     menu_focus: FocusHandle,
     menu_enter: bool,
     menu_generation: u64,
@@ -49,7 +58,7 @@ pub(super) struct ActiveEnvironment {
     task: Option<gpui_kit::Task<()>>,
     watch: Option<gpui_kit::Task<()>>,
     pub switching: bool,
-    window: gpui_kit::AnyWindowHandle,
+    pub window: gpui_kit::AnyWindowHandle,
     started: bool,
     enter: bool,
     return_focus: Option<FocusHandle>,
@@ -63,6 +72,7 @@ impl ActiveEnvironment {
             menu: false,
             menu_press: false,
             trigger_focus: cx.focus_handle(),
+            trigger_bounds: Default::default(),
             menu_focus: cx.focus_handle().tab_stop(false),
             menu_enter: false,
             menu_generation: 0,
@@ -136,7 +146,7 @@ impl Shell {
             self.active_environment
                 .return_focus
                 .as_ref()
-                .unwrap_or(&self.status_focus),
+                .unwrap_or(&self.active_environment.trigger_focus),
             cx,
         );
         self.notify_chrome(cx);
@@ -319,6 +329,7 @@ impl Shell {
         self.park_environment(window, cx);
         self.active_environment.id = id.clone();
         self.active_environment.services.select_environment(id);
+        self.refresh_usage_notice(cx);
         if let EnvironmentId::Ssh(id) = &self.active_environment.id {
             self.start_environment_action(SshAction::Connect(id.clone()), cx);
         } else {
@@ -488,6 +499,7 @@ impl Shell {
                                 this.active_environment
                                     .services
                                     .select_environment(id.clone());
+                                this.refresh_usage_notice(cx);
                                 this.persist_preferences(this.preference_snapshot(cx), window, cx);
                                 if let EnvironmentId::Ssh(host) = &id {
                                     this.start_environment_action(
@@ -735,6 +747,7 @@ impl Shell {
                 });
             });
         }
+        let trigger = self.active_environment.trigger_bounds.get();
         let mut menu = div()
             .id("environment-menu")
             .test_support()
@@ -794,11 +807,9 @@ impl Shell {
                     cx.stop_propagation();
                 }),
             )
-            .absolute()
-            .bottom(px(theme::STATUS_HEIGHT))
-            .left(px(12.))
+            .occlude()
             .w(px(360.))
-            .max_h(px(360.))
+            .max_h(px(360.).min(trigger.top() - px(MENU_GAP + MENU_MARGIN)))
             .overflow_y_scroll()
             .p(px(12.))
             .flex()
@@ -887,9 +898,20 @@ impl Shell {
             false,
             cx,
         ));
+        let menu = menu.focus_trap("environment-menu", &self.active_environment.menu_focus);
         Some(
-            menu.focus_trap("environment-menu", &self.active_environment.menu_focus)
-                .into_any_element(),
+            gpui_kit::deferred(
+                gpui_kit::anchored()
+                    .anchor(gpui_kit::Anchor::BottomLeft)
+                    .position(gpui_kit::point(
+                        trigger.left(),
+                        trigger.top() - px(MENU_GAP),
+                    ))
+                    .snap_to_window_with_margin(px(MENU_MARGIN))
+                    .child(menu),
+            )
+            .with_priority(1)
+            .into_any_element(),
         )
     }
 }

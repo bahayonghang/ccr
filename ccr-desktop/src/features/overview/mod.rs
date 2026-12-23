@@ -11,7 +11,7 @@ mod model;
 mod platforms;
 
 use crate::{
-    features::data_status::{UsageStatusAction, UsageStatusCopy},
+    features::data_status::{UsageReloaded, UsageStatusAction, UsageStatusCopy},
     locales::Language,
     runtime::insights::{InsightsRequests, WorkbenchReport, data_status::UsageDataStatus},
     theme,
@@ -97,6 +97,8 @@ pub struct OverviewView {
     lens: Option<AnyView>,
     renders: usize,
 }
+
+impl gpui_kit::EventEmitter<UsageReloaded> for OverviewView {}
 
 impl OverviewView {
     pub fn new(services: crate::runtime::Services, cx: &mut Context<Self>) -> Self {
@@ -247,6 +249,7 @@ impl OverviewView {
             return;
         }
         self.refresh_usage_status(cx);
+        cx.emit(UsageReloaded);
         self.observe_import(cx);
         let key = RequestKey {
             environment: self.requests.environment(),

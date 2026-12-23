@@ -1435,10 +1435,10 @@ async fn f6_region_cycle_covers_command_list_and_work_column(cx: &mut TestAppCon
             "second F6 moves from command list into work column"
         );
         window.press("f6", cx);
-        assert!(
-            window.find("command-listbox").focused() != Some(true)
-                && window.find("command-help").focused() != Some(true),
-            "third F6 leaves work column to status bar"
+        assert_eq!(
+            window.find("environment-switcher").focused(),
+            Some(true),
+            "third F6 leaves work column to the environment block"
         );
         // Backward Shift+F6: status -> work column -> command list -> nav.
         window.press("shift-f6", cx);
