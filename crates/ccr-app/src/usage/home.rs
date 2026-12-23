@@ -125,7 +125,7 @@ pub fn count_sessions_between(
     count_sessions(&conn, start, end)
 }
 
-fn count_sessions(
+pub(crate) fn count_sessions(
     conn: &rusqlite::Connection,
     start: DateTime<Utc>,
     end: DateTime<Utc>,

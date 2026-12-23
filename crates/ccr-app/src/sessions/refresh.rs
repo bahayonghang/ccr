@@ -11,7 +11,7 @@ use ccr_store::sessions::{
     AgentSessionSourceKind, AgentSessionSourceRef,
     providers::{archive_title, scan_covers_source, session_title_line},
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
@@ -110,6 +110,9 @@ pub struct RefreshReport {
     pub missing: usize,
     /// Title-only updates that matched the stored version and previous title.
     pub titles_updated: usize,
+    /// Finish time saved with a complete local index. `None` after any source error,
+    /// and always for private SSH snapshots.
+    pub completed_at: Option<DateTime<Utc>>,
 }
 
 // 工具返回可能是最后一条活动。Kimi 和 Antigravity 的回退路径也会归一化 JSON，
@@ -364,6 +367,7 @@ pub(super) fn refresh_in_scope(
         providers: Vec::new(),
         missing: 0,
         titles_updated: 0,
+        completed_at: None,
     };
     let mut scan = Scan {
         baseline: &baseline,
@@ -390,6 +394,13 @@ pub(super) fn refresh_in_scope(
     if version != data_version(&tx)? && baseline != Baseline::read(&tx)? {
         return Err("agent_session_stale_scan".into());
     }
+    // 远程快照是私有临时库，不保存本机的完整索引时间。
+    let local = scan.scope.is_none();
+    if local {
+        // 必须先于来源状态写入：首次运行要固定旧归档当时的推断值。
+        usage_repo::ensure_session_index_record(&tx)
+            .map_err(|_| "agent_session_index_record_failed".to_owned())?;
+    }
     for (id, legacy, title) in scan.titles {
         report.titles_updated += legacy.upgrade(&tx, id, &title)?;
     }
@@ -402,6 +413,12 @@ pub(super) fn refresh_in_scope(
             .map_err(|_| "agent_session_state_upsert_failed".to_owned())?;
     }
     report.missing = scan.coverage.reconcile(&tx, &baseline.archive_map)?;
+    if local && report.total.errors == 0 {
+        let completed = Utc::now();
+        usage_repo::save_session_index_completion(&tx, completed)
+            .map_err(|_| "agent_session_index_record_failed".to_owned())?;
+        report.completed_at = Some(completed);
+    }
     tx.commit()
         .map_err(|_| "agent_session_transaction_failed".to_owned())?;
     Ok(report)
