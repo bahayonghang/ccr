@@ -20,7 +20,7 @@ pub enum SyncRunState {
     Succeeded,
     /// Still marked running, and its worker lock is live.
     Running,
-    /// Still marked running, but no lock belongs to it any more.
+    /// Still marked running, but no live lock can be shown to belong to it.
     Interrupted,
     Failed,
     Aborted,
@@ -111,7 +111,7 @@ fn running_state(
             },
         )
         .optional()?;
-    // 没有锁、租约到期或到期时间读不出（上游同样按到期处理），都说明没有进程在写这条记录。
+    // 没有锁、租约到期或到期时间读不出（上游同样按到期处理），都不能说明有进程在写这条记录。
     let live = lock.filter(|(_, lease)| {
         lease
             .as_deref()
@@ -121,11 +121,12 @@ fn running_state(
     let Some((acquired_at, _)) = live else {
         return Ok(Some(SyncRunState::Interrupted));
     };
+    // 旧库缺少这些字段时上面已经返回；字段都在而值读不出，就证明不了锁属于这条记录。
     let (Some(acquired_at), Some(started_at)) = (
         acquired_at.as_deref().and_then(instant),
         started_at.as_deref().and_then(instant),
     ) else {
-        return Ok(None);
+        return Ok(Some(SyncRunState::Interrupted));
     };
     // 上游记录只写到整秒、锁写到小数秒：先把取锁时间截到整秒，否则一秒内启动的
     // 同步会被判成“锁晚于记录”。
@@ -260,6 +261,8 @@ mod tests {
             ("2026-11-06T09:10:01Z", NOW, false),
             // 上游把读不出的到期时间视为已过期。
             ("2026-11-06T09:10:01Z", "later", false),
+            // 读不出取锁时间就不能确认锁属于这条记录。
+            ("earlier", "2026-11-06T09:40:00Z", false),
         ];
         for (acquired_at, lease, live) in cases {
             let fixture = Fixture::after_success("sync", "running", started);
@@ -273,6 +276,26 @@ mod tests {
         }
         let without_lock = Fixture::after_success("sync", "running", started);
         assert_eq!(without_lock.latest(), Some(SyncRunState::Interrupted));
+        // 字段都在，只是值为空或读不出：仍不满足“正在同步”的条件。
+        for change in [
+            "UPDATE worker_lock SET acquired_at = NULL",
+            "UPDATE worker_lock SET lease_expires_at = ''",
+            "UPDATE run_log SET started_at = '' WHERE status = 'running'",
+            "UPDATE run_log SET started_at = 'earlier' WHERE status = 'running'",
+        ] {
+            let fixture = Fixture::after_success("sync", "running", started);
+            seed_worker_lock(
+                &fixture.conn,
+                "2026-11-06T09:10:01Z",
+                "2026-11-06T09:40:00Z",
+            );
+            fixture.conn.execute_batch(change).expect("unreadable time");
+            assert_eq!(
+                fixture.latest(),
+                Some(SyncRunState::Interrupted),
+                "{change}"
+            );
+        }
     }
 
     #[test]
@@ -352,7 +375,6 @@ mod tests {
             "DROP TABLE worker_lock",
             "ALTER TABLE worker_lock DROP COLUMN acquired_at",
             "ALTER TABLE worker_lock DROP COLUMN lease_expires_at",
-            "UPDATE worker_lock SET acquired_at = NULL",
             "ALTER TABLE run_log DROP COLUMN started_at",
             "CREATE TABLE old(command TEXT, status TEXT, finished_at TEXT);
              INSERT INTO old SELECT command, status, finished_at FROM run_log;
