@@ -299,7 +299,7 @@ pub enum InsightsSnapshot {
         /// Saved index state of the local archive; `None` for SSH snapshots, which keep
         /// their own in-process completion time.
         index: Option<ArchiveIndex>,
-        /// False means the archive has no indexed summaries. An empty page is not a measured zero.
+        /// False means no index ever ran on this archive. An empty page is not a measured zero.
         indexed: bool,
     },
     Detail(SessionDetail),
@@ -380,7 +380,7 @@ impl InsightsRequests {
             next_cursor: None,
             off_page_title: None,
         };
-        // 空表本身不能证明索引完成，已保存的完整索引时间可以。
+        // 没有任何索引记录才是未索引；来源全部失败的索引也留下记录，时间按未知处理。
         let (index, pool) = self.local_archive_index(paths)?;
         let archive_present = pool.is_some();
         let Some(pool) = pool.filter(|_| index != ArchiveIndex::Unindexed) else {

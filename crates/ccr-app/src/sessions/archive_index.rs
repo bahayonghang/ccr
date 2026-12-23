@@ -11,9 +11,9 @@ use rusqlite::Connection;
 /// Index state of one readable local archive. A missing file is also `Unindexed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveIndex {
-    /// Nothing was indexed yet: no summaries and no complete index.
+    /// No index left any record: no summaries, source states or completion record.
     Unindexed,
-    /// Summaries exist, but no complete index can be confirmed.
+    /// An index ran, even if every source failed, but no complete one can be confirmed.
     TimeUnknown,
     /// Finish time of the last complete index.
     CompletedAt(DateTime<Utc>),
@@ -77,7 +77,7 @@ impl ArchiveIndex {
             return Ok(Self::CompletedAt(completed));
         }
         Ok(
-            if usage_repo::has_any_session_archive(conn).map_err(|_| SessionError::Database)? {
+            if usage_repo::has_session_index_record(conn).map_err(|_| SessionError::Database)? {
                 Self::TimeUnknown
             } else {
                 Self::Unindexed
