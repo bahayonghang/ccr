@@ -4377,6 +4377,215 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
     owner.shutdown();
 }
 
+/// 侧栏显示顺序，也是上下键的移动顺序；设置固定在底部。
+const SIDEBAR_ORDER: [&str; 13] = [
+    "nav-dashboard",
+    "nav-usage",
+    "nav-agent-sessions",
+    "nav-claude-code",
+    "nav-codex",
+    "nav-grok",
+    "nav-antigravity",
+    "nav-opencode",
+    "nav-mcp-manager",
+    "nav-commands",
+    "nav-checkin",
+    "nav-sync",
+    "nav-settings",
+];
+
+/// 控件是否完整落在自己的可视区内：设置入口对照侧栏，其余对照中间滚动区。
+fn fully_shown(window: &gpui_kit::Window, id: &'static str) -> bool {
+    let viewport = window
+        .find(if id == "nav-settings" {
+            "shell-navigation"
+        } else {
+            "shell-nav-routes"
+        })
+        .bounds();
+    let row = window.find(id).bounds();
+    let slack = gpui_kit::px(0.5);
+    row.top() >= viewport.top() - slack && row.bottom() <= viewport.bottom() + slack
+}
+
+#[gpui_kit::test]
+fn sidebar_keeps_settings_visible_and_reveals_keyboard_focus_at_every_size(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{Bounds, ScrollDelta, point, px, size};
+
+    cx.executor().allow_parking();
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    cx.update(gpui_kit::init);
+    // 宽、高、界面字号、中间区域是否需要滚动。
+    for (width, height, ui_size, scrolls) in [
+        (1280., 800., 14, false),
+        (960., 640., 14, true),
+        (1280., 800., 20, true),
+        (960., 640., 20, true),
+    ] {
+        let tag = format!("{width}x{height}@{ui_size}");
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(width), px(height)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        Shell::new(
+                            Services::new(
+                                owner.handle(),
+                                ConfigSource::Fixture {
+                                    profiles: root.path().join("profiles.toml"),
+                                    registry: root.path().join("config.toml"),
+                                    delay: Duration::ZERO,
+                                },
+                            ),
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .unwrap_or_else(|e| panic!("window {tag}: {e}"))
+        });
+        wait_for_environment(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            ccr_gpui::theme::apply_typography(
+                &ccr_gpui::runtime::preferences::TypographyPreferences {
+                    ui_size,
+                    ..Default::default()
+                },
+                cx,
+            );
+            cx.refresh_windows();
+            window.render_frame(cx);
+
+            let hidden = SIDEBAR_ORDER
+                .into_iter()
+                .filter(|id| !fully_shown(window, id))
+                .collect::<Vec<_>>();
+            assert_eq!(!hidden.is_empty(), scrolls, "{tag}: hidden {hidden:?}");
+
+            // 设置入口始终完整可见，摘要在两行高度内不裁切。
+            let settings = window.find("nav-settings").bounds();
+            let summary = window.find("nav-settings-summary").bounds();
+            assert!(fully_shown(window, "nav-settings"), "{tag}: {settings:?}");
+            assert!(settings.bottom() <= px(height), "{tag}: {settings:?}");
+            assert!(
+                summary.top() >= settings.top()
+                    && summary.bottom() <= settings.bottom()
+                    && summary.right() <= settings.right(),
+                "{tag}: summary clipped {summary:?} in {settings:?}"
+            );
+            // 品牌区随字号放大后，版本号仍在侧栏内，也不压住滚动区。
+            let version = window.find("shell-version").bounds();
+            let context = window.find("shell-brand-context").bounds();
+            assert!(
+                version.right() <= window.find("shell-navigation").bounds().right()
+                    && context.bottom() <= window.find("shell-nav-routes").bounds().top(),
+                "{tag}: brand block {version:?} {context:?}"
+            );
+
+            // 从首行开始，沿显示顺序往下再往上，每一站都完整可见。
+            window.click("nav-dashboard", cx);
+            window.render_frame(cx);
+            for (step, id) in SIDEBAR_ORDER.into_iter().enumerate() {
+                if step > 0 {
+                    window.press("down", cx);
+                    window.render_frame(cx);
+                }
+                assert_eq!(window.find(id).focused(), Some(true), "{tag}: down to {id}");
+                assert!(fully_shown(window, id), "{tag}: {id} hidden after down");
+            }
+            for id in SIDEBAR_ORDER.into_iter().rev().skip(1) {
+                window.press("up", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find(id).focused(), Some(true), "{tag}: up to {id}");
+                assert!(fully_shown(window, id), "{tag}: {id} hidden after up");
+            }
+            assert_eq!(
+                window.find("nav-settings").bounds(),
+                settings,
+                "{tag}: scrolling moved the settings entry"
+            );
+
+            if scrolls {
+                // 滚轮仍可自由滚动：焦点没变时不会被拉回去；再按键才滚回焦点处。
+                window.scroll(
+                    "shell-nav-routes",
+                    ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+                    cx,
+                );
+                window.render_frame(cx);
+                cx.refresh_windows();
+                window.render_frame(cx);
+                assert!(!fully_shown(window, "nav-dashboard"), "{tag}: wheel pinned");
+                assert!(
+                    fully_shown(window, "nav-sync"),
+                    "{tag}: wheel did not reach the end"
+                );
+                window.press("tab", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("nav-usage").focused(), Some(true), "{tag}: tab");
+                assert!(
+                    fully_shown(window, "nav-usage"),
+                    "{tag}: tab left focus hidden"
+                );
+
+                // F6 绕一圈回到侧栏首行时，同样滚回可见。
+                window.scroll(
+                    "shell-nav-routes",
+                    ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+                    cx,
+                );
+                for _ in 0..3 {
+                    window.press("f6", cx);
+                    window.render_frame(cx);
+                }
+                assert_eq!(
+                    window.find("nav-dashboard").focused(),
+                    Some(true),
+                    "{tag}: f6"
+                );
+                assert!(
+                    fully_shown(window, "nav-dashboard"),
+                    "{tag}: f6 left focus hidden"
+                );
+
+                // 鼠标点击半露的行只激活它，不在按下时把行从指针下移走。
+                window.scroll(
+                    "shell-nav-routes",
+                    ScrollDelta::Pixels(point(px(0.), px(-16.))),
+                    cx,
+                );
+                window.render_frame(cx);
+                window.click("nav-usage", cx);
+                window.render_frame(cx);
+                let before = window.find("nav-dashboard").bounds();
+                assert!(!fully_shown(window, "nav-dashboard"), "{tag}: not clipped");
+                window.click("nav-dashboard", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("nav-dashboard").checked(), Some(true), "{tag}");
+                assert_eq!(
+                    window.find("nav-dashboard").bounds(),
+                    before,
+                    "{tag}: click scrolled"
+                );
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("sidebar geometry {tag}: {e}"));
+    }
+    owner.shutdown();
+}
+
 #[gpui_kit::test]
 fn rtl_system_locale_does_not_mirror_the_shell(cx: &mut TestAppContext) {
     use gpui_kit::base::LayoutDirection;

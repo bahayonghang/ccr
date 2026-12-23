@@ -4,8 +4,8 @@ use crate::{locales::text, theme};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{ActiveTheme, IconNamed};
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
-    Styled, WeakEntity, Window, div, px,
+    Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 
 /// 侧栏目的地：控件 id、目的地、英文名、中文名。
@@ -87,17 +87,29 @@ const SETTINGS_ITEM: NavItem = ("nav-settings", Destination::Settings, "Settings
 pub(super) struct SidebarView {
     shell: WeakEntity<Shell>,
     brand: std::sync::Arc<gpui_kit::Image>,
+    /// 滚动区内每个目的地一个焦点，按显示顺序排列。
+    route_focus: Vec<FocusHandle>,
+    scroll: ScrollHandle,
+    /// 上一帧获得焦点的行（滚动区内的子元素序号）；只有它变化时才滚动，不与滚轮争抢。
+    focused_route: Option<usize>,
     renders: usize,
 }
 
 impl SidebarView {
-    pub(super) fn new(shell: WeakEntity<Shell>) -> Self {
+    pub(super) fn new(shell: WeakEntity<Shell>, cx: &mut Context<Self>) -> Self {
         Self {
             shell,
             brand: std::sync::Arc::new(gpui_kit::Image::from_bytes(
                 gpui_kit::ImageFormat::Png,
                 include_bytes!("../../../ccr-ui/public/icons/icon.png").to_vec(),
             )),
+            route_focus: ROUTE_GROUPS
+                .iter()
+                .flat_map(|group| group.items)
+                .map(|_| cx.focus_handle())
+                .collect(),
+            scroll: ScrollHandle::new(),
+            focused_route: None,
             renders: 0,
         }
     }
@@ -105,10 +117,24 @@ impl SidebarView {
     pub(super) fn render_count(&self) -> usize {
         self.renders
     }
+
+    /// 键盘把焦点移到另一行时，把该行滚入可视区；设置入口不在滚动区内。
+    fn reveal_keyboard_focus(&mut self, focused: Option<usize>, window: &Window) {
+        if focused == self.focused_route {
+            return;
+        }
+        self.focused_route = focused;
+        // 鼠标按下也会移动焦点，此时滚动会让行离开指针，点击就落空了。
+        if let Some(child) = focused
+            && window.last_input_was_keyboard()
+        {
+            self.scroll.scroll_to_item(child);
+        }
+    }
 }
 
 impl Render for SidebarView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders = self.renders.wrapping_add(1);
         let Some(shell) = self.shell.upgrade() else {
             return div().size_full().into_any_element();
@@ -170,22 +196,31 @@ impl Render for SidebarView {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&self.scroll)
                 .flex()
                 .flex_col()
                 .gap(px(theme::NAV_ROW_GAP));
+            let mut route_focus = self.route_focus.iter();
+            // 分组标题也是滚动区的子元素，序号要把它们算进去。
+            let mut child = 0;
+            let mut focused_route = None;
             for group in &ROUTE_GROUPS {
                 if let Some((id, en, zh)) = group.heading {
                     routes = routes.child(section_title(id, en, zh, cx));
+                    child += 1;
                 }
-                for item in group.items {
-                    routes = routes.child(nav_button(
-                        self.shell.clone(),
-                        *item,
-                        active_destination == item.1,
-                        cx,
-                    ));
+                for (item, focus) in group.items.iter().zip(&mut route_focus) {
+                    if focus.is_focused(window) {
+                        focused_route = Some(child);
+                    }
+                    child += 1;
+                    routes = routes.child(
+                        nav_button(self.shell.clone(), *item, active_destination == item.1, cx)
+                            .track_focus(focus),
+                    );
                 }
             }
+            self.reveal_keyboard_focus(focused_route, window);
             navigation = navigation.child(routes);
             navigation = navigation.child(
                 div()
@@ -532,6 +567,11 @@ mod tests {
                         row.style().box_shadow.is_none(),
                         "sidebar nav_button ({id}) must not carry rim or drop shadow"
                     );
+                    assert_eq!(
+                        row.style().text.font_weight,
+                        Some(gpui_kit::FontWeight(if selected { 600. } else { 400. })),
+                        "sidebar nav_button ({id}) weight"
+                    );
                 }
 
                 // 平台图标默认中性、hover 或选中时显示平台身份色；非平台图标选中时为主色。
@@ -566,6 +606,7 @@ mod tests {
                     quads.iter().any(|quad| {
                         quad.bounds == claude_bounds
                             && quad.background == gpui_kit::Background::from(nav.selected)
+                            && quad.corner_radii.top_left.as_f32() == 6. * window.scale_factor()
                     }),
                     "missing neutral selection fill on selected sidebar row"
                 );

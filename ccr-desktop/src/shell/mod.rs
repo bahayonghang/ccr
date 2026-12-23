@@ -316,7 +316,7 @@ impl Shell {
             this.window_bounds_changed(window, cx);
         });
         let weak_shell = cx.weak_entity();
-        let sidebar = cx.new(|_| sidebar::SidebarView::new(weak_shell.clone()));
+        let sidebar = cx.new(|cx| sidebar::SidebarView::new(weak_shell.clone(), cx));
         let status_bar = cx.new(|cx| status::StatusBarView::new(weak_shell.clone(), cx));
         let lens_bar = cx.new(|cx| page_header::LensBar::new(weak_shell, cx));
         let configurations =
