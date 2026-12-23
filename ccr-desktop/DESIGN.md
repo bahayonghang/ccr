@@ -1,6 +1,6 @@
 ---
 name: CCR GPUI Desktop
-description: 跨平台原生材质工作台（Windows 11 Mica / Mica Alt / Acrylic / 实色含 ClearType，Windows 10 主窗可选 Acrylic，macOS Vibrancy，Linux 实色）：侧栏落在窗口材质上并采用 Fluent 3px 左侧强调竖条，内容区为 Fluent 中性面，阅读面实色，支持 OLED 纯黑与 6 组 WCAG 守护强调色。
+description: 跨平台原生材质工作台（Windows 11 Mica / Mica Alt / Acrylic / 实色含 ClearType，Windows 10 主窗可选 Acrylic，macOS Vibrancy，Linux 实色）：侧栏直接露出窗口材质并采用 Fluent 3px 左侧强调竖条，内容区为 Fluent 中性面，设置与运行概览用半透明卡片，阅读面实色，支持 OLED 纯黑与 6 组 WCAG 守护强调色。
 colors:
   primary: "#1F6CB0"
   secondary: "#FDFDFD"
@@ -27,7 +27,7 @@ colors:
   warning-dark: "#FCD34D"
   danger-dark: "#FCA5A5"
   # Fluent 中性层（系统背景材质路线）：8 位十六进制末两位为 alpha，精确 alpha 以 `src/theme.rs` 为准。
-  # Mica 参照链为 window-bg → sheet → layer-strong / well / control-face / hover / press；
+  # Mica 参照链为 window-bg → sheet → layer-strong / card-bg / well / control-face / hover / press；侧栏行直接叠在 window-bg 上。
   # opaque() 把每个半透明层预合成到父层（window-bg ← sheet ← 其余），每个面 alpha == 1。
   # scrim 例外：两条链都是黑 0.30 预合成到 window-bg 的实色（Mica 上模态背后不透出壁纸）。
   window-bg: "#F3F3F3"
@@ -63,6 +63,8 @@ colors:
   card-hover: "#FFFFFFD9"
   divider: "#00000014"
   nav-selection: "#0000000B"
+  # 侧栏次要文字：侧栏直接落在窗口材质上，浅色比 text-muted 深一档；深色与 OLED 沿用 text-muted。
+  sidebar-muted: "#525252"
   card-bg-dark: "#FFFFFF0D"
   card-hover-dark: "#FFFFFF15"
   divider-dark: "#FFFFFF15"
@@ -147,6 +149,8 @@ rounded:
   control: 6px
   md: 8px
   card: 8px
+  overview-panel: 8px
+  reading-area: 4px
   panel: 12px
   pill: 9999px
   capsule: 20px
@@ -176,7 +180,7 @@ spacing:
 | 角色 | light | dark | 用途 |
 | --- | --- | --- | --- |
 | `window-bg` | #F3F3F3 | #202020 | 不透明参照底；不透明窗口时由根插件实色绘制，Mica 下根透明 |
-| `sheet` | 白 0.50 | 白 0.035 | 内容区与侧栏共用的中性雾面层，二者以 1px `sheet-edge` 竖线分隔 |
+| `sheet` | 白 0.50 | 白 0.035 | 只铺在内容区的中性雾面层；侧栏不铺，直接露出窗口材质，二者以 1px `sheet-edge` 竖线分隔 |
 | `layer-strong` | 白 0.78 | 白 0.06 | 内容区内需要更实的局部层 |
 | `well` | 黑 0.04 | 白 0.045 | 凹槽：分段胶囊容器、读数井 |
 | `control-face` | 白 0.70 | 白 0.06 | 次要按钮等控件面 |
@@ -186,13 +190,29 @@ spacing:
 | `scrim` | #AAAAAA（黑 0.30 预合成到 window-bg） | #161616（同上） | 模态遮罩；两条链都不透明，Mica 下模态背后不透出壁纸 |
 | `sheet-edge` / `stroke-strong` | 黑 0.08 / 0.14 | 白 0.08 / 0.14 | 装饰细线（内容区与面板 / 菜单描边），不适用 3:1 |
 | `control-edge` | 黑 0.4458 | 白 0.5442 | 控件边界（Fluent ControlStrongStroke），≥3:1（OLED `#8A8A8A`） |
-| `card-bg` / `card-hover` | 白 0.70 / 白 0.85 | 白 0.0512 / 白 0.0837 | 64px 设置卡片与展开卡底面及悬停（OLED `#161616` / `#1E1E1E`） |
+| `card-bg` / `card-hover` | 白 0.70 / 白 0.85 | 白 0.0512 / 白 0.0837 | 64px 设置卡片、展开卡与运行概览面板的底面；`card-hover` 只用于可交互的设置卡（OLED `#161616` / `#1E1E1E`） |
 | `divider` | 黑 0.08 | 白 0.0837 | 展开卡内部与列表 1px 装饰分隔线（OLED `#1F1F1F`），不适用 3:1 |
-| `nav-selection` | 黑 0.042 | 白 0.075 | 主侧栏与设置侧栏 6px 圆角中性选区底（配 3px 左侧强调竖条；OLED `#1F1F1F`） |
+| `nav-selection` | 黑 0.042 | 白 0.075 | 主侧栏与设置侧栏 6px 圆角中性选区底（配 3px 左侧强调竖条；OLED `#1F1F1F`）。主侧栏的父层是 `window-bg`，设置侧栏的父层是 `sheet` |
+| `sidebar-muted` | #525252 | 同 `text-muted` | 主侧栏的分组标题、版本号、工作台状态与设置摘要 |
 
-六组 token 链：`{Light, Dark} × {半透明参照链, opaque()}` 加上 `OLED Pure Black`（参照链与 `opaque()` 均为全实色 `alpha == 1.0`，地面 `#000000`，阶梯中性层 `#0B0B0B / #121212 / #161616 / #1E1E1E / #1F1F1F / #262626`，阅读面 `#0F0F0F`，弹层 `#1A1A1A`，控件边 `#8A8A8A`，正文 `#F5F5F5`，辅助 `#ADADAD`）。半透明参照链按 `window-bg → sheet → layer-strong / card-bg / well / control-face / hover / press / nav-selection` 合成；`opaque()` 把每个半透明层预合成到父层，产出每个面 `alpha == 1.0` 的同一套颜色。`scrim` 在浅/深两条链都是黑 0.30 预合成到 `window-bg` 的实色（OLED 为 `#000000`），模态背后不透出壁纸。
+六组 token 链：`{Light, Dark} × {半透明参照链, opaque()}` 加上 `OLED Pure Black`（参照链与 `opaque()` 均为全实色 `alpha == 1.0`，地面 `#000000`，阶梯中性层 `#0B0B0B / #121212 / #161616 / #1E1E1E / #1F1F1F / #262626`，阅读面 `#0F0F0F`，弹层 `#1A1A1A`，控件边 `#8A8A8A`，正文 `#F5F5F5`，辅助 `#ADADAD`）。半透明参照链按 `window-bg → sheet → layer-strong / card-bg / well / control-face / hover / press / nav-selection` 合成；`opaque()` 把每个半透明层预合成到父层，产出每个面 `alpha == 1.0` 的同一套颜色。主侧栏没有面层，悬停、按下与选区在不透明链上改为预合成到 `window-bg`（选中：浅 `#E9E9E9`、深 `#313131`）。`scrim` 在浅/深两条链都是黑 0.30 预合成到 `window-bg` 的实色（OLED 为 `#000000`），模态背后不透出壁纸。
 
 对比度门禁（`src/theme.rs` 单测）覆盖全部 **6 组色彩链 × 6 组精选强调色预设**：正文、次要正文、占位与禁用标签（muted）、主色文字（`accent-text`）、主操作（`on-accent` 落在 `accent / hover / active` 上）、输出与状态文字 `≥ 4.5:1`；`control-edge`、焦点环与 `3px` 左侧强调指示条 `≥ 3.0:1`；装饰细线豁免；断言不透明链与 OLED 链全部 `alpha == 1.0`、图表绘图区（`sheet-solid`）始终不透明；另覆盖系统强调色守卫对合格候选的放行与对低对比度候选（如 `#F38064`、`#0078D4`）的拒绝回退。
+
+**系统材质样本（#409）**。固定的 `window-bg` 不能代表半透明窗口，所以侧栏、页头和概览面板还要在下面六个底色上检查。它们是系统材质合成后的结果，不是壁纸原色：
+
+| 样本 | light | dark | 依据 |
+| --- | --- | --- | --- |
+| 亮 | #F5F2F6 | #241E20 | Mica 实测：浅色标题栏、深色侧栏空白区 |
+| 暗 | #DADADA | #0A0A0A | Mica Alt 的亮度下的中性灰（无彩色壁纸），由下述规律推得 |
+| 彩色 | #E1D6DB | #1D000B | Mica Alt 实测：偏红壁纸下的侧栏空白区 |
+
+依据：[#350 原生记录](../.trellis/research/gpui-settings-350/native.md)采集时侧栏还没有面层，读数就是材质本身。同一材质的读数换算成亮度（0.299R + 0.587G + 0.114B）后不随色相变化：浅色 Mica 恒为 `#F3`，浅色 Mica Alt 为 `#DA`，深色 Mica 为 `#20`，深色 Mica Alt 为 `#0A`。据此推断壁纸主要改变色相，亮、暗两端由材质种类决定；纯白与纯黑壁纸没有单独采集。
+
+- **叠加顺序**：侧栏 = 材质 → 行底色（悬停、按下、选区）；页头 = 材质 → `sheet`；概览面板 = 材质 → `sheet` → `card-bg`；绘图区、表格和列表 = 以上各层之上的不透明 `sheet-solid`。`well`、`control-face`、悬停底和细线是控件自身的淡色，不算面层。
+- **门槛**：文字 ≥ 4.5:1，图形、焦点环、控件边界与强调竖条 ≥ 3:1，深浅主题和 6 组强调色都要通过。`src/theme.rs` 逐层计算，`src/shell/platform_icon_tests.rs` 从真实窗口已绘制的侧栏读取底色后叠到样本上复查。
+- **不达标时**：先调整墨水或填充的颜色；仍不达标，该区域退回内容区面层的底色，即铺 `sheet`，不再直接露出材质或加卡片。目前只用到第一步：浅色 `text-muted` #5F5F5F 在 Mica Alt 侧栏的悬停、按下和选中底上只有 3.97–4.19:1，所以侧栏改用 `sidebar-muted` #525252。
+- **Acrylic 不在样本内**：`Blurred` 请求的亚克力只带 1/255 的黑色着色，系统不为它统一亮度，底色随窗口后面的内容变化，没有可以固定的样本。按当前颜色，侧栏在材质灰度不低于 `#D4`（浅色）或不高于 `#31`（深色）时达标，页头在不低于 `#D3` 或不高于 `#3D` 时达标。Acrylic 以原生截图对照这组界限判断。
 
 窗口明暗跟随应用的实际主题（唯一写入点 `src/theme/dark_mode.rs`），`OLED 纯黑`（`theme = "black"`）视为深色并写入 `1`。Windows 上 Mica/Mica Alt/原生标题栏明暗由 DWM 属性 `DWMWA_USE_IMMERSIVE_DARK_MODE` 决定；应用在首帧前、每次系统外观回调（回调内与随后前台轮次）、每次窗口激活、每次系统设置变化（`UISettings` `ColorValuesChanged` / `AdvancedEffectsEnabledChanged` 经 `src/system_settings.rs` 合并，同时刷新材质与系统强调色）四个时机无条件写入，不因 token 未变而跳过。
 
@@ -220,12 +240,14 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 
 默认窗口 1280×800 logical px，最小 960×640。无营销 hero、插画背景或页脚 CTA。侧栏 216px，页内分段胶囊行无边框、无固定高度，底部任务状态区 28px；主内容 padding 24px，窄窗 16px。间距来自 4/8/12/16/24/32。
 
-侧栏上方是产品名和工作台状态，12px 版本号紧跟产品名。目的地按用途分组：运行概览单列在最上方，不带标题；「活动」含用量、Agent 会话；「平台」含 Claude Code、Codex、Grok、Antigravity、OpenCode；「管理」含 MCP 管理、命令、签到管理、同步；设置固定在底部，不随中间区域滚动。默认首页是运行概览：先看本机是否已连上用量库和会话归档，再看该窗口内已经读到的记录费用、请求、token 和会话，最后是可执行的下一步。平台井只在读取成功后出现；某个来源没有记录就显示无记录，库不存在或查询失败时不铺零值。会话未索引写“未索引”，不把归档里的未知写成 0。工作台初次进入使用浅色；设置里仍可改回跟随系统或深色。这些读数井是实色，不是嵌套玻璃，也不是营销卡片墙。
+侧栏上方是产品名和工作台状态，12px 版本号紧跟产品名。目的地按用途分组：运行概览单列在最上方，不带标题；「活动」含用量、Agent 会话；「平台」含 Claude Code、Codex、Grok、Antigravity、OpenCode；「管理」含 MCP 管理、命令、签到管理、同步；设置固定在底部，不随中间区域滚动。默认首页是运行概览：先看本机是否已连上用量库和会话归档，再看该窗口内已经读到的记录费用、请求、token 和会话，最后是可执行的下一步。平台井只在读取成功后出现；某个来源没有记录就显示无记录，库不存在或查询失败时不铺零值。会话未索引写“未索引”，不把归档里的未知写成 0。工作台初次进入使用浅色；设置里仍可改回跟随系统或深色。概览面板是一层半透明卡片，不是嵌套玻璃，也不是营销卡片墙。
+
+**运行概览的面板材质**：指标、平台、图表、活动、分布、排行和右栏面板都用设置页的卡片：`card-bg` 底、1px `sheet-edge` 描边、8px 圆角，不加阴影和模糊。卡片是最后一层半透明面，里面不再放卡片。绘图区（逐日图、平台 sparkline、热力图、分布图，连同坐标轴标签和色阶图例）、精确值表和排行列表放在 4px 圆角的不透明 `sheet-solid` 实色区里；实色区向卡片留白外扩左右 8px、上下 4px，所以内容的位置和尺寸不变，柱子、色块、行焦点环也不会伸出圆角。平台身份色条两端各缩进 8px，避开卡片圆角。新增面板一律用 `features/overview/mod.rs` 的 `card` / `panel` 和 `reading_area`，不自己写底色。
 
 运行概览自上而下：
 
 1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（Overview / Monitoring）在左，整页作用的 7D/30D/90D 范围胶囊与刷新在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写新鲜度 `Last successful sync MM-DD HH:mm / 上次成功同步 MM-DD HH:mm`（报告时区）。llmusage 只记录成功的同步；失败的同步仍可能导入部分数据，所以只陈述成功时间，不据此推断哪些日期“未导入”。最后一次成功同步的本地日期早于报告截止日，或没有成功记录（写“未记录成功同步”）时算过期，文字旁加 warning 圆点，有成功记录时说明“同步成功前，较新的用量可能缺失”；无成功记录时只显示圆点和“未记录成功同步”。圆点 tooltip 使用对应的新鲜度说明。刷新为 refresh-cw 图标加文字的 ghost 按钮；安装动作写“安装或更新 llmusage”。平台 sparkline 非峰值柱使用中性灰（浅色 #8E8E8E / 深色 muted #B0B0B0），对阅读面对比度 ≥3:1 且浅色与各平台峰值色（含 Antigravity #617081）保持 ≥1.5:1 明度分离。
-2. **KPI 带**：一张实色面板内 4 栏，以 hairline 分隔，不做同形卡片墙。记录费用、请求、Token、会话都只统计页面所选的 7D/30D/90D，边界按报告时区。四个读数同为 28/600（随界面字号缩放），每格三行：12px muted 标签、读数、12px 说明，行高固定，所以同一行的读数共用基线。说明位写周期对比、统计范围或状态原因。记录费用取带估算覆盖信息的读数（与用量页同一读数）；费用不可用、会话未索引或不可用时，读数位以同字号的 muted 文字写状态，不写 0。精确值、估算覆盖和派生的“日均 = 总量 ÷ 窗口天数”放在读数的 tooltip 与无障碍标签中，后者必须标“日均 / avg”。指标格只读：不是按钮，没有 hover 与焦点反馈。窄宽（< 1040）改为 2×2。
+2. **KPI 带**：一张卡片内 4 栏，以 hairline 分隔，不做同形卡片墙。记录费用、请求、Token、会话都只统计页面所选的 7D/30D/90D，边界按报告时区。四个读数同为 28/600（随界面字号缩放），每格三行：12px muted 标签、读数、12px 说明，行高固定，所以同一行的读数共用基线。说明位写周期对比、统计范围或状态原因。记录费用取带估算覆盖信息的读数（与用量页同一读数）；费用不可用、会话未索引或不可用时，读数位以同字号的 muted 文字写状态，不写 0。精确值、估算覆盖和派生的“日均 = 总量 ÷ 窗口天数”放在读数的 tooltip 与无障碍标签中，后者必须标“日均 / avg”。指标格只读：不是按钮，没有 hover 与焦点反馈。窄宽（< 1040）改为 2×2。
 3. **平台带**：只有存在逐日记录的平台单独成格（2px 身份色顶线、中性 sparkline、峰值身份色、请求/Token 读数）；无记录或无逐日明细的来源合并为一格“其他来源”，逐行写“名称 · 原因”，有总数时保留真实总数，不铺 0。llmusage 的 `antigravity`、`antigravity_ide`、`antigravity_app` 三种来源由 `ccr-usage` 归并为一个 Antigravity，总数、逐日序列、筛选和排行同口径，界面不显示后两个原始 id。窄宽横向滚动，不换行；滚轮按轴隔离，竖向滚轮落于平台带仍只滚整页、横向滚轮不带动整页纵滚。
 4. **主列 + 右栏**：右栏宽 = 内容宽 × 24%，取 8 的倍数后限制在 280–360px，主列占其余宽度。主列依次是逐日请求图（含可展开的精确值表，图表面板不伸展；表内存在轴向溢出时该方向滚轮留在表内不双层滚动整页）与活动面板；右栏依次是下一步操作、数据源（配置状态、报告截止、上次同步、过期说明、图表来源活跃日覆盖）。等高规则：两列 stretch，每列只有最后一个面板吸收多余高度（活动 / 数据源）：活动面板的内容块垂直居中，数据源内容顶对齐、脚注贴底，吸收的高度只表现为面板内部间距，不形成死区。全部来自同一次报告，不新增查询。
 5. **首屏之下的洞察行**：请求分布（Hourly / Weekday 胶囊）与排行（Models / Projects / Agents 胶囊，前 8）两个面板 1:1 等高。
@@ -456,8 +478,9 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 
 层次靠浅色层和细线，不靠阴影：
 
-- 侧栏与内容区统一落在窗口材质上的 `sheet` 层，顶部各具 1px `sheet-edge` 细线，二者之间以 1px `sheet-edge` 竖线分隔，顶角齐平无 8px 缺口。底部 28px 状态区画在内容区里，不另铺背景。
+- 侧栏不铺面层，直接露出窗口材质；内容区铺一层 `sheet`；设置卡片与运行概览面板是 `sheet` 上的 `card-bg`。半透明面层到卡片为止，不嵌套，不做卡片内模糊。侧栏与内容区顶部各具 1px `sheet-edge` 细线，二者之间以 1px `sheet-edge` 竖线分隔，顶角齐平无 8px 缺口。底部 28px 状态区画在内容区里，不另铺背景。不透明条件（高对比度、OLED 纯黑、减弱透明度、系统不支持）下根节点铺实色 `window-bg`，侧栏露出它，`sheet` 与卡片换成 `opaque()` 或 OLED 链的实色。
 - 表格、列表、输入、代码 / 日志与图表绘图区是不透明 `sheet-solid`，在所有材质与 OLED 下都不透明。
+- 其他页面的面板仍是 12px 实色阅读面，不随运行概览改动。
 - 卡片、面板、侧栏和内容区都不投影；所有设置下拉、菜单与 tooltip 继续保持无阴影不透明 `flyout` / `tip` 基线（`src/shell/flyout.rs`、`src/shell/flat_tooltip.rs`）。只有模态对话框保留阴影，背后是不透明 `scrim`。
 
 弹层在 Mica 上保持扁平（[工单 #330](https://github.com/bahayonghang/ccr/issues/330)）。Kit 0.12 的 tooltip、`popover_style` 弹层与应用内通知都在组件内部写死外阴影（来源见 Known Gaps），`theme.shadow = false` 管不到它们；深色 Mica 上这些阴影与前景色描边环会显出亮晕。因此：
@@ -470,7 +493,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 
 ## Shapes
 
-主/次按钮均 pill，输入 8px（设置搜索框 6px），列表可选背景 4px，内容面板 12px，侧栏与内容区 `sheet` 顶角齐平无圆角；窗口本身就是外框，不再有 20px 圆角框架。分段胶囊容器 20px 角（单行即 pill，换行时与内侧 pill 同心），内部选项、平台文字 tab 与筛选 chip 为 pill（选中态使用无投影、无边框的主色调 tonal 填充与主色墨水）；主侧栏与设置侧栏导航行统一为 6px 圆角中性 `nav-selection` 选区 + 3px 左侧圆角强调色指示条（400/600 字重）。形状区分可点与不可点：非交互的状态标签是 4px 角矩形，交互的筛选 chip 是 pill；虚线空态面板 8px。图标使用一个集合，优先 Kit 的 Lucide 资源；品牌独立复用仓库生成的蓝色 CCR mark，不重绘或染色。实际依赖/资源开销在构建时记录。主操作不使用 emoji 图标。
+主/次按钮均 pill，输入 8px（设置搜索框 6px），列表可选背景 4px，设置卡片与运行概览面板 8px，其内部实色区 4px，其他页面的内容面板 12px，侧栏与内容区 `sheet` 顶角齐平无圆角；窗口本身就是外框，不再有 20px 圆角框架。分段胶囊容器 20px 角（单行即 pill，换行时与内侧 pill 同心），内部选项、平台文字 tab 与筛选 chip 为 pill（选中态使用无投影、无边框的主色调 tonal 填充与主色墨水）；主侧栏与设置侧栏导航行统一为 6px 圆角中性 `nav-selection` 选区 + 3px 左侧圆角强调色指示条（400/600 字重）。形状区分可点与不可点：非交互的状态标签是 4px 角矩形，交互的筛选 chip 是 pill；虚线空态面板 8px。图标使用一个集合，优先 Kit 的 Lucide 资源；品牌独立复用仓库生成的蓝色 CCR mark，不重绘或染色。实际依赖/资源开销在构建时记录。主操作不使用 emoji 图标。
 
 保留克制与柔和控件；数据列表不用 pill 包每一项。只有语义独立的弹层（菜单、下拉与对话框）使用 8px 外角，tooltip 为 4px；弹层都不投影，只有模态对话框保留阴影。
 
@@ -649,7 +672,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 - **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；focus 显示 2px 环；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
 - **输入**：14px 文本、8px 角、border-control；focus/invalid 分别使用 focus/danger 与文字。支持组合输入、选区、复制粘贴、撤销与系统编辑键。密码遮蔽默认开启，明文不得进入截图或日志。
-- **导航**：主侧栏与设置侧栏统一采用 Fluent 6px 圆角中性选区底（`nav-selection`，不叠加整行主色调填充）+ 左侧紧贴内缘的 `3px` 宽强调色圆角竖条（`1.5px` 圆角、上下各缩进 `8px`、无阴影、不挤压 `10px` 图标左边距）；未选中 `400`、选中 `600`（禁用 `500` 字重），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。分组标题去掉右侧 hairline，以留白分组（行间距 4px、组前 24px、标题到首行 4px），使用 12px regular（`400`）muted 墨水（对 `window-bg` 参照 ≥4.5:1）并与导航图标列左对齐；Settings 固定在底部，上方保留分隔 hairline；12px muted 版本号位于品牌名称旁，可访问名称为「CCR 版本号」。侧栏中间区域放不下时可滚动：默认界面字号下 1280×800 完整显示全部目的地，960×640 或更大字号下滚动，设置始终可见；键盘焦点移到被滚动隐藏的目的地时自动滚入视野，鼠标点击不触发滚动。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
+- **导航**：主侧栏与设置侧栏统一采用 Fluent 6px 圆角中性选区底（`nav-selection`，不叠加整行主色调填充）+ 左侧紧贴内缘的 `3px` 宽强调色圆角竖条（`1.5px` 圆角、上下各缩进 `8px`、无阴影、不挤压 `10px` 图标左边距）；未选中 `400`、选中 `600`（禁用 `500` 字重），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。分组标题去掉右侧 hairline，以留白分组（行间距 4px、组前 24px、标题到首行 4px），使用 12px regular（`400`）`sidebar-muted` 墨水（对 `window-bg` 与系统材质样本 ≥4.5:1）并与导航图标列左对齐；Settings 固定在底部，上方保留分隔 hairline；12px `sidebar-muted` 版本号位于品牌名称旁，可访问名称为「CCR 版本号」。侧栏中间区域放不下时可滚动：默认界面字号下 1280×800 完整显示全部目的地，960×640 或更大字号下滚动，设置始终可见；键盘焦点移到被滚动隐藏的目的地时自动滚入视野，鼠标点击不触发滚动。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
 - **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
 - **任务反馈**：queued/running/cancel_requested/terminal 状态可见。页内进度文本与可恢复错误优先，toast 不作为唯一结果渠道。取消请求不得立即写“已取消”。
 - **确认**：只用于不可逆/敏感操作的业务确认，列明对象和后果；普通导航与展开不用弹窗。确认区域挂载后将初始焦点转入真实决策按钮，即使此前焦点在侧栏；取消或离页后的延迟回调不得重新抢焦点。Tab/Shift+Tab 留在决定子树，Esc 返回安全状态，焦点回到触发者。测试须覆盖从外部焦点真实打开的路径，不能手动把焦点塞进确认框后声称初始转移通过。
@@ -680,7 +703,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 ### Don't
 
 - 不使用默认卡片墙、渐变文字、紫蓝霓虹或动态装饰背景；应用不自绘渐变光场、光斑、外框阴影和场景边距，材质只来自跨平台原生系统背景（Win11 Mica/Mica Alt/Acrylic、Win10 Acrylic、macOS Vibrancy、Linux 实色）。
-- 不叠玻璃，不把半透明材质盖在文字、图标、图片、列表等高频内容上；常规阅读面采用实色 `sheet-solid`。平台卡片的平台色渐变预合成为不透明面。
+- 不叠玻璃，不把半透明材质盖在文字、图标、图片、列表等高频内容上；常规阅读面采用实色 `sheet-solid`。半透明面层最多两层：内容区 `sheet`，其上的设置卡片或概览面板 `card-bg`。平台卡片的平台色渐变预合成为不透明面。
 - 不在材质模块之外设置窗口背景或 DWM 材质/圆角调用；不在系统条件不满足时请求透明材质；不在 macOS 请求 Mica/MicaAlt；不在 DirectComposition 被禁用时留透明根（会显示为黑色）。
 - 不读未文档化注册表判断透明效果、高对比度或系统强调色；不引入 HyperGlass 实时折射或 fork 上游 GPUI 引擎；在设置页与主侧栏新建/重构组件不使用 `FontWeight::MEDIUM (500)`。
 - 不在系统条件强制实色时把“开启”显示为已生效；不在主题、明暗或窗口位置变化时重置透明效果偏好。
@@ -711,6 +734,8 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA
+
+2026-12-23，运行概览面板改用设置页卡片，侧栏去掉面层（[工单 #409](https://github.com/bahayonghang/ccr/issues/409) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：侧栏在半透明链上没有任何底色，在高对比度与 OLED 下只有 `window-bg`；内容区只有一层 `sheet`；概览面板是唯一新增的半透明层，绘图区、表格和列表不透明；六个材质样本上的对比度达标。**未验证**：Mica Alt 与 Acrylic 下深浅主题的原生截图、真实壁纸上的观感、Acrylic 是否落在上文的灰度界限内。
 
 2026-12-08，设置页双栏重构、Fluent 导航统一与跨平台原生材质体系（[父规格 #350](https://github.com/bahayonghang/ccr/issues/350) · `#351–#357`）已完成全量工程门禁（`just gpui-ci`、`just desktop-test-ui`、`tests/style_guard.rs` 新增设置/侧栏 `400/600` 字重与主题外色值字面量守卫、`tests/icon_assets.rs` 与 `6×6` 对比度单测全绿）及 Windows 11 Build 26300（120 DPI、release SHA-256 `639e77f3…`）原生验证：
 - **已实测通过**：轨 A 非激活 `1280×800` / `960×640` × 浅/深/OLED 截图及全部 4 个设置分页 UIA 无障碍树快照（外观 56 / 工作台偏好 34 / 执行环境 34 / 诊断 36 节点）；沙箱 `PrintWindow(PW_RENDERFULLCONTENT=2)` 覆盖浅/深 × Mica / Mica Alt / Acrylic / Solid（即时与 ClearType）+ OLED 覆写 + Terracotta 强调色 + 诊断页读数 + 实时搜索跳转高亮；`DwmGetWindowAttribute`（attr 20/38/33）核验全部明暗、背板与实时进程内 `Acrylic → Mica → Acrylic → Solid ClearType` 切换（首轮由独立视觉子代理捕获 `gpui-pre-windows` 离开 Acrylic 未关闭 `ACCENT_ENABLE_ACRYLICBLURBEHIND` 导致的黑底回归，已在 `src/material.rs` 无 fork 修正并复拍 14/14 PASS，离开 Acrylic 后 `attr33` 恢复 `0 = DWMWCP_DEFAULT`）；ETW `Microsoft-Windows-DXGI` Event 42 实测 60s 空闲仅呈现 `1` 帧（对照主动切页 `6` 帧），满足 `<= 1` 帧预算。[原生验收记录](../.trellis/research/gpui-settings-350/native.md)
