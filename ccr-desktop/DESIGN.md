@@ -516,6 +516,8 @@ and keyboard focus keeps an independent 2px ring.
 Platform icons are neutral by default and show their identity color only on
 hover or selection; non-platform icons turn primary when selected.
 
+平台图标（[工单 #420](https://github.com/bahayonghang/ccr/issues/420)）：五个平台目的地继续使用 Lucide 图标——Claude Code `Bot`、Codex `Cpu`、Grok `Asterisk`、Antigravity `Globe`、OpenCode `SquareTerminal`，不使用平台标志，也不仿制。2026-12-23 核查后，五家的公开条件都没有明确允许第三方应用把标志染成中性色和平台色；来源、条件和重新核查的时机见 [`gpui-platform-marks.md`](../.trellis/research/gpui-platform-marks.md)。图标集的许可证只覆盖图形文件，不等于商标授权；要采用某个平台的标志，先更新这份记录。图标不单独承担含义：平台名称文字和可访问名称始终保留。默认、悬停和选中状态的图标在浅色、深色、OLED 纯黑和高对比度下对实际绘制的底色对比度 ≥ 3:1；`src/shell/platform_icon_tests.rs` 从当前主题和已绘制的窗口读取颜色与底色，平台色或侧栏底色改动后会重新检查。
+
 图标资源（[工单 #329](https://github.com/bahayonghang/ccr/issues/329)）：应用注册的资源源是 `src/assets.rs` 的 `AppAssets`，即 Kit 默认组件图标包（`gpui_kit::assets::Assets`，只含 `default-icons.txt` 列出的 106 个）加上应用用 Kit `icon_assets!` 选入的额外 Lucide 图标（编译期嵌入，无网络、无运行时查找）。源码里每个 `IconName::` 都必须能从 `AppAssets` 读出 SVG，否则原生窗口只画空白；`tests/icon_assets.rs` 扫描 `src/**/*.rs` 守住这一点。新增默认包外的图标时，把它加入 `src/assets.rs` 的额外列表。
 
 Context tabs (lenses) render as a content-width segmented capsule, without a
