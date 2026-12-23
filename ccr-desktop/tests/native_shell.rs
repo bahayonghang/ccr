@@ -3246,7 +3246,8 @@ async fn usage_rankings_heatmap_and_records_share_scope_in_both_entries(cx: &mut
         .unwrap_or_else(|error| panic!("fixture database: {error}"));
     for (key, source, date, count) in [
         ("a", "gemini", today, 11),
-        ("b", "antigravity_ide", today, 5),
+        ("b", "antigravity_ide", today, 2),
+        ("c", "antigravity_app", today, 3),
         ("old", "gemini", month_ago, 9),
         ("other", "Unknown agent (retired)", today, 7),
     ] {
@@ -3271,12 +3272,7 @@ async fn usage_rankings_heatmap_and_records_share_scope_in_both_entries(cx: &mut
             &conn,
             &SeedEvent {
                 event_key: format!("alias-event-{index:03}"),
-                source: if index % 2 == 0 {
-                    "gemini"
-                } else {
-                    "antigravity_ide"
-                }
-                .into(),
+                source: ["gemini", "antigravity_ide", "antigravity_app"][index % 3].into(),
                 model: "scoped-model".into(),
                 event_at: local_noon_bucket(today),
                 pricing_source: Some("fixture-prices".into()),

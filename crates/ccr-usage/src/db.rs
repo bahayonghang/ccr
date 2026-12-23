@@ -16,7 +16,7 @@ use crate::{
         ProjectBreakdown, ProviderBreakdownDto, RecordedCost, SourceBreakdownDto,
         TaggedProviderBreakdown, TokenSummary, UsagePeriodSummary, UsageRecordDto,
     },
-    source::{SourceKind, parse_source_filter},
+    source::{SourceKind, merged_antigravity_sql, parse_source_filter},
     timezone::{ResolvedZone, parse_stored_timestamp, register_functions},
 };
 
@@ -97,6 +97,17 @@ impl SqlFilter {
         self.params.push(value.into());
     }
 
+    fn push_any(&mut self, column: &str, values: Vec<&str>) {
+        if let [value] = values[..] {
+            self.push(format!("{column} = ?"), value.to_string());
+            return;
+        }
+        let placeholders = vec!["?"; values.len()].join(", ");
+        self.push_raw(format!("{column} IN ({placeholders})"));
+        self.params
+            .extend(values.into_iter().map(|value| value.to_string().into()));
+    }
+
     fn push_raw(&mut self, clause: impl Into<String>) {
         self.clauses.push(clause.into());
     }
@@ -146,17 +157,17 @@ impl QueryFilter {
         let prefix = alias.map(|value| format!("{value}.")).unwrap_or_default();
         let mut filter = SqlFilter::new();
         if let Some(source) = self.source {
-            let (column, value) = match self.source_projection {
-                SourceProjection::Stored => (
-                    format!("{prefix}source"),
-                    source.storage_key(schema_version),
+            let column = format!("{prefix}source");
+            match self.source_projection {
+                // 直接比较存储值，来源索引仍可用。
+                SourceProjection::Stored => {
+                    filter.push_any(&column, source.storage_keys(schema_version));
+                }
+                SourceProjection::UsagePage => filter.push(
+                    format!("{} = ?", self.projected_source(&column)),
+                    source.as_str().to_string(),
                 ),
-                SourceProjection::UsagePage => (
-                    self.projected_source(&format!("{prefix}source")),
-                    source.as_str(),
-                ),
-            };
-            filter.push(format!("{column} = ?"), value.to_string());
+            }
         }
         if let Some(model) = self.model.as_ref() {
             filter.push(format!("{prefix}model = ?"), model.clone());
@@ -186,9 +197,7 @@ impl QueryFilter {
 
     fn projected_source(&self, column: &str) -> String {
         match self.source_projection {
-            SourceProjection::Stored => {
-                format!("CASE WHEN {column} = 'gemini' THEN 'antigravity' ELSE {column} END")
-            }
+            SourceProjection::Stored => merged_antigravity_sql(column),
             SourceProjection::UsagePage => format!("ccr_usage_source_key({column})"),
         }
     }
@@ -352,6 +361,7 @@ impl Dashboard {
         self.ensure_feature_for_filter(FeatureKey::Overview, filter)?;
         let zone = self.zone(filter.timezone);
         let bucket_filter = filter.bucket_filter(None, &zone, self.schema_version())?;
+        let source = filter.projected_source("source");
         let cutoff =
             (as_of - chrono::Duration::hours(24)).to_rfc3339_opts(SecondsFormat::Secs, true);
         let sql = format!(
@@ -373,7 +383,7 @@ impl Dashboard {
                 COALESCE(SUM(event_count), 0),
                 COALESCE(SUM(CASE WHEN {recent} THEN event_count ELSE 0 END), 0),
                 COALESCE(SUM(cost_with_cache_usd), 0.0),
-                COUNT(DISTINCT source),
+                COUNT(DISTINCT {source}),
                 COUNT(*)
             FROM filtered
             CROSS JOIN (SELECT ? AS value, ? AS upper) AS cutoff
@@ -1024,9 +1034,11 @@ impl Dashboard {
 
     pub fn diagnostics(&self) -> Result<DiagnosticsPayload, UsageError> {
         self.capabilities.ensure(FeatureKey::Diagnostics)?;
-        let sql = r#"
+        let source = merged_antigravity_sql("f.source");
+        let sql = format!(
+            r#"
             SELECT
-                CASE WHEN f.source = 'gemini' THEN 'antigravity' ELSE f.source END AS canonical_source,
+                {source} AS canonical_source,
                 SUM(CASE WHEN f.state = 'live' THEN 1 ELSE 0 END),
                 SUM(CASE WHEN f.state = 'missing' THEN 1 ELSE 0 END),
                 SUM(CASE WHEN f.state = 'deleted_by_user' THEN 1 ELSE 0 END),
@@ -1036,8 +1048,9 @@ impl Dashboard {
             LEFT JOIN source_sync_status s ON s.source = f.source
             GROUP BY canonical_source
             ORDER BY canonical_source ASC
-        "#;
-        let mut stmt = self.conn.prepare(sql)?;
+        "#
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| {
             Ok(SourceDiagnostics {
                 source: row.get(0)?,
@@ -1071,11 +1084,12 @@ impl Dashboard {
         let zone = self.zone(filter.timezone);
         let sql_filter = filter.bucket_filter(None, &zone, self.schema_version())?;
         let local_date = zone.local_date_expr("hour_start");
+        let source = merged_antigravity_sql("source");
         let sql = format!(
             r#"
             SELECT
                 {local_date},
-                CASE WHEN source = 'gemini' THEN 'antigravity' ELSE source END AS canonical_source,
+                {source} AS canonical_source,
                 COALESCE(SUM(event_count), 0),
                 COALESCE(SUM(total_tokens), 0)
             FROM usage_bucket_30m
@@ -1150,7 +1164,7 @@ impl Dashboard {
         let schema_version = self.schema_version();
 
         // Q1：按 (桶, 存储来源) 粗分组，本地日/小时/周在 Rust 侧换算；
-        // 来源键在 Rust 侧归一（gemini→antigravity、omp→pi，未知来源保留原值）。
+        // 来源键在 Rust 侧归一（antigravity_app→antigravity、omp→pi，未知来源保留原值）。
         let time_filter = filter.bucket_filter(None, &zone, schema_version)?;
         let time_sql = format!(
             r#"
@@ -1519,20 +1533,23 @@ mod tests {
             ..QueryFilter::default()
         };
         let zone = ResolvedZone::utc();
-        assert_eq!(
-            filter
-                .bucket_filter(None, &zone, 10)
-                .expect("legacy Antigravity filter should build")
-                .params,
-            vec![Value::Text("gemini".to_string())]
-        );
-        assert_eq!(
-            filter
-                .bucket_filter(None, &zone, 13)
-                .expect("current Antigravity filter should build")
-                .params,
-            vec![Value::Text("antigravity".to_string())]
-        );
+        let gemini = Value::Text("gemini".to_string());
+        for (schema_version, reads_gemini) in [(10, true), (13, false)] {
+            let built = filter
+                .bucket_filter(None, &zone, schema_version)
+                .expect("Antigravity filter should build");
+            assert_eq!(
+                built.params.contains(&gemini),
+                reads_gemini,
+                "schema {schema_version}"
+            );
+            assert!(
+                built
+                    .params
+                    .contains(&Value::Text("antigravity".to_string())),
+                "schema {schema_version}"
+            );
+        }
     }
 
     #[test]
@@ -2100,6 +2117,256 @@ mod tests {
         }
     }
 
+    /// 三种 Antigravity 来源分散在三天，另有 Codex 与一个形近的未知来源。
+    /// Antigravity 合计 10 次请求、100 Token；单看任一来源都少于 Codex 的 7 次。
+    fn create_antigravity_fixture(root: &std::path::Path) -> Dashboard {
+        use crate::fixtures::{SeedBucket, SeedEvent, seed_bucket, seed_event};
+        let paths = crate::fixtures::create_projection_db(root);
+        let conn = Connection::open(&paths.db_path).expect("fixture db should open");
+        for (index, (source, date, requests)) in [
+            ("antigravity", "2026-07-01", 2),
+            ("antigravity_ide", "2026-07-01", 3),
+            ("antigravity_app", "2026-07-02", 4),
+            ("codex", "2026-07-02", 7),
+            ("antigravity_beta", "2026-07-02", 1),
+            ("antigravity_app", "2026-07-03", 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            seed_bucket(
+                &conn,
+                &SeedBucket {
+                    source: source.into(),
+                    hour_start: format!("{date}T12:00:00Z"),
+                    event_count: requests,
+                    total_tokens: requests * 10,
+                    cost_with_cache_usd: requests as f64,
+                    ..Default::default()
+                },
+            );
+            seed_event(
+                &conn,
+                &SeedEvent {
+                    event_key: format!("ev-{index}"),
+                    source: source.into(),
+                    event_at: format!("{date}T12:00:00Z"),
+                    ..Default::default()
+                },
+            );
+        }
+        drop(conn);
+        Dashboard::open(paths).expect("dashboard should open fixture db")
+    }
+
+    fn utc_filter(source: Option<SourceKind>) -> QueryFilter {
+        QueryFilter {
+            source,
+            timezone: ReportTimezone::Utc,
+            ..QueryFilter::default()
+        }
+    }
+
+    #[test]
+    fn home_overview_counts_every_antigravity_source_in_totals_and_daily_series() {
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let payload = create_antigravity_fixture(temp.path())
+            .home_overview(&utc_filter(None))
+            .expect("home overview should query");
+
+        let antigravity = &payload.by_platform["antigravity"];
+        assert_eq!((antigravity.requests, antigravity.tokens), (10, 100));
+        assert_eq!(
+            payload
+                .series
+                .iter()
+                .map(|day| (
+                    day.date.as_str(),
+                    day.antigravity.requests,
+                    day.antigravity.tokens
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("2026-07-01", 5, 50),
+                ("2026-07-02", 4, 40),
+                ("2026-07-03", 1, 10),
+            ]
+        );
+        assert!(!payload.by_platform.contains_key("antigravity_ide"));
+        assert!(!payload.by_platform.contains_key("antigravity_app"));
+        assert_eq!(payload.by_platform["antigravity_beta"].requests, 1);
+        assert_eq!(payload.summary.platforms, 3);
+        assert_eq!(payload.summary.total_requests, 18);
+    }
+
+    #[test]
+    fn source_ranking_has_one_antigravity_row_ordered_by_its_merged_total() {
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let dashboard = create_antigravity_fixture(temp.path());
+        for filter in [utc_filter(None), utc_filter(None).for_usage_page()] {
+            let rows = dashboard
+                .scoped_source_breakdown(&filter)
+                .expect("source ranking should query");
+            assert_eq!(
+                rows.iter()
+                    .map(|row| (
+                        row.source.as_str(),
+                        row.event_count,
+                        row.total_tokens,
+                        row.active_days
+                    ))
+                    .collect::<Vec<_>>(),
+                vec![
+                    ("antigravity", 10, 100, 3),
+                    ("codex", 7, 70, 1),
+                    ("antigravity_beta", 1, 10, 1),
+                ],
+                "{:?}",
+                filter.source_projection
+            );
+            // 来源数与排行行数一致：三种 Antigravity 来源只算一个。
+            assert_eq!(
+                dashboard
+                    .overview(&filter)
+                    .expect("overview should query")
+                    .source_count,
+                3,
+                "{:?}",
+                filter.source_projection
+            );
+        }
+
+        let insights = dashboard
+            .insights(
+                &utc_filter(None),
+                NaiveDate::from_ymd_opt(2026, 7, 3).expect("fixture date"),
+            )
+            .expect("insights should query");
+        assert_eq!(
+            insights
+                .sources
+                .iter()
+                .map(|row| (row.source.as_str(), row.requests))
+                .collect::<Vec<_>>(),
+            vec![("antigravity", 10), ("codex", 7), ("antigravity_beta", 1)]
+        );
+    }
+
+    #[test]
+    fn antigravity_filter_covers_every_stored_source_in_all_projections() {
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let dashboard = create_antigravity_fixture(temp.path());
+        let as_of = "2026-07-03T18:00:00Z".parse().expect("fixture instant");
+        for filter in [
+            utc_filter(Some(SourceKind::Antigravity)),
+            utc_filter(Some(SourceKind::Antigravity)).for_usage_page(),
+        ] {
+            let scope = filter.source_projection;
+            let overview = dashboard.overview(&filter).expect("overview");
+            assert_eq!(overview.total_events, 10, "{scope:?} overview");
+            assert_eq!(overview.source_count, 1, "{scope:?} overview");
+            let trends = dashboard.trends_daily(&filter).expect("trends");
+            assert_eq!(
+                trends
+                    .iter()
+                    .map(|day| day.request_count)
+                    .collect::<Vec<_>>(),
+                vec![5, 4, 1],
+                "{scope:?} daily"
+            );
+            let period = dashboard
+                .usage_period_summary(&filter)
+                .expect("period summary")
+                .expect("period has usage");
+            assert_eq!(
+                (period.requests, period.tokens, period.active_days),
+                (10, 100, 3),
+                "{scope:?} period"
+            );
+            assert_eq!(
+                dashboard.recorded_cost(&filter).expect("recorded cost"),
+                RecordedCost::Known(10.0),
+                "{scope:?} cost"
+            );
+            let models = dashboard.model_breakdown(&filter).expect("models");
+            assert_eq!(models[0].event_count, 10, "{scope:?} models");
+            let providers = dashboard.provider_breakdown(&filter).expect("providers");
+            assert_eq!(providers[0].request_count, 10, "{scope:?} providers");
+            let projects = dashboard.project_breakdown(&filter).expect("projects");
+            assert_eq!(projects[0].event_count, 10, "{scope:?} projects");
+            let heatmap = dashboard.heatmap_at(&filter, 3, as_of).expect("heatmap");
+            assert_eq!(
+                heatmap
+                    .iter()
+                    .map(|day| day.event_count)
+                    .collect::<Vec<_>>(),
+                vec![5, 4, 1],
+                "{scope:?} heatmap"
+            );
+            let home = dashboard.home_overview(&filter).expect("home overview");
+            assert_eq!(home.summary.total_requests, 10, "{scope:?} home");
+            let insights = dashboard
+                .insights(
+                    &filter,
+                    NaiveDate::from_ymd_opt(2026, 7, 3).expect("fixture date"),
+                )
+                .expect("insights");
+            assert_eq!(insights.requests, 10, "{scope:?} insights");
+
+            // 分页跨越归并后的来源：四条记录都以 Antigravity 展示。
+            let mut query = LogsQuery {
+                filter,
+                page_size: 3,
+                cursor: None,
+                include_total: true,
+                include_raw_json: false,
+            };
+            let first = dashboard.logs(&query).expect("records");
+            assert_eq!(first.total, Some(4), "{scope:?} records");
+            query.cursor = first.next_cursor.clone();
+            let second = dashboard.logs(&query).expect("next records");
+            let records = [first.records, second.records].concat();
+            assert_eq!(records.len(), 4, "{scope:?} records");
+            assert!(
+                records
+                    .iter()
+                    .all(|row| row.platform == "antigravity" && row.source_id == "antigravity"),
+                "{scope:?} records"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_gemini_rows_keep_their_totals_and_filter_results() {
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let paths = crate::fixtures::create_projection_db(temp.path());
+        let conn = Connection::open(&paths.db_path).expect("fixture db should open");
+        for (source, event_count) in [("gemini", 6), ("codex", 9)] {
+            crate::fixtures::seed_bucket(
+                &conn,
+                &crate::fixtures::SeedBucket {
+                    source: source.into(),
+                    event_count,
+                    ..Default::default()
+                },
+            );
+        }
+        drop(conn);
+        crate::fixtures::set_schema_version(&paths, 12);
+        let dashboard = Dashboard::open(paths).expect("legacy schema should open");
+
+        let home = dashboard
+            .home_overview(&utc_filter(None))
+            .expect("home overview should query");
+        assert_eq!(home.by_platform["antigravity"].requests, 6);
+        assert_eq!(home.series[0].antigravity.requests, 6);
+        assert!(!home.by_platform.contains_key("gemini"));
+        let filtered = dashboard
+            .overview(&utc_filter(Some(SourceKind::Antigravity)))
+            .expect("overview should query");
+        assert_eq!(filtered.total_events, 6);
+    }
+
     #[test]
     fn source_breakdown_respects_date_range_and_ignores_source_filter() {
         let temp = tempfile::TempDir::new().expect("temp dir should be created");
@@ -2296,8 +2563,10 @@ mod tests {
             );
             INSERT INTO source_file VALUES
               ('claude', 'live'), ('claude', 'live'), ('claude', 'missing'),
-              ('gemini', 'live'), ('gemini', 'deleted_by_user');
+              ('gemini', 'live'), ('gemini', 'deleted_by_user'),
+              ('antigravity_ide', 'live'), ('antigravity_app', 'missing');
             INSERT INTO source_sync_status VALUES
+              ('antigravity_app', '2026-07-02T00:00:00Z', NULL),
               ('claude', '2026-07-01T00:00:00Z', '2026-06-30T00:00:00Z');
             "#,
         )
@@ -2311,9 +2580,14 @@ mod tests {
         assert_eq!(payload.by_source.len(), 2);
         let antigravity = &payload.by_source[0];
         assert_eq!(antigravity.source, "antigravity");
-        assert_eq!(antigravity.live_files, 1);
+        assert_eq!(antigravity.live_files, 2);
+        assert_eq!(antigravity.missing_files, 1);
         assert_eq!(antigravity.deleted_files, 1);
-        assert_eq!(antigravity.recent_completed_at, None);
+        assert_eq!(
+            antigravity.recent_completed_at.as_deref(),
+            Some("2026-07-02T00:00:00Z")
+        );
+        assert_eq!(antigravity.history_completed_at, None);
         let claude = &payload.by_source[1];
         assert_eq!(claude.source, "claude");
         assert_eq!(claude.live_files, 2);

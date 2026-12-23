@@ -511,17 +511,23 @@ async fn workbench_folds_stored_source_aliases_without_inventing_daily_bars(
     let pool = database::create_pool(&paths.db_path, None).unwrap();
     let conn = pool.get().unwrap();
     let hour = hour_on_local_report_day();
-    seed_bucket(
-        &conn,
-        &SeedBucket {
-            source: "antigravity_ide".into(),
-            hour_start: hour.clone(),
-            event_count: 5,
-            total_tokens: 50,
-            cost_with_cache_usd: 0.5,
-            ..Default::default()
-        },
-    );
+    for (source, event_count, cost_with_cache_usd) in [
+        ("antigravity", 2, 0.125),
+        ("antigravity_ide", 5, 0.5),
+        ("antigravity_app", 3, 0.125),
+    ] {
+        seed_bucket(
+            &conn,
+            &SeedBucket {
+                source: source.into(),
+                hour_start: hour.clone(),
+                event_count,
+                total_tokens: event_count * 10,
+                cost_with_cache_usd,
+                ..Default::default()
+            },
+        );
+    }
     seed_bucket(
         &conn,
         &SeedBucket {
@@ -545,16 +551,16 @@ async fn workbench_folds_stored_source_aliases_without_inventing_daily_bars(
     let Completion::Success(report) = result.as_ref() else {
         panic!("alias workbench failed");
     };
-    assert_eq!(report.requests, 12);
-    assert_eq!(report.tokens, 120);
-    assert_eq!(report.cost_usd, Some(0.75));
+    assert_eq!(report.requests, 17);
+    assert_eq!(report.tokens, 170);
+    assert_eq!(report.cost_usd, Some(1.0));
     assert!(!report.sessions_indexed);
-    assert!(
-        report
-            .platforms
-            .iter()
-            .all(|platform| platform.id != "antigravity_ide" && platform.id != "omp")
-    );
+    for raw in ["antigravity_ide", "antigravity_app", "omp"] {
+        assert!(
+            report.platforms.iter().all(|platform| platform.id != raw),
+            "{raw}"
+        );
+    }
     let antigravity = report
         .platforms
         .iter()
@@ -565,13 +571,22 @@ async fn workbench_folds_stored_source_aliases_without_inventing_daily_bars(
         .iter()
         .find(|platform| platform.id == "pi")
         .unwrap();
-    assert_eq!(antigravity.requests, 5);
-    assert_eq!(antigravity.tokens, 50);
-    assert!(antigravity.requests_by_day.is_empty());
+    assert_eq!(antigravity.requests, 10);
+    assert_eq!(antigravity.tokens, 100);
+    // 三种来源都进入逐日序列，合计等于总数。
+    assert_eq!(antigravity.requests_by_day.iter().sum::<i64>(), 10);
+    let agents = &report.activity.as_ref().unwrap().agents;
+    assert_eq!(
+        agents
+            .iter()
+            .map(|agent| (agent.source.as_str(), agent.requests))
+            .collect::<Vec<_>>(),
+        [("antigravity", 10), ("pi", 7)]
+    );
     assert_eq!(pi.requests, 7);
     assert_eq!(pi.tokens, 70);
     assert!(pi.requests_by_day.is_empty());
-    assert_eq!(report.other_requests, 12);
+    assert_eq!(report.other_requests, 7);
     owner.shutdown();
 }
 
