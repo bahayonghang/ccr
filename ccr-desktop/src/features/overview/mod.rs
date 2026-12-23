@@ -918,15 +918,22 @@ fn column(child: Div) -> Div {
 }
 
 /// 概览面板的底面：与设置页相同的 `card-bg` 卡片，也是最后一层半透明面。里面的绘图区、表格和
-/// 列表放进 [`reading_area`]，不再叠第二层卡片。
+/// 列表放进 [`reading_area`]，不再叠第二层卡片。亮度不受控的材质（Acrylic、Vibrancy）上半透明卡片
+/// 压不住背后的内容，改用不透明的 `sheet-solid`。
 /// 每张卡片是一个以 `label` 命名的分组；面板标题只是文字，不另进无障碍树，名称不会播报两遍。
 fn card(id: &'static str, label: &'static str, cx: &App) -> Node {
+    let layers = theme::layers(cx);
+    let fill = if theme::installed_plan(cx).has_fixed_luminance() {
+        layers.card_bg
+    } else {
+        layers.sheet_solid
+    };
     div()
         .id(id)
         .test_support()
         .role(Role::Group)
         .aria_label(label)
-        .bg(theme::layers(cx).card_bg.color())
+        .bg(fill.color())
         .border_1()
         .border_color(cx.theme().border)
         .rounded(px(theme::CARD_RADIUS))
