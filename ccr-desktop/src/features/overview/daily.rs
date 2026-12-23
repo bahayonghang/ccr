@@ -116,6 +116,15 @@ pub(super) enum ExactRowModel {
     },
 }
 
+impl ExactRowModel {
+    /// 由日期组成的稳定 id，与语言和行号无关。
+    pub(super) fn id(&self) -> &SharedString {
+        match self {
+            Self::Day { id, .. } | Self::Quiet { id, .. } => id,
+        }
+    }
+}
+
 /// Precomputed daily chart, coverage note, and folded exact-value table rows.
 pub(super) struct DailyChartModel {
     /// 有记录的天数少于范围天数时才有。

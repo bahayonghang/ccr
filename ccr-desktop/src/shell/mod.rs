@@ -24,6 +24,8 @@ pub(crate) mod semantics;
 pub mod settings;
 mod sidebar;
 #[cfg(test)]
+pub(crate) use sidebar::open_destination;
+#[cfg(test)]
 mod system_settings_tests;
 mod usage_notice;
 #[cfg(test)]
@@ -277,6 +279,9 @@ impl Shell {
             }
             if window.is_window_active() && window.focused(cx).is_none() {
                 this.focus_main(window, cx);
+            }
+            if window.is_window_active() {
+                semantics::hide_keyboard_ring(window, cx);
             }
         });
         // 材质重新查询（R1 高对比度与系统透明效果）：窗口激活、系统明暗变化，
@@ -995,13 +1000,8 @@ impl Shell {
                 ),
             ],
             Destination::Dashboard => vec![
-                ("tool-overview", Lens::Primary, "Overview", "运行概览"),
-                (
-                    "tool-monitoring",
-                    Lens::Monitoring,
-                    "Monitoring",
-                    "全局监控",
-                ),
+                ("tool-overview", Lens::Primary, "Summary", "汇总"),
+                ("tool-monitoring", Lens::Monitoring, "Monitoring", "监控"),
             ],
             Destination::Commands
             | Destination::AgentSessions

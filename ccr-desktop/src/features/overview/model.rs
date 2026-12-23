@@ -78,34 +78,36 @@ impl OverviewReadModel {
 /// Precomputed header status copy.
 pub(super) struct HeaderModel {
     pub(super) window_status: SharedString,
+    /// 与 `window_status` 几乎等宽，开始更新时状态行不改变换行，下方面板不跳动。
     pub(super) loading_status: SharedString,
-    pub(super) last_report_prefix: &'static str,
+    /// 更新失败时说明读数实际对应的来源与范围。
+    pub(super) shown_status: SharedString,
+    /// 读屏器听到的完整状态：正在更新，以及更新完成。
+    pub(super) loading_label: SharedString,
+    pub(super) done_label: SharedString,
 }
 
 fn build_header(report: &WorkbenchReport, language: Language, zone: &'static str) -> HeaderModel {
-    let zh = is_zh(language);
-    let window_status: SharedString = if zh {
-        format!(
-            "本机用量 · 截至 {}{zone} 的 {} 日",
-            report.as_of, report.window_days
-        )
+    let range = if is_zh(language) {
+        format!("截至 {}{zone} 的 {} 日", report.as_of, report.window_days)
     } else {
-        format!(
-            "Local usage · {} days ending {}{zone}",
-            report.window_days, report.as_of
-        )
-    }
-    .into();
-    let last_report_prefix = pick(language, "Last report:", "上次报告：");
-    let loading_status: SharedString = format!(
-        "{} · {last_report_prefix} {window_status}",
-        pick(language, "Reading local usage…", "正在读取本机用量…")
-    )
-    .into();
+        format!("{} days ending {}{zone}", report.window_days, report.as_of)
+    };
+    let window_status = format!("{} · {range}", pick(language, "Local usage", "本机用量"));
+    let shown_status = format!(
+        "{}{window_status}",
+        pick(language, "Showing: ", "当前显示：")
+    );
     HeaderModel {
-        window_status,
-        loading_status,
-        last_report_prefix,
+        loading_status: format!("{} · {range}", pick(language, "Updating", "正在更新")).into(),
+        loading_label: format!(
+            "{} · {shown_status}",
+            pick(language, "Updating…", "正在更新…")
+        )
+        .into(),
+        done_label: format!("{} · {window_status}", pick(language, "Updated", "已更新")).into(),
+        window_status: window_status.into(),
+        shown_status: shown_status.into(),
     }
 }
 

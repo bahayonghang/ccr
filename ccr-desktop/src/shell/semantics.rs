@@ -1,9 +1,12 @@
 //! Decorate the existing Button node; this builder is never rendered.
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Selectable,
+    ActiveTheme, Disableable, FocusableExt, Selectable,
     button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants},
 };
-use gpui_kit::{App, InteractiveElement, Interactivity, StatefulInteractiveElement, Styled};
+use gpui_kit::{
+    App, InteractiveElement, Interactivity, IntoElement, MouseMoveEvent, PlatformInput, RenderOnce,
+    StatefulInteractiveElement, Styled, Window, point, px,
+};
 
 /// Exposes an element (usually a Kit `Button`) as a stateful interactive
 /// element only to write accessibility properties on its own node; the
@@ -43,6 +46,41 @@ pub fn ghost_button(button: Button, disabled: bool, busy: bool, cx: &App) -> But
             .border_color(gpui_kit::transparent_black());
     }
     states(button, disabled, busy)
+}
+
+/// Draws the Kit focus ring only while the last input came from the keyboard,
+/// like `focus_visible` on plain elements. Kit buttons otherwise draw it whenever
+/// they hold focus, including focus the shell restored without any key press.
+///
+/// 输入方式改变时 GPUI 会重绘整个窗口，这里按绘制时的窗口状态判断；焦点本身和
+/// Tab 顺序不变。放在按钮装饰的最外层。
+pub fn keyboard_ring(button: Button) -> KeyboardRing {
+    KeyboardRing(button)
+}
+
+/// Hides every keyboard-only focus ring until the next key press.
+///
+/// 离开窗口前用过键盘时，GPUI 仍记得最后一次输入是按键；窗口重新激活不算键盘操作。
+/// GPUI 没有改写输入方式的接口，这里补一次位于窗口之外的指针移动，不会悬停任何元素。
+pub(super) fn hide_keyboard_ring(window: &mut Window, cx: &mut App) {
+    if window.last_input_was_keyboard() {
+        let outside = MouseMoveEvent {
+            position: point(px(-1.), px(-1.)),
+            pressed_button: None,
+            modifiers: window.modifiers(),
+        };
+        window.dispatch_event(PlatformInput::MouseMove(outside), cx);
+    }
+}
+
+/// A finished Kit button whose focus ring follows [`keyboard_ring`].
+#[derive(IntoElement)]
+pub struct KeyboardRing(Button);
+
+impl RenderOnce for KeyboardRing {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        self.0.focus_ring(window.last_input_was_keyboard())
+    }
 }
 
 pub fn disclosure(button: Button, expanded: bool) -> Button {

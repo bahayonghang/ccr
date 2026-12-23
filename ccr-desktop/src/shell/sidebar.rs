@@ -745,6 +745,31 @@ fn section_title(
         )
 }
 
+/// 打开一个目的地：矮窗口里它可能在滚动区之外，先滚入视野再点击。
+#[cfg(test)]
+pub(crate) fn open_destination(window: &mut Window, id: &'static str, cx: &mut gpui_kit::App) {
+    use gpui_kit::test::TestWindowExt;
+    let routes = window.find("shell-nav-routes").bounds();
+    let row = window.find(id).bounds();
+    let offset = if row.bottom() > routes.bottom() {
+        routes.bottom() - row.bottom()
+    } else if row.top() < routes.top() {
+        routes.top() - row.top()
+    } else {
+        px(0.)
+    };
+    if offset != px(0.) {
+        window.scroll(
+            "shell-nav-routes",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), offset)),
+            cx,
+        );
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+    }
+    window.click(id, cx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -133,7 +133,7 @@ async fn notice_repeats_the_header_state_without_date_or_sync_action(cx: &mut Te
     let conn = stage.database();
     // 两天前成功：无论本机时区都早于报告日。
     finished(&conn, "success", 48);
-    let (handle, _) = stage.open(cx, 1280., 800.);
+    let (handle, shell) = stage.open(cx, 1280., 800.);
     // 启动后直接出现，不需要先做任何操作。
     wait_notice(cx, handle, true).await;
     // 写入记录、英文、中文；每条都是最新一次同步。
@@ -159,11 +159,8 @@ async fn notice_repeats_the_header_state_without_date_or_sync_action(cx: &mut Te
             finished(&conn, status, hours);
         }
         // 上一次重新读取结束前按钮不可用。
-        cx.wait_for(handle, Duration::from_secs(10), |window, _| {
-            window.try_find("overview-status").is_none_or(|node| {
-                node.label()
-                    .is_none_or(|label| !label.contains("Reading") && !label.contains("正在读取"))
-            })
+        cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+            !shell.read(cx).overview.read(cx).is_loading()
         })
         .await;
         cx.update_window(handle, |_, window, cx| {
@@ -244,7 +241,8 @@ async fn notice_stays_hidden_when_nothing_needs_a_sync(cx: &mut TestAppContext) 
                 "syncing" => {
                     finished(&conn, "success", 48);
                     seed_run(&conn, "sync", "running", &hours_ago(1), None);
-                    seed_worker_lock(&conn, &hours_ago(1), &hours_ago(-1));
+                    // 取锁要早于本次运行，不能与它落在相邻的两秒里。
+                    seed_worker_lock(&conn, &hours_ago(2), &hours_ago(-1));
                 }
                 _ => finished(&conn, "success", 48),
             }
