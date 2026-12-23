@@ -3,7 +3,7 @@ use super::{
     Node, OverviewView,
     hover_tooltip::HoverTooltipController,
     model::{DistributionBarModel, DistributionModel, InsightsModel, LeaderRowModel, LeadersModel},
-    panel,
+    panel, reading_area,
 };
 use crate::{
     locales::text,
@@ -101,10 +101,18 @@ impl OverviewView {
         };
         match board {
             Some(board) => frame
-                .child(bars(&board.bars, &self.dist_tooltip, cx))
-                .child(ticks(&board.ticks, cx))
+                .child(
+                    reading_area("overview-dist-plot", cx)
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme::CONTROL_GAP))
+                        .child(bars(&board.bars, &self.dist_tooltip, cx))
+                        .child(ticks(&board.ticks, cx)),
+                )
                 .child(caption_line(board.peak_caption.clone(), cx)),
-            None => frame.child(empty_distribution(cx)),
+            None => {
+                frame.child(reading_area("overview-dist-plot", cx).child(empty_distribution(cx)))
+            }
         }
     }
 
@@ -167,7 +175,7 @@ impl OverviewView {
         for row in &board.rows {
             list = list.child(leader_row(row, cx));
         }
-        frame.child(list)
+        frame.child(reading_area("overview-leaders-surface", cx).child(list))
     }
 }
 

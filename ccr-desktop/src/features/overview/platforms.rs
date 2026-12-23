@@ -1,16 +1,17 @@
 //! Platform band: a sparkline cell per platform with daily records, one cell for the rest.
 use super::{
-    Node,
+    Node, card,
     model::{
         InlineMetricModel, PlatformBandModel, QuietPlatformModel, RecordedPlatformModel,
         SparklineBarModel,
     },
+    reading_area,
 };
 use crate::theme;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    App, Bounds, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    App, Bounds, InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, canvas, div, fill, point, prelude::FluentBuilder, px, size,
 };
 use std::sync::Arc;
@@ -22,16 +23,10 @@ pub(super) fn render_platforms(
     scroll: &ScrollHandle,
     cx: &App,
 ) -> gpui_kit::AnyElement {
-    let mut container = div()
-        .id("overview-platform-band")
-        .test_support()
+    let mut container = card("overview-platform-band", cx)
         .w_full()
         .flex_shrink_0()
         .flex()
-        .bg(cx.theme().background)
-        .rounded(px(theme::PANEL_RADIUS))
-        .border_1()
-        .border_color(cx.theme().border)
         .overflow_x_scroll()
         // 竖向滚轮只滚整页，不顺带横移平台带。
         .restrict_scroll_to_axis()
@@ -98,8 +93,9 @@ fn platform_cell(platform: &RecordedPlatformModel, divided: bool, cx: &App) -> g
             div()
                 .absolute()
                 .top_0()
-                .left_0()
-                .right_0()
+                // 身份色条避开卡片圆角。
+                .left(px(theme::CARD_RADIUS))
+                .right(px(theme::CARD_RADIUS))
                 .h(px(2.))
                 .bg(ink),
         )
@@ -109,12 +105,18 @@ fn platform_cell(platform: &RecordedPlatformModel, divided: bool, cx: &App) -> g
                 .text_color(cx.theme().muted_foreground)
                 .child(platform.title.clone()),
         )
-        .child(sparkline(
-            &platform.sparkline_bars,
-            platform.sparkline_compact_gap,
-            ink,
-            cx,
-        ))
+        .child(
+            reading_area(
+                SharedString::from(format!("overview-sparkline-{}", platform.platform_id)),
+                cx,
+            )
+            .child(sparkline(
+                &platform.sparkline_bars,
+                platform.sparkline_compact_gap,
+                ink,
+                cx,
+            )),
+        )
         .child(
             div()
                 .flex()

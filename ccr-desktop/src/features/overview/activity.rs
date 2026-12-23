@@ -1,9 +1,9 @@
 //! Activity panel (53-week request heat map).
 use super::{
-    Geometry, Node,
+    Geometry, Node, READING_BLEED_X,
     hover_tooltip::HoverTooltipController,
     model::{HEAT_DAYS, HEAT_WEEKS, HeatCellModel, HeatModel, HeatReadingModel},
-    panel,
+    panel, reading_area,
 };
 use crate::{
     locales::{is_chinese, text},
@@ -27,7 +27,7 @@ pub(super) const HEAT_MAX_SCROLL: f32 =
 const SUMMARY_MIN_WIDTH: f32 = 200.;
 
 impl Geometry {
-    /// 阅读面板内宽：主列宽减去两侧 1px 边框与 16px 内边距。
+    /// 面板内宽：主列宽减去两侧 1px 边框与 16px 内边距。
     pub(super) fn panel_inner(self) -> f32 {
         self.main_w - 2. * (1. + theme::SECTION_GAP)
     }
@@ -121,12 +121,13 @@ fn activity_body(
     }
     let beside = geometry.summary_beside();
     // 图例紧贴网格并与网格右缘对齐（同一列），不再沉到面板底部悬空。
-    let map = div()
+    let map = reading_area("overview-heat-plot", cx)
         .flex()
         .flex_col()
         .gap(px(theme::CONTROL_GAP))
         .child(heatmap(heat, geometry, scroll, tooltip, cx))
         .child(legend(geometry.heat_cell(), cx));
+    let map_width = geometry.heat_width() + 2. * READING_BLEED_X;
     let details = summary(&heat.readings, geometry, cx);
     let block = div()
         .id("overview-activity-block")
@@ -136,16 +137,14 @@ fn activity_body(
     let block = if beside {
         block
             .items_start()
-            .child(map.flex_shrink_0().w(px(geometry.heat_width())))
+            .child(map.flex_shrink_0().w(px(map_width)))
             .child(details.flex_1())
     } else {
         // 网格不横滚时列宽收到网格宽，让图例仍与网格右缘对齐。
         let map = if geometry.heat_scrolls() {
-            map.w_full()
+            map
         } else {
-            map.flex_shrink_0()
-                .w(px(geometry.heat_width()))
-                .max_w_full()
+            map.flex_shrink_0().w(px(map_width))
         };
         block.flex_col().child(map).child(details.w_full())
     };

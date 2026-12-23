@@ -1,6 +1,6 @@
 //! KPI band: cost, requests, tokens and sessions in one ruled panel.
 use super::{
-    Node,
+    Node, card,
     model::{KpiBandModel, KpiCellModel, KpiDirection, KpiNoteModel},
 };
 use crate::theme;
@@ -16,15 +16,7 @@ pub(super) fn render_kpis(model: &KpiBandModel, stacked: bool, cx: &App) -> Node
     let requests = kpi_cell(&model.requests, cx);
     let tokens = kpi_cell(&model.tokens, cx);
     let sessions = kpi_cell(&model.sessions, cx);
-    let mut panel = div()
-        .id("overview-kpis")
-        .test_support()
-        .flex_shrink_0()
-        .flex()
-        .bg(cx.theme().background)
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(px(theme::PANEL_RADIUS));
+    let mut panel = card("overview-kpis", cx).flex_shrink_0().flex();
     let hairline = cx.theme().border;
     if stacked {
         // 窄宽 2×2：两行，每行第二格左侧 hairline，第二行顶部 hairline。
