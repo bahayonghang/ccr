@@ -1,10 +1,14 @@
-//! 外壳材质合同（DESIGN.md「Elevation & Depth」，#409）：侧栏直接露出窗口材质，内容区只铺一层
-//! 面层；不透明条件下露出实色 `window-bg`。底色都取自真实窗口已绘制的色块。
+//! 外壳材质合同（DESIGN.md「Elevation & Depth」，#409）：侧栏直接露出亮度受控的窗口材质，内容区只
+//! 铺一层面层；不透明条件下露出实色 `window-bg`；亮度不受控的材质（Acrylic、Vibrancy）上侧栏退回
+//! 面层。底色都取自真实窗口已绘制的色块。
 use super::Shell;
-use crate::material::{self, MaterialPlan, MaterialRequest, PlatformKind, SystemConditions};
+use crate::material::{
+    self, BackdropPreference, MaterialPlan, MaterialRequest, PlatformKind, SystemConditions,
+};
 use crate::runtime::{ConfigSource, Services};
 use crate::theme;
 use ccr_app::runtime::RuntimeOwner;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Hsla, Pixels, Point, Rgba, TestAppContext, Window,
@@ -122,6 +126,26 @@ pub(crate) fn install(
     material::refresh(request, window, cx).plan
 }
 
+/// 在指定平台上选用一种材质，返回解析出的材质。
+fn install_backdrop(
+    preference: theme::Preference,
+    (platform, backdrop): (PlatformKind, BackdropPreference),
+    window: &mut Window,
+    cx: &mut App,
+) -> MaterialPlan {
+    let system = SystemConditions {
+        platform,
+        ..host(false)
+    };
+    material::use_fixed_system(system, cx);
+    theme::apply(preference, window, cx);
+    let request = MaterialRequest {
+        backdrop: Some(backdrop),
+        ..Default::default()
+    };
+    material::refresh(request, window, cx).plan
+}
+
 #[gpui_kit::test]
 fn sidebar_shows_the_window_material_and_the_workspace_keeps_one_sheet(cx: &mut TestAppContext) {
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
@@ -191,5 +215,65 @@ fn sidebar_shows_the_window_material_and_the_workspace_keeps_one_sheet(cx: &mut 
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("shell material: {e}"));
+    owner.shutdown();
+}
+
+/// #409：Acrylic 与 Vibrancy 的底色随窗口背后的内容变化，没有墨水能同时适配明暗两端，所以侧栏退回
+/// 内容区的 `sheet`；Mica 家族由系统统一亮度，侧栏继续直接露出材质。
+#[gpui_kit::test]
+fn sidebar_falls_back_to_the_sheet_when_the_material_has_no_fixed_luminance(
+    cx: &mut TestAppContext,
+) {
+    use {BackdropPreference as Backdrop, PlatformKind::*};
+    let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
+    let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
+    let handle = open_shell(cx, &owner, root.path());
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(size(px(theme::WINDOW_WIDTH), px(theme::WINDOW_HEIGHT)));
+        for preference in [theme::Preference::Light, theme::Preference::Dark] {
+            // 在同一窗口里来回切换，侧栏要随材质立即更新。
+            for (choice, expected, sheeted) in [
+                ((Windows, Backdrop::Mica), MaterialPlan::Mica, false),
+                ((Windows, Backdrop::Acrylic), MaterialPlan::Acrylic, true),
+                ((Windows, Backdrop::MicaAlt), MaterialPlan::MicaAlt, false),
+                ((MacOs, Backdrop::Vibrancy), MaterialPlan::Vibrancy, true),
+            ] {
+                let plan = install_backdrop(preference, choice, window, cx);
+                assert_eq!(plan, expected);
+                window.render_frame(cx);
+                let label = format!("{preference:?} {plan:?}");
+                let layers = theme::layers(cx);
+                let sheet = layers.sheet.color();
+                let ground = if sheeted { vec![sheet] } else { Vec::new() };
+                let sidebar = window.find("shell-navigation").bounds();
+                let blank = point(sidebar.left() + px(4.), sidebar.center().y);
+                assert_eq!(fills_at(window, blank), ground, "{label}: sidebar");
+                let main = window.find("overview-root").bounds();
+                let content = point(main.left() + px(8.), main.center().y);
+                assert_eq!(fills_at(window, content), [sheet], "{label}: workspace");
+                // 行底色叠在侧栏的父层上，仍是同一层半透明淡色。
+                let row = window.find("nav-dashboard").bounds();
+                let selected = fills_at(window, point(row.right() - px(12.), row.center().y));
+                let expected = [ground, vec![layers.nav_selection.color()]].concat();
+                assert_eq!(selected, expected, "{label}: selected row");
+            }
+        }
+        // 原生实测：浅色 Acrylic 后面是 #101010 时，侧栏底色为 #161616。铺回面层后名称可读。
+        install_backdrop(
+            theme::Preference::Light,
+            (Windows, Backdrop::Acrylic),
+            window,
+            cx,
+        );
+        window.render_frame(cx);
+        let row = window.find("nav-dashboard").bounds();
+        let base = fills_at(window, point(row.right() - px(12.), row.center().y))
+            .into_iter()
+            .fold([f32::from(0x16_u8) / 255.; 3], over);
+        let name = over(base, cx.theme().sidebar_foreground);
+        assert!(contrast(name, base) >= 4.5, "selected name on dark Acrylic");
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("uncontrolled material: {e}"));
     owner.shutdown();
 }

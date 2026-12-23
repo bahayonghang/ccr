@@ -747,9 +747,10 @@ pub fn nav_alphas(mode: ThemeMode) -> [f32; 3] {
     }
 }
 
-/// Navigation row fills of the main sidebar, which sits directly on the window
-/// material: the same tints as [`nav_colors`], pre-composited onto `window-bg`
-/// instead of `sheet` when the window is opaque.
+/// Navigation row fills of the main sidebar. Translucent chains use the same tints
+/// as [`nav_colors`] over the sidebar's ground (the Kit `sidebar` slot: the bare
+/// material, or `sheet` over Acrylic and Vibrancy). Opaque chains pre-composite them
+/// onto `window-bg`, which the sidebar shows there.
 pub fn sidebar_nav_colors(cx: &App) -> NavColors {
     let scheme = color_scheme(cx);
     let translucent = installed_plan(cx).uses_translucent_tokens();
@@ -794,7 +795,8 @@ pub fn sidebar_muted(cx: &App) -> Hsla {
 }
 
 /// 系统材质合成后的窗口底色样本（DESIGN.md「系统材质样本」）：亮、暗、彩色。它们是材质输出，
-/// 不是壁纸原色；侧栏直接落在上面，内容区与概览卡片再依次叠加 `sheet` 和 `card-bg`。
+/// 不是壁纸原色；侧栏直接落在上面，内容区与概览卡片再依次叠加 `sheet` 和 `card-bg`。Acrylic 与
+/// Vibrancy 没有固定底色，不在其中。
 #[cfg(test)]
 pub(crate) fn material_samples(mode: ThemeMode) -> [(&'static str, u32); 3] {
     if mode.is_dark() {
@@ -1102,7 +1104,8 @@ pub fn install_chain(cx: &mut App) {
 /// | `scrim` | `overlay` |
 /// | `sheet-edge` | `border`, `sidebar_border`, `title_bar_border`, `status_bar_border` |
 /// | `control-edge` | `input` |
-/// | transparent (on the material) | `sidebar`, `title_bar`, `status_bar` |
+/// | transparent (on the material) | `title_bar`, `status_bar`, `sidebar` |
+/// | `sheet` | `sidebar` over Acrylic and Vibrancy only |
 fn apply_palette(cx: &mut App) {
     font_catalog(cx);
     let font_family = native_font(cx);
@@ -1170,7 +1173,12 @@ fn apply_palette(cx: &mut App) {
         c.secondary_active = l.press.color();
         c.accent = l.hover.color();
         c.accent_foreground = color(p.text);
-        c.sidebar = clear;
+        // 亮度不受控的材质（Acrylic、Vibrancy）上没有墨水能适配明暗两端，侧栏退回内容区的面层。
+        c.sidebar = if plan.has_fixed_luminance() {
+            clear
+        } else {
+            l.sheet.color()
+        };
         c.sidebar_foreground = color(p.text);
         c.sidebar_border = l.sheet_edge.color();
         c.sidebar_accent = l.hover.color();
@@ -1841,7 +1849,13 @@ mod tests {
             );
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
                 Theme::change(mode, None, cx);
-                for plan in [MaterialPlan::Mica, MaterialPlan::Opaque] {
+                for plan in [
+                    MaterialPlan::Mica,
+                    MaterialPlan::MicaAlt,
+                    MaterialPlan::Acrylic,
+                    MaterialPlan::Vibrancy,
+                    MaterialPlan::Opaque,
+                ] {
                     crate::material::install(
                         crate::material::MaterialDecision {
                             tier: crate::material::OsTier::Windows11,
@@ -1873,7 +1887,12 @@ mod tests {
                     assert_eq!(kit.popover.a, 1., "{label}");
                     assert_eq!(kit.muted, expected.well.color(), "{label}");
                     assert_eq!(kit.border, expected.sheet_edge.color(), "{label}");
-                    assert_eq!(kit.sidebar.a, 0., "{label}: sidebar shows the material");
+                    // 亮度不受控的材质上侧栏退回面层，其余直接露出材质或 window-bg。
+                    let sidebar = match plan {
+                        MaterialPlan::Acrylic | MaterialPlan::Vibrancy => expected.sheet.color(),
+                        _ => gpui_kit::transparent_black(),
+                    };
+                    assert_eq!(kit.sidebar, sidebar, "{label}: sidebar ground");
                     assert_eq!(kit.input, expected.control_edge.color(), "{label}");
                     assert_eq!(kit.secondary_hover, expected.hover.color(), "{label}");
                     assert!(!Theme::global(cx).shadow, "{label}: no component shadows");

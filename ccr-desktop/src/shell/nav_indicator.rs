@@ -47,7 +47,7 @@ pub fn row_style(cx: &App) -> NavRowStyle {
     style(theme::nav_colors(cx), cx)
 }
 
-/// Row style of the main sidebar, which paints directly on the window material.
+/// Row style of the main sidebar, on the ground set by the Kit `sidebar` slot.
 pub fn sidebar_row_style(cx: &App) -> NavRowStyle {
     style(theme::sidebar_nav_colors(cx), cx)
 }
