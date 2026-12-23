@@ -56,10 +56,10 @@ impl OverviewView {
             model.header.loading_status.clone()
         } else if let Some(error) = self.error {
             format!(
-                "{} · {} {}",
+                "{}{} · {}",
+                text(cx, "Update failed: ", "更新失败："),
                 service_error(cx, error),
-                model.header.last_report_prefix,
-                model.header.window_status
+                model.header.shown_status
             )
             .into()
         } else {
@@ -79,6 +79,11 @@ impl OverviewView {
             ccr_app::runtime::EnvironmentId::Ssh(_)
         );
         let status = self.status_text(model, cx);
+        let announced = match model {
+            Some(model) if !remote && self.loading => model.header.loading_label.clone(),
+            Some(model) if !remote && self.error.is_none() => model.header.done_label.clone(),
+            _ => status.clone(),
+        };
         let ink = if self.error.is_some() {
             cx.theme().warning
         } else {
@@ -160,7 +165,12 @@ impl OverviewView {
                             .id("overview-status")
                             .test_support()
                             .role(gpui_kit::Role::Status)
-                            .aria_label(status.clone())
+                            .aria_label(announced)
+                            // 正在更新、更新完成和更新失败都由这一处播报。
+                            .a11y_synthetic_children(|tree| {
+                                tree.parent_node()
+                                    .set_live(gpui_kit::accesskit::Live::Polite)
+                            })
                             .text_size(crate::theme::text_size(theme::META_SIZE))
                             .text_color(ink)
                             .child(status),
