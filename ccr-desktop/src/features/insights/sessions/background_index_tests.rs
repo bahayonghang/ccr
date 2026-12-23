@@ -488,7 +488,25 @@ async fn last_complete_index_survives_partial_failure_and_retries(cx: &mut TestA
     let completed = view.read_with(cx, |this, _| {
         this.requests.index_snapshot().last_success.unwrap()
     });
-    assert!(success.starts_with("Last complete index: ") && success.ends_with(" UTC"));
+    // 与归档里保存的时间一致，按报告时区显示。
+    let saved: String = rusqlite::Connection::open(root.path().join("archive.db"))
+        .unwrap()
+        .query_row(
+            "SELECT last_complete_at FROM usage_session_index_state",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, completed.to_rfc3339());
+    assert_eq!(
+        success,
+        format!(
+            "Last complete index: {}",
+            completed
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+        )
+    );
     let bad = source.with_file_name("private-broken.jsonl");
     fs::write(&bad, "{sensitive-input").unwrap();
     add_session(root.path(), "rollout-good");

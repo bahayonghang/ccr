@@ -1,6 +1,7 @@
 //! Heading row: title with the embedded lens, range capsule, reload and status line.
 use super::{
-    Node, OverviewLink, OverviewView, UsageStatusAction, UsageStatusCopy, model::OverviewReadModel,
+    Node, OverviewLink, OverviewView, SessionArchiveCopy, UsageStatusAction, UsageStatusCopy,
+    model::OverviewReadModel,
 };
 use crate::{
     locales::{service_error, text},
@@ -70,6 +71,7 @@ impl OverviewView {
         &self,
         model: Option<&OverviewReadModel>,
         usage: Option<&UsageStatusCopy>,
+        sessions: Option<&SessionArchiveCopy>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let remote = matches!(
@@ -164,6 +166,15 @@ impl OverviewView {
                             .child(status),
                     )
                     .children(usage.map(|usage| self.usage_status(usage, cx)))
+                    .children(sessions.map(|sessions| {
+                        data_status_line(
+                            "overview-session-archive",
+                            "overview-session-archive-stale",
+                            &sessions.line,
+                            sessions.warning,
+                            cx,
+                        )
+                    }))
                     .when(self.fixture, |row| {
                         row.child(
                             div()
@@ -207,12 +218,15 @@ impl OverviewView {
             .flex_wrap()
             .items_center()
             .gap(px(theme::CONTROL_GAP))
-            .children(
-                usage
-                    .line
-                    .as_ref()
-                    .map(|line| last_sync(line, usage.warning, cx)),
-            )
+            .children(usage.line.as_ref().map(|line| {
+                data_status_line(
+                    "overview-last-sync",
+                    "overview-last-sync-stale",
+                    line,
+                    usage.warning,
+                    cx,
+                )
+            }))
             .children(action)
     }
 
@@ -245,9 +259,15 @@ impl OverviewView {
 }
 
 // 圆点旁的文字写明它标记的是什么，不只靠颜色。
-fn last_sync(line: &SharedString, warning: bool, cx: &App) -> Node {
+fn data_status_line(
+    id: &'static str,
+    warning_id: &'static str,
+    line: &SharedString,
+    warning: bool,
+    cx: &App,
+) -> Node {
     div()
-        .id("overview-last-sync")
+        .id(id)
         .test_support()
         .role(gpui_kit::Role::Label)
         .aria_label(line.clone())
@@ -261,7 +281,7 @@ fn last_sync(line: &SharedString, warning: bool, cx: &App) -> Node {
         .when(warning, |row| {
             row.child(
                 badge::dot(theme::tone_colors(Tone::Warning, cx.theme().mode).ink)
-                    .id("overview-last-sync-stale")
+                    .id(warning_id)
                     .test_support(),
             )
         })

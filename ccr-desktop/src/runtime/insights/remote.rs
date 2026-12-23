@@ -355,6 +355,7 @@ impl InsightsRequests {
                     page,
                     statuses: state.remote_readings(snapshot),
                     archive_present: true,
+                    index: None,
                     // 可读性取自准入时的数据快照；失败报告不抹去旧行，也不能证明空库已索引。
                     indexed: indexed(&snapshot.report),
                 })

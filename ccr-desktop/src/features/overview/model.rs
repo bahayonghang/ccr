@@ -123,12 +123,14 @@ pub(super) struct KpiCellModel {
     pub(super) note: KpiNoteModel,
 }
 
-/// 读数下方的一行说明：统计范围、状态原因，或与上一周期的对比。
+/// 读数下方的一行说明：状态原因，或与上一周期的对比。
 pub(super) struct KpiNoteModel {
     pub(super) id: SharedString,
     pub(super) text: SharedString,
     pub(super) change: Option<KpiChangeModel>,
     pub(super) description: SharedString,
+    /// 会话归档未更新时进入 Agent 会话页的链接文字；其他说明没有链接。
+    pub(super) sessions_link: Option<&'static str>,
 }
 
 /// 百分比变化；方向只用符号表达，不带好坏含义。
@@ -150,19 +152,33 @@ impl KpiNoteModel {
             description: format!("{label} · {text}").into(),
             text,
             change: None,
+            sessions_link: None,
         }
     }
 
     /// `change` 只在读到上一周期时求值；读不到时写原因，不出现百分比。
-    fn comparison(
+    fn usage_comparison(
         id: &str,
         label: &str,
         report: &WorkbenchReport,
         language: Language,
         change: impl FnOnce(&UsagePeriodSummary) -> ChangeCopy,
     ) -> Self {
-        let change = match usage_copy::previous_summary(&report.comparison.previous, language) {
-            Ok(previous) => change(previous),
+        let change =
+            usage_copy::previous_summary(&report.comparison.previous, language).map(change);
+        Self::comparison(id, label, report.window_days, language, change)
+    }
+
+    /// 四个指标共用的周期对比；`change` 的错误是无法比较的原因。
+    fn comparison(
+        id: &str,
+        label: &str,
+        days: u16,
+        language: Language,
+        change: Result<ChangeCopy, &'static str>,
+    ) -> Self {
+        let change = match change {
+            Ok(change) => change,
             Err(reason) => return Self::text(id, label, reason.into()),
         };
         let (direction, amount) = match &change.outcome {
@@ -177,9 +193,9 @@ impl KpiNoteModel {
             }
         };
         let period = if is_zh(language) {
-            format!("较前 {} 天", report.window_days)
+            format!("较前 {days} 天")
         } else {
-            format!("vs previous {} days", report.window_days)
+            format!("vs previous {days} days")
         };
         Self {
             id: format!("{id}-note").into(),
@@ -189,6 +205,7 @@ impl KpiNoteModel {
                 direction,
                 amount: amount.into(),
             }),
+            sessions_link: None,
         }
     }
 }
@@ -229,7 +246,7 @@ impl KpiBandModel {
                 report.tokens,
                 |previous| previous.tokens,
             ),
-            sessions: build_session_kpi(report, span, language),
+            sessions: build_session_kpi(report, language),
         }
     }
 }
@@ -280,7 +297,7 @@ fn build_cost_kpi(report: &WorkbenchReport, span: &str, language: Language) -> K
         detail: detail.into(),
         reading,
         is_state: amount.is_none(),
-        note: KpiNoteModel::comparison(id, label, report, language, |previous| {
+        note: KpiNoteModel::usage_comparison(id, label, report, language, |previous| {
             ChangeCopy::cost(report.recorded_cost, previous.recorded_cost, language)
         }),
     }
@@ -308,60 +325,109 @@ fn build_count_kpi(
         description: description.into(),
         reading: compact_count(value).into(),
         is_state: false,
-        note: KpiNoteModel::comparison(id, label, report, language, |summary| {
+        note: KpiNoteModel::usage_comparison(id, label, report, language, |summary| {
             ChangeCopy::count(value, previous(summary), language)
         }),
     }
 }
 
-/// 会话只写所选范围的数量；没有周期对比。
-fn build_session_kpi(
-    report: &WorkbenchReport,
-    span: SharedString,
-    language: Language,
-) -> KpiCellModel {
+/// 会话归档只有覆盖到报告截止日时才有周期对比；不可确认的读数写状态，不写 0。
+fn build_session_kpi(report: &WorkbenchReport, language: Language) -> KpiCellModel {
     let id = "overview-total-sessions";
     let label = pick(language, "Sessions", "会话");
-    let count = report
-        .session_count
-        .filter(|_| report.session_scope == SessionScope::Window);
-    let (reading, description, note): (SharedString, String, SharedString) = match count {
-        Some(count) => {
-            let title = if is_zh(language) {
-                format!("{label} · {} 日", report.window_days)
-            } else {
-                format!("{label} · {}D", report.window_days)
-            };
-            (
-                compact_count(count).into(),
-                format!("{title}: {}", grouped(count)),
-                span,
-            )
-        }
-        None => {
-            let (state, reason) = if report.session_scope == SessionScope::Unindexed {
-                (
-                    pick(language, "Unindexed", "未索引"),
-                    pick(language, "Archive not indexed", "归档未索引"),
-                )
-            } else {
-                (
-                    pick(language, "Unavailable", "不可用"),
-                    pick(language, "Session count unavailable", "会话数不可用"),
-                )
-            };
-            (state.into(), format!("{label}: {reason}"), reason.into())
+    let days = report.window_days;
+    let state = |state: &'static str, reason: String, sessions_link| {
+        let description: SharedString = format!("{label}: {reason}").into();
+        KpiCellModel {
+            id,
+            label,
+            detail: description.clone(),
+            description,
+            reading: state.into(),
+            is_state: true,
+            note: KpiNoteModel {
+                sessions_link,
+                ..KpiNoteModel::text(id, label, reason.into())
+            },
         }
     };
-    let description: SharedString = description.into();
-    KpiCellModel {
-        id,
-        label,
-        detail: description.clone(),
-        description,
-        reading,
-        is_state: count.is_none(),
-        note: KpiNoteModel::text(id, label, note),
+    let measured = |count, note| {
+        let title = if is_zh(language) {
+            format!("{label} · {days} 日")
+        } else {
+            format!("{label} · {days}D")
+        };
+        let description: SharedString = format!("{title}: {}", grouped(count)).into();
+        KpiCellModel {
+            id,
+            label,
+            detail: description.clone(),
+            description,
+            reading: compact_count(count).into(),
+            is_state: false,
+            note,
+        }
+    };
+    let unavailable = pick(language, "Unavailable", "不可用");
+    match (report.session_scope, report.session_count) {
+        (SessionScope::Window, Some(count)) => {
+            let change = usage_copy::previous_sessions(report.previous_session_count, language)
+                .map(|previous| ChangeCopy::count(count, previous, language));
+            measured(
+                count,
+                KpiNoteModel::comparison(id, label, days, language, change),
+            )
+        }
+        (SessionScope::Through(date), Some(count)) => {
+            let note = format!(
+                "{}{date}",
+                pick(language, "Fully indexed through ", "完整索引截至 ")
+            );
+            measured(count, KpiNoteModel::text(id, label, note.into()))
+        }
+        (SessionScope::Stale(date), _) => {
+            let outdated = pick(language, "Out of date", "未更新");
+            let reason = match date {
+                Some(date) => format!(
+                    "{}{date}",
+                    pick(language, "Last complete index ", "上次完整索引 ")
+                ),
+                None => pick(
+                    language,
+                    "Last complete index time unknown",
+                    "上次完整索引时间未知",
+                )
+                .into(),
+            };
+            let link = pick(language, "Open Agent sessions", "打开 Agent 会话");
+            let description: SharedString = format!("{label}: {outdated} · {reason}").into();
+            KpiCellModel {
+                detail: description.clone(),
+                description,
+                ..state(outdated, reason, Some(link))
+            }
+        }
+        (SessionScope::Unindexed, _) => state(
+            pick(language, "Unindexed", "未索引"),
+            pick(language, "Archive not indexed", "归档未索引").into(),
+            None,
+        ),
+        (SessionScope::Unreadable, _) => state(
+            unavailable,
+            pick(
+                language,
+                "Session archive cannot be read",
+                "无法读取会话归档",
+            )
+            .into(),
+            None,
+        ),
+        // 没有计数就没有读数，不补 0。
+        (SessionScope::Unavailable | SessionScope::Window | SessionScope::Through(_), _) => state(
+            unavailable,
+            pick(language, "Session count unavailable", "会话数不可用").into(),
+            None,
+        ),
     }
 }
 

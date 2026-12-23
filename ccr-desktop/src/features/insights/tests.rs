@@ -495,6 +495,7 @@ fn archive_candidate_rows_are_virtualized_and_keyboard_selection_uses_opaque_ids
                     },
                     statuses: Vec::new(),
                     archive_present: true,
+                    index: None,
                     indexed: true,
                 }));
                 view
