@@ -497,11 +497,12 @@ The sidebar keeps all 13 destinations. Each 32px row has one 16px Lucide icon,
 an 8px gap and a left-aligned label; all icons share one alignment column.
 Group headings omit the trailing hairline and group routes by whitespace: each
 heading uses 12px regular (`400`) muted ink (≥ 4.5:1 on the window material reference `window-bg`),
-left-aligns with the navigation icon column, sits 16px below the previous row
-(12px top padding plus the 4px row gap), and places its first row 4px below the
+left-aligns with the navigation icon column, sits 24px below the previous row
+(20px top padding plus the 4px row gap), and places its first row 4px below the
 heading. The brand row has 12px of breathing room above the first destination.
-The rail has 12px padding and 4px row gaps. Settings stays pinned above a 12px
-version line, separated from the routes by its top hairline. Selection shares the
+The rail has 12px padding and 4px row gaps. The 12px version number sits beside
+the product name. Settings stays pinned to the bottom, separated from the
+scrollable routes by its top hairline. Selection shares the
 Fluent `6px` neutral selection surface (`nav-selection`, hover/press stepped neutrally)
 paired with a `3px` wide rounded accent indicator pill (`1.5px` end radius) flush along
 the row's inner left edge, no drop shadow, no inset highlight rim, and no opaque border.
