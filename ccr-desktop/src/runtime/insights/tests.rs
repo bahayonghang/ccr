@@ -423,6 +423,65 @@ async fn unreadable_archive_keeps_activity_and_only_sessions_degrade(
     owner.shutdown();
 }
 
+/// 报告时区中某天零点对应的 UTC 时刻；夏令时跳过零点时取当天第一个存在的时刻。
+fn local_day_start(date: NaiveDate) -> DateTime<Utc> {
+    (0..24)
+        .filter_map(|hour| date.and_hms_opt(hour, 0, 0))
+        .find_map(|naive| naive.and_local_timezone(chrono::Local).earliest())
+        .expect("local day start")
+        .with_timezone(&Utc)
+}
+
+fn seed_sessions(root: &std::path::Path, created: &[DateTime<Utc>]) {
+    let pool = database::create_pool(&root.join("archive.db"), None).unwrap();
+    let conn = pool.get().unwrap();
+    database::migrations::run_all_migrations(&conn, root).unwrap();
+    for (index, at) in created.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO usage_session_archive (
+                archive_id, session_id, platform, title, cwd, file_path,
+                source_variant, source_kind, source_member_id,
+                message_count, user_message_count, assistant_message_count, tool_use_count,
+                source_fidelity, created_at, updated_at, source_state, archived_at
+            ) VALUES (?1, ?1, 'codex', 'Synthetic', '/synthetic', ?1, 'synthetic', 'file', '',
+                1, 1, 0, 0, 'full', ?2, ?2, 'live', ?2)",
+            [format!("session-{index}"), at.to_rfc3339()],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn workbench_counts_only_sessions_inside_each_selected_range() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    create_projection_db(&root.path().join("llmusage"));
+    let today = chrono::Local::now().date_naive();
+    let day_start = |days_ago| local_day_start(today - chrono::Duration::days(days_ago));
+    let second = chrono::Duration::seconds(1);
+    // 每个范围各取“首日零点”和“首日零点前一秒”，另加截止日次日零点。
+    seed_sessions(
+        root.path(),
+        &[
+            day_start(0),
+            day_start(6),
+            day_start(6) - second,
+            day_start(29),
+            day_start(29) - second,
+            day_start(89),
+            day_start(89) - second,
+            day_start(-1),
+        ],
+    );
+    let requests = InsightsRequests::new(&services(&owner, root.path()));
+    for (days, expected) in [(7, 2), (30, 4), (90, 6)] {
+        let report = requests.read_workbench(days).unwrap();
+        assert_eq!(report.session_scope, SessionScope::Window, "{days}D");
+        assert_eq!(report.session_count, Some(expected), "{days}D");
+    }
+    owner.shutdown();
+}
+
 #[gpui_kit::test]
 async fn failed_usage_projection_yields_no_activity(cx: &mut gpui_kit::TestAppContext) {
     cx.executor().allow_parking();

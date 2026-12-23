@@ -17,7 +17,7 @@ use ccr_app::{
     usage::{
         home::{
             HomeInsightsSnapshot, InsightsSessionCounts, assemble_home_insights,
-            merge_home_insights,
+            count_sessions_between, merge_home_insights,
         },
         read::{UsageSnapshot, read_dashboard_at, read_usage_page_at},
         report_clock::ReportClock,
@@ -159,8 +159,8 @@ impl From<UsageError> for InsightsError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionScope {
+    /// The count covers exactly the selected report range.
     Window,
-    AllHistory,
     Unindexed,
     Unavailable,
 }
@@ -761,11 +761,11 @@ impl InsightsRequests {
             return (None, false, None, SessionScope::Unavailable);
         };
         // assemble 会消费投影；留一份给归档读取失败时的纯用量快照。
-        let assembled = self
-            .archive_pool(paths)
-            .ok()
-            .and_then(|pool| assemble_home_insights(projected.clone(), &pool, clock.as_of).ok());
-        let Some(snapshot) = assembled else {
+        let assembled = self.archive_pool(paths).ok().and_then(|pool| {
+            let snapshot = assemble_home_insights(projected.clone(), &pool, clock.as_of).ok()?;
+            Some((snapshot, pool))
+        });
+        let Some((snapshot, pool)) = assembled else {
             let usage_only =
                 merge_home_insights(projected, InsightsSessionCounts::default(), clock.as_of);
             return (Some(usage_only), false, None, SessionScope::Unavailable);
@@ -773,12 +773,18 @@ impl InsightsRequests {
         if !snapshot.sessions_indexed {
             return (Some(snapshot), false, None, SessionScope::Unindexed);
         }
-        let (count, scope) = if days == 7 {
-            (snapshot.last_7_days.sessions, SessionScope::Window)
+        // 会话与用量使用同一报告时区的日期边界；范围读不出时不退回全部历史。
+        let (since, until) = clock.window(i64::from(days));
+        let count = dashboard
+            .report_range_utc(clock.timezone, since, until)
+            .ok()
+            .and_then(|(start, end)| count_sessions_between(&pool, start, end).ok());
+        let scope = if count.is_some() {
+            SessionScope::Window
         } else {
-            (snapshot.totals.sessions, SessionScope::AllHistory)
+            SessionScope::Unavailable
         };
-        (Some(snapshot), true, Some(count), scope)
+        (Some(snapshot), true, count, scope)
     }
 
     pub fn load(

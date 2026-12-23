@@ -274,7 +274,6 @@ fn build_session_kpi(
     let title = match report.session_scope {
         SessionScope::Window if zh => format!("会话 · {} 日", report.window_days),
         SessionScope::Window => format!("Sessions · {}D", report.window_days),
-        SessionScope::AllHistory => pick(language, "Sessions · all time", "会话 · 全历史").into(),
         SessionScope::Unindexed | SessionScope::Unavailable => {
             pick(language, "Sessions", "会话").into()
         }
@@ -286,12 +285,6 @@ fn build_session_kpi(
                 grouped(count),
                 theme::KPI_SIZE,
                 span.clone(),
-            ),
-            (SessionScope::AllHistory, Some(count)) => (
-                compact_count(count).into(),
-                grouped(count),
-                theme::KPI_SIZE,
-                SharedString::new_static(pick(language, "all time", "全历史")),
             ),
             (SessionScope::Unindexed, _) => {
                 let reason = pick(language, "Archive not indexed", "归档未索引");
@@ -1115,10 +1108,10 @@ fn session_state(
     match report.session_scope {
         SessionScope::Unavailable => Some(pick(language, "Unavailable", "不可用")),
         SessionScope::Unindexed => Some(pick(language, "Not indexed", "未索引")),
-        SessionScope::Window | SessionScope::AllHistory if !activity.sessions_indexed => {
+        SessionScope::Window if !activity.sessions_indexed => {
             Some(pick(language, "Not indexed", "未索引"))
         }
-        SessionScope::Window | SessionScope::AllHistory => None,
+        SessionScope::Window => None,
     }
 }
 
