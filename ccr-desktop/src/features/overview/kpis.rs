@@ -3,7 +3,11 @@ use super::{
     Node, OverviewLink, OverviewView, card,
     model::{KpiBandModel, KpiCellModel, KpiDirection, KpiNoteModel},
 };
-use crate::{locales::text, shell::semantics, theme};
+use crate::{
+    locales::text,
+    shell::semantics::{self, NamedText},
+    theme,
+};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable,
@@ -153,8 +157,7 @@ fn note(note: &KpiNoteModel, sessions_focus: &FocusHandle, cx: &mut Context<Over
     let element = div()
         .id(note.id.clone())
         .test_support()
-        .role(gpui_kit::Role::Label)
-        .aria_label(note.description.clone())
+        .named_text(note.description.clone())
         .flex()
         .flex_wrap()
         .items_center()

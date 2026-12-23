@@ -1,6 +1,8 @@
 //! Isolated sidebar entity mounted as a GPUI cached view: destinations, Settings and
 //! the execution environment block at the bottom.
-use super::{Destination, Lens, Shell, environment::ConnectionState, flat_tooltip};
+use super::{
+    Destination, Lens, Shell, environment::ConnectionState, flat_tooltip, semantics::NamedText,
+};
 use crate::{
     features::data_status::UsageNotice,
     locales::{Language, text},
@@ -332,8 +334,7 @@ fn brand_version(cx: &gpui_kit::App) -> impl IntoElement {
     div()
         .id("shell-version")
         .test_support()
-        .role(gpui_kit::Role::Label)
-        .aria_label(concat!("CCR ", env!("CARGO_PKG_VERSION")))
+        .named_text(concat!("CCR ", env!("CARGO_PKG_VERSION")))
         .flex_shrink_0()
         .text_size(crate::theme::text_size(theme::META_SIZE))
         .text_color(theme::sidebar_muted(cx))

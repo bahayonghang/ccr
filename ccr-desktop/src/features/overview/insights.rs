@@ -9,7 +9,7 @@ use crate::{
     locales::text,
     shell::{
         badge, page_header,
-        semantics::{self, KeyboardRing},
+        semantics::{self, KeyboardRing, NamedText},
     },
     theme,
 };
@@ -167,8 +167,7 @@ impl OverviewView {
                 div()
                     .id("overview-leaders-empty")
                     .test_support()
-                    .role(Role::Label)
-                    .aria_label(board.empty_message)
+                    .named_text(board.empty_message)
                     .text_color(cx.theme().muted_foreground)
                     .child(board.empty_message),
             );
@@ -229,8 +228,7 @@ fn caption_line(id: &'static str, caption: SharedString, cx: &App) -> Node {
     div()
         .id(id)
         .test_support()
-        .role(Role::Label)
-        .aria_label(caption.clone())
+        .named_text(caption.clone())
         .mt_auto()
         .text_size(crate::theme::text_size(theme::META_SIZE))
         .text_color(cx.theme().muted_foreground)
@@ -346,8 +344,7 @@ fn bar_a11y_slot(item: &DistributionBarModel) -> Node {
     div()
         .id(item.id.clone())
         .test_support()
-        .role(Role::Label)
-        .aria_label(item.detail.clone())
+        .named_text(item.detail.clone())
         .flex_1()
         .min_w_0()
         .h_full()
@@ -378,8 +375,7 @@ fn empty_distribution(cx: &App) -> Node {
     div()
         .id("overview-dist-empty")
         .test_support()
-        .role(Role::Label)
-        .aria_label(message)
+        .named_text(message)
         .h(px(theme::DISTRIBUTION_HEIGHT))
         .flex()
         .items_center()

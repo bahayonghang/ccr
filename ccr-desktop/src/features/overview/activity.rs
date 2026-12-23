@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     locales::{is_chinese, text},
-    shell::badge,
+    shell::{badge, semantics::NamedText},
     theme,
 };
 use gpui_kit::base::TestSupportExt;
@@ -77,8 +77,7 @@ fn activity_body(
         return div()
             .id("overview-activity-empty")
             .test_support()
-            .role(Role::Label)
-            .aria_label(message)
+            .named_text(message)
             .text_color(cx.theme().muted_foreground)
             .child(message)
             .into_any_element();
@@ -282,8 +281,7 @@ fn legend(cell: f32, cx: &App) -> Node {
     let mut row = div()
         .id("overview-heat-legend")
         .test_support()
-        .role(Role::Label)
-        .aria_label(text(
+        .named_text(text(
             cx,
             "Colour scale: fewer to more requests",
             "色阶：请求由少到多",
@@ -326,9 +324,7 @@ fn summary_reading(reading: &HeatReadingModel, share: f32, cx: &App) -> Node {
     div()
         .id(reading.id)
         .test_support()
-        .role(Role::Label)
-        .aria_label(reading.description.clone())
-        .aria_value(reading.description.clone())
+        .named_text(reading.description.clone())
         .w(relative(share))
         .flex()
         .flex_col()

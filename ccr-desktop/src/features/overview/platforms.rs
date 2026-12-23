@@ -6,12 +6,12 @@ use super::{
     model::{PlatformListModel, PlatformReadingModel, PlatformRestModel, PlatformRowModel},
     panel, reading_area,
 };
-use crate::{locales::text, theme};
+use crate::{locales::text, shell::semantics::NamedText, theme};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    App, Bounds, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
+    App, Bounds, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, Styled, Window, canvas, div, fill, point, px, size,
 };
 use std::sync::Arc;
 
@@ -78,8 +78,7 @@ fn scale_note(note: &SharedString, cx: &App) -> Node {
     div()
         .id("overview-platforms-scale")
         .test_support()
-        .role(Role::Label)
-        .aria_label(note.clone())
+        .named_text(note.clone())
         .text_size(theme::text_size(theme::META_SIZE))
         .text_color(cx.theme().muted_foreground)
         .min_w_0()
@@ -209,8 +208,7 @@ fn read_only(id: SharedString, reading: &PlatformReadingModel) -> Node {
     div()
         .id(id)
         .test_support()
-        .role(Role::Label)
-        .aria_label(reading.description.clone())
+        .named_text(reading.description.clone())
         .size_full()
         .border(px(ROW_BORDER))
         .border_color(gpui_kit::transparent_black())
@@ -246,8 +244,7 @@ fn unrecorded_line(line: &SharedString, divided: bool, cx: &App) -> Node {
     let element = div()
         .id("overview-platforms-none")
         .test_support()
-        .role(Role::Label)
-        .aria_label(line.clone())
+        .named_text(line.clone())
         .flex_shrink_0()
         .text_size(theme::text_size(theme::META_SIZE))
         .text_color(cx.theme().muted_foreground)
