@@ -48,10 +48,11 @@ const MISSING: &str = "No local usage source is configured. / 尚未配置本机
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OverviewLink {
-    /// 用量页，并打开现有的同步确认面板；不启动导入。
+    /// The Usage page with its existing sync confirmation open. It starts no import.
     SyncUsage,
+    /// The Install page, where llmusage is installed or updated.
     Install,
-    /// Agent 会话页；是否在后台更新归档由该页按现有规则决定。
+    /// The Agent sessions page, which decides on its own whether to refresh the archive.
     Sessions,
     /// The workbench of one platform.
     Platform(Platform),
