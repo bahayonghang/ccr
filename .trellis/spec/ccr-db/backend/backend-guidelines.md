@@ -110,6 +110,8 @@ For read-only upstream usage databases, open with `SQLITE_OPEN_READ_ONLY` as `Us
 
 **Why**: Either half alone diverges fresh-install schema from upgraded schema; the `table_has_column` guard keeps the migration safe to re-run and safe against fresh databases that already carry the column.
 
+**Exception**: `usage_session_index_state` in the session archive is created only by `usage_repo::ensure_session_index_record` inside the index transaction, because GPUI opens archives without running migrations. See the #414 section in `ccr-app/backend/shared-desktop-services.md`.
+
 **Example**: migration v15 `checkin_providers_builtin_id` adds `checkin_providers.builtin_id TEXT NULL` — a nullable link to the providers-catalog entry id. Old rows stay NULL (consumers fall back to name matching); `set_provider_builtin_id_if_missing` writes only NULL rows and never overwrites an existing value.
 
 ## Decision Record: SQLite Seam Shape (2026-07-05, 07-03-arch-sqlite-seam)

@@ -28,10 +28,30 @@ pub(super) fn previous_summary(
         }
         PreviousPeriod::Bounded { summary, .. } => match summary {
             Ok(Some(summary)) => return Ok(summary),
-            Ok(None) => language.pick("No records in previous period", "上一周期无记录"),
-            Err(_) => language.pick("Previous period could not be read", "上一周期读取失败"),
+            Ok(None) => no_previous_records(language),
+            Err(_) => previous_unreadable(language),
         },
     })
+}
+
+/// 上一周期的会话数；读不到或没有会话时返回与用量指标相同的原因。
+pub(super) fn previous_sessions(
+    previous: Option<i64>,
+    language: Language,
+) -> Result<i64, &'static str> {
+    match previous {
+        None => Err(previous_unreadable(language)),
+        Some(0) => Err(no_previous_records(language)),
+        Some(count) => Ok(count),
+    }
+}
+
+fn no_previous_records(language: Language) -> &'static str {
+    language.pick("No records in previous period", "上一周期无记录")
+}
+
+fn previous_unreadable(language: Language) -> &'static str {
+    language.pick("Previous period could not be read", "上一周期读取失败")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

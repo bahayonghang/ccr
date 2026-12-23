@@ -41,7 +41,8 @@ impl Snapshot {
         self.committed = (self.committed + 1).max(self.attempt);
         self.retrying_failed_index = false;
         if report.total.errors == 0 {
-            self.last_success = Some(Utc::now());
+            // 本机沿用已写入归档的时间，重启前后显示一致；SSH 快照只记在进程内。
+            self.last_success = Some(report.completed_at.unwrap_or_else(Utc::now));
         }
         self.report = Some(report);
     }

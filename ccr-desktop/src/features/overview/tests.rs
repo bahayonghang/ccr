@@ -1,15 +1,15 @@
 //! Rendered Overview contracts in Kit's headless harness; native pixels stay out of scope.
+use super::daily::{ExactRow, ExactRowModel, exact_rows};
 use super::model::{
-    ExactRow, ExactRowModel, HeatCellModel, HeatModel, KpiDirection, KpiNoteModel, LeadersModel,
-    OverviewReadModel, activity_scope, build_exact_rows, exact_rows, format_average, heat_bucket,
-    heat_thresholds, latest_record, path_leaf, peak, trimmed_start,
+    HeatCellModel, HeatModel, KpiDirection, KpiNoteModel, LeadersModel, OverviewReadModel,
+    activity_scope, format_average, heat_bucket, heat_thresholds, path_leaf, peak,
 };
 use super::*;
 use crate::locales::Language;
 use crate::runtime::{
     ConfigSource, Services,
     insights::{
-        InsightsPaths, SessionScope, WorkbenchDay, WorkbenchPlatform,
+        InsightsPaths, SessionScope, WorkbenchPlatform,
         data_status::{LastSuccess, UsageSyncReading},
     },
 };
@@ -28,6 +28,7 @@ use gpui_kit::{
 };
 use std::{sync::Arc, time::Duration};
 
+mod daily_chart;
 mod platforms;
 
 /// Runtime and fixture roots for tests that render a seeded report.
@@ -211,6 +212,30 @@ fn previous_summary() -> UsagePeriodSummary {
     }
 }
 
+/// 截至 2026-11-06 的连续 `count` 天，写成 `MM-DD`。
+fn dates(count: u16) -> Vec<String> {
+    let last = NaiveDate::from_ymd_opt(2026, 11, 6).unwrap_or_else(|| panic!("date"));
+    (0..count)
+        .rev()
+        .map(|back| {
+            (last - chrono::Duration::days(i64::from(back)))
+                .format("%m-%d")
+                .to_string()
+        })
+        .collect()
+}
+
+/// 一个来源；总数取自它的每日序列。
+fn source(id: &str, daily: &[i64]) -> WorkbenchPlatform {
+    let requests = daily.iter().sum();
+    WorkbenchPlatform {
+        id: id.into(),
+        requests,
+        tokens: requests * 100,
+        requests_by_day: daily.to_vec(),
+    }
+}
+
 fn report_fixture(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
     WorkbenchReport {
         as_of: "2026-11-06".into(),
@@ -222,26 +247,9 @@ fn report_fixture(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
         sessions_indexed: true,
         session_count: Some(4),
         session_scope: SessionScope::Window,
-        other_requests: 0,
-        platforms: vec![WorkbenchPlatform {
-            id: "codex".into(),
-            requests: 9,
-            tokens: 1,
-            requests_by_day: vec![0, 0, 0, 5, 2, 2, 0],
-        }],
-        days: [
-            "10-31", "11-01", "11-02", "11-03", "11-04", "11-05", "11-06",
-        ]
-        .into_iter()
-        .zip([0, 0, 0, 5, 2, 2, 0])
-        .map(|(label, codex)| WorkbenchDay {
-            label: label.into(),
-            claude: 0,
-            codex,
-            antigravity: 0,
-            opencode: 0,
-        })
-        .collect(),
+        previous_session_count: Some(4),
+        platforms: vec![source("codex", &[0, 0, 0, 5, 2, 2, 0])],
+        days: dates(7),
         activity,
     }
 }
@@ -265,26 +273,8 @@ fn show_status(
     window.render_frame(cx);
 }
 
-fn days(values: &[i64]) -> Vec<WorkbenchDay> {
-    values
-        .iter()
-        .enumerate()
-        .map(|(index, value)| WorkbenchDay {
-            label: format!("d{index}"),
-            claude: *value,
-            codex: 0,
-            antigravity: 0,
-            opencode: 0,
-        })
-        .collect()
-}
-
 #[test]
-fn latest_record_names_the_last_active_day_only_before_trailing_gaps() {
-    assert_eq!(latest_record(&days(&[0, 2, 5, 0, 0])), Some("d2"));
-    assert_eq!(latest_record(&days(&[0, 2, 5])), None, "no trailing gap");
-    assert_eq!(latest_record(&days(&[0, 0, 0])), None, "no records at all");
-    assert_eq!(latest_record(&[]), None);
+fn activity_scope_keeps_its_year() {
     // 热力图起点在一年前：口径保留年份。
     assert_eq!(
         activity_scope("2025-11-03", Language::English).as_ref(),
@@ -300,9 +290,9 @@ fn latest_record_names_the_last_active_day_only_before_trailing_gaps() {
 fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
     use ExactRow::{Day, Quiet};
     assert_eq!(exact_rows(&[]), Vec::new());
-    let sample = days(&[0, 0, 2, 0, 0, 0, 5, 0]);
+    let totals = [0, 0, 2, 0, 0, 0, 5, 0];
     assert_eq!(
-        exact_rows(&sample),
+        exact_rows(&totals),
         vec![
             Quiet { first: 7, last: 7 },
             Day(6),
@@ -311,7 +301,12 @@ fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
             Quiet { first: 0, last: 1 },
         ]
     );
-    let built = build_exact_rows(&sample, Language::English);
+    let mut report = report_fixture(None);
+    report.platforms = vec![source("claude", &totals)];
+    report.days = (0..8).map(|index| format!("d{index}")).collect();
+    let built = OverviewReadModel::build(&report, Language::English, "")
+        .chart
+        .exact_rows;
     assert_eq!(built.len(), 5);
     assert_eq!(
         built[0],
@@ -324,16 +319,8 @@ fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
         built[1],
         ExactRowModel::Day {
             id: "overview-exact-d6".into(),
-            description: "d6: Claude Code 5; Codex 0; Antigravity 0; OpenCode 0; Chart total 5"
-                .into(),
-            cells: [
-                "d6".into(),
-                "5".into(),
-                "0".into(),
-                "0".into(),
-                "0".into(),
-                "5".into()
-            ],
+            description: "d6: Claude Code 5; Chart total 5".into(),
+            cells: vec!["d6".into(), "5".into(), "5".into()],
         }
     );
     assert_eq!(
@@ -343,20 +330,12 @@ fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
             description: "d3 – d5 · no records (3 days)".into(),
         }
     );
-    assert_eq!(exact_rows(&days(&[1, 2])), vec![Day(1), Day(0)]);
-    assert_eq!(
-        exact_rows(&days(&[0, 0, 0])),
-        vec![Quiet { first: 0, last: 2 }]
-    );
+    assert_eq!(exact_rows(&[1, 2]), vec![Day(1), Day(0)]);
+    assert_eq!(exact_rows(&[0, 0, 0]), vec![Quiet { first: 0, last: 2 }]);
 }
 
 #[test]
-fn chart_trims_to_one_day_before_the_first_record() {
-    assert_eq!(trimmed_start(&days(&[0, 0, 0, 4, 0])), 2);
-    assert_eq!(trimmed_start(&days(&[0, 4])), 0);
-    assert_eq!(trimmed_start(&days(&[4, 0])), 0);
-    // 没有任何记录时保留完整窗口（全部虚线基线），不假装有起点。
-    assert_eq!(trimmed_start(&days(&[0, 0])), 0);
+fn derived_averages_compact_large_values_and_keep_one_decimal_for_small_ones() {
     assert_eq!(format_average(1500.), "1.5K");
     assert_eq!(format_average(143.4), "143");
     assert_eq!(format_average(0.25), "0.2");
@@ -510,7 +489,11 @@ fn read_model_builds_complete_english_and_chinese_projections() {
         change(&level.kpis.requests.note),
         ("较前 7 天".into(), None, "持平 0%".into())
     );
-    assert!(zh.kpis.sessions.note.change.is_none());
+    // 会话在归档覆盖到截止日时用同一种写法。
+    assert_eq!(
+        change(&zh.kpis.sessions.note),
+        ("较前 7 天".into(), None, "持平 0%".into())
+    );
 
     let en_heat = en.heat.as_ref().unwrap_or_else(|| panic!("en heat"));
     let zh_heat = zh.heat.as_ref().unwrap_or_else(|| panic!("zh heat"));
@@ -898,7 +881,7 @@ fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut Test
             window.find("overview-total-sessions").value(),
             Some("Sessions: Archive not indexed")
         );
-        // 读得到时只写范围：会话没有周期对比。
+        // 归档覆盖到截止日时与其他指标一样写周期对比。
         show(&view, report_fixture(Some(activity_fixture())), window, cx);
         assert_eq!(
             window.find("overview-total-sessions").value(),
@@ -906,7 +889,7 @@ fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut Test
         );
         assert_eq!(
             window.find("overview-total-sessions-note").label(),
-            Some("Sessions · 7 days")
+            Some("Sessions · vs previous 7 days · Unchanged 0% · Previous value 4")
         );
         window.remove_window();
     })
@@ -961,6 +944,12 @@ fn kpi_readings_share_one_size_and_row_position(cx: &mut TestAppContext) {
                 (SessionScope::Window, RecordedCost::Known(1.5)),
                 (SessionScope::Unindexed, RecordedCost::Unavailable),
                 (SessionScope::Unavailable, RecordedCost::Partial(1.5)),
+                (SessionScope::Unreadable, RecordedCost::Known(1.5)),
+                (SessionScope::Stale(None), RecordedCost::Known(1.5)),
+                (
+                    SessionScope::Stale(NaiveDate::from_ymd_opt(2026, 10, 20)),
+                    RecordedCost::Known(1.5),
+                ),
             ] {
                 let report = WorkbenchReport {
                     session_scope: scope,
@@ -1134,32 +1123,25 @@ fn missing_projection_states_its_reason_and_draws_no_insights(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn latest_record_is_a_fact_apart_from_sync_state(cx: &mut TestAppContext) {
+fn recorded_days_are_a_fact_apart_from_sync_state(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
     let (handle, view) = stage.open(cx, 1280., 800.);
     cx.update_window(handle, |_, window, cx| {
         show(&view, report_fixture(None), window, cx);
-        // 末尾无记录的日子只写“最新记录”这一事实，与同步是否过期无关。
-        assert_eq!(
-            window.find("overview-chart-latest").label(),
-            Some("· latest record 11-05")
-        );
+        // 只陈述有几天有记录，与同步是否过期无关，也不推断缺失原因。
+        let coverage = Some("Records on 3 of 7 days");
+        assert_eq!(window.find("overview-chart-coverage").label(), coverage);
         show_status(&view, stale_status(), window, cx);
         assert!(window.find("overview-last-sync-stale").visible());
-        assert_eq!(
-            window.find("overview-chart-latest").label(),
-            Some("· latest record 11-05")
-        );
-        // 窗口最后一天有记录：没有末尾空白，不写“最新记录”。
-        let mut through_today = report_fixture(None);
-        if let Some(last) = through_today.days.last_mut() {
-            last.codex = 3;
-        }
-        show(&view, through_today, window, cx);
-        assert!(window.try_find("overview-chart-latest").is_none());
+        assert_eq!(window.find("overview-chart-coverage").label(), coverage);
+        // 每天都有记录：不写覆盖说明。
+        let mut full = report_fixture(None);
+        full.platforms.push(source("grok", &[1; 7]));
+        show(&view, full, window, cx);
+        assert!(window.try_find("overview-chart-coverage").is_none());
         window.remove_window();
     })
-    .unwrap_or_else(|e| panic!("latest record: {e}"));
+    .unwrap_or_else(|e| panic!("recorded days: {e}"));
     stage.owner.shutdown();
 }
 
@@ -1201,8 +1183,8 @@ fn chinese_copy_keeps_scopes_and_freshness(cx: &mut TestAppContext) {
             Some("上次成功同步（任意来源）11-05 14:34 · 较新的用量可能不完整")
         );
         assert_eq!(
-            window.find("overview-chart-latest").label(),
-            Some("· 最新记录 11-05")
+            window.find("overview-chart-coverage").label(),
+            Some("7 天中 3 天有记录")
         );
         assert_eq!(
             heat_cell_hit_detail(&view, window, cx, 52, 4).as_deref(),
@@ -1218,7 +1200,7 @@ fn chinese_copy_keeps_scopes_and_freshness(cx: &mut TestAppContext) {
         );
         assert_eq!(
             window.find("overview-total-sessions-note").label(),
-            Some("会话 · 7 日")
+            Some("会话 · 较前 7 天 · 持平 0% · 上期读数 4")
         );
         assert_eq!(
             window.find("overview-dist-caption").label(),
@@ -1488,20 +1470,14 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 sessions_indexed: true,
                 session_count: Some(3),
                 session_scope: SessionScope::Window,
-                other_requests: 1000,
+                previous_session_count: Some(4),
                 platforms: vec![WorkbenchPlatform {
                     id: "codex".into(),
                     requests: 2,
                     tokens: 10,
                     requests_by_day: vec![2],
                 }],
-                days: vec![WorkbenchDay {
-                    label: "11-06".into(),
-                    claude: 0,
-                    codex: 2,
-                    antigravity: 0,
-                    opencode: 0,
-                }],
+                days: vec!["11-06".into()],
                 activity: None,
             }));
             cx.notify();
@@ -1539,7 +1515,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
         assert_eq!(window.find("overview-exact-11-06").focused(), Some(true));
         assert_eq!(
             window.find("overview-exact-11-06").value(),
-            Some("11-06: Claude Code 0; Codex 2; Antigravity 0; OpenCode 0; Chart total 2"),
+            Some("11-06: Codex 2; Chart total 2"),
         );
         window.press("shift-tab", cx);
         assert_eq!(window.find("overview-exact-toggle").focused(), Some(true));
@@ -1560,15 +1536,12 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             view.update(cx, |this, cx| {
                 let mut report = seeded.as_ref().clone();
                 report.window_days = day_count;
+                report.platforms = vec![source("codex", &vec![1; usize::from(day_count)])];
                 report.days = (0..day_count)
-                    .map(|index| WorkbenchDay {
-                        label: (start + chrono::Duration::days(i64::from(index)))
+                    .map(|index| {
+                        (start + chrono::Duration::days(i64::from(index)))
                             .format("%m-%d")
-                            .to_string(),
-                        claude: 0,
-                        codex: 1,
-                        antigravity: 0,
-                        opencode: 0,
+                            .to_string()
                     })
                     .collect();
                 this.show_report(Arc::new(report));
@@ -1629,35 +1602,11 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
         view.update(cx, |this, cx| {
             let mut report = seeded.as_ref().clone();
             report.window_days = 7;
-            // 没有“未画入”说明时，轴标签就是图表面板的最后一行。
-            report.other_requests = 0;
             report.platforms = vec![
-                WorkbenchPlatform {
-                    id: "codex".into(),
-                    requests: 4,
-                    tokens: 10,
-                    requests_by_day: vec![0, 0, 1, 0, 0, 3, 0],
-                },
-                WorkbenchPlatform {
-                    id: "grok".into(),
-                    requests: 9,
-                    tokens: 3,
-                    requests_by_day: vec![0, 0, 9, 0, 0, 0, 0],
-                },
+                source("codex", &[0, 0, 1, 0, 0, 3, 0]),
+                source("grok", &[0, 0, 9, 0, 0, 0, 0]),
             ];
-            report.days = [
-                "10-31", "11-01", "11-02", "11-03", "11-04", "11-05", "11-06",
-            ]
-            .into_iter()
-            .zip([0, 0, 1, 0, 0, 3, 0])
-            .map(|(label, codex)| WorkbenchDay {
-                label: label.into(),
-                claude: 0,
-                codex,
-                antigravity: 0,
-                opencode: 0,
-            })
-            .collect();
+            report.days = dates(7);
             this.show_report(Arc::new(report));
             this.show_exact = false;
             this.scroll.set_offset(Default::default());
@@ -1697,27 +1646,12 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             window.find("overview-platforms-none").label(),
             Some("No records: Claude Code, Antigravity, OpenCode")
         );
-        // 趋势图收紧到首个有数据日（11-02）的前一天。
+        // 图表画出整个范围，开头没有记录的日子也保留。
         assert_eq!(
-            window.find("overview-chart-since").label(),
-            Some("since 11-01")
+            window.find("overview-chart-coverage").label(),
+            Some("Records on 2 of 7 days")
         );
-        let plotted_labels: Vec<&str> = view
-            .read(cx)
-            .read_model
-            .as_ref()
-            .map(|cached| {
-                cached
-                    .model
-                    .chart
-                    .days
-                    .iter()
-                    .map(|day| day.label.as_ref())
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert!(!plotted_labels.contains(&"10-31"));
-        assert_eq!(plotted_labels.first().copied(), Some("11-01"));
+        assert!(window.find("overview-chart-date-10-31").visible());
         view.update(cx, |this, cx| this.focus_main(window, cx));
         for _ in 0..10 {
             window.render_frame(cx);
@@ -1733,7 +1667,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             ("overview-exact-quiet-11-06", "11-06 · no records"),
             (
                 "overview-exact-11-05",
-                "11-05: Claude Code 0; Codex 3; Antigravity 0; OpenCode 0; Chart total 3",
+                "11-05: Grok 0; Codex 3; Chart total 3",
             ),
             (
                 "overview-exact-quiet-11-03",
@@ -1741,7 +1675,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             ),
             (
                 "overview-exact-11-02",
-                "11-02: Claude Code 0; Codex 1; Antigravity 0; OpenCode 0; Chart total 1",
+                "11-02: Grok 9; Codex 1; Chart total 10",
             ),
             (
                 "overview-exact-quiet-10-31",
@@ -1947,12 +1881,8 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
             Some("上次成功同步（任意来源）11-05 14:34 · 较新的用量可能不完整")
         );
         assert_eq!(
-            window.find("overview-chart-since").label(),
-            Some("自 11-02 起")
-        );
-        assert_eq!(
-            window.find("overview-chart-latest").label(),
-            Some("· 最新记录 11-05")
+            window.find("overview-chart-coverage").label(),
+            Some("7 天中 3 天有记录")
         );
         assert_eq!(
             heat_cell_hit_detail(&view, window, cx, 52, 4).as_deref(),
@@ -2010,7 +1940,7 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
             "Peak ",
             "Last successful sync",
             "no records",
-            "latest record",
+            "Records on",
             "Longest streak",
             "Busiest day",
             "previous",
@@ -2059,6 +1989,7 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
             "峰值 ",
             "上次成功同步",
             "无记录",
+            "天有记录",
             "较前",
             "记录费用",
         ] {
@@ -2883,15 +2814,8 @@ fn expanded_exact_table_wheel_isolates_scrollable_axis_from_page(cx: &mut TestAp
         // 30D 多日明细会超出精确值表 240px 最大高度，纵滚应只滚表内而不冒泡带动整页。
         let mut many_days = report_fixture(Some(activity_fixture()));
         many_days.window_days = 30;
-        many_days.days = (1..=25)
-            .map(|day| WorkbenchDay {
-                label: format!("10-{day:02}"),
-                claude: 3,
-                codex: 2,
-                antigravity: 1,
-                opencode: 1,
-            })
-            .collect();
+        many_days.days = dates(25);
+        many_days.platforms = vec![source("claude", &[3; 25]), source("codex", &[2; 25])];
         show(&view, many_days, window, cx);
         window.click("overview-exact-toggle", cx);
         window.render_frame(cx);
@@ -3085,68 +3009,29 @@ fn daily_chart_canvas_hover_hits_segment_and_day_and_updates_theme_colors(cx: &m
         .update_window(handle, |_, window, cx| {
             theme::apply(theme::Preference::Light, window, cx);
             let mut report = report_fixture(Some(activity_fixture()));
-            report.days = vec![
-                WorkbenchDay {
-                    label: "11-04".into(),
-                    claude: 20,
-                    codex: 10,
-                    antigravity: 0,
-                    opencode: 0,
-                },
-                WorkbenchDay {
-                    label: "11-05".into(),
-                    claude: 0,
-                    codex: 0,
-                    antigravity: 0,
-                    opencode: 0,
-                },
-            ];
+            report.days = vec!["11-04".into(), "11-05".into()];
+            report.platforms = vec![source("claude", &[20, 0]), source("codex", &[10, 0])];
             show(&view, report, window, cx);
             let bars = window.find("overview-chart-bars").bounds();
-            let chart_model = &view
-                .read(cx)
-                .read_model
-                .as_ref()
-                .unwrap_or_else(|| panic!("chart model"))
-                .model
-                .chart;
-            let col0_x = bars.left() + bars.size.width * 0.25;
-            let col1_x = bars.left() + bars.size.width * 0.75;
-            // 底段是 Claude Code（20/30 高度），顶部空白区位于整日柱上方（11-04 满高，测试 11-05 空列与 11-04 底段）。
-            let segment_pos = point(col0_x, bars.bottom() - px(10.));
-            let day_top_pos = point(col0_x, bars.top() + px(10.));
-            let quiet_day_pos = point(col1_x, bars.center().y);
-
-            let seg_hit = chart::hit_daily_chart(
-                &chart_model.days,
-                chart_model.compact_gap,
-                bars,
-                segment_pos,
-            );
-            assert_eq!(
-                seg_hit.as_ref().map(|(_, text)| text.as_ref()),
-                Some("11-04 · Claude Code: 20 requests")
-            );
-            let top_seg_hit = chart::hit_daily_chart(
-                &chart_model.days,
-                chart_model.compact_gap,
-                bars,
-                day_top_pos,
-            );
-            assert_eq!(
-                top_seg_hit.as_ref().map(|(_, text)| text.as_ref()),
-                Some("11-04 · Codex: 10 requests")
-            );
-            let quiet_hit = chart::hit_daily_chart(
-                &chart_model.days,
-                chart_model.compact_gap,
-                bars,
-                quiet_day_pos,
-            );
-            assert_eq!(
-                quiet_hit.as_ref().map(|(_, text)| text.as_ref()),
-                Some("11-05 · 0 requests")
-            );
+            let baseline = window.find("overview-chart-scale-0").bounds().center().y;
+            let top = window.find("overview-chart-scale-30").bounds().center().y;
+            let first = window.find("overview-chart-date-11-04").bounds().center().x;
+            let second = window.find("overview-chart-date-11-05").bounds().center().x;
+            // 底段是 Claude Code（20/30 高度），其上是 Codex；11-05 没有记录。
+            let segment_pos = point(first, baseline - px(10.));
+            let day_top_pos = point(first, top + px(10.));
+            let quiet_day_pos = point(second, bars.center().y);
+            let layout = daily_chart::layout(&view, bars, window, cx);
+            for (position, expected) in [
+                (segment_pos, "11-04 · Claude Code: 20 requests"),
+                (day_top_pos, "11-04 · Codex: 10 requests"),
+                (quiet_day_pos, "11-05 · 0 requests"),
+            ] {
+                assert_eq!(
+                    layout.hit(position).map(|(_, text)| text.to_string()),
+                    Some(expected.into())
+                );
+            }
 
             // 主题切换不重建读模型，并立即更新画布中绘制的系列色块。
             let light_claude =
@@ -3234,21 +3119,10 @@ fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppCont
     let stage = Stage::boot(cx);
     let (handle, view) = stage.open_framed(cx, 1280., 800.);
     cx.update_window(handle, |_, window, cx| {
-        let start =
-            chrono::NaiveDate::from_ymd_opt(2026, 8, 1).unwrap_or_else(|| panic!("fixture date"));
         let mut report = report_fixture(Some(activity_fixture()));
         report.window_days = 90;
-        report.days = (0..90)
-            .map(|index| WorkbenchDay {
-                label: (start + chrono::Duration::days(i64::from(index)))
-                    .format("%m-%d")
-                    .to_string(),
-                claude: 4,
-                codex: 3,
-                antigravity: 2,
-                opencode: 1,
-            })
-            .collect();
+        report.days = dates(90);
+        report.platforms = vec![source("claude", &[4; 90]), source("codex", &[3; 90])];
         show(&view, report, window, cx);
         window.click("overview-exact-toggle", cx);
         window.render_frame(cx);
@@ -3261,6 +3135,7 @@ fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppCont
                         && name != "overview-exact-toggle"
                         && name != "overview-exact-table"
                         && name != "overview-exact-rows"
+                        && !name.starts_with("overview-exact-column")
                 })
             })
             .count();
@@ -3274,4 +3149,5 @@ fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppCont
     stage.owner.shutdown();
 }
 
+mod session_archive;
 mod usage_status;

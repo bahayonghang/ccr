@@ -1,14 +1,15 @@
-//! How current the local usage data is.
+//! How current the local usage data and the local session archive are.
 //!
 //! 独立于概览报告的后台读数：任何表面都能单独读取，判断规则只在这里写一次。
 use super::{InsightsError, InsightsRequests};
 use ccr_app::{
     environments::EnvironmentPolicy,
     runtime::{AdmissionError, RequestKey, TaskSubscription},
+    sessions::archive_index::ArchiveIndex,
     usage::report_clock::ReportClock,
 };
-use ccr_usage::{AppPaths, ReportTimezone, SyncRunState, UsageError, UsageSyncStatus};
-use chrono::DateTime;
+use ccr_usage::{AppPaths, SyncRunState, UsageError, UsageSyncStatus};
+use chrono::{DateTime, Utc};
 
 /// The local usage database, as far as its import records can tell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,12 +49,7 @@ impl UsageSyncReading {
             Some(raw) => match DateTime::parse_from_rfc3339(raw) {
                 Err(_) => (LastSuccess::UnknownTime, true),
                 Ok(instant) => {
-                    let local = match clock.timezone {
-                        ReportTimezone::Utc => instant.naive_utc(),
-                        ReportTimezone::Local => {
-                            instant.with_timezone(&chrono::Local).naive_local()
-                        }
-                    };
+                    let local = clock.local_time(instant.with_timezone(&Utc));
                     (
                         LastSuccess::At(local.format("%m-%d %H:%M").to_string()),
                         local.date() < clock.date(),
@@ -86,7 +82,40 @@ impl UsageSyncReading {
     }
 }
 
+/// The local session archive. Its age depends on the selected report range, so readers
+/// judge it through [`ArchiveIndex::coverage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionArchiveStatus {
+    /// The archive exists, but cannot be read.
+    Unreadable,
+    /// A missing archive is `ArchiveIndex::Unindexed`.
+    Known(ArchiveIndex),
+}
+
 impl InsightsRequests {
+    /// Read the saved index state of the local session archive in the background.
+    /// It never creates, migrates or indexes the archive. SSH environments are refused.
+    pub fn load_session_archive_status(
+        &self,
+        key: RequestKey,
+    ) -> Result<TaskSubscription<SessionArchiveStatus, InsightsError>, AdmissionError> {
+        let requests = self.clone();
+        self.services.executor.read(key.clone(), move |_, _| {
+            if EnvironmentPolicy::LocalOnly
+                .admit(&key.environment)
+                .is_err()
+            {
+                return Err(InsightsError::LocalOnly);
+            }
+            let paths = requests.paths.as_ref().ok_or(InsightsError::Unconfigured)?;
+            Ok(requests
+                .local_archive_index(paths)
+                .map_or(SessionArchiveStatus::Unreadable, |(index, _)| {
+                    SessionArchiveStatus::Known(index)
+                }))
+        })
+    }
+
     /// Read the local usage data status in the background, independently of any
     /// report. SSH environments have no local status and are refused.
     pub fn load_usage_status(

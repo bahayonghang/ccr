@@ -1,9 +1,16 @@
-//! 用量数据状态的共用文案。各表面读同一份状态，也用同一份文字。
+//! 用量数据与会话归档状态的共用文案。各表面读同一份状态，也用同一份文字。
 use crate::{
     locales::Language,
-    runtime::insights::data_status::{LastSuccess, UsageDataStatus, UsageSyncReading},
+    runtime::insights::data_status::{
+        LastSuccess, SessionArchiveStatus, UsageDataStatus, UsageSyncReading,
+    },
+};
+use ccr_app::{
+    sessions::archive_index::{ArchiveCoverage, ArchiveIndex},
+    usage::report_clock::ReportClock,
 };
 use ccr_usage::SyncRunState;
+use chrono::{DateTime, Datelike, Utc};
 use gpui_kit::SharedString;
 
 /// 一个页面刚重新读取了用量；侧栏提示随之重读数据状态。
@@ -134,4 +141,81 @@ fn reading_line(reading: &UsageSyncReading, language: Language, zone: &str) -> S
         .chain(incomplete.then(|| UsageNotice::Incomplete.text(language).into()))
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// 一种语言下可直接渲染的会话归档状态，按所选的 `days` 天报告范围判断。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SessionArchiveCopy {
+    pub(super) line: SharedString,
+    /// 过期或时间未知，需要警示圆点。
+    pub(super) warning: bool,
+}
+
+impl SessionArchiveCopy {
+    pub(super) fn new(
+        status: SessionArchiveStatus,
+        clock: ReportClock,
+        days: u16,
+        language: Language,
+        zone: &str,
+    ) -> Self {
+        let index = match status {
+            SessionArchiveStatus::Known(index) => index,
+            SessionArchiveStatus::Unreadable => {
+                return Self {
+                    line: SharedString::new_static(language.pick(
+                        "Session archive unavailable: cannot be read",
+                        "会话归档不可用：无法读取",
+                    )),
+                    warning: false,
+                };
+            }
+        };
+        let (since, until) = clock.window(i64::from(days));
+        let warning = matches!(
+            index.coverage(clock, since, until),
+            ArchiveCoverage::Stale(_)
+        );
+        let line = match index {
+            ArchiveIndex::Unindexed => language
+                .pick("Session archive not indexed", "会话归档未索引")
+                .into(),
+            ArchiveIndex::TimeUnknown => language
+                .pick(
+                    "Session archive out of date · Last complete index time unknown",
+                    "会话归档未更新 · 上次完整索引时间未知",
+                )
+                .into(),
+            ArchiveIndex::CompletedAt(at) => format!(
+                "{}{}{zone}",
+                if warning {
+                    language.pick(
+                        "Session archive out of date · Last complete index ",
+                        "会话归档未更新 · 上次完整索引 ",
+                    )
+                } else {
+                    language.pick(
+                        "Session archive last complete index ",
+                        "会话归档上次完整索引 ",
+                    )
+                },
+                archive_minute(at, clock)
+            ),
+        };
+        Self {
+            line: line.into(),
+            warning,
+        }
+    }
+}
+
+// 归档可能很旧：跨年时写出年份，避免把去年的日期看成今年的。
+fn archive_minute(at: DateTime<Utc>, clock: ReportClock) -> String {
+    let local = clock.local_time(at);
+    let format = if local.year() == clock.date().year() {
+        "%m-%d %H:%M"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    local.format(format).to_string()
 }

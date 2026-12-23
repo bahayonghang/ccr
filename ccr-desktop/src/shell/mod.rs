@@ -1198,6 +1198,9 @@ impl Render for Shell {
                             this.insights
                                 .update(cx, |view, cx| view.open_sync_panel(cx));
                         }
+                        OverviewLink::Sessions => {
+                            this.go(Destination::AgentSessions, Lens::Primary, window, cx);
+                        }
                         OverviewLink::Install => {
                             this.go(Destination::Usage, Lens::Install, window, cx);
                         }

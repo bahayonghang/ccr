@@ -3,14 +3,18 @@
 //! 所有字符串格式化、日期解析、四分位计算、连续天数、精确值行折叠与榜单筛选都在
 //! 本模块一次完成；`render()` 只克隆引用计数的 `SharedString` 并在绘制期按当前主题
 //! 模式动态取色，保证滚动零重算且浅/深色主题即时切换。
-use super::{compact_count, grouped, platform_title};
+use super::{
+    compact_count,
+    daily::{self, DailyChartModel},
+    grouped, platform_title,
+};
 use crate::{
     features::{
         usage_copy::{self, ChangeCopy, ChangeOutcome},
         workbench::{self, format_recorded_cost},
     },
     locales::Language,
-    runtime::insights::{SessionScope, WorkbenchDay, WorkbenchPlatform, WorkbenchReport},
+    runtime::insights::{SessionScope, WorkbenchPlatform, WorkbenchReport},
     theme,
 };
 use ccr_app::{runtime::Platform, usage::home::HomeInsightsSnapshot};
@@ -23,7 +27,6 @@ use std::sync::Arc;
 pub(super) const HEAT_WEEKS: usize = 53;
 pub(super) const HEAT_DAYS: usize = 7;
 
-const SERIES: [&str; 4] = ["claude", "codex", "antigravity", "opencode"];
 const LEADER_LIMIT: usize = 8;
 
 #[inline]
@@ -34,17 +37,6 @@ fn is_zh(language: Language) -> bool {
 #[inline]
 fn pick(language: Language, en: &'static str, zh: &'static str) -> &'static str {
     language.pick(en, zh)
-}
-
-/// Static display name for chart series identifiers (all four are known).
-fn series_title(id: &'static str) -> &'static str {
-    match id {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "antigravity" => "Antigravity",
-        "opencode" => "OpenCode",
-        other => other,
-    }
 }
 
 /// Complete localized read model derived from one [`WorkbenchReport`].
@@ -63,7 +55,7 @@ impl OverviewReadModel {
         let header = build_header(report, language, zone);
         let kpis = KpiBandModel::build(report, language);
         let platforms = build_platforms(report, language);
-        let chart = build_daily_chart(report, language);
+        let chart = daily::build(report, language);
         let heat = report
             .activity
             .as_ref()
@@ -131,12 +123,14 @@ pub(super) struct KpiCellModel {
     pub(super) note: KpiNoteModel,
 }
 
-/// 读数下方的一行说明：统计范围、状态原因，或与上一周期的对比。
+/// 读数下方的一行说明：状态原因，或与上一周期的对比。
 pub(super) struct KpiNoteModel {
     pub(super) id: SharedString,
     pub(super) text: SharedString,
     pub(super) change: Option<KpiChangeModel>,
     pub(super) description: SharedString,
+    /// 会话归档未更新时进入 Agent 会话页的链接文字；其他说明没有链接。
+    pub(super) sessions_link: Option<&'static str>,
 }
 
 /// 百分比变化；方向只用符号表达，不带好坏含义。
@@ -158,19 +152,33 @@ impl KpiNoteModel {
             description: format!("{label} · {text}").into(),
             text,
             change: None,
+            sessions_link: None,
         }
     }
 
     /// `change` 只在读到上一周期时求值；读不到时写原因，不出现百分比。
-    fn comparison(
+    fn usage_comparison(
         id: &str,
         label: &str,
         report: &WorkbenchReport,
         language: Language,
         change: impl FnOnce(&UsagePeriodSummary) -> ChangeCopy,
     ) -> Self {
-        let change = match usage_copy::previous_summary(&report.comparison.previous, language) {
-            Ok(previous) => change(previous),
+        let change =
+            usage_copy::previous_summary(&report.comparison.previous, language).map(change);
+        Self::comparison(id, label, report.window_days, language, change)
+    }
+
+    /// 四个指标共用的周期对比；`change` 的错误是无法比较的原因。
+    fn comparison(
+        id: &str,
+        label: &str,
+        days: u16,
+        language: Language,
+        change: Result<ChangeCopy, &'static str>,
+    ) -> Self {
+        let change = match change {
+            Ok(change) => change,
             Err(reason) => return Self::text(id, label, reason.into()),
         };
         let (direction, amount) = match &change.outcome {
@@ -185,9 +193,9 @@ impl KpiNoteModel {
             }
         };
         let period = if is_zh(language) {
-            format!("较前 {} 天", report.window_days)
+            format!("较前 {days} 天")
         } else {
-            format!("vs previous {} days", report.window_days)
+            format!("vs previous {days} days")
         };
         Self {
             id: format!("{id}-note").into(),
@@ -197,6 +205,7 @@ impl KpiNoteModel {
                 direction,
                 amount: amount.into(),
             }),
+            sessions_link: None,
         }
     }
 }
@@ -237,7 +246,7 @@ impl KpiBandModel {
                 report.tokens,
                 |previous| previous.tokens,
             ),
-            sessions: build_session_kpi(report, span, language),
+            sessions: build_session_kpi(report, language),
         }
     }
 }
@@ -288,7 +297,7 @@ fn build_cost_kpi(report: &WorkbenchReport, span: &str, language: Language) -> K
         detail: detail.into(),
         reading,
         is_state: amount.is_none(),
-        note: KpiNoteModel::comparison(id, label, report, language, |previous| {
+        note: KpiNoteModel::usage_comparison(id, label, report, language, |previous| {
             ChangeCopy::cost(report.recorded_cost, previous.recorded_cost, language)
         }),
     }
@@ -316,60 +325,109 @@ fn build_count_kpi(
         description: description.into(),
         reading: compact_count(value).into(),
         is_state: false,
-        note: KpiNoteModel::comparison(id, label, report, language, |summary| {
+        note: KpiNoteModel::usage_comparison(id, label, report, language, |summary| {
             ChangeCopy::count(value, previous(summary), language)
         }),
     }
 }
 
-/// 会话只写所选范围的数量；没有周期对比。
-fn build_session_kpi(
-    report: &WorkbenchReport,
-    span: SharedString,
-    language: Language,
-) -> KpiCellModel {
+/// 会话归档只有覆盖到报告截止日时才有周期对比；不可确认的读数写状态，不写 0。
+fn build_session_kpi(report: &WorkbenchReport, language: Language) -> KpiCellModel {
     let id = "overview-total-sessions";
     let label = pick(language, "Sessions", "会话");
-    let count = report
-        .session_count
-        .filter(|_| report.session_scope == SessionScope::Window);
-    let (reading, description, note): (SharedString, String, SharedString) = match count {
-        Some(count) => {
-            let title = if is_zh(language) {
-                format!("{label} · {} 日", report.window_days)
-            } else {
-                format!("{label} · {}D", report.window_days)
-            };
-            (
-                compact_count(count).into(),
-                format!("{title}: {}", grouped(count)),
-                span,
-            )
-        }
-        None => {
-            let (state, reason) = if report.session_scope == SessionScope::Unindexed {
-                (
-                    pick(language, "Unindexed", "未索引"),
-                    pick(language, "Archive not indexed", "归档未索引"),
-                )
-            } else {
-                (
-                    pick(language, "Unavailable", "不可用"),
-                    pick(language, "Session count unavailable", "会话数不可用"),
-                )
-            };
-            (state.into(), format!("{label}: {reason}"), reason.into())
+    let days = report.window_days;
+    let state = |state: &'static str, reason: String, sessions_link| {
+        let description: SharedString = format!("{label}: {reason}").into();
+        KpiCellModel {
+            id,
+            label,
+            detail: description.clone(),
+            description,
+            reading: state.into(),
+            is_state: true,
+            note: KpiNoteModel {
+                sessions_link,
+                ..KpiNoteModel::text(id, label, reason.into())
+            },
         }
     };
-    let description: SharedString = description.into();
-    KpiCellModel {
-        id,
-        label,
-        detail: description.clone(),
-        description,
-        reading,
-        is_state: count.is_none(),
-        note: KpiNoteModel::text(id, label, note),
+    let measured = |count, note| {
+        let title = if is_zh(language) {
+            format!("{label} · {days} 日")
+        } else {
+            format!("{label} · {days}D")
+        };
+        let description: SharedString = format!("{title}: {}", grouped(count)).into();
+        KpiCellModel {
+            id,
+            label,
+            detail: description.clone(),
+            description,
+            reading: compact_count(count).into(),
+            is_state: false,
+            note,
+        }
+    };
+    let unavailable = pick(language, "Unavailable", "不可用");
+    match (report.session_scope, report.session_count) {
+        (SessionScope::Window, Some(count)) => {
+            let change = usage_copy::previous_sessions(report.previous_session_count, language)
+                .map(|previous| ChangeCopy::count(count, previous, language));
+            measured(
+                count,
+                KpiNoteModel::comparison(id, label, days, language, change),
+            )
+        }
+        (SessionScope::Through(date), Some(count)) => {
+            let note = format!(
+                "{}{date}",
+                pick(language, "Fully indexed through ", "完整索引截至 ")
+            );
+            measured(count, KpiNoteModel::text(id, label, note.into()))
+        }
+        (SessionScope::Stale(date), _) => {
+            let outdated = pick(language, "Out of date", "未更新");
+            let reason = match date {
+                Some(date) => format!(
+                    "{}{date}",
+                    pick(language, "Last complete index ", "上次完整索引 ")
+                ),
+                None => pick(
+                    language,
+                    "Last complete index time unknown",
+                    "上次完整索引时间未知",
+                )
+                .into(),
+            };
+            let link = pick(language, "Open Agent sessions", "打开 Agent 会话");
+            let description: SharedString = format!("{label}: {outdated} · {reason}").into();
+            KpiCellModel {
+                detail: description.clone(),
+                description,
+                ..state(outdated, reason, Some(link))
+            }
+        }
+        (SessionScope::Unindexed, _) => state(
+            pick(language, "Unindexed", "未索引"),
+            pick(language, "Archive not indexed", "归档未索引").into(),
+            None,
+        ),
+        (SessionScope::Unreadable, _) => state(
+            unavailable,
+            pick(
+                language,
+                "Session archive cannot be read",
+                "无法读取会话归档",
+            )
+            .into(),
+            None,
+        ),
+        // 没有计数就没有读数，不补 0。
+        (SessionScope::Unavailable | SessionScope::Window | SessionScope::Through(_), _) => state(
+            unavailable,
+            pick(language, "Session count unavailable", "会话数不可用").into(),
+            None,
+        ),
     }
 }
 
@@ -577,283 +635,6 @@ fn count_reading(requests: i64) -> String {
         compact_count(requests)
     } else {
         grouped(requests)
-    }
-}
-
-/// Active series entry in the daily chart legend.
-pub(super) struct LegendSeriesModel {
-    pub(super) series_id: &'static str,
-    pub(super) title: &'static str,
-}
-
-/// Single stacked source segment inside a daily request bar.
-pub(super) struct ChartSegmentModel {
-    pub(super) series_id: &'static str,
-    pub(super) height: f32,
-    pub(super) is_top: bool,
-    pub(super) detail: SharedString,
-}
-
-/// Precomputed daily bar column.
-pub(super) struct ChartDayModel {
-    #[cfg(test)]
-    pub(super) label: SharedString,
-    pub(super) detail: SharedString,
-    pub(super) segments: Vec<ChartSegmentModel>,
-}
-
-/// A displayed exact-value row index into `WorkbenchReport::days`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ExactRow {
-    Day(usize),
-    /// 连续全零日（含单日），`first` 更早、`last` 更晚。
-    Quiet {
-        first: usize,
-        last: usize,
-    },
-}
-
-/// Preformatted exact-value row ready for table rendering and accessibility labels.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ExactRowModel {
-    Day {
-        id: SharedString,
-        description: SharedString,
-        /// `[date, claude, codex, antigravity, opencode, total]`
-        cells: [SharedString; 6],
-    },
-    Quiet {
-        id: SharedString,
-        description: SharedString,
-    },
-}
-
-/// Precomputed daily chart bars, ticks, legend, notes, and folded exact-value table rows.
-pub(super) struct DailyChartModel {
-    pub(super) since_label: Option<SharedString>,
-    pub(super) latest_label: Option<SharedString>,
-    pub(super) legend: Vec<LegendSeriesModel>,
-    pub(super) compact_gap: bool,
-    pub(super) days: Arc<[ChartDayModel]>,
-    pub(super) axis_ticks: Vec<SharedString>,
-    pub(super) empty_message: Option<&'static str>,
-    pub(super) other_requests_note: Option<SharedString>,
-    pub(super) days_empty: bool,
-    pub(super) exact_rows: Arc<[ExactRowModel]>,
-}
-
-fn day_values(day: &WorkbenchDay) -> [i64; 4] {
-    [day.claude, day.codex, day.antigravity, day.opencode]
-}
-
-pub(super) fn day_total(day: &WorkbenchDay) -> i64 {
-    day_values(day).iter().sum()
-}
-
-/// First plotted day: one day before the first day with chart data, so a long
-/// window does not open with an empty stretch. No data keeps the full window.
-pub(super) fn trimmed_start(days: &[WorkbenchDay]) -> usize {
-    days.iter()
-        .position(|day| day_total(day) > 0)
-        .map_or(0, |first| first.saturating_sub(1))
-}
-
-/// Label of the last day with records when the window ends in empty days.
-///
-/// 只陈述事实：末尾的空白可能是没有用量，也可能是同步失败后尚未导入，这里不推断原因。
-pub(super) fn latest_record(days: &[WorkbenchDay]) -> Option<&str> {
-    let last = days.iter().rposition(|day| day_total(day) > 0)?;
-    if last + 1 == days.len() {
-        return None;
-    }
-    days.get(last).map(|day| day.label.as_str())
-}
-
-/// Newest-first rows with every run of all-zero days folded into one row.
-pub(super) fn exact_rows(days: &[WorkbenchDay]) -> Vec<ExactRow> {
-    let mut rows = Vec::new();
-    let mut index = days.len();
-    while index > 0 {
-        index -= 1;
-        if day_total(&days[index]) > 0 {
-            rows.push(ExactRow::Day(index));
-            continue;
-        }
-        let last = index;
-        while index > 0 && day_total(&days[index - 1]) == 0 {
-            index -= 1;
-        }
-        rows.push(ExactRow::Quiet { first: index, last });
-    }
-    rows
-}
-
-/// Preformats every exact-value row (active days and folded quiet runs) for one language.
-pub(super) fn build_exact_rows(days: &[WorkbenchDay], language: Language) -> Vec<ExactRowModel> {
-    let zh = is_zh(language);
-    let total_label = pick(language, "Chart total", "图中合计");
-    exact_rows(days)
-        .into_iter()
-        .filter_map(|row| match row {
-            ExactRow::Day(day_index) => {
-                let day = days.get(day_index)?;
-                let values = day_values(day);
-                let total: i64 = values.iter().sum();
-                let c0 = grouped(values[0]);
-                let c1 = grouped(values[1]);
-                let c2 = grouped(values[2]);
-                let c3 = grouped(values[3]);
-                let ct = grouped(total);
-                let description = format!(
-                    "{}: Claude Code {c0}; Codex {c1}; Antigravity {c2}; OpenCode {c3}; {total_label} {ct}",
-                    day.label
-                );
-                Some(ExactRowModel::Day {
-                    id: format!("overview-exact-{}", day.label).into(),
-                    description: description.into(),
-                    cells: [
-                        SharedString::from(day.label.clone()),
-                        c0.into(),
-                        c1.into(),
-                        c2.into(),
-                        c3.into(),
-                        ct.into(),
-                    ],
-                })
-            }
-            ExactRow::Quiet { first, last } => {
-                let first_day = days.get(first)?;
-                let last_day = days.get(last)?;
-                let count = last - first + 1;
-                let description = match (count, zh) {
-                    (1, true) => format!("{} · 无记录", first_day.label),
-                    (1, false) => format!("{} · no records", first_day.label),
-                    (_, true) => format!("{} – {} · {count} 日无记录", first_day.label, last_day.label),
-                    (_, false) => format!(
-                        "{} – {} · no records ({count} days)",
-                        first_day.label, last_day.label
-                    ),
-                };
-                Some(ExactRowModel::Quiet {
-                    id: format!("overview-exact-quiet-{}", first_day.label).into(),
-                    description: description.into(),
-                })
-            }
-        })
-        .collect()
-}
-
-fn build_daily_chart(report: &WorkbenchReport, language: Language) -> DailyChartModel {
-    let zh = is_zh(language);
-    // 自动收紧到首个有数据日的前一天；查询窗口仍写在页头状态行。
-    let start = trimmed_start(&report.days);
-    let visible = &report.days[start..];
-    let max = visible.iter().map(day_total).max().unwrap_or(0).max(1);
-    let since_label = visible.first().filter(|_| start > 0).map(|first| {
-        if zh {
-            format!("自 {} 起", first.label)
-        } else {
-            format!("since {}", first.label)
-        }
-        .into()
-    });
-    let latest_label = latest_record(&report.days).map(|date| {
-        if zh {
-            format!("· 最新记录 {date}")
-        } else {
-            format!("· latest record {date}")
-        }
-        .into()
-    });
-    let legend = SERIES
-        .into_iter()
-        .enumerate()
-        .filter(|(index, _)| report.days.iter().any(|day| day_values(day)[*index] > 0))
-        .map(|(_, id)| LegendSeriesModel {
-            series_id: id,
-            title: series_title(id),
-        })
-        .collect();
-    let count = visible.len();
-    let buckets = if count <= 7 { count } else { 6 };
-    let requests_word = pick(language, "requests", "请求");
-    let mut axis_ticks = Vec::with_capacity(buckets);
-    let days: Vec<ChartDayModel> = visible
-        .iter()
-        .enumerate()
-        .map(|(index, day)| {
-            let values = day_values(day);
-            let total: i64 = values.iter().sum();
-            let marked = (0..buckets).any(|i| (2 * i + 1) * count / (2 * buckets) == index);
-            if marked {
-                axis_ticks.push(SharedString::from(day.label.clone()));
-            }
-            let detail: SharedString =
-                format!("{} · {} {requests_word}", day.label, grouped(total)).into();
-            let mut segments = Vec::new();
-            if total > 0 {
-                let mut top = true;
-                for (id, value) in SERIES.into_iter().zip(values).rev() {
-                    if value > 0 {
-                        let segment_detail = format!(
-                            "{} · {}: {} {requests_word}",
-                            day.label,
-                            series_title(id),
-                            grouped(value)
-                        );
-                        segments.push(ChartSegmentModel {
-                            series_id: id,
-                            height: (value as f32 / max as f32 * theme::OVERVIEW_CHART_HEIGHT)
-                                .max(2.),
-                            is_top: top,
-                            detail: segment_detail.into(),
-                        });
-                        top = false;
-                    }
-                }
-            }
-            ChartDayModel {
-                #[cfg(test)]
-                label: SharedString::from(day.label.clone()),
-                detail,
-                segments,
-            }
-        })
-        .collect();
-    let empty_message = visible.is_empty().then(|| {
-        if report.requests == 0 {
-            pick(language, "No requests in this period.", "此时段没有请求。")
-        } else {
-            pick(
-                language,
-                "No daily breakdown available.",
-                "没有可绘制的逐日明细。",
-            )
-        }
-    });
-    let other_requests_note = (report.other_requests > 0).then(|| {
-        format!(
-            "{} {}",
-            grouped(report.other_requests),
-            pick(
-                language,
-                "requests included in the total have no bar in this chart.",
-                "条请求计入总数，未画入此图。"
-            )
-        )
-        .into()
-    });
-    DailyChartModel {
-        since_label,
-        latest_label,
-        legend,
-        compact_gap: count > 30,
-        days: Arc::from(days),
-        axis_ticks,
-        empty_message,
-        other_requests_note,
-        days_empty: report.days.is_empty(),
-        exact_rows: Arc::from(build_exact_rows(&report.days, language)),
     }
 }
 

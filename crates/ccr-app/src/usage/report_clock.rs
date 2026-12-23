@@ -1,6 +1,6 @@
 //! A report timestamp and calendar zone, never an elapsed/process clock.
 use ccr_usage::ReportTimezone;
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Utc};
 #[derive(Clone, Copy, Debug)]
 pub struct ReportClock {
     pub as_of: DateTime<Utc>,
@@ -20,9 +20,13 @@ impl ReportClock {
         }
     }
     pub fn date(self) -> NaiveDate {
+        self.local_time(self.as_of).date()
+    }
+    /// Wall-clock time of `instant` in the report timezone.
+    pub fn local_time(self, instant: DateTime<Utc>) -> NaiveDateTime {
         match self.timezone {
-            ReportTimezone::Utc => self.as_of.date_naive(),
-            ReportTimezone::Local => self.as_of.with_timezone(&Local).date_naive(),
+            ReportTimezone::Utc => instant.naive_utc(),
+            ReportTimezone::Local => instant.with_timezone(&Local).naive_local(),
         }
     }
     pub fn window(self, days: i64) -> (NaiveDate, NaiveDate) {
