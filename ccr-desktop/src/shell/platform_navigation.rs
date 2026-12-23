@@ -2,6 +2,8 @@ use super::*;
 use gpui_kit::component::IconName;
 
 impl Destination {
+    /// 平台目的地使用通用 Lucide 图标，不用平台标志；来源与使用条件见
+    /// `.trellis/research/gpui-platform-marks.md`，更换前先更新那份记录（#420）。
     pub(super) fn icon(self) -> IconName {
         match self {
             Self::Dashboard => IconName::LayoutDashboard,
