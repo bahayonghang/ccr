@@ -1518,10 +1518,12 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
     }
     drop(conn);
     cx.update(gpui_kit::init);
-    // 宽、高、主列宽、格子：与 Geometry 的公式和真实外壳同时一致。
-    for (width, height, main, cell) in [
+    // 宽、高、内容宽、格子：与 Geometry 的公式和真实外壳同时一致。
+    for (width, height, content, cell) in [
         (1280., 800., 1015., 14.),
         (2000., 1080., 1735., 14.),
+        (2048., 1080., 1783., 14.),
+        (2560., 1440., 2000., 14.),
         (1100., 800., 835., 12.),
         (960., 640., 743., 10.),
     ] {
@@ -1570,15 +1572,31 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
             std::thread::yield_now();
         }
         cx.update_window(handle, |_, window, _| {
-            let main_box = window.find("overview-main").bounds();
             let sheet = window.find("overview-root").bounds();
-            assert_eq!(main_box.size.width, px(main), "main at {width}");
-            // 没有右栏：主列两侧只剩相同的内容内边距。
+            // 宽屏第一行是指标、图表、平台对比；其余档位的指标独占一整行。
+            let left = window.find("overview-kpis").bounds().left();
+            let right = window
+                .find("overview-kpis")
+                .bounds()
+                .right()
+                .max(window.find("overview-platforms").bounds().right());
+            assert_eq!(right - left, px(content), "content at {width}");
             assert_eq!(
-                main_box.left() - sheet.left(),
-                sheet.right() - main_box.right(),
-                "main fills the content width at {width}"
+                left - sheet.left(),
+                sheet.right() - right,
+                "content is centred at {width}"
             );
+            if width >= 2048. {
+                // 扣除真实标题栏后，最后一行面板仍在同一屏内。
+                for id in [
+                    "overview-activity",
+                    "overview-distribution",
+                    "overview-leaders",
+                ] {
+                    let bottom = window.find(id).bounds().bottom();
+                    assert!(bottom <= sheet.bottom(), "{id} {bottom:?} at {width}");
+                }
+            }
             let weeks = window.find("overview-heat-weeks").bounds();
             let grid = window.find("overview-heat-grid").bounds();
             let expected_w = 53. * cell + 52. * ccr_gpui::theme::HEATMAP_GAP;

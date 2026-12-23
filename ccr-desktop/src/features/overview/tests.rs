@@ -23,12 +23,13 @@ use ccr_app::{
 use ccr_usage::{InsightsDay, InsightsTally, RecordedCost, UsagePeriodSummary};
 use chrono::NaiveDate;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext, WindowOptions,
+    AnyWindowHandle, AppContext, Entity, Pixels, SharedString, Size, TestAppContext, WindowOptions,
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::{sync::Arc, time::Duration};
 
 mod daily_chart;
+mod layout;
 mod platforms;
 
 /// Runtime and fixture roots for tests that render a seeded report.
@@ -344,31 +345,29 @@ fn derived_averages_compact_large_values_and_keep_one_decimal_for_small_ones() {
 #[test]
 fn geometry_follows_the_viewport_and_the_shell_chrome() {
     let at = |width, height| Geometry::new(gpui_kit::size(px(width), px(height)));
-    // 1280×800：主列就是内容宽 1015 = 1280 − 216 侧栏 − 1 起始侧细线 − 48 内边距。
+    // 1280×800：活动占满内容宽 1015 = 1280 − 216 侧栏 − 1 起始侧细线 − 48 内边距。
     let default = at(1280., 800.);
-    assert_eq!((default.padding, default.main_w), (24., 1015.));
-    // 面板内宽 1015 − 34 = 981，(981 − 28 − 104) / 53 = 16.0 → 收到上限 14；余宽放不下摘要。
+    assert_eq!((default.padding, default.activity_w), (24., 1015.));
+    // 面板内宽 1015 − 34 = 981，(981 − 28 − 104) / 53 = 16.0 → 收到上限 14。
     assert_eq!(default.heat_cell(), theme::HEATMAP_CELL_MAX);
-    assert!(!default.summary_beside() && !default.heat_scrolls());
-    // 2000×1080：内容宽 1735，摘要放到右侧。
+    assert!(!default.heat_scrolls());
+    // 宽屏：活动固定 910，内宽 876，(876 − 132) / 53 = 14.04 → 14，恰好放下。
     let wide = at(2000., 1080.);
-    assert_eq!(wide.main_w, 1735.);
+    assert_eq!((wide.content_w, wide.activity_w), (1735., 910.));
     assert_eq!(wide.heat_cell(), 14.);
-    assert!(wide.summary_beside() && !wide.heat_scrolls());
+    assert!(!wide.heat_scrolls());
     // 1040 宽：内容宽 775，(775 − 34 − 132) / 53 = 11.5 → 11，不再横滚。
     let tight = at(1040., 800.);
-    assert!(!tight.stacked);
-    assert_eq!((tight.main_w, tight.heat_cell()), (775., 11.));
+    assert_eq!((tight.activity_w, tight.heat_cell()), (775., 11.));
     assert!(!tight.heat_scrolls());
-    // 960×640：洞察行与 KPI 堆叠，内边距 16。
+    // 960×640：内边距 16。
     let narrow = at(960., 640.);
-    assert!(narrow.stacked);
-    assert_eq!((narrow.padding, narrow.main_w), (16., 743.));
+    assert_eq!((narrow.padding, narrow.activity_w), (16., 743.));
     assert_eq!(narrow.heat_cell(), 10.);
-    assert!(!narrow.summary_beside() && !narrow.heat_scrolls());
+    assert!(!narrow.heat_scrolls());
     // 比窗口最小宽度还窄时放不下最小格，网格在面板内横滚。
     let cramped = at(760., 800.);
-    assert_eq!(cramped.main_w, 543.);
+    assert_eq!(cramped.activity_w, 543.);
     assert_eq!(cramped.heat_cell(), theme::HEATMAP_CELL_MIN);
     assert!(cramped.heat_scrolls());
 }
@@ -504,9 +503,9 @@ fn read_model_builds_complete_english_and_chinese_projections() {
 }
 
 #[gpui_kit::test]
-fn heatmap_cell_size_and_summary_side_follow_the_viewport(cx: &mut TestAppContext) {
+fn heatmap_cells_follow_the_panel_and_the_summary_sits_below(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    for (width, height, cell, beside) in [(1280., 800., 14., false), (2000., 1080., 14., true)] {
+    for (width, height, cell) in [(1280., 800., 14.), (960., 640., 10.), (2000., 1080., 14.)] {
         let (handle, view) = stage.open(cx, width, height);
         cx.update_window(handle, |_, window, cx| {
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
@@ -566,22 +565,14 @@ fn heatmap_cell_size_and_summary_side_follow_the_viewport(cx: &mut TestAppContex
                 Some("2025-11-03 · 1 requests")
             );
             let summary = window.find("overview-activity-summary").bounds();
-            if beside {
-                assert!(summary.left() >= map.right(), "{summary:?} vs {map:?}");
-                assert_eq!(summary.top(), map.top());
-            } else {
-                assert!(summary.top() >= map.bottom(), "{summary:?} vs {map:?}");
-            }
             let legend = window.find("overview-heat-legend").bounds();
-            // 图例紧贴网格下方并与网格右缘对齐；堆叠时摘要排在图例之后。
+            // 图例紧贴网格下方并与网格右缘对齐，摘要排在图例之后。
             assert!(map.bottom() <= legend.top(), "{map:?} vs {legend:?}");
             assert_eq!(legend.right(), map.right());
-            if !beside {
-                assert!(
-                    summary.top() >= legend.bottom(),
-                    "{summary:?} vs {legend:?}"
-                );
-            }
+            assert!(
+                summary.top() >= legend.bottom(),
+                "{summary:?} vs {legend:?}"
+            );
             // 摘要与无障碍句都是 53 周口径，不读全历史的 30 天和 999 次。
             assert_eq!(
                 window.find("overview-activity-longest-streak").value(),
@@ -639,35 +630,36 @@ fn heat_cell_hit_detail(
 }
 
 #[gpui_kit::test]
-fn main_column_fills_the_width_and_panels_keep_no_dead_zone(cx: &mut TestAppContext) {
+fn double_tier_fills_the_width_and_panels_keep_no_dead_zone(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    for (width, height) in [(1280., 800.), (2000., 1080.)] {
+    for (width, height) in [(1040., 800.), (1280., 800.)] {
         let (handle, view) = stage.open(cx, width, height);
         cx.update_window(handle, |_, window, cx| {
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
-            // 没有右栏：主列与 KPI、洞察行同宽，占满内容区。
+            // 指标、活动、洞察行占满内容区；图表与平台对比合起来占满一行。
             let page = window.find("overview-root").bounds();
-            let main = window.find("overview-main").bounds();
             let padding = px(theme::content_padding(px(width)));
-            assert_eq!(main.left(), page.left() + padding);
-            assert_eq!(main.right(), page.right() - padding);
+            let edges = (page.left() + padding, page.right() - padding);
             for id in [
                 "overview-kpis",
-                "overview-usage",
                 "overview-activity",
                 "overview-insights-row",
             ] {
                 let panel = window.find(id).bounds();
-                assert_eq!(
-                    (panel.left(), panel.right()),
-                    (main.left(), main.right()),
-                    "{id} at {width}"
-                );
+                assert_eq!((panel.left(), panel.right()), edges, "{id} at {width}");
             }
+            let platforms = window.find("overview-platforms").bounds();
+            assert_eq!(
+                (
+                    window.find("overview-usage").bounds().left(),
+                    platforms.right()
+                ),
+                edges
+            );
             for id in ["overview-rail", "overview-actions", "overview-data-source"] {
                 assert!(window.try_find(id).is_none(), "{id} at {width}");
             }
-            // 面板高度只由内容决定，图表与活动面板都不伸展。
+            // 图表面板的绘图区一直铺到内边距，活动面板高度只由内容决定。
             let usage = window.find("overview-usage").bounds();
             let axis = window.find("overview-chart-axis").bounds();
             assert!(
@@ -676,17 +668,16 @@ fn main_column_fills_the_width_and_panels_keep_no_dead_zone(cx: &mut TestAppCont
             );
             let activity = window.find("overview-activity").bounds();
             assert_eq!(activity.top() - usage.bottom(), px(theme::SECTION_GAP));
-            assert_eq!(activity.bottom(), main.bottom());
             let block = window.find("overview-activity-block").bounds();
             assert_eq!(
                 activity.bottom() - block.bottom(),
                 px(theme::SECTION_GAP + 1.)
             );
-            // 洞察行在主列之下且 1:1 等高。
+            // 洞察行在活动之下且 1:1 等高。
             assert!(window.try_find("overview-week").is_none());
             let distribution = window.find("overview-distribution").bounds();
             let leaders = window.find("overview-leaders").bounds();
-            assert!(distribution.top() >= main.bottom());
+            assert!(distribution.top() >= activity.bottom());
             assert_eq!(distribution.top(), leaders.top());
             assert_eq!(distribution.bottom(), leaders.bottom());
             assert_eq!(distribution.size.width, leaders.size.width);
@@ -1112,8 +1103,12 @@ fn missing_projection_states_its_reason_and_draws_no_insights(cx: &mut TestAppCo
         // KPI 与图表不受影响，活动面板只说明原因，不留占位高度。
         assert!(window.find("overview-kpis").visible());
         assert_eq!(
-            window.find("overview-activity").bounds().bottom(),
-            window.find("overview-main").bounds().bottom()
+            window.find("overview-activity").bounds().bottom()
+                - window
+                    .find("overview-activity-unavailable")
+                    .bounds()
+                    .bottom(),
+            px(theme::SECTION_GAP + 1.)
         );
         assert!(window.find("overview-chart-axis").visible());
         window.remove_window();
@@ -1159,11 +1154,9 @@ fn no_report_shows_no_placeholder_panels(cx: &mut TestAppContext) {
         ] {
             assert!(window.try_find(id).is_none(), "no report shows {id}");
         }
-        // 主列只有用量面板，它也不伸展。
-        assert_eq!(
-            window.find("overview-usage").bounds().bottom(),
-            window.find("overview-main").bounds().bottom()
-        );
+        // 只有用量面板，它也不伸展：标题加一行说明。
+        let usage = window.find("overview-usage").bounds();
+        assert!(usage.size.height < px(120.), "{usage:?}");
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("no report: {e}"));
@@ -1250,9 +1243,9 @@ fn narrow_window_is_a_single_column_without_page_overflow(cx: &mut TestAppContex
             window.find("overview-heading").bounds().left() - page.left(),
             px(16.)
         );
-        let main = window.find("overview-main").bounds();
-        assert_eq!(main.left() - page.left(), px(16.));
-        assert_eq!(page.right() - main.right(), px(16.));
+        let usage = window.find("overview-usage").bounds();
+        assert_eq!(usage.left() - page.left(), px(16.));
+        assert_eq!(page.right() - usage.right(), px(16.));
         // KPI 2×2。
         let cost = window.find("overview-total-cost").bounds();
         assert_eq!(
@@ -2299,6 +2292,14 @@ fn wheel_over_the_platform_list_scrolls_the_page(cx: &mut TestAppContext) {
     let (handle, view) = stage.open_framed(cx, 960., 640.);
     cx.update_window(handle, |_, window, cx| {
         show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        // 单列时列表在图表之下，先滚到视口里。
+        let shift = window.find("overview-platforms").bounds().top()
+            - window.find("overview-root").bounds().top();
+        view.update(cx, |this, cx| {
+            this.scroll.set_offset(point(px(0.), -shift));
+            cx.notify();
+        });
+        window.render_frame(cx);
         // 最小窗口下列表收进页面宽度，自身不滚动；滚轮只带动整页纵滚。
         let list = window.find("overview-platforms").bounds();
         assert!(list.right() <= window.find("overview-root").bounds().right() - px(16.));
@@ -2596,10 +2597,11 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
             let expected_grid_h = 7. * cell + 6. * theme::HEATMAP_GAP;
             assert_eq!(grid.size.width, px(expected_grid_w));
             assert_eq!(grid.size.height, px(expected_grid_h));
-            let offset_x = view.read(cx).heat_scroll.offset().x;
-            let max_x = view.read(cx).heat_scroll.max_offset().x;
-            assert_eq!(grid.left(), weeks.left() + offset_x);
+            let offset_x = grid.left() - weeks.left();
+            let max_x = grid.size.width - weeks.size.width;
             if scrolls {
+                assert_eq!(view.read(cx).heat_scroll.offset().x, offset_x);
+                assert_eq!(view.read(cx).heat_scroll.max_offset().x, max_x);
                 assert!(
                     max_x > px(0.),
                     "expected horizontal overflow at {width}x{height}"
@@ -2609,9 +2611,8 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                     "initial render at {width}x{height} must reveal latest week"
                 );
             } else {
-                assert_eq!(
-                    max_x,
-                    px(0.),
+                assert!(
+                    max_x <= px(0.),
                     "unexpected horizontal overflow at {width}x{height}"
                 );
                 assert_eq!(offset_x, px(0.));

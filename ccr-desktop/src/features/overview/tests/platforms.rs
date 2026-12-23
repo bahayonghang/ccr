@@ -478,11 +478,6 @@ fn platform_names_keep_their_descenders(cx: &mut TestAppContext) {
                 bounds.top() >= row.top() && bounds.bottom() <= row.bottom(),
                 "{name} stays inside its row"
             );
-            // 46px 行高含 1px 分隔线。
-            assert!(approx_eq(
-                f32::from(row.size.height),
-                theme::PLATFORM_ROW_HEIGHT - 1.
-            ));
         }
         window.remove_window();
     })

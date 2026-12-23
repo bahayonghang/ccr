@@ -212,7 +212,12 @@ fn switching_or_reloading_keeps_every_panel_and_scroll_position(cx: &mut TestApp
 #[gpui_kit::test]
 fn starting_an_update_moves_no_panel(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    for (width, height) in [(theme::MIN_WIDTH, theme::MIN_HEIGHT), (1280., 800.)] {
+    for (width, height) in [
+        (theme::MIN_WIDTH, theme::MIN_HEIGHT),
+        (1280., 800.),
+        (2048., 1080.),
+        (2560., 1440.),
+    ] {
         for language in [Language::English, Language::Chinese] {
             let (handle, view) = stage.open_framed(cx, width, height);
             cx.update_window(handle, |_, window, cx| {

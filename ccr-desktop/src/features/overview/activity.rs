@@ -1,6 +1,7 @@
 //! Activity panel (53-week request heat map).
 use super::{
-    Geometry, Node, READING_BLEED_X,
+    Node, READING_BLEED_X,
+    geometry::Geometry,
     hover_tooltip::HoverTooltipController,
     model::{HEAT_DAYS, HEAT_WEEKS, HeatCellModel, HeatModel, HeatReadingModel},
     panel, reading_area,
@@ -23,39 +24,6 @@ use std::sync::Arc;
 /// 网格最宽时的周列总宽；用作“滚到最新一周”的偏移，超出部分由布局钳制。
 pub(super) const HEAT_MAX_SCROLL: f32 =
     HEAT_WEEKS as f32 * (theme::HEATMAP_CELL_MAX + theme::HEATMAP_GAP);
-/// 网格右侧放得下摘要所需的宽度。
-const SUMMARY_MIN_WIDTH: f32 = 200.;
-
-impl Geometry {
-    /// 面板内宽：主列宽减去两侧 1px 边框与 16px 内边距。
-    pub(super) fn panel_inner(self) -> f32 {
-        self.main_w - 2. * (1. + theme::SECTION_GAP)
-    }
-
-    /// Heat-map cell size: as wide as the panel allows within the cell bounds.
-    pub(super) fn heat_cell(self) -> f32 {
-        let gaps = (HEAT_WEEKS - 1) as f32 * theme::HEATMAP_GAP;
-        ((self.panel_inner() - theme::HEATMAP_LABEL_WIDTH - gaps) / HEAT_WEEKS as f32)
-            .floor()
-            .clamp(theme::HEATMAP_CELL_MIN, theme::HEATMAP_CELL_MAX)
-    }
-
-    pub(super) fn heat_width(self) -> f32 {
-        theme::HEATMAP_LABEL_WIDTH
-            + HEAT_WEEKS as f32 * self.heat_cell()
-            + (HEAT_WEEKS - 1) as f32 * theme::HEATMAP_GAP
-    }
-
-    pub(super) fn summary_beside(self) -> bool {
-        self.heat_width() + SUMMARY_MIN_WIDTH <= self.panel_inner()
-    }
-
-    /// 取最小格仍放不下：网格在面板内横向滚动。
-    pub(super) fn heat_scrolls(self) -> bool {
-        self.heat_width() > self.panel_inner()
-    }
-}
-
 /// Activity panel. The caller builds it only once a report exists.
 pub(super) fn activity_panel(
     heat: Option<&HeatModel>,
@@ -118,7 +86,6 @@ fn activity_body(
             .child(message)
             .into_any_element();
     }
-    let beside = geometry.summary_beside();
     // 图例紧贴网格并与网格右缘对齐（同一列），不再沉到面板底部悬空。
     let map = reading_area("overview-heat-plot", cx)
         .flex()
@@ -128,26 +95,21 @@ fn activity_body(
         .child(legend(geometry.heat_cell(), cx));
     let map_width = geometry.heat_width() + 2. * READING_BLEED_X;
     let details = summary(&heat.readings, geometry, cx);
-    let block = div()
+    // 网格不横滚时列宽收到网格宽，让图例仍与网格右缘对齐。
+    let map = if geometry.heat_scrolls() {
+        map
+    } else {
+        map.flex_shrink_0().w(px(map_width))
+    };
+    div()
         .id("overview-activity-block")
         .test_support()
         .flex()
-        .gap(px(theme::SECTION_GAP));
-    let block = if beside {
-        block
-            .items_start()
-            .child(map.flex_shrink_0().w(px(map_width)))
-            .child(details.flex_1())
-    } else {
-        // 网格不横滚时列宽收到网格宽，让图例仍与网格右缘对齐。
-        let map = if geometry.heat_scrolls() {
-            map
-        } else {
-            map.flex_shrink_0().w(px(map_width))
-        };
-        block.flex_col().child(map).child(details.w_full())
-    };
-    block.into_any_element()
+        .flex_col()
+        .gap(px(theme::SECTION_GAP))
+        .child(map)
+        .child(details.w_full())
+        .into_any_element()
 }
 
 fn heatmap(
@@ -181,12 +143,18 @@ fn heatmap(
         .test_support()
         .flex_1()
         .min_w_0()
-        .flex()
-        .overflow_x_scroll()
-        // 竖向滚轮只滚整页，不顺带横移网格。
-        .restrict_scroll_to_axis()
-        .track_scroll(scroll)
-        .child(grid);
+        .flex();
+    // 放得下时不接滚动句柄：否则布局会把偏移钳制到 0，窗口再收窄时就丢了原来看到的那一周。
+    let weeks = if geometry.heat_scrolls() {
+        weeks
+            .overflow_x_scroll()
+            // 竖向滚轮只滚整页，不顺带横移网格。
+            .restrict_scroll_to_axis()
+            .track_scroll(scroll)
+    } else {
+        weeks
+    };
+    let weeks = weeks.child(grid);
     // 星期标签列在滚动区之外，横滚时始终可见。
     div()
         .id("overview-heatmap")
@@ -342,12 +310,8 @@ fn legend(cell: f32, cx: &App) -> Node {
 }
 
 fn summary(readings: &[HeatReadingModel], geometry: Geometry, cx: &App) -> Node {
-    // 网格右侧或很窄时 2×2，其余一行四格。
-    let share = if geometry.summary_beside() || geometry.heat_scrolls() {
-        0.5
-    } else {
-        0.25
-    };
+    // 很窄时 2×2，其余一行四格。
+    let share = if geometry.heat_scrolls() { 0.5 } else { 0.25 };
     let mut summary = div()
         .id("overview-activity-summary")
         .test_support()

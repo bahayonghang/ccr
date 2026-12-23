@@ -2,6 +2,7 @@
 mod activity;
 mod chart;
 mod daily;
+mod geometry;
 mod header;
 mod hover_tooltip;
 mod insights;
@@ -26,13 +27,15 @@ use ccr_app::runtime::{
     AdmissionError, Completion, EnvironmentId, Platform, RequestKey, ResponseGate, TaskEvent,
     TaskSubscription,
 };
+use geometry::{CONTENT_MAX_WIDTH, Geometry, KPI_COLUMN_WIDTH, Tier};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    AnyView, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    div, point, px,
+    AnyView, App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    point, px,
 };
+use kpis::KpiLayout;
 use model::OverviewReadModel;
 use std::sync::Arc;
 
@@ -649,146 +652,196 @@ impl Render for OverviewView {
             .size_full()
             .flex()
             .flex_col()
+            .items_center()
             .overflow_y_scroll()
             // 仅响应纵轴滚轮，避免横向滚动热力图时事件冒泡带动整页纵滚。
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .p(px(geometry.padding))
             .gap(px(theme::SECTION_GAP))
-            .child(self.header(
+            .child(column(self.header(
                 model_ref,
                 usage_status.as_ref(),
                 session_archive.as_ref(),
                 cx,
-            ));
+            )));
         if matches!(
             self.requests.environment(),
             ccr_app::runtime::EnvironmentId::Ssh(_)
         ) {
-            root = root.child(div().id("ssh-overview-source").test_support().child(
-                crate::locales::text(
-                    cx,
-                    "Current SSH environment · consistent read-only llmusage snapshot.",
-                    "当前 SSH 环境 · llmusage 一致性只读快照。",
-                ),
+            root = root.child(column(
+                div().child(div().id("ssh-overview-source").test_support().child(
+                    crate::locales::text(
+                        cx,
+                        "Current SSH environment · consistent read-only llmusage snapshot.",
+                        "当前 SSH 环境 · llmusage 一致性只读快照。",
+                    ),
+                )),
             ));
             if let Some(summary) = self.remote.clone() {
-                match &summary.usage {
-                    Ok(report) => {
-                        let ssh_kpis = self.ensure_ssh_kpis(&summary, report, language);
-                        root = root.child(kpis::render_kpis(&ssh_kpis, geometry.stacked, cx));
-                    }
-                    Err(error) => {
-                        root = root.child(crate::locales::localized_line(cx, error.message()));
-                    }
-                }
-                for row in &summary.platforms {
-                    root = root.child(
-                        div()
-                            .id(format!("ssh-overview-{}", row.platform.short_name()))
-                            .test_support()
-                            .child(format!(
-                                "{} · CLI: {} · {}: {} · {}: {}",
-                                crate::features::workbench::name(row.platform),
-                                if row.cli {
-                                    crate::locales::text(cx, "available", "已安装")
-                                } else {
-                                    crate::locales::text(
-                                        cx,
-                                        "missing; install on this SSH host",
-                                        "缺失，请在此 SSH 主机安装",
-                                    )
-                                },
-                                crate::locales::text(cx, "Configuration", "配置"),
-                                if row.configuration {
-                                    crate::locales::text(cx, "present", "存在")
-                                } else {
-                                    crate::locales::text(cx, "absent", "不存在")
-                                },
-                                crate::locales::text(cx, "Session sources indexed", "已索引会话源"),
-                                row.session_sources
-                                    .map(|n| n.to_string())
-                                    .unwrap_or_else(
-                                        || crate::locales::text(cx, "unknown", "未知").into()
-                                    )
-                            )),
-                    );
-                }
+                let lines = self.remote_summary(&summary, geometry, language, cx);
+                root = root.children(lines.into_iter().map(|line| column(line).flex_shrink_0()));
             }
             return root;
         }
-        if let Some(model) = model_ref {
-            root = root.child(kpis::render_kpis(&model.kpis, geometry.stacked, cx));
-            root = root.child(self.platform_list(&model.platforms, cx));
-        }
-        root = root.child(self.main_column(model_ref, geometry, cx));
-        if crate::frame_diagnostics::skip_insights() {
-            return root;
-        }
-        match model_ref.and_then(|model| model.insights.as_ref()) {
-            Some(insights) => root.child(self.insights_row(insights, geometry.stacked, cx)),
-            None => root,
-        }
+        root.child(column(self.readings(model_ref, geometry, cx)))
+            .children(model_ref.map(|model| column(self.patterns(model, geometry, cx))))
     }
 }
 
+/// 一行远端平台事实。
+fn remote_platform(row: &crate::runtime::insights::remote::PlatformSummary, cx: &App) -> Node {
+    div()
+        .id(format!("ssh-overview-{}", row.platform.short_name()))
+        .test_support()
+        .child(format!(
+            "{} · CLI: {} · {}: {} · {}: {}",
+            crate::features::workbench::name(row.platform),
+            if row.cli {
+                crate::locales::text(cx, "available", "已安装")
+            } else {
+                crate::locales::text(
+                    cx,
+                    "missing; install on this SSH host",
+                    "缺失，请在此 SSH 主机安装",
+                )
+            },
+            crate::locales::text(cx, "Configuration", "配置"),
+            if row.configuration {
+                crate::locales::text(cx, "present", "存在")
+            } else {
+                crate::locales::text(cx, "absent", "不存在")
+            },
+            crate::locales::text(cx, "Session sources indexed", "已索引会话源"),
+            row.session_sources
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| crate::locales::text(cx, "unknown", "未知").into())
+        ))
+}
+
 impl OverviewView {
-    /// 图表与活动依次排列，占满内容宽度；高度只由内容决定。
-    fn main_column(
+    /// 第一组：指标、图表、平台对比。各档只改变没有 id 的外层排列，面板自身的 id 路径不变，
+    /// 所以跨档时按钮焦点、滚动位置等元素状态都保留。
+    #[inline(never)]
+    fn readings(
         &self,
         model: Option<&OverviewReadModel>,
         geometry: Geometry,
         cx: &mut Context<Self>,
-    ) -> Node {
-        let column = div()
-            .id("overview-main")
-            .test_support()
-            .w_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap(px(theme::SECTION_GAP))
-            .child(self.usage_panel(model, cx));
-        if crate::frame_diagnostics::skip_heatmap() {
-            return column.child(div().id("overview-activity").test_support());
+    ) -> Div {
+        let usage = self.usage_panel(model, geometry.plot, cx);
+        let Some(model) = model else {
+            return stack().flex_shrink_0().child(usage);
+        };
+        let platforms = self.platform_list(&model.platforms, geometry.platform_row, cx);
+        let layout = match geometry.tier {
+            Tier::Single => KpiLayout::Grid,
+            Tier::Double => KpiLayout::Row,
+            Tier::Wide => KpiLayout::Column,
+        };
+        let kpis = kpis::render_kpis(&model.kpis, layout, cx);
+        match geometry.tier {
+            Tier::Single => stack()
+                .flex_shrink_0()
+                .child(kpis)
+                .child(usage)
+                .child(platforms),
+            Tier::Double => stack().flex_shrink_0().child(kpis).child(
+                beside()
+                    .child(usage.flex_1())
+                    .child(platforms.w(px(geometry.platforms_w)).flex_shrink_0()),
+            ),
+            // 只有这一行可收缩：自然高度取绘图区上限，页面放不下时收到下限，再放不下才滚动。
+            Tier::Wide => beside()
+                .flex_shrink(1.)
+                .child(kpis.w(px(KPI_COLUMN_WIDTH)))
+                .child(usage.flex_1())
+                .child(platforms.w(px(geometry.platforms_w)).flex_shrink_0()),
         }
-        match model {
-            Some(model) => column.child(activity::activity_panel(
+    }
+
+    /// 第二组：活动、请求分布、排行。高度只由内容决定。
+    #[inline(never)]
+    fn patterns(
+        &self,
+        model: &OverviewReadModel,
+        geometry: Geometry,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let activity = if crate::frame_diagnostics::skip_heatmap() {
+            div().id("overview-activity").test_support()
+        } else {
+            activity::activity_panel(
                 model.heat.as_ref(),
                 geometry,
                 &self.heat_scroll,
                 &self.heat_tooltip,
                 cx,
-            )),
-            None => column,
-        }
+            )
+        };
+        let insights = model
+            .insights
+            .as_ref()
+            .filter(|_| !crate::frame_diagnostics::skip_insights())
+            .map(|insights| self.insights_row(insights, geometry.tier == Tier::Single, cx));
+        let group = match (geometry.tier, insights) {
+            (Tier::Wide, Some(insights)) => beside()
+                .child(activity.w(px(geometry.activity_w)).flex_shrink_0())
+                .child(insights.flex_1()),
+            (_, insights) => stack().child(activity).children(insights),
+        };
+        group.flex_shrink_0()
+    }
+
+    #[inline(never)]
+    fn remote_summary(
+        &mut self,
+        summary: &Arc<crate::runtime::insights::remote::Overview>,
+        geometry: Geometry,
+        language: Language,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let mut lines = Vec::with_capacity(summary.platforms.len() + 1);
+        lines.push(match &summary.usage {
+            Ok(report) => {
+                let kpis = self.ensure_ssh_kpis(summary, report, language);
+                // 旁边没有图表，宽屏也保持一行四格。
+                let layout = if geometry.tier == Tier::Single {
+                    KpiLayout::Grid
+                } else {
+                    KpiLayout::Row
+                };
+                div().child(kpis::render_kpis(&kpis, layout, cx))
+            }
+            Err(error) => div().child(crate::locales::localized_line(cx, error.message())),
+        });
+        lines.extend(
+            summary
+                .platforms
+                .iter()
+                .map(|row| div().child(remote_platform(row, cx))),
+        );
+        lines
     }
 }
 
-/// Page layout numbers derived from the viewport. Pure, so tests can assert the
-/// formula itself instead of a rendered side effect.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Geometry {
-    /// 窄窗整页单列。
-    stacked: bool,
-    padding: f32,
-    /// 主列宽度，等于内容宽。
-    main_w: f32,
+/// 上下依次排列的面板。
+fn stack() -> Div {
+    div().w_full().flex().flex_col().gap(px(theme::SECTION_GAP))
 }
 
-impl Geometry {
-    fn new(viewport: Size<Pixels>) -> Self {
-        let padding = theme::content_padding(viewport.width);
-        // 侧栏宽度与内容区起始侧细线都取外壳实际使用的主题函数。
-        Self {
-            stacked: viewport.width < px(theme::NARROW_WIDTH),
-            padding,
-            main_w: f32::from(viewport.width)
-                - theme::sidebar_width(viewport.width)
-                - theme::SHEET_EDGE
-                - 2. * padding,
-        }
-    }
+/// 并排的面板：上下边对齐，高度取最高的一个。
+fn beside() -> Div {
+    div()
+        .w_full()
+        .flex()
+        .items_stretch()
+        .gap(px(theme::SECTION_GAP))
+}
+
+/// 内容最宽 2000px，超出后居中。
+fn column(child: Div) -> Div {
+    child.w_full().max_w(px(CONTENT_MAX_WIDTH))
 }
 
 /// 概览面板的底面：与设置页相同的 `card-bg` 卡片，也是最后一层半透明面。里面的绘图区、表格和
