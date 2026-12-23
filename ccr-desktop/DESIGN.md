@@ -1,6 +1,6 @@
 ---
 name: CCR GPUI Desktop
-description: 跨平台原生材质工作台（Windows 11 Mica / Mica Alt / Acrylic / 实色含 ClearType，Windows 10 主窗可选 Acrylic，macOS Vibrancy，Linux 实色）：侧栏直接露出窗口材质并采用 Fluent 3px 左侧强调竖条，内容区为 Fluent 中性面，设置与运行概览用半透明卡片，阅读面实色，支持 OLED 纯黑与 6 组 WCAG 守护强调色。
+description: 跨平台原生材质工作台（Windows 11 Mica / Mica Alt / Acrylic / 实色含 ClearType，Windows 10 主窗可选 Acrylic，macOS Vibrancy，Linux 实色）：侧栏直接露出窗口材质（Acrylic 与 Vibrancy 下铺内容区面层）并采用 Fluent 3px 左侧强调竖条，内容区为 Fluent 中性面，设置与运行概览用半透明卡片，阅读面实色，支持 OLED 纯黑与 6 组 WCAG 守护强调色。
 colors:
   primary: "#1F6CB0"
   secondary: "#FDFDFD"
@@ -27,7 +27,7 @@ colors:
   warning-dark: "#FCD34D"
   danger-dark: "#FCA5A5"
   # Fluent 中性层（系统背景材质路线）：8 位十六进制末两位为 alpha，精确 alpha 以 `src/theme.rs` 为准。
-  # Mica 参照链为 window-bg → sheet → layer-strong / card-bg / well / control-face / hover / press；侧栏行直接叠在 window-bg 上。
+  # Mica 参照链为 window-bg → sheet → layer-strong / card-bg / well / control-face / hover / press；侧栏行直接叠在 window-bg 上，Acrylic / Vibrancy 下叠在 sheet 上。
   # opaque() 把每个半透明层预合成到父层（window-bg ← sheet ← 其余），每个面 alpha == 1。
   # scrim 例外：两条链都是黑 0.30 预合成到 window-bg 的实色（Mica 上模态背后不透出壁纸）。
   window-bg: "#F3F3F3"
@@ -180,7 +180,7 @@ spacing:
 | 角色 | light | dark | 用途 |
 | --- | --- | --- | --- |
 | `window-bg` | #F3F3F3 | #202020 | 不透明参照底；不透明窗口时由根插件实色绘制，Mica 下根透明 |
-| `sheet` | 白 0.50 | 白 0.035 | 只铺在内容区的中性雾面层；侧栏不铺，直接露出窗口材质，二者以 1px `sheet-edge` 竖线分隔 |
+| `sheet` | 白 0.50 | 白 0.035 | 铺在内容区的中性雾面层；侧栏在 Mica 下不铺，直接露出窗口材质，在 Acrylic 与 Vibrancy 下铺同一层；二者以 1px `sheet-edge` 竖线分隔 |
 | `layer-strong` | 白 0.78 | 白 0.06 | 内容区内需要更实的局部层 |
 | `well` | 黑 0.04 | 白 0.045 | 凹槽：分段胶囊容器、读数井 |
 | `control-face` | 白 0.70 | 白 0.06 | 次要按钮等控件面 |
@@ -192,7 +192,7 @@ spacing:
 | `control-edge` | 黑 0.4458 | 白 0.5442 | 控件边界（Fluent ControlStrongStroke），≥3:1（OLED `#8A8A8A`） |
 | `card-bg` / `card-hover` | 白 0.70 / 白 0.85 | 白 0.0512 / 白 0.0837 | 64px 设置卡片、展开卡与运行概览面板的底面；`card-hover` 只用于可交互的设置卡（OLED `#161616` / `#1E1E1E`） |
 | `divider` | 黑 0.08 | 白 0.0837 | 展开卡内部与列表 1px 装饰分隔线（OLED `#1F1F1F`），不适用 3:1 |
-| `nav-selection` | 黑 0.042 | 白 0.075 | 主侧栏与设置侧栏 6px 圆角中性选区底（配 3px 左侧强调竖条；OLED `#1F1F1F`）。主侧栏的父层是 `window-bg`，设置侧栏的父层是 `sheet` |
+| `nav-selection` | 黑 0.042 | 白 0.075 | 主侧栏与设置侧栏 6px 圆角中性选区底（配 3px 左侧强调竖条；OLED `#1F1F1F`）。主侧栏的父层是 `window-bg`（Acrylic 与 Vibrancy 下是 `sheet`），设置侧栏的父层是 `sheet` |
 | `sidebar-muted` | #525252 | 同 `text-muted` | 主侧栏的分组标题、版本号、工作台状态与设置摘要 |
 
 六组 token 链：`{Light, Dark} × {半透明参照链, opaque()}` 加上 `OLED Pure Black`（参照链与 `opaque()` 均为全实色 `alpha == 1.0`，地面 `#000000`，阶梯中性层 `#0B0B0B / #121212 / #161616 / #1E1E1E / #1F1F1F / #262626`，阅读面 `#0F0F0F`，弹层 `#1A1A1A`，控件边 `#8A8A8A`，正文 `#F5F5F5`，辅助 `#ADADAD`）。半透明参照链按 `window-bg → sheet → layer-strong / card-bg / well / control-face / hover / press / nav-selection` 合成；`opaque()` 把每个半透明层预合成到父层，产出每个面 `alpha == 1.0` 的同一套颜色。主侧栏没有面层，悬停、按下与选区在不透明链上改为预合成到 `window-bg`（选中：浅 `#E9E9E9`、深 `#313131`）。`scrim` 在浅/深两条链都是黑 0.30 预合成到 `window-bg` 的实色（OLED 为 `#000000`），模态背后不透出壁纸。
@@ -207,12 +207,22 @@ spacing:
 | 暗 | #DADADA | #0A0A0A | Mica Alt 的亮度下的中性灰（无彩色壁纸），由下述规律推得 |
 | 彩色 | #E1D6DB | #1D000B | Mica Alt 实测：偏红壁纸下的侧栏空白区 |
 
-依据：[#350 原生记录](../.trellis/research/gpui-settings-350/native.md)采集时侧栏还没有面层，读数就是材质本身。同一材质的读数换算成亮度（0.299R + 0.587G + 0.114B）后不随色相变化：浅色 Mica 恒为 `#F3`，浅色 Mica Alt 为 `#DA`，深色 Mica 为 `#20`，深色 Mica Alt 为 `#0A`。据此推断壁纸主要改变色相，亮、暗两端由材质种类决定；纯白与纯黑壁纸没有单独采集。
+依据：[#350 原生记录](../.trellis/research/gpui-settings-350/native.md)采集时侧栏还没有面层，读数就是材质本身。同一材质的读数换算成亮度（0.299R + 0.587G + 0.114B）后不随色相变化：浅色 Mica 恒为 `#F3`，浅色 Mica Alt 为 `#DA`，深色 Mica 为 `#20`，深色 Mica Alt 为 `#0A`。据此推断壁纸主要改变色相，亮、暗两端由材质种类决定；纯白与纯黑壁纸没有单独采集。2026-12-23 在 Windows 11 上再次采集时，材质只给出中性灰：Mica 为浅 `#F3F3F3`、深 `#202020`，Mica Alt 为浅 `#E8E8E8`、深 `#202020`。Mica Alt 的亮度与上面的规律不同，说明它并非恒定；但四个读数都落在亮、暗样本之间，样本范围不变。
 
-- **叠加顺序**：侧栏 = 材质 → 行底色（悬停、按下、选区）；页头 = 材质 → `sheet`；概览面板 = 材质 → `sheet` → `card-bg`；绘图区、表格和列表 = 以上各层之上的不透明 `sheet-solid`。`well`、`control-face`、悬停底和细线是控件自身的淡色，不算面层。
+- **叠加顺序**：侧栏 = 材质 → 行底色（悬停、按下、选区），Acrylic 与 Vibrancy 下为材质 → `sheet` → 行底色；页头 = 材质 → `sheet`；概览面板 = 材质 → `sheet` → `card-bg`；绘图区、表格和列表 = 以上各层之上的不透明 `sheet-solid`。`well`、`control-face`、悬停底和细线是控件自身的淡色，不算面层。
 - **门槛**：文字 ≥ 4.5:1，图形、焦点环、控件边界与强调竖条 ≥ 3:1，深浅主题和 6 组强调色都要通过。`src/theme.rs` 逐层计算，`src/shell/platform_icon_tests.rs` 从真实窗口已绘制的侧栏读取底色后叠到样本上复查。
-- **不达标时**：先调整墨水或填充的颜色；仍不达标，该区域退回内容区面层的底色，即铺 `sheet`，不再直接露出材质或加卡片。目前只用到第一步：浅色 `text-muted` #5F5F5F 在 Mica Alt 侧栏的悬停、按下和选中底上只有 3.97–4.19:1，所以侧栏改用 `sidebar-muted` #525252。
-- **Acrylic 不在样本内**：`Blurred` 请求的亚克力只带 1/255 的黑色着色，系统不为它统一亮度，底色随窗口后面的内容变化，没有可以固定的样本。按当前颜色，侧栏在材质灰度不低于 `#D4`（浅色）或不高于 `#31`（深色）时达标，页头在不低于 `#D3` 或不高于 `#3D` 时达标。Acrylic 以原生截图对照这组界限判断。
+- **不达标时**：先调整墨水或填充的颜色；仍不达标，该区域退回内容区面层的底色，即铺 `sheet`，不再直接露出材质或加卡片。Mica 家族只用到第一步：浅色 `text-muted` #5F5F5F 在 Mica Alt 侧栏的悬停、按下和选中底上只有 3.97–4.19:1，所以侧栏改用 `sidebar-muted` #525252。Acrylic 与 Vibrancy 用到第二步，见下条。
+- **Acrylic 与 Vibrancy：侧栏退回面层**。`Blurred` 请求的亚克力只带 1/255 的黑色着色，系统不为它统一亮度，底色随窗口后面的内容变化，没有可以固定的样本。2026-12-23 在 Windows 11 上用桌面合成截图实测（侧栏当时没有面层）：
+
+  | 主题 | 窗口后面 | 侧栏底色 | 内容区面层 | 结果 |
+  | --- | --- | --- | --- | --- |
+  | 浅色 | 深（#101010） | #161616 | #898989 | 侧栏文字几乎不可见 |
+  | 浅色 | 亮 | #D4D4D4 | 未记录 | 正常 |
+  | 深色 | 亮（白） | #D0D0D0 | #DBDBDB | 侧栏与内容区都不可读 |
+  | 深色 | 深 | #151515 | 未记录 | 正常 |
+
+  没有一种固定墨水能同时适配 `#161616` 和 `#D4D4D4`，所以侧栏铺回一层 `sheet`，与内容区同底；行底色仍是同一组淡色，叠在 `sheet` 上。macOS Vibrancy 同样处理：引擎在 `NSVisualEffectView` 更新图层时去掉系统的着色层、桌面染色和饱和度滤镜，只留下模糊，亮度同样随背后内容变化；这一判断来自 `gpui-pre-macos 0.3.15` 源码，没有实机读数。规则由 `MaterialPlan::has_fixed_luminance` 决定，Kit 的 `sidebar` 槽与侧栏使用同一个值；Mica、Mica Alt、不透明与 OLED 不变。
+- **Acrylic 的原有限制**：主题明暗与窗口背后内容相反时，内容区和侧栏仍可能低于 4.5:1。铺回面层后按 `#161616` 计算，浅色侧栏名称约 5:1，次要文字约 2.3:1；深色主题配亮背景时，名称也只有约 1.5:1。按当前颜色，侧栏在材质灰度不低于 `#A9`（浅色）或不高于 `#29`（深色）时全部达标，页头在不低于 `#D3` 或不高于 `#3D` 时达标。本票不改 Acrylic 的着色。
 
 窗口明暗跟随应用的实际主题（唯一写入点 `src/theme/dark_mode.rs`），`OLED 纯黑`（`theme = "black"`）视为深色并写入 `1`。Windows 上 Mica/Mica Alt/原生标题栏明暗由 DWM 属性 `DWMWA_USE_IMMERSIVE_DARK_MODE` 决定；应用在首帧前、每次系统外观回调（回调内与随后前台轮次）、每次窗口激活、每次系统设置变化（`UISettings` `ColorValuesChanged` / `AdvancedEffectsEnabledChanged` 经 `src/system_settings.rs` 合并，同时刷新材质与系统强调色）四个时机无条件写入，不因 token 未变而跳过。
 
@@ -487,7 +497,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 
 层次靠浅色层和细线，不靠阴影：
 
-- 侧栏不铺面层，直接露出窗口材质；内容区铺一层 `sheet`；设置卡片与运行概览面板是 `sheet` 上的 `card-bg`。半透明面层到卡片为止，不嵌套，不做卡片内模糊。侧栏与内容区顶部各具 1px `sheet-edge` 细线，二者之间以 1px `sheet-edge` 竖线分隔，顶角齐平无 8px 缺口。底部 28px 状态区画在内容区里，不另铺背景。不透明条件（高对比度、OLED 纯黑、减弱透明度、系统不支持）下根节点铺实色 `window-bg`，侧栏露出它，`sheet` 与卡片换成 `opaque()` 或 OLED 链的实色。
+- 侧栏在 Mica 与 Mica Alt 下不铺面层，直接露出窗口材质；在 Acrylic 与 Vibrancy 下铺一层 `sheet`，因为系统不统一它们的亮度。内容区始终铺一层 `sheet`；设置卡片与运行概览面板是 `sheet` 上的 `card-bg`。半透明面层到卡片为止，不嵌套，不做卡片内模糊。侧栏与内容区顶部各具 1px `sheet-edge` 细线，二者之间以 1px `sheet-edge` 竖线分隔，顶角齐平无 8px 缺口。底部 28px 状态区画在内容区里，不另铺背景。不透明条件（高对比度、OLED 纯黑、减弱透明度、系统不支持）下根节点铺实色 `window-bg`，侧栏露出它，`sheet` 与卡片换成 `opaque()` 或 OLED 链的实色。
 - 表格、列表、输入、代码 / 日志与图表绘图区是不透明 `sheet-solid`，在所有材质与 OLED 下都不透明。
 - 其他页面的面板仍是 12px 实色阅读面，不随运行概览改动。
 - 卡片、面板、侧栏和内容区都不投影；所有设置下拉、菜单与 tooltip 继续保持无阴影不透明 `flyout` / `tip` 基线（`src/shell/flyout.rs`、`src/shell/flat_tooltip.rs`）。只有模态对话框保留阴影，背后是不透明 `scrim`。
@@ -744,7 +754,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 
 ## Known Gaps and Native QA
 
-2026-12-23，运行概览面板改用设置页卡片，侧栏去掉面层（[工单 #409](https://github.com/bahayonghang/ccr/issues/409) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：侧栏在半透明链上没有任何底色，在高对比度与 OLED 下只有 `window-bg`；内容区只有一层 `sheet`；概览面板是唯一新增的半透明层，绘图区、表格和列表不透明；六个材质样本上的对比度达标。**未验证**：Mica Alt 与 Acrylic 下深浅主题的原生截图、真实壁纸上的观感、Acrylic 是否落在上文的灰度界限内。
+2026-12-23，运行概览面板改用设置页卡片，侧栏去掉面层（[工单 #409](https://github.com/bahayonghang/ccr/issues/409) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：侧栏在 Mica 与 Mica Alt 下没有任何底色，在 Acrylic 与 Vibrancy 下恰好一层 `sheet`，在高对比度与 OLED 下只有 `window-bg`；内容区只有一层 `sheet`；概览面板是唯一新增的半透明层，绘图区、表格和列表不透明；六个材质样本上的对比度达标。同日在 Windows 11、125% 缩放下采集了 Mica Alt 与 Acrylic × 深浅主题的原生截图（合成数据，仅存本机），发现 Acrylic 侧栏在背景明暗相反时不可读，随后把 Acrylic 侧栏退回面层。**未验证**：退回面层后的 Acrylic 原生截图；有彩色壁纸时的真实观感，因为当时系统的 Mica / Mica Alt 只给出中性灰（浅 `#F3F3F3` / `#E8E8E8`，深 `#202020` / `#202020`）；macOS Vibrancy 实机。
 
 2026-12-08，设置页双栏重构、Fluent 导航统一与跨平台原生材质体系（[父规格 #350](https://github.com/bahayonghang/ccr/issues/350) · `#351–#357`）已完成全量工程门禁（`just gpui-ci`、`just desktop-test-ui`、`tests/style_guard.rs` 新增设置/侧栏 `400/600` 字重与主题外色值字面量守卫、`tests/icon_assets.rs` 与 `6×6` 对比度单测全绿）及 Windows 11 Build 26300（120 DPI、release SHA-256 `639e77f3…`）原生验证：
 - **已实测通过**：轨 A 非激活 `1280×800` / `960×640` × 浅/深/OLED 截图及全部 4 个设置分页 UIA 无障碍树快照（外观 56 / 工作台偏好 34 / 执行环境 34 / 诊断 36 节点）；沙箱 `PrintWindow(PW_RENDERFULLCONTENT=2)` 覆盖浅/深 × Mica / Mica Alt / Acrylic / Solid（即时与 ClearType）+ OLED 覆写 + Terracotta 强调色 + 诊断页读数 + 实时搜索跳转高亮；`DwmGetWindowAttribute`（attr 20/38/33）核验全部明暗、背板与实时进程内 `Acrylic → Mica → Acrylic → Solid ClearType` 切换（首轮由独立视觉子代理捕获 `gpui-pre-windows` 离开 Acrylic 未关闭 `ACCENT_ENABLE_ACRYLICBLURBEHIND` 导致的黑底回归，已在 `src/material.rs` 无 fork 修正并复拍 14/14 PASS，离开 Acrylic 后 `attr33` 恢复 `0 = DWMWCP_DEFAULT`）；ETW `Microsoft-Windows-DXGI` Event 42 实测 60s 空闲仅呈现 `1` 帧（对照主动切页 `6` 帧），满足 `<= 1` 帧预算。[原生验收记录](../.trellis/research/gpui-settings-350/native.md)

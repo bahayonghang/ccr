@@ -183,8 +183,9 @@ impl Render for SidebarView {
             .flex()
             .flex_col()
             .p(px(theme::NAV_PADDING))
-            // 侧栏不铺面层：窗口材质直接透出，不透明时露出 Root 插件铺的 window-bg。
-            // 顶部以 1px sheet-edge 与标题栏分隔。
+            // 侧栏底色：Mica 下透明，直接露出窗口材质；不透明时露出 Root 插件铺的 window-bg；
+            // Acrylic 与 Vibrancy 亮度不受控，铺回面层。顶部以 1px sheet-edge 与标题栏分隔。
+            .bg(cx.theme().sidebar)
             .border_t(px(theme::SHEET_EDGE))
             .border_color(cx.theme().border)
             .gap(px(theme::NAV_ROW_GAP));
