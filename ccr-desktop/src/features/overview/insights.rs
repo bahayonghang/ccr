@@ -109,7 +109,11 @@ impl OverviewView {
                         .child(bars(&board.bars, &self.dist_tooltip, cx))
                         .child(ticks(&board.ticks, cx)),
                 )
-                .child(caption_line(board.peak_caption.clone(), cx)),
+                .child(caption_line(
+                    "overview-dist-caption",
+                    board.peak_caption.clone(),
+                    cx,
+                )),
             None => {
                 frame.child(reading_area("overview-dist-plot", cx).child(empty_distribution(cx)))
             }
@@ -156,7 +160,7 @@ impl OverviewView {
             Leaders::Agents => &leaders.agents,
         };
         if let Some(note) = board.partial_attribution_note.as_ref() {
-            frame = frame.child(caption_line(note.clone(), cx));
+            frame = frame.child(caption_line("overview-leaders-note", note.clone(), cx));
         }
         if board.rows.is_empty() {
             return frame.child(
@@ -221,9 +225,9 @@ fn panel_header(title: &'static str, scope: Option<&'static str>, tabs: Div, cx:
         .child(tabs)
 }
 
-fn caption_line(caption: SharedString, cx: &App) -> Node {
+fn caption_line(id: &'static str, caption: SharedString, cx: &App) -> Node {
     div()
-        .id("overview-dist-caption")
+        .id(id)
         .test_support()
         .role(Role::Label)
         .aria_label(caption.clone())

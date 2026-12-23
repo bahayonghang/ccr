@@ -1469,9 +1469,9 @@ fn distribution_and_leader_tabs_switch_in_place(cx: &mut TestAppContext) {
         let partial_caption =
             "Some usage has no project attribution; only attributed projects are listed.";
         let caption_present = |window: &Window| {
-            gpui_kit::base::test_support::snapshots(window)
-                .iter()
-                .any(|node| node.label() == Some(partial_caption))
+            window
+                .try_find("overview-leaders-note")
+                .is_some_and(|node| node.label() == Some(partial_caption))
         };
         assert!(caption_present(window));
         let mut partial = activity_fixture();
