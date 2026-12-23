@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 /// The local usage database, as far as its import records can tell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UsageDataStatus {
-    /// No usage database exists yet.
+    /// No usage database exists yet, and this app is not importing one.
     Missing,
     /// The database exists, but its import records cannot be read.
     Unreadable,
@@ -137,16 +137,22 @@ impl InsightsRequests {
     pub(crate) fn read_usage_status(&self) -> Result<UsageDataStatus, InsightsError> {
         let paths = self.paths.as_ref().ok_or(InsightsError::Unconfigured)?;
         let clock = self.report_clock();
+        let importing = self.local_import_active();
         let status = match ccr_usage::open_dashboard(AppPaths::from_root(paths.usage_root.clone()))
             .and_then(|dashboard| dashboard.usage_sync_status(clock.as_of))
         {
             Ok(status) => status,
+            // 首次导入由 llmusage 自己建库：库还没出现也是正在同步，不是没有安装。
+            Err(UsageError::DbMissing(_)) if importing => UsageSyncStatus {
+                last_success_at: None,
+                latest: None,
+            },
             Err(UsageError::DbMissing(_)) => return Ok(UsageDataStatus::Missing),
             Err(_) => return Ok(UsageDataStatus::Unreadable),
         };
         let mut reading = UsageSyncReading::at(&status, clock);
         // 本应用启动的导入先排队、等锁，之后 llmusage 才写运行记录；这段时间同样是正在同步。
-        if self.local_import_active() {
+        if importing {
             reading.latest = Some(SyncRunState::Running);
         }
         Ok(UsageDataStatus::Known(reading))

@@ -315,11 +315,11 @@ impl OverviewView {
             cx.notify();
             return;
         }
-        // 先订阅再读取：读取期间提交的索引也会触发重读。
+        // 先订阅再读取：读取期间提交的索引、开始或结束的导入也会触发重读。
         self.observe_session_index(cx);
+        self.observe_import(cx);
         self.refresh_data_status(cx);
         cx.emit(UsageReloaded);
-        self.observe_import(cx);
         let key = RequestKey {
             environment: self.requests.environment(),
             platform: Platform::Claude,
@@ -388,22 +388,29 @@ impl OverviewView {
         }
     }
 
-    fn refresh_data_status(&mut self, cx: &mut Context<Self>) {
-        let key = RequestKey {
+    fn status_key(&self) -> RequestKey {
+        RequestKey {
             environment: self.requests.environment(),
             platform: Platform::Claude,
             generation: self.generation,
             request_id: self.generation,
-        };
+        }
+    }
+
+    fn refresh_data_status(&mut self, cx: &mut Context<Self>) {
+        self.refresh_usage_status(cx);
         // 归档状态按当天日期判断，重读后即使内容相同也重新判断。
         self.session_archive.copy = None;
-        // 队列已满时报告读取会写明原因，状态保留上一次的读数。
-        if let Ok(read) = self.requests.load_usage_status(key.clone()) {
-            self.usage_status.task = Some(self.read_status(read, Self::show_usage_status, cx));
-        }
-        if let Ok(read) = self.requests.load_session_archive_status(key) {
+        if let Ok(read) = self.requests.load_session_archive_status(self.status_key()) {
             self.session_archive.task =
                 Some(self.read_status(read, Self::show_session_archive, cx));
+        }
+    }
+
+    fn refresh_usage_status(&mut self, cx: &mut Context<Self>) {
+        // 队列已满时报告读取会写明原因，状态保留上一次的读数。
+        if let Ok(read) = self.requests.load_usage_status(self.status_key()) {
+            self.usage_status.task = Some(self.read_status(read, Self::show_usage_status, cx));
         }
     }
 
@@ -478,22 +485,32 @@ impl OverviewView {
         }));
     }
 
-    /// 停留在概览时，本应用启动的导入一结束就重读状态和报告；不启动、不重试导入。
+    /// 停留在概览时，本应用启动的导入一开始就重读用量状态，结束后连报告一起重读；
+    /// 进度更新不触发读取，也不启动、不重试导入。
     fn observe_import(&mut self, cx: &mut Context<Self>) {
         if self.import_task.is_some() {
             return;
         }
         let mut updates = self.requests.observe_import();
+        let mut importing = updates.borrow_and_update().status.active();
         self.import_task = Some(cx.spawn(async move |weak, cx| {
             while updates.changed().await.is_ok() {
                 cx.background_executor()
                     .timer(ccr_app::runtime::PROGRESS_INTERVAL)
                     .await;
                 let snapshot = updates.borrow_and_update().clone();
+                let active = snapshot.status.active();
+                if active && importing {
+                    continue;
+                }
+                importing = active;
                 let update = weak.update(cx, |this, cx| {
-                    if !snapshot.status.active()
-                        && snapshot.environment.as_ref() == Some(&this.requests.environment())
-                    {
+                    if snapshot.environment.as_ref() != Some(&this.requests.environment()) {
+                        return;
+                    }
+                    if active {
+                        this.refresh_usage_status(cx);
+                    } else {
                         this.refresh(cx);
                     }
                 });
