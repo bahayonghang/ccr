@@ -14,6 +14,8 @@ pub(super) mod nav_indicator;
 mod navigation_guard;
 pub(crate) mod notifications;
 pub(crate) mod page_header;
+#[cfg(test)]
+mod platform_icon_tests;
 mod platform_navigation;
 mod preferences;
 pub(crate) mod semantics;
