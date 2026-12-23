@@ -1,6 +1,6 @@
-//! Right rail: next actions, the seven-day comparison and the data source summary.
+//! Right rail: next actions and the data source summary.
 use super::{
-    Geometry, Node, OverviewLink, OverviewView, activity,
+    Geometry, Node, OverviewLink, OverviewView,
     model::{DataSourceModel, OverviewReadModel},
     panel,
 };
@@ -29,13 +29,8 @@ impl OverviewView {
         } else {
             rail.w(px(geometry.rail_w)).flex_shrink_0()
         };
-        let rail = rail.child(self.actions(cx));
-        // 对比来自报告：还没读到报告时不画，也不铺 0。
-        let rail = match model {
-            Some(model) => rail.child(activity::week_panel(model.week.as_ref(), cx)),
-            None => rail,
-        };
-        rail.child(self.data_source(model, cx))
+        rail.child(self.actions(cx))
+            .child(self.data_source(model, cx))
     }
 
     fn actions(&self, cx: &mut Context<Self>) -> Node {

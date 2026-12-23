@@ -49,11 +49,11 @@ pub const NAV_BRAND_HEIGHT: f32 = 40.;
 pub const SECTION_TITLE_SIZE: f32 = 16.;
 pub const DATE_COLUMN_WIDTH: f32 = 96.;
 pub const DAILY_VALUE_WIDTH: f32 = 112.;
-/// Overview KPI band: cost is the primary reading, other counts are secondary.
+/// Usage page readings: recorded cost is the primary reading, other counts are secondary.
 pub const KPI_PRIMARY_SIZE: f32 = 32.;
 pub const KPI_SIZE: f32 = 24.;
-/// 读数为文字状态（未索引 / 不可用）时的字号，避免 24px 的大号词语。
-pub const KPI_STATE_SIZE: f32 = 16.;
+/// The four Overview readings share one size.
+pub const OVERVIEW_KPI_SIZE: f32 = 28.;
 pub const OVERVIEW_CHART_HEIGHT: f32 = 216.;
 pub const CHART_BAR_RADIUS: f32 = 2.;
 /// 图表系列相对平台身份色的饱和度系数；身份色相不变，只降低饱和度。

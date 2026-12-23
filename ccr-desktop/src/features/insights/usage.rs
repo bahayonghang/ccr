@@ -1,6 +1,10 @@
 use super::*;
+use crate::{
+    features::usage_copy::{self, ChangeCopy},
+    locales::Language,
+};
 use ccr_app::usage::{
-    read::{PeriodChange, PreviousPeriod, UsageComparison, UsageSnapshot},
+    read::{PreviousPeriod, UsageComparison, UsageSnapshot},
     report_clock::ReportClock,
 };
 use ccr_usage::RecordedCost;
@@ -747,42 +751,14 @@ fn context_label(id: &'static str, label: String) -> impl IntoElement {
 }
 
 fn comparison_context(comparison: &UsageComparison, cx: &App) -> impl IntoElement {
-    let (dates, status) = match &comparison.previous {
-        PreviousPeriod::AllHistory => (
-            None,
-            Some(text(
-                cx,
-                "Comparison requires a date range",
-                "全历史无上一周期",
-            )),
-        ),
-        PreviousPeriod::IncompleteBounds => (
-            None,
-            Some(text(
-                cx,
-                "Incomplete comparison dates",
-                "对比日期边界不完整",
-            )),
-        ),
-        PreviousPeriod::Bounded {
-            since,
-            until,
-            summary,
-        } => {
-            let previous = text(cx, "Previous period", "上一周期");
-            let range = format!("{previous} · {since} – {until}");
-            let status = match summary {
-                Ok(Some(_)) => None,
-                Ok(None) => Some(text(cx, "No records in previous period", "上一周期无记录")),
-                Err(_) => Some(text(
-                    cx,
-                    "Previous period could not be read",
-                    "上一周期读取失败",
-                )),
-            };
-            (Some(range), status)
-        }
+    let dates = match &comparison.previous {
+        PreviousPeriod::Bounded { since, until, .. } => Some(format!(
+            "{} · {since} – {until}",
+            text(cx, "Previous period", "上一周期")
+        )),
+        _ => None,
     };
+    let status = usage_copy::previous_summary(&comparison.previous, Language::current(cx)).err();
     toolbar_row()
         .gap(px(theme::SECTION_GAP))
         .children(dates.map(|range| context_label("usage-previous-date-range", range)))
@@ -797,18 +773,18 @@ fn comparison_context(comparison: &UsageComparison, cx: &App) -> impl IntoElemen
 
 pub(super) fn readings(report: Option<&UsageSnapshot>, narrow: bool, cx: &App) -> impl IntoElement {
     let cost = text(cx, "Recorded cost (USD)", "记录费用（USD）");
-    let estimate = text(cx, "llmusage estimate", "llmusage 估算");
-    let unknown = text(cx, "Estimate unavailable", "估算不可用");
-    let partial = text(cx, "Partial estimate", "部分记录可估算");
-    let mixed = text(cx, "Mixed pricing coverage", "估算覆盖范围待确认");
-    let (amount, note, limited_coverage) =
-        match report.map(|report| report.recorded_cost.unwrap_or(RecordedCost::Unavailable)) {
-            None => (None, text(cx, "Reading", "正在读取"), false),
-            Some(RecordedCost::Unavailable) => (None, unknown, false),
-            Some(RecordedCost::Partial(amount)) => (Some(amount), partial, true),
-            Some(RecordedCost::Mixed(amount)) => (Some(amount), mixed, true),
-            Some(RecordedCost::Known(amount)) => (Some(amount), estimate, false),
-        };
+    let language = Language::current(cx);
+    let current_cost =
+        report.map(|report| report.recorded_cost.unwrap_or(RecordedCost::Unavailable));
+    let note = current_cost.map_or_else(
+        || text(cx, "Reading", "正在读取"),
+        |cost| usage_copy::cost_coverage(cost, language),
+    );
+    let (amount, limited_coverage) = match current_cost {
+        None | Some(RecordedCost::Unavailable) => (None, false),
+        Some(RecordedCost::Partial(amount) | RecordedCost::Mixed(amount)) => (Some(amount), true),
+        Some(RecordedCost::Known(amount)) => (Some(amount), false),
+    };
     let (short_cost, exact_cost) = amount.map_or_else(
         || ("—".to_string(), note.to_string()),
         |amount| {
@@ -840,32 +816,18 @@ pub(super) fn readings(report: Option<&UsageSnapshot>, narrow: bool, cx: &App) -
     });
     let previous = report
         .and_then(|report| report.comparison.as_ref())
-        .and_then(|comparison| match &comparison.previous {
-            PreviousPeriod::Bounded {
-                summary: Ok(Some(summary)),
-                ..
-            } => Some(summary),
-            _ => None,
-        });
+        .and_then(|comparison| usage_copy::previous_summary(&comparison.previous, language).ok());
     let [cost_cell, tokens, requests, days] = [
-        reading("usage-cost", cost, short_cost, exact_cost, Some(note), cx).children(previous.map(
-            |previous| {
-                let current_cost = report
-                    .and_then(|report| report.recorded_cost)
-                    .unwrap_or(RecordedCost::Unavailable);
-                let baseline = match previous.recorded_cost {
-                    RecordedCost::Known(amount) => Some(format!("${amount}")),
-                    _ => None,
-                };
+        reading("usage-cost", cost, short_cost, exact_cost, Some(note), cx).children(
+            current_cost.zip(previous).map(|(current, previous)| {
                 change_reading(
                     "usage-cost",
                     cost,
-                    PeriodChange::cost(current_cost, previous.recorded_cost),
-                    baseline,
+                    ChangeCopy::cost(current, previous.recorded_cost, language),
                     cx,
                 )
-            },
-        )),
+            }),
+        ),
         count_reading(
             "usage-tokens",
             text(cx, "Tokens", "Token"),
@@ -941,8 +903,7 @@ fn count_reading(
             change_reading(
                 id,
                 label,
-                PeriodChange::count(current, previous),
-                Some(previous.to_string()),
+                ChangeCopy::count(current, previous, Language::current(cx)),
                 cx,
             )
         },
@@ -952,38 +913,10 @@ fn count_reading(
 fn change_reading(
     id: &'static str,
     metric: &'static str,
-    change: PeriodChange,
-    baseline: Option<String>,
+    change: ChangeCopy,
     cx: &App,
 ) -> impl IntoElement {
-    let value = match change {
-        PeriodChange::ZeroBaseline => text(cx, "Previous value was zero", "上期基数为零").into(),
-        PeriodChange::UnreliableCost => {
-            text(cx, "Cost coverage incomplete", "估算覆盖不完整").into()
-        }
-        PeriodChange::Percent(0.0) => text(cx, "Unchanged 0%", "持平 0%").into(),
-        PeriodChange::Percent(percent) => {
-            let (direction, sign) = if percent > 0.0 {
-                (text(cx, "Up", "增加"), "+")
-            } else {
-                (text(cx, "Down", "下降"), "−")
-            };
-            let magnitude = format!("{:.1}", percent.abs());
-            let magnitude = magnitude.strip_suffix(".0").unwrap_or(&magnitude);
-            if magnitude == "0" {
-                format!("{direction} {sign}<0.1%")
-            } else {
-                format!("{direction} {sign}{magnitude}%")
-            }
-        }
-    };
-    let description = match baseline {
-        Some(baseline) => format!(
-            "{metric} · {value} · {} {baseline}",
-            text(cx, "Previous value", "上期读数")
-        ),
-        None => format!("{metric} · {value}"),
-    };
+    let description = format!("{metric} · {}", change.description());
     div()
         .id(format!("{id}-change"))
         .test_support()
@@ -994,7 +927,7 @@ fn change_reading(
         .text_size(theme::text_size(theme::META_SIZE))
         .font_features(theme::tabular_figures())
         .tooltip(crate::shell::flat_tooltip::flat(description))
-        .child(value)
+        .child(change.text())
 }
 
 fn reading(

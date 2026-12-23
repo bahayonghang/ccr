@@ -336,6 +336,24 @@ impl Dashboard {
         self.zone(timezone).date_at(instant)
     }
 
+    /// Half-open UTC bounds `[start, end)` of the closed report-date range
+    /// `[since, until]`, so callers can count other records over the same days.
+    pub fn report_range_utc(
+        &self,
+        timezone: ReportTimezone,
+        since: NaiveDate,
+        until: NaiveDate,
+    ) -> Result<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>), UsageError> {
+        let zone = self.zone(timezone);
+        let end = until
+            .succ_opt()
+            .ok_or_else(|| UsageError::Query(format!("invalid local date boundary: {until}")))?;
+        Ok((
+            zone.local_date_start_utc(since)?,
+            zone.local_date_start_utc(end)?,
+        ))
+    }
+
     pub fn overview(&self, filter: &QueryFilter) -> Result<OverviewPayload, UsageError> {
         self.overview_with_clock(filter, None)
     }
@@ -1647,6 +1665,30 @@ mod tests {
         drop(conn);
 
         Dashboard::open(AppPaths::from_root(root)).expect("dashboard should open test db")
+    }
+
+    #[test]
+    fn report_range_bounds_follow_the_zone_across_a_clock_change() {
+        let temp = tempfile::tempdir().expect("fixture directory");
+        let mut dashboard = create_provider_fixture(temp.path());
+        dashboard.local_zone = ResolvedZone::Iana(chrono_tz::America::New_York);
+        // 2026-03-08 纽约进入夏令时：起点按 -05:00，终点按 -04:00。
+        let since = NaiveDate::from_ymd_opt(2026, 3, 7).expect("fixture date");
+        let until = NaiveDate::from_ymd_opt(2026, 3, 8).expect("fixture date");
+        let bounds = |timezone| {
+            dashboard
+                .report_range_utc(timezone, since, until)
+                .expect("report range")
+        };
+        let at = |value: &str| value.parse().expect("fixture instant");
+        assert_eq!(
+            bounds(ReportTimezone::Local),
+            (at("2026-03-07T05:00:00Z"), at("2026-03-09T04:00:00Z"))
+        );
+        assert_eq!(
+            bounds(ReportTimezone::Utc),
+            (at("2026-03-07T00:00:00Z"), at("2026-03-09T00:00:00Z"))
+        );
     }
 
     #[test]

@@ -3,8 +3,12 @@
 use super::*;
 use crate::runtime::ConfigSource;
 use ccr_app::runtime::{Completion, Platform, RuntimeOwner, TaskEvent};
-use ccr_usage::fixtures::{
-    SeedBucket, SeedEvent, create_projection_db, seed_bucket, seed_event, seed_run_log,
+use ccr_app::usage::read::PreviousPeriod;
+use ccr_usage::{
+    RecordedCost, UsagePeriodSummary,
+    fixtures::{
+        SeedBucket, SeedEvent, create_projection_db, seed_bucket, seed_event, seed_run_log,
+    },
 };
 use std::time::Duration;
 
@@ -350,7 +354,7 @@ async fn workbench_reads_seeded_usage_and_does_not_invent_sessions(
     };
     assert_eq!(report.requests, 2);
     assert_eq!(report.tokens, 100);
-    assert_eq!(report.cost_usd, Some(0.123456789));
+    assert_eq!(report.recorded_cost, RecordedCost::Known(0.123456789));
     assert!(!report.sessions_indexed);
     assert_eq!(report.session_count, None);
     assert_eq!(report.session_scope, SessionScope::Unavailable);
@@ -420,6 +424,184 @@ async fn unreadable_archive_keeps_activity_and_only_sessions_degrade(
     assert_eq!(activity.totals.requests, 2);
     assert_eq!(activity.last_7_days.requests, 2);
     assert!(activity.agents.iter().any(|agent| agent.source == "codex"));
+    owner.shutdown();
+}
+
+/// 报告时区中某天零点对应的 UTC 时刻；夏令时跳过零点时取当天第一个存在的时刻。
+fn local_day_start(date: NaiveDate) -> DateTime<Utc> {
+    (0..24)
+        .filter_map(|hour| date.and_hms_opt(hour, 0, 0))
+        .find_map(|naive| naive.and_local_timezone(chrono::Local).earliest())
+        .expect("local day start")
+        .with_timezone(&Utc)
+}
+
+fn seed_sessions(root: &std::path::Path, created: &[DateTime<Utc>]) {
+    let pool = database::create_pool(&root.join("archive.db"), None).unwrap();
+    let conn = pool.get().unwrap();
+    database::migrations::run_all_migrations(&conn, root).unwrap();
+    for (index, at) in created.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO usage_session_archive (
+                archive_id, session_id, platform, title, cwd, file_path,
+                source_variant, source_kind, source_member_id,
+                message_count, user_message_count, assistant_message_count, tool_use_count,
+                source_fidelity, created_at, updated_at, source_state, archived_at
+            ) VALUES (?1, ?1, 'codex', 'Synthetic', '/synthetic', ?1, 'synthetic', 'file', '',
+                1, 1, 0, 0, 'full', ?2, ?2, 'live', ?2)",
+            [format!("session-{index}"), at.to_rfc3339()],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn workbench_counts_only_sessions_inside_each_selected_range() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    create_projection_db(&root.path().join("llmusage"));
+    let today = chrono::Local::now().date_naive();
+    let day_start = |days_ago| local_day_start(today - chrono::Duration::days(days_ago));
+    let second = chrono::Duration::seconds(1);
+    // 每个范围各取“首日零点”和“首日零点前一秒”，另加截止日次日零点。
+    seed_sessions(
+        root.path(),
+        &[
+            day_start(0),
+            day_start(6),
+            day_start(6) - second,
+            day_start(29),
+            day_start(29) - second,
+            day_start(89),
+            day_start(89) - second,
+            day_start(-1),
+        ],
+    );
+    let requests = InsightsRequests::new(&services(&owner, root.path()));
+    for (days, expected) in [(7, 2), (30, 4), (90, 6)] {
+        let report = requests.read_workbench(days).unwrap();
+        assert_eq!(report.session_scope, SessionScope::Window, "{days}D");
+        assert_eq!(report.session_count, Some(expected), "{days}D");
+    }
+    owner.shutdown();
+}
+
+/// 报告时区中 `days_ago` 天前的中午，写成用量桶的起始时刻。
+fn bucket_on(days_ago: i64) -> SeedBucket {
+    let day = chrono::Local::now().date_naive() - chrono::Duration::days(days_ago);
+    SeedBucket {
+        hour_start: (local_day_start(day) + chrono::Duration::hours(12))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string(),
+        ..Default::default()
+    }
+}
+
+fn seed_usage(root: &std::path::Path, buckets: &[SeedBucket]) {
+    let paths = create_projection_db(&root.join("llmusage"));
+    let pool = database::create_pool(&paths.db_path, None).unwrap();
+    let conn = pool.get().unwrap();
+    for bucket in buckets {
+        seed_bucket(&conn, bucket);
+    }
+}
+
+#[test]
+fn workbench_and_usage_page_compare_the_same_previous_period() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    seed_usage(
+        root.path(),
+        &[
+            bucket_on(0),
+            SeedBucket {
+                event_count: 4,
+                total_tokens: 200,
+                cost_with_cache_usd: 0.2,
+                ..bucket_on(7)
+            },
+            SeedBucket {
+                event_count: 6,
+                total_tokens: 300,
+                cost_with_cache_usd: 0.4,
+                ..bucket_on(40)
+            },
+        ],
+    );
+    let requests = InsightsRequests::new(&services(&owner, root.path()));
+    let previous = |cost, tokens, requests| UsagePeriodSummary {
+        recorded_cost: RecordedCost::Known(cost),
+        tokens,
+        requests,
+        active_days: 1,
+    };
+    // 上一周期紧邻所选范围且等长：第 7 天属于 7D 的上期，第 40 天属于 30D 的上期。
+    for (days, expected) in [
+        (7, Some(previous(0.2, 200, 4))),
+        (30, Some(previous(0.4, 300, 6))),
+        (90, None),
+    ] {
+        let clock = requests.report_clock();
+        let (since, until) = clock.window(i64::from(days));
+        let report = requests.read_workbench(days).unwrap();
+        let PreviousPeriod::Bounded { summary, .. } = &report.comparison.previous else {
+            panic!("{days}D has explicit bounds");
+        };
+        assert_eq!(summary, &Ok(expected), "{days}D");
+        let InsightsSnapshot::Usage(page) = requests
+            .read(InsightsQuery::UsagePage {
+                filter: QueryFilter {
+                    since: Some(since),
+                    until: Some(until),
+                    timezone: clock.timezone,
+                    ..Default::default()
+                },
+                as_of: clock.as_of,
+            })
+            .unwrap()
+        else {
+            panic!("usage page snapshot");
+        };
+        assert_eq!(Some(&report.comparison), page.comparison.as_ref());
+        assert_eq!(Some(report.recorded_cost), page.recorded_cost);
+        assert_eq!(report.requests, page.overview.total_events);
+        assert_eq!(report.tokens, page.overview.total.total_tokens);
+    }
+    owner.shutdown();
+}
+
+#[test]
+fn workbench_keeps_current_readings_when_the_previous_period_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    // 上一周期的 Token 求和溢出，只有这一段读取失败。
+    let overflowing = |project: &str, total_tokens| SeedBucket {
+        project_hash: project.into(),
+        total_tokens,
+        ..bucket_on(7)
+    };
+    seed_usage(
+        root.path(),
+        &[
+            SeedBucket {
+                pricing_status: "unknown".into(),
+                ..bucket_on(0)
+            },
+            overflowing("p1", i64::MAX),
+            overflowing("p2", 1),
+        ],
+    );
+    let requests = InsightsRequests::new(&services(&owner, root.path()));
+    let report = requests.read_workbench(7).unwrap();
+    assert_eq!((report.requests, report.tokens), (2, 100));
+    assert_eq!(report.recorded_cost, RecordedCost::Unavailable);
+    assert!(matches!(
+        report.comparison.previous,
+        PreviousPeriod::Bounded {
+            summary: Err(_),
+            ..
+        }
+    ));
     owner.shutdown();
 }
 
@@ -553,7 +735,7 @@ async fn workbench_folds_stored_source_aliases_without_inventing_daily_bars(
     };
     assert_eq!(report.requests, 17);
     assert_eq!(report.tokens, 170);
-    assert_eq!(report.cost_usd, Some(1.0));
+    assert_eq!(report.recorded_cost, RecordedCost::Known(1.0));
     assert!(!report.sessions_indexed);
     for raw in ["antigravity_ide", "antigravity_app", "omp"] {
         assert!(

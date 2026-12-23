@@ -114,6 +114,27 @@ pub fn assemble_home_insights(
     Ok(merge_home_insights(usage, sessions, generated_at))
 }
 
+/// Count archived sessions created in the half-open UTC range `[start, end)`.
+/// Callers take the bounds from the usage projection, so both follow one report timezone.
+pub fn count_sessions_between(
+    pool: &ccr_db::database::DbPool,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<i64, String> {
+    let conn = pool.get().map_err(|e| format!("DB error: {e}"))?;
+    count_sessions(&conn, start, end)
+}
+
+fn count_sessions(
+    conn: &rusqlite::Connection,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<i64, String> {
+    usage_repo::count_session_archive_by_platform_between(conn, start, end)
+        .map(|rows| rows.iter().map(|row| row.session_count.max(0)).sum::<i64>())
+        .map_err(|e| format!("Session archive window query error: {e}"))
+}
+
 fn load_session_counts(
     pool: &ccr_db::database::DbPool,
     usage: &InsightsPayload,
@@ -127,13 +148,13 @@ fn load_session_counts(
     let by_platform = usage_repo::count_session_archive_by_platform(&conn)
         .map_err(|e| format!("Session archive count query error: {e}"))?;
     // 7 天窗口的 UTC 半开边界来自投影，与请求数使用同一报告时区。
-    let window_sessions = |start: DateTime<Utc>, end: DateTime<Utc>| {
-        usage_repo::count_session_archive_by_platform_between(&conn, start, end)
-            .map(|rows| rows.iter().map(|row| row.session_count.max(0)).sum::<i64>())
-            .map_err(|e| format!("Session archive window query error: {e}"))
-    };
-    let last_7_days = window_sessions(usage.last_7_days.start_utc, usage.last_7_days.end_utc)?;
-    let previous_7_days = window_sessions(
+    let last_7_days = count_sessions(
+        &conn,
+        usage.last_7_days.start_utc,
+        usage.last_7_days.end_utc,
+    )?;
+    let previous_7_days = count_sessions(
+        &conn,
         usage.previous_7_days.start_utc,
         usage.previous_7_days.end_utc,
     )?;
