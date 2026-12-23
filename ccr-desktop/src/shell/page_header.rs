@@ -475,8 +475,8 @@ fn lens_tab(
     label: &'static str,
     cx: &mut Context<LensBar>,
     open: impl Fn(&mut LensBar, &mut Window, &mut Context<LensBar>) + 'static,
-) -> Button {
-    semantics::tab(
+) -> semantics::KeyboardRing {
+    semantics::keyboard_ring(semantics::tab(
         semantics::button(
             Button::new(id)
                 .label(label)
@@ -489,7 +489,7 @@ fn lens_tab(
         selected,
         false,
         cx,
-    )
+    ))
 }
 
 #[cfg(test)]

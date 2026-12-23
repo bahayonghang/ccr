@@ -132,7 +132,7 @@ impl OverviewView {
                             .items_center()
                             .gap(px(theme::CONTROL_GAP))
                             .when(!remote, |row| row.child(self.windows(cx)))
-                            .child(semantics::ghost_button(
+                            .child(semantics::keyboard_ring(semantics::ghost_button(
                                 Button::new("overview-refresh")
                                     .icon(IconName::RefreshCw)
                                     .label(if remote {
@@ -144,7 +144,7 @@ impl OverviewView {
                                 self.loading || !self.requests.configured(),
                                 self.loading,
                                 cx,
-                            )),
+                            ))),
                     ),
             )
             .child(
@@ -212,7 +212,7 @@ impl OverviewView {
                     OverviewLink::Install,
                 ),
             };
-            semantics::ghost_button(
+            semantics::keyboard_ring(semantics::ghost_button(
                 Button::new(id)
                     .label(label)
                     .small()
@@ -220,7 +220,7 @@ impl OverviewView {
                 false,
                 false,
                 cx,
-            )
+            ))
         });
         div()
             .min_w_0()
@@ -249,7 +249,7 @@ impl OverviewView {
             ("overview-window-30", 30, "30D"),
             ("overview-window-90", 90, "90D"),
         ] {
-            group = group.child(semantics::tab(
+            group = group.child(semantics::keyboard_ring(semantics::tab(
                 semantics::button(
                     Button::new(id)
                         .label(label)
@@ -262,7 +262,7 @@ impl OverviewView {
                 self.days == days,
                 disabled,
                 cx,
-            ));
+            )));
         }
         group
     }

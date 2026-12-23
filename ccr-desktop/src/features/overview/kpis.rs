@@ -3,7 +3,7 @@ use super::{
     Node, OverviewLink, OverviewView, card,
     model::{KpiBandModel, KpiCellModel, KpiDirection, KpiNoteModel},
 };
-use crate::theme;
+use crate::{shell::semantics, theme};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable,
@@ -113,13 +113,13 @@ fn note(note: &KpiNoteModel, cx: &mut Context<OverviewView>) -> Node {
         .font_features(theme::tabular_figures())
         .child(note.text.clone());
     if let Some(label) = note.sessions_link {
-        return element.child(
+        return element.child(semantics::keyboard_ring(
             Button::new("overview-open-sessions")
                 .label(label)
                 .link()
                 .xsmall()
                 .on_click(cx.listener(|this, _, _, cx| this.open(OverviewLink::Sessions, cx))),
-        );
+        ));
     }
     let Some(change) = &note.change else {
         return element;

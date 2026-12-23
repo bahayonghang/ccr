@@ -226,7 +226,7 @@ impl OverviewView {
                         .items_center()
                         .gap(px(theme::SECTION_GAP))
                         .child(legend(chart, cx))
-                        .child(semantics::button(
+                        .child(semantics::keyboard_ring(semantics::button(
                             Button::new("overview-exact-toggle")
                                 .track_focus(&self.exact_toggle)
                                 .label(text(cx, "Exact values", "精确数值"))
@@ -241,7 +241,7 @@ impl OverviewView {
                             false,
                             false,
                             cx,
-                        )),
+                        ))),
                 ),
         );
         if let Some(empty) = chart.empty_message {

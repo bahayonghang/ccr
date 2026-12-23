@@ -3155,6 +3155,7 @@ fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppCont
     stage.owner.shutdown();
 }
 
+mod focus_ring;
 mod reload;
 mod session_archive;
 mod usage_status;

@@ -588,9 +588,10 @@ per page, mounted in one of two ways:
   page once, and the page renders it inside its own heading row, so the title
   and the capsule share one line. The bar reads the shell's current
   destination/lens at render time and calls the shell's `go` on click, so
-  keyboard order, `toggled` state, focus ring and test ids (`tool-overview`,
+  keyboard order, `toggled` state and test ids (`tool-overview`,
   `tool-monitoring`, `tool-mcp`, `tool-converter`) are unchanged. The shell
-  renders no row above the page.
+  renders no row above the page. Like every lens option, these draw the focus
+  ring only for keyboard focus (`semantics::keyboard_ring`).
   Switching lens moves the capsule to another page, and Kit keeps button focus
   per element path, so the bar owns a stable focus anchor: after a keyboard
   activation it returns focus to the activated option on the next frame, only
@@ -709,7 +710,8 @@ Codex 把 OAuth、添加 API 账户／导入、手动配额和回调诊断放到
 
 Claude 扩展的同名条目不合并：各来源下照常列出，在条目下方用辅助色小字写「同名“x”也见于：来源 · 位置」。比对只在同一命名空间内进行：子代理按 frontmatter `name`，技能（目录名）与旧命令（文件名）互比，插件按 `name@marketplace` 的 `@` 前名称。优先级只写研究票已列出的文档规则（技能优先于同名旧命令；同名子代理只加载其一但哪一个未写明），其余写「客户端生效未验证」。插件自带的子代理/技能/命令需要跟随安装路径，列为未接入。旧版 CCR 条目卡片默认提供「脱敏导出」（凭据形态的值与 `plugins[].config` 全部掩码），「导出完整副本（含凭据）」先确认；确认与临时输出紧跟该卡片，确认期间卡片动作禁用。临时输出只在本页显示，落盘只走「将当前输出保存到新文件…」，只写新文件；关闭或离页清空输出并作废在途读取与保存对话框。旧数组本身不写入。
 
-- **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；focus 显示 2px 环；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
+- **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；键盘焦点显示 2px 环（见「焦点环」）；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
+- **焦点环**：只在最后一次输入来自键盘时显示，Tab、方向键和 F6 移动焦点时都会显示。首次打开页面、鼠标点击和窗口重新激活时不显示；焦点本身和 Tab 顺序不变，窗口重新激活后按下任意键即重新显示。普通元素用 `focus_visible`；Kit 的 Button 只要获得焦点就画环，所以在装饰的最外层套 `semantics::keyboard_ring`，目前用于运行概览的全部 Kit 按钮，以及外壳的胶囊和平台文字 tab，其他页面的 Kit 按钮仍随焦点显示。窗口重新激活由外壳统一处理（`semantics::hide_keyboard_ring`），对两种写法都有效。唯一例外是运行概览精确数值表的行，见「精确值行焦点」。
 - **输入**：14px 文本、8px 角、border-control；focus/invalid 分别使用 focus/danger 与文字。支持组合输入、选区、复制粘贴、撤销与系统编辑键。密码遮蔽默认开启，明文不得进入截图或日志。
 - **导航**：主侧栏与设置侧栏统一采用 Fluent 6px 圆角中性选区底（`nav-selection`，不叠加整行主色调填充）+ 左侧紧贴内缘的 `3px` 宽强调色圆角竖条（`1.5px` 圆角、上下各缩进 `8px`、无阴影、不挤压 `10px` 图标左边距）；未选中 `400`、选中 `600`（禁用 `500` 字重），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。分组标题去掉右侧 hairline，以留白分组（行间距 4px、组前 24px、标题到首行 4px），使用 12px regular（`400`）`sidebar-muted` 墨水（对 `window-bg` 与系统材质样本 ≥4.5:1）并与导航图标列左对齐；Settings 固定在底部，上方保留分隔 hairline；12px `sidebar-muted` 版本号位于品牌名称旁，可访问名称为「CCR 版本号」。侧栏中间区域放不下时可滚动：默认界面字号下 1280×800 完整显示全部目的地，960×640 或更大字号下滚动，设置始终可见；键盘焦点移到被滚动隐藏的目的地时自动滚入视野，鼠标点击不触发滚动。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
 - **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
@@ -773,6 +775,8 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA
+
+2026-12-23，切换范围不清空页面，焦点环与胶囊命名（[工单 #419](https://github.com/bahayonghang/ccr/issues/419) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试覆盖：更新中、失败和成功后的内容、范围胶囊与四处滚动位置；连续切换与迟到响应；本机与 SSH 双向切换；精确数值行的焦点去向；真实外壳中首次打开、Tab、方向键、F6、鼠标点击和窗口重新激活时已绘制的焦点环。**未验证**：原生窗口截图；系统读屏器对 live region 的实际播报；Alt+Tab 切回窗口的真实输入顺序。
 
 2026-12-23，逐日请求图与平台色（[工单 #412](https://github.com/bahayonghang/ccr/issues/412) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：7D/30D/90D 下柱宽不超过 48px，柱子、刻度与日期互不重叠；同日相差近千倍的两个来源都可见，且柱子不超过刻度上限；改变图表和平台行尺寸后，柱子、刻度、悬停和趋势一致。色差与对比度由 `src/theme/platform_palette_tests.rs` 检查。**未验证**：原生窗口截图。
 

@@ -278,6 +278,9 @@ impl Shell {
             if window.is_window_active() && window.focused(cx).is_none() {
                 this.focus_main(window, cx);
             }
+            if window.is_window_active() {
+                semantics::hide_keyboard_ring(window, cx);
+            }
         });
         // 材质重新查询（R1 高对比度与系统透明效果）：窗口激活、系统明暗变化，
         // 以及下方 system_settings 的系统设置变化；与上面的外壳观察者分开登记。
