@@ -1,20 +1,19 @@
 //! 侧栏平台图标（DESIGN.md「平台图标」，#420）：五个平台目的地都能从应用注册的资源源读到 SVG，
 //! 并在默认、悬停和选中状态下保持图形对比度。
 //!
-//! 图标颜色取自侧栏实际使用的 `nav_icon_colors`，底色取自真实窗口已绘制的色块，所以平台色、
+//! 图标颜色取自侧栏实际使用的 `nav_icon_colors`，底色取自真实窗口已绘制的色块，叠在窗口底色或
+//! 系统材质合成样本（DESIGN.md「系统材质样本」，#409）上，所以平台色、
 //! 侧栏底色或选区改动后，同一测试会按新值重新计算，不需要改这里。
-use super::{Destination, Shell, sidebar::nav_icon_colors};
+use super::material_tests::{contrast, fills_at, install, open_shell, over};
+use super::{Destination, sidebar::nav_icon_colors};
 use crate::assets::AppAssets;
-use crate::material::{self, MaterialPlan, MaterialRequest, PlatformKind, SystemConditions};
-use crate::runtime::{ConfigSource, Services};
+use crate::material::MaterialPlan;
 use crate::theme;
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::assets::IconNamed;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    App, AppContext, AssetSource, Hsla, Rgba, TestAppContext, Window, WindowOptions, px, size,
-};
+use gpui_kit::{App, AppContext, AssetSource, Hsla, Rgba, TestAppContext, Window, point, px, size};
 use std::collections::BTreeSet;
 
 /// WCAG 2.x 非文字图形的最低对比度。
@@ -64,106 +63,73 @@ fn every_platform_destination_loads_a_distinct_svg_from_the_registered_assets() 
     }
 }
 
-/// Windows 11 主机；高对比度开启时材质解析器强制实色。
-fn host(high_contrast: bool) -> SystemConditions {
-    SystemConditions {
-        platform: PlatformKind::Windows,
-        os_build: Some(26100),
-        high_contrast: Some(high_contrast),
-        direct_composition_disabled: false,
-        transparency_effects: Some(true),
-        reduce_transparency: Some(false),
-        reduce_motion: Some(false),
+/// 侧栏可能落在的窗口底色：半透明材质取合成样本，不透明时只有 `window-bg`。
+fn grounds(plan: MaterialPlan, cx: &App) -> Vec<[f32; 3]> {
+    let mut colors = vec![theme::layers(cx).window_bg.color()];
+    if plan.uses_translucent_tokens() {
+        colors.extend(
+            theme::material_samples(cx.theme().mode)
+                .iter()
+                .map(|(_, sample)| Hsla::from(gpui_kit::rgb(*sample))),
+        );
+    }
+    colors
+        .into_iter()
+        .map(|color| {
+            let rgba = Rgba::from(color);
+            [rgba.r, rgba.g, rgba.b]
+        })
+        .collect()
+}
+
+/// 图标中心处在每种窗口底色上的合成底色：按绘制顺序叠加当前帧覆盖该点的全部色块。
+fn painted_backdrops(window: &Window, id: &'static str, grounds: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    let row = window.find(id).bounds();
+    // 图标列：行左缘 + 2px 焦点边框 + 8px 内边距，再加半个图标。
+    let icon = 2. + theme::CONTROL_GAP + theme::NAV_ICON_SIZE / 2.;
+    let fills = fills_at(window, point(row.left() + px(icon), row.center().y));
+    grounds
+        .iter()
+        .map(|ground| fills.iter().fold(*ground, |base, fill| over(base, *fill)))
+        .collect()
+}
+
+fn assert_contrast(label: &str, ink: Hsla, backdrops: &[[f32; 3]], minimum: f32) {
+    for backdrop in backdrops {
+        let ratio = contrast(over(*backdrop, ink), *backdrop);
+        assert!(
+            ratio >= minimum,
+            "{label}: {ink:?} on {backdrop:?} = {ratio:.2}:1 < {minimum}"
+        );
     }
 }
 
-/// 不透明底色上叠一层颜色（sRGB 空间，与窗口合成一致）。
-fn over(base: [f32; 3], layer: Hsla) -> [f32; 3] {
-    let ink = Rgba::from(layer);
-    let ink_channels = [ink.r, ink.g, ink.b];
-    [0, 1, 2].map(|i| base[i] * (1. - ink.a) + ink_channels[i] * ink.a)
-}
-
-fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
-    let luminance = |color: [f32; 3]| {
-        let [r, g, b] = color.map(|c| {
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        0.2126 * r + 0.7152 * g + 0.0722 * b
-    };
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-/// 图标中心处的合成底色：从窗口材质参照色开始，按绘制顺序叠加当前帧覆盖该点的全部色块。
-fn painted_backdrop(window: &Window, id: &'static str, cx: &App) -> [f32; 3] {
-    let row = window.find(id).bounds();
-    let scale = window.scale_factor();
-    // 图标列：行左缘 + 2px 焦点边框 + 8px 内边距，再加半个图标。
-    let x = f32::from(row.left()) + 2. + theme::CONTROL_GAP + theme::NAV_ICON_SIZE / 2.;
-    let (x, y) = (x * scale, f32::from(row.center().y) * scale);
-    let mut quads: Vec<_> = window
-        .painted_quads()
-        .into_iter()
-        // 圆角色块会拆成多个只在各自裁剪区内可见的片段，只计入真正画到该点的那一片。
-        .filter(|quad| {
-            [quad.bounds, quad.content_mask.bounds].iter().all(|area| {
-                area.left().as_f32() <= x
-                    && x < area.right().as_f32()
-                    && area.top().as_f32() <= y
-                    && y < area.bottom().as_f32()
-            })
-        })
-        .collect();
-    quads.sort_by_key(|quad| quad.order);
-    let reference = over([0.; 3], theme::layers(cx).window_bg.color());
-    quads.into_iter().fold(reference, |base, quad| {
-        let fill = quad
-            .background
-            .as_solid()
-            .unwrap_or_else(|| panic!("{id}: sidebar layers must be solid fills"));
-        over(base, fill)
-    })
-}
-
-fn assert_contrast(label: &str, ink: Hsla, backdrop: [f32; 3]) {
-    let ratio = contrast(over(backdrop, ink), backdrop);
-    assert!(
-        ratio >= MIN_GRAPHIC_CONTRAST,
-        "{label}: icon {ink:?} on {backdrop:?} = {ratio:.2}:1"
-    );
+/// 同一行底色上的其余侧栏墨水：名称与次要文字 ≥ 4.5:1，焦点环与强调竖条 ≥ 3:1。
+fn assert_row_inks(label: &str, backdrops: &[[f32; 3]], cx: &App) {
+    for (role, ink) in [
+        ("name", cx.theme().sidebar_foreground),
+        ("secondary text", theme::sidebar_muted(cx)),
+    ] {
+        assert_contrast(&format!("{label} {role}"), ink, backdrops, 4.5);
+    }
+    for (role, ink) in [
+        ("focus ring", cx.theme().ring),
+        ("accent pill", cx.theme().primary),
+    ] {
+        assert_contrast(
+            &format!("{label} {role}"),
+            ink,
+            backdrops,
+            MIN_GRAPHIC_CONTRAST,
+        );
+    }
 }
 
 #[gpui_kit::test]
 fn platform_icons_keep_graphic_contrast_in_every_state_and_scheme(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-    let (handle, _) = cx.update(|cx| {
-        crate::init_ui(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new_with_preferences(
-                    Services::new(
-                        owner.handle(),
-                        ConfigSource::Fixture {
-                            profiles: root.path().join("missing.toml"),
-                            registry: root.path().join("registry.toml"),
-                            delay: std::time::Duration::ZERO,
-                        },
-                    ),
-                    Ok(Default::default()),
-                    window,
-                    cx,
-                )
-            })
-        })
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+    let handle = open_shell(cx, &owner, root.path());
     cx.update_window(handle, |_, window, cx| {
         window.resize(size(px(theme::WINDOW_WIDTH), px(theme::WINDOW_HEIGHT)));
         for (scheme, preference) in [
@@ -173,18 +139,13 @@ fn platform_icons_keep_graphic_contrast_in_every_state_and_scheme(cx: &mut TestA
         ] {
             for high_contrast in [false, true] {
                 let oled = preference == theme::Preference::Black;
-                material::use_fixed_system(host(high_contrast), cx);
-                theme::apply(preference, window, cx);
-                let request = MaterialRequest {
-                    oled_pure_black: oled,
-                    ..Default::default()
-                };
-                let decision = material::refresh(request, window, cx);
+                let plan = install(preference, high_contrast, window, cx);
                 assert_eq!(
-                    decision.plan == MaterialPlan::Opaque,
+                    plan == MaterialPlan::Opaque,
                     high_contrast || oled,
                     "{scheme}: high contrast and OLED are the opaque cases"
                 );
+                let grounds = grounds(plan, cx);
 
                 for (id, destination, platform, name) in PLATFORMS {
                     let label = format!("{scheme} high_contrast={high_contrast} {id}");
@@ -203,28 +164,47 @@ fn platform_icons_keep_graphic_contrast_in_every_state_and_scheme(cx: &mut TestA
                     window.render_frame(cx);
                     // 图标不单独承担含义，平台名称始终在。
                     assert_eq!(window.find(id).label(), Some(name), "{label}");
-                    let rest = painted_backdrop(window, id, cx);
-                    assert_contrast(&format!("{label} default"), ink, rest);
+                    let rest = painted_backdrops(window, id, &grounds);
+                    assert_contrast(
+                        &format!("{label} default"),
+                        ink,
+                        &rest,
+                        MIN_GRAPHIC_CONTRAST,
+                    );
+                    assert_row_inks(&format!("{label} default"), &rest, cx);
 
                     window.hover(id, cx);
                     window.render_frame(cx);
-                    let hovered = painted_backdrop(window, id, cx);
+                    let hovered = painted_backdrops(window, id, &grounds);
                     assert_ne!(hovered, rest, "{label}: hover fill must be painted");
-                    assert_contrast(&format!("{label} hover"), hover_ink, hovered);
+                    assert_contrast(
+                        &format!("{label} hover"),
+                        hover_ink,
+                        &hovered,
+                        MIN_GRAPHIC_CONTRAST,
+                    );
+                    assert_row_inks(&format!("{label} hover"), &hovered, cx);
 
                     window.click(id, cx);
                     window.render_frame(cx);
-                    let selected_hover = painted_backdrop(window, id, cx);
+                    let selected_hover = painted_backdrops(window, id, &grounds);
                     assert_contrast(
                         &format!("{label} selected hover"),
                         selected_hover_ink,
-                        selected_hover,
+                        &selected_hover,
+                        MIN_GRAPHIC_CONTRAST,
                     );
                     window.hover("brand-mark", cx);
                     window.render_frame(cx);
-                    let selected = painted_backdrop(window, id, cx);
+                    let selected = painted_backdrops(window, id, &grounds);
                     assert_ne!(selected, rest, "{label}: selection fill must be painted");
-                    assert_contrast(&format!("{label} selected"), selected_ink, selected);
+                    assert_contrast(
+                        &format!("{label} selected"),
+                        selected_ink,
+                        &selected,
+                        MIN_GRAPHIC_CONTRAST,
+                    );
+                    assert_row_inks(&format!("{label} selected"), &selected, cx);
                 }
             }
         }

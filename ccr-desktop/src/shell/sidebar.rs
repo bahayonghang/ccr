@@ -183,8 +183,8 @@ impl Render for SidebarView {
             .flex()
             .flex_col()
             .p(px(theme::NAV_PADDING))
-            // 侧栏与主内容区共用 sheet 雾面层，顶部以 1px sheet-edge 与标题栏分隔。
-            .bg(theme::layers(cx).sheet.color())
+            // 侧栏不铺面层：窗口材质直接透出，不透明时露出 Root 插件铺的 window-bg。
+            // 顶部以 1px sheet-edge 与标题栏分隔。
             .border_t(px(theme::SHEET_EDGE))
             .border_color(cx.theme().border)
             .gap(px(theme::NAV_ROW_GAP));
@@ -295,7 +295,7 @@ fn brand_header(
                         .id("shell-brand-context")
                         .test_support()
                         .aria_label(context)
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(theme::sidebar_muted(cx))
                         .text_size(crate::theme::text_size(theme::META_SIZE))
                         .child(context),
                 ),
@@ -311,7 +311,7 @@ fn brand_version(cx: &gpui_kit::App) -> impl IntoElement {
         .aria_label(concat!("CCR ", env!("CARGO_PKG_VERSION")))
         .flex_shrink_0()
         .text_size(crate::theme::text_size(theme::META_SIZE))
-        .text_color(cx.theme().muted_foreground)
+        .text_color(theme::sidebar_muted(cx))
         .child(env!("CARGO_PKG_VERSION"))
 }
 
@@ -370,11 +370,11 @@ fn nav_button(
                 .aria_label(summary.clone())
                 .text_size(crate::theme::text_size(theme::META_SIZE))
                 .font_weight(gpui_kit::FontWeight::NORMAL)
-                .text_color(colors.muted_foreground)
+                .text_color(theme::sidebar_muted(cx))
                 .child(summary),
         );
     }
-    let row_style = super::nav_indicator::row_style(cx);
+    let row_style = super::nav_indicator::sidebar_row_style(cx);
     let mut button = gpui_kit::base::Button::new(id)
         .accessibility_label(text(cx, en, zh))
         .aria_toggled(if selected {
@@ -467,7 +467,7 @@ fn section_title_label(
         .line_height(gpui_kit::relative(1.))
         .text_size(crate::theme::text_size(theme::META_SIZE))
         .font_weight(gpui_kit::FontWeight::NORMAL)
-        .text_color(cx.theme().muted_foreground)
+        .text_color(theme::sidebar_muted(cx))
         .child(label)
 }
 
@@ -596,7 +596,7 @@ mod tests {
                 // 点击切换侧栏目的地后，新选中项绘出 tonal tint 且无未聚焦边框。
                 window.click("nav-claude-code", cx);
                 window.render_frame(cx);
-                let nav = theme::nav_colors(cx);
+                let nav = theme::sidebar_nav_colors(cx);
                 let claude_bounds = window
                     .find("nav-claude-code")
                     .bounds()
@@ -686,7 +686,7 @@ mod tests {
                     )))
                 );
                 assert_eq!(style.text.font_weight, Some(gpui_kit::FontWeight::NORMAL));
-                assert_eq!(style.text.color, Some(expected_muted));
+                assert_eq!(style.text.color, Some(theme::sidebar_muted(cx)));
                 assert!(style.background.is_none());
                 assert!(style.box_shadow.is_none());
             }

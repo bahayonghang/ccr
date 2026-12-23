@@ -854,16 +854,16 @@ fn sheet_keeps_its_start_corner_beside_a_transparent_sidebar(cx: &mut TestAppCon
                 // 拆分后的边框条带保留整块 bounds、由 content mask 限定可见区域。
                 let visible =
                     |quad: &gpui_kit::Quad| quad.bounds.intersect(&quad.content_mask.bounds);
-                // 侧栏与内容区共用相同的 sheet 雾面层填充。
+                // sheet 只铺在内容区；侧栏直接露出窗口材质（#409）。
                 assert!(
-                    quads.iter().any(|quad| {
+                    !quads.iter().any(|quad| {
                         let shown = visible(quad);
                         quad.background == gpui_kit::Background::from(layers.sheet.color())
                             && shown.right().as_f32() <= paper.bounds.left().as_f32() + scale
                             && shown.size.height.as_f32() > 100. * scale
                             && shown.size.width.as_f32() > 100. * scale
                     }),
-                    "sidebar missing unified sheet fill on {page}"
+                    "sidebar paints a sheet layer on {page}"
                 );
                 // 状态栏不画底色：sheet 底部只有 1px 顶边细线，没有横贯的实色条。
                 assert!(
