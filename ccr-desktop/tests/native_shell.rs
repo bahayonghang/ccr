@@ -624,7 +624,7 @@ fn f6_tab_navigation_does_not_intercept_search_editing(cx: &mut TestAppContext) 
         window.press("f6", cx); // status -> navigation
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.press("down", cx);
-        assert_eq!(window.find("nav-agent-sessions").focused(), Some(true));
+        assert_eq!(window.find("nav-usage").focused(), Some(true));
         window.press("up", cx);
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.press("f6", cx); // navigation -> main
@@ -632,7 +632,7 @@ fn f6_tab_navigation_does_not_intercept_search_editing(cx: &mut TestAppContext) 
         window.press("shift-f6", cx);
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.press("tab", cx);
-        assert_eq!(window.find("nav-agent-sessions").focused(), Some(true));
+        assert_eq!(window.find("nav-usage").focused(), Some(true));
         window.press("shift-tab", cx);
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.click("status-usage", cx);
@@ -1723,17 +1723,17 @@ fn workbench_navigation_exposes_thirteen_destinations(cx: &mut TestAppContext) {
         window.press("down", cx);
         assert_eq!(window.find("nav-dashboard").focused(), Some(true));
         window.press("down", cx);
-        assert_eq!(window.find("nav-agent-sessions").focused(), Some(true));
+        assert_eq!(window.find("nav-usage").focused(), Some(true));
         assert_eq!(window.find("nav-claude-code").checked(), Some(true));
-        assert_eq!(window.find("nav-agent-sessions").checked(), Some(false));
+        assert_eq!(window.find("nav-usage").checked(), Some(false));
+        window.press("enter", cx);
+        assert!(window.find("page-usage").visible());
+        assert_eq!(window.find("nav-usage").checked(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("nav-agent-sessions").focused(), Some(true));
+        assert_eq!(window.find("nav-usage").checked(), Some(true));
         window.press("enter", cx);
         assert!(window.find("page-agent-sessions").visible());
-        assert_eq!(window.find("nav-agent-sessions").checked(), Some(true));
-        window.press("tab", cx);
-        assert_eq!(window.find("nav-mcp-manager").focused(), Some(true));
-        assert_eq!(window.find("nav-agent-sessions").checked(), Some(true));
-        window.press("enter", cx);
-        assert!(window.find("page-mcp-manager").visible());
         window.click("nav-claude-code", cx);
         window.click("tool-profiles", cx);
         window.click("configuration-filter", cx);
@@ -4053,37 +4053,46 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
 ) {
     use gpui_kit::{Bounds, ScrollDelta, point, px, size};
 
-    const GROUPS: [(&str, &str, &str, &str); 3] = [
+    // 标题 id、英文、中文、上一组末行、本组首行。
+    const GROUPS: [(&str, &str, &str, &str, &str); 3] = [
         (
-            "nav-group-configuration",
-            "Configuration",
+            "nav-group-activity",
+            "Activity",
+            "活动",
             "nav-dashboard",
-            "nav-agent-sessions",
+            "nav-usage",
         ),
         (
             "nav-group-platforms",
             "Platforms",
-            "nav-mcp-manager",
+            "平台",
+            "nav-agent-sessions",
             "nav-claude-code",
         ),
-        ("nav-group-tools", "Tools", "nav-opencode", "nav-commands"),
+        (
+            "nav-group-management",
+            "Management",
+            "管理",
+            "nav-opencode",
+            "nav-mcp-manager",
+        ),
     ];
     const HIERARCHY: [&str; 15] = [
         "nav-dashboard",
-        "nav-group-configuration",
+        "nav-group-activity",
+        "nav-usage",
         "nav-agent-sessions",
-        "nav-mcp-manager",
         "nav-group-platforms",
         "nav-claude-code",
         "nav-codex",
         "nav-grok",
         "nav-antigravity",
         "nav-opencode",
-        "nav-group-tools",
+        "nav-group-management",
+        "nav-mcp-manager",
         "nav-commands",
         "nav-checkin",
         "nav-sync",
-        "nav-usage",
     ];
 
     fn assert_group_layout(
@@ -4108,10 +4117,31 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
                 prev_bounds.bottom() < next_bounds.top(),
                 "{viewport_tag} {mode:?}: hierarchy broken between {prev_id} ({prev_bounds:?}) and {next_id} ({next_bounds:?})"
             );
+            // 组内相邻目的地行距 4px，行高 32px。
+            if !prev_id.starts_with("nav-group-") && !next_id.starts_with("nav-group-") {
+                let gap = f32::from(next_bounds.top()) - f32::from(prev_bounds.bottom());
+                assert!(
+                    (gap - 4.0).abs() <= 0.5,
+                    "{viewport_tag} {mode:?}: row gap {prev_id} -> {next_id} expected 4px, got {gap:.2}px"
+                );
+            }
+        }
+        for (id, bounds) in &positions {
+            if !id.starts_with("nav-group-") {
+                assert_eq!(
+                    bounds.size.height,
+                    px(32.),
+                    "{viewport_tag} {mode:?}: {id} row height"
+                );
+            }
         }
 
-        // 每个分组标题：无右侧 hairline、与导航图标列左对齐、组前 16px、标题到首行 4px。
-        for (heading_id, label, prev_id, first_id) in GROUPS {
+        // 每个分组标题：无右侧 hairline、与导航图标列左对齐、组前 24px、标题到首行 4px。
+        for (heading_id, english, chinese, prev_id, first_id) in GROUPS {
+            let label = match cx.global::<ccr_gpui::locales::Language>() {
+                ccr_gpui::locales::Language::English => english,
+                ccr_gpui::locales::Language::Chinese => chinese,
+            };
             let heading_node = window.find(heading_id);
             assert_eq!(
                 heading_node.label(),
@@ -4146,8 +4176,8 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
 
             let top_gap = f32::from(heading.top()) - f32::from(prev_row.bottom());
             assert!(
-                (top_gap - 16.0).abs() <= 0.5,
-                "{viewport_tag} {mode:?}: {heading_id} top gap expected 16px, got {top_gap:.2}px (prev bottom {:.2}, heading top {:.2})",
+                (top_gap - 24.0).abs() <= 0.5,
+                "{viewport_tag} {mode:?}: {heading_id} top gap expected 24px, got {top_gap:.2}px (prev bottom {:.2}, heading top {:.2})",
                 f32::from(prev_row.bottom()),
                 f32::from(heading.top())
             );
@@ -4274,6 +4304,13 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
                 let mode = Theme::global(cx).mode;
                 assert_group_layout(window, cx, viewport_tag, mode);
             }
+            cx.set_global(ccr_gpui::locales::Language::Chinese);
+            cx.refresh_windows();
+            window.render_frame(cx);
+            assert_group_layout(window, cx, viewport_tag, Theme::global(cx).mode);
+            cx.set_global(ccr_gpui::locales::Language::English);
+            cx.refresh_windows();
+            window.render_frame(cx);
 
             if viewport_tag == "960x640" {
                 ccr_gpui::theme::apply(ccr_gpui::theme::Preference::Light, window, cx);
@@ -4281,7 +4318,7 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
                 let routes = window.find("shell-nav-routes").bounds();
                 let settings_before = window.find("nav-settings").bounds();
                 let version_before = window.find("shell-version").bounds();
-                let usage_before = window.find("nav-usage").bounds();
+                let sync_before = window.find("nav-sync").bounds();
 
                 window.scroll(
                     "nav-dashboard",
@@ -4291,16 +4328,16 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
                 window.simulate_next_frame(cx);
                 window.render_frame(cx);
 
-                let usage_after = window.find("nav-usage").bounds();
-                let tools_after = window.find("nav-group-tools").bounds();
+                let sync_after = window.find("nav-sync").bounds();
+                let management_after = window.find("nav-group-management").bounds();
                 assert!(
-                    usage_after.top() < usage_before.top(),
-                    "960x640 sidebar routes did not scroll vertically: before={usage_before:?} after={usage_after:?}"
+                    sync_after.top() < sync_before.top(),
+                    "960x640 sidebar routes did not scroll vertically: before={sync_before:?} after={sync_after:?}"
                 );
                 assert!(
-                    tools_after.top() >= routes.top() - px(0.5)
-                        && usage_after.bottom() <= routes.bottom() + px(0.5),
-                    "960x640 scrolled Tools group outside routes viewport: routes={routes:?} tools={tools_after:?} usage={usage_after:?}"
+                    management_after.top() >= routes.top() - px(0.5)
+                        && sync_after.bottom() <= routes.bottom() + px(0.5),
+                    "960x640 scrolled Management group outside routes viewport: routes={routes:?} management={management_after:?} sync={sync_after:?}"
                 );
                 assert_eq!(
                     window.find("nav-settings").bounds(),

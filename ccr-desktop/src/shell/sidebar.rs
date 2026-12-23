@@ -8,6 +8,82 @@ use gpui_kit::{
     Styled, WeakEntity, Window, div, px,
 };
 
+/// 侧栏目的地：控件 id、目的地、英文名、中文名。
+type NavItem = (&'static str, Destination, &'static str, &'static str);
+
+/// 侧栏分组：可选标题（id、英文、中文）与组内目的地。
+struct NavGroup {
+    heading: Option<(&'static str, &'static str, &'static str)>,
+    items: &'static [NavItem],
+}
+
+/// 可滚动区的分组；显示顺序也是上下键与 Tab 的顺序。
+const ROUTE_GROUPS: [NavGroup; 4] = [
+    NavGroup {
+        heading: None,
+        items: &[(
+            "nav-dashboard",
+            Destination::Dashboard,
+            "Overview",
+            "运行概览",
+        )],
+    },
+    NavGroup {
+        heading: Some(("nav-group-activity", "Activity", "活动")),
+        items: &[
+            ("nav-usage", Destination::Usage, "Usage", "用量"),
+            (
+                "nav-agent-sessions",
+                Destination::AgentSessions,
+                "Agent sessions",
+                "Agent 会话",
+            ),
+        ],
+    },
+    NavGroup {
+        heading: Some(("nav-group-platforms", "Platforms", "平台")),
+        items: &[
+            (
+                "nav-claude-code",
+                Destination::ClaudeCode,
+                "Claude Code",
+                "Claude Code",
+            ),
+            ("nav-codex", Destination::Codex, "Codex", "Codex"),
+            ("nav-grok", Destination::Grok, "Grok", "Grok"),
+            (
+                "nav-antigravity",
+                Destination::Antigravity,
+                "Antigravity",
+                "Antigravity",
+            ),
+            (
+                "nav-opencode",
+                Destination::OpenCode,
+                "OpenCode",
+                "OpenCode",
+            ),
+        ],
+    },
+    NavGroup {
+        heading: Some(("nav-group-management", "Management", "管理")),
+        items: &[
+            (
+                "nav-mcp-manager",
+                Destination::McpManager,
+                "MCP Manager",
+                "MCP 管理",
+            ),
+            ("nav-commands", Destination::Commands, "Commands", "命令"),
+            ("nav-checkin", Destination::Checkin, "Check-ins", "签到管理"),
+            ("nav-sync", Destination::Sync, "Sync", "同步"),
+        ],
+    },
+];
+
+/// 固定在底部、不随中间区域滚动的设置入口。
+const SETTINGS_ITEM: NavItem = ("nav-settings", Destination::Settings, "Settings", "设置");
+
 pub(super) struct SidebarView {
     shell: WeakEntity<Shell>,
     brand: std::sync::Arc<gpui_kit::Image>,
@@ -88,8 +164,6 @@ impl Render for SidebarView {
             .gap(px(theme::NAV_ROW_GAP));
         if !diag.skip_chrome {
             navigation = navigation.child(brand_header(self.brand.clone(), fixture, cx));
-            let items = Shell::nav_items();
-            let (primary, pinned) = items.split_at(12);
             let mut routes = div()
                 .id("shell-nav-routes")
                 .test_support()
@@ -99,55 +173,35 @@ impl Render for SidebarView {
                 .flex()
                 .flex_col()
                 .gap(px(theme::NAV_ROW_GAP));
-            for (index, (id, destination, en, zh)) in primary.iter().copied().enumerate() {
-                if index == 1 {
-                    routes = routes.child(section_title(
-                        "nav-group-configuration",
-                        "Configuration",
-                        "配置中心",
-                        cx,
-                    ));
-                } else if index == 3 {
-                    routes = routes.child(section_title(
-                        "nav-group-platforms",
-                        "Platforms",
-                        "平台",
-                        cx,
-                    ));
-                } else if index == 8 {
-                    routes = routes.child(section_title("nav-group-tools", "Tools", "工具", cx));
+            for group in &ROUTE_GROUPS {
+                if let Some((id, en, zh)) = group.heading {
+                    routes = routes.child(section_title(id, en, zh, cx));
                 }
-                routes = routes.child(nav_button(
-                    self.shell.clone(),
-                    id,
-                    destination,
-                    active_destination == destination,
-                    en,
-                    zh,
-                    cx,
-                ));
+                for item in group.items {
+                    routes = routes.child(nav_button(
+                        self.shell.clone(),
+                        *item,
+                        active_destination == item.1,
+                        cx,
+                    ));
+                }
             }
             navigation = navigation.child(routes);
-            for (id, destination, en, zh) in pinned.iter().copied() {
-                navigation = navigation.child(
-                    div()
-                        .id("shell-settings-dock")
-                        .test_support()
-                        .flex_shrink_0()
-                        .border_t_1()
-                        .border_color(cx.theme().sidebar_border)
-                        .pt(px(theme::NAV_ROW_GAP))
-                        .child(nav_button(
-                            self.shell.clone(),
-                            id,
-                            destination,
-                            active_destination == destination,
-                            en,
-                            zh,
-                            cx,
-                        )),
-                );
-            }
+            navigation = navigation.child(
+                div()
+                    .id("shell-settings-dock")
+                    .test_support()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(cx.theme().sidebar_border)
+                    .pt(px(theme::NAV_ROW_GAP))
+                    .child(nav_button(
+                        self.shell.clone(),
+                        SETTINGS_ITEM,
+                        active_destination == SETTINGS_ITEM.1,
+                        cx,
+                    )),
+            );
             let version = format!("CCR {}", env!("CARGO_PKG_VERSION"));
             navigation = navigation.child(
                 div()
@@ -238,11 +292,8 @@ fn nav_icon_colors(
 #[inline(never)]
 fn nav_button(
     shell: WeakEntity<Shell>,
-    id: &'static str,
-    destination: Destination,
+    (id, destination, en, zh): NavItem,
     selected: bool,
-    en: &'static str,
-    zh: &'static str,
     cx: &gpui_kit::App,
 ) -> gpui_kit::base::Button {
     let colors = cx.theme();
@@ -378,11 +429,11 @@ fn section_title(
     cx: &gpui_kit::App,
 ) -> impl IntoElement {
     let label = text(cx, en, zh);
-    // 去掉右侧 hairline，用留白分组：组前 16px（容器行距 4px + 顶部内边距 12px），
+    // 去掉右侧 hairline，用留白分组：组前 24px（容器行距 4px + 顶部内边距 20px），
     // 标题到首行 4px（仅容器行距），文字左缘与导航图标列对齐（10px）。
     div()
         .flex_shrink_0()
-        .pt(px(theme::SECTION_GAP - theme::NAV_ROW_GAP))
+        .pt(px(theme::NAV_GROUP_GAP - theme::NAV_ROW_GAP))
         .pl(px(NAV_ICON_INSET))
         .pr(px(theme::CONTROL_GAP))
         .child(
@@ -461,7 +512,7 @@ mod tests {
                         "Claude Code",
                     ),
                 ] {
-                    let mut row = nav_button(weak.clone(), id, dest, selected, en, zh, cx);
+                    let mut row = nav_button(weak.clone(), (id, dest, en, zh), selected, cx);
                     assert!(
                         row.style().box_shadow.is_none(),
                         "sidebar nav_button ({id}) must not carry rim or drop shadow"
@@ -570,7 +621,7 @@ mod tests {
                     gpui_kit::rgb(theme::palette(mode).muted).into();
                 assert_eq!(cx.theme().muted_foreground, expected_muted);
 
-                let mut heading = section_title_label("probe-group", "Configuration", cx);
+                let mut heading = section_title_label("probe-group", "Activity", cx);
                 let style = heading.style();
                 assert_eq!(
                     style.text.font_size,
@@ -584,22 +635,22 @@ mod tests {
                 assert!(style.box_shadow.is_none());
             }
 
-            // 中英文分组标题文案保持不变。
+            // 中英文分组标题文案。
             for (language, expected) in [
                 (
                     crate::locales::Language::English,
                     [
-                        ("nav-group-configuration", "Configuration"),
+                        ("nav-group-activity", "Activity"),
                         ("nav-group-platforms", "Platforms"),
-                        ("nav-group-tools", "Tools"),
+                        ("nav-group-management", "Management"),
                     ],
                 ),
                 (
                     crate::locales::Language::Chinese,
                     [
-                        ("nav-group-configuration", "配置中心"),
+                        ("nav-group-activity", "活动"),
                         ("nav-group-platforms", "平台"),
-                        ("nav-group-tools", "工具"),
+                        ("nav-group-management", "管理"),
                     ],
                 ),
             ] {
