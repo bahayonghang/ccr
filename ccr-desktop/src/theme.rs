@@ -41,6 +41,8 @@ pub const DETAIL_MIN_WIDTH: f32 = 320.;
 pub const STATUS_HEIGHT: f32 = 28.;
 pub const NAV_ICON_SIZE: f32 = 16.;
 pub const NAV_ROW_GAP: f32 = 4.;
+/// 侧栏分组标题与上一组末行的间距。
+pub const NAV_GROUP_GAP: f32 = 24.;
 pub const NAV_ROW_HEIGHT: f32 = 32.;
 pub const NAV_PADDING: f32 = 12.;
 pub const NAV_BRAND_HEIGHT: f32 = 40.;

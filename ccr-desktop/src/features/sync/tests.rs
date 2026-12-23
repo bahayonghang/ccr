@@ -473,6 +473,12 @@ async fn sync_page_without_a_canonical_file_can_configure_and_return_focus_at_mi
     let handle = open(cx, &owner, root.path(), size(px(960.), px(640.)));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        // 960×640 下「同步」在侧栏可视区之外，先把中间区域滚到底。
+        window.scroll(
+            "nav-dashboard",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-540.))),
+            cx,
+        );
         window.click("nav-sync", cx);
     })
     .unwrap();
@@ -1248,6 +1254,12 @@ async fn assets_can_be_inspected_without_webdav_and_narrow_details_return_focus(
     let handle = open(cx, &owner, &nested, size(px(960.), px(640.)));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        // 960×640 下「同步」在侧栏可视区之外，先把中间区域滚到底。
+        window.scroll(
+            "nav-dashboard",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-540.))),
+            cx,
+        );
         window.click("nav-sync", cx);
     })
     .unwrap();
