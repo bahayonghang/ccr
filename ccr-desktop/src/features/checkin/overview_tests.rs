@@ -481,7 +481,7 @@ fn first_use_and_configured_states_keep_header_and_tabs_aligned(cx: &mut TestApp
     let empty_h = open_size(cx, &owner, empty_root.path(), 1280., 800.);
     cx.update_window(empty_h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, empty_h, |w| w.try_find("checkin-absent").is_some());
@@ -510,7 +510,7 @@ fn first_use_and_configured_states_keep_header_and_tabs_aligned(cx: &mut TestApp
     let full_h = open_overview(cx, &owner, full_root.path());
     cx.update_window(full_h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, full_h, |w| {
@@ -561,7 +561,7 @@ fn first_use_and_configured_states_keep_header_and_tabs_aligned(cx: &mut TestApp
         );
         cx.update_window(h, |_, w, cx| {
             w.render_frame(cx);
-            w.click("nav-checkin", cx);
+            crate::shell::open_destination(w, "nav-checkin", cx);
         })
         .unwrap();
         wait(cx, h, |w| w.try_find("overview-attention-count").is_some());

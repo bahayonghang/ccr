@@ -43,7 +43,7 @@ fn keyboard_catalog_add_reloads_and_continues_with_selected_provider(cx: &mut Te
     let h = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
@@ -358,7 +358,7 @@ fn stale_enrollment_cannot_bind_a_cookie_to_a_replaced_address(cx: &mut TestAppC
     let h = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("catalog-summary").is_some());
@@ -624,7 +624,7 @@ fn first_run_explores_declared_capabilities_without_creating_storage(cx: &mut Te
         let h = open_size(cx, &owner, root.path(), width, height);
         cx.update_window(h, |_, w, cx| {
             w.render_frame(cx);
-            w.click("nav-checkin", cx);
+            crate::shell::open_destination(w, "nav-checkin", cx);
         })
         .unwrap();
         wait(cx, h, |w| w.try_find("checkin-absent").is_some());
@@ -784,7 +784,7 @@ fn onboarding_keeps_custom_provider_and_import_reachable_across_all_three_states
     let h = open_size(cx, &owner, root_absent.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("checkin-absent").is_some());
@@ -806,7 +806,7 @@ fn onboarding_keeps_custom_provider_and_import_reachable_across_all_three_states
     let h = open_size(cx, &owner, root_empty.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("checkin-empty").is_some());
@@ -827,7 +827,7 @@ fn onboarding_keeps_custom_provider_and_import_reachable_across_all_three_states
     let h = open_size(cx, &owner, root_providers.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
@@ -944,7 +944,7 @@ fn favorites_pin_providers_switch_grid_table_and_persist_to_preferences(cx: &mut
     let h = open_size(cx, &owner, root.path(), 1280., 800.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("catalog-summary").is_some());
@@ -984,7 +984,7 @@ fn favorites_pin_providers_switch_grid_table_and_persist_to_preferences(cx: &mut
     let h2 = open_preferences(cx, services(&owner, root.path()), 960., 640., reloaded);
     cx.update_window(h2, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, h2, |w| w.try_find("catalog-table").is_some());

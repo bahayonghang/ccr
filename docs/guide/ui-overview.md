@@ -40,7 +40,7 @@ Factory Droid 在 CLI 中作为保留兼容适配器（`legacy_adapter`）存在
 
 ## GPUI 原生桌面的执行环境
 
-独立的 `ccr-desktop`（`ccr-gpui`）在底部状态栏切换本地/SSH 当前执行环境，全局设置分为外观、工作台偏好、执行环境、诊断四页。平台配置、MCP、Agent 会话、命令/安装、同步和用量随所选环境读取；失败保留 SSH 主机且不回落本地。签到和全局设置与环境无关，SSH 离线仍可打开。Tauri 的 SSH 页面继续使用系统 OpenSSH，不随 GPUI 切换为 russh。
+独立的 `ccr-desktop`（`ccr-gpui`）在侧栏底部切换本地/SSH 当前执行环境，全局设置分为外观、工作台偏好、执行环境、诊断四页。平台配置、MCP、Agent 会话、命令/安装、同步和用量随所选环境读取；失败保留 SSH 主机且不回落本地。签到和全局设置与环境无关，SSH 离线仍可打开。Tauri 的 SSH 页面继续使用系统 OpenSSH，不随 GPUI 切换为 russh。
 
 SSH 用量需要主机安装 llmusage 与带 sqlite3 的 Python3：显式导入在主机执行，报告使用包含 WAL 的只读 SQLite backup，经 SFTP 拉取最多 64MiB 的私有快照（下载最多 10 分钟），由 `ccr-usage` 按 schema/能力门控，不迁移远端数据库。缺工具、断线、快照或清理失败显示不可用，不显示本机数据或假零值。
 

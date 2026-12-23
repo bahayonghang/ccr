@@ -23,9 +23,13 @@ mod preferences;
 pub(crate) mod semantics;
 pub mod settings;
 mod sidebar;
-mod status;
+#[cfg(test)]
+pub(crate) use sidebar::open_destination;
 #[cfg(test)]
 mod system_settings_tests;
+mod usage_notice;
+#[cfg(test)]
+mod usage_notice_tests;
 pub(crate) mod window_state;
 use crate::{
     app::ConfigurationApp,
@@ -109,7 +113,6 @@ enum Lens {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChromeRenderCounts {
     pub sidebar: usize,
-    pub status: usize,
     pub lens_bar: usize,
     pub overview: usize,
 }
@@ -164,7 +167,7 @@ pub struct Shell {
     fixture_settings: bool,
     slow_fixture: bool,
     sidebar: Entity<sidebar::SidebarView>,
-    status_bar: Entity<status::StatusBarView>,
+    usage_notice: usage_notice::UsageNoticeWatch,
     /// 嵌入式目的地放进自己标题行的 lens 胶囊（外壳唯一拥有 lens 状态）。
     lens_bar: Entity<page_header::LensBar>,
     navigation_focus: FocusHandle,
@@ -173,6 +176,7 @@ pub struct Shell {
     pending_profile_draft: Option<(u64, crate::features::checkin::PlatformProfileDraft)>,
     navigation_generation: u64,
     leave_focus: FocusHandle,
+    /// 侧栏底部状态块的焦点范围，与目的地列表各自独立。
     status_focus: FocusHandle,
     _appearance: Subscription,
     _activation: Subscription,
@@ -188,7 +192,6 @@ impl Shell {
     pub fn chrome_render_counts(&self, cx: &gpui_kit::App) -> ChromeRenderCounts {
         ChromeRenderCounts {
             sidebar: self.sidebar.read(cx).render_count(),
-            status: self.status_bar.read(cx).render_count(),
             lens_bar: self.lens_bar.read(cx).render_count(),
             overview: self.overview.read(cx).render_count(),
         }
@@ -199,7 +202,6 @@ impl Shell {
     pub(super) fn notify_chrome(&self, cx: &mut Context<Self>) {
         let app: &mut gpui_kit::App = cx;
         app.notify(self.sidebar.entity_id());
-        app.notify(self.status_bar.entity_id());
         app.notify(self.lens_bar.entity_id());
     }
     #[cfg(test)]
@@ -324,7 +326,6 @@ impl Shell {
         });
         let weak_shell = cx.weak_entity();
         let sidebar = cx.new(|cx| sidebar::SidebarView::new(weak_shell.clone(), cx));
-        let status_bar = cx.new(|cx| status::StatusBarView::new(weak_shell.clone(), cx));
         let lens_bar = cx.new(|cx| page_header::LensBar::new(weak_shell, cx));
         let configurations =
             cx.new(|cx| ConfigurationApp::new_deferred(services.clone(), window, cx));
@@ -347,6 +348,9 @@ impl Shell {
         );
         let overview =
             cx.new(|cx| crate::features::overview::OverviewView::new(services.clone(), cx));
+        let insights =
+            cx.new(|cx| crate::features::insights::InsightsView::new(services.clone(), window, cx));
+        let usage_notice = usage_notice::UsageNoticeWatch::new(&services, &overview, &insights, cx);
         let checkin =
             cx.new(|cx| crate::features::checkin::CheckinView::new(services.clone(), window, cx));
         let checkin_preferences = cx.subscribe_in(
@@ -382,9 +386,7 @@ impl Shell {
             platforms: cx.new(|cx| {
                 crate::features::platforms::PlatformsView::new(services.clone(), window, cx)
             }),
-            insights: cx.new(|cx| {
-                crate::features::insights::InsightsView::new(services.clone(), window, cx)
-            }),
+            insights,
             resources: cx.new(|cx| {
                 crate::features::resources::ResourcesView::new(services.clone(), window, cx)
             }),
@@ -435,7 +437,7 @@ impl Shell {
             ),
             slow_fixture: services.is_slow_fixture(),
             sidebar,
-            status_bar,
+            usage_notice,
             lens_bar,
             navigation_decision: None,
             pending_profile_draft: None,
@@ -443,7 +445,7 @@ impl Shell {
             leave_focus: cx.focus_handle().tab_stop(false),
             navigation_focus: cx.focus_handle().tab_stop(false),
             main_focus: cx.focus_handle().tab_stop(false),
-            status_focus: cx.focus_handle(),
+            status_focus: cx.focus_handle().tab_stop(false),
             _appearance: appearance,
             _activation: activation,
             _material_requery: material_requery,
@@ -893,9 +895,15 @@ impl Shell {
                         .update(cx, |view, cx| view.focus_main_end(window, cx));
                 } else {
                     self.focus_main(window, cx);
+                    // 页面还没有可停靠的控件时，Tab 顺序会绕到侧栏；这时停在工作区本身。
+                    if self.navigation_focus.contains_focused(window, cx)
+                        || self.status_focus.contains_focused(window, cx)
+                    {
+                        window.focus(&self.main_focus, cx);
+                    }
                 }
             }
-            _ => window.focus(&self.status_focus, cx),
+            _ => window.focus(&self.active_environment.trigger_focus, cx),
         }
         cx.notify();
     }
@@ -1241,12 +1249,6 @@ impl Render for Shell {
             page = page.child(tools);
         }
         let content = page.child(div().flex_1().min_h_0().child(body));
-        let status_bar = self.status_bar.clone().cached(
-            gpui_kit::StyleRefinement::default()
-                .w_full()
-                .h(px(theme::STATUS_HEIGHT))
-                .flex_shrink_0(),
-        );
         let workspace = div()
             .id("application-sheet")
             .relative()
@@ -1273,9 +1275,8 @@ impl Render for Shell {
                     .min_w_0()
                     .min_h_0()
                     .child(content),
-            )
-            .child(status_bar);
-        let workspace = workspace.children(self.environment_menu(window, cx));
+            );
+        let environment_menu = self.environment_menu(window, cx);
         let frame = div()
             .id("application-frame")
             .size_full()
@@ -1310,7 +1311,10 @@ impl Render for Shell {
                     }
                 }),
             );
-        let frame = frame.child(navigation).child(workspace);
+        let frame = frame
+            .child(navigation)
+            .child(workspace)
+            .children(environment_menu);
         // 外壳根不画底色：Mica 时窗口材质透出，不透明时由 Root 插件铺 window-bg。
         let root = div().id("ccr-shell").relative().size_full().child(frame);
         if let Some(started_at) = frame_start {

@@ -206,7 +206,7 @@ pub fn overrides() -> DiagOverrides {
     })
 }
 
-/// Diagnostic A/B toggle: skip shell chrome (sidebar, status bar, lens bar).
+/// Diagnostic A/B toggle: skip shell chrome (sidebar, lens bar).
 #[inline]
 pub fn skip_chrome() -> bool {
     overrides().skip_chrome

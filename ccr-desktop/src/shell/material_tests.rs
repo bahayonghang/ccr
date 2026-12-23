@@ -165,7 +165,7 @@ fn sidebar_shows_the_window_material_and_the_workspace_keeps_one_sheet(cx: &mut 
             let label = format!("{preference:?} high_contrast={high_contrast}");
             let layers = theme::layers(cx);
             // 侧栏内边距里的空白点，以及内容区内边距里的空白点。
-            let sidebar = window.find("shell-navigation").bounds();
+            let sidebar = window.find("shell-sidebar").bounds();
             let blank = point(sidebar.left() + px(4.), sidebar.center().y);
             let main = window.find("overview-root").bounds();
             let content = point(main.left() + px(8.), main.center().y);
@@ -245,7 +245,7 @@ fn sidebar_falls_back_to_the_sheet_when_the_material_has_no_fixed_luminance(
                 let layers = theme::layers(cx);
                 let sheet = layers.sheet.color();
                 let ground = if sheeted { vec![sheet] } else { Vec::new() };
-                let sidebar = window.find("shell-navigation").bounds();
+                let sidebar = window.find("shell-sidebar").bounds();
                 let blank = point(sidebar.left() + px(4.), sidebar.center().y);
                 assert_eq!(fills_at(window, blank), ground, "{label}: sidebar");
                 let main = window.find("overview-root").bounds();

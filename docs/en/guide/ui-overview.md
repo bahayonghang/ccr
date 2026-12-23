@@ -40,7 +40,7 @@ Factory Droid is retained in the CLI as a compatibility adapter (`legacy_adapter
 
 ## Execution Environments In The Native GPUI Desktop
 
-The independent `ccr-desktop` (`ccr-gpui`) switches the active Local/SSH execution environment from the bottom status bar. Global Settings has Appearance, Workbench preferences, Execution environments, and Diagnostics pages. Platform configuration, MCP, Agent sessions, commands/installation, sync, and usage follow the selected environment. A failed connection retains the SSH selection and never falls back to local data. Check-ins and global settings remain available offline. Tauri keeps its separate system OpenSSH implementation.
+The independent `ccr-desktop` (`ccr-gpui`) switches the active Local/SSH execution environment at the bottom of the sidebar. Global Settings has Appearance, Workbench preferences, Execution environments, and Diagnostics pages. Platform configuration, MCP, Agent sessions, commands/installation, sync, and usage follow the selected environment. A failed connection retains the SSH selection and never falls back to local data. Check-ins and global settings remain available offline. Tauri keeps its separate system OpenSSH implementation.
 
 SSH usage requires installed llmusage and Python3 with sqlite3. Explicit imports run on that host. Reports use a read-only SQLite backup including committed WAL pages, downloaded over SFTP into a private snapshot (64MiB maximum, ten-minute transfer deadline), then schema/feature-gated by `ccr-usage`. CCR never migrates the remote database. Missing tools, disconnection, snapshot failure, or unconfirmed cleanup show unavailable data rather than local data or invented zeros.
 

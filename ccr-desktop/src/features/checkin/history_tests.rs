@@ -134,7 +134,7 @@ fn detail_keeps_the_full_name_and_deletes_only_the_current_account(cx: &mut Test
     let h = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     enter_accounts(cx, h);
@@ -347,7 +347,7 @@ fn detail_shows_daily_outcomes_verified_reward_points_and_keyboard_values(cx: &m
     let h = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     enter_accounts(cx, h);
@@ -1001,7 +1001,7 @@ fn sidebar_records_filter_and_return_to_the_failed_account(cx: &mut TestAppConte
     let handle = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait_ui(cx, handle, |w| w.try_find("checkin-all").is_some());

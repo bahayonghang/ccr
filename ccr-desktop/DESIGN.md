@@ -257,9 +257,9 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 
 ## Layout
 
-默认窗口 1280×800 logical px，最小 960×640。无营销 hero、插画背景或页脚 CTA。侧栏 216px，页内分段胶囊行无边框、无固定高度，底部任务状态区 28px；主内容 padding 24px，窄窗 16px。间距来自 4/8/12/16/24/32。
+默认窗口 1280×800 logical px，最小 960×640。无营销 hero、插画背景或页脚 CTA。侧栏 216px，页内分段胶囊行无边框、无固定高度；窗口底部没有状态栏，主内容一直铺到底边。主内容 padding 24px，窄窗 16px。间距来自 4/8/12/16/24/32。
 
-侧栏上方是产品名和工作台状态，12px 版本号紧跟产品名。目的地按用途分组：运行概览单列在最上方，不带标题；「活动」含用量、Agent 会话；「平台」含 Claude Code、Codex、Grok、Antigravity、OpenCode；「管理」含 MCP 管理、命令、签到管理、同步；设置固定在底部，不随中间区域滚动。默认首页是运行概览：先看本机是否已连上用量库和会话归档，再看该窗口内已经读到的记录费用、请求、token 和会话；需要同步用量或安装 llmusage 时，处理入口就在页头状态旁。平台对比只在读取成功后出现；没有记录的平台合并成一行文字，库不存在或查询失败时不铺零值。会话未索引写“未索引”，归档过期写“未更新”，不把归档里的未知写成 0。工作台初次进入使用浅色；设置里仍可改回跟随系统或深色。概览面板是一层半透明卡片，不是嵌套玻璃，也不是营销卡片墙。
+侧栏上方是产品名和工作台状态，12px 版本号紧跟产品名。目的地按用途分组：运行概览单列在最上方，不带标题；「活动」含用量、Agent 会话；「平台」含 Claude Code、Codex、Grok、Antigravity、OpenCode；「管理」含 MCP 管理、命令、签到管理、同步；设置固定在目的地下方，不随中间区域滚动；最底部是执行环境状态块，见「Platform workbench and navigation」。默认首页是运行概览：先看本机是否已连上用量库和会话归档，再看该窗口内已经读到的记录费用、请求、token 和会话；需要同步用量或安装 llmusage 时，处理入口就在页头状态旁。平台对比只在读取成功后出现；没有记录的平台合并成一行文字，库不存在或查询失败时不铺零值。会话未索引写“未索引”，归档过期写“未更新”，不把归档里的未知写成 0。工作台初次进入使用浅色；设置里仍可改回跟随系统或深色。概览面板是一层半透明卡片，不是嵌套玻璃，也不是营销卡片墙。
 
 **运行概览的面板材质**：指标、平台对比、图表、活动、分布和排行面板都用设置页的卡片：`card-bg` 底、1px `sheet-edge` 描边、8px 圆角，不加阴影和模糊。卡片是最后一层半透明面，里面不再放卡片。绘图区（逐日图、热力图、分布图，连同坐标轴标签和色阶图例）、精确值表、平台对比列表（列标题、平台行、合计行和“没有记录”一行）和排行列表放在 4px 圆角的不透明 `sheet-solid` 实色区里；实色区向卡片留白外扩左右 8px、上下 4px，所以内容的位置和尺寸不变，柱子、色块、行焦点环也不会伸出圆角。新增面板一律用 `features/overview/mod.rs` 的 `card` / `panel` 和 `reading_area`，不自己写底色。
 
@@ -517,7 +517,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 
 层次靠浅色层和细线，不靠阴影：
 
-- 侧栏在 Mica 与 Mica Alt 下不铺面层，直接露出窗口材质；在 Acrylic 与 Vibrancy 下铺一层 `sheet`，因为系统不统一它们的亮度。内容区始终铺一层 `sheet`；设置卡片与运行概览面板是 `sheet` 上的 `card-bg`。半透明面层到卡片为止，不嵌套，不做卡片内模糊。侧栏与内容区顶部各具 1px `sheet-edge` 细线，二者之间以 1px `sheet-edge` 竖线分隔，顶角齐平无 8px 缺口。底部 28px 状态区画在内容区里，不另铺背景。不透明条件（高对比度、OLED 纯黑、减弱透明度、系统不支持）下根节点铺实色 `window-bg`，侧栏露出它，`sheet` 与卡片换成 `opaque()` 或 OLED 链的实色。
+- 侧栏在 Mica 与 Mica Alt 下不铺面层，直接露出窗口材质；在 Acrylic 与 Vibrancy 下铺一层 `sheet`，因为系统不统一它们的亮度。内容区始终铺一层 `sheet`；设置卡片与运行概览面板是 `sheet` 上的 `card-bg`。半透明面层到卡片为止，不嵌套，不做卡片内模糊。侧栏与内容区顶部各具 1px `sheet-edge` 细线，二者之间以 1px `sheet-edge` 竖线分隔，顶角齐平无 8px 缺口。执行环境状态块画在侧栏底部，不另铺背景。不透明条件（高对比度、OLED 纯黑、减弱透明度、系统不支持）下根节点铺实色 `window-bg`，侧栏露出它，`sheet` 与卡片换成 `opaque()` 或 OLED 链的实色。
 - 表格、列表、输入、代码 / 日志与图表绘图区是不透明 `sheet-solid`，在所有材质与 OLED 下都不透明。
 - 其他页面的面板仍是 12px 实色阅读面，不随运行概览改动。
 - 卡片、面板、侧栏和内容区都不投影；所有设置下拉、菜单与 tooltip 继续保持无阴影不透明 `flyout` / `tip` 基线（`src/shell/flyout.rs`、`src/shell/flat_tooltip.rs`）。只有模态对话框保留阴影，背后是不透明 `scrim`。
@@ -525,7 +525,7 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 弹层在 Mica 上保持扁平（[工单 #330](https://github.com/bahayonghang/ccr/issues/330)）。Kit 0.12 的 tooltip、`popover_style` 弹层与应用内通知都在组件内部写死外阴影（来源见 Known Gaps），`theme.shadow = false` 管不到它们；深色 Mica 上这些阴影与前景色描边环会显出亮晕。因此：
 
 - **Tooltip**：所有 tooltip 都经过一个共享扁平辅助 `src/shell/flat_tooltip.rs`，它是唯一构造 Kit `Tooltip` 的地方：不透明 `tip` 填充、1px `sheet-edge`、4px 圆角、无阴影，走 GPUI 原生 tooltip 通道（无整面淡入）。不用 Kit 组件的 `.tooltip("…")` 字符串捷径，它在组件内部另建带阴影的 Tooltip。按钮的说明 tooltip 挂在外层包装上，按钮节点本身保留同一句无障碍描述（UIA HelpText 不变）；按钮禁用时说明照常可见。
-- **菜单与下拉**：自绘无阴影弹层（`src/shell/flyout.rs`）：不透明 `flyout`、1px `stroke-strong`、8px 圆角，弹层角色为菜单、选项为菜单项；↑ ↓ Home End 移动，Enter / Space 选择，Escape 关闭，关闭后焦点回到触发控件；点外部关闭。全局设置的界面字体与等宽字体选择（原 Kit `Select`）改为自绘：触发控件保留 ComboBox 角色、名称与当前值；展开后直接键入即筛选（不区分大小写的子串），筛选词为空时 Space 选择高亮项，已有筛选词时 Space 作为空格输入。字体弹层在触发控件下方展开：与触发控件左对齐、同宽，顶边在触发控件底边下 4px，不遮住当前值；超出窗口时贴窗口边缘（留 8px），不翻转方向。当前字体项除半粗字重外，以菜单项的 toggled（勾选）状态暴露给辅助技术（UIA Toggle 模式 ToggleState On，其余项 Off）。底部执行环境菜单使用同一弹层外观，从状态栏上沿向上展开，不覆盖状态栏里的触发控件。不使用 Kit `.dropdown_menu(`、`.context_menu(`、`PopupMenu`、`Select`、`Combobox`。
+- **菜单与下拉**：自绘无阴影弹层（`src/shell/flyout.rs`）：不透明 `flyout`、1px `stroke-strong`、8px 圆角，弹层角色为菜单、选项为菜单项；↑ ↓ Home End 移动，Enter / Space 选择，Escape 关闭，关闭后焦点回到触发控件；点外部关闭。全局设置的界面字体与等宽字体选择（原 Kit `Select`）改为自绘：触发控件保留 ComboBox 角色、名称与当前值；展开后直接键入即筛选（不区分大小写的子串），筛选词为空时 Space 选择高亮项，已有筛选词时 Space 作为空格输入。字体弹层在触发控件下方展开：与触发控件左对齐、同宽，顶边在触发控件底边下 4px，不遮住当前值；超出窗口时贴窗口边缘（留 8px），不翻转方向。当前字体项除半粗字重外，以菜单项的 toggled（勾选）状态暴露给辅助技术（UIA Toggle 模式 ToggleState On，其余项 Off）。侧栏底部的执行环境菜单使用同一弹层外观，左边与切换按钮对齐，底边在按钮顶边上 4px，向上展开，不遮住按钮；与窗口边缘至少留 8px，主机较多时在菜单内滚动。不使用 Kit `.dropdown_menu(`、`.context_menu(`、`PopupMenu`、`Select`、`Combobox`。
 - **通知**：应用不使用 Kit 应用内通知（toast）；“发送系统通知”由操作系统绘制，不属于应用弹层。
 - **模态对话框**：退出确认等 Kit 对话框保留自带阴影，面为不透明 `flyout`，背后是不透明 `scrim` 遮罩（Kit `overlay` 槽；两条链都是黑 0.30 预合成到 `window-bg` 的实色，Mica 下对话框背后不透出侧栏的壁纸色调）；入场与退场使用 `DialogEntrance::None`，不做整面透明度淡入淡出。工作区内的签到业务配置模态弹窗卡片本体保持不透明 `flyout`、1px `stroke-strong`、8px 圆角且无阴影（扁平弹层），背景使用工作区半透明遮罩 `theme::modal_backdrop` 以便保留底层页面上下文，不改动全局 `layers.scrim` / `cx.theme().overlay` 的不透明契约。内容区内联确认区（`AlertDialog` 角色）不是浮层，不投影。
 - **样式守卫**：`tests/style_guard.rs` 扫描 `src/**/*.rs`（跳过测试文件与 `#[cfg(test)]` 项），以下情况失败：`Tooltip::new(` 出现在扁平辅助之外；`.tooltip(` 不经扁平辅助；出现 `.dropdown_menu(`、`.context_menu(`、`PopupMenu::`、`Select::new(`、`Combobox::new(`、`push_notification(`（前五个都经 Kit `PopupMenu` / `popover_style` 写死阴影与描边环，`push_notification(` 写死 `toast_shadow` 与整面淡入，来源见 Known Gaps #330 段）；`WindowBackgroundAppearance::` 出现在材质模块（`src/material.rs` 与 `src/material/`）之外。
@@ -614,10 +614,15 @@ per page, mounted in one of two ways:
 
 The brand row embeds the generated app PNG with its original colors and alpha;
 the Windows executable embeds the matching existing ICO as resource ID 1.
-The status bar keeps the actual environment/source label, a matching state dot,
-four numbered route shortcuts and a local HH:mm clock. The clock checks the time every 30 seconds and
-repaints only when the minute text changes, so an idle window presents at most one frame per minute (#331).
-The status bar names the sole current execution environment. Local displays Ready. Its dot and text show not connected, connecting, connected, unreachable, host key approval required, or credentials missing. Connection failure retains the selected SSH host; it never exposes local destination data. The source configuration indicator inside local Overview still means configured, not successful data retrieval.
+侧栏最底部是执行环境状态块（[工单 #418](https://github.com/bahayonghang/ccr/issues/418)），排在设置下方，始终可见。原来的窗口底部状态栏已删除，时钟和 `01–04` 链接不再提供。
+
+- 切换按钮两行：第一行是环境名称，过长时省略，悬停提示和无障碍名称给出完整文字；第二行是圆点加状态文字，文字放不下时折行，不截断。菜单打开时不显示悬停提示。
+- 用量数据提示只在本机数据过期或同步异常时出现，圆点加一句短文字，与运行概览页头用同一份状态和文案（`src/features/data_status.rs`）。不写日期，也没有同步按钮；点击进入运行概览。数据正常、正在同步、没有用量库、同步记录读不出和会话归档过期时都不显示，SSH 环境下也不显示。
+- 提示在启动、重新读取用量、本应用的导入开始与结束、切换执行环境后重读，读取在后台进行。提示不变时不重绘侧栏。
+- 状态块是独立的焦点范围：F6 进入时停在切换按钮，块内用 Tab 移动，上下键不移动目的地选区。提示消失时，链接上的焦点交还给切换按钮。
+- 文字用 `sidebar-muted`，行底用侧栏的悬停与按下色，对系统材质样本保持文字 4.5:1、圆点 3:1。执行环境与连接状态的变化由独立的状态节点向读屏播报。
+
+The block names the sole current execution environment. Local displays Ready. Its dot and text show not connected, connecting, connected, unreachable, host key approval required, or credentials missing. Connection failure retains the selected SSH host; it never exposes local destination data. The source configuration indicator inside local Overview still means configured, not successful data retrieval.
 
 平台目的地固定捕获的平台与环境。唯一 h1 为当前 tab 名，平台作为小号上下文；页头只含当前页动作。导航是按任务分组的文字 tab，选中项使用无投影、无边框的主色调实色 tonal 填充（light 13% `#E2ECF5` / dark 16% `#293B50`，hover / pressed / 选中单调递增，与未选中同为 500 字重）、primary 墨水与 toggled 语义，组间 16px 与装饰 hairline，组名只作无障碍名称。
 
@@ -713,7 +718,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 - **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；键盘焦点显示 2px 环（见「焦点环」）；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
 - **焦点环**：只在最后一次输入来自键盘时显示，Tab、方向键和 F6 移动焦点时都会显示。首次打开页面、鼠标点击和窗口重新激活时不显示；焦点本身和 Tab 顺序不变，窗口重新激活后按下任意键即重新显示。普通元素用 `focus_visible`；Kit 的 Button 只要获得焦点就画环，所以在装饰的最外层套 `semantics::keyboard_ring`，目前用于运行概览的全部 Kit 按钮，以及外壳的胶囊和平台文字 tab，其他页面的 Kit 按钮仍随焦点显示。窗口重新激活由外壳统一处理（`semantics::hide_keyboard_ring`），对两种写法都有效。唯一例外是运行概览精确数值表的行，见「精确值行焦点」。
 - **输入**：14px 文本、8px 角、border-control；focus/invalid 分别使用 focus/danger 与文字。支持组合输入、选区、复制粘贴、撤销与系统编辑键。密码遮蔽默认开启，明文不得进入截图或日志。
-- **导航**：主侧栏与设置侧栏统一采用 Fluent 6px 圆角中性选区底（`nav-selection`，不叠加整行主色调填充）+ 左侧紧贴内缘的 `3px` 宽强调色圆角竖条（`1.5px` 圆角、上下各缩进 `8px`、无阴影、不挤压 `10px` 图标左边距）；未选中 `400`、选中 `600`（禁用 `500` 字重），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。分组标题去掉右侧 hairline，以留白分组（行间距 4px、组前 24px、标题到首行 4px），使用 12px regular（`400`）`sidebar-muted` 墨水（对 `window-bg` 与系统材质样本 ≥4.5:1）并与导航图标列左对齐；Settings 固定在底部，上方保留分隔 hairline；12px `sidebar-muted` 版本号位于品牌名称旁，可访问名称为「CCR 版本号」。侧栏中间区域放不下时可滚动：默认界面字号下 1280×800 完整显示全部目的地，960×640 或更大字号下滚动，设置始终可见；键盘焦点移到被滚动隐藏的目的地时自动滚入视野，鼠标点击不触发滚动。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
+- **导航**：主侧栏与设置侧栏统一采用 Fluent 6px 圆角中性选区底（`nav-selection`，不叠加整行主色调填充）+ 左侧紧贴内缘的 `3px` 宽强调色圆角竖条（`1.5px` 圆角、上下各缩进 `8px`、无阴影、不挤压 `10px` 图标左边距）；未选中 `400`、选中 `600`（禁用 `500` 字重），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。分组标题去掉右侧 hairline，以留白分组（行间距 4px、组前 24px、标题到首行 4px），使用 12px regular（`400`）`sidebar-muted` 墨水（对 `window-bg` 与系统材质样本 ≥4.5:1）并与导航图标列左对齐；Settings 固定在底部，上方保留分隔 hairline，下方是执行环境状态块；12px `sidebar-muted` 版本号位于品牌名称旁，可访问名称为「CCR 版本号」。侧栏中间区域放不下时可滚动：默认界面字号下 1280×800 完整显示全部目的地，960×640 或更大字号下滚动，设置始终可见；键盘焦点移到被滚动隐藏的目的地时自动滚入视野，鼠标点击不触发滚动。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；F6 依次切换目的地列表、主内容区和侧栏底部的状态块，Shift+F6 反向。
 - **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
 - **任务反馈**：queued/running/cancel_requested/terminal 状态可见。页内进度文本与可恢复错误优先，toast 不作为唯一结果渠道。取消请求不得立即写“已取消”。
 - **确认**：只用于不可逆/敏感操作的业务确认，列明对象和后果；普通导航与展开不用弹窗。确认区域挂载后将初始焦点转入真实决策按钮，即使此前焦点在侧栏；取消或离页后的延迟回调不得重新抢焦点。Tab/Shift+Tab 留在决定子树，Esc 返回安全状态，焦点回到触发者。测试须覆盖从外部焦点真实打开的路径，不能手动把焦点塞进确认框后声称初始转移通过。
@@ -775,6 +780,8 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA
+
+2026-12-23，执行环境移到侧栏底部，删除状态栏（[工单 #418](https://github.com/bahayonghang/ccr/issues/418) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试覆盖：用量数据提示的出现条件、与页头文案一致、重读时机，以及提示不变时侧栏不重绘；切到 SSH 再返回；F6 / Shift+F6 从六个起点的双向循环；960×640 与 1280×800、界面字号 14 与 20 下状态块、设置和目的地互不遮挡，菜单不超出窗口；六个材质样本上的文字与圆点对比度。1280×800 默认字号下显示提示时，全部目的地仍无需滚动。**未验证**：原生窗口截图；系统读屏器对连接状态变化的实际播报。
 
 2026-12-23，切换范围不清空页面，焦点环与胶囊命名（[工单 #419](https://github.com/bahayonghang/ccr/issues/419) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试覆盖：更新中、失败和成功后的内容、范围胶囊与四处滚动位置；连续切换与迟到响应；本机与 SSH 双向切换；精确数值行的焦点去向；真实外壳中首次打开、Tab、方向键、F6、鼠标点击和窗口重新激活时已绘制的焦点环。**未验证**：原生窗口截图；系统读屏器对 live region 的实际播报；Alt+Tab 切回窗口的真实输入顺序。
 

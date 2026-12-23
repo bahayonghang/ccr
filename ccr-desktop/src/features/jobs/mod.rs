@@ -170,7 +170,7 @@ impl JobsView {
     }
     /// Handles F6 / Shift+F6 inside wide split layout (list <-> work column).
     /// Returns true when focus moved within the page; false lets the shell move
-    /// to navigation or the status bar.
+    /// to navigation or the environment block at the sidebar bottom.
     pub fn focus_region(
         &self,
         backward: bool,
