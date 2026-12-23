@@ -272,6 +272,16 @@ impl MaterialPlan {
         self.uses_transparent_root()
     }
 
+    /// Whether the ground under translucent layers has a luminance fixed by the
+    /// system (Mica) or by the app (opaque), so ink can be chosen for it.
+    ///
+    /// `Blurred` gives no such guarantee. Windows Acrylic is requested with a
+    /// 1/255 tint, and the macOS engine strips the tint layer from its
+    /// `NSVisualEffectView`; both show whatever is behind the window.
+    pub const fn has_fixed_luminance(self) -> bool {
+        !matches!(self, Self::Acrylic | Self::Vibrancy)
+    }
+
     /// Whether the active plan is a Mica family backdrop (`Mica` or `MicaAlt`).
     pub const fn is_mica(self) -> bool {
         matches!(self, Self::Mica | Self::MicaAlt)

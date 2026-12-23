@@ -6,6 +6,7 @@ use super::{
     model::OverviewReadModel,
     panel,
     plot::plot,
+    reading_area,
 };
 use crate::{
     locales::{Language, text},
@@ -214,15 +215,24 @@ impl OverviewView {
         } else {
             root = root.child(
                 // 图表的尺寸只在这里给出；柱子、刻度和日期都按它计算。
-                div()
-                    .id("overview-chart-bars")
-                    .test_support()
-                    .min_w_0()
-                    .h(px(theme::OVERVIEW_CHART_HEIGHT))
-                    .child(plot(&chart.plot, &self.chart_tooltip)),
+                reading_area("overview-chart-plot", cx).child(
+                    div()
+                        .id("overview-chart-bars")
+                        .test_support()
+                        .min_w_0()
+                        .h(px(theme::OVERVIEW_CHART_HEIGHT))
+                        .child(plot(&chart.plot, &self.chart_tooltip)),
+                ),
             );
         }
-        root.when(self.show_exact, |el| el.child(self.exact_table(chart, cx)))
+        root.when(self.show_exact, |el| {
+            el.child(
+                // 不向上外扩，与上方的绘图区实色面留出间隙。
+                reading_area("overview-exact-surface", cx)
+                    .mt(px(0.))
+                    .child(self.exact_table(chart, cx)),
+            )
+        })
     }
 
     fn exact_table(&self, chart: &DailyChartModel, cx: &mut Context<Self>) -> impl IntoElement {

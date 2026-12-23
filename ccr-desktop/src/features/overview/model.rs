@@ -422,6 +422,7 @@ impl PlatformReadingModel {
 /// One listed source. `daily` keeps raw values: bar heights depend on the painted size.
 pub(super) struct PlatformRowModel {
     pub(super) id: SharedString,
+    pub(super) name_id: SharedString,
     pub(super) trend_id: SharedString,
     pub(super) source: SharedString,
     pub(super) title: SharedString,
@@ -525,6 +526,7 @@ fn build_platform_row(
     let title = platform_title(&platform.id);
     PlatformRowModel {
         id: format!("overview-platform-{}", platform.id).into(),
+        name_id: format!("overview-platform-{}-name", platform.id).into(),
         trend_id: format!("overview-platform-{}-trend", platform.id).into(),
         source: platform.id.clone().into(),
         daily: Arc::from(platform.requests_by_day.as_slice()),

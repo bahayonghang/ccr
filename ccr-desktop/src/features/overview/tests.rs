@@ -692,6 +692,151 @@ fn main_column_fills_the_width_and_panels_keep_no_dead_zone(cx: &mut TestAppCont
     stage.owner.shutdown();
 }
 
+/// 面板 id → 面板内实色区 id。
+const CARD_PANELS: [(&str, &[&str]); 6] = [
+    ("overview-kpis", &[]),
+    ("overview-platforms", &["overview-platforms-surface"]),
+    (
+        "overview-usage",
+        &["overview-chart-plot", "overview-exact-surface"],
+    ),
+    ("overview-activity", &["overview-heat-plot"]),
+    ("overview-distribution", &["overview-dist-plot"]),
+    ("overview-leaders", &["overview-leaders-surface"]),
+];
+
+/// 与 `bounds` 完全重合的色块圆角（逻辑像素）。
+fn painted_radius(window: &Window, bounds: gpui_kit::Bounds<Pixels>) -> Option<f32> {
+    let scale = window.scale_factor();
+    let bounds = bounds.scale(scale);
+    window
+        .painted_quads()
+        .into_iter()
+        .filter(|quad| quad.bounds == bounds)
+        .map(|quad| quad.corner_radii.top_left.as_f32() / scale)
+        .reduce(f32::max)
+}
+
+/// #409：概览面板是设置页的同一种卡片，且卡片是最后一层半透明面；绘图区、表格和列表是实色。
+#[gpui_kit::test]
+fn panels_are_translucent_cards_with_opaque_reading_areas(cx: &mut TestAppContext) {
+    use crate::shell::material_tests::{contrast, fills_at, install, over};
+    // 平台对比同时出现平台行、合计行和“没有记录”一行。
+    let listed = ["claude", "codex", "kimi_code", "pi", "zcode", "mystery"];
+    let report = || WorkbenchReport {
+        platforms: listed
+            .into_iter()
+            .chain(["surplus"])
+            .zip((1..=7).rev())
+            .map(|(id, requests)| WorkbenchPlatform {
+                id: id.into(),
+                requests,
+                tokens: requests,
+                requests_by_day: vec![0, 0, 0, 0, 0, 0, requests],
+            })
+            .collect(),
+        ..report_fixture(Some(activity_fixture()))
+    };
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 2400.);
+    cx.update_window(handle, |_, window, cx| {
+        for (preference, high_contrast) in [
+            (theme::Preference::Light, false),
+            (theme::Preference::Dark, false),
+            (theme::Preference::Light, true),
+            (theme::Preference::Dark, true),
+            (theme::Preference::Black, false),
+        ] {
+            let plan = install(preference, high_contrast, window, cx);
+            let solid = high_contrast || preference == theme::Preference::Black;
+            assert_eq!(plan.uses_translucent_tokens(), !solid, "{preference:?}");
+            show(&view, report(), window, cx);
+            view.update(cx, |this, cx| {
+                this.show_exact = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let layers = theme::layers(cx);
+            let (card, reading) = (layers.card_bg.color(), layers.sheet_solid.color());
+            for (id, areas) in CARD_PANELS {
+                let label = format!("{preference:?} high_contrast={high_contrast} {id}");
+                let panel = window.find(id).bounds();
+                assert_eq!(painted_radius(window, panel), Some(8.), "{label}: radius");
+                // 左侧内边距里的空白点：最上面一层就是卡片，卡片之上没有别的面。
+                let fills = fills_at(window, point(panel.left() + px(4.), panel.center().y));
+                assert_eq!(fills.last(), Some(&card), "{label}: card fill {fills:?}");
+                assert_eq!(
+                    fills.iter().filter(|fill| fill.a < 1.).count(),
+                    usize::from(!solid),
+                    "{label}: the card is the only translucent layer it adds {fills:?}"
+                );
+                for area in areas {
+                    let label = format!("{label} {area}");
+                    let bounds = window.find(*area).bounds();
+                    assert!(
+                        bounds.left() >= panel.left() + px(8.)
+                            && bounds.right() <= panel.right() - px(8.)
+                            && bounds.top() >= panel.top() + px(8.)
+                            && bounds.bottom() <= panel.bottom() - px(8.),
+                        "{label}: {bounds:?} stays inside the card corners"
+                    );
+                    assert_eq!(painted_radius(window, bounds), Some(4.), "{label}: radius");
+                    let fills = fills_at(window, point(bounds.left() + px(2.), bounds.center().y));
+                    assert_eq!(fills.last(), Some(&reading), "{label}: {fills:?}");
+                    assert_eq!(reading.a, 1., "{label}: opaque");
+                }
+            }
+            // 实色区里的柱子、热力格与行都避开 4px 圆角。
+            for (inner, area) in [
+                ("overview-chart-bars", "overview-chart-plot"),
+                ("overview-exact-table", "overview-exact-surface"),
+                ("overview-heatmap", "overview-heat-plot"),
+                ("overview-dist-bars", "overview-dist-plot"),
+                ("overview-leaders-list", "overview-leaders-surface"),
+                ("overview-platform-claude", "overview-platforms-surface"),
+                ("overview-platforms-rest", "overview-platforms-surface"),
+                ("overview-platforms-none", "overview-platforms-surface"),
+            ] {
+                let (inner_bounds, area_bounds) =
+                    (window.find(inner).bounds(), window.find(area).bounds());
+                assert!(
+                    inner_bounds.left() - area_bounds.left() >= px(4.)
+                        && area_bounds.right() - inner_bounds.right() >= px(4.)
+                        && inner_bounds.top() - area_bounds.top() >= px(4.)
+                        && area_bounds.bottom() - inner_bounds.bottom() >= px(4.),
+                    "{inner} {inner_bounds:?} in {area_bounds:?}"
+                );
+            }
+            // 平台对比：文字、趋势柱和焦点环在实色区及行悬停底上都达标。
+            let idle = over([0.; 3], reading);
+            let ink = |color| over([0.; 3], color);
+            let colors = cx.theme();
+            for (state, base) in [("idle", idle), ("hover", over(idle, colors.muted))] {
+                let label = format!("{preference:?} high_contrast={high_contrast} {state}");
+                for (name, text) in [
+                    ("row", colors.foreground),
+                    ("rest", colors.secondary_foreground),
+                    ("titles and no records", colors.muted_foreground),
+                ] {
+                    let ratio = contrast(ink(text), base);
+                    assert!(ratio >= 4.5, "{label} {name}: {ratio:.2}");
+                }
+                assert!(contrast(ink(colors.ring), base) >= 3., "{label} focus ring");
+                for id in listed
+                    .into_iter()
+                    .chain(["grok", "antigravity", "opencode"])
+                {
+                    let ratio = contrast(ink(theme::chart_series(id, colors.mode)), base);
+                    assert!(ratio >= 3., "{label} {id} trend: {ratio:.2}");
+                }
+            }
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("card material: {e}"));
+    stage.owner.shutdown();
+}
+
 #[gpui_kit::test]
 fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
@@ -1986,7 +2131,7 @@ fn switching_theme_updates_colors_without_rebuilding_read_model(cx: &mut TestApp
         let assert_painted_mode =
             |window: &Window, active: ThemeMode, stale: ThemeMode, cx: &App| {
                 let quads = window.painted_quads();
-                let panel_bg = gpui_kit::Background::from(cx.theme().background);
+                let panel_bg = gpui_kit::Background::from(theme::layers(cx).card_bg.color());
                 let kpi_bounds = window
                     .find("overview-kpis")
                     .bounds()

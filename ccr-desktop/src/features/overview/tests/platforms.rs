@@ -421,3 +421,71 @@ fn only_workbench_platforms_take_pointer_and_keyboard_input(cx: &mut TestAppCont
     .unwrap_or_else(|e| panic!("platform links: {e}"));
     stage.owner.shutdown();
 }
+
+/// 名称会按单元格裁剪，行高必须放得下字体的上伸与下伸，否则 g、p 的下半截会被切掉。
+#[gpui_kit::test]
+fn platform_names_keep_their_descenders(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        show(
+            &view,
+            last_day(&[
+                ("antigravity", 90),
+                ("opencode", 80),
+                ("claude", 70),
+                ("codex", 60),
+                ("grok", 50),
+                ("kimi_code", 40),
+                ("pi", 30),
+            ]),
+            window,
+            cx,
+        );
+        // 列表继承窗口字号，字号与字体都取自窗口。
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let system = window.text_system();
+        let font = system.resolve_font(&style.font());
+        let glyphs = system.ascent(font, size) + system.descent(font, size).abs();
+        assert!(
+            glyphs > size,
+            "the font needs more than its size: {glyphs:?}"
+        );
+        // 按钮行、只读行与合计行。
+        for (row, name) in [
+            (
+                "overview-platform-antigravity",
+                "overview-platform-antigravity-name",
+            ),
+            (
+                "overview-platform-opencode",
+                "overview-platform-opencode-name",
+            ),
+            (
+                "overview-platform-kimi_code",
+                "overview-platform-kimi_code-name",
+            ),
+            ("overview-platforms-rest", "overview-platforms-rest-name"),
+        ] {
+            let (row, bounds) = (window.find(row).bounds(), window.find(name).bounds());
+            assert!(
+                bounds.size.height >= glyphs,
+                "{name}: {:?} clips glyphs of {glyphs:?}",
+                bounds.size.height
+            );
+            assert!(
+                bounds.top() >= row.top() && bounds.bottom() <= row.bottom(),
+                "{name} stays inside its row"
+            );
+            // 46px 行高含 1px 分隔线。
+            assert!(approx_eq(
+                f32::from(row.size.height),
+                theme::PLATFORM_ROW_HEIGHT - 1.
+            ));
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("platform names: {e}"));
+    stage.owner.shutdown();
+}
