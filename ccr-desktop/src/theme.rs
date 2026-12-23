@@ -58,8 +58,8 @@ pub const OVERVIEW_CHART_HEIGHT: f32 = 216.;
 pub const CHART_BAR_RADIUS: f32 = 2.;
 /// 图表系列相对平台身份色的饱和度系数；身份色相不变，只降低饱和度。
 pub const CHART_SERIES_SATURATION: f32 = 0.72;
-pub const SPARK_CELL_MIN_WIDTH: f32 = 158.;
-pub const SPARK_HEIGHT: f32 = 34.;
+/// 平台对比的行高，含 1px 分隔线。
+pub const PLATFORM_ROW_HEIGHT: f32 = 46.;
 /// 非交互状态标签高度；4px 角矩形，与 pill 形状的筛选 chip 区分可点与不可点。
 pub const TAG_HEIGHT: f32 = 22.;
 pub const FILTER_CHIP_HEIGHT: f32 = 28.;
@@ -505,18 +505,6 @@ pub fn layers(cx: &App) -> Layers {
     Layers::for_scheme(color_scheme(cx), installed_plan(cx))
 }
 
-/// Neutral non-peak sparkline bars retain graphic contrast (≥3:1) on the
-/// reading surface while staying visually lighter than platform peaks in Light
-/// mode (notably Antigravity #617081).
-pub fn sparkline_neutral(mode: ThemeMode) -> Hsla {
-    let color = if mode.is_dark() {
-        palette(mode).muted
-    } else {
-        0x8e8e8e
-    };
-    rgb(color).into()
-}
-
 /// Opaque inks and the derived opaque reading roles of one theme mode.
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -776,7 +764,7 @@ pub fn platform_color(id: &str, mode: ThemeMode) -> Hsla {
         "grok" => (0x726985, 0xb9abd7),
         "antigravity" | "gemini" => (0x617081, 0xa9c1dc),
         "opencode" => (0x735f52, 0xc9b6a8),
-        // 会话家族 id 是 kimi，用量来源 id 是 kimi_code（概览平台带与图表系列）。
+        // 会话家族 id 是 kimi，用量来源 id 是 kimi_code（平台对比与图表系列）。
         "kimi" | "kimi_code" => (0xa3467f, 0xd775ae),
         "pi" => (0x7b56b0, 0xac88e7),
         _ => return rgb(palette(mode).muted).into(),
@@ -1579,27 +1567,6 @@ mod tests {
         assert_eq!(
             tabular_figures().tag_value_list(),
             &[("tnum".to_string(), 1)]
-        );
-    }
-
-    #[test]
-    fn neutral_sparkline_bars_keep_graphic_contrast_on_reading_surface() {
-        let to_rgb = |color: Hsla| {
-            let rgba = gpui_kit::Rgba::from(color);
-            [rgba.r, rgba.g, rgba.b].map(|c| f64::from(c) * 255.)
-        };
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            let ink = to_rgb(sparkline_neutral(mode));
-            assert!(contrast(ink, channels(palette(mode).surface)) >= 3.);
-        }
-        // 浅色非峰值柱须明显浅于 Antigravity 峰值身份色，避免峰/非峰柱视觉混淆。
-        let light_neutral = to_rgb(sparkline_neutral(ThemeMode::Light));
-        let light_antigravity = to_rgb(platform_color("antigravity", ThemeMode::Light));
-        assert!(luminance(light_neutral) > luminance(light_antigravity));
-        assert!(
-            contrast(light_neutral, light_antigravity) >= 1.5,
-            "light sparkline_neutral too close to Antigravity peak: {:.3}:1",
-            contrast(light_neutral, light_antigravity)
         );
     }
 

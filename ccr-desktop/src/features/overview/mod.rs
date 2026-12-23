@@ -37,6 +37,8 @@ pub enum OverviewLink {
     /// 用量页，并打开现有的同步确认面板；不启动导入。
     SyncUsage,
     Install,
+    /// The workbench of one platform.
+    Platform(Platform),
 }
 
 struct CachedReadModel {
@@ -81,7 +83,6 @@ pub struct OverviewView {
     pending: Option<OverviewLink>,
     show_exact: bool,
     scroll: ScrollHandle,
-    platform_scroll: ScrollHandle,
     exact_scroll: chart::ExactScrollHandle,
     exact_x_scroll: ScrollHandle,
     exact_rows: Vec<(FocusHandle, Subscription)>,
@@ -123,7 +124,6 @@ impl OverviewView {
             pending: None,
             show_exact: false,
             scroll: ScrollHandle::new(),
-            platform_scroll: ScrollHandle::new(),
             exact_scroll: chart::ExactScrollHandle::new(),
             exact_x_scroll: ScrollHandle::new(),
             exact_rows: Vec::new(),
@@ -392,7 +392,6 @@ impl OverviewView {
         self.clear_hover_tooltips();
         self.exact_scroll.set_offset(Default::default());
         self.exact_x_scroll.set_offset(Default::default());
-        self.platform_scroll.set_offset(Default::default());
         self.heat_scroll
             .set_offset(point(px(-activity::HEAT_MAX_SCROLL), px(0.)));
     }
@@ -510,7 +509,7 @@ impl Render for OverviewView {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            // 仅响应纵轴滚轮，避免横向滚动平台带或热力图时事件冒泡带动整页纵滚。
+            // 仅响应纵轴滚轮，避免横向滚动热力图时事件冒泡带动整页纵滚。
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .p(px(geometry.padding))
@@ -574,9 +573,7 @@ impl Render for OverviewView {
         }
         if let Some(model) = model_ref {
             root = root.child(kpis::render_kpis(&model.kpis, geometry.stacked, cx));
-            if let Some(band) = model.platforms.as_ref() {
-                root = root.child(platforms::render_platforms(band, &self.platform_scroll, cx));
-            }
+            root = root.child(self.platform_list(&model.platforms, cx));
         }
         root = root.child(self.main_column(model_ref, geometry, cx));
         if crate::frame_diagnostics::skip_insights() {
