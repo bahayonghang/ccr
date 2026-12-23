@@ -9,13 +9,27 @@ pub enum Language {
 }
 impl Global for Language {}
 
+impl Language {
+    /// The installed language. A missing global stays English.
+    pub fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    pub fn pick(self, en: &'static str, zh: &'static str) -> &'static str {
+        match self {
+            Self::English => en,
+            Self::Chinese => zh,
+        }
+    }
+}
+
 pub fn text(cx: &App, en: &'static str, zh: &'static str) -> &'static str {
-    if is_chinese(cx) { zh } else { en }
+    Language::current(cx).pick(en, zh)
 }
 
 /// Chinese only when that language was installed. A missing global stays English.
 pub fn is_chinese(cx: &App) -> bool {
-    cx.try_global::<Language>().copied() == Some(Language::Chinese)
+    Language::current(cx) == Language::Chinese
 }
 
 /// Show one language from an existing `English / 中文` service line.

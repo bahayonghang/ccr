@@ -27,20 +27,21 @@ pub struct UsageSnapshot {
     pub heatmap: Option<Vec<HeatmapPoint>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UsageComparison {
     pub includes_today: bool,
     pub previous: PreviousPeriod,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PreviousPeriod {
     AllHistory,
     IncompleteBounds,
     Bounded {
         since: NaiveDate,
         until: NaiveDate,
-        summary: Result<Option<UsagePeriodSummary>, UsageError>,
+        /// `Ok(None)` is a range without records; the error keeps only its description.
+        summary: Result<Option<UsagePeriodSummary>, String>,
     },
 }
 
@@ -102,7 +103,24 @@ fn previous_period(dashboard: &Dashboard, filter: &QueryFilter) -> PreviousPerio
     PreviousPeriod::Bounded {
         since,
         until,
-        summary: dashboard.usage_period_summary(&previous_filter),
+        summary: dashboard
+            .usage_period_summary(&previous_filter)
+            .map_err(|error| error.to_string()),
+    }
+}
+
+/// Read the adjacent, equally long period before `filter`. The Usage page and the
+/// native Overview share this rule, so one range gives one comparison.
+pub fn read_comparison(
+    dashboard: &Dashboard,
+    filter: &QueryFilter,
+    as_of: DateTime<Utc>,
+) -> UsageComparison {
+    let today = dashboard.report_date(filter.timezone, as_of);
+    UsageComparison {
+        includes_today: filter.since.is_none_or(|start| start <= today)
+            && filter.until.is_none_or(|end| today <= end),
+        previous: previous_period(dashboard, filter),
     }
 }
 
@@ -193,14 +211,9 @@ fn read_snapshot(
             None => dashboard.heatmap(filter, days.clamp(1, 366)),
         })
         .transpose()?;
-    let comparison = as_of.filter(|_| usage_page).map(|as_of| {
-        let today = dashboard.report_date(filter.timezone, as_of);
-        UsageComparison {
-            includes_today: filter.since.is_none_or(|start| start <= today)
-                && filter.until.is_none_or(|end| today <= end),
-            previous: previous_period(dashboard, filter),
-        }
-    });
+    let comparison = as_of
+        .filter(|_| usage_page)
+        .map(|as_of| read_comparison(dashboard, filter, as_of));
     Ok(UsageSnapshot {
         overview,
         recorded_cost,
