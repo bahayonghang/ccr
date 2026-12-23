@@ -2,7 +2,7 @@
 use super::{
     Node, OverviewLink, OverviewView, heading,
     model::{PlatformListModel, PlatformReadingModel, PlatformRestModel, PlatformRowModel},
-    panel,
+    panel, reading_area,
 };
 use crate::{locales::text, theme};
 use gpui_kit::base::TestSupportExt;
@@ -27,7 +27,10 @@ impl OverviewView {
     /// and trends are drawn from the row's painted size.
     pub(super) fn platform_list(&self, list: &PlatformListModel, cx: &mut Context<Self>) -> Node {
         let title = text(cx, "Platform comparison", "平台对比");
-        let mut body = div().flex().flex_col();
+        // 列标题、各行与“没有记录”同在一块实色区；行内缩于实色区，悬停底和焦点环不碰圆角。
+        let mut body = reading_area("overview-platforms-surface", cx)
+            .flex()
+            .flex_col();
         if !list.rows.is_empty() {
             body = body.child(column_titles(cx));
         }

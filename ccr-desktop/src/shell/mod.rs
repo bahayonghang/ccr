@@ -10,6 +10,8 @@ pub(crate) mod flat_tooltip;
 mod flyout;
 mod font_picker;
 pub(crate) mod lifecycle;
+#[cfg(test)]
+pub(crate) mod material_tests;
 pub(super) mod nav_indicator;
 mod navigation_guard;
 pub(crate) mod notifications;
@@ -1253,7 +1255,7 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // 内容区 sheet 与侧栏共用雾面层，顶边与起始边各 1px sheet-edge 细线；顶角齐平，不画阴影。
+            // 只有内容区铺 sheet；顶边与起始边各 1px sheet-edge 细线，顶角齐平，不画阴影。
             .bg(sheet_bg)
             .border_t(px(theme::SHEET_EDGE))
             .border_l(px(theme::SHEET_EDGE))

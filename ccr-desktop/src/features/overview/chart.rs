@@ -3,7 +3,7 @@ use super::{
     Node, OverviewView, heading,
     hover_tooltip::HoverTooltipController,
     model::{ChartDayModel, DailyChartModel, ExactRowModel, OverviewReadModel},
-    panel,
+    panel, reading_area,
 };
 use crate::{locales::text, shell::semantics, theme};
 use gpui_kit::base::TestSupportExt;
@@ -219,11 +219,23 @@ impl OverviewView {
                     .child(empty),
             );
         } else {
-            root = root
-                .child(bars(chart, &self.chart_tooltip, cx))
-                .child(ticks(chart, cx));
+            root = root.child(
+                reading_area("overview-chart-plot", cx)
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(bars(chart, &self.chart_tooltip, cx))
+                    .child(ticks(chart, cx)),
+            );
         }
-        root = root.when(self.show_exact, |el| el.child(self.exact_table(chart, cx)));
+        root = root.when(self.show_exact, |el| {
+            el.child(
+                // 不向上外扩，与上方的绘图区实色面留出间隙。
+                reading_area("overview-exact-surface", cx)
+                    .mt(px(0.))
+                    .child(self.exact_table(chart, cx)),
+            )
+        });
         if let Some(note) = chart.other_requests_note.as_ref() {
             root = root.child(
                 div()
