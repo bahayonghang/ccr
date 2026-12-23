@@ -48,7 +48,7 @@ impl Stage {
         )
         .with_insights_paths(InsightsPaths {
             usage_root: root.path().join("llmusage"),
-            archive_db: root.path().join("missing-archive"),
+            archive_db: root.path().join("archive.db"),
             provider_home: root.path().join("home"),
         });
         Self {
@@ -210,13 +210,37 @@ async fn notice_repeats_the_header_state_without_date_or_sync_action(cx: &mut Te
 
 #[gpui_kit::test]
 async fn notice_stays_hidden_when_nothing_needs_a_sync(cx: &mut TestAppContext) {
-    // 没有用量库、数据正常、正在同步、同步记录读不出；会话归档在每种情况下都不存在。
-    for case in ["missing", "fresh", "syncing", "unreadable"] {
+    // 没有用量库、数据正常、正在同步、同步记录读不出、只有会话归档过期。
+    // 除最后一种外，会话归档都不存在。
+    for case in ["missing", "fresh", "syncing", "unreadable", "old archive"] {
         let stage = Stage::new();
+        if case == "old archive" {
+            // 一条 60 天前索引过的会话。
+            let conn = rusqlite::Connection::open(stage.root.path().join("archive.db")).unwrap();
+            conn.execute_batch(include_str!(
+                "../../../crates/ccr-app/src/sessions/fixtures/legacy_archive.sql"
+            ))
+            .unwrap();
+            let at = hours_ago(60 * 24);
+            conn.execute(
+                "INSERT INTO usage_session_archive
+                     (archive_id, session_id, platform, cwd, file_path, created_at, updated_at, archived_at)
+                 VALUES ('old', 'old', 'codex', '/synthetic', '/synthetic/old.jsonl', ?1, ?1, ?1)",
+                [&at],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO usage_session_source_state
+                     (platform, source_path, source_kind, source_stat_hash, last_success_at)
+                 VALUES ('codex', '/synthetic/old.jsonl', 'file', 'old', ?1)",
+                [&at],
+            )
+            .unwrap();
+        }
         if case != "missing" {
             let conn = stage.database();
             match case {
-                "fresh" => finished(&conn, "success", 0),
+                "fresh" | "old archive" => finished(&conn, "success", 0),
                 "syncing" => {
                     finished(&conn, "success", 48);
                     seed_run(&conn, "sync", "running", &hours_ago(1), None);
@@ -238,6 +262,7 @@ async fn notice_stays_hidden_when_nothing_needs_a_sync(cx: &mut TestAppContext) 
             let stated = match case {
                 "missing" => window.try_find("overview-open-install").is_some(),
                 "fresh" => header(window).is_some_and(|line| line.starts_with("Last successful")),
+                "old archive" => window.try_find("overview-open-sessions").is_some(),
                 "syncing" => header(window).is_some_and(|line| line.starts_with("Syncing usage")),
                 _ => header(window).as_deref() == Some("Cannot read sync records"),
             };
