@@ -631,7 +631,7 @@ pub(super) enum HeatCellModel {
     Active { level: u8, detail: SharedString },
 }
 
-/// Preformatted summary reading item next to or beneath the heat map.
+/// Preformatted summary reading item beneath the heat map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HeatReadingModel {
     pub(super) id: &'static str,
