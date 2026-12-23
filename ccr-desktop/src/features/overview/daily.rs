@@ -136,6 +136,7 @@ pub(super) struct DailyChartModel {
 }
 
 /// 请求最多的四个有平台色的来源按固定顺序排列，其余来源（包括没有平台色的）合并为“其他”。
+/// 图表只画请求数：只有 Token 的来源画不出柱子，留在平台对比里，不占系列。
 fn select_series(
     platforms: &[WorkbenchPlatform],
     days: usize,

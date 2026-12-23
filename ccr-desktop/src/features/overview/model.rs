@@ -522,7 +522,7 @@ fn build_platforms(report: &WorkbenchReport, language: Language) -> PlatformList
     let mut recorded: Vec<&WorkbenchPlatform> = report
         .platforms
         .iter()
-        .filter(|platform| platform.requests > 0)
+        .filter(|platform| platform.requests > 0 || platform.tokens > 0)
         .collect();
     recorded.sort_by_key(|platform| std::cmp::Reverse(platform.requests));
     let total = recorded.iter().map(|platform| platform.requests).sum();
@@ -621,8 +621,11 @@ fn build_platform_rest(
     }
 }
 
-/// 整数百分比；不足 1% 时写“<1%”，不写成 0。
+/// 整数百分比；有请求但不足 1% 时写“<1%”，只有没有请求的来源才写 0%。
 fn share_text(requests: i64, total: i64) -> String {
+    if requests == 0 {
+        return "0%".into();
+    }
     let percent = requests as f64 / total.max(1) as f64 * 100.;
     if percent < 1. {
         "<1%".into()

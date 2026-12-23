@@ -259,6 +259,53 @@ fn platforms_without_records_share_one_line_and_never_read_zero(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn a_source_with_tokens_but_no_requests_is_still_a_recorded_row(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        // 只有 Token、没有请求数的来源也有记录：照实写 0，不归进“没有记录”。
+        let grok = WorkbenchPlatform {
+            tokens: 700,
+            ..source("grok", &[0; 7])
+        };
+        let mut report = platform_report(&[("claude", [0, 0, 0, 0, 0, 0, 9])]);
+        report.platforms.push(grok.clone());
+        show(&view, report, window, cx);
+        assert_eq!(listed(window), ["claude", "grok"]);
+        assert_eq!(
+            label(window, "overview-platform-grok").as_deref(),
+            Some("Grok · 0 requests · 0% of requests")
+        );
+        assert_eq!(
+            label(window, "overview-platforms-none").as_deref(),
+            Some("No records: Codex, Antigravity, OpenCode")
+        );
+        // 图表画的是请求数：没有请求的来源不占系列，图例与精确数值表同样不列它。
+        window.click("overview-exact-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("overview-chart-legend-grok").is_none());
+        assert_eq!(
+            window.find("overview-exact-11-06").value(),
+            Some("11-06: Claude Code 9; Chart total 9")
+        );
+
+        // 全部来源都没有请求数时，占比没有分母，也写 0%；没有峰值就不写刻度。
+        let mut report = platform_report(&[]);
+        report.platforms.push(grok);
+        show(&view, report, window, cx);
+        assert_eq!(listed(window), ["grok"]);
+        assert_eq!(
+            label(window, "overview-platform-grok").as_deref(),
+            Some("Grok · 0 requests · 0% of requests")
+        );
+        assert!(window.try_find("overview-platforms-scale").is_none());
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("tokens only: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
 fn platform_copy_is_chinese_in_the_chinese_interface(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
     cx.update(|cx| cx.set_global(Language::Chinese));
