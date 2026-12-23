@@ -7,7 +7,7 @@ use super::model::HEAT_WEEKS;
 use crate::theme;
 use gpui_kit::{
     App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
-    Pixels, Size, Style, Window, px, relative,
+    Length, Pixels, Size, Style, Window, px, relative,
 };
 
 /// 内容宽上限；更宽时居中。
@@ -159,9 +159,14 @@ impl Element for HeightSpan {
         _: &mut App,
     ) -> (LayoutId, ()) {
         let HeightRange { min, max } = self.0;
-        let mut style = Style::default();
-        style.flex_grow = 1.;
-        style.size.width = relative(1.).into();
+        let style = Style {
+            flex_grow: 1.,
+            size: Size {
+                width: relative(1.).into(),
+                height: Length::Auto,
+            },
+            ..Style::default()
+        };
         let layout = window.request_measured_layout(style, move |known, available, _, _| Size {
             width: known.width.unwrap_or_default(),
             height: known.height.unwrap_or(match available.height {
