@@ -96,18 +96,21 @@ colors:
   # 平台身份：只用于 8px 圆点、2px 细线与图表系列；omp 等未列来源回落 text-muted。
   platform-claude: "#A15840"
   platform-codex: "#547458"
-  platform-grok: "#726985"
-  platform-antigravity: "#617081"
+  platform-grok: "#785DC7"
+  platform-antigravity: "#1B3B90"
   platform-opencode: "#735F52"
-  platform-kimi: "#A3467F"
-  platform-pi: "#7B56B0"
+  platform-kimi: "#6E0D4E"
+  platform-pi: "#504F03"
   platform-claude-dark: "#E3987B"
   platform-codex-dark: "#89BD91"
-  platform-grok-dark: "#B9ABD7"
-  platform-antigravity-dark: "#A9C1DC"
+  platform-grok-dark: "#DCC6FF"
+  platform-antigravity-dark: "#5691ED"
   platform-opencode-dark: "#C9B6A8"
-  platform-kimi-dark: "#D775AE"
-  platform-pi-dark: "#AC88E7"
+  platform-kimi-dark: "#CB6AB4"
+  platform-pi-dark: "#B4A206"
+  # 图表的“其他”系列与没有平台色的来源：中性灰，不用 text-muted，因为它与 OpenCode 系列几乎同色。
+  chart-other: "#8F8F8F"
+  chart-other-dark: "#7D7D7D"
   # 状态标签、热力图与 tonal tab 填充由 ink/primary 按 alpha 预合成到 sheet-solid，结果不透明：
   # 标签 fill light 10% / dark 18%，装饰 edge light 24% / dark 32%；热力图 1-4 档 25/45/70/100%；
   # 分段胶囊 / 平台 tab / 筛选 chip tonal 填充（hover/pressed/selected）：light 11/12.5/14%（#E6EFF6 / #E3EDF5 / #E0EAF4），dark 8/12/16%（#32373C / #353D44 / #39434D）；
@@ -170,6 +173,12 @@ spacing:
 ## Colors
 
 强调色默认使用 CCR 蓝色（light #1F6CB0 / dark & OLED #82C0FF，独立对比文字色 light #FFFFFF / dark & OLED #0B1524），同时提供 5 组对齐 `design-atlas` `style:native-glass` 的精选强调色板（`terracotta` 陶土暖橙、`emerald` 祖母绿、`violet` 紫罗兰、`rose` 玫瑰绯红、`graphite` 石墨灰蓝），以及可选的“跟随系统强调色”开关（仅用公开 OS API：Windows `UISettings::GetColorValue(AccentDark1 / AccentLight2)` 与 macOS `NSColor.controlAccentColor`，严禁未文档化注册表）。任何系统强调色均须通过全表面 WCAG AA 对比度守卫（`on-accent` 与 `accent-text` 全宿主 `≥ 4.5:1`，焦点环与 `3px` 指示条 `≥ 3.0:1`），任一表面不达标或不可读时自动回退至当前精选预设并在设置与诊断页内联说明原因。明确输出使用紫色（light #6D4BD6 / dark #B9A4F4）。info 状态语调向青蓝偏移（light #0E6D7A / dark #6FD6E6）。窗口、卡片、导航、细线和次要按钮一律是 Fluent 中性灰（OLED 纯黑为 `#000000` 起步的纯黑中性阶），不再使用冷调蓝灰；平台身份为小图标与文字，不给整个页面染色。success/warning/danger 仅表示真实状态，始终配文字或图标。上涨/下降不是成功/失败，不默认使用红绿。
+
+平台色（[工单 #412](https://github.com/bahayonghang/ccr/issues/412)）固定跟随平台，不随排名或筛选变化；侧栏图标、身份圆点、图例和图表都取自 `theme::platform_color`。图表系列在它之上把饱和度乘 0.72（`theme::chart_series`），堆叠顺序固定为 Claude Code、Grok、Codex、Antigravity、OpenCode、Kimi、Pi（`theme::PLATFORM_ORDER`），“其他”排在最后。改动任何一个平台色都要通过 `src/theme/platform_palette_tests.rs`，它检查图表实际使用的颜色，深浅主题分别满足：
+
+- 固定顺序中的相邻平台之间，以及 Grok 与 Antigravity 之间：正常视觉色差 ≥ 15，红色盲与绿色盲模拟下的色差 ≥ 8。色差是 OKLab 欧氏距离 × 100；模拟采用 Machado 2009 模型、强度 1.0，作用于线性 sRGB。
+- 每个系列和“其他”对图表绘图区（浅色、深色、OLED 的 `sheet-solid`）≥ 3:1。
+- 不相邻的平台不保证达到上述色差（例如 Claude Code 与 Codex 为浅色 9.8、深色 10.7），由图例、分段间隔、悬停提示和精确数值表辅助识别。
 
 中性层按 Fluent 角色命名，唯一 owner 是 `src/theme.rs`，再映射进唯一的 Kit Theme：
 
