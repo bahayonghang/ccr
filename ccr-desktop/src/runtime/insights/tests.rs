@@ -703,9 +703,7 @@ async fn workbench_folds_stored_source_aliases_into_one_daily_series(
     );
     assert_eq!(pi.requests, 7);
     assert_eq!(pi.tokens, 70);
-    // 固定四字段没有 Pi，它的每日序列同样完整。
     assert_eq!(pi.requests_by_day, [0, 0, 0, 0, 0, 0, 7]);
-    assert_eq!(report.other_requests, 7);
     owner.shutdown();
 }
 
@@ -777,13 +775,15 @@ fn workbench_reports_a_dense_daily_series_for_every_recorded_source() {
         ]
     );
     assert_eq!((report.requests, report.tokens), (446, 4460));
-    // 图表的四个固定来源读数与各自的每日序列一致，其余计入“未画入”。
-    let last = report.days.last().unwrap();
-    assert_eq!(
-        (last.claude, last.codex, last.antigravity, last.opencode),
-        (0, 300, 0, 0)
+    // 每日序列与日期一一对应，合计等于请求总数。
+    assert!(
+        report
+            .platforms
+            .iter()
+            .all(|source| source.requests_by_day.len() == report.days.len())
     );
-    assert_eq!(report.other_requests, 19);
+    let charted: i64 = series.iter().flat_map(|(.., days)| days.iter()).sum();
+    assert_eq!(charted, report.requests);
     owner.shutdown();
 }
 

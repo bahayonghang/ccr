@@ -3,14 +3,18 @@
 //! 所有字符串格式化、日期解析、四分位计算、连续天数、精确值行折叠与榜单筛选都在
 //! 本模块一次完成；`render()` 只克隆引用计数的 `SharedString` 并在绘制期按当前主题
 //! 模式动态取色，保证滚动零重算且浅/深色主题即时切换。
-use super::{compact_count, grouped, platform_title};
+use super::{
+    compact_count,
+    daily::{self, DailyChartModel},
+    grouped, platform_title,
+};
 use crate::{
     features::{
         usage_copy::{self, ChangeCopy, ChangeOutcome},
         workbench::{self, format_recorded_cost},
     },
     locales::Language,
-    runtime::insights::{SessionScope, WorkbenchDay, WorkbenchPlatform, WorkbenchReport},
+    runtime::insights::{SessionScope, WorkbenchPlatform, WorkbenchReport},
     theme,
 };
 use ccr_app::{runtime::Platform, usage::home::HomeInsightsSnapshot};
@@ -23,7 +27,6 @@ use std::sync::Arc;
 pub(super) const HEAT_WEEKS: usize = 53;
 pub(super) const HEAT_DAYS: usize = 7;
 
-const SERIES: [&str; 4] = ["claude", "codex", "antigravity", "opencode"];
 const LEADER_LIMIT: usize = 8;
 
 #[inline]
@@ -34,17 +37,6 @@ fn is_zh(language: Language) -> bool {
 #[inline]
 fn pick(language: Language, en: &'static str, zh: &'static str) -> &'static str {
     language.pick(en, zh)
-}
-
-/// Static display name for chart series identifiers (all four are known).
-fn series_title(id: &'static str) -> &'static str {
-    match id {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "antigravity" => "Antigravity",
-        "opencode" => "OpenCode",
-        other => other,
-    }
 }
 
 /// Complete localized read model derived from one [`WorkbenchReport`].
@@ -63,7 +55,7 @@ impl OverviewReadModel {
         let header = build_header(report, language, zone);
         let kpis = KpiBandModel::build(report, language);
         let platforms = build_platforms(report, language);
-        let chart = build_daily_chart(report, language);
+        let chart = daily::build(report, language);
         let heat = report
             .activity
             .as_ref()
@@ -577,283 +569,6 @@ fn count_reading(requests: i64) -> String {
         compact_count(requests)
     } else {
         grouped(requests)
-    }
-}
-
-/// Active series entry in the daily chart legend.
-pub(super) struct LegendSeriesModel {
-    pub(super) series_id: &'static str,
-    pub(super) title: &'static str,
-}
-
-/// Single stacked source segment inside a daily request bar.
-pub(super) struct ChartSegmentModel {
-    pub(super) series_id: &'static str,
-    pub(super) height: f32,
-    pub(super) is_top: bool,
-    pub(super) detail: SharedString,
-}
-
-/// Precomputed daily bar column.
-pub(super) struct ChartDayModel {
-    #[cfg(test)]
-    pub(super) label: SharedString,
-    pub(super) detail: SharedString,
-    pub(super) segments: Vec<ChartSegmentModel>,
-}
-
-/// A displayed exact-value row index into `WorkbenchReport::days`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ExactRow {
-    Day(usize),
-    /// 连续全零日（含单日），`first` 更早、`last` 更晚。
-    Quiet {
-        first: usize,
-        last: usize,
-    },
-}
-
-/// Preformatted exact-value row ready for table rendering and accessibility labels.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ExactRowModel {
-    Day {
-        id: SharedString,
-        description: SharedString,
-        /// `[date, claude, codex, antigravity, opencode, total]`
-        cells: [SharedString; 6],
-    },
-    Quiet {
-        id: SharedString,
-        description: SharedString,
-    },
-}
-
-/// Precomputed daily chart bars, ticks, legend, notes, and folded exact-value table rows.
-pub(super) struct DailyChartModel {
-    pub(super) since_label: Option<SharedString>,
-    pub(super) latest_label: Option<SharedString>,
-    pub(super) legend: Vec<LegendSeriesModel>,
-    pub(super) compact_gap: bool,
-    pub(super) days: Arc<[ChartDayModel]>,
-    pub(super) axis_ticks: Vec<SharedString>,
-    pub(super) empty_message: Option<&'static str>,
-    pub(super) other_requests_note: Option<SharedString>,
-    pub(super) days_empty: bool,
-    pub(super) exact_rows: Arc<[ExactRowModel]>,
-}
-
-fn day_values(day: &WorkbenchDay) -> [i64; 4] {
-    [day.claude, day.codex, day.antigravity, day.opencode]
-}
-
-pub(super) fn day_total(day: &WorkbenchDay) -> i64 {
-    day_values(day).iter().sum()
-}
-
-/// First plotted day: one day before the first day with chart data, so a long
-/// window does not open with an empty stretch. No data keeps the full window.
-pub(super) fn trimmed_start(days: &[WorkbenchDay]) -> usize {
-    days.iter()
-        .position(|day| day_total(day) > 0)
-        .map_or(0, |first| first.saturating_sub(1))
-}
-
-/// Label of the last day with records when the window ends in empty days.
-///
-/// 只陈述事实：末尾的空白可能是没有用量，也可能是同步失败后尚未导入，这里不推断原因。
-pub(super) fn latest_record(days: &[WorkbenchDay]) -> Option<&str> {
-    let last = days.iter().rposition(|day| day_total(day) > 0)?;
-    if last + 1 == days.len() {
-        return None;
-    }
-    days.get(last).map(|day| day.label.as_str())
-}
-
-/// Newest-first rows with every run of all-zero days folded into one row.
-pub(super) fn exact_rows(days: &[WorkbenchDay]) -> Vec<ExactRow> {
-    let mut rows = Vec::new();
-    let mut index = days.len();
-    while index > 0 {
-        index -= 1;
-        if day_total(&days[index]) > 0 {
-            rows.push(ExactRow::Day(index));
-            continue;
-        }
-        let last = index;
-        while index > 0 && day_total(&days[index - 1]) == 0 {
-            index -= 1;
-        }
-        rows.push(ExactRow::Quiet { first: index, last });
-    }
-    rows
-}
-
-/// Preformats every exact-value row (active days and folded quiet runs) for one language.
-pub(super) fn build_exact_rows(days: &[WorkbenchDay], language: Language) -> Vec<ExactRowModel> {
-    let zh = is_zh(language);
-    let total_label = pick(language, "Chart total", "图中合计");
-    exact_rows(days)
-        .into_iter()
-        .filter_map(|row| match row {
-            ExactRow::Day(day_index) => {
-                let day = days.get(day_index)?;
-                let values = day_values(day);
-                let total: i64 = values.iter().sum();
-                let c0 = grouped(values[0]);
-                let c1 = grouped(values[1]);
-                let c2 = grouped(values[2]);
-                let c3 = grouped(values[3]);
-                let ct = grouped(total);
-                let description = format!(
-                    "{}: Claude Code {c0}; Codex {c1}; Antigravity {c2}; OpenCode {c3}; {total_label} {ct}",
-                    day.label
-                );
-                Some(ExactRowModel::Day {
-                    id: format!("overview-exact-{}", day.label).into(),
-                    description: description.into(),
-                    cells: [
-                        SharedString::from(day.label.clone()),
-                        c0.into(),
-                        c1.into(),
-                        c2.into(),
-                        c3.into(),
-                        ct.into(),
-                    ],
-                })
-            }
-            ExactRow::Quiet { first, last } => {
-                let first_day = days.get(first)?;
-                let last_day = days.get(last)?;
-                let count = last - first + 1;
-                let description = match (count, zh) {
-                    (1, true) => format!("{} · 无记录", first_day.label),
-                    (1, false) => format!("{} · no records", first_day.label),
-                    (_, true) => format!("{} – {} · {count} 日无记录", first_day.label, last_day.label),
-                    (_, false) => format!(
-                        "{} – {} · no records ({count} days)",
-                        first_day.label, last_day.label
-                    ),
-                };
-                Some(ExactRowModel::Quiet {
-                    id: format!("overview-exact-quiet-{}", first_day.label).into(),
-                    description: description.into(),
-                })
-            }
-        })
-        .collect()
-}
-
-fn build_daily_chart(report: &WorkbenchReport, language: Language) -> DailyChartModel {
-    let zh = is_zh(language);
-    // 自动收紧到首个有数据日的前一天；查询窗口仍写在页头状态行。
-    let start = trimmed_start(&report.days);
-    let visible = &report.days[start..];
-    let max = visible.iter().map(day_total).max().unwrap_or(0).max(1);
-    let since_label = visible.first().filter(|_| start > 0).map(|first| {
-        if zh {
-            format!("自 {} 起", first.label)
-        } else {
-            format!("since {}", first.label)
-        }
-        .into()
-    });
-    let latest_label = latest_record(&report.days).map(|date| {
-        if zh {
-            format!("· 最新记录 {date}")
-        } else {
-            format!("· latest record {date}")
-        }
-        .into()
-    });
-    let legend = SERIES
-        .into_iter()
-        .enumerate()
-        .filter(|(index, _)| report.days.iter().any(|day| day_values(day)[*index] > 0))
-        .map(|(_, id)| LegendSeriesModel {
-            series_id: id,
-            title: series_title(id),
-        })
-        .collect();
-    let count = visible.len();
-    let buckets = if count <= 7 { count } else { 6 };
-    let requests_word = pick(language, "requests", "请求");
-    let mut axis_ticks = Vec::with_capacity(buckets);
-    let days: Vec<ChartDayModel> = visible
-        .iter()
-        .enumerate()
-        .map(|(index, day)| {
-            let values = day_values(day);
-            let total: i64 = values.iter().sum();
-            let marked = (0..buckets).any(|i| (2 * i + 1) * count / (2 * buckets) == index);
-            if marked {
-                axis_ticks.push(SharedString::from(day.label.clone()));
-            }
-            let detail: SharedString =
-                format!("{} · {} {requests_word}", day.label, grouped(total)).into();
-            let mut segments = Vec::new();
-            if total > 0 {
-                let mut top = true;
-                for (id, value) in SERIES.into_iter().zip(values).rev() {
-                    if value > 0 {
-                        let segment_detail = format!(
-                            "{} · {}: {} {requests_word}",
-                            day.label,
-                            series_title(id),
-                            grouped(value)
-                        );
-                        segments.push(ChartSegmentModel {
-                            series_id: id,
-                            height: (value as f32 / max as f32 * theme::OVERVIEW_CHART_HEIGHT)
-                                .max(2.),
-                            is_top: top,
-                            detail: segment_detail.into(),
-                        });
-                        top = false;
-                    }
-                }
-            }
-            ChartDayModel {
-                #[cfg(test)]
-                label: SharedString::from(day.label.clone()),
-                detail,
-                segments,
-            }
-        })
-        .collect();
-    let empty_message = visible.is_empty().then(|| {
-        if report.requests == 0 {
-            pick(language, "No requests in this period.", "此时段没有请求。")
-        } else {
-            pick(
-                language,
-                "No daily breakdown available.",
-                "没有可绘制的逐日明细。",
-            )
-        }
-    });
-    let other_requests_note = (report.other_requests > 0).then(|| {
-        format!(
-            "{} {}",
-            grouped(report.other_requests),
-            pick(
-                language,
-                "requests included in the total have no bar in this chart.",
-                "条请求计入总数，未画入此图。"
-            )
-        )
-        .into()
-    });
-    DailyChartModel {
-        since_label,
-        latest_label,
-        legend,
-        compact_gap: count > 30,
-        days: Arc::from(days),
-        axis_ticks,
-        empty_message,
-        other_requests_note,
-        days_empty: report.days.is_empty(),
-        exact_rows: Arc::from(build_exact_rows(&report.days, language)),
     }
 }
 

@@ -98,18 +98,21 @@ colors:
   # 平台身份：只用于 8px 圆点、2px 细线与图表系列；omp 等未列来源回落 text-muted。
   platform-claude: "#A15840"
   platform-codex: "#547458"
-  platform-grok: "#726985"
-  platform-antigravity: "#617081"
+  platform-grok: "#785DC7"
+  platform-antigravity: "#1B3B90"
   platform-opencode: "#735F52"
-  platform-kimi: "#A3467F"
-  platform-pi: "#7B56B0"
+  platform-kimi: "#6E0D4E"
+  platform-pi: "#504F03"
   platform-claude-dark: "#E3987B"
   platform-codex-dark: "#89BD91"
-  platform-grok-dark: "#B9ABD7"
-  platform-antigravity-dark: "#A9C1DC"
+  platform-grok-dark: "#DCC6FF"
+  platform-antigravity-dark: "#5691ED"
   platform-opencode-dark: "#C9B6A8"
-  platform-kimi-dark: "#D775AE"
-  platform-pi-dark: "#AC88E7"
+  platform-kimi-dark: "#CB6AB4"
+  platform-pi-dark: "#B4A206"
+  # 图表的“其他”系列与没有平台色的来源：中性灰，不用 text-muted，因为它与 OpenCode 系列几乎同色。
+  chart-other: "#888888"
+  chart-other-dark: "#7D7D7D"
   # 状态标签、热力图与 tonal tab 填充由 ink/primary 按 alpha 预合成到 sheet-solid，结果不透明：
   # 标签 fill light 10% / dark 18%，装饰 edge light 24% / dark 32%；热力图 1-4 档 25/45/70/100%；
   # 分段胶囊 / 平台 tab / 筛选 chip tonal 填充（hover/pressed/selected）：light 11/12.5/14%（#E6EFF6 / #E3EDF5 / #E0EAF4），dark 8/12/16%（#32373C / #353D44 / #39434D）；
@@ -174,6 +177,12 @@ spacing:
 ## Colors
 
 强调色默认使用 CCR 蓝色（light #1F6CB0 / dark & OLED #82C0FF，独立对比文字色 light #FFFFFF / dark & OLED #0B1524），同时提供 5 组对齐 `design-atlas` `style:native-glass` 的精选强调色板（`terracotta` 陶土暖橙、`emerald` 祖母绿、`violet` 紫罗兰、`rose` 玫瑰绯红、`graphite` 石墨灰蓝），以及可选的“跟随系统强调色”开关（仅用公开 OS API：Windows `UISettings::GetColorValue(AccentDark1 / AccentLight2)` 与 macOS `NSColor.controlAccentColor`，严禁未文档化注册表）。任何系统强调色均须通过全表面 WCAG AA 对比度守卫（`on-accent` 与 `accent-text` 全宿主 `≥ 4.5:1`，焦点环与 `3px` 指示条 `≥ 3.0:1`），任一表面不达标或不可读时自动回退至当前精选预设并在设置与诊断页内联说明原因。明确输出使用紫色（light #6D4BD6 / dark #B9A4F4）。info 状态语调向青蓝偏移（light #0E6D7A / dark #6FD6E6）。窗口、卡片、导航、细线和次要按钮一律是 Fluent 中性灰（OLED 纯黑为 `#000000` 起步的纯黑中性阶），不再使用冷调蓝灰；平台身份为小图标与文字，不给整个页面染色。success/warning/danger 仅表示真实状态，始终配文字或图标。上涨/下降不是成功/失败，不默认使用红绿。
+
+平台色（[工单 #412](https://github.com/bahayonghang/ccr/issues/412)）固定跟随平台，不随排名或筛选变化；侧栏图标、身份圆点、图例和图表都取自 `theme::platform_color`。图表系列在它之上把饱和度乘 0.72（`theme::chart_series`），堆叠顺序固定为 Claude Code、Grok、Codex、Antigravity、OpenCode、Kimi、Pi（`theme::PLATFORM_ORDER`），“其他”排在最后。改动任何一个平台色都要通过 `src/theme/platform_palette_tests.rs`，它检查图表实际使用的颜色，深浅主题分别满足：
+
+- 固定顺序中的相邻平台之间，以及 Grok 与 Antigravity 之间：正常视觉色差 ≥ 15，红色盲与绿色盲模拟下的色差 ≥ 8。色差是 OKLab 欧氏距离 × 100；模拟采用 Machado 2009 模型、强度 1.0，作用于线性 sRGB。
+- 每个系列和“其他”对图表绘图区（浅色、深色、OLED 的 `sheet-solid`）≥ 3:1；平台对比的趋势柱在行悬停底上也 ≥ 3:1，含高对比度（由概览卡片测试检查）。
+- 不相邻的平台不保证达到上述色差（例如 Claude Code 与 Codex 为浅色 9.8、深色 10.7），由图例、分段间隔、悬停提示和精确数值表辅助识别。
 
 中性层按 Fluent 角色命名，唯一 owner 是 `src/theme.rs`，再映射进唯一的 Kit Theme：
 
@@ -275,6 +284,13 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 
 运行概览的模块规则：
 
+- **逐日请求图**：调用方只给宽高，柱子、刻度、日期和悬停命中都由 `features/overview/plot.rs` 按实际尺寸计算，改变尺寸时一起变化。
+  - **范围**：画出所选范围内的每一天，开头和末尾没有记录的日子也占位，画虚线基线。有记录的天数少于范围天数时，标题旁写“N 天中 M 天有记录 / Records on M of N days”，不推断是没有用量还是尚未导入。
+  - **系列**：所选范围内请求最多的 4 个有平台色的来源单独显示，并列时取堆叠顺序在前的；其余来源合并为中性色的“其他 / Other”。图中合计等于请求总数。选择与顺序只由 `features/overview/daily.rs` 决定，柱子、图例、悬停提示和精确值表的列都读同一组系列。
+  - **刻度**：从 0 开始的整数刻度，间隔取 1、2、5 × 10ⁿ，最多 5 段；上限 ≥ 10,000 时缩写（5K、1.5M）。刻度数字在绘图区左侧，日期在零线下方，两者与柱子互不重叠；没有任何记录时只有 0。
+  - **柱子**：每天一格，柱子在格内居中，宽度不超过 48px，间隔最多 3px。先按刻度定出整柱高度（有记录时至少 1px），再在其中分配各段：每段至少 2px，段间露出 1px 阅读面，抬高小段占用的高度从大段扣除，所以柱子不超过刻度上限。整柱放不下全部分段时，请求最少的段不画，数值仍在精确值表中。仅最上段有 2px 圆角。
+  - **日期**：最多 7 个，居中写在对应柱子下方；宽度不够时减少数量，不重叠。
+  - **悬停**：落在色块上读该来源，落在同一天的其他位置读当天合计；刻度栏和日期行不弹提示。
 - **活动面板**：标题“Activity”，口径“Last 53 weeks · since YYYY-MM-DD”（起点在一年前，保留年份，避免被读成本月）。53 周 × 7 天网格，周一在上，只标周一/周三/周五；晚于报告截止日的格子不画。格子 = clamp(floor((主列宽 − 2 边框 − 32 内边距 − 28 星期标签列 − 52×2 格间距) / 53), 8, 14)，算出小于 8 时取 8 并在面板内横滚，星期标签列固定不动，默认露出最新一周，竖向滚轮仍只滚整页。色阶用 `theme::heat_level`，按非零日的四分位分 1–4 档。全部 53×7 色块合并在单个 `Canvas` 内一次绘制（不生成逐格布局/无障碍节点），鼠标悬停在有记录格上时按坐标 O(1) 命中显示 tooltip（`YYYY-MM-DD · N requests`），空格与未来格不弹 tooltip。摘要写活跃天、当前连续、最长连续、最忙日，与网格同一 53 周口径；热力图宽 + 200 不超过面板内宽时放在网格右侧，否则放在下方。图例 Less ▢▢▢▢▢ More 紧贴网格下方并与网格右缘对齐（堆叠时摘要排在图例之后）。网格容器的无障碍标签就是摘要句。53 周内没有记录时写“No requests in the last 53 weeks”，不铺 0 格；投影读取失败时用虚线空态面板说明原因。
 - **周期对比**：记录费用、请求和 Token 在各自说明位与紧邻的等长上一周期对比，写“较前 N 天 / vs previous N days”加中性墨色的上下箭头和百分比，不用红绿表示好坏；相等写“持平 0% / Unchanged 0%”，舍入为 0 的变化写“<0.1%”。无法比较时只写原因，不写百分比：上一周期无记录、上一周期读取失败、上期基数为零、估算覆盖不完整（仅费用）。周期与算法来自 `ccr_app::usage::read::read_comparison` 和 `PeriodChange`，文案来自 `features/usage_copy.rs`，用量页与概览共用，不另写一套。tooltip 与无障碍标签附上期读数。会话不显示周期对比，只写所选范围。
 - **请求分布**：Hourly（24 柱）/ Weekday（7 柱，周一在前）胶囊，高度 160px，中性柱加 primary 峰值柱，说明写“Peak 14:00 · N requests · All history”。全为 0 时画虚线基线加文字。
@@ -695,7 +711,7 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 - **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
 - **任务反馈**：queued/running/cancel_requested/terminal 状态可见。页内进度文本与可恢复错误优先，toast 不作为唯一结果渠道。取消请求不得立即写“已取消”。
 - **确认**：只用于不可逆/敏感操作的业务确认，列明对象和后果；普通导航与展开不用弹窗。确认区域挂载后将初始焦点转入真实决策按钮，即使此前焦点在侧栏；取消或离页后的延迟回调不得重新抢焦点。Tab/Shift+Tab 留在决定子树，Esc 返回安全状态，焦点回到触发者。测试须覆盖从外部焦点真实打开的路径，不能手动把焦点塞进确认框后声称初始转移通过。
-- **图表**：有明确问题才显示；趋势用线、比较用条形。高度 160 至 240px（Overview 逐日图 216px），图例与 exact-value table 可达；低对比色必须有表格/文字通道。数据更新不播放入场动画。Overview 逐日图、平台对比的趋势图与请求分布柱图均采用单 `Canvas` 批量绘制以消除长窗口下数百布局/监听器开销；逐日图自动收紧到首个有数据日的前一天，标题旁标“since MM-DD / 自 MM-DD 起”，查询窗口仍写在页头状态行；整个窗口都没有记录时保留完整窗口的虚线基线。窗口末尾有无记录的日子时，标题旁再追加“· latest record MM-DD / · 最新记录 MM-DD”，只陈述最后一个有记录的日期，不推断末尾空白是没有用量还是尚未导入。堆叠段仅最上段 2px 圆角，段间 1px 阅读面间隙；系列色是平台身份色相、饱和度 ×0.72（`theme::chart_series`），图例使用同一函数，对阅读面图形对比度 ≥3:1；悬停按坐标 O(1) 命中分别展示单系列段与整日 tooltip，滚轮滚动时自动收起。
+- **图表**：有明确问题才显示；趋势用线、比较用条形。高度 160 至 240px（Overview 逐日图 232px，含刻度与日期行），图例与 exact-value table 可达；低对比色必须有表格/文字通道。数据更新不播放入场动画。Overview 逐日图、平台对比的趋势图与请求分布柱图均采用单 `Canvas` 批量绘制以消除长窗口下数百布局/监听器开销；逐日图的规则见「运行概览的模块规则」。系列色是平台身份色相、饱和度 ×0.72（`theme::chart_series`），图例使用同一函数，对阅读面图形对比度 ≥3:1；悬停按坐标 O(1) 命中分别展示单系列段与整日 tooltip，滚轮滚动时自动收起。
 - **精确值行焦点**：Overview 精确值表默认收起；展开后最新在上，每段连续全零日（含单日）折叠为一行“MM-DD – MM-DD · no records (N days)”/“MM-DD – MM-DD · N 日无记录”，折叠行与日期行同样可聚焦。表格体采用 `uniform_list` 虚拟化（仅挂载 `240px` 视口内的可见行，行高随当前界面字号等比缩放并固定步幅），通过 `OverviewExactRow` 上下文键位（`Tab` / `Shift+Tab`）实现全表跨虚拟视口连续焦点遍历并在首尾行平滑交回 `Root` 默认焦点链。真实行焦点始终显示预留的 2px ring 边框，跟随逻辑 focus，不由最后一次输入模态隐藏。Tab/Shift+Tab 同时 reveal 表格与外层页面中的当前行；UIA focused 或 headless bounds 通过不能替代原生可见边框验收。
 - **状态**：empty 说明原因并给已有下一步；loading 保留布局；error 显示可重试原因；unsupported 与未接入明确区分。演示 fixture 必须带“演示数据”标识，生产无伪造数字。
 - **状态标签（`badge::tag`）**：不可交互的 4px 角矩形，22px 高，12/500，1px edge，单行不换行；颜色只来自 `theme::tone_colors` 的五种语调，不用 Kit 的 Tag/Badge。文字本身传达状态，颜色不单独表意。只在异常或需要强调的状态上出现，不给每个列表项都套标签。
@@ -753,6 +769,8 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA
+
+2026-12-23，逐日请求图与平台色（[工单 #412](https://github.com/bahayonghang/ccr/issues/412) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：7D/30D/90D 下柱宽不超过 48px，柱子、刻度与日期互不重叠；同日相差近千倍的两个来源都可见，且柱子不超过刻度上限；改变图表和平台行尺寸后，柱子、刻度、悬停和趋势一致。色差与对比度由 `src/theme/platform_palette_tests.rs` 检查。**未验证**：原生窗口截图。
 
 2026-12-23，运行概览面板改用设置页卡片，侧栏去掉面层（[工单 #409](https://github.com/bahayonghang/ccr/issues/409) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：侧栏在 Mica 与 Mica Alt 下没有任何底色，在 Acrylic 与 Vibrancy 下恰好一层 `sheet`，在高对比度与 OLED 下只有 `window-bg`；内容区只有一层 `sheet`；概览面板是唯一新增的半透明层，绘图区、表格和列表不透明；六个材质样本上的对比度达标。同日在 Windows 11、125% 缩放下采集了 Mica Alt 与 Acrylic × 深浅主题的原生截图（合成数据，仅存本机），发现 Acrylic 侧栏在背景明暗相反时不可读，随后把 Acrylic 侧栏退回面层。**未验证**：退回面层后的 Acrylic 原生截图；有彩色壁纸时的真实观感，因为当时系统的 Mica / Mica Alt 只给出中性灰（浅 `#F3F3F3` / `#E8E8E8`，深 `#202020` / `#202020`）；macOS Vibrancy 实机。
 

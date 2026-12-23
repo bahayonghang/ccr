@@ -3,12 +3,14 @@
 use ccr_app::runtime::EnvironmentId;
 mod activity;
 mod chart;
+mod daily;
 mod header;
 mod hover_tooltip;
 mod insights;
 mod kpis;
 mod model;
 mod platforms;
+mod plot;
 
 use crate::{
     features::data_status::{UsageStatusAction, UsageStatusCopy},

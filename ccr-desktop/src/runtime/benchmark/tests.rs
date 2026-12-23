@@ -856,7 +856,7 @@ fn captured_default_reports_and_explicit_home_dates_remain_distinct() {
         };
         assert_eq!(report.as_of, "2026-11-06");
         assert_eq!(report.days.len(), 7);
-        assert_eq!(report.days.last().unwrap().label, "11-06");
+        assert_eq!(report.days.last().unwrap(), "11-06");
         let explicit = chrono::DateTime::parse_from_rfc3339("2000-01-01T00:30:00Z")
             .unwrap()
             .with_timezone(&Utc);

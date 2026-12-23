@@ -7,15 +7,7 @@ fn platform_report(sources: &[(&str, [i64; 7])]) -> WorkbenchReport {
     WorkbenchReport {
         platforms: sources
             .iter()
-            .map(|(id, by_day)| {
-                let requests = by_day.iter().sum();
-                WorkbenchPlatform {
-                    id: (*id).into(),
-                    requests,
-                    tokens: requests * 100,
-                    requests_by_day: by_day.to_vec(),
-                }
-            })
+            .map(|(id, by_day)| source(id, by_day))
             .collect(),
         ..report_fixture(None)
     }
