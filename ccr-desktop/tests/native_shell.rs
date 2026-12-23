@@ -4210,7 +4210,7 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
             );
         }
 
-        // Settings 上方的分隔 hairline 与版本行保持不变。
+        // Settings 上方保留分隔 hairline；版本号与品牌名称同一行，不再占用侧栏底部。
         let routes = window.find("shell-nav-routes").bounds();
         let dock = window.find("shell-settings-dock").bounds();
         let settings = window.find("nav-settings").bounds();
@@ -4222,24 +4222,42 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
             routes.bottom() <= dock.top() + px(0.5),
             "{viewport_tag} {mode:?}: routes overlap settings dock: {routes:?} {dock:?}"
         );
+        let brand = window.find("shell-brand-name").bounds();
+        let context = window.find("shell-brand-context");
         assert!(
-            settings.bottom() <= version.top() + px(0.5),
-            "{viewport_tag} {mode:?}: settings overlaps version line: {settings:?} {version:?}"
+            version.left() >= brand.right()
+                && version.right() <= sidebar.right()
+                && version.top() < brand.bottom()
+                && version.bottom() > brand.top(),
+            "{viewport_tag} {mode:?}: version is not beside the brand name: {version:?} {brand:?}"
         );
         assert!(
-            version.bottom() <= sidebar.bottom() + px(0.5),
-            "{viewport_tag} {mode:?}: version line clipped by sidebar: {version:?} {sidebar:?}"
+            version.bottom() <= context.bounds().top() + px(0.5)
+                && context.bounds().bottom() <= routes.top(),
+            "{viewport_tag} {mode:?}: brand block overlaps: {version:?} {context:?} {routes:?}"
+        );
+        assert_eq!(
+            context.label(),
+            Some(match cx.global::<ccr_gpui::locales::Language>() {
+                ccr_gpui::locales::Language::English => "Demo data",
+                ccr_gpui::locales::Language::Chinese => "演示数据",
+            }),
+            "{viewport_tag} {mode:?}: demo data marker lost"
+        );
+        // 设置入口贴住侧栏底部内边距，下方不再有其他内容。
+        let below = f32::from(sidebar.bottom()) - f32::from(settings.bottom());
+        assert!(
+            (below - 12.0).abs() <= 0.5,
+            "{viewport_tag} {mode:?}: settings is not pinned to the bottom: {below:.2}px"
         );
         assert!(
             settings.bottom() <= status.top() || settings.right() <= status.left(),
             "{viewport_tag} {mode:?}: settings overlaps status bar: {settings:?} {status:?}"
         );
-        assert!(
-            window
-                .find("shell-version")
-                .label()
-                .is_some_and(|text| text.starts_with("CCR ")),
-            "{viewport_tag} {mode:?}: version line missing CCR prefix"
+        assert_eq!(
+            window.find("shell-version").label(),
+            Some(concat!("CCR ", env!("CARGO_PKG_VERSION"))),
+            "{viewport_tag} {mode:?}: version lost its accessible name"
         );
         let dock_scaled = dock.scale(scale);
         let border = Theme::global(cx).sidebar_border;

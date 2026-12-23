@@ -202,18 +202,6 @@ impl Render for SidebarView {
                         cx,
                     )),
             );
-            let version = format!("CCR {}", env!("CARGO_PKG_VERSION"));
-            navigation = navigation.child(
-                div()
-                    .id("shell-version")
-                    .test_support()
-                    .aria_label(version.clone())
-                    .flex_shrink_0()
-                    .px(px(theme::CONTROL_GAP))
-                    .text_size(crate::theme::text_size(theme::META_SIZE))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(version),
-            );
         }
         navigation.into_any_element()
     }
@@ -225,6 +213,11 @@ fn brand_header(
     fixture: bool,
     cx: &gpui_kit::App,
 ) -> impl IntoElement {
+    let context = if fixture {
+        text(cx, "Demo data", "演示数据")
+    } else {
+        text(cx, "Workbench", "运行工作台")
+    };
     div()
         .h(px(theme::NAV_BRAND_HEIGHT))
         .mb(px(theme::CONTROL_GAP))
@@ -248,21 +241,43 @@ fn brand_header(
                 .flex_col()
                 .child(
                     div()
-                        .text_size(crate::theme::text_size(16.))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child("CCR"),
+                        .flex()
+                        .items_baseline()
+                        .gap(px(theme::CONTROL_GAP))
+                        .child(
+                            div()
+                                .id("shell-brand-name")
+                                .test_support()
+                                .flex_shrink_0()
+                                .text_size(crate::theme::text_size(16.))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child("CCR"),
+                        )
+                        .child(brand_version(cx)),
                 )
                 .child(
                     div()
+                        .id("shell-brand-context")
+                        .test_support()
+                        .aria_label(context)
                         .text_color(cx.theme().muted_foreground)
                         .text_size(crate::theme::text_size(theme::META_SIZE))
-                        .child(if fixture {
-                            text(cx, "Demo data", "演示数据")
-                        } else {
-                            text(cx, "Workbench", "运行工作台")
-                        }),
+                        .child(context),
                 ),
         )
+}
+
+/// 版本号只显示数字，可访问名称带产品名，读屏时不会只听到一串数字。
+fn brand_version(cx: &gpui_kit::App) -> impl IntoElement {
+    div()
+        .id("shell-version")
+        .test_support()
+        .role(gpui_kit::Role::Label)
+        .aria_label(concat!("CCR ", env!("CARGO_PKG_VERSION")))
+        .flex_shrink_0()
+        .text_size(crate::theme::text_size(theme::META_SIZE))
+        .text_color(cx.theme().muted_foreground)
+        .child(env!("CARGO_PKG_VERSION"))
 }
 
 // 平台图标默认中性，hover / 选中时显示平台身份色；非平台图标选中时为主色。
