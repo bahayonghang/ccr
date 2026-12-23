@@ -832,6 +832,56 @@ fn panels_are_translucent_cards_with_opaque_reading_areas(cx: &mut TestAppContex
     stage.owner.shutdown();
 }
 
+/// Acrylic 与 Vibrancy 的亮度随窗口背后的内容变化，`sheet` 与 `card-bg` 都压不住；面板改用不透明的
+/// `sheet-solid`，指标数字和标题在任何背景上都可读。切回 Mica 后面板恢复为半透明卡片。
+#[gpui_kit::test]
+fn panels_are_opaque_when_the_material_has_no_fixed_luminance(cx: &mut TestAppContext) {
+    use crate::material::{BackdropPreference as Backdrop, PlatformKind::*};
+    use crate::shell::material_tests::{contrast, fills_at, install_backdrop, over};
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 2400.);
+    cx.update_window(handle, |_, window, cx| {
+        for preference in [theme::Preference::Light, theme::Preference::Dark] {
+            for (choice, opaque) in [
+                ((Windows, Backdrop::Mica), false),
+                ((Windows, Backdrop::Acrylic), true),
+                ((Windows, Backdrop::MicaAlt), false),
+                ((MacOs, Backdrop::Vibrancy), true),
+            ] {
+                let plan = install_backdrop(preference, choice, window, cx);
+                show(&view, report_fixture(Some(activity_fixture())), window, cx);
+                window.render_frame(cx);
+                let layers = theme::layers(cx);
+                let expected = if opaque {
+                    layers.sheet_solid.color()
+                } else {
+                    layers.card_bg.color()
+                };
+                for (id, _) in CARD_PANELS {
+                    let label = format!("{preference:?} {plan:?} {id}");
+                    let panel = window.find(id).bounds();
+                    let fills = fills_at(window, point(panel.left() + px(4.), panel.center().y));
+                    assert_eq!(fills.last(), Some(&expected), "{label}: {fills:?}");
+                    if !opaque {
+                        continue;
+                    }
+                    // 窗口后面是纯黑或纯白时，标题、数字和次要文字仍然达标。
+                    for backing in [[0.; 3], [1.; 3]] {
+                        let base = fills.iter().copied().fold(backing, over);
+                        for ink in [cx.theme().foreground, cx.theme().muted_foreground] {
+                            let ratio = contrast(over(base, ink), base);
+                            assert!(ratio >= 4.5, "{label} over {backing:?}: {ratio:.2}");
+                        }
+                    }
+                }
+            }
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("uncontrolled card material: {e}"));
+    stage.owner.shutdown();
+}
+
 #[gpui_kit::test]
 fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);

@@ -127,7 +127,7 @@ pub(crate) fn install(
 }
 
 /// 在指定平台上选用一种材质，返回解析出的材质。
-fn install_backdrop(
+pub(crate) fn install_backdrop(
     preference: theme::Preference,
     (platform, backdrop): (PlatformKind, BackdropPreference),
     window: &mut Window,
