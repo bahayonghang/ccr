@@ -58,8 +58,8 @@ fn activity_unavailable(cx: &App) -> Node {
         text(cx, "Activity unavailable", "活动不可用"),
         text(
             cx,
-            "The usage database could not answer the activity query. Check the llmusage version, then refresh.",
-            "用量库未能返回活动数据，请检查 llmusage 版本后刷新。",
+            "The usage database could not answer the activity query. Check the llmusage version, then reload.",
+            "用量库未能返回活动数据，请检查 llmusage 版本后重新读取。",
         ),
         None,
         cx,

@@ -236,6 +236,11 @@ fn panels_follow_the_three_tiers_without_page_overflow(cx: &mut TestAppContext) 
                 assert_eq!(leaders.left() - distribution.right(), gap, "{label}");
                 assert_eq!(usage.left(), kpis.left(), "{label}");
                 assert_eq!(platforms.right(), kpis.right(), "{label}");
+                // 打开默认窗口，不滚动就能看完指标、图表和平台对比。
+                assert!(
+                    usage.bottom() <= page.bottom(),
+                    "{label}: {usage:?} in {page:?}"
+                );
                 (kpis.left(), kpis.right())
             } else {
                 assert_eq!(kpis.size.width, px(248.), "{label}");
