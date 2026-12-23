@@ -6,9 +6,7 @@ use ccr_app::runtime::{Completion, Platform, RuntimeOwner, TaskEvent};
 use ccr_app::usage::read::PreviousPeriod;
 use ccr_usage::{
     RecordedCost, UsagePeriodSummary,
-    fixtures::{
-        SeedBucket, SeedEvent, create_projection_db, seed_bucket, seed_event, seed_run_log,
-    },
+    fixtures::{SeedBucket, SeedEvent, create_projection_db, seed_bucket, seed_event},
 };
 use std::time::Duration;
 
@@ -364,10 +362,6 @@ async fn workbench_reads_seeded_usage_and_does_not_invent_sessions(
     assert_eq!(activity.totals.requests, 2);
     assert_eq!(activity.daily.len(), 1);
     assert_eq!(activity.last_7_days.requests, 2);
-    // 没有同步记录：不写时刻，按过期处理。
-    assert_eq!(report.last_sync_at, None);
-    assert_eq!(report.freshness.local, None);
-    assert!(report.freshness.stale);
     let codex = report
         .platforms
         .iter()
@@ -622,63 +616,6 @@ async fn failed_usage_projection_yields_no_activity(cx: &mut gpui_kit::TestAppCo
     let paths = requests.paths.clone().unwrap();
     let window = requests.activity_window(&paths, &dashboard, requests.report_clock(), 7);
     assert_eq!(window, (None, false, None, SessionScope::Unavailable));
-    owner.shutdown();
-}
-
-#[test]
-fn sync_freshness_uses_the_report_timezone_and_marks_older_days_stale() {
-    let clock = ReportClock::fixed_utc(
-        DateTime::parse_from_rfc3339("2026-11-06T09:30:00Z")
-            .unwrap()
-            .with_timezone(&Utc),
-    );
-    assert_eq!(
-        SyncFreshness::at(Some("2026-11-06T02:04:00Z"), clock),
-        SyncFreshness {
-            local: Some("11-06 02:04".into()),
-            stale: false,
-        }
-    );
-    assert_eq!(
-        SyncFreshness::at(Some("2026-11-05T23:59:00Z"), clock),
-        SyncFreshness {
-            local: Some("11-05 23:59".into()),
-            stale: true,
-        }
-    );
-    // 带偏移的时间先换算到报告时区再比日期：+08:00 的 07:00 是 UTC 前一天 23:00。
-    let offset = SyncFreshness::at(Some("2026-11-06T07:00:00+08:00"), clock);
-    assert_eq!(offset.local.as_deref(), Some("11-05 23:00"));
-    assert!(offset.stale);
-    // 没有记录与读不出的记录都没有时刻可写，都算过期。
-    for missing in [None, Some("yesterday")] {
-        let freshness = SyncFreshness::at(missing, clock);
-        assert_eq!(freshness.local, None);
-        assert!(freshness.stale);
-    }
-}
-
-#[gpui_kit::test]
-async fn workbench_carries_the_last_sync_time_and_its_freshness(cx: &mut gpui_kit::TestAppContext) {
-    cx.executor().allow_parking();
-    let root = tempfile::tempdir().unwrap();
-    let owner = RuntimeOwner::new().unwrap();
-    let paths = create_projection_db(&root.path().join("llmusage"));
-    let pool = database::create_pool(&paths.db_path, None).unwrap();
-    let conn = pool.get().unwrap();
-    seed_bucket(&conn, &SeedBucket::default());
-    seed_run_log(&conn, "codex", "recent", "2020-01-02T03:04:00Z");
-    drop(conn);
-    drop(pool);
-    let requests = InsightsRequests::new(&services(&owner, root.path()));
-    let report = requests.read_workbench(7).unwrap();
-    assert_eq!(report.last_sync_at.as_deref(), Some("2020-01-02T03:04:00Z"));
-    assert_eq!(
-        report.freshness,
-        SyncFreshness::at(report.last_sync_at.as_deref(), requests.report_clock())
-    );
-    assert!(report.freshness.local.is_some());
-    assert!(report.freshness.stale);
     owner.shutdown();
 }
 

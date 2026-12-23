@@ -127,8 +127,7 @@ impl OverviewView {
         }
     }
 
-    /// The chart panel never stretches. Without a report it is the column's only
-    /// panel, so it takes the height difference with the rail.
+    /// The chart panel never stretches.
     pub(super) fn usage_panel(
         &self,
         model: Option<&OverviewReadModel>,
@@ -137,7 +136,6 @@ impl OverviewView {
         let frame = panel("overview-usage", cx).min_w_0();
         let Some(model) = model else {
             return frame
-                .flex_1()
                 .child(heading(text(cx, "Usage and cost", "用量与成本")))
                 .child(
                     div()

@@ -72,10 +72,6 @@ pub const EMPTY_ICON_SIZE: f32 = 24.;
 pub const TWO_LINE_ROW_HEIGHT: f32 = 60.;
 pub const MCP_ROW_HEIGHT: f32 = 56.;
 pub const COMMAND_ROW_HEIGHT: f32 = 56.;
-/// 概览右栏占内容宽的比例；取 8 的倍数后限制在 MIN..=MAX。
-pub const OVERVIEW_RAIL_SHARE: f32 = 0.24;
-pub const OVERVIEW_RAIL_MIN: f32 = 280.;
-pub const OVERVIEW_RAIL_MAX: f32 = 360.;
 /// 热力图格子随主列宽度取值的上下界（窄于下界时在面板内横向滚动）。
 pub const HEATMAP_CELL_MIN: f32 = 8.;
 pub const HEATMAP_CELL_MAX: f32 = 14.;

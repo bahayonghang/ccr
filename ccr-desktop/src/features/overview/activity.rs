@@ -64,7 +64,7 @@ pub(super) fn activity_panel(
     tooltip: &HoverTooltipController,
     cx: &App,
 ) -> Node {
-    let frame = panel("overview-activity", cx).flex_1();
+    let frame = panel("overview-activity", cx);
     match heat {
         Some(heat) => frame
             .child(badge::section_heading(
@@ -97,7 +97,6 @@ fn activity_unavailable(cx: &App) -> Node {
         cx,
     )
     .test_support()
-    .flex_1()
 }
 
 fn activity_body(
@@ -148,16 +147,7 @@ fn activity_body(
         };
         block.flex_col().child(map).child(details.w_full())
     };
-    // 面板为与右栏等高而吸收的余量均分在内容上下，而不是全部堆在底部形成死区。
-    div()
-        .id("overview-activity-body")
-        .test_support()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .justify_center()
-        .child(block)
-        .into_any_element()
+    block.into_any_element()
 }
 
 fn heatmap(

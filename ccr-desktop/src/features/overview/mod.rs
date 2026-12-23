@@ -9,11 +9,11 @@ mod insights;
 mod kpis;
 mod model;
 mod platforms;
-mod rail;
 
 use crate::{
+    features::data_status::{UsageStatusAction, UsageStatusCopy},
     locales::Language,
-    runtime::insights::{InsightsRequests, WorkbenchReport},
+    runtime::insights::{InsightsRequests, WorkbenchReport, data_status::UsageDataStatus},
     theme,
 };
 use ccr_app::runtime::{AdmissionError, Completion, Platform, RequestKey, ResponseGate, TaskEvent};
@@ -34,16 +34,23 @@ const MISSING: &str = "No local usage source is configured. / 尚未配置本机
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OverviewLink {
-    Usage,
-    Commands,
+    /// 用量页，并打开现有的同步确认面板；不启动导入。
+    SyncUsage,
     Install,
-    Sessions,
 }
 
 struct CachedReadModel {
     revision: u64,
     language: Language,
     model: Arc<OverviewReadModel>,
+}
+
+/// 用量数据状态独立于报告：报告读不出时它仍能说明原因和入口。
+#[derive(Default)]
+struct UsageStatusSlot {
+    status: Option<UsageDataStatus>,
+    copy: Option<(Language, UsageStatusCopy)>,
+    task: Option<Task<()>>,
 }
 
 struct CachedSshKpis {
@@ -59,6 +66,8 @@ pub struct OverviewView {
     report: Option<Arc<WorkbenchReport>>,
     report_revision: u64,
     read_model: Option<CachedReadModel>,
+    usage_status: UsageStatusSlot,
+    import_task: Option<Task<()>>,
     #[cfg(test)]
     model_build_count: usize,
     remote: Option<Arc<crate::runtime::insights::remote::Overview>>,
@@ -100,6 +109,8 @@ impl OverviewView {
             report: None,
             report_revision: 0,
             read_model: None,
+            usage_status: UsageStatusSlot::default(),
+            import_task: None,
             #[cfg(test)]
             model_build_count: 0,
             remote: None,
@@ -144,6 +155,8 @@ impl OverviewView {
 
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
         self.task = None;
+        self.usage_status.task = None;
+        self.import_task = None;
         self.gate.clear();
         self.generation += 1;
         self.loading = false;
@@ -176,6 +189,9 @@ impl OverviewView {
             ccr_app::runtime::EnvironmentId::Ssh(_)
         ) {
             self.clear_report();
+            // 本机数据状态不带进 SSH 环境。
+            self.usage_status = UsageStatusSlot::default();
+            self.import_task = None;
             self.loading = true;
             let key = RequestKey {
                 environment: self.requests.environment(),
@@ -230,6 +246,8 @@ impl OverviewView {
             cx.notify();
             return;
         }
+        self.refresh_usage_status(cx);
+        self.observe_import(cx);
         let key = RequestKey {
             environment: self.requests.environment(),
             platform: Platform::Claude,
@@ -282,6 +300,69 @@ impl OverviewView {
             }
         }
         cx.notify();
+    }
+
+    fn refresh_usage_status(&mut self, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        let key = RequestKey {
+            environment: self.requests.environment(),
+            platform: Platform::Claude,
+            generation,
+            request_id: generation,
+        };
+        // 队列已满时报告读取会写明原因，状态保留上一次的读数。
+        let Ok(mut subscription) = self.requests.load_usage_status(key) else {
+            return;
+        };
+        self.usage_status.task = Some(cx.spawn(async move |weak, cx| {
+            while let Some(event) = subscription.next().await {
+                if let TaskEvent::Terminal(result) = event {
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.generation == generation
+                            && let Completion::Success(status) = result.as_ref()
+                        {
+                            this.show_usage_status(status.clone(), cx);
+                        }
+                    });
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn show_usage_status(&mut self, status: UsageDataStatus, cx: &mut Context<Self>) {
+        if self.usage_status.status.as_ref() == Some(&status) {
+            return;
+        }
+        self.usage_status.status = Some(status);
+        self.usage_status.copy = None;
+        cx.notify();
+    }
+
+    /// 停留在概览时，本应用启动的导入一结束就重读状态和报告；不启动、不重试导入。
+    fn observe_import(&mut self, cx: &mut Context<Self>) {
+        if self.import_task.is_some() {
+            return;
+        }
+        let mut updates = self.requests.observe_import();
+        self.import_task = Some(cx.spawn(async move |weak, cx| {
+            while updates.changed().await.is_ok() {
+                cx.background_executor()
+                    .timer(ccr_app::runtime::PROGRESS_INTERVAL)
+                    .await;
+                let snapshot = updates.borrow_and_update().clone();
+                let update = weak.update(cx, |this, cx| {
+                    if !snapshot.status.active()
+                        && snapshot.environment.as_ref() == Some(&this.requests.environment())
+                    {
+                        this.refresh(cx);
+                    }
+                });
+                if update.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     pub fn open_remote(&mut self, scope: Option<Platform>, cx: &mut Context<Self>) {
@@ -350,6 +431,20 @@ impl OverviewView {
         Some(built)
     }
 
+    fn ensure_usage_status(&mut self, language: Language) -> Option<UsageStatusCopy> {
+        let zone = self.zone();
+        let slot = &mut self.usage_status;
+        let status = slot.status.as_ref()?;
+        if slot
+            .copy
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != language)
+        {
+            slot.copy = Some((language, UsageStatusCopy::new(status, language, zone)));
+        }
+        slot.copy.as_ref().map(|(_, copy)| copy.clone())
+    }
+
     fn ensure_ssh_kpis(
         &mut self,
         remote: &Arc<crate::runtime::insights::remote::Overview>,
@@ -396,6 +491,7 @@ impl Render for OverviewView {
         let language = Language::current(cx);
         let model = self.ensure_read_model(language);
         let model_ref = model.as_deref();
+        let usage_status = self.ensure_usage_status(language);
         let exact_count = if self.show_exact {
             model_ref.map_or(0, |model| model.chart.exact_rows.len())
         } else {
@@ -419,7 +515,7 @@ impl Render for OverviewView {
             .track_scroll(&self.scroll)
             .p(px(geometry.padding))
             .gap(px(theme::SECTION_GAP))
-            .child(self.header(model_ref, cx));
+            .child(self.header(model_ref, usage_status.as_ref(), cx));
         if matches!(
             self.requests.environment(),
             ccr_app::runtime::EnvironmentId::Ssh(_)
@@ -482,7 +578,7 @@ impl Render for OverviewView {
                 root = root.child(platforms::render_platforms(band, &self.platform_scroll, cx));
             }
         }
-        root = root.child(self.lower(model_ref, geometry, cx));
+        root = root.child(self.main_column(model_ref, geometry, cx));
         if crate::frame_diagnostics::skip_insights() {
             return root;
         }
@@ -494,28 +590,7 @@ impl Render for OverviewView {
 }
 
 impl OverviewView {
-    /// 主列与右栏等高；窄宽时右栏排到主列之下，整页不横向滚动。
-    fn lower(
-        &self,
-        model: Option<&OverviewReadModel>,
-        geometry: Geometry,
-        cx: &mut Context<Self>,
-    ) -> Node {
-        let row = div()
-            .id("overview-lower")
-            .test_support()
-            .flex()
-            .flex_shrink_0()
-            .gap(px(theme::SECTION_GAP));
-        let row = if geometry.stacked {
-            row.flex_col()
-        } else {
-            row.items_stretch()
-        };
-        let main = self.main_column(model, geometry, cx);
-        row.child(main).child(self.rail(model, geometry, cx))
-    }
-
+    /// 图表与活动依次排列，占满内容宽度；高度只由内容决定。
     fn main_column(
         &self,
         model: Option<&OverviewReadModel>,
@@ -525,18 +600,14 @@ impl OverviewView {
         let column = div()
             .id("overview-main")
             .test_support()
-            .min_w_0()
+            .w_full()
+            .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(theme::SECTION_GAP));
-        let column = if geometry.stacked {
-            column.w_full()
-        } else {
-            column.flex_1()
-        };
-        let column = column.child(self.usage_panel(model, cx));
+            .gap(px(theme::SECTION_GAP))
+            .child(self.usage_panel(model, cx));
         if crate::frame_diagnostics::skip_heatmap() {
-            return column.child(div().id("overview-activity").test_support().flex_1());
+            return column.child(div().id("overview-activity").test_support());
         }
         match model {
             Some(model) => column.child(activity::activity_panel(
@@ -558,7 +629,7 @@ struct Geometry {
     /// 窄窗整页单列。
     stacked: bool,
     padding: f32,
-    rail_w: f32,
+    /// 主列宽度，等于内容宽。
     main_w: f32,
 }
 
@@ -566,22 +637,13 @@ impl Geometry {
     fn new(viewport: Size<Pixels>) -> Self {
         let padding = theme::content_padding(viewport.width);
         // 侧栏宽度与内容区起始侧细线都取外壳实际使用的主题函数。
-        let content = f32::from(viewport.width)
-            - theme::sidebar_width(viewport.width)
-            - theme::SHEET_EDGE
-            - 2. * padding;
-        let stacked = viewport.width < px(theme::NARROW_WIDTH);
-        let rail_w = ((content * theme::OVERVIEW_RAIL_SHARE / 8.).round() * 8.)
-            .clamp(theme::OVERVIEW_RAIL_MIN, theme::OVERVIEW_RAIL_MAX);
         Self {
-            stacked,
+            stacked: viewport.width < px(theme::NARROW_WIDTH),
             padding,
-            rail_w,
-            main_w: if stacked {
-                content
-            } else {
-                content - rail_w - theme::SECTION_GAP
-            },
+            main_w: f32::from(viewport.width)
+                - theme::sidebar_width(viewport.width)
+                - theme::SHEET_EDGE
+                - 2. * padding,
         }
     }
 }

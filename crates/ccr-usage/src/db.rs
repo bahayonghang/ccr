@@ -17,12 +17,9 @@ use crate::{
         TaggedProviderBreakdown, TokenSummary, UsagePeriodSummary, UsageRecordDto,
     },
     source::{SourceKind, merged_antigravity_sql, parse_source_filter},
+    sync_status::{USAGE_IMPORT_COMMANDS, UsageSyncStatus},
     timezone::{ResolvedZone, parse_stored_timestamp, register_functions},
 };
-
-// 用量导入命令族，计入“上次成功同步”。上游来源：bahayonghang/llmuasage
-// `src/store/run_log.rs` 的 `USAGE_IMPORT_COMMANDS`（main@adf657d）；升级 llmusage CLI 时一并核对。
-const USAGE_IMPORT_COMMANDS: [&str; 3] = ["sync", "sync --rebuild", "hook-run"];
 
 fn recorded_cost_columns() -> String {
     const PRICED: &str =
@@ -486,6 +483,20 @@ impl Dashboard {
             tracing::warn!(?error, "llmusage report: freshness query failed");
             (None, None)
         })
+    }
+
+    /// Read when usage was last imported and how the latest import ended.
+    ///
+    /// Unlike the freshness fields of [`OverviewPayload`], a failed read is an
+    /// error here, so it cannot be mistaken for "no import recorded". `now`
+    /// decides whether the worker lock has expired. Opens its own read
+    /// snapshot; do not call it inside [`Self::with_read_snapshot`].
+    pub fn usage_sync_status(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<UsageSyncStatus, UsageError> {
+        // 记录与锁必须取自同一版本：同步恰好在两次读取之间结束时，不能误报未正常结束。
+        self.with_read_snapshot(|dashboard| Ok(crate::sync_status::read(&dashboard.conn, now)?))
     }
 
     /// Report heading metadata for a cursor page, without recalculating charts or totals.

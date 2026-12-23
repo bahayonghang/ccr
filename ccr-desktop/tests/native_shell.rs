@@ -1509,12 +1509,12 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
     }
     drop(conn);
     cx.update(gpui_kit::init);
-    // 宽、高、主列宽、右栏宽、格子：与 Geometry 的公式和真实外壳同时一致。
-    for (width, height, main, rail, cell) in [
-        (1280., 800., 719., 280., 10.),
-        (2000., 1080., 1359., 360., 14.),
-        (1100., 800., 539., 280., 8.),
-        (960., 640., 743., 743., 10.),
+    // 宽、高、主列宽、格子：与 Geometry 的公式和真实外壳同时一致。
+    for (width, height, main, cell) in [
+        (1280., 800., 1015., 14.),
+        (2000., 1080., 1735., 14.),
+        (1100., 800., 835., 12.),
+        (960., 640., 743., 10.),
     ] {
         let services = Services::new(
             owner.handle(),
@@ -1562,30 +1562,27 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
         }
         cx.update_window(handle, |_, window, _| {
             let main_box = window.find("overview-main").bounds();
-            let rail_box = window.find("overview-rail").bounds();
+            let sheet = window.find("overview-root").bounds();
             assert_eq!(main_box.size.width, px(main), "main at {width}");
-            assert_eq!(rail_box.size.width, px(rail), "rail at {width}");
+            // 没有右栏：主列两侧只剩相同的内容内边距。
+            assert_eq!(
+                main_box.left() - sheet.left(),
+                sheet.right() - main_box.right(),
+                "main fills the content width at {width}"
+            );
             let weeks = window.find("overview-heat-weeks").bounds();
             let grid = window.find("overview-heat-grid").bounds();
             let expected_w = 53. * cell + 52. * ccr_gpui::theme::HEATMAP_GAP;
             let expected_h = 7. * cell + 6. * ccr_gpui::theme::HEATMAP_GAP;
             assert_eq!(grid.size.width, px(expected_w), "grid width at {width}");
             assert_eq!(grid.size.height, px(expected_h), "grid height at {width}");
-            // 格子撑不下时只在面板内横滚：默认露出最新一周（右缘对齐视口），最旧一周滚到左侧之外，
-            // 主列宽度不受影响。放得下时两端都在视口内。
+            // 支持的窗口宽度都放得下 53 周：两端都在视口内，不需要面板内横滚。
             assert!(grid.right() <= weeks.right(), "{grid:?} vs {weeks:?}");
-            assert_eq!(grid.left() < weeks.left(), width == 1100., "{grid:?}");
+            assert!(grid.left() >= weeks.left(), "{grid:?} vs {weeks:?}");
             assert!(
                 weeks.right() <= window.find("overview-activity").bounds().right(),
                 "{weeks:?}"
             );
-            // 整页单列时右栏排到主列之下，宽窗时并排且等高。
-            if width < 1040. {
-                assert!(rail_box.top() >= main_box.bottom());
-            } else {
-                assert_eq!(rail_box.left(), main_box.right() + px(16.));
-                assert_eq!(rail_box.bottom(), main_box.bottom());
-            }
             window.remove_window();
         })
         .unwrap_or_else(|e| panic!("overview layout: {e}"));
