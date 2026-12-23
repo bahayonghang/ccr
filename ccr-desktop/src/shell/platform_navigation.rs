@@ -304,9 +304,8 @@ mod tests {
         use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 
         cx.executor().allow_parking();
-        // 合成密集概览：五个工作台平台在 7 天内都有记录。
-        let (_root, owner, services, _) =
-            crate::features::overview::dense_fixture::build_in_tempdir();
+        use crate::features::overview::dense_fixture::{Variant, build_in_tempdir};
+        let (_root, owner, services, _) = build_in_tempdir(Variant::AllPlatforms);
         let (handle, _) = cx.update(|cx| {
             gpui_kit::init(cx);
             gpui_kit::open_window(
