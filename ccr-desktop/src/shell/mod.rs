@@ -1187,6 +1187,12 @@ impl Render for Shell {
                         OverviewLink::Commands => (Destination::Commands, Lens::Primary),
                         OverviewLink::Install => (Destination::Usage, Lens::Install),
                         OverviewLink::Sessions => (Destination::AgentSessions, Lens::Primary),
+                        OverviewLink::Platform(platform) => {
+                            let Some(destination) = Destination::for_platform(platform) else {
+                                return;
+                            };
+                            (destination, Lens::Primary)
+                        }
                     };
                     this.go(destination, lens, window, cx);
                 });

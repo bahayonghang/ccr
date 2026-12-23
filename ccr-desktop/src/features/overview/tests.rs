@@ -25,6 +25,8 @@ use gpui_kit::{
 };
 use std::{sync::Arc, time::Duration};
 
+mod platforms;
+
 /// Runtime and fixture roots for tests that render a seeded report.
 struct Stage {
     owner: RuntimeOwner,
@@ -1196,7 +1198,7 @@ fn narrow_window_is_a_single_column_without_page_overflow(cx: &mut TestAppContex
         assert!(window.find("overview-source-state").bounds().bottom() <= source.bottom());
         for id in [
             "overview-kpis",
-            "overview-platform-band",
+            "overview-platforms",
             "overview-usage",
             "overview-activity",
             "overview-actions",
@@ -1415,8 +1417,8 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             Some("Tokens: 338,926,579")
         );
         assert_eq!(
-            window.find("overview-codex-requests").value(),
-            Some("Requests: 2")
+            window.find("overview-platform-codex").label(),
+            Some("Codex · 2 requests · 100% of requests")
         );
         assert_eq!(
             window.find("overview-total-sessions").value(),
@@ -1545,13 +1547,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                     id: "grok".into(),
                     requests: 9,
                     tokens: 3,
-                    requests_by_day: Vec::new(),
-                },
-                WorkbenchPlatform {
-                    id: "pi".into(),
-                    requests: 0,
-                    tokens: 0,
-                    requests_by_day: vec![0; 7],
+                    requests_by_day: vec![0, 0, 9, 0, 0, 0, 0],
                 },
             ];
             report.days = [
@@ -1598,19 +1594,18 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 <= px(24.)
         );
         assert!(window.find("overview-data-source").visible());
-        // 只有有逐日记录的平台单独成格；其余合并到“其他来源”并写明原因。
+        // 换报告后列表随之更新：有记录的平台各占一行，其余只点名。
         assert_eq!(
-            window.find("overview-codex-requests").value(),
-            Some("Requests: 4")
-        );
-        assert!(window.try_find("overview-grok-requests").is_none());
-        assert_eq!(
-            window.find("overview-other-grok").label(),
-            Some("Grok · 9 requests · daily split unavailable")
+            window.find("overview-platform-codex").label(),
+            Some("Codex · 4 requests · 31% of requests")
         );
         assert_eq!(
-            window.find("overview-other-pi").label(),
-            Some("Pi · no requests")
+            window.find("overview-platform-grok").label(),
+            Some("Grok · 9 requests · 69% of requests")
+        );
+        assert_eq!(
+            window.find("overview-platforms-none").label(),
+            Some("No records: Claude Code, Antigravity, OpenCode")
         );
         // 趋势图收紧到首个有数据日（11-02）的前一天。
         assert_eq!(
@@ -2187,7 +2182,7 @@ fn switching_theme_updates_colors_without_rebuilding_read_model(cx: &mut TestApp
 }
 
 /// Mirrors `Shell`'s sheet width for a viewport so headless Overview tests exercise
-/// real horizontal overflow (`1040×800` heatmap scroll and narrow platform-band scroll)
+/// real horizontal overflow (`1040×800` heatmap scroll)
 /// without booting a full SQLite shell.
 struct ShellFramedOverview {
     overview: Entity<OverviewView>,
@@ -2251,30 +2246,6 @@ impl Stage {
     }
 }
 
-fn multi_platform_report(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
-    let recorded = |id: &str, requests: i64| WorkbenchPlatform {
-        id: id.into(),
-        requests,
-        tokens: requests * 100,
-        requests_by_day: vec![1, 2, 0, requests, 2, 1, 0],
-    };
-    WorkbenchReport {
-        platforms: vec![
-            recorded("claude", 24),
-            recorded("codex", 18),
-            recorded("antigravity", 12),
-            recorded("opencode", 9),
-            WorkbenchPlatform {
-                id: "grok".into(),
-                requests: 5,
-                tokens: 500,
-                requests_by_day: Vec::new(),
-            },
-        ],
-        ..report_fixture(activity)
-    }
-}
-
 fn dispatch_wheel(
     window: &mut Window,
     position: gpui_kit::Point<Pixels>,
@@ -2302,106 +2273,32 @@ fn dispatch_wheel(
 }
 
 #[gpui_kit::test]
-fn vertical_wheel_over_platform_band_scrolls_page_without_horizontal_drift(
-    cx: &mut TestAppContext,
-) {
+fn wheel_over_the_platform_list_scrolls_the_page(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    // 960×640 下内容宽 743px，5 个平台格最小总宽 790px，平台带横向溢出且整页纵向溢出。
     let (handle, view) = stage.open_framed(cx, 960., 640.);
     cx.update_window(handle, |_, window, cx| {
-        show(
-            &view,
-            multi_platform_report(Some(activity_fixture())),
-            window,
-            cx,
-        );
-        assert!(
-            view.read(cx).scroll.max_offset().y > px(0.),
-            "overview-root must overflow vertically at 960x640"
-        );
-        assert!(
-            view.read(cx).platform_scroll.max_offset().x > px(0.),
-            "platform_scroll must overflow horizontally at 960x640"
-        );
-        assert_eq!(view.read(cx).platform_scroll.offset().x, px(0.));
-        let band = window.find("overview-platform-band").bounds();
-        let other = window.find("overview-other-sources").bounds();
-        assert!(
-            other.right() > band.right(),
-            "platform band must overflow horizontally at 960x640: {other:?} vs {band:?}"
-        );
-        let codex_left_before = window.find("overview-codex-requests").bounds().left();
-        let page_y_before = view.read(cx).scroll.offset().y;
-
-        dispatch_wheel(
-            window,
-            band.center(),
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        // 最小窗口下列表收进页面宽度，自身不滚动；滚轮只带动整页纵滚。
+        let list = window.find("overview-platforms").bounds();
+        assert!(list.right() <= window.find("overview-root").bounds().right() - px(16.));
+        assert_eq!(view.read(cx).scroll.max_offset().x, px(0.));
+        for delta in [
             gpui_kit::ScrollDelta::Lines(point(0., -3.)),
-            cx,
-        );
-        window.render_frame(cx);
-
-        assert!(
-            view.read(cx).scroll.offset().y < page_y_before,
-            "vertical line wheel over platform band must scroll overview-root vertically"
-        );
-        assert_eq!(
-            view.read(cx).platform_scroll.offset().x,
-            px(0.),
-            "vertical line wheel over platform band must leave platform_scroll.x at 0"
-        );
-        assert_eq!(
-            window.find("overview-codex-requests").bounds().left(),
-            codex_left_before,
-            "vertical line wheel over platform band must not drift horizontally"
-        );
-
-        let page_y_mid = view.read(cx).scroll.offset().y;
-        let band_mid = window.find("overview-platform-band").bounds();
-        dispatch_wheel(
-            window,
-            band_mid.center(),
             gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-80.))),
-            cx,
-        );
-        window.render_frame(cx);
-        assert!(
-            view.read(cx).scroll.offset().y < page_y_mid,
-            "vertical pixel wheel over platform band must continue scrolling overview-root"
-        );
-        assert_eq!(
-            view.read(cx).platform_scroll.offset().x,
-            px(0.),
-            "vertical pixel wheel over platform band must leave platform_scroll.x at 0"
-        );
-
-        // 横向滚轮仍然可以横向滚动平台带，且不冒泡带动整页纵向滚动。
-        view.update(cx, |this, cx| {
-            this.scroll.set_offset(Default::default());
-            cx.notify();
-        });
-        window.render_frame(cx);
-        let page_y_before_h = view.read(cx).scroll.offset().y;
-        let band_reset = window.find("overview-platform-band").bounds();
-        dispatch_wheel(
-            window,
-            band_reset.center(),
-            gpui_kit::ScrollDelta::Pixels(point(px(-40.), px(0.))),
-            cx,
-        );
-        window.render_frame(cx);
-        assert!(
-            view.read(cx).platform_scroll.offset().x < px(0.),
-            "horizontal wheel over platform band must still scroll platform band"
-        );
-        assert_eq!(
-            view.read(cx).scroll.offset().y,
-            page_y_before_h,
-            "horizontal wheel over platform band must not scroll overview-root vertically"
-        );
+        ] {
+            let before = view.read(cx).scroll.offset().y;
+            let row = window.find("overview-platform-codex").bounds();
+            dispatch_wheel(window, row.center(), delta, cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).scroll.offset().y < before);
+            assert_eq!(
+                window.find("overview-platform-codex").bounds().left(),
+                row.left()
+            );
+        }
         window.remove_window();
     })
-    .unwrap_or_else(|e| panic!("platform band vertical wheel: {e}"));
+    .unwrap_or_else(|e| panic!("platform list wheel: {e}"));
     stage.owner.shutdown();
 }
 
