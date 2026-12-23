@@ -213,7 +213,12 @@ fn unrecorded_line(line: &SharedString, divided: bool, cx: &App) -> Node {
     }
 }
 
-fn trend(row: &PlatformRowModel, daily_max: i64, ink: Hsla, cx: &App) -> impl IntoElement {
+pub(super) fn trend(
+    row: &PlatformRowModel,
+    daily_max: i64,
+    ink: Hsla,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let daily = Arc::clone(&row.daily);
     div().size_full().py(px(theme::CONTROL_GAP)).child(
         div()
