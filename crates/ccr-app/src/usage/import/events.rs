@@ -221,6 +221,24 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_ide_and_app_source_events_report_as_antigravity() {
+        for source in ["antigravity", "antigravity_ide", "antigravity_app"] {
+            let event = parse_ndjson_event(&format!(
+                r#"{{"event":"source_started","source":"{source}","files_total":1}}"#
+            ))
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(
+                event,
+                Some(JobEvent::SourceStarted {
+                    source: SourceKind::Antigravity,
+                    files_total: 1,
+                }),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn parses_zcode_and_deepseek_harness_source_events() {
         let started =
             parse_ndjson_event(r#"{"event":"source_started","source":"zcode","files_total":1}"#)

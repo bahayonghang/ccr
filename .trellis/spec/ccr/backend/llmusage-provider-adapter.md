@@ -41,7 +41,7 @@
 
   // Canonical stored/wire ids:
   // claude, codex, opencode, antigravity, kimi_code, pi, grok, zcode, deepseek_harness.
-  // gemini, existing Gemini spellings, and antigravity_ide are input aliases for Antigravity;
+  // gemini, existing Gemini spellings, antigravity_ide, and antigravity_app are input aliases for Antigravity;
   // omp is an alias for Pi; kimi is an alias for KimiCode (SourceKind::parse_id and serde).
 
   pub struct QueryFilter {
@@ -108,7 +108,7 @@
 - Provider data comes from llmusage schema 14 columns: `usage_event.provider_label` and `usage_bucket_30m.provider_label`.
 - `FeatureKey::ProviderBreakdown` requires schema `>= 14` and both provider columns. Existing non-provider features keep their existing minimum schema unless a provider filter is supplied.
 - Base projections support schema 10 and later by minimum version plus required table/column checks. Schema 13 changes persisted `gemini` to `antigravity`; schema 14 adds provider columns; schema 18 adds the event range index; schema 19 adds only an Activity covering index. Compatible future additive schemas remain readable and must never be migrated by CCR.
-- `SourceKind::Antigravity::storage_key(schema_version)` resolves to `gemini` for schema 10-12 and `antigravity` for schema 13+. SQL projections for source breakdown, logs, diagnostics, and home overview canonicalize returned legacy `gemini` values to `antigravity` before they reach Tauri or the frontend.
+- llmusage stores Antigravity usage under three ids: `antigravity`, `antigravity_ide`, and `antigravity_app`. `SourceKind::Antigravity.storage_keys(schema_version)` returns all three, plus legacy `gemini` for schema 10-12, so a stored source filter covers every row. SQL projections for overview source counts, source breakdown, logs, diagnostics, and home overview merge `gemini`, `antigravity_ide`, and `antigravity_app` into `antigravity` before grouping, ordering, or limiting; none of these raw ids reach Tauri or the frontend. Other unknown ids stay verbatim.
 - GPUI Usage Page enables `QueryFilter::for_usage_page` to resolve stored aliases through `SourceKind::parse_id`. The report, its previous period, the independent 366-day heatmap, and record pages use the same typed scope. The scoped source breakdown groups canonical identities before computing days and shares, and retains unrecognized identities verbatim. `Dashboard::source_breakdown` keeps its existing cross-source scope and legacy source labels.
 - The current source set is exactly `claude`, `codex`, `opencode`, `antigravity`, `kimi_code`, `pi`, `grok`, `zcode`, and `deepseek_harness`. Usage filtering and source-share denominators include all nine; unknown database sources may remain visible as raw labels but are not promoted into typed frontend filters.
 - `crates/ccr-usage` owns `Dashboard::provider_breakdown` and **all** usage SQL (overview, trends, model/provider/project/source breakdowns, heatmap, logs, diagnostics, home overview) for all CCR surfaces. Tauri and TUI code must delegate to this crate instead of duplicating any aggregation query; the Tauri adapter `Dashboard` is a thin wrapper that only maps `UsageError` to `LlmusageAdapterError`.
@@ -145,7 +145,7 @@
 ### 5. Good / Base / Bad Cases
 
 - Good: schema 14 fixture with `openai`, `anthropic`, and empty labels; provider totals sum to source totals and empty labels serialize as `null`.
-- Good: schema 10 `gemini` rows filter and return as canonical `antigravity`; schema 13+ uses only the current stored key.
+- Good: schema 10 `gemini` rows filter and return as canonical `antigravity`; schema 13+ filters on the three current Antigravity ids and no longer matches `gemini`.
 - Good: schemas 18, 19, and a compatible future schema return equivalent overview results; bucket/event range plans name the upstream time indexes.
 - Good: `provider = "openai"` narrows overview/model/source totals to only OpenAI-attributed rows.
 - Good: Tauri provider dashboard and the TUI profile-detail Usage section both call `ccr-usage` and differ only in DTO/error mapping and presentation.
