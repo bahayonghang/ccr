@@ -9,11 +9,11 @@
 use crate::runtime::insights::InsightsPaths;
 use crate::runtime::{ConfigSource, Services};
 use ccr_app::runtime::RuntimeOwner;
-use ccr_db::database;
+use ccr_db::database::{self, repositories::usage_repo};
 use ccr_usage::fixtures::{
     SeedBucket, create_projection_db, seed_bucket, seed_run_log, seed_source_file,
 };
-use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use std::fs;
@@ -227,7 +227,7 @@ pub(crate) fn materialize_at(
     }
     drop(conn);
 
-    let session_rows = seed_session_archive(&archive_db, root, as_of);
+    let session_rows = seed_session_archive(&archive_db, root, as_of, &sync_at);
 
     if let Some(spec) = preferences {
         write_native_preferences(root, spec);
@@ -457,9 +457,14 @@ fn local_rfc3339_utc(date: NaiveDate, local_hour: u32, local_min: u32) -> String
     utc.to_rfc3339()
 }
 
-fn seed_session_archive(archive_db: &Path, root: &Path, as_of: NaiveDate) -> usize {
+fn seed_session_archive(
+    archive_db: &Path,
+    root: &Path,
+    as_of: NaiveDate,
+    completed_at: &str,
+) -> usize {
     let pool = database::create_pool(archive_db, None).expect("create archive pool");
-    let conn = pool.get().expect("archive db connection");
+    let mut conn = pool.get().expect("archive db connection");
     database::migrations::run_all_migrations(&conn, root).expect("run archive migrations");
 
     let platforms = ["claude", "codex", "grok", "opencode"];
@@ -491,6 +496,15 @@ fn seed_session_archive(archive_db: &Path, root: &Path, as_of: NaiveDate) -> usi
         )
         .expect("insert synthetic session archive row");
     }
+
+    // 归档在截止日完整索引过一次，会话读数与周期对比才可用。
+    let completed = DateTime::parse_from_rfc3339(completed_at)
+        .expect("archive completion time")
+        .with_timezone(&Utc);
+    let tx = conn.transaction().expect("archive completion transaction");
+    usage_repo::ensure_session_index_record(&tx).expect("archive index record");
+    usage_repo::save_session_index_completion(&tx, completed).expect("archive completion");
+    tx.commit().expect("commit archive completion");
 
     offsets_days.len()
 }
@@ -530,7 +544,7 @@ fn write_native_preferences(root: &Path, spec: &NativePreferencesSpec) {
 mod tests {
     use super::*;
     use crate::features::overview::model::{heat_bucket, heat_thresholds};
-    use crate::runtime::insights::{InsightsRequests, data_status::UsageDataStatus};
+    use crate::runtime::insights::{InsightsRequests, SessionScope, data_status::UsageDataStatus};
     use ccr_app::runtime::{Completion, Platform, RequestKey, TaskEvent};
     use std::collections::BTreeSet;
 
@@ -605,6 +619,14 @@ mod tests {
             );
             assert!(report.sessions_indexed);
             assert!(report.session_count.is_some_and(|count| count > 0));
+            assert_eq!(report.session_scope, SessionScope::Window);
+            if days == 7 {
+                // 近 7 日 14 条，前 7 日 10 条。
+                assert_eq!(
+                    (report.session_count, report.previous_session_count),
+                    (Some(14), Some(10))
+                );
+            }
             if days == 90 {
                 let activity = report.activity.as_ref().expect("activity snapshot");
                 assert!(

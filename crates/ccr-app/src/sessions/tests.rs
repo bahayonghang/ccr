@@ -10,6 +10,8 @@ use ccr_db::database::{
 };
 use std::path::Path;
 
+#[path = "archive_index_tests.rs"]
+mod archive_index_state;
 #[path = "history_tests.rs"]
 mod history;
 #[path = "index_outcome_tests.rs"]

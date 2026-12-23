@@ -248,6 +248,7 @@ fn report_fixture(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
         sessions_indexed: true,
         session_count: Some(4),
         session_scope: SessionScope::Window,
+        previous_session_count: Some(4),
         platforms: vec![source("codex", &[0, 0, 0, 5, 2, 2, 0])],
         days: dates(7),
         activity,
@@ -487,7 +488,11 @@ fn read_model_builds_complete_english_and_chinese_projections() {
         change(&level.kpis.requests.note),
         ("较前 7 天".into(), None, "持平 0%".into())
     );
-    assert!(zh.kpis.sessions.note.change.is_none());
+    // 会话在归档覆盖到截止日时用同一种写法。
+    assert_eq!(
+        change(&zh.kpis.sessions.note),
+        ("较前 7 天".into(), None, "持平 0%".into())
+    );
 
     let en_heat = en.heat.as_ref().unwrap_or_else(|| panic!("en heat"));
     let zh_heat = zh.heat.as_ref().unwrap_or_else(|| panic!("zh heat"));
@@ -867,7 +872,7 @@ fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut Test
             window.find("overview-total-sessions").value(),
             Some("Sessions: Archive not indexed")
         );
-        // 读得到时只写范围：会话没有周期对比。
+        // 归档覆盖到截止日时与其他指标一样写周期对比。
         show(&view, report_fixture(Some(activity_fixture())), window, cx);
         assert_eq!(
             window.find("overview-total-sessions").value(),
@@ -875,7 +880,7 @@ fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut Test
         );
         assert_eq!(
             window.find("overview-total-sessions-note").label(),
-            Some("Sessions · 7 days")
+            Some("Sessions · vs previous 7 days · Unchanged 0% · Previous value 4")
         );
         window.remove_window();
     })
@@ -930,6 +935,12 @@ fn kpi_readings_share_one_size_and_row_position(cx: &mut TestAppContext) {
                 (SessionScope::Window, RecordedCost::Known(1.5)),
                 (SessionScope::Unindexed, RecordedCost::Unavailable),
                 (SessionScope::Unavailable, RecordedCost::Partial(1.5)),
+                (SessionScope::Unreadable, RecordedCost::Known(1.5)),
+                (SessionScope::Stale(None), RecordedCost::Known(1.5)),
+                (
+                    SessionScope::Stale(NaiveDate::from_ymd_opt(2026, 10, 20)),
+                    RecordedCost::Known(1.5),
+                ),
             ] {
                 let report = WorkbenchReport {
                     session_scope: scope,
@@ -1182,7 +1193,7 @@ fn chinese_copy_keeps_scopes_and_freshness(cx: &mut TestAppContext) {
         );
         assert_eq!(
             window.find("overview-total-sessions-note").label(),
-            Some("会话 · 7 日")
+            Some("会话 · 较前 7 天 · 持平 0% · 上期读数 4")
         );
         assert_eq!(
             window.find("overview-dist-caption").label(),
@@ -1452,6 +1463,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 sessions_indexed: true,
                 session_count: Some(3),
                 session_scope: SessionScope::Window,
+                previous_session_count: Some(4),
                 platforms: vec![WorkbenchPlatform {
                     id: "codex".into(),
                     requests: 2,
@@ -3138,4 +3150,5 @@ fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppCont
     stage.owner.shutdown();
 }
 
+mod session_archive;
 mod usage_status;

@@ -1,13 +1,17 @@
 //! KPI band: cost, requests, tokens and sessions in one ruled panel.
 use super::{
-    Node, card,
+    Node, OverviewLink, OverviewView, card,
     model::{KpiBandModel, KpiCellModel, KpiDirection, KpiNoteModel},
 };
 use crate::theme;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, Icon, IconName};
+use gpui_kit::component::{
+    ActiveTheme, Icon, IconName, Sizable,
+    button::{Button, ButtonVariants},
+};
 use gpui_kit::{
-    App, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
+    App, Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
+    px,
 };
 
 /// Arrangement of the four readings.
@@ -23,7 +27,11 @@ pub(super) enum KpiLayout {
 
 /// One panel, four equal readings separated by hairlines.
 #[inline(never)]
-pub(super) fn render_kpis(model: &KpiBandModel, layout: KpiLayout, cx: &App) -> Node {
+pub(super) fn render_kpis(
+    model: &KpiBandModel,
+    layout: KpiLayout,
+    cx: &mut Context<OverviewView>,
+) -> Node {
     let cost = kpi_cell(&model.cost, cx);
     let requests = kpi_cell(&model.requests, cx);
     let tokens = kpi_cell(&model.tokens, cx);
@@ -71,7 +79,7 @@ pub(super) fn render_kpis(model: &KpiBandModel, layout: KpiLayout, cx: &App) -> 
 
 /// One read-only cell: 12px muted label, the shared-size reading, and one 12px note.
 /// 三行的行高都固定，数字与文字状态混排时基线仍然对齐。
-fn kpi_cell(cell: &KpiCellModel, cx: &App) -> gpui_kit::Div {
+fn kpi_cell(cell: &KpiCellModel, cx: &mut Context<OverviewView>) -> gpui_kit::Div {
     div()
         .flex_1()
         .min_w_0()
@@ -111,8 +119,9 @@ fn reading(cell: &KpiCellModel, cx: &App) -> Node {
     }
 }
 
-/// 说明位：范围或原因为纯文字；对比在“较前 N 天”后接中性色的方向符号与百分比。
-fn note(note: &KpiNoteModel, cx: &App) -> Node {
+/// 说明位：原因为纯文字；对比在“较前 N 天”后接中性色的方向符号与百分比。
+/// 只有会话归档未更新时带一个链接，指标格本身仍然只读。
+fn note(note: &KpiNoteModel, cx: &mut Context<OverviewView>) -> Node {
     let ink = cx.theme().secondary_foreground;
     let element = div()
         .id(note.id.clone())
@@ -127,6 +136,15 @@ fn note(note: &KpiNoteModel, cx: &App) -> Node {
         .text_color(cx.theme().muted_foreground)
         .font_features(theme::tabular_figures())
         .child(note.text.clone());
+    if let Some(label) = note.sessions_link {
+        return element.child(
+            Button::new("overview-open-sessions")
+                .label(label)
+                .link()
+                .xsmall()
+                .on_click(cx.listener(|this, _, _, cx| this.open(OverviewLink::Sessions, cx))),
+        );
+    }
     let Some(change) = &note.change else {
         return element;
     };

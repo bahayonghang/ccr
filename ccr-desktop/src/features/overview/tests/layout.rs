@@ -295,38 +295,40 @@ fn panels_follow_the_three_tiers_without_page_overflow(cx: &mut TestAppContext) 
     stage.owner.shutdown();
 }
 
+/// 无头字体每字 0.6em，比 Segoe UI 宽，换行只会更多。
 #[gpui_kit::test]
 fn everything_fits_one_2048_by_1080_screen(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
+    let outdated = NaiveDate::from_ymd_opt(2026, 10, 30);
     for language in [Language::English, Language::Chinese] {
         cx.update(|cx| cx.set_global(language));
-        for count in [0, 1, 6, 9] {
-            let (handle, view) = open(&stage, cx, 2048., 1080.);
-            cx.update_window(handle, |_, window, cx| {
-                show_status(&view, stale_status(), window, cx);
-                // 排行最高的情形：8 行项目，另有一行部分归属说明。无头字体每字 0.6em，比 Segoe UI
-                // 宽，换行更多；来源超过 6 个时不再叠加这行说明。
-                let mut activity = activity_fixture();
-                activity.totals.project_attribution_complete = count > 6;
-                activity.projects = activity.models.clone();
-                view.update(cx, |this, _| this.leaders = insights::Leaders::Projects);
-                let mut report = sources(count);
-                report.activity = Some(activity);
+        let (handle, view) = open(&stage, cx, 2048., 1080.);
+        cx.update_window(handle, |_, window, cx| {
+            show_status(&view, stale_status(), window, cx);
+            // 会话归档未更新时说明位多一行链接，竖排指标最高。
+            for (count, scope) in [0, 1, 6, 9].into_iter().flat_map(|count| {
+                [SessionScope::Window, SessionScope::Stale(outdated)].map(|scope| (count, scope))
+            }) {
+                let label = format!("{count} sources, {scope:?}");
+                let report = WorkbenchReport {
+                    session_scope: scope,
+                    ..sources(count)
+                };
                 show(&view, report, window, cx);
-                assert!(window.try_find("overview-leader-7").is_some());
-                assert_eq!(page_max(&view, cx), Point::default(), "{count} sources");
+                assert_eq!(page_max(&view, cx), Point::default(), "{label}");
                 let page = at(window, "overview-root");
                 assert_eq!(page.size.height, px(1080. - 32. - 28. - 1.));
+                assert!(window.try_find("overview-leader-7").is_some());
                 for id in PANELS {
                     assert!(
                         at(window, id).bottom() <= page.bottom() - px(24.),
-                        "{count} sources: {id}"
+                        "{label}: {id}"
                     );
                 }
-                window.remove_window();
-            })
-            .unwrap_or_else(|e| panic!("one screen {count}: {e}"));
-        }
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("one screen: {e}"));
     }
     stage.owner.shutdown();
 }

@@ -44,7 +44,7 @@ pub(super) fn header(view: &InsightsView, cx: &mut Context<InsightsView>) -> Any
         .flex_shrink_0()
         .gap(px(theme::SELECTION_RADIUS))
         .child(row)
-        .child(super::index_status::info(&state, cx))
+        .child(super::index_status::info(view, &state, cx))
         .into_any_element()
 }
 

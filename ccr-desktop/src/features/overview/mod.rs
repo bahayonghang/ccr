@@ -14,12 +14,18 @@ mod platforms;
 mod plot;
 
 use crate::{
-    features::data_status::{UsageStatusAction, UsageStatusCopy},
+    features::data_status::{SessionArchiveCopy, UsageStatusAction, UsageStatusCopy},
     locales::Language,
-    runtime::insights::{InsightsRequests, WorkbenchReport, data_status::UsageDataStatus},
+    runtime::insights::{
+        InsightsError, InsightsRequests, WorkbenchReport,
+        data_status::{SessionArchiveStatus, UsageDataStatus},
+    },
     theme,
 };
-use ccr_app::runtime::{AdmissionError, Completion, Platform, RequestKey, ResponseGate, TaskEvent};
+use ccr_app::environments::EnvironmentPolicy;
+use ccr_app::runtime::{
+    AdmissionError, Completion, Platform, RequestKey, ResponseGate, TaskEvent, TaskSubscription,
+};
 use geometry::{CONTENT_MAX_WIDTH, Geometry, KPI_COLUMN_WIDTH, Tier};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::ActiveTheme;
@@ -42,6 +48,8 @@ pub enum OverviewLink {
     /// 用量页，并打开现有的同步确认面板；不启动导入。
     SyncUsage,
     Install,
+    /// Agent 会话页；是否在后台更新归档由该页按现有规则决定。
+    Sessions,
     /// The workbench of one platform.
     Platform(Platform),
 }
@@ -60,6 +68,14 @@ struct UsageStatusSlot {
     task: Option<Task<()>>,
 }
 
+/// 会话归档状态同样独立于报告：没有用量库时仍说明归档更新到什么时候。
+#[derive(Default)]
+struct SessionArchiveSlot {
+    status: Option<SessionArchiveStatus>,
+    copy: Option<(Language, u16, SessionArchiveCopy)>,
+    task: Option<Task<()>>,
+}
+
 struct CachedSshKpis {
     remote: Arc<crate::runtime::insights::remote::Overview>,
     language: Language,
@@ -74,7 +90,9 @@ pub struct OverviewView {
     report_revision: u64,
     read_model: Option<CachedReadModel>,
     usage_status: UsageStatusSlot,
+    session_archive: SessionArchiveSlot,
     import_task: Option<Task<()>>,
+    index_task: Option<Task<()>>,
     #[cfg(test)]
     model_build_count: usize,
     remote: Option<Arc<crate::runtime::insights::remote::Overview>>,
@@ -116,7 +134,9 @@ impl OverviewView {
             report_revision: 0,
             read_model: None,
             usage_status: UsageStatusSlot::default(),
+            session_archive: SessionArchiveSlot::default(),
             import_task: None,
+            index_task: None,
             #[cfg(test)]
             model_build_count: 0,
             remote: None,
@@ -161,7 +181,9 @@ impl OverviewView {
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         self.usage_status.task = None;
+        self.session_archive.task = None;
         self.import_task = None;
+        self.index_task = None;
         self.gate.clear();
         self.generation += 1;
         self.loading = false;
@@ -196,7 +218,9 @@ impl OverviewView {
             self.clear_report();
             // 本机数据状态不带进 SSH 环境。
             self.usage_status = UsageStatusSlot::default();
+            self.session_archive = SessionArchiveSlot::default();
             self.import_task = None;
+            self.index_task = None;
             self.loading = true;
             let key = RequestKey {
                 environment: self.requests.environment(),
@@ -251,7 +275,9 @@ impl OverviewView {
             cx.notify();
             return;
         }
-        self.refresh_usage_status(cx);
+        // 先订阅再读取：读取期间提交的索引也会触发重读。
+        self.observe_session_index(cx);
+        self.refresh_data_status(cx);
         self.observe_import(cx);
         let key = RequestKey {
             environment: self.requests.environment(),
@@ -307,32 +333,46 @@ impl OverviewView {
         cx.notify();
     }
 
-    fn refresh_usage_status(&mut self, cx: &mut Context<Self>) {
-        let generation = self.generation;
+    fn refresh_data_status(&mut self, cx: &mut Context<Self>) {
         let key = RequestKey {
             environment: self.requests.environment(),
             platform: Platform::Claude,
-            generation,
-            request_id: generation,
+            generation: self.generation,
+            request_id: self.generation,
         };
+        // 归档状态按当天日期判断，重读后即使内容相同也重新判断。
+        self.session_archive.copy = None;
         // 队列已满时报告读取会写明原因，状态保留上一次的读数。
-        let Ok(mut subscription) = self.requests.load_usage_status(key) else {
-            return;
-        };
-        self.usage_status.task = Some(cx.spawn(async move |weak, cx| {
+        if let Ok(read) = self.requests.load_usage_status(key.clone()) {
+            self.usage_status.task = Some(self.read_status(read, Self::show_usage_status, cx));
+        }
+        if let Ok(read) = self.requests.load_session_archive_status(key) {
+            self.session_archive.task =
+                Some(self.read_status(read, Self::show_session_archive, cx));
+        }
+    }
+
+    fn read_status<T: Clone + Send + Sync + 'static>(
+        &self,
+        mut subscription: TaskSubscription<T, InsightsError>,
+        show: fn(&mut Self, T, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let generation = self.generation;
+        cx.spawn(async move |weak, cx| {
             while let Some(event) = subscription.next().await {
                 if let TaskEvent::Terminal(result) = event {
                     let _ = weak.update(cx, |this, cx| {
                         if this.generation == generation
                             && let Completion::Success(status) = result.as_ref()
                         {
-                            this.show_usage_status(status.clone(), cx);
+                            show(this, status.clone(), cx);
                         }
                     });
                     break;
                 }
             }
-        }));
+        })
     }
 
     fn show_usage_status(&mut self, status: UsageDataStatus, cx: &mut Context<Self>) {
@@ -342,6 +382,45 @@ impl OverviewView {
         self.usage_status.status = Some(status);
         self.usage_status.copy = None;
         cx.notify();
+    }
+
+    fn show_session_archive(&mut self, status: SessionArchiveStatus, cx: &mut Context<Self>) {
+        if self.session_archive.status == Some(status) {
+            return;
+        }
+        self.session_archive.status = Some(status);
+        self.session_archive.copy = None;
+        cx.notify();
+    }
+
+    /// 停留在概览时，本机索引每次提交后重读状态和会话指标；概览自己从不启动索引。
+    fn observe_session_index(&mut self, cx: &mut Context<Self>) {
+        if self.index_task.is_some() {
+            return;
+        }
+        let mut updates = self.requests.observe_index();
+        let mut committed = updates.borrow_and_update().committed;
+        self.index_task = Some(cx.spawn(async move |weak, cx| {
+            while updates.changed().await.is_ok() {
+                let latest = updates.borrow_and_update().committed;
+                // 开始、失败和中断都没有写入归档。
+                if latest == committed {
+                    continue;
+                }
+                committed = latest;
+                let update = weak.update(cx, |this, cx| {
+                    if EnvironmentPolicy::LocalOnly
+                        .admit(&this.requests.environment())
+                        .is_ok()
+                    {
+                        this.refresh(cx);
+                    }
+                });
+                if update.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// 停留在概览时，本应用启动的导入一结束就重读状态和报告；不启动、不重试导入。
@@ -449,6 +528,24 @@ impl OverviewView {
         slot.copy.as_ref().map(|(_, copy)| copy.clone())
     }
 
+    fn ensure_session_archive(&mut self, language: Language) -> Option<SessionArchiveCopy> {
+        let status = self.session_archive.status?;
+        // 过期按当前内容的范围判断，与会话指标是同一条规则。
+        let days = self
+            .report
+            .as_ref()
+            .map_or(self.days, |report| report.window_days);
+        if let Some((cached, range, copy)) = &self.session_archive.copy
+            && (*cached, *range) == (language, days)
+        {
+            return Some(copy.clone());
+        }
+        let clock = self.requests.report_clock();
+        let copy = SessionArchiveCopy::new(status, clock, days, language, self.zone());
+        self.session_archive.copy = Some((language, days, copy.clone()));
+        Some(copy)
+    }
+
     fn ensure_ssh_kpis(
         &mut self,
         remote: &Arc<crate::runtime::insights::remote::Overview>,
@@ -496,6 +593,7 @@ impl Render for OverviewView {
         let model = self.ensure_read_model(language);
         let model_ref = model.as_deref();
         let usage_status = self.ensure_usage_status(language);
+        let session_archive = self.ensure_session_archive(language);
         let exact_count = if self.show_exact {
             model_ref.map_or(0, |model| model.chart.exact_rows.len())
         } else {
@@ -520,7 +618,12 @@ impl Render for OverviewView {
             .track_scroll(&self.scroll)
             .p(px(geometry.padding))
             .gap(px(theme::SECTION_GAP))
-            .child(column(self.header(model_ref, usage_status.as_ref(), cx)));
+            .child(column(self.header(
+                model_ref,
+                usage_status.as_ref(),
+                session_archive.as_ref(),
+                cx,
+            )));
         if matches!(
             self.requests.environment(),
             ccr_app::runtime::EnvironmentId::Ssh(_)
@@ -590,14 +693,19 @@ impl OverviewView {
             return stack().flex_shrink_0().child(usage);
         };
         let platforms = self.platform_list(&model.platforms, geometry.platform_row, cx);
-        let kpis = |layout| kpis::render_kpis(&model.kpis, layout, cx);
+        let layout = match geometry.tier {
+            Tier::Single => KpiLayout::Grid,
+            Tier::Double => KpiLayout::Row,
+            Tier::Wide => KpiLayout::Column,
+        };
+        let kpis = kpis::render_kpis(&model.kpis, layout, cx);
         match geometry.tier {
             Tier::Single => stack()
                 .flex_shrink_0()
-                .child(kpis(KpiLayout::Grid))
+                .child(kpis)
                 .child(usage)
                 .child(platforms),
-            Tier::Double => stack().flex_shrink_0().child(kpis(KpiLayout::Row)).child(
+            Tier::Double => stack().flex_shrink_0().child(kpis).child(
                 beside()
                     .child(usage.flex_1())
                     .child(platforms.w(px(geometry.platforms_w)).flex_shrink_0()),
@@ -605,7 +713,7 @@ impl OverviewView {
             // 只有这一行可收缩：自然高度取绘图区上限，页面放不下时收到下限，再放不下才滚动。
             Tier::Wide => beside()
                 .flex_shrink(1.)
-                .child(kpis(KpiLayout::Column).w(px(KPI_COLUMN_WIDTH)))
+                .child(kpis.w(px(KPI_COLUMN_WIDTH)))
                 .child(usage.flex_1())
                 .child(platforms.w(px(geometry.platforms_w)).flex_shrink_0()),
         }

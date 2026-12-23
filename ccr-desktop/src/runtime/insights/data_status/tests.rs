@@ -99,18 +99,37 @@ fn requests(owner: &RuntimeOwner, root: &std::path::Path) -> InsightsRequests {
     )
 }
 
+fn key(environment: EnvironmentId) -> RequestKey {
+    RequestKey {
+        environment,
+        platform: Platform::Claude,
+        generation: 1,
+        request_id: 1,
+    }
+}
+
 async fn load(
     requests: &InsightsRequests,
     environment: EnvironmentId,
 ) -> Result<UsageDataStatus, InsightsError> {
-    let mut read = requests
-        .load_usage_status(RequestKey {
-            environment,
-            platform: Platform::Claude,
-            generation: 1,
-            request_id: 1,
-        })
-        .unwrap();
+    finish(requests.load_usage_status(key(environment)).unwrap()).await
+}
+
+async fn load_archive(
+    requests: &InsightsRequests,
+    environment: EnvironmentId,
+) -> Result<SessionArchiveStatus, InsightsError> {
+    finish(
+        requests
+            .load_session_archive_status(key(environment))
+            .unwrap(),
+    )
+    .await
+}
+
+async fn finish<T: Clone + Send + Sync + 'static>(
+    mut read: TaskSubscription<T, InsightsError>,
+) -> Result<T, InsightsError> {
     while let Some(event) = read.next().await {
         if let TaskEvent::Terminal(result) = event {
             return match result.as_ref() {
@@ -163,6 +182,68 @@ async fn status_is_read_on_its_own_without_writing_the_database(cx: &mut gpui_ki
     assert_eq!(
         load(&requests, EnvironmentId::Ssh("remote".into())).await,
         Err(InsightsError::LocalOnly)
+    );
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn session_archive_status_never_creates_or_writes_the_archive(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use ccr_db::database::{self, repositories::usage_repo};
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let local = EnvironmentId::Local("fixture".into());
+    let archive = root.path().join("archive.db");
+    let known = |index| Ok(SessionArchiveStatus::Known(index));
+    // 每次都用新的请求对象，等同于重启后的第一次读取。
+    let read = async || {
+        let before = std::fs::read(&archive).ok();
+        let status = load_archive(&requests(&owner, root.path()), local.clone()).await;
+        assert!(std::fs::read(&archive).ok() == before, "reading wrote");
+        status
+    };
+    assert_eq!(read().await, known(ArchiveIndex::Unindexed));
+    assert!(!archive.exists());
+
+    let pool = database::create_pool(&archive, None).unwrap();
+    let mut conn = pool.get().unwrap();
+    database::migrations::run_all_migrations(&conn, root.path()).unwrap();
+    assert_eq!(read().await, known(ArchiveIndex::Unindexed));
+    conn.execute(
+        "INSERT INTO usage_session_archive
+             (archive_id, session_id, platform, cwd, file_path, created_at, updated_at, archived_at)
+         VALUES ('one', 'one', 'codex', '/synthetic', '/synthetic/one', ?1, ?1, ?1)",
+        ["2026-11-01T00:00:00+00:00"],
+    )
+    .unwrap();
+    assert_eq!(read().await, known(ArchiveIndex::TimeUnknown));
+
+    let completed = DateTime::parse_from_rfc3339("2026-11-05T14:34:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let tx = conn.transaction().unwrap();
+    usage_repo::ensure_session_index_record(&tx).unwrap();
+    usage_repo::save_session_index_completion(&tx, completed).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(read().await, known(ArchiveIndex::CompletedAt(completed)));
+
+    // SSH 环境不使用本机时间。
+    assert_eq!(
+        load_archive(
+            &requests(&owner, root.path()),
+            EnvironmentId::Ssh("remote".into())
+        )
+        .await,
+        Err(InsightsError::LocalOnly)
+    );
+    let broken = root.path().join("broken");
+    std::fs::create_dir(&broken).unwrap();
+    std::fs::write(broken.join("archive.db"), b"not a database").unwrap();
+    assert_eq!(
+        load_archive(&requests(&owner, &broken), local.clone()).await,
+        Ok(SessionArchiveStatus::Unreadable)
     );
     owner.shutdown();
 }

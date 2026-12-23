@@ -116,16 +116,7 @@ pub fn assemble_home_insights(
 
 /// Count archived sessions created in the half-open UTC range `[start, end)`.
 /// Callers take the bounds from the usage projection, so both follow one report timezone.
-pub fn count_sessions_between(
-    pool: &ccr_db::database::DbPool,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-) -> Result<i64, String> {
-    let conn = pool.get().map_err(|e| format!("DB error: {e}"))?;
-    count_sessions(&conn, start, end)
-}
-
-fn count_sessions(
+pub(crate) fn count_sessions(
     conn: &rusqlite::Connection,
     start: DateTime<Utc>,
     end: DateTime<Utc>,

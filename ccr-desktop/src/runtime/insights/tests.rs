@@ -3,7 +3,7 @@
 use super::*;
 use crate::runtime::ConfigSource;
 use ccr_app::runtime::{Completion, Platform, RuntimeOwner, TaskEvent};
-use ccr_app::usage::read::PreviousPeriod;
+use ccr_db::database::repositories::usage_repo;
 use ccr_usage::{
     RecordedCost, UsagePeriodSummary,
     fixtures::{SeedBucket, SeedEvent, create_projection_db, seed_bucket, seed_event},
@@ -358,7 +358,7 @@ async fn workbench_reads_seeded_usage_and_does_not_invent_sessions(
     assert_eq!(report.recorded_cost, RecordedCost::Known(0.123456789));
     assert!(!report.sessions_indexed);
     assert_eq!(report.session_count, None);
-    assert_eq!(report.session_scope, SessionScope::Unavailable);
+    assert_eq!(report.session_scope, SessionScope::Unindexed);
     // 没有归档时用量部分照常：活动快照仍在，只是会话未知。
     let activity = report.activity.as_ref().expect("usage-only activity");
     assert!(!activity.sessions_indexed);
@@ -408,7 +408,7 @@ async fn unreadable_archive_keeps_activity_and_only_sessions_degrade(
     std::fs::write(root.path().join("archive.db"), b"not a database").unwrap();
     let requests = InsightsRequests::new(&services(&owner, root.path()));
     let report = requests.read_workbench(7).unwrap();
-    assert_eq!(report.session_scope, SessionScope::Unavailable);
+    assert_eq!(report.session_scope, SessionScope::Unreadable);
     assert_eq!(report.session_count, None);
     assert!(!report.sessions_indexed);
     let activity = report.activity.expect("activity survives the archive");
@@ -429,9 +429,14 @@ fn local_day_start(date: NaiveDate) -> DateTime<Utc> {
         .with_timezone(&Utc)
 }
 
-fn seed_sessions(root: &std::path::Path, created: &[DateTime<Utc>]) {
+/// 写入合成会话；`completed` 是这份归档已保存的上次完整索引时间。
+fn seed_sessions(
+    root: &std::path::Path,
+    created: &[DateTime<Utc>],
+    completed: Option<DateTime<Utc>>,
+) {
     let pool = database::create_pool(&root.join("archive.db"), None).unwrap();
-    let conn = pool.get().unwrap();
+    let mut conn = pool.get().unwrap();
     database::migrations::run_all_migrations(&conn, root).unwrap();
     for (index, at) in created.iter().enumerate() {
         conn.execute(
@@ -445,6 +450,12 @@ fn seed_sessions(root: &std::path::Path, created: &[DateTime<Utc>]) {
             [format!("session-{index}"), at.to_rfc3339()],
         )
         .unwrap();
+    }
+    if let Some(completed) = completed {
+        let tx = conn.transaction().unwrap();
+        usage_repo::ensure_session_index_record(&tx).unwrap();
+        usage_repo::save_session_index_completion(&tx, completed).unwrap();
+        tx.commit().unwrap();
     }
 }
 
@@ -469,14 +480,72 @@ fn workbench_counts_only_sessions_inside_each_selected_range() {
             day_start(89) - second,
             day_start(-1),
         ],
+        Some(day_start(0)),
     );
     let requests = InsightsRequests::new(&services(&owner, root.path()));
-    for (days, expected) in [(7, 2), (30, 4), (90, 6)] {
+    // 紧邻的等长上一周期：第 7–13 天、第 30–59 天、第 90–179 天。
+    for (days, expected, previous) in [(7, 2, 1), (30, 4, 1), (90, 6, 1)] {
         let report = requests.read_workbench(days).unwrap();
         assert_eq!(report.session_scope, SessionScope::Window, "{days}D");
         assert_eq!(report.session_count, Some(expected), "{days}D");
+        assert_eq!(report.previous_session_count, Some(previous), "{days}D");
     }
     owner.shutdown();
+}
+
+#[test]
+fn workbench_never_reads_an_outdated_archive_as_zero_sessions() {
+    let today = chrono::Local::now().date_naive();
+    let date = |days_ago| today - chrono::Duration::days(days_ago);
+    let noon = |days_ago| local_day_start(date(days_ago)) + chrono::Duration::hours(12);
+    let read = |created: &[DateTime<Utc>], completed| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = RuntimeOwner::new().unwrap();
+        create_projection_db(&root.path().join("llmusage"));
+        seed_sessions(root.path(), created, completed);
+        let archive = root.path().join("archive.db");
+        let before = std::fs::read(&archive).unwrap();
+        let requests = InsightsRequests::new(&services(&owner, root.path()));
+        // 打开概览、切换范围再切回来，都不改动归档。
+        let readings = [7, 30, 90, 7].map(|days| {
+            let report = requests.read_workbench(days).unwrap();
+            (report.session_scope, report.session_count)
+        });
+        assert_eq!(readings[0], readings[3]);
+        assert!(
+            std::fs::read(&archive).unwrap() == before,
+            "reading the overview wrote the archive"
+        );
+        assert!(matches!(requests.refresh_status(), RefreshStatus::Idle));
+        owner.shutdown();
+        [readings[0], readings[1], readings[2]]
+    };
+    let old = [noon(20), noon(60)];
+    // 上次完整索引在 10 天前：7D 起始日之前，30D 与 90D 之内。
+    assert_eq!(
+        read(&old, Some(noon(10))),
+        [
+            (SessionScope::Stale(Some(date(10))), None),
+            (SessionScope::Through(date(10)), Some(1)),
+            (SessionScope::Through(date(10)), Some(2)),
+        ]
+    );
+    // 起始日当天仍在范围内，前一天不在；之后由部分成功的索引写入的会话照常计入。
+    assert_eq!(
+        read(&[noon(3), noon(0)], Some(noon(6)))[0],
+        (SessionScope::Through(date(6)), Some(2))
+    );
+    assert_eq!(
+        read(&[noon(3), noon(0)], Some(noon(7)))[0],
+        (SessionScope::Stale(Some(date(7))), None)
+    );
+    // 有会话但无法确认完整索引时间：不当作完整归档。
+    assert_eq!(read(&old, None), [(SessionScope::Stale(None), None); 3]);
+    // 完整索引成功但没有会话：0 是真实读数。
+    assert_eq!(
+        read(&[], Some(noon(0))),
+        [(SessionScope::Window, Some(0)); 3]
+    );
 }
 
 /// 报告时区中 `days_ago` 天前的中午，写成用量桶的起始时刻。
@@ -613,8 +682,10 @@ async fn failed_usage_projection_yields_no_activity(cx: &mut gpui_kit::TestAppCo
         .unwrap();
     let requests = InsightsRequests::new(&services(&owner, root.path()));
     let paths = requests.paths.clone().unwrap();
-    let window = requests.activity_window(&paths, &dashboard, requests.report_clock(), 7);
-    assert_eq!(window, (None, false, None, SessionScope::Unavailable));
+    assert_eq!(
+        requests.read_activity(&paths, &dashboard, requests.report_clock()),
+        None
+    );
     owner.shutdown();
 }
 
@@ -809,6 +880,7 @@ async fn missing_archive_is_unindexed_and_creates_nothing(cx: &mut gpui_kit::Tes
         page,
         statuses,
         archive_present: false,
+        index: Some(ArchiveIndex::Unindexed),
         indexed,
     } = snapshot.as_ref()
     else {
