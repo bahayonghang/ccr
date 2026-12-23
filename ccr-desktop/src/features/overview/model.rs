@@ -34,11 +34,6 @@ fn is_zh(language: Language) -> bool {
     language == Language::Chinese
 }
 
-#[inline]
-fn pick(language: Language, en: &'static str, zh: &'static str) -> &'static str {
-    language.pick(en, zh)
-}
-
 /// Complete localized read model derived from one [`WorkbenchReport`].
 pub(super) struct OverviewReadModel {
     pub(super) header: HeaderModel,
@@ -93,19 +88,19 @@ fn build_header(report: &WorkbenchReport, language: Language, zone: &'static str
     } else {
         format!("{} days ending {}{zone}", report.window_days, report.as_of)
     };
-    let window_status = format!("{} · {range}", pick(language, "Local usage", "本机用量"));
+    let window_status = format!("{} · {range}", language.pick("Local usage", "本机用量"));
     let shown_status = format!(
         "{}{window_status}",
-        pick(language, "Showing: ", "当前显示：")
+        language.pick("Showing: ", "当前显示：")
     );
     HeaderModel {
-        loading_status: format!("{} · {range}", pick(language, "Updating", "正在更新")).into(),
+        loading_status: format!("{} · {range}", language.pick("Updating", "正在更新")).into(),
         loading_label: format!(
             "{} · {shown_status}",
-            pick(language, "Updating…", "正在更新…")
+            language.pick("Updating…", "正在更新…")
         )
         .into(),
-        done_label: format!("{} · {window_status}", pick(language, "Updated", "已更新")).into(),
+        done_label: format!("{} · {window_status}", language.pick("Updated", "已更新")).into(),
         window_status: window_status.into(),
         shown_status: shown_status.into(),
     }
@@ -232,7 +227,7 @@ impl KpiBandModel {
             cost: build_cost_kpi(report, &span, language),
             requests: build_count_kpi(
                 "overview-total-requests",
-                pick(language, "Requests", "请求"),
+                language.pick("Requests", "请求"),
                 report,
                 &span,
                 language,
@@ -241,7 +236,7 @@ impl KpiBandModel {
             ),
             tokens: build_count_kpi(
                 "overview-total-tokens",
-                pick(language, "Tokens", "Token"),
+                language.pick("Tokens", "Token"),
                 report,
                 &span,
                 language,
@@ -264,7 +259,7 @@ fn daily_average(span: &str, value: &str, language: Language) -> String {
 
 fn build_cost_kpi(report: &WorkbenchReport, span: &str, language: Language) -> KpiCellModel {
     let id = "overview-total-cost";
-    let label = pick(language, "Recorded cost", "记录费用");
+    let label = language.pick("Recorded cost", "记录费用");
     let coverage = usage_copy::cost_coverage(report.recorded_cost, language);
     let amount = match report.recorded_cost {
         RecordedCost::Unavailable => None,
@@ -284,7 +279,7 @@ fn build_cost_kpi(report: &WorkbenchReport, span: &str, language: Language) -> K
         }
         None => {
             let description = format!("{label}: {coverage}");
-            let state = pick(language, "Unavailable", "不可用");
+            let state = language.pick("Unavailable", "不可用");
             (
                 SharedString::new_static(state),
                 description.clone(),
@@ -336,7 +331,7 @@ fn build_count_kpi(
 /// 会话归档只有覆盖到报告截止日时才有周期对比；不可确认的读数写状态，不写 0。
 fn build_session_kpi(report: &WorkbenchReport, language: Language) -> KpiCellModel {
     let id = "overview-total-sessions";
-    let label = pick(language, "Sessions", "会话");
+    let label = language.pick("Sessions", "会话");
     let days = report.window_days;
     let state = |state: &'static str, reason: String, sessions_link| {
         let description: SharedString = format!("{label}: {reason}").into();
@@ -370,7 +365,7 @@ fn build_session_kpi(report: &WorkbenchReport, language: Language) -> KpiCellMod
             note,
         }
     };
-    let unavailable = pick(language, "Unavailable", "不可用");
+    let unavailable = language.pick("Unavailable", "不可用");
     match (report.session_scope, report.session_count) {
         (SessionScope::Window, Some(count)) => {
             let change = usage_copy::previous_sessions(report.previous_session_count, language)
@@ -383,25 +378,22 @@ fn build_session_kpi(report: &WorkbenchReport, language: Language) -> KpiCellMod
         (SessionScope::Through(date), Some(count)) => {
             let note = format!(
                 "{}{date}",
-                pick(language, "Fully indexed through ", "完整索引截至 ")
+                language.pick("Fully indexed through ", "完整索引截至 ")
             );
             measured(count, KpiNoteModel::text(id, label, note.into()))
         }
         (SessionScope::Stale(date), _) => {
-            let outdated = pick(language, "Out of date", "未更新");
+            let outdated = language.pick("Out of date", "未更新");
             let reason = match date {
                 Some(date) => format!(
                     "{}{date}",
-                    pick(language, "Last complete index ", "上次完整索引 ")
+                    language.pick("Last complete index ", "上次完整索引 ")
                 ),
-                None => pick(
-                    language,
-                    "Last complete index time unknown",
-                    "上次完整索引时间未知",
-                )
-                .into(),
+                None => language
+                    .pick("Last complete index time unknown", "上次完整索引时间未知")
+                    .into(),
             };
-            let link = pick(language, "Open Agent sessions", "打开 Agent 会话");
+            let link = language.pick("Open Agent sessions", "打开 Agent 会话");
             let description: SharedString = format!("{label}: {outdated} · {reason}").into();
             KpiCellModel {
                 detail: description.clone(),
@@ -410,24 +402,23 @@ fn build_session_kpi(report: &WorkbenchReport, language: Language) -> KpiCellMod
             }
         }
         (SessionScope::Unindexed, _) => state(
-            pick(language, "Unindexed", "未索引"),
-            pick(language, "Archive not indexed", "归档未索引").into(),
+            language.pick("Unindexed", "未索引"),
+            language.pick("Archive not indexed", "归档未索引").into(),
             None,
         ),
         (SessionScope::Unreadable, _) => state(
             unavailable,
-            pick(
-                language,
-                "Session archive cannot be read",
-                "无法读取会话归档",
-            )
-            .into(),
+            language
+                .pick("Session archive cannot be read", "无法读取会话归档")
+                .into(),
             None,
         ),
         // 没有计数就没有读数，不补 0。
         (SessionScope::Unavailable | SessionScope::Window | SessionScope::Through(_), _) => state(
             unavailable,
-            pick(language, "Session count unavailable", "会话数不可用").into(),
+            language
+                .pick("Session count unavailable", "会话数不可用")
+                .into(),
             None,
         ),
     }
@@ -444,22 +435,8 @@ pub(super) fn format_average(value: f64) -> String {
     }
 }
 
-/// 有工作台的平台，按侧栏顺序。只要有记录就单独成行。
-const WORKBENCH_PLATFORMS: [Platform; 5] = [
-    Platform::Claude,
-    Platform::Codex,
-    Platform::Grok,
-    Platform::Gemini,
-    Platform::OpenCode,
-];
 /// 平台行上限；合计行与“没有记录”说明不占名额。
 const PLATFORM_ROW_LIMIT: usize = 6;
-
-fn workbench_platform(source: &str) -> Option<Platform> {
-    WORKBENCH_PLATFORMS
-        .into_iter()
-        .find(|platform| workbench::source(*platform).is_some_and(|kind| kind.as_str() == source))
-}
 
 /// Requests and share of one comparison row, plus its full accessible name.
 pub(super) struct PlatformReadingModel {
@@ -522,19 +499,19 @@ fn build_platforms(report: &WorkbenchReport, language: Language) -> PlatformList
     let mut recorded: Vec<&WorkbenchPlatform> = report
         .platforms
         .iter()
-        .filter(|platform| platform.requests > 0)
+        .filter(|platform| platform.requests > 0 || platform.tokens > 0)
         .collect();
     recorded.sort_by_key(|platform| std::cmp::Reverse(platform.requests));
     let total = recorded.iter().map(|platform| platform.requests).sum();
 
-    // 工作台平台先占名额，其他来源按请求数补满；两组都保持原有的请求数顺序。
+    // 有工作台的平台只要有记录就单独成行：先占名额，其他来源按请求数补满；两组都保持原有的请求数顺序。
     let reserved = recorded
         .iter()
-        .filter(|platform| workbench_platform(&platform.id).is_some())
+        .filter(|platform| workbench::from_source(&platform.id).is_some())
         .count();
     let mut free = PLATFORM_ROW_LIMIT.saturating_sub(reserved);
     let (listed, rest): (Vec<_>, Vec<_>) = recorded.into_iter().partition(|platform| {
-        if workbench_platform(&platform.id).is_some() {
+        if workbench::from_source(&platform.id).is_some() {
             return true;
         }
         let fits = free > 0;
@@ -558,12 +535,12 @@ fn build_platforms(report: &WorkbenchReport, language: Language) -> PlatformList
         }
         .into()
     });
-    let missing: Vec<_> = WORKBENCH_PLATFORMS
+    let missing: Vec<_> = workbench::PLATFORMS
         .into_iter()
         .filter(|platform| {
             !listed
                 .iter()
-                .any(|row| workbench_platform(&row.id) == Some(*platform))
+                .any(|row| workbench::from_source(&row.id) == Some(*platform))
         })
         .map(workbench::name)
         .collect();
@@ -599,7 +576,7 @@ fn build_platform_row(
         source: platform.id.clone().into(),
         daily: Arc::from(platform.requests_by_day.as_slice()),
         reading: PlatformReadingModel::new(&title, platform.requests, total, language),
-        destination: workbench_platform(&platform.id),
+        destination: workbench::from_source(&platform.id),
         title: title.into(),
     }
 }
@@ -621,8 +598,11 @@ fn build_platform_rest(
     }
 }
 
-/// 整数百分比；不足 1% 时写“<1%”，不写成 0。
+/// 整数百分比；有请求但不足 1% 时写“<1%”，只有没有请求的来源才写 0%。
 fn share_text(requests: i64, total: i64) -> String {
+    if requests == 0 {
+        return "0%".into();
+    }
     let percent = requests as f64 / total.max(1) as f64 * 100.;
     if percent < 1. {
         "<1%".into()
@@ -651,7 +631,7 @@ pub(super) enum HeatCellModel {
     Active { level: u8, detail: SharedString },
 }
 
-/// Preformatted summary reading item next to or beneath the heat map.
+/// Preformatted summary reading item beneath the heat map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HeatReadingModel {
     pub(super) id: &'static str,
@@ -723,7 +703,7 @@ impl HeatModel {
             busiest,
             language,
         );
-        let requests_word = pick(language, "requests", "次请求");
+        let requests_word = language.pick("requests", "次请求");
         let mut cells = Vec::with_capacity(HEAT_WEEKS * HEAT_DAYS);
         #[cfg(test)]
         let mut empty_cells = Vec::with_capacity(HEAT_WEEKS * HEAT_DAYS);
@@ -863,24 +843,24 @@ fn build_heat_summary(
     };
     push_plain(
         "overview-activity-active-days",
-        pick(language, "Active days", "活跃天数"),
+        language.pick("Active days", "活跃天数"),
         grouped(active_days as i64),
     );
     push_plain(
         "overview-activity-current-streak",
-        pick(language, "Current streak", "当前连续"),
+        language.pick("Current streak", "当前连续"),
         day_count(current_streak, language),
     );
     push_plain(
         "overview-activity-longest-streak",
-        pick(language, "Longest streak", "最长连续"),
+        language.pick("Longest streak", "最长连续"),
         day_count(longest_streak, language),
     );
     if let Some((day, requests)) = busiest {
-        let label = pick(language, "Busiest day", "最忙日");
+        let label = language.pick("Busiest day", "最忙日");
         let count = grouped(requests);
         let value = format!("{day} · {count}");
-        let spoken = format!("{day} · {count} {}", pick(language, "requests", "次请求"));
+        let spoken = format!("{day} · {count} {}", language.pick("requests", "次请求"));
         spoken_parts.push(format!("{label} {spoken}"));
         readings.push(HeatReadingModel {
             id: "overview-activity-busiest",
@@ -889,12 +869,8 @@ fn build_heat_summary(
             description: format!("{label}: {spoken}").into(),
         });
     }
-    let body = spoken_parts.join(pick(language, "; ", "；"));
-    let sentence = format!(
-        "{}{body}",
-        pick(language, "Last 53 weeks: ", "最近 53 周：")
-    )
-    .into();
+    let body = spoken_parts.join(language.pick("; ", "；"));
+    let sentence = format!("{}{body}", language.pick("Last 53 weeks: ", "最近 53 周：")).into();
     (readings, sentence)
 }
 
@@ -1004,7 +980,7 @@ fn build_distribution_board(
         )
     }
     .into();
-    let requests_word = pick(language, "requests", "次请求");
+    let requests_word = language.pick("requests", "次请求");
     let bars: Vec<DistributionBarModel> = values
         .iter()
         .copied()
@@ -1051,7 +1027,7 @@ impl LeadersModel {
                 .iter()
                 .map(|row| (row.label.clone(), row.label.clone(), row.requests)),
             None,
-            pick(language, "No records", "暂无记录"),
+            language.pick("No records", "暂无记录"),
             language,
         );
         let project_incomplete = !activity.totals.project_attribution_complete;
@@ -1064,16 +1040,15 @@ impl LeadersModel {
                 )
             }),
             project_incomplete.then(|| {
-                SharedString::new_static(pick(
-                    language,
+                SharedString::new_static(language.pick(
                     "Some usage has no project attribution; only attributed projects are listed.",
                     "部分用量未归属项目；仅列出已归属的项目。",
                 ))
             }),
             if project_incomplete {
-                pick(language, "No attributed projects", "无已归属项目")
+                language.pick("No attributed projects", "无已归属项目")
             } else {
-                pick(language, "No records", "暂无记录")
+                language.pick("No records", "暂无记录")
             },
             language,
         );
@@ -1083,7 +1058,7 @@ impl LeadersModel {
                 (title.clone(), title, row.requests)
             }),
             None,
-            pick(language, "No records", "暂无记录"),
+            language.pick("No records", "暂无记录"),
             language,
         );
         Self {
@@ -1107,7 +1082,7 @@ fn build_leaders_board(
     let top = filtered
         .first()
         .map_or(1, |(_, _, requests)| (*requests).max(1));
-    let requests_word = pick(language, "requests", "次请求");
+    let requests_word = language.pick("requests", "次请求");
     let rows = filtered
         .into_iter()
         .enumerate()

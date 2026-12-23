@@ -40,9 +40,18 @@ pub enum PreviousPeriod {
     Bounded {
         since: NaiveDate,
         until: NaiveDate,
-        /// `Ok(None)` is a range without records; the error keeps only its description.
-        summary: Result<Option<UsagePeriodSummary>, String>,
+        summary: PreviousSummary,
     },
+}
+
+/// Readings of a bounded previous period.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PreviousSummary {
+    Recorded(UsagePeriodSummary),
+    /// The period has no records, which is not a measured zero.
+    NoRecords,
+    /// The query failed; the cause is logged where it occurred.
+    Unreadable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -100,12 +109,19 @@ fn previous_period(dashboard: &Dashboard, filter: &QueryFilter) -> PreviousPerio
         until: Some(until),
         ..filter.clone()
     };
+    let summary = match dashboard.usage_period_summary(&previous_filter) {
+        Ok(Some(summary)) => PreviousSummary::Recorded(summary),
+        Ok(None) => PreviousSummary::NoRecords,
+        Err(error) => {
+            // 上一周期读不出不影响当前读数；界面只写“读取失败”，原因留在这里。
+            tracing::warn!(%error, %since, %until, "previous usage period could not be read");
+            PreviousSummary::Unreadable
+        }
+    };
     PreviousPeriod::Bounded {
         since,
         until,
-        summary: dashboard
-            .usage_period_summary(&previous_filter)
-            .map_err(|error| error.to_string()),
+        summary,
     }
 }
 

@@ -130,12 +130,13 @@ pub(super) struct DailyChartModel {
     /// 有记录的天数少于范围天数时才有。
     pub(super) coverage: Option<SharedString>,
     pub(super) plot: Arc<PlotModel>,
-    pub(super) empty_message: Option<&'static str>,
-    pub(super) days_empty: bool,
+    /// 绘图区作为一张图的无障碍名称：范围与合计，逐日数值在精确数值表里。
+    pub(super) plot_label: SharedString,
     pub(super) exact_rows: Arc<[ExactRowModel]>,
 }
 
 /// 请求最多的四个有平台色的来源按固定顺序排列，其余来源（包括没有平台色的）合并为“其他”。
+/// 图表只画请求数：只有 Token 的来源画不出柱子，留在平台对比里，不占系列。
 fn select_series(
     platforms: &[WorkbenchPlatform],
     days: usize,
@@ -255,6 +256,25 @@ fn build_exact_rows(plot: &PlotModel, language: Language) -> Vec<ExactRowModel> 
         .collect()
 }
 
+fn plot_label(plot: &PlotModel, language: Language) -> SharedString {
+    let total = grouped(plot.days.iter().map(|day| day.total).sum());
+    let (Some(first), Some(last)) = (plot.days.first(), plot.days.last()) else {
+        return language.pick("Stacked bars", "堆叠柱状图").into();
+    };
+    if language == Language::Chinese {
+        format!(
+            "堆叠柱状图 · {} 至 {} · 图中合计 {total} 次请求",
+            first.label, last.label
+        )
+    } else {
+        format!(
+            "Stacked bars · {} to {} · chart total {total} requests",
+            first.label, last.label
+        )
+    }
+    .into()
+}
+
 pub(super) fn build(report: &WorkbenchReport, language: Language) -> DailyChartModel {
     let zh = language == Language::Chinese;
     let series = select_series(&report.platforms, report.days.len(), language);
@@ -289,13 +309,6 @@ pub(super) fn build(report: &WorkbenchReport, language: Language) -> DailyChartM
         }
         .into()
     });
-    let empty_message = days.is_empty().then(|| {
-        if report.requests == 0 {
-            language.pick("No requests in this period.", "此时段没有请求。")
-        } else {
-            language.pick("No daily breakdown available.", "没有可绘制的逐日明细。")
-        }
-    });
     let plot = PlotModel {
         scale: ChartScale::new(days.iter().map(|day| day.total).max().unwrap_or(0)),
         series,
@@ -303,8 +316,7 @@ pub(super) fn build(report: &WorkbenchReport, language: Language) -> DailyChartM
     };
     DailyChartModel {
         coverage,
-        empty_message,
-        days_empty: plot.days.is_empty(),
+        plot_label: plot_label(&plot, language),
         exact_rows: build_exact_rows(&plot, language).into(),
         plot: Arc::new(plot),
     }

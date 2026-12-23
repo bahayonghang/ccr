@@ -12,8 +12,9 @@ mod platforms;
 mod plot;
 
 use crate::{
-    features::data_status::{
-        SessionArchiveCopy, UsageReloaded, UsageStatusAction, UsageStatusCopy,
+    features::{
+        data_status::{SessionArchiveCopy, UsageReloaded, UsageStatusAction, UsageStatusCopy},
+        workbench,
     },
     locales::Language,
     runtime::insights::{
@@ -27,13 +28,14 @@ use ccr_app::runtime::{
     AdmissionError, Completion, EnvironmentId, Platform, RequestKey, ResponseGate, TaskEvent,
     TaskSubscription,
 };
+use chrono::NaiveDate;
 use geometry::{CONTENT_MAX_WIDTH, Geometry, KPI_COLUMN_WIDTH, Tier};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyView, App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
-    point, px,
+    Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    div, point, px,
 };
 use kpis::KpiLayout;
 use model::OverviewReadModel;
@@ -46,10 +48,11 @@ const MISSING: &str = "No local usage source is configured. / 尚未配置本机
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OverviewLink {
-    /// 用量页，并打开现有的同步确认面板；不启动导入。
+    /// The Usage page with its existing sync confirmation open. It starts no import.
     SyncUsage,
+    /// The Install page, where llmusage is installed or updated.
     Install,
-    /// Agent 会话页；是否在后台更新归档由该页按现有规则决定。
+    /// The Agent sessions page, which decides on its own whether to refresh the archive.
     Sessions,
     /// The workbench of one platform.
     Platform(Platform),
@@ -69,11 +72,30 @@ struct UsageStatusSlot {
     task: Option<Task<()>>,
 }
 
+/// 会随后台重读消失的入口，以及接住它们焦点的「重新读取」。
+struct EntryFocus {
+    reload: FocusHandle,
+    sync: FocusHandle,
+    install: FocusHandle,
+    sessions: FocusHandle,
+}
+
+impl EntryFocus {
+    fn new(cx: &mut Context<OverviewView>) -> Self {
+        Self {
+            reload: cx.focus_handle(),
+            sync: cx.focus_handle(),
+            install: cx.focus_handle(),
+            sessions: cx.focus_handle(),
+        }
+    }
+}
+
 /// 会话归档状态同样独立于报告：没有用量库时仍说明归档更新到什么时候。
 #[derive(Default)]
 struct SessionArchiveSlot {
     status: Option<SessionArchiveStatus>,
-    copy: Option<(Language, u16, SessionArchiveCopy)>,
+    copy: Option<(Language, (NaiveDate, NaiveDate), SessionArchiveCopy)>,
     task: Option<Task<()>>,
 }
 
@@ -126,6 +148,7 @@ pub struct OverviewView {
     distribution: insights::Distribution,
     leaders: insights::Leaders,
     focus: FocusHandle,
+    entry_focus: EntryFocus,
     /// 外壳拥有的 lens 胶囊，嵌入标题行（同一行单一 h1）。
     lens: Option<AnyView>,
     renders: usize,
@@ -174,6 +197,7 @@ impl OverviewView {
             distribution: insights::Distribution::Hourly,
             leaders: insights::Leaders::Models,
             focus: cx.focus_handle(),
+            entry_focus: EntryFocus::new(cx),
             lens: None,
             renders: 0,
         }
@@ -236,75 +260,73 @@ impl OverviewView {
             self.index_task = None;
             self.environment = environment;
         }
-        if matches!(
-            self.requests.environment(),
-            ccr_app::runtime::EnvironmentId::Ssh(_)
-        ) {
-            self.loading = true;
-            let key = RequestKey {
-                environment: self.requests.environment(),
-                platform: self.remote_scope.unwrap_or(Platform::Claude),
-                generation: self.generation,
-                request_id: self.generation,
-            };
-            self.gate.replace(key.clone());
-            match self
-                .requests
-                .load_remote_overview(key.clone(), self.remote_scope, self.days)
-            {
-                Ok(mut subscription) => {
-                    self.task = Some(cx.spawn(async move |weak, cx| {
-                        while let Some(event) = subscription.next().await {
-                            if let TaskEvent::Terminal(result) = event {
-                                let _ = weak.update(cx, |this, cx| {
-                                    if !this.gate.accepts(&key) {
-                                        return;
-                                    }
-                                    this.loading = false;
-                                    match result.as_ref() {
-                                        Completion::Success(report) => {
-                                            this.remote = Some(report.clone())
-                                        }
-                                        _ => {
-                                            this.error = Some(
-                                                crate::runtime::insights::InsightsError::Remote
-                                                    .message(),
-                                            )
-                                        }
-                                    }
-                                    cx.notify();
-                                });
-                                break;
-                            }
-                        }
-                    }))
-                }
-                Err(_) => {
-                    self.loading = false;
-                    self.error = Some(crate::runtime::insights::InsightsError::Remote.message());
-                }
-            }
-            cx.notify();
-            return;
+        if self.is_ssh() {
+            self.refresh_ssh(cx);
+        } else {
+            self.refresh_local(cx);
         }
+        cx.notify();
+    }
+
+    /// 当前执行环境是 SSH：页面只显示远端的只读快照。
+    fn is_ssh(&self) -> bool {
+        matches!(self.requests.environment(), EnvironmentId::Ssh(_))
+    }
+
+    /// 远端快照在 [`Self::refresh`] 里已先清空，读到后整体替换。
+    fn refresh_ssh(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        let key = RequestKey {
+            platform: self.remote_scope.unwrap_or(Platform::Claude),
+            ..self.read_key()
+        };
+        self.gate.replace(key.clone());
+        match self
+            .requests
+            .load_remote_overview(key.clone(), self.remote_scope, self.days)
+        {
+            Ok(mut subscription) => {
+                self.task = Some(cx.spawn(async move |weak, cx| {
+                    while let Some(event) = subscription.next().await {
+                        if let TaskEvent::Terminal(result) = event {
+                            let _ = weak.update(cx, |this, cx| {
+                                if !this.gate.accepts(&key) {
+                                    return;
+                                }
+                                this.loading = false;
+                                match result.as_ref() {
+                                    Completion::Success(report) => {
+                                        this.remote = Some(report.clone())
+                                    }
+                                    _ => this.error = Some(InsightsError::Remote.message()),
+                                }
+                                cx.notify();
+                            });
+                            break;
+                        }
+                    }
+                }))
+            }
+            Err(_) => {
+                self.loading = false;
+                self.error = Some(InsightsError::Remote.message());
+            }
+        }
+    }
+
+    fn refresh_local(&mut self, cx: &mut Context<Self>) {
         if !self.requests.configured() {
             self.loading = false;
             self.clear_report();
             self.error = Some(MISSING);
-            cx.notify();
             return;
         }
-        // 先订阅再读取：读取期间提交的索引也会触发重读。
+        // 先订阅再读取：读取期间提交的索引、开始或结束的导入也会触发重读。
         self.observe_session_index(cx);
+        self.observe_import(cx);
         self.refresh_data_status(cx);
         cx.emit(UsageReloaded);
-        self.observe_import(cx);
-        let key = RequestKey {
-            environment: self.requests.environment(),
-            platform: Platform::Claude,
-            generation: self.generation,
-            request_id: self.generation,
-        };
+        let key = self.read_key();
         self.gate.replace(key.clone());
         self.loading = true;
         let days = self.days;
@@ -328,7 +350,6 @@ impl OverviewView {
                 });
             }
         }
-        cx.notify();
     }
 
     /// 报告读取结束。只有最后一次请求的结果生效，迟到的旧响应直接丢弃。
@@ -367,22 +388,27 @@ impl OverviewView {
         }
     }
 
-    fn refresh_data_status(&mut self, cx: &mut Context<Self>) {
-        let key = RequestKey {
+    fn read_key(&self) -> RequestKey {
+        RequestKey {
             environment: self.requests.environment(),
             platform: Platform::Claude,
             generation: self.generation,
             request_id: self.generation,
-        };
-        // 归档状态按当天日期判断，重读后即使内容相同也重新判断。
-        self.session_archive.copy = None;
-        // 队列已满时报告读取会写明原因，状态保留上一次的读数。
-        if let Ok(read) = self.requests.load_usage_status(key.clone()) {
-            self.usage_status.task = Some(self.read_status(read, Self::show_usage_status, cx));
         }
-        if let Ok(read) = self.requests.load_session_archive_status(key) {
+    }
+
+    fn refresh_data_status(&mut self, cx: &mut Context<Self>) {
+        self.refresh_usage_status(cx);
+        if let Ok(read) = self.requests.load_session_archive_status(self.read_key()) {
             self.session_archive.task =
                 Some(self.read_status(read, Self::show_session_archive, cx));
+        }
+    }
+
+    fn refresh_usage_status(&mut self, cx: &mut Context<Self>) {
+        // 队列已满时报告读取会写明原因，状态保留上一次的读数。
+        if let Ok(read) = self.requests.load_usage_status(self.read_key()) {
+            self.usage_status.task = Some(self.read_status(read, Self::show_usage_status, cx));
         }
     }
 
@@ -457,22 +483,32 @@ impl OverviewView {
         }));
     }
 
-    /// 停留在概览时，本应用启动的导入一结束就重读状态和报告；不启动、不重试导入。
+    /// 停留在概览时，本应用启动的导入一开始就重读用量状态，结束后连报告一起重读；
+    /// 进度更新不触发读取，也不启动、不重试导入。
     fn observe_import(&mut self, cx: &mut Context<Self>) {
         if self.import_task.is_some() {
             return;
         }
         let mut updates = self.requests.observe_import();
+        let mut importing = updates.borrow_and_update().status.active();
         self.import_task = Some(cx.spawn(async move |weak, cx| {
             while updates.changed().await.is_ok() {
                 cx.background_executor()
                     .timer(ccr_app::runtime::PROGRESS_INTERVAL)
                     .await;
                 let snapshot = updates.borrow_and_update().clone();
+                let active = snapshot.status.active();
+                if active && importing {
+                    continue;
+                }
+                importing = active;
                 let update = weak.update(cx, |this, cx| {
-                    if !snapshot.status.active()
-                        && snapshot.environment.as_ref() == Some(&this.requests.environment())
-                    {
+                    if snapshot.environment.as_ref() != Some(&this.requests.environment()) {
+                        return;
+                    }
+                    if active {
+                        this.refresh_usage_status(cx);
+                    } else {
                         this.refresh(cx);
                     }
                 });
@@ -569,19 +605,21 @@ impl OverviewView {
 
     fn ensure_session_archive(&mut self, language: Language) -> Option<SessionArchiveCopy> {
         let status = self.session_archive.status?;
-        // 过期按当前内容的范围判断，与会话指标是同一条规则。
-        let days = self
+        // 过期按当前内容的首尾日期判断，与会话指标是同一条规则；跨过午夜后，在重读之前两处
+        // 仍以报告的截止日为准。还没有报告时才按今天判断。
+        let clock = self.requests.report_clock();
+        let dates = self
             .report
             .as_ref()
-            .map_or(self.days, |report| report.window_days);
+            .and_then(|report| report.dates())
+            .unwrap_or_else(|| clock.window(i64::from(self.days)));
         if let Some((cached, range, copy)) = &self.session_archive.copy
-            && (*cached, *range) == (language, days)
+            && (*cached, *range) == (language, dates)
         {
             return Some(copy.clone());
         }
-        let clock = self.requests.report_clock();
-        let copy = SessionArchiveCopy::new(status, clock, days, language, self.zone());
-        self.session_archive.copy = Some((language, days, copy.clone()));
+        let copy = SessionArchiveCopy::new(status, clock, dates, language, self.zone());
+        self.session_archive.copy = Some((language, dates, copy.clone()));
         Some(copy)
     }
 
@@ -604,6 +642,35 @@ impl OverviewView {
             kpis: Arc::clone(&built),
         });
         built
+    }
+
+    /// 本帧不再显示的入口若仍持有焦点，键盘操作会失去落点：把焦点交给「重新读取」。
+    /// 读取期间该按钮不可用，但持有焦点的按钮仍留在 Tab 顺序里。
+    fn hand_off_entry_focus(
+        &self,
+        action: Option<UsageStatusAction>,
+        sessions_link: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = &self.entry_focus;
+        let gone = [
+            (&focus.sync, action == Some(UsageStatusAction::Sync)),
+            (&focus.install, action == Some(UsageStatusAction::Install)),
+            (&focus.sessions, sessions_link),
+        ]
+        .into_iter()
+        .find(|(entry, shown)| !shown && entry.is_focused(window));
+        let Some((entry, _)) = gone else {
+            return;
+        };
+        let (entry, reload) = (entry.clone(), focus.reload.clone());
+        // 绘制期间不改焦点；其间用户已经移走焦点时不抢回来。
+        window.defer(cx, move |window, cx| {
+            if entry.is_focused(window) {
+                window.focus(&reload, cx);
+            }
+        });
     }
 
     /// 正在读取时「重新读取」不可用。
@@ -643,6 +710,12 @@ impl Render for OverviewView {
             .filter(|_| self.show_exact)
             .map(|model| Arc::clone(&model.chart.exact_rows));
         self.sync_exact_focus(exact_source, window, cx);
+        self.hand_off_entry_focus(
+            usage_status.as_ref().and_then(|usage| usage.action),
+            model_ref.is_some_and(|model| model.kpis.sessions.note.sessions_link.is_some()),
+            window,
+            cx,
+        );
         let geometry = Geometry::new(window.viewport_size());
         let mut root = div()
             .id("overview-root")
@@ -665,10 +738,7 @@ impl Render for OverviewView {
                 session_archive.as_ref(),
                 cx,
             )));
-        if matches!(
-            self.requests.environment(),
-            ccr_app::runtime::EnvironmentId::Ssh(_)
-        ) {
+        if self.is_ssh() {
             root = root.child(column(
                 div().child(div().id("ssh-overview-source").test_support().child(
                     crate::locales::text(
@@ -696,7 +766,7 @@ fn remote_platform(row: &crate::runtime::insights::remote::PlatformSummary, cx: 
         .test_support()
         .child(format!(
             "{} · CLI: {} · {}: {} · {}: {}",
-            crate::features::workbench::name(row.platform),
+            workbench::name(row.platform),
             if row.cli {
                 crate::locales::text(cx, "available", "已安装")
             } else {
@@ -739,7 +809,8 @@ impl OverviewView {
             Tier::Double => (KpiLayout::Row, geometry.content_w),
             Tier::Wide => (KpiLayout::Column, KPI_COLUMN_WIDTH),
         };
-        let kpis = kpis::render_kpis(&model.kpis, layout, width, cx);
+        let sessions = &self.entry_focus.sessions;
+        let kpis = kpis::render_kpis(&model.kpis, layout, width, sessions, cx);
         match geometry.tier {
             Tier::Single => stack()
                 .flex_shrink_0()
@@ -811,7 +882,9 @@ impl OverviewView {
                 } else {
                     KpiLayout::Row
                 };
-                div().child(kpis::render_kpis(&kpis, layout, geometry.content_w, cx))
+                let sessions = &self.entry_focus.sessions;
+                let width = geometry.content_w;
+                div().child(kpis::render_kpis(&kpis, layout, width, sessions, cx))
             }
             Err(error) => div().child(crate::locales::localized_line(cx, error.message())),
         });
@@ -846,10 +919,13 @@ fn column(child: Div) -> Div {
 
 /// 概览面板的底面：与设置页相同的 `card-bg` 卡片，也是最后一层半透明面。里面的绘图区、表格和
 /// 列表放进 [`reading_area`]，不再叠第二层卡片。
-fn card(id: &'static str, cx: &App) -> Node {
+/// 每张卡片是一个以 `label` 命名的分组；面板标题只是文字，不另进无障碍树，名称不会播报两遍。
+fn card(id: &'static str, label: &'static str, cx: &App) -> Node {
     div()
         .id(id)
         .test_support()
+        .role(Role::Group)
+        .aria_label(label)
         .bg(theme::layers(cx).card_bg.color())
         .border_1()
         .border_color(cx.theme().border)
@@ -857,8 +933,8 @@ fn card(id: &'static str, cx: &App) -> Node {
 }
 
 /// 带统一内边距与纵向间距的卡片，概览的普通面板都用它。
-fn panel(id: &'static str, cx: &App) -> Node {
-    card(id, cx)
+fn panel(id: &'static str, label: &'static str, cx: &App) -> Node {
+    card(id, label, cx)
         .flex()
         .flex_col()
         .gap(px(theme::SECTION_GAP))
@@ -906,13 +982,12 @@ pub(super) fn compact_count(value: i64) -> String {
     value.to_string()
 }
 
+/// 有工作台的平台沿用工作台的名称，这里只补没有工作台的来源。
 fn platform_title(id: &str) -> String {
+    if let Some(platform) = workbench::from_source(id) {
+        return workbench::name(platform).into();
+    }
     match id {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "antigravity" => "Antigravity",
-        "opencode" => "OpenCode",
-        "grok" => "Grok",
         "kimi_code" => "Kimi",
         "pi" => "Pi",
         "zcode" => "Zcode",

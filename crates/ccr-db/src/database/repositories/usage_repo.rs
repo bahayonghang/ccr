@@ -1468,11 +1468,35 @@ pub fn session_index_completed_at(
     legacy_session_index_completed_at(conn)
 }
 
+/// Whether any session index ran on this archive: it left summaries, a per-source state
+/// (including failed sources) or a completion record.
+///
+/// Read-only. Tables a legacy archive lacks count as empty.
+pub fn has_session_index_record(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    if has_any_session_archive(conn)? {
+        return Ok(true);
+    }
+    for table in ["usage_session_source_state", "usage_session_index_state"] {
+        if has_table(conn, table)?
+            && conn.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+                [],
+                |row| row.get(0),
+            )?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Add the completion record inside the index transaction, before any source state changes.
 ///
-/// 桌面端不运行归档迁移，所以这张表只由索引任务补建，不进共用迁移。首次补建时固定旧归档的
-/// 推断值（无法确认则存空值），之后部分失败的索引写入新的来源时间也不会推进它。
+/// The first call fixes the time inferred for a legacy archive, or an empty value when it
+/// cannot be confirmed; later calls keep the stored value.
 pub fn ensure_session_index_record(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    // 桌面端不运行归档迁移，所以这张表只由索引任务补建，不进共用迁移。先固定推断值，之后部分
+    // 失败的索引写入新的来源时间也不会推进它。
     let completed = session_index_completed_at(tx)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS usage_session_index_state (

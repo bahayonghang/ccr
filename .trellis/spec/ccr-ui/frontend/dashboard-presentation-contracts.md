@@ -271,14 +271,15 @@ Updated 2026-12-23 for #408. The visual rules live in `ccr-desktop/DESIGN.md`; t
 
 - Data status is read on its own, not as part of the report. It never writes the llmusage database or the session archive. SSH environments are refused and show neither status.
 - `stale` is true when the last success's local date, in the report time zone, precedes the report date, or when no success time is known. `needs_sync()` is `!syncing() && (stale || abnormal())`: an import in progress always wins.
-- A `running` record counts as `Running` only when the worker lock has not expired and was taken no later than the record started (compared in whole seconds). Otherwise it is `Interrupted`. A database without the needed tables or columns yields `latest: None`; do not guess. CCR never clears the lock or retries.
+- A `running` record counts as `Running` only when the worker lock has not expired and was taken no later than the record started (compared in whole seconds). Otherwise it is `Interrupted`, also when a lock or start time is stored but unreadable. The comparison truncates to whole seconds because `run_log` stores no fraction, so it is off by up to one second. A database without the needed tables or columns yields `latest: None`; do not guess. CCR never clears the lock or retries.
+- An import started by this app reads as `Running` while it is queued or waiting for the lock, before llmusage writes its run record. That includes a first import, when the database does not exist yet: the status is then `Known`, not `Missing`. The Overview re-reads the status when such an import starts, and the whole report when it ends.
 - Usage copy states only what was recorded:
   - `Last successful sync (any source) MM-DD HH:mm (zone)`, `No successful sync recorded (any source)`, or `Sync time unreadable (any source)`. Chinese copy uses `（任意来源）`.
   - The run state comes first: `Syncing usage`, `Last sync did not finish normally`, `Last sync failed`, `Last sync was aborted`.
   - `Newer usage may be incomplete` is added when the run is abnormal, or when the data is stale and a success time is known. Never write "not imported after X", and never infer why trailing days are empty.
 - `Missing` leaves the reason to the read result and offers only the llmusage install link. `Unreadable` says `Cannot read sync records`, with no warning and no action. `Sync usage` appears only when `needs_sync()`.
 - The sidebar notice uses the same reading and wording through `UsageNotice`. It has no date and no action of its own, and it ignores the session archive.
-- The archive's age depends on the selected range, so judge it through `ArchiveIndex::coverage`. The session reading follows `SessionScope`:
+- The archive's age depends on the selected range, so judge it through `ArchiveIndex::coverage`. The header line and the session reading both use the dates of the shown report, so they agree after midnight until the next read. The session reading follows `SessionScope`:
 
 | Scope | Reading | Note |
 | --- | --- | --- |
@@ -289,6 +290,7 @@ Updated 2026-12-23 for #408. The visual rules live in `ccr-desktop/DESIGN.md`; t
 | `Unreadable` / `Unavailable` | `Unavailable` | the reason |
 
 - A state is never shown as `0`. An unreadable archive degrades only the session readings; activity and the other metrics stay.
+- A source with tokens but no requests has records: it is listed with `0 requests` and `0%`, never as `No records`. The daily chart plots requests, so such a source gets no series, and its recorded-day note counts days with requests.
 - The previous period is the adjacent period of equal length, shared with the Usage page. A missing, unreadable, zero or cost-incomplete baseline shows its reason instead of a percentage.
 - The daily chart draws every day of the range. When some days have no records it states `Records on M of N days`, independent of the sync state.
 - Every module whose range differs from the page range names its range:
@@ -303,5 +305,6 @@ Updated 2026-12-23 for #408. The visual rules live in `ccr-desktop/DESIGN.md`; t
 - `ccr-desktop/src/runtime/insights/data_status/tests.rs`: `last_success_uses_the_report_timezone_and_marks_older_days_stale`, `a_new_import_is_offered_only_when_stale_or_abnormal`, `status_is_read_on_its_own_without_writing_the_database`, `session_archive_status_never_creates_or_writes_the_archive`
 - `ccr-desktop/src/runtime/insights/tests.rs`: `unreadable_archive_keeps_activity_and_only_sessions_degrade`, `workbench_never_reads_an_outdated_archive_as_zero_sessions`, `workbench_and_usage_page_compare_the_same_previous_period`, `failed_usage_projection_yields_no_activity`
 - `ccr-desktop/src/features/overview/tests.rs`: `recorded_days_are_a_fact_apart_from_sync_state`, `kpis_state_why_a_previous_period_cannot_be_compared`, `chinese_copy_keeps_scopes_and_freshness`, `missing_projection_states_its_reason_and_draws_no_insights`
-- `ccr-desktop/src/features/overview/tests/usage_status.rs`: `each_sync_state_names_itself_and_offers_only_a_useful_entry`
-- `ccr-desktop/src/features/overview/tests/session_archive.rs`: `each_archive_state_is_named_and_only_an_outdated_one_has_a_link`, `the_header_line_dates_the_archive_and_warns_only_when_out_of_date`
+- `ccr-desktop/src/features/overview/tests/usage_status.rs`: `each_sync_state_names_itself_and_offers_only_a_useful_entry`, `a_first_import_shows_as_syncing_from_start_to_finish`
+- `ccr-desktop/src/features/overview/tests/session_archive.rs`: `each_archive_state_is_named_and_only_an_outdated_one_has_a_link`, `the_header_line_dates_the_archive_and_warns_only_when_out_of_date`, `past_midnight_the_header_still_judges_by_the_shown_report`
+- `ccr-desktop/src/features/overview/tests/platforms.rs`: `a_source_with_tokens_but_no_requests_is_still_a_recorded_row`

@@ -635,6 +635,8 @@ fn f6_tab_navigation_does_not_intercept_search_editing(cx: &mut TestAppContext) 
         assert_eq!(window.find("shell-sidebar").focused(), None);
         assert_eq!(window.find("shell-environment").focused(), Some(false));
         assert_eq!(window.find("shell-navigation").focused(), Some(false));
+        // 焦点落在内容区的第一个停靠点，不是只离开了侧栏。
+        assert_eq!(window.find("tool-home").focused(), Some(true));
         window.press("shift-tab", cx);
         assert_eq!(window.find("environment-switcher").focused(), Some(true));
         window.press("f6", cx); // status block -> navigation

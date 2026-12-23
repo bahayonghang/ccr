@@ -41,6 +41,15 @@ pub(super) fn format_recorded_cost(value: f64) -> String {
     format!("${value:.2}")
 }
 
+/// Platforms with a workbench, in sidebar order.
+pub const PLATFORMS: [Platform; 5] = [
+    Platform::Claude,
+    Platform::Codex,
+    Platform::Grok,
+    Platform::Gemini,
+    Platform::OpenCode,
+];
+
 pub fn name(platform: Platform) -> &'static str {
     match platform {
         Platform::Claude => "Claude Code",
@@ -61,6 +70,13 @@ pub fn source(platform: Platform) -> Option<SourceKind> {
         Platform::OpenCode => "opencode",
         _ => return None,
     })
+}
+
+/// The workbench platform that owns a canonical usage source id.
+pub fn from_source(id: &str) -> Option<Platform> {
+    PLATFORMS
+        .into_iter()
+        .find(|platform| source(*platform).is_some_and(|kind| kind.as_str() == id))
 }
 
 pub struct WorkbenchView {

@@ -10,7 +10,7 @@ use ccr_app::{
     usage::report_clock::ReportClock,
 };
 use ccr_usage::SyncRunState;
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use gpui_kit::SharedString;
 
 /// 一个页面刚重新读取了用量；侧栏提示随之重读数据状态。
@@ -19,8 +19,9 @@ pub(crate) struct UsageReloaded;
 /// 用量数据过期或同步异常时的短提示。文字取自页头状态行，不带日期。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UsageNotice {
-    /// 最近一次同步没有正常完成。
-    Abnormal(SyncRunState),
+    Interrupted,
+    Failed,
+    Aborted,
     NotRecorded,
     UnknownTime,
     Incomplete,
@@ -35,17 +36,31 @@ impl UsageNotice {
         if !reading.needs_sync() {
             return None;
         }
-        Some(match (reading.latest, &reading.last_success) {
-            (Some(run), _) if reading.abnormal() => Self::Abnormal(run),
-            (_, LastSuccess::NotRecorded) => Self::NotRecorded,
-            (_, LastSuccess::UnknownTime) => Self::UnknownTime,
-            (_, LastSuccess::At(_)) => Self::Incomplete,
-        })
+        let abnormal = reading.latest.and_then(Self::abnormal);
+        Some(abnormal.unwrap_or(match &reading.last_success {
+            LastSuccess::NotRecorded => Self::NotRecorded,
+            LastSuccess::UnknownTime => Self::UnknownTime,
+            LastSuccess::At(_) => Self::Incomplete,
+        }))
+    }
+
+    /// 最近一次同步没有正常完成时的提示；正在同步和成功都不需要。
+    fn abnormal(run: SyncRunState) -> Option<Self> {
+        match run {
+            SyncRunState::Interrupted => Some(Self::Interrupted),
+            SyncRunState::Failed => Some(Self::Failed),
+            SyncRunState::Aborted => Some(Self::Aborted),
+            SyncRunState::Running | SyncRunState::Succeeded => None,
+        }
     }
 
     pub(crate) fn text(self, language: Language) -> &'static str {
         match self {
-            Self::Abnormal(run) => run_text(run, language).unwrap_or_default(),
+            Self::Interrupted => {
+                language.pick("Last sync did not finish normally", "上次同步未正常结束")
+            }
+            Self::Failed => language.pick("Last sync failed", "上次同步失败"),
+            Self::Aborted => language.pick("Last sync was aborted", "上次同步已中止"),
             Self::NotRecorded => language.pick("No successful sync recorded", "未记录成功同步"),
             Self::UnknownTime => language.pick("Sync time unreadable", "同步时间不可读"),
             Self::Incomplete => {
@@ -98,20 +113,11 @@ impl UsageStatusCopy {
 }
 
 /// 正在同步或同步异常时的一句短状态；正常结束时没有额外状态。
-pub(super) fn latest_run(reading: &UsageSyncReading, language: Language) -> Option<&'static str> {
-    run_text(reading.latest?, language)
-}
-
-fn run_text(run: SyncRunState, language: Language) -> Option<&'static str> {
-    Some(match run {
-        SyncRunState::Succeeded => return None,
-        SyncRunState::Running => language.pick("Syncing usage", "正在同步"),
-        SyncRunState::Interrupted => {
-            language.pick("Last sync did not finish normally", "上次同步未正常结束")
-        }
-        SyncRunState::Failed => language.pick("Last sync failed", "上次同步失败"),
-        SyncRunState::Aborted => language.pick("Last sync was aborted", "上次同步已中止"),
-    })
+fn latest_run(reading: &UsageSyncReading, language: Language) -> Option<&'static str> {
+    if reading.syncing() {
+        return Some(language.pick("Syncing usage", "正在同步"));
+    }
+    UsageNotice::abnormal(reading.latest?).map(|notice| notice.text(language))
 }
 
 fn reading_line(reading: &UsageSyncReading, language: Language, zone: &str) -> String {
@@ -143,7 +149,7 @@ fn reading_line(reading: &UsageSyncReading, language: Language, zone: &str) -> S
         .join(" · ")
 }
 
-/// 一种语言下可直接渲染的会话归档状态，按所选的 `days` 天报告范围判断。
+/// 一种语言下可直接渲染的会话归档状态，按报告范围的首尾日期判断。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionArchiveCopy {
     pub(super) line: SharedString,
@@ -155,7 +161,7 @@ impl SessionArchiveCopy {
     pub(super) fn new(
         status: SessionArchiveStatus,
         clock: ReportClock,
-        days: u16,
+        (since, until): (NaiveDate, NaiveDate),
         language: Language,
         zone: &str,
     ) -> Self {
@@ -171,7 +177,6 @@ impl SessionArchiveCopy {
                 };
             }
         };
-        let (since, until) = clock.window(i64::from(days));
         let warning = matches!(
             index.coverage(clock, since, until),
             ArchiveCoverage::Stale(_)
@@ -199,7 +204,7 @@ impl SessionArchiveCopy {
                         "会话归档上次完整索引 ",
                     )
                 },
-                archive_minute(at, clock)
+                archive_minute(at, clock, until)
             ),
         };
         Self {
@@ -210,9 +215,9 @@ impl SessionArchiveCopy {
 }
 
 // 归档可能很旧：跨年时写出年份，避免把去年的日期看成今年的。
-fn archive_minute(at: DateTime<Utc>, clock: ReportClock) -> String {
+fn archive_minute(at: DateTime<Utc>, clock: ReportClock, until: NaiveDate) -> String {
     let local = clock.local_time(at);
-    let format = if local.year() == clock.date().year() {
+    let format = if local.year() == until.year() {
         "%m-%d %H:%M"
     } else {
         "%Y-%m-%d %H:%M"

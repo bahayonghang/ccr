@@ -20,10 +20,7 @@ use gpui_kit::{
 
 impl OverviewView {
     fn status_text(&self, model: Option<&OverviewReadModel>, cx: &App) -> SharedString {
-        if matches!(
-            self.requests.environment(),
-            ccr_app::runtime::EnvironmentId::Ssh(_)
-        ) {
+        if self.is_ssh() {
             return SharedString::new_static(if self.loading {
                 text(
                     cx,
@@ -74,10 +71,7 @@ impl OverviewView {
         sessions: Option<&SessionArchiveCopy>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let remote = matches!(
-            self.requests.environment(),
-            ccr_app::runtime::EnvironmentId::Ssh(_)
-        );
+        let remote = self.is_ssh();
         let status = self.status_text(model, cx);
         let announced = match model {
             Some(model) if !remote && self.loading => model.header.loading_label.clone(),
@@ -134,6 +128,7 @@ impl OverviewView {
                             .when(!remote, |row| row.child(self.windows(cx)))
                             .child(semantics::keyboard_ring(semantics::ghost_button(
                                 Button::new("overview-refresh")
+                                    .track_focus(&self.entry_focus.reload)
                                     .icon(IconName::RefreshCw)
                                     .label(if remote {
                                         text(cx, "Refresh SSH facts", "刷新 SSH 状态")
@@ -200,20 +195,23 @@ impl OverviewView {
     #[inline(never)]
     fn usage_status(&self, usage: &UsageStatusCopy, cx: &mut Context<Self>) -> gpui_kit::Div {
         let action = usage.action.map(|action| {
-            let (id, label, link) = match action {
+            let (id, label, link, focus) = match action {
                 UsageStatusAction::Sync => (
                     "overview-sync-usage",
                     text(cx, "Sync usage", "同步用量"),
                     OverviewLink::SyncUsage,
+                    &self.entry_focus.sync,
                 ),
                 UsageStatusAction::Install => (
                     "overview-open-install",
                     text(cx, "Install or update llmusage", "安装或更新 llmusage"),
                     OverviewLink::Install,
+                    &self.entry_focus.install,
                 ),
             };
             semantics::keyboard_ring(semantics::ghost_button(
                 Button::new(id)
+                    .track_focus(focus)
                     .label(label)
                     .small()
                     .on_click(cx.listener(move |this, _, _, cx| this.open(link, cx))),

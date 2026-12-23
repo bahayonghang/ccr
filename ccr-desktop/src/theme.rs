@@ -42,7 +42,7 @@ pub const LIST_MIN_WIDTH: f32 = 360.;
 pub const DETAIL_MIN_WIDTH: f32 = 320.;
 pub const NAV_ICON_SIZE: f32 = 16.;
 pub const NAV_ROW_GAP: f32 = 4.;
-/// 侧栏分组标题与上一组末行的间距。
+/// Gap between a sidebar group heading and the last row of the previous group.
 pub const NAV_GROUP_GAP: f32 = 24.;
 pub const NAV_ROW_HEIGHT: f32 = 32.;
 pub const NAV_PADDING: f32 = 12.;
@@ -779,10 +779,9 @@ pub fn nav_colors(cx: &App) -> NavColors {
 
 /// Secondary ink of the main sidebar (group headings, brand context, version and
 /// the Settings summary).
-///
-/// 侧栏直接落在窗口材质上，浅色 Mica Alt 的底色比内容区面层暗，普通 muted 在选区与悬停底上不足
-/// 4.5:1，所以浅色单独加深一档；深色与 OLED 沿用 muted。
 pub fn sidebar_muted(cx: &App) -> Hsla {
+    // 侧栏直接落在窗口材质上，浅色 Mica Alt 的底色比内容区面层暗，普通 muted 在选区与悬停底上
+    // 不足 4.5:1，所以浅色单独加深一档；深色与 OLED 沿用 muted。
     if color_scheme(cx).is_dark() {
         Theme::global(cx).muted_foreground
     } else {
@@ -812,8 +811,8 @@ pub(crate) fn material_samples(mode: ThemeMode) -> [(&'static str, u32); 3] {
 
 /// Every source with an identity color, in chart stacking order (bottom to top).
 ///
-/// 图表的系列选择、图例、悬停提示与精确数值表都沿用这个顺序，相邻颜色的可区分性由
-/// `platform_palette_tests` 检查。
+/// Series selection, legend, tooltips and the exact-value table all follow this order;
+/// `platform_palette_tests` checks that neighboring colors stay distinguishable.
 pub const PLATFORM_ORDER: [&str; 7] = [
     "claude",
     "grok",

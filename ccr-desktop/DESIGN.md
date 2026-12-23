@@ -282,16 +282,16 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 运行概览的内容：
 
 1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（“汇总 / 监控”，英文 Summary / Monitoring；标题和侧栏仍写“运行概览 / Overview”）在左，整页作用的 7D/30D/90D 范围胶囊与“重新读取 / Reload”在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写用量数据状态，例如 `Last successful sync (any source) MM-DD HH:mm / 上次成功同步（任意来源）MM-DD HH:mm`（报告时区）。重新读取只重读本机数据，不启动导入；它是 refresh-cw 图标加文字的 ghost 按钮。
-   - **更新**：切换范围、重新读取和后台重读（导入或会话索引完成）都保留当前内容，只有第一次读取用加载占位。更新中范围胶囊显示目标范围，状态行把“本机用量 / Local usage”换成“正在更新 / Updating”，范围仍写当前内容的“截至某日的 N 日”；两者几乎等宽，开始更新时面板不跳动。失败时继续显示上一次成功的内容，状态行写“更新失败：原因 · 当前显示：…”，范围胶囊回到该内容的范围。只认最后一次选择，迟到的旧响应丢弃。切换执行环境一定清空，不留另一环境的读数和数据状态。
+   - **更新**：切换范围、重新读取和后台重读（导入或会话索引完成）都保留当前内容，只有第一次读取用加载占位。更新中范围胶囊显示目标范围，状态行把“本机用量 / Local usage”换成“正在更新 / Updating”，范围仍写当前内容的“截至某日的 N 日”；两者几乎等宽，开始更新时面板不跳动。失败时继续显示上一次成功的内容，状态行写“更新失败：原因 · 当前显示：…”，范围胶囊回到该内容的范围。只认最后一次选择，迟到的旧响应丢弃。切换执行环境一定清空，不留另一环境的读数和数据状态。SSH 概览是例外：#408 没有调整它的功能，“刷新 SSH 状态 / Refresh SSH facts”仍先清空上一份快照再读取，失败时只写原因。
    - **滚动**：更新中和失败时各处滚动不动。成功后页面和热力图保持原位，超出新内容时停在有效范围内；精确数值表只在范围改变时回到顶部。热力图第一次出现时露出最新一周。
    - **播报**：状态行是 `Role::Status` 加 polite live region，正在更新、更新完成和更新失败都在这里播报。无障碍名称写全：“正在更新… · 当前显示：… / Updating… · Showing: …”和“已更新 · … / Updated · …”。
-   - **依据**：状态只读 llmusage 的 `run_log` 与 `worker_lock`，不清锁、不改记录。llmusage 会记录成功、失败、中止和运行中的同步。只看导入用量的命令，按记录顺序取最新一条。运行中的记录只有在锁未过期、且取锁不晚于记录开始时才写“正在同步”，否则写“上次同步未正常结束”；失败与中止写“上次同步失败”“上次同步已中止”。这三种异常同时保留上次成功时间，并写“较新的用量可能不完整”。失败的同步仍可能导入部分数据，所以不推断哪些日期“未导入”。
+   - **依据**：状态只读 llmusage 的 `run_log` 与 `worker_lock`，不清锁、不改记录。llmusage 会记录成功、失败、中止和运行中的同步。只看导入用量的命令，按记录顺序取最新一条。运行中的记录只有在锁未过期、且取锁不晚于记录开始时才写“正在同步”，否则写“上次同步未正常结束”；失败与中止写“上次同步失败”“上次同步已中止”。这三种异常同时保留上次成功时间，并写“较新的用量可能不完整”。失败的同步仍可能导入部分数据，所以不推断哪些日期“未导入”。取锁时间与记录开始时间按整秒比较（运行记录只写到秒），有 1 秒以内的误差；锁或记录的时间读不出时，不能证明有进程在写，按未正常结束处理。本应用启动的导入在排队、等锁时还没有运行记录，也写“正在同步”；首次导入时用量库还不存在，同样如此，不显示安装入口。
    - **过期**：最后一次成功同步的本地日期早于报告截止日，或没有成功记录（写“未记录成功同步”）。有成功时间时附“较新的用量可能不完整”。旧版 llmusage 缺少所需的表或字段时只写上次成功时间；记录读不出时写“无法读取同步记录”，不判定过期。
-   - **入口**：只有过期或异常时，文字旁才有 warning 圆点和“同步用量 / Sync usage”。它打开用量页现有的确认面板，确认前不启动导入。“正在同步”优先于过期，不提供重复入口。用量库不存在时由状态行写明原因，并只提供“安装或更新 llmusage”；其他情况不显示安装入口。SSH 环境不显示本机状态和这两个入口。导入结束后状态与读数自动重读。文案来自 `features/data_status.rs`，各处共用。
-   - **会话归档**：同一状态行还写本机会话归档上次完整索引时间，例如 `会话归档上次完整索引 MM-DD HH:mm`（报告时区，跨年时带年份）。上次完整索引早于当前范围起始日，或有记录但时间无法确认时，写“会话归档未更新”并带 warning 圆点；未索引或无法读取时照实说明。概览只读归档，不建表、不迁移，也不启动索引；本机索引提交后自动重读。SSH 环境不显示这一行。判断规则只在 `ccr_app::sessions::archive_index`，KPI 与 Agent 会话页共用。
+   - **入口**：只有过期或异常时，文字旁才有 warning 圆点和“同步用量 / Sync usage”。它打开用量页现有的确认面板，确认前不启动导入。“正在同步”优先于过期，不提供重复入口。用量库不存在时由状态行写明原因，并只提供“安装或更新 llmusage”；其他情况不显示安装入口。SSH 环境不显示本机状态和这两个入口。本应用的导入开始时重读状态，结束后状态与读数一起重读。入口随重读消失时，仍停在上面的键盘焦点交给“重新读取”，用户已移走的焦点不动；会话指标里的“打开 Agent 会话”链接同样处理。文案来自 `features/data_status.rs`，各处共用。
+   - **会话归档**：同一状态行还写本机会话归档上次完整索引时间，例如 `会话归档上次完整索引 MM-DD HH:mm`（报告时区，跨年时带年份）。上次完整索引早于当前范围起始日，或有记录但时间无法确认时，写“会话归档未更新”并带 warning 圆点；未索引或无法读取时照实说明。概览只读归档，不建表、不迁移，也不启动索引；本机索引提交后自动重读。完整索引时间取扫描结束的时刻，只有所有来源都没有报错时才更新；加密或只能部分读取的会话来源不算失败。首次索引就有来源失败时，写“会话归档未更新”和“上次完整索引时间未知”，不写“未索引”。这一行与会话指标都用当前报告的首尾日期判断，页面跨过午夜后两处仍一致。SSH 环境不显示这一行。判断规则只在 `ccr_app::sessions::archive_index`，KPI 与 Agent 会话页共用。
 2. **KPI 带**：一张卡片内 4 格，以 hairline 分隔，按档位排成 2×2、一行或竖排，不做同形卡片墙。记录费用、请求、Token、会话都只统计页面所选的 7D/30D/90D，边界按报告时区。四个读数同为 28/600，随界面字号缩放；大字号下格宽不足 5.5 个字宽（按读数字号，放得下 “Unavailable” 和六位数费用）时四格一起收小，但不因此小于 28px，也不折行、不截断。收小只看格宽，不看当前读数。每格三行：12px muted 标签、读数、12px 说明，行高固定，所以同一行的读数共用基线。说明位写周期对比或状态原因。记录费用取带估算覆盖信息的读数（与用量页同一读数）；费用不可用，或会话未索引、未更新、不可用时，读数位以同字号的 muted 文字写状态，不写 0。会话读数按上次完整索引的日期判断：早于范围起始日或时间未知写“未更新”；在范围内但早于截止日写数字，说明位注明“完整索引截至某日”，之后已写入的会话照常计入；不早于截止日写数字和周期对比，此时的 0 才是真实的 0。精确值、估算覆盖和派生的“日均 = 总量 ÷ 窗口天数”放在读数的 tooltip 与无障碍标签中，后者必须标“日均 / avg”。指标格只读：不是按钮，没有 hover 与焦点反馈；唯一例外是会话“未更新”时说明位里的“打开 Agent 会话 / Open Agent sessions”链接，它只打开该页，是否后台更新由该页按现有规则决定。
 3. **平台对比**：一张卡片，标题“Platform comparison / 平台对比”，旁写“同一刻度 · 单日最高 N 次请求”。每个有记录的来源一行，按请求数从多到少，四列依次是名称（8px 色块 + 平台名）、逐日趋势、请求数和占比；行高见三档布局，行间 hairline，文字与列宽按界面字号缩放。在 396px 面板里放大字号时先收窄名称列的余量和趋势列，平台名、请求数和占比不裁切。
-   - **读数**：占比 = 该来源请求数 ÷ 全部来源请求数，写整数百分比，不足 1% 写“<1%”。来源 id 由 `ccr-usage` 归并：`antigravity`、`antigravity_ide`、`antigravity_app` 是一个 Antigravity，总数、逐日序列、筛选和排行同口径，界面不显示后两个原始 id。数据取自 `Dashboard::source_daily_series`，它包含所有有记录的来源，每日之和等于总数。
+   - **读数**：占比 = 该来源请求数 ÷ 全部来源请求数，写整数百分比，有请求但不足 1% 写“<1%”。只有 Token、没有请求数的来源也算有记录，照样成行，写 0 次请求和 0%；图表画的是请求数，它不占系列，图中的“有记录天数”也按请求数计。来源 id 由 `ccr-usage` 归并：`antigravity`、`antigravity_ide`、`antigravity_app` 是一个 Antigravity，总数、逐日序列、筛选和排行同口径，界面不显示后两个原始 id。数据取自 `Dashboard::source_daily_series`，它包含所有有记录的来源，每日之和等于总数。
    - **趋势**：所有趋势图使用列表内同一个最大单日值，不按各自最大值缩放；柱高按绘制时的实际高度计算，非零值至少 1px。横轴覆盖所选范围的每一天，柱宽不超过 24px。颜色与逐日图同为 `theme::chart_series`。
    - **行数**：最多 6 行。有工作台的五个平台（Claude Code、Codex、Grok、Antigravity、OpenCode）只要有记录就单独成行，其他来源按请求数补满，选出的行仍按请求数排序；剩下的合并成“其余 N 个来源 / N other sources”和合计，这一行不占名额。
    - **没有记录**：五个平台中没有记录的合并成一行“没有记录：… / No records: …”，不写 0；其他来源没有记录时不列出。没有任何记录时只有这一行。
@@ -313,6 +313,7 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 - **周期对比**：记录费用、请求、Token 和会话在各自说明位与紧邻的等长上一周期对比，写“较前 N 天 / vs previous N days”加中性墨色的上下箭头和百分比，不用红绿表示好坏；相等写“持平 0% / Unchanged 0%”，舍入为 0 的变化写“<0.1%”。无法比较时只写原因，不写百分比：上一周期无记录、上一周期读取失败、上期基数为零、估算覆盖不完整（仅费用）。周期与算法来自 `ccr_app::usage::read::read_comparison` 和 `PeriodChange`，文案来自 `features/usage_copy.rs`，用量页与概览共用，不另写一套。tooltip 与无障碍标签附上期读数。会话只有在归档覆盖到截止日时才显示对比，日期与用量的上一周期相同。
 - **请求分布**：Hourly（24 柱）/ Weekday（7 柱，周一在前）胶囊，高度 160px，中性柱加 primary 峰值柱，说明写“Peak 14:00 · N requests · All history”。全为 0 时画虚线基线加文字。
 - **排行**：Models / Projects / Agents 胶囊，取请求数大于 0 的前 8 行。名称单行省略并带 tooltip；Projects 显示路径末段，Agents 用平台显示名。行高 28px，比例条中性底、primary 填充，以当前榜首为满格；数字 tnum 右对齐。无行时写“No records”。
+- **无障碍**：每张面板是以自己标题命名的 `Role::Group`，标题文字不再单独播报；指标带没有可见标题，名为“指标 / Key figures”。逐日图的绘图区读作一张图（`Role::Image`），名称写范围与图中合计，逐日数值由精确数值表读出；图例是列表。只有名称、没有角色的节点不会进入无障碍树，新增节点两者都要写。
 - **口径**：四个指标、周期对比与逐日图跟随页面范围胶囊；活动面板标 53 周；分布与排行标 All history。不同口径的读数必须写明，不能放在同一口径标题下。全平台聚合数据不用平台身份色。
 
 主列表与详情默认 3:2，列表至少 360px，详情至少 320px；空间不足时详情转为内容区内单页 drill-in，带明确返回操作，不把普通溢出塞进 modal。列表行单行 36px / 两行 56–60px，表头 32px，表格独立滚动；不要让整个窗口横向滚动。分页与 virtualization 必须保留键盘选择和 stable ID。
@@ -573,13 +574,14 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 The sidebar keeps all 13 destinations. Each 32px row has one 16px Lucide icon,
 an 8px gap and a left-aligned label; all icons share one alignment column.
 Group headings omit the trailing hairline and group routes by whitespace: each
-heading uses 12px regular (`400`) muted ink (≥ 4.5:1 on the window material reference `window-bg`),
+heading uses 12px regular (`400`) `sidebar-muted` ink (≥ 4.5:1 on the system material samples),
 left-aligns with the navigation icon column, sits 24px below the previous row
 (20px top padding plus the 4px row gap), and places its first row 4px below the
 heading. The brand row has 12px of breathing room above the first destination.
 The rail has 12px padding and 4px row gaps. The 12px version number sits beside
-the product name. Settings stays pinned to the bottom, separated from the
-scrollable routes by its top hairline. Selection shares the
+the product name. Settings stays pinned below the scrollable routes, separated
+from them by its top hairline, and sits directly above the execution environment
+block, which is the last item of the sidebar. Selection shares the
 Fluent `6px` neutral selection surface (`nav-selection`, hover/press stepped neutrally)
 paired with a `3px` wide rounded accent indicator pill (`1.5px` end radius) flush along
 the row's inner left edge, no drop shadow, no inset highlight rim, and no opaque border.

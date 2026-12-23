@@ -17,7 +17,7 @@ use ccr_app::{
     runtime::RuntimeOwner,
     usage::{
         home::{HomeInsightsSnapshot, InsightsAgentTally, InsightsTotals, InsightsWindow},
-        read::{PreviousPeriod, UsageComparison},
+        read::{PreviousPeriod, PreviousSummary, UsageComparison},
     },
 };
 use ccr_usage::{InsightsDay, InsightsTally, RecordedCost, UsagePeriodSummary};
@@ -192,7 +192,7 @@ fn activity_fixture() -> HomeInsightsSnapshot {
 }
 
 /// 紧邻 2026-10-31 – 2026-11-06 的上一周期。
-fn previous_period(summary: Result<Option<UsagePeriodSummary>, String>) -> UsageComparison {
+fn previous_period(summary: PreviousSummary) -> UsageComparison {
     let date = |day| NaiveDate::from_ymd_opt(2026, 10, day).unwrap_or_else(|| panic!("date"));
     UsageComparison {
         includes_today: true,
@@ -244,8 +244,7 @@ fn report_fixture(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
         requests: 120,
         tokens: 900,
         recorded_cost: RecordedCost::Known(1.5),
-        comparison: previous_period(Ok(Some(previous_summary()))),
-        sessions_indexed: true,
+        comparison: previous_period(PreviousSummary::Recorded(previous_summary())),
         session_count: Some(4),
         session_scope: SessionScope::Window,
         previous_session_count: Some(4),
@@ -838,17 +837,10 @@ fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut Test
     let stage = Stage::boot(cx);
     let (handle, view) = stage.open(cx, 1280., 800.);
     cx.update_window(handle, |_, window, cx| {
-        let degraded = |scope| {
-            let mut activity = activity_fixture();
-            activity.sessions_indexed = false;
-            activity.last_7_days.sessions = 0;
-            activity.previous_7_days.sessions = 0;
-            WorkbenchReport {
-                sessions_indexed: false,
-                session_count: None,
-                session_scope: scope,
-                ..report_fixture(Some(activity))
-            }
+        let degraded = |scope| WorkbenchReport {
+            session_count: None,
+            session_scope: scope,
+            ..report_fixture(Some(activity_fixture()))
         };
         show(&view, degraded(SessionScope::Unavailable), window, cx);
         assert!(window.find("overview-activity").visible());
@@ -983,22 +975,29 @@ fn kpis_state_why_a_previous_period_cannot_be_compared(cx: &mut TestAppContext) 
             requests: 0,
             active_days: 0,
         };
-        for (language, summary, reason) in [
-            (Language::English, Ok(None), "No records in previous period"),
-            (Language::Chinese, Ok(None), "上一周期无记录"),
+        let cases = [
             (
-                Language::English,
-                Err("query".to_string()),
-                "Previous period could not be read",
+                PreviousSummary::NoRecords,
+                "No records in previous period",
+                "上一周期无记录",
             ),
             (
-                Language::Chinese,
-                Err("query".to_string()),
+                PreviousSummary::Unreadable,
+                "Previous period could not be read",
                 "上一周期读取失败",
             ),
-            (Language::English, Ok(Some(zero)), "Previous value was zero"),
-            (Language::Chinese, Ok(Some(zero)), "上期基数为零"),
-        ] {
+            (
+                PreviousSummary::Recorded(zero),
+                "Previous value was zero",
+                "上期基数为零",
+            ),
+        ];
+        for (language, summary, reason) in cases.into_iter().flat_map(|(summary, en, zh)| {
+            [
+                (Language::English, summary, en),
+                (Language::Chinese, summary, zh),
+            ]
+        }) {
             cx.set_global(language);
             let report = WorkbenchReport {
                 comparison: previous_period(summary),
@@ -1014,10 +1013,10 @@ fn kpis_state_why_a_previous_period_cannot_be_compared(cx: &mut TestAppContext) 
         // 估算覆盖不完整只影响费用；请求与 Token 仍可比较。
         let uncovered = |current, previous| WorkbenchReport {
             recorded_cost: current,
-            comparison: previous_period(Ok(Some(UsagePeriodSummary {
+            comparison: previous_period(PreviousSummary::Recorded(UsagePeriodSummary {
                 recorded_cost: previous,
                 ..previous_summary()
-            }))),
+            })),
             ..report_fixture(None)
         };
         for (language, reason) in [
@@ -1160,6 +1159,94 @@ fn no_report_shows_no_placeholder_panels(cx: &mut TestAppContext) {
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("no report: {e}"));
+    stage.owner.shutdown();
+}
+
+/// 只有同时有角色和名称的节点才会进入无障碍树。
+#[gpui_kit::test]
+fn every_panel_and_chart_reading_has_a_role_and_a_name(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    let stage = Stage::boot(cx);
+    cx.update(|cx| cx.set_global(Language::Chinese));
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        let check = |window: &Window, id: &'static str, role, label: &str| {
+            let node = window.find(id);
+            assert_eq!(
+                (node.role(), node.label()),
+                (Some(role), Some(label)),
+                "{id}"
+            );
+        };
+        // 还没有报告时，图表面板按当时显示的标题命名。
+        check(window, "overview-usage", Role::Group, "用量与成本");
+        show(
+            &view,
+            WorkbenchReport {
+                platforms: vec![
+                    source("claude", &[0, 0, 0, 0, 0, 30, 90]),
+                    source("zcode", &[0, 0, 0, 0, 0, 0, 4]),
+                ],
+                days: dates(7),
+                ..report_fixture(Some(activity_fixture()))
+            },
+            window,
+            cx,
+        );
+        for (id, label) in [
+            ("overview-kpis", "指标"),
+            ("overview-usage", "逐日请求"),
+            ("overview-platforms", "平台对比"),
+            ("overview-activity", "活动"),
+            ("overview-distribution", "请求分布"),
+            ("overview-leaders", "排行"),
+        ] {
+            check(window, id, Role::Group, label);
+        }
+        check(
+            window,
+            "overview-chart-coverage",
+            Role::Label,
+            "7 天中 2 天有记录",
+        );
+        check(window, "overview-chart-legend", Role::List, "图例");
+        check(
+            window,
+            "overview-chart-legend-claude",
+            Role::ListItem,
+            "Claude Code",
+        );
+        check(
+            window,
+            "overview-chart-legend-other",
+            Role::ListItem,
+            "其他",
+        );
+        // 绘图区读作一张图：范围与合计；刻度和日期不逐个播报。
+        check(
+            window,
+            "overview-chart-bars",
+            Role::Image,
+            "堆叠柱状图 · 10-31 至 11-06 · 图中合计 124 次请求",
+        );
+        for id in ["overview-chart-scale-0", "overview-chart-date-11-06"] {
+            assert_eq!(window.find(id).role(), None, "{id}");
+        }
+
+        cx.set_global(Language::English);
+        window.render_frame(cx);
+        check(window, "overview-kpis", Role::Group, "Key figures");
+        check(window, "overview-usage", Role::Group, "Daily requests");
+        check(window, "overview-chart-legend", Role::List, "Legend");
+        check(
+            window,
+            "overview-chart-bars",
+            Role::Image,
+            "Stacked bars · 10-31 to 11-06 · chart total 124 requests",
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("roles: {e}"));
     stage.owner.shutdown();
 }
 
@@ -1382,9 +1469,9 @@ fn distribution_and_leader_tabs_switch_in_place(cx: &mut TestAppContext) {
         let partial_caption =
             "Some usage has no project attribution; only attributed projects are listed.";
         let caption_present = |window: &Window| {
-            gpui_kit::base::test_support::snapshots(window)
-                .iter()
-                .any(|node| node.label() == Some(partial_caption))
+            window
+                .try_find("overview-leaders-note")
+                .is_some_and(|node| node.label() == Some(partial_caption))
         };
         assert!(caption_present(window));
         let mut partial = activity_fixture();
@@ -1459,8 +1546,7 @@ async fn overview_ranges_keep_the_shown_totals_and_preserve_exact_metrics(cx: &m
                 requests: 1002,
                 tokens: 338926579,
                 recorded_cost: RecordedCost::Unavailable,
-                comparison: previous_period(Ok(None)),
-                sessions_indexed: true,
+                comparison: previous_period(PreviousSummary::NoRecords),
                 session_count: Some(3),
                 session_scope: SessionScope::Window,
                 previous_session_count: Some(4),
@@ -1721,7 +1807,6 @@ async fn overview_ranges_keep_the_shown_totals_and_preserve_exact_metrics(cx: &m
                 let mut report = current.clone();
                 report.session_scope = scope;
                 report.session_count = None;
-                report.sessions_indexed = false;
                 this.show_report(Arc::new(report));
                 cx.notify();
             });

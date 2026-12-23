@@ -1,7 +1,7 @@
 //! 记录费用覆盖范围与上一周期对比的共用文案。用量页和运行概览读同一份，
 //! 同一范围在两处给出同一结论。
 use crate::locales::Language;
-use ccr_app::usage::read::{PeriodChange, PreviousPeriod};
+use ccr_app::usage::read::{PeriodChange, PreviousPeriod, PreviousSummary};
 use ccr_usage::{RecordedCost, UsagePeriodSummary};
 
 /// 记录费用读数的估算覆盖说明。
@@ -27,9 +27,9 @@ pub(super) fn previous_summary(
             language.pick("Incomplete comparison dates", "对比日期边界不完整")
         }
         PreviousPeriod::Bounded { summary, .. } => match summary {
-            Ok(Some(summary)) => return Ok(summary),
-            Ok(None) => no_previous_records(language),
-            Err(_) => previous_unreadable(language),
+            PreviousSummary::Recorded(summary) => return Ok(summary),
+            PreviousSummary::NoRecords => no_previous_records(language),
+            PreviousSummary::Unreadable => previous_unreadable(language),
         },
     })
 }

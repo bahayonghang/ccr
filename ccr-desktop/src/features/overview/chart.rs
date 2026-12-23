@@ -178,25 +178,28 @@ impl OverviewView {
         plot_height: HeightRange,
         cx: &mut Context<Self>,
     ) -> Node {
-        let frame = panel("overview-usage", cx).min_w_0();
-        let Some(model) = model else {
-            return frame
-                .child(heading(text(cx, "Usage and cost", "用量与成本")))
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if self.loading {
-                            text(cx, "Reading the selected period…", "正在读取所选时段…")
-                        } else {
-                            text(cx, "No report available", "暂无可用报告")
-                        }),
-                );
+        let title = match model {
+            Some(_) => text(cx, "Daily requests", "逐日请求"),
+            None => text(cx, "Usage and cost", "用量与成本"),
         };
-        frame.child(self.chart(&model.chart, plot_height, cx))
+        let frame = panel("overview-usage", title, cx).min_w_0();
+        let Some(model) = model else {
+            return frame.child(heading(title)).child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.loading {
+                        text(cx, "Reading the selected period…", "正在读取所选时段…")
+                    } else {
+                        text(cx, "No report available", "暂无可用报告")
+                    }),
+            );
+        };
+        frame.child(self.chart(title, &model.chart, plot_height, cx))
     }
 
     fn chart(
         &self,
+        title: &'static str,
         chart: &DailyChartModel,
         plot_height: HeightRange,
         cx: &mut Context<Self>,
@@ -206,19 +209,20 @@ impl OverviewView {
             .flex_wrap()
             .items_center()
             .gap(px(theme::CONTROL_GAP))
-            .child(heading(text(cx, "Daily requests", "逐日请求")));
+            .child(heading(title));
         if let Some(coverage) = chart.coverage.as_ref() {
             title = title.child(
                 div()
                     .id("overview-chart-coverage")
                     .test_support()
+                    .role(gpui_kit::Role::Label)
                     .aria_label(coverage.clone())
                     .text_size(crate::theme::text_size(theme::META_SIZE))
                     .text_color(cx.theme().muted_foreground)
                     .child(coverage.clone()),
             );
         }
-        let mut root = div()
+        let root = div()
             .flex_auto()
             .flex()
             .flex_col()
@@ -256,16 +260,8 @@ impl OverviewView {
                                 cx,
                             ))),
                     ),
-            );
-        if let Some(empty) = chart.empty_message {
-            root = root.child(
-                div()
-                    .py(px(theme::SECTION_GAP))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(empty),
-            );
-        } else {
-            root = root.child(
+            )
+            .child(
                 // 图表的尺寸只在这里给出；柱子、刻度和日期都按它计算。
                 reading_area("overview-chart-plot", cx)
                     .flex_auto()
@@ -275,6 +271,8 @@ impl OverviewView {
                         div()
                             .id("overview-chart-bars")
                             .test_support()
+                            .role(gpui_kit::Role::Image)
+                            .aria_label(chart.plot_label.clone())
                             .relative()
                             .min_w_0()
                             .flex_auto()
@@ -289,7 +287,6 @@ impl OverviewView {
                             ),
                     ),
             );
-        }
         root.when(self.show_exact, |el| {
             el.child(
                 // 不向上外扩，与上方的绘图区实色面留出间隙。
@@ -332,13 +329,7 @@ impl OverviewView {
         }
 
         let mut inner = div().min_w(px(640.)).flex().flex_col().child(header);
-        if chart.days_empty {
-            inner = inner.child(div().text_color(cx.theme().muted_foreground).child(text(
-                cx,
-                "Daily breakdown unavailable",
-                "逐日明细不可用",
-            )));
-        } else if row_count > 0 {
+        if row_count > 0 {
             let rows_model = Arc::clone(&chart.exact_rows);
             let list = uniform_list(
                 "overview-exact-rows",
@@ -516,6 +507,8 @@ fn legend(chart: &DailyChartModel, cx: &App) -> Node {
     let mut row = div()
         .id("overview-chart-legend")
         .test_support()
+        .role(gpui_kit::Role::List)
+        .aria_label(text(cx, "Legend", "图例"))
         .flex()
         .flex_wrap()
         .gap(px(theme::CONTROL_GAP))
@@ -528,6 +521,7 @@ fn legend(chart: &DailyChartModel, cx: &App) -> Node {
                     series.source
                 )))
                 .test_support()
+                .role(gpui_kit::Role::ListItem)
                 .aria_label(series.title.clone())
                 .flex()
                 .items_center()

@@ -21,7 +21,7 @@ const NAME_WIDTH: f32 = 112.;
 const NAME_MIN_WIDTH: f32 = 92.;
 /// 放得下折成两行的“逐日趋势 / Daily trend”。
 const TREND_MIN_WIDTH: f32 = 44.;
-/// 六位分组数字，百万起缩写。
+/// 放得下最长的完整读数 “9,999,999”（Segoe UI 下 4.21em）；10,000,000 起缩写，更短。
 const REQUESTS_WIDTH: f32 = 60.;
 const SHARE_WIDTH: f32 = 36.;
 const TREND_BAR_MAX: f32 = 24.;
@@ -56,9 +56,7 @@ impl OverviewView {
         if let Some(unrecorded) = &list.unrecorded {
             body = body.child(unrecorded_line(unrecorded, !list.rows.is_empty(), cx));
         }
-        panel("overview-platforms", cx)
-            .role(Role::Group)
-            .aria_label(title)
+        panel("overview-platforms", title, cx)
             .min_w_0()
             .flex_shrink_0()
             .gap(px(theme::CONTROL_GAP))

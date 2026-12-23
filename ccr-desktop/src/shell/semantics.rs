@@ -51,9 +51,7 @@ pub fn ghost_button(button: Button, disabled: bool, busy: bool, cx: &App) -> But
 /// Draws the Kit focus ring only while the last input came from the keyboard,
 /// like `focus_visible` on plain elements. Kit buttons otherwise draw it whenever
 /// they hold focus, including focus the shell restored without any key press.
-///
-/// 输入方式改变时 GPUI 会重绘整个窗口，这里按绘制时的窗口状态判断；焦点本身和
-/// Tab 顺序不变。放在按钮装饰的最外层。
+/// Focus itself and the Tab order are unchanged. Apply it as the outermost decoration.
 pub fn keyboard_ring(button: Button) -> KeyboardRing {
     KeyboardRing(button)
 }
@@ -79,6 +77,7 @@ pub struct KeyboardRing(Button);
 
 impl RenderOnce for KeyboardRing {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        // 输入方式改变时 GPUI 会重绘整个窗口，按绘制时的窗口状态判断即可。
         self.0.focus_ring(window.last_input_was_keyboard())
     }
 }

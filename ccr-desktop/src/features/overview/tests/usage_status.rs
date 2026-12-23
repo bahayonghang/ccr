@@ -246,6 +246,58 @@ async fn a_missing_database_states_the_reason_and_links_to_install(cx: &mut Test
 }
 
 #[gpui_kit::test]
+async fn a_first_import_shows_as_syncing_from_start_to_finish(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let root = stage.root.path();
+    for dir in ["home", "missing-usage"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap_or_else(|e| panic!("{dir}: {e}"));
+    }
+    let (handle, view) = stage.open(cx, 1280., 800.);
+    let requests = cx.update(|cx| view.read(cx).requests.clone());
+    view.update(cx, |this, cx| this.refresh(cx));
+    cx.wait_for(handle, Duration::from_secs(10), |window, cx| {
+        !view.read(cx).loading && window.try_find("overview-open-install").is_some()
+    })
+    .await;
+    let reports = view.read_with(cx, |this, _| this.generation);
+
+    // 停留在概览：导入一开始页头就更新，用量库还不存在时也不再给安装入口。
+    requests.fixture_import(true);
+    requests
+        .start_import(RequestKey {
+            environment: requests.environment(),
+            platform: Platform::Claude,
+            generation: 1,
+            request_id: 1,
+        })
+        .unwrap_or_else(|e| panic!("import: {e:?}"));
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        label(window, "overview-last-sync").as_deref()
+            == Some("Syncing usage · No successful sync recorded (any source)")
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        for id in ["overview-open-install", "overview-sync-usage"] {
+            assert!(window.try_find(id).is_none(), "syncing shows {id}");
+        }
+        // 开始时只重读状态，读数要等导入结束才会变化。
+        assert_eq!(view.read(cx).generation, reports);
+    })
+    .unwrap_or_else(|e| panic!("syncing: {e}"));
+
+    // 没有建出用量库就结束：回到真实状态。
+    requests.cancel_import();
+    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+        window.try_find("overview-open-install").is_some()
+            && window.try_find("overview-last-sync").is_none()
+    })
+    .await;
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap_or_else(|e| panic!("ended: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
 async fn a_finished_import_updates_the_status_and_readings_in_place(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
     let root = stage.root.path();

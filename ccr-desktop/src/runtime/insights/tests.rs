@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::runtime::ConfigSource;
-use ccr_app::runtime::{Completion, Platform, RuntimeOwner, TaskEvent};
+use ccr_app::{
+    runtime::{Completion, Platform, RuntimeOwner, TaskEvent},
+    usage::read::PreviousSummary,
+};
 use ccr_db::database::repositories::usage_repo;
 use ccr_usage::{
     RecordedCost, UsagePeriodSummary,
@@ -356,7 +359,6 @@ async fn workbench_reads_seeded_usage_and_does_not_invent_sessions(
     assert_eq!(report.requests, 2);
     assert_eq!(report.tokens, 100);
     assert_eq!(report.recorded_cost, RecordedCost::Known(0.123456789));
-    assert!(!report.sessions_indexed);
     assert_eq!(report.session_count, None);
     assert_eq!(report.session_scope, SessionScope::Unindexed);
     // 没有归档时用量部分照常：活动快照仍在，只是会话未知。
@@ -410,7 +412,6 @@ async fn unreadable_archive_keeps_activity_and_only_sessions_degrade(
     let report = requests.read_workbench(7).unwrap();
     assert_eq!(report.session_scope, SessionScope::Unreadable);
     assert_eq!(report.session_count, None);
-    assert!(!report.sessions_indexed);
     let activity = report.activity.expect("activity survives the archive");
     assert!(!activity.sessions_indexed);
     assert_eq!(activity.totals.sessions, 0);
@@ -599,9 +600,9 @@ fn workbench_and_usage_page_compare_the_same_previous_period() {
     };
     // 上一周期紧邻所选范围且等长：第 7 天属于 7D 的上期，第 40 天属于 30D 的上期。
     for (days, expected) in [
-        (7, Some(previous(0.2, 200, 4))),
-        (30, Some(previous(0.4, 300, 6))),
-        (90, None),
+        (7, PreviousSummary::Recorded(previous(0.2, 200, 4))),
+        (30, PreviousSummary::Recorded(previous(0.4, 300, 6))),
+        (90, PreviousSummary::NoRecords),
     ] {
         let clock = requests.report_clock();
         let (since, until) = clock.window(i64::from(days));
@@ -609,7 +610,7 @@ fn workbench_and_usage_page_compare_the_same_previous_period() {
         let PreviousPeriod::Bounded { summary, .. } = &report.comparison.previous else {
             panic!("{days}D has explicit bounds");
         };
-        assert_eq!(summary, &Ok(expected), "{days}D");
+        assert_eq!(summary, &expected, "{days}D");
         let InsightsSnapshot::Usage(page) = requests
             .read(InsightsQuery::UsagePage {
                 filter: QueryFilter {
@@ -660,7 +661,7 @@ fn workbench_keeps_current_readings_when_the_previous_period_fails() {
     assert!(matches!(
         report.comparison.previous,
         PreviousPeriod::Bounded {
-            summary: Err(_),
+            summary: PreviousSummary::Unreadable,
             ..
         }
     ));
@@ -681,9 +682,8 @@ async fn failed_usage_projection_yields_no_activity(cx: &mut gpui_kit::TestAppCo
         .execute_batch("DROP TABLE usage_bucket_30m")
         .unwrap();
     let requests = InsightsRequests::new(&services(&owner, root.path()));
-    let paths = requests.paths.clone().unwrap();
     assert_eq!(
-        requests.read_activity(&paths, &dashboard, requests.report_clock()),
+        requests.read_activity(&dashboard, requests.report_clock()),
         None
     );
     owner.shutdown();
@@ -743,7 +743,7 @@ async fn workbench_folds_stored_source_aliases_into_one_daily_series(
     assert_eq!(report.requests, 17);
     assert_eq!(report.tokens, 170);
     assert_eq!(report.recorded_cost, RecordedCost::Known(1.0));
-    assert!(!report.sessions_indexed);
+    assert_eq!(report.session_scope, SessionScope::Unindexed);
     for raw in ["antigravity_ide", "antigravity_app", "omp"] {
         assert!(
             report.platforms.iter().all(|platform| platform.id != raw),

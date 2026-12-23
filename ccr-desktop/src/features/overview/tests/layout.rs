@@ -495,17 +495,24 @@ fn platform_columns_fit_the_narrow_panel_at_every_font_size(cx: &mut TestAppCont
         for font in [12., 14., 16., 18., 20.] {
             Theme::global_mut(cx).font_size = px(font);
             let mut report = sources(6);
-            report.platforms[0] = source("claude", &[999_999, 0, 0, 0, 0, 0, 0]);
+            report.platforms[0] = source("claude", &[9_999_999, 0, 0, 0, 0, 0, 0]);
             show(&view, report, window, cx);
             let row = at(window, "overview-platform-claude");
             let name = at(window, "overview-platform-claude-name");
             let trend = at(window, "overview-platform-claude-trend");
             let requests = at(window, "overview-platform-claude-requests");
             let share = at(window, "overview-platform-claude-share");
-            // 字宽取自 Segoe UI：Claude Code 5.64em、999,999 3.45em、100% 2.44em。
+            // 七位数仍写完整读数，不缩写。
+            assert!(
+                window
+                    .find("overview-platform-claude")
+                    .label()
+                    .is_some_and(|label| label.contains("9,999,999"))
+            );
+            // 字宽取自 Segoe UI：Claude Code 5.64em、9,999,999 4.21em、100% 2.44em。
             assert!(name.size.width >= px(5.64 * font), "{font}: {name:?}");
             assert!(
-                requests.size.width >= px(3.45 * font),
+                requests.size.width >= px(4.21 * font),
                 "{font}: {requests:?}"
             );
             assert!(share.size.width >= px(2.44 * font), "{font}: {share:?}");

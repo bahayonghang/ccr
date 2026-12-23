@@ -186,11 +186,32 @@ fn a_first_index_that_only_partly_succeeds_is_not_a_complete_archive() {
     drop(pool(fixture.root.path()));
     fixture.write("bad.jsonl", "{broken");
     assert_eq!(fixture.scan().total.errors, 1);
-    // 没有写入任何会话：仍是未索引。
-    assert_eq!(fixture.index(), ArchiveIndex::Unindexed);
+    // 没有写入任何会话，但已留下索引记录：时间未知，不是未索引。
+    assert_eq!(fixture.index(), ArchiveIndex::TimeUnknown);
+    // 来源状态和完成记录各自都足以说明索引运行过。
+    fixture.sql("DELETE FROM usage_session_source_state");
+    assert_eq!(fixture.index(), ArchiveIndex::TimeUnknown);
     fixture.session("good.jsonl");
     assert_eq!(fixture.scan().total.upserted, 1);
     assert_eq!(fixture.index(), ArchiveIndex::TimeUnknown);
+}
+
+#[test]
+fn a_legacy_archive_whose_sources_all_failed_was_still_indexed() {
+    let fixture = Fixture::new();
+    fixture.legacy();
+    fixture.sql(
+        "DELETE FROM usage_session_archive;
+         UPDATE usage_session_source_state
+         SET last_success_at = NULL, last_error_code = 'provider_parse_failed'",
+    );
+    let (bytes, tables) = (fs::read(fixture.db()).unwrap(), schema(&fixture.db()));
+    assert_eq!(fixture.index(), ArchiveIndex::TimeUnknown);
+    assert!(
+        fs::read(fixture.db()).unwrap() == bytes,
+        "reading wrote the archive"
+    );
+    assert_eq!(schema(&fixture.db()), tables);
 }
 
 #[test]

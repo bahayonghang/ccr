@@ -91,14 +91,10 @@ impl OverviewView {
                 },
                 cx,
             ));
-        let frame = panel("overview-distribution", cx)
+        let title = text(cx, "Request distribution", "请求分布");
+        let frame = panel("overview-distribution", title, cx)
             .min_w_0()
-            .child(panel_header(
-                text(cx, "Request distribution", "请求分布"),
-                None,
-                tabs,
-                cx,
-            ));
+            .child(panel_header(title, None, tabs, cx));
         let board = match selected {
             Distribution::Hourly => distribution.hourly.as_ref(),
             Distribution::Weekday => distribution.weekday.as_ref(),
@@ -113,7 +109,11 @@ impl OverviewView {
                         .child(bars(&board.bars, &self.dist_tooltip, cx))
                         .child(ticks(&board.ticks, cx)),
                 )
-                .child(caption_line(board.peak_caption.clone(), cx)),
+                .child(caption_line(
+                    "overview-dist-caption",
+                    board.peak_caption.clone(),
+                    cx,
+                )),
             None => {
                 frame.child(reading_area("overview-dist-plot", cx).child(empty_distribution(cx)))
             }
@@ -145,19 +145,22 @@ impl OverviewView {
                 |this| this.leaders = Leaders::Agents,
                 cx,
             ));
-        let mut frame = panel("overview-leaders", cx).min_w_0().child(panel_header(
-            text(cx, "Leaders", "排行"),
-            Some(text(cx, "All history", "全历史")),
-            tabs,
-            cx,
-        ));
+        let title = text(cx, "Leaders", "排行");
+        let mut frame = panel("overview-leaders", title, cx)
+            .min_w_0()
+            .child(panel_header(
+                title,
+                Some(text(cx, "All history", "全历史")),
+                tabs,
+                cx,
+            ));
         let board = match selected {
             Leaders::Models => &leaders.models,
             Leaders::Projects => &leaders.projects,
             Leaders::Agents => &leaders.agents,
         };
         if let Some(note) = board.partial_attribution_note.as_ref() {
-            frame = frame.child(caption_line(note.clone(), cx));
+            frame = frame.child(caption_line("overview-leaders-note", note.clone(), cx));
         }
         if board.rows.is_empty() {
             return frame.child(
@@ -222,9 +225,9 @@ fn panel_header(title: &'static str, scope: Option<&'static str>, tabs: Div, cx:
         .child(tabs)
 }
 
-fn caption_line(caption: SharedString, cx: &App) -> Node {
+fn caption_line(id: &'static str, caption: SharedString, cx: &App) -> Node {
     div()
-        .id("overview-dist-caption")
+        .id(id)
         .test_support()
         .role(Role::Label)
         .aria_label(caption.clone())

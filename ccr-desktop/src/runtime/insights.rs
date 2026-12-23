@@ -191,7 +191,6 @@ pub struct WorkbenchReport {
     pub recorded_cost: RecordedCost,
     /// Requests, tokens and recorded cost of the adjacent, equally long period.
     pub comparison: UsageComparison,
-    pub sessions_indexed: bool,
     pub session_count: Option<i64>,
     pub session_scope: SessionScope,
     /// Sessions of the period in `comparison`, only when the scope is `Window`.
@@ -201,8 +200,18 @@ pub struct WorkbenchReport {
     pub platforms: Vec<WorkbenchPlatform>,
     /// Every day of the range as `MM-DD`, oldest first.
     pub days: Vec<String>,
-    /// All-history activity; `None` only when the usage projection cannot be read.
+    /// All-history usage activity, without session counts; `None` only when the usage
+    /// projection cannot be read.
     pub activity: Option<HomeInsightsSnapshot>,
+}
+
+impl WorkbenchReport {
+    /// First and last report date, the range every reading of this report covers.
+    pub fn dates(&self) -> Option<(NaiveDate, NaiveDate)> {
+        let until = NaiveDate::parse_from_str(&self.as_of, "%Y-%m-%d").ok()?;
+        let span = chrono::Duration::days(i64::from(self.window_days.saturating_sub(1)));
+        Some((until.checked_sub_signed(span)?, until))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,7 +308,7 @@ pub enum InsightsSnapshot {
         /// Saved index state of the local archive; `None` for SSH snapshots, which keep
         /// their own in-process completion time.
         index: Option<ArchiveIndex>,
-        /// False means the archive has no indexed summaries. An empty page is not a measured zero.
+        /// False means no index ever ran on this archive. An empty page is not a measured zero.
         indexed: bool,
     },
     Detail(SessionDetail),
@@ -380,7 +389,7 @@ impl InsightsRequests {
             next_cursor: None,
             off_page_title: None,
         };
-        // 空表本身不能证明索引完成，已保存的完整索引时间可以。
+        // 没有任何索引记录才是未索引；来源全部失败的索引也留下记录，时间按未知处理。
         let (index, pool) = self.local_archive_index(paths)?;
         let archive_present = pool.is_some();
         let Some(pool) = pool.filter(|_| index != ArchiveIndex::Unindexed) else {
@@ -632,7 +641,7 @@ impl InsightsRequests {
                 read_comparison(dashboard, &filter, clock.as_of),
             ))
         })?;
-        let activity = self.read_activity(paths, &dashboard, clock);
+        let activity = self.read_activity(&dashboard, clock);
         let sessions = self.read_sessions_in(paths, &dashboard, clock, (since, as_of), &comparison);
         let (session_scope, session_count, previous_session_count) = match sessions {
             Err(scope) => (scope, None, None),
@@ -657,10 +666,6 @@ impl InsightsRequests {
             tokens: platforms.iter().map(|platform| platform.tokens).sum(),
             recorded_cost,
             comparison,
-            sessions_indexed: matches!(
-                session_scope,
-                SessionScope::Window | SessionScope::Through(_) | SessionScope::Stale(_)
-            ),
             session_count,
             session_scope,
             previous_session_count,
@@ -674,11 +679,9 @@ impl InsightsRequests {
         })
     }
 
-    /// All-history activity. Without the usage projection there is none; without the
-    /// archive the usage half stays.
+    /// All-history usage activity; `None` when the usage projection cannot be read.
     fn read_activity(
         &self,
-        paths: &InsightsPaths,
         dashboard: &ccr_usage::Dashboard,
         clock: ReportClock,
     ) -> Option<HomeInsightsSnapshot> {
@@ -691,17 +694,12 @@ impl InsightsRequests {
                 clock.date(),
             )
             .ok()?;
-        // assemble 会消费投影；留一份给归档读取失败时的纯用量快照。
-        self.archive_pool(paths)
-            .ok()
-            .and_then(|pool| assemble_home_insights(projected.clone(), &pool, clock.as_of).ok())
-            .or_else(|| {
-                Some(merge_home_insights(
-                    projected,
-                    InsightsSessionCounts::default(),
-                    clock.as_of,
-                ))
-            })
+        // 会话指标由 `read_sessions_in` 按所选范围读取，这里只要用量部分，不查归档。
+        Some(merge_home_insights(
+            projected,
+            InsightsSessionCounts::default(),
+            clock.as_of,
+        ))
     }
 
     /// Session readings for the report dates, or the reason there are none.

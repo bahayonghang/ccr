@@ -9,11 +9,11 @@ use crate::{
     material::MaterialPlan,
     runtime::{
         ConfigSource, Services,
-        insights::{InsightsPaths, InsightsRequests},
+        insights::{InsightsError, InsightsPaths, InsightsRequests, data_status::UsageDataStatus},
     },
     theme,
 };
-use ccr_app::runtime::{Platform, RequestKey, RuntimeOwner};
+use ccr_app::runtime::{Completion, Platform, RequestKey, RuntimeOwner};
 use ccr_usage::fixtures::{
     SeedBucket, corrupt_run_log, create_projection_db, seed_bucket, seed_run, seed_worker_lock,
 };
@@ -380,6 +380,48 @@ async fn rereading_an_unchanged_state_does_not_render_the_sidebar(cx: &mut TestA
     assert_eq!(renders(cx), before + 1);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(notice(window).as_deref(), Some("Last sync failed"));
+        window.remove_window();
+    })
+    .unwrap();
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn a_read_without_a_result_keeps_the_shown_notice(cx: &mut TestAppContext) {
+    let stage = Stage::new();
+    let conn = stage.database();
+    finished(&conn, "failed", 1);
+    let (handle, shell) = stage.open(cx, 1280., 800.);
+    wait_notice(cx, handle, true).await;
+    settle(cx, handle, &shell);
+    for result in [
+        Completion::Failed(InsightsError::Unconfigured),
+        Completion::Cancelled,
+        Completion::WorkerFailed,
+    ] {
+        shell.update(cx, |shell, cx| {
+            let generation = shell.usage_notice.generation;
+            shell.receive_usage_notice(generation, &result, cx);
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(notice(window).as_deref(), Some("Last sync failed"));
+            assert!(header(window).is_some_and(|line| line.starts_with("Last sync failed")));
+        })
+        .unwrap();
+    }
+    // 读到结果时照常更新。
+    shell.update(cx, |shell, cx| {
+        let generation = shell.usage_notice.generation;
+        shell.receive_usage_notice(
+            generation,
+            &Completion::Success(UsageDataStatus::Unreadable),
+            cx,
+        );
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(notice(window), None);
         window.remove_window();
     })
     .unwrap();

@@ -3,15 +3,15 @@ use super::{
     Node, OverviewLink, OverviewView, card,
     model::{KpiBandModel, KpiCellModel, KpiDirection, KpiNoteModel},
 };
-use crate::{shell::semantics, theme};
+use crate::{locales::text, shell::semantics, theme};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
 };
 use gpui_kit::{
-    App, Context, Div, InteractiveElement, ParentElement, Pixels, StatefulInteractiveElement,
-    Styled, div, px,
+    App, Context, Div, FocusHandle, InteractiveElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 /// 一格至少放得下这么多字宽（读数字号的倍数）：最长的状态词 “Unavailable” 在 Segoe UI
@@ -49,14 +49,16 @@ pub(super) fn render_kpis(
     model: &KpiBandModel,
     layout: KpiLayout,
     panel_width: f32,
+    sessions_focus: &FocusHandle,
     cx: &mut Context<OverviewView>,
 ) -> Node {
     let size = reading_size(layout, panel_width, cx);
-    let cost = kpi_cell(&model.cost, size, cx);
-    let requests = kpi_cell(&model.requests, size, cx);
-    let tokens = kpi_cell(&model.tokens, size, cx);
-    let sessions = kpi_cell(&model.sessions, size, cx);
-    let panel = card("overview-kpis", cx).flex_shrink_0().flex();
+    let cost = kpi_cell(&model.cost, size, sessions_focus, cx);
+    let requests = kpi_cell(&model.requests, size, sessions_focus, cx);
+    let tokens = kpi_cell(&model.tokens, size, sessions_focus, cx);
+    let sessions = kpi_cell(&model.sessions, size, sessions_focus, cx);
+    let title = text(cx, "Key figures", "指标");
+    let panel = card("overview-kpis", title, cx).flex_shrink_0().flex();
     let hairline = cx.theme().border;
     match layout {
         // 两行，每行第二格左侧 hairline，第二行顶部 hairline。
@@ -99,7 +101,12 @@ pub(super) fn render_kpis(
 
 /// One read-only cell: 12px muted label, the shared-size reading, and one 12px note.
 /// 三行的行高都固定，数字与文字状态混排时基线仍然对齐。
-fn kpi_cell(cell: &KpiCellModel, size: Pixels, cx: &mut Context<OverviewView>) -> Div {
+fn kpi_cell(
+    cell: &KpiCellModel,
+    size: Pixels,
+    sessions_focus: &FocusHandle,
+    cx: &mut Context<OverviewView>,
+) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -114,7 +121,7 @@ fn kpi_cell(cell: &KpiCellModel, size: Pixels, cx: &mut Context<OverviewView>) -
                 .child(cell.label),
         )
         .child(reading(cell, size, cx))
-        .child(note(&cell.note, cx))
+        .child(note(&cell.note, sessions_focus, cx))
 }
 
 /// A labelled reading whose exact value stays in its accessible value and tooltip.
@@ -141,7 +148,7 @@ fn reading(cell: &KpiCellModel, size: Pixels, cx: &App) -> Node {
 
 /// 说明位：原因为纯文字；对比在“较前 N 天”后接中性色的方向符号与百分比。
 /// 只有会话归档未更新时带一个链接，指标格本身仍然只读。
-fn note(note: &KpiNoteModel, cx: &mut Context<OverviewView>) -> Node {
+fn note(note: &KpiNoteModel, sessions_focus: &FocusHandle, cx: &mut Context<OverviewView>) -> Node {
     let ink = cx.theme().secondary_foreground;
     let element = div()
         .id(note.id.clone())
@@ -159,6 +166,7 @@ fn note(note: &KpiNoteModel, cx: &mut Context<OverviewView>) -> Node {
     if let Some(label) = note.sessions_link {
         return element.child(semantics::keyboard_ring(
             Button::new("overview-open-sessions")
+                .track_focus(sessions_focus)
                 .label(label)
                 .link()
                 .xsmall()
