@@ -1182,13 +1182,16 @@ impl Render for Shell {
                     let Some(link) = this.overview.update(cx, |view, _| view.take_pending()) else {
                         return;
                     };
-                    let (destination, lens) = match link {
-                        OverviewLink::Usage => (Destination::Usage, Lens::Primary),
-                        OverviewLink::Commands => (Destination::Commands, Lens::Primary),
-                        OverviewLink::Install => (Destination::Usage, Lens::Install),
-                        OverviewLink::Sessions => (Destination::AgentSessions, Lens::Primary),
-                    };
-                    this.go(destination, lens, window, cx);
+                    match link {
+                        OverviewLink::SyncUsage => {
+                            this.go(Destination::Usage, Lens::Primary, window, cx);
+                            this.insights
+                                .update(cx, |view, cx| view.open_sync_panel(cx));
+                        }
+                        OverviewLink::Install => {
+                            this.go(Destination::Usage, Lens::Install, window, cx);
+                        }
+                    }
                 });
             });
         }

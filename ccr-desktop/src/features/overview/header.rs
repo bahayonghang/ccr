@@ -1,7 +1,6 @@
-//! Heading row: title with the embedded lens, range capsule, refresh and status line.
+//! Heading row: title with the embedded lens, range capsule, reload and status line.
 use super::{
-    Node, OverviewView,
-    model::{HeaderModel, OverviewReadModel},
+    Node, OverviewLink, OverviewView, UsageStatusAction, UsageStatusCopy, model::OverviewReadModel,
 };
 use crate::{
     locales::{service_error, text},
@@ -10,7 +9,7 @@ use crate::{
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
-    ActiveTheme, IconName,
+    ActiveTheme, IconName, Sizable,
     button::{Button, ButtonVariants},
 };
 use gpui_kit::{
@@ -70,6 +69,7 @@ impl OverviewView {
     pub(super) fn header(
         &self,
         model: Option<&OverviewReadModel>,
+        usage: Option<&UsageStatusCopy>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let remote = matches!(
@@ -131,7 +131,7 @@ impl OverviewView {
                                     .label(if remote {
                                         text(cx, "Refresh SSH facts", "刷新 SSH 状态")
                                     } else {
-                                        text(cx, "Refresh", "刷新用量")
+                                        text(cx, "Reload", "重新读取")
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                                 self.loading || !self.requests.configured(),
@@ -163,7 +163,7 @@ impl OverviewView {
                             .text_color(ink)
                             .child(status),
                     )
-                    .children(model.map(|model| last_sync(&model.header, cx)))
+                    .children(usage.map(|usage| self.usage_status(usage, cx)))
                     .when(self.fixture, |row| {
                         row.child(
                             div()
@@ -173,6 +173,47 @@ impl OverviewView {
                         )
                     }),
             )
+    }
+
+    /// 用量数据状态与它唯一的处理入口。换行时文字先折行，入口整体移到下一行。
+    #[inline(never)]
+    fn usage_status(&self, usage: &UsageStatusCopy, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let action = usage.action.map(|action| {
+            let (id, label, link) = match action {
+                UsageStatusAction::Sync => (
+                    "overview-sync-usage",
+                    text(cx, "Sync usage", "同步用量"),
+                    OverviewLink::SyncUsage,
+                ),
+                UsageStatusAction::Install => (
+                    "overview-open-install",
+                    text(cx, "Install or update llmusage", "安装或更新 llmusage"),
+                    OverviewLink::Install,
+                ),
+            };
+            semantics::ghost_button(
+                Button::new(id)
+                    .label(label)
+                    .small()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open(link, cx))),
+                false,
+                false,
+                cx,
+            )
+        });
+        div()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(theme::CONTROL_GAP))
+            .children(
+                usage
+                    .line
+                    .as_ref()
+                    .map(|line| last_sync(line, usage.warning, cx)),
+            )
+            .children(action)
     }
 
     /// Page-level 7D/30D/90D range capsule; it applies to the whole page.
@@ -203,29 +244,26 @@ impl OverviewView {
     }
 }
 
-// 过期时圆点旁必须有文字说明它标记的是什么；无障碍标签同样写明。
-fn last_sync(header: &HeaderModel, cx: &App) -> Node {
-    let description = header.sync_description.clone();
-    let row = div()
+// 圆点旁的文字写明它标记的是什么，不只靠颜色。
+fn last_sync(line: &SharedString, warning: bool, cx: &App) -> Node {
+    div()
         .id("overview-last-sync")
         .test_support()
         .role(gpui_kit::Role::Label)
-        .aria_label(description.clone())
+        .aria_label(line.clone())
+        .min_w_0()
         .flex()
         .items_center()
         .gap(px(theme::CONTROL_GAP))
         .text_size(crate::theme::text_size(theme::META_SIZE))
         .text_color(cx.theme().muted_foreground)
-        .child("·");
-    let row = if header.stale {
-        row.child(
-            badge::dot(theme::tone_colors(Tone::Warning, cx.theme().mode).ink)
-                .id("overview-last-sync-stale")
-                .tooltip(crate::shell::flat_tooltip::flat(description))
-                .test_support(),
-        )
-    } else {
-        row
-    };
-    row.child(header.sync_line.clone())
+        .child("·")
+        .when(warning, |row| {
+            row.child(
+                badge::dot(theme::tone_colors(Tone::Warning, cx.theme().mode).ink)
+                    .id("overview-last-sync-stale")
+                    .test_support(),
+            )
+        })
+        .child(div().min_w_0().child(line.clone()))
 }
