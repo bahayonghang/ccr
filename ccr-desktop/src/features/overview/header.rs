@@ -20,10 +20,7 @@ use gpui_kit::{
 
 impl OverviewView {
     fn status_text(&self, model: Option<&OverviewReadModel>, cx: &App) -> SharedString {
-        if matches!(
-            self.requests.environment(),
-            ccr_app::runtime::EnvironmentId::Ssh(_)
-        ) {
+        if self.is_ssh() {
             return SharedString::new_static(if self.loading {
                 text(
                     cx,
@@ -74,10 +71,7 @@ impl OverviewView {
         sessions: Option<&SessionArchiveCopy>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let remote = matches!(
-            self.requests.environment(),
-            ccr_app::runtime::EnvironmentId::Ssh(_)
-        );
+        let remote = self.is_ssh();
         let status = self.status_text(model, cx);
         let announced = match model {
             Some(model) if !remote && self.loading => model.header.loading_label.clone(),

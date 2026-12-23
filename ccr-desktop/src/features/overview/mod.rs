@@ -259,62 +259,65 @@ impl OverviewView {
             self.index_task = None;
             self.environment = environment;
         }
-        if matches!(
-            self.requests.environment(),
-            ccr_app::runtime::EnvironmentId::Ssh(_)
-        ) {
-            self.loading = true;
-            let key = RequestKey {
-                environment: self.requests.environment(),
-                platform: self.remote_scope.unwrap_or(Platform::Claude),
-                generation: self.generation,
-                request_id: self.generation,
-            };
-            self.gate.replace(key.clone());
-            match self
-                .requests
-                .load_remote_overview(key.clone(), self.remote_scope, self.days)
-            {
-                Ok(mut subscription) => {
-                    self.task = Some(cx.spawn(async move |weak, cx| {
-                        while let Some(event) = subscription.next().await {
-                            if let TaskEvent::Terminal(result) = event {
-                                let _ = weak.update(cx, |this, cx| {
-                                    if !this.gate.accepts(&key) {
-                                        return;
-                                    }
-                                    this.loading = false;
-                                    match result.as_ref() {
-                                        Completion::Success(report) => {
-                                            this.remote = Some(report.clone())
-                                        }
-                                        _ => {
-                                            this.error = Some(
-                                                crate::runtime::insights::InsightsError::Remote
-                                                    .message(),
-                                            )
-                                        }
-                                    }
-                                    cx.notify();
-                                });
-                                break;
-                            }
-                        }
-                    }))
-                }
-                Err(_) => {
-                    self.loading = false;
-                    self.error = Some(crate::runtime::insights::InsightsError::Remote.message());
-                }
-            }
-            cx.notify();
-            return;
+        if self.is_ssh() {
+            self.refresh_ssh(cx);
+        } else {
+            self.refresh_local(cx);
         }
+        cx.notify();
+    }
+
+    /// 当前执行环境是 SSH：页面只显示远端的只读快照。
+    fn is_ssh(&self) -> bool {
+        matches!(self.requests.environment(), EnvironmentId::Ssh(_))
+    }
+
+    /// 远端快照在 [`Self::refresh`] 里已先清空，读到后整体替换。
+    fn refresh_ssh(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        let key = RequestKey {
+            platform: self.remote_scope.unwrap_or(Platform::Claude),
+            ..self.read_key()
+        };
+        self.gate.replace(key.clone());
+        match self
+            .requests
+            .load_remote_overview(key.clone(), self.remote_scope, self.days)
+        {
+            Ok(mut subscription) => {
+                self.task = Some(cx.spawn(async move |weak, cx| {
+                    while let Some(event) = subscription.next().await {
+                        if let TaskEvent::Terminal(result) = event {
+                            let _ = weak.update(cx, |this, cx| {
+                                if !this.gate.accepts(&key) {
+                                    return;
+                                }
+                                this.loading = false;
+                                match result.as_ref() {
+                                    Completion::Success(report) => {
+                                        this.remote = Some(report.clone())
+                                    }
+                                    _ => this.error = Some(InsightsError::Remote.message()),
+                                }
+                                cx.notify();
+                            });
+                            break;
+                        }
+                    }
+                }))
+            }
+            Err(_) => {
+                self.loading = false;
+                self.error = Some(InsightsError::Remote.message());
+            }
+        }
+    }
+
+    fn refresh_local(&mut self, cx: &mut Context<Self>) {
         if !self.requests.configured() {
             self.loading = false;
             self.clear_report();
             self.error = Some(MISSING);
-            cx.notify();
             return;
         }
         // 先订阅再读取：读取期间提交的索引、开始或结束的导入也会触发重读。
@@ -322,12 +325,7 @@ impl OverviewView {
         self.observe_import(cx);
         self.refresh_data_status(cx);
         cx.emit(UsageReloaded);
-        let key = RequestKey {
-            environment: self.requests.environment(),
-            platform: Platform::Claude,
-            generation: self.generation,
-            request_id: self.generation,
-        };
+        let key = self.read_key();
         self.gate.replace(key.clone());
         self.loading = true;
         let days = self.days;
@@ -351,7 +349,6 @@ impl OverviewView {
                 });
             }
         }
-        cx.notify();
     }
 
     /// 报告读取结束。只有最后一次请求的结果生效，迟到的旧响应直接丢弃。
@@ -390,7 +387,7 @@ impl OverviewView {
         }
     }
 
-    fn status_key(&self) -> RequestKey {
+    fn read_key(&self) -> RequestKey {
         RequestKey {
             environment: self.requests.environment(),
             platform: Platform::Claude,
@@ -401,7 +398,7 @@ impl OverviewView {
 
     fn refresh_data_status(&mut self, cx: &mut Context<Self>) {
         self.refresh_usage_status(cx);
-        if let Ok(read) = self.requests.load_session_archive_status(self.status_key()) {
+        if let Ok(read) = self.requests.load_session_archive_status(self.read_key()) {
             self.session_archive.task =
                 Some(self.read_status(read, Self::show_session_archive, cx));
         }
@@ -409,7 +406,7 @@ impl OverviewView {
 
     fn refresh_usage_status(&mut self, cx: &mut Context<Self>) {
         // 队列已满时报告读取会写明原因，状态保留上一次的读数。
-        if let Ok(read) = self.requests.load_usage_status(self.status_key()) {
+        if let Ok(read) = self.requests.load_usage_status(self.read_key()) {
             self.usage_status.task = Some(self.read_status(read, Self::show_usage_status, cx));
         }
     }
@@ -740,10 +737,7 @@ impl Render for OverviewView {
                 session_archive.as_ref(),
                 cx,
             )));
-        if matches!(
-            self.requests.environment(),
-            ccr_app::runtime::EnvironmentId::Ssh(_)
-        ) {
+        if self.is_ssh() {
             root = root.child(column(
                 div().child(div().id("ssh-overview-source").test_support().child(
                     crate::locales::text(
