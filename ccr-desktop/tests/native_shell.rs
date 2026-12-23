@@ -3583,7 +3583,7 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
     let monday = today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()));
     let oldest = monday - chrono::Duration::weeks(52);
     let conn = rusqlite::Connection::open(&paths.db_path).unwrap_or_else(|e| panic!("db: {e}"));
-    // 填充多天与多来源记录，保证概览包含 KPI、平台带、热力图与洞察行，高度超出 800px 视口。
+    // 填充多天与多来源记录，保证概览包含 KPI、平台对比、热力图与洞察行，高度超出 800px 视口。
     for offset in 0..14 {
         let day = today - chrono::Duration::days(offset);
         for (source, model, events) in [

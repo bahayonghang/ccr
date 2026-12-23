@@ -734,12 +734,12 @@ impl OverviewView {
             return stack().flex_shrink_0().child(usage);
         };
         let platforms = self.platform_list(&model.platforms, geometry.platform_row, cx);
-        let layout = match geometry.tier {
-            Tier::Single => KpiLayout::Grid,
-            Tier::Double => KpiLayout::Row,
-            Tier::Wide => KpiLayout::Column,
+        let (layout, width) = match geometry.tier {
+            Tier::Single => (KpiLayout::Grid, geometry.content_w),
+            Tier::Double => (KpiLayout::Row, geometry.content_w),
+            Tier::Wide => (KpiLayout::Column, KPI_COLUMN_WIDTH),
         };
-        let kpis = kpis::render_kpis(&model.kpis, layout, cx);
+        let kpis = kpis::render_kpis(&model.kpis, layout, width, cx);
         match geometry.tier {
             Tier::Single => stack()
                 .flex_shrink_0()
@@ -754,7 +754,7 @@ impl OverviewView {
             // 只有这一行可收缩：自然高度取绘图区上限，页面放不下时收到下限，再放不下才滚动。
             Tier::Wide => beside()
                 .flex_shrink(1.)
-                .child(kpis.w(px(KPI_COLUMN_WIDTH)))
+                .child(kpis.w(px(width)))
                 .child(usage.flex_1())
                 .child(platforms.w(px(geometry.platforms_w)).flex_shrink_0()),
         }
@@ -811,7 +811,7 @@ impl OverviewView {
                 } else {
                     KpiLayout::Row
                 };
-                div().child(kpis::render_kpis(&kpis, layout, cx))
+                div().child(kpis::render_kpis(&kpis, layout, geometry.content_w, cx))
             }
             Err(error) => div().child(crate::locales::localized_line(cx, error.message())),
         });
