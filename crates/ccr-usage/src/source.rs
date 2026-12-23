@@ -16,7 +16,8 @@ pub enum SourceKind {
         alias = "gemini cli",
         alias = "google-gemini",
         alias = "google gemini",
-        alias = "antigravity_ide"
+        alias = "antigravity_ide",
+        alias = "antigravity_app"
     )]
     Antigravity,
     #[serde(alias = "open-code", alias = "open code")]
@@ -31,6 +32,21 @@ pub enum SourceKind {
     Zcode,
     #[serde(alias = "deepseek-harness", alias = "deepseek harness")]
     DeepseekHarness,
+}
+
+/// llmusage 为 Antigravity IDE 与桌面应用单独存储的来源值。
+const ANTIGRAVITY_VARIANTS: [&str; 2] = ["antigravity_ide", "antigravity_app"];
+/// schema 13 之前 Antigravity 的存储值。
+const LEGACY_ANTIGRAVITY: &str = "gemini";
+
+/// SQL 表达式：把 Antigravity 的各存储值归并为规范 id，其余来源原样返回。
+pub(crate) fn merged_antigravity_sql(column: &str) -> String {
+    let [ide, app] = ANTIGRAVITY_VARIANTS;
+    let canonical = SourceKind::Antigravity.as_str();
+    format!(
+        "CASE WHEN {column} IN ('{LEGACY_ANTIGRAVITY}', '{ide}', '{app}') \
+         THEN '{canonical}' ELSE {column} END"
+    )
 }
 
 impl SourceKind {
@@ -60,22 +76,30 @@ impl SourceKind {
         }
     }
 
-    /// Schema 13 renamed persisted `gemini` rows to `antigravity`.
-    pub fn storage_key(self, schema_version: i64) -> &'static str {
-        if self == Self::Antigravity && schema_version < 13 {
-            "gemini"
-        } else {
-            self.as_str()
+    /// Ids under which llmusage stores rows for this source.
+    ///
+    /// Antigravity usage is split across the CLI, IDE and App ids. Schema 13
+    /// renamed persisted `gemini` rows to `antigravity`, so `gemini` is only
+    /// matched in older databases.
+    pub fn storage_keys(self, schema_version: i64) -> Vec<&'static str> {
+        let mut keys = vec![self.as_str()];
+        if self == Self::Antigravity {
+            keys.extend(ANTIGRAVITY_VARIANTS);
+            if schema_version < 13 {
+                keys.push(LEGACY_ANTIGRAVITY);
+            }
         }
+        keys
     }
 
     pub fn parse_id(raw: &str) -> Option<Self> {
         match raw.trim().to_lowercase().as_str() {
             "claude" | "claude-code" | "claude code" => Some(Self::Claude),
             "codex" | "openai-codex" | "openai codex" => Some(Self::Codex),
-            // `antigravity_ide` 是 llmusage 库中存储的来源值，与 `antigravity` 指同一个 agent。
+            // `antigravity_ide`、`antigravity_app` 是 llmusage 库中存储的来源值，
+            // 与 `antigravity` 指同一个 agent。
             "antigravity" | "gemini" | "gemini-cli" | "gemini cli" | "google-gemini"
-            | "google gemini" | "antigravity_ide" => Some(Self::Antigravity),
+            | "google gemini" | "antigravity_ide" | "antigravity_app" => Some(Self::Antigravity),
             "opencode" | "open-code" | "open code" => Some(Self::Opencode),
             // `kimi` 是会话归档的平台名，与 llmusage 的 `kimi_code` 指同一个 agent。
             "kimi_code" | "kimi-code" | "kimi code" | "kimi" => Some(Self::KimiCode),
@@ -165,11 +189,43 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_storage_key_tracks_schema_13_cutover() {
-        assert_eq!(SourceKind::Antigravity.storage_key(10), "gemini");
-        assert_eq!(SourceKind::Antigravity.storage_key(12), "gemini");
-        assert_eq!(SourceKind::Antigravity.storage_key(13), "antigravity");
-        assert_eq!(SourceKind::Antigravity.storage_key(19), "antigravity");
+    fn antigravity_app_and_ide_ids_follow_the_existing_alias_rules() {
+        for raw in [
+            "antigravity_app",
+            "antigravity_ide",
+            " Antigravity_App ",
+            "ANTIGRAVITY_IDE\t",
+        ] {
+            assert_eq!(
+                SourceKind::parse_id(raw),
+                Some(SourceKind::Antigravity),
+                "{raw:?}"
+            );
+        }
+        for encoded in ["\"antigravity_app\"", "\"antigravity_ide\""] {
+            assert_eq!(
+                serde_json::from_str::<SourceKind>(encoded).ok(),
+                Some(SourceKind::Antigravity),
+                "{encoded}"
+            );
+        }
+        assert_eq!(SourceKind::parse_id("antigravity_beta"), None);
+    }
+
+    #[test]
+    fn antigravity_storage_keys_track_schema_13_cutover() {
+        for (schema_version, reads_gemini) in [(10, true), (12, true), (13, false), (19, false)] {
+            let keys = SourceKind::Antigravity.storage_keys(schema_version);
+            for key in ["antigravity", "antigravity_ide", "antigravity_app"] {
+                assert!(keys.contains(&key), "schema {schema_version}: {key}");
+            }
+            assert_eq!(
+                keys.contains(&"gemini"),
+                reads_gemini,
+                "schema {schema_version}"
+            );
+        }
+        assert_eq!(SourceKind::Codex.storage_keys(19), ["codex"]);
     }
 
     #[test]

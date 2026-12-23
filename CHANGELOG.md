@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 🔧 改进
+
+- llmusage 把 Antigravity 的用量分成 `antigravity`、`antigravity_ide`、`antigravity_app` 三种来源存储。现在三者在总数、每日序列、来源筛选、排行和记录里都算作 Antigravity，桌面端与 Tauri 端口径一致；以 `gemini` 记录的旧库结果不变。**升级后 Tauri 端的 Antigravity 数字会变大**：以前多数读数没有计入 IDE 和桌面应用的用量，它们按原始来源 id 单列，或在首页平台卡片和每日序列里缺失。这不是新增用量，也不会改写 llmusage 数据库；响应结构和 TypeScript 类型不变。
+
 ## [8.0.0] - 2026-12-19
 
 ### ✨ 新功能
