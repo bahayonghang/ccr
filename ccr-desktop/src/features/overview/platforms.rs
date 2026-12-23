@@ -56,9 +56,7 @@ impl OverviewView {
         if let Some(unrecorded) = &list.unrecorded {
             body = body.child(unrecorded_line(unrecorded, !list.rows.is_empty(), cx));
         }
-        panel("overview-platforms", cx)
-            .role(Role::Group)
-            .aria_label(title)
+        panel("overview-platforms", title, cx)
             .min_w_0()
             .flex_shrink_0()
             .gap(px(theme::CONTROL_GAP))

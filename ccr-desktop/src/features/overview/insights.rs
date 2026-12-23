@@ -91,14 +91,10 @@ impl OverviewView {
                 },
                 cx,
             ));
-        let frame = panel("overview-distribution", cx)
+        let title = text(cx, "Request distribution", "请求分布");
+        let frame = panel("overview-distribution", title, cx)
             .min_w_0()
-            .child(panel_header(
-                text(cx, "Request distribution", "请求分布"),
-                None,
-                tabs,
-                cx,
-            ));
+            .child(panel_header(title, None, tabs, cx));
         let board = match selected {
             Distribution::Hourly => distribution.hourly.as_ref(),
             Distribution::Weekday => distribution.weekday.as_ref(),
@@ -145,12 +141,15 @@ impl OverviewView {
                 |this| this.leaders = Leaders::Agents,
                 cx,
             ));
-        let mut frame = panel("overview-leaders", cx).min_w_0().child(panel_header(
-            text(cx, "Leaders", "排行"),
-            Some(text(cx, "All history", "全历史")),
-            tabs,
-            cx,
-        ));
+        let title = text(cx, "Leaders", "排行");
+        let mut frame = panel("overview-leaders", title, cx)
+            .min_w_0()
+            .child(panel_header(
+                title,
+                Some(text(cx, "All history", "全历史")),
+                tabs,
+                cx,
+            ));
         let board = match selected {
             Leaders::Models => &leaders.models,
             Leaders::Projects => &leaders.projects,

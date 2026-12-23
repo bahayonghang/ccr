@@ -1162,6 +1162,94 @@ fn no_report_shows_no_placeholder_panels(cx: &mut TestAppContext) {
     stage.owner.shutdown();
 }
 
+/// 只有同时有角色和名称的节点才会进入无障碍树。
+#[gpui_kit::test]
+fn every_panel_and_chart_reading_has_a_role_and_a_name(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    let stage = Stage::boot(cx);
+    cx.update(|cx| cx.set_global(Language::Chinese));
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        let check = |window: &Window, id: &'static str, role, label: &str| {
+            let node = window.find(id);
+            assert_eq!(
+                (node.role(), node.label()),
+                (Some(role), Some(label)),
+                "{id}"
+            );
+        };
+        // 还没有报告时，图表面板按当时显示的标题命名。
+        check(window, "overview-usage", Role::Group, "用量与成本");
+        show(
+            &view,
+            WorkbenchReport {
+                platforms: vec![
+                    source("claude", &[0, 0, 0, 0, 0, 30, 90]),
+                    source("zcode", &[0, 0, 0, 0, 0, 0, 4]),
+                ],
+                days: dates(7),
+                ..report_fixture(Some(activity_fixture()))
+            },
+            window,
+            cx,
+        );
+        for (id, label) in [
+            ("overview-kpis", "指标"),
+            ("overview-usage", "逐日请求"),
+            ("overview-platforms", "平台对比"),
+            ("overview-activity", "活动"),
+            ("overview-distribution", "请求分布"),
+            ("overview-leaders", "排行"),
+        ] {
+            check(window, id, Role::Group, label);
+        }
+        check(
+            window,
+            "overview-chart-coverage",
+            Role::Label,
+            "7 天中 2 天有记录",
+        );
+        check(window, "overview-chart-legend", Role::List, "图例");
+        check(
+            window,
+            "overview-chart-legend-claude",
+            Role::ListItem,
+            "Claude Code",
+        );
+        check(
+            window,
+            "overview-chart-legend-other",
+            Role::ListItem,
+            "其他",
+        );
+        // 绘图区读作一张图：范围与合计；刻度和日期不逐个播报。
+        check(
+            window,
+            "overview-chart-bars",
+            Role::Image,
+            "堆叠柱状图 · 10-31 至 11-06 · 图中合计 124 次请求",
+        );
+        for id in ["overview-chart-scale-0", "overview-chart-date-11-06"] {
+            assert_eq!(window.find(id).role(), None, "{id}");
+        }
+
+        cx.set_global(Language::English);
+        window.render_frame(cx);
+        check(window, "overview-kpis", Role::Group, "Key figures");
+        check(window, "overview-usage", Role::Group, "Daily requests");
+        check(window, "overview-chart-legend", Role::List, "Legend");
+        check(
+            window,
+            "overview-chart-bars",
+            Role::Image,
+            "Stacked bars · 10-31 to 11-06 · chart total 124 requests",
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("roles: {e}"));
+    stage.owner.shutdown();
+}
+
 #[gpui_kit::test]
 fn chinese_copy_keeps_scopes_and_freshness(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);

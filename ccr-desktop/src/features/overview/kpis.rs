@@ -3,7 +3,7 @@ use super::{
     Node, OverviewLink, OverviewView, card,
     model::{KpiBandModel, KpiCellModel, KpiDirection, KpiNoteModel},
 };
-use crate::{shell::semantics, theme};
+use crate::{locales::text, shell::semantics, theme};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable,
@@ -57,7 +57,8 @@ pub(super) fn render_kpis(
     let requests = kpi_cell(&model.requests, size, sessions_focus, cx);
     let tokens = kpi_cell(&model.tokens, size, sessions_focus, cx);
     let sessions = kpi_cell(&model.sessions, size, sessions_focus, cx);
-    let panel = card("overview-kpis", cx).flex_shrink_0().flex();
+    let title = text(cx, "Key figures", "指标");
+    let panel = card("overview-kpis", title, cx).flex_shrink_0().flex();
     let hairline = cx.theme().border;
     match layout {
         // 两行，每行第二格左侧 hairline，第二行顶部 hairline。

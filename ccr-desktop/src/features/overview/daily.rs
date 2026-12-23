@@ -130,6 +130,8 @@ pub(super) struct DailyChartModel {
     /// 有记录的天数少于范围天数时才有。
     pub(super) coverage: Option<SharedString>,
     pub(super) plot: Arc<PlotModel>,
+    /// 绘图区作为一张图的无障碍名称：范围与合计，逐日数值在精确数值表里。
+    pub(super) plot_label: SharedString,
     pub(super) exact_rows: Arc<[ExactRowModel]>,
 }
 
@@ -254,6 +256,25 @@ fn build_exact_rows(plot: &PlotModel, language: Language) -> Vec<ExactRowModel> 
         .collect()
 }
 
+fn plot_label(plot: &PlotModel, language: Language) -> SharedString {
+    let total = grouped(plot.days.iter().map(|day| day.total).sum());
+    let (Some(first), Some(last)) = (plot.days.first(), plot.days.last()) else {
+        return language.pick("Stacked bars", "堆叠柱状图").into();
+    };
+    if language == Language::Chinese {
+        format!(
+            "堆叠柱状图 · {} 至 {} · 图中合计 {total} 次请求",
+            first.label, last.label
+        )
+    } else {
+        format!(
+            "Stacked bars · {} to {} · chart total {total} requests",
+            first.label, last.label
+        )
+    }
+    .into()
+}
+
 pub(super) fn build(report: &WorkbenchReport, language: Language) -> DailyChartModel {
     let zh = language == Language::Chinese;
     let series = select_series(&report.platforms, report.days.len(), language);
@@ -295,6 +316,7 @@ pub(super) fn build(report: &WorkbenchReport, language: Language) -> DailyChartM
     };
     DailyChartModel {
         coverage,
+        plot_label: plot_label(&plot, language),
         exact_rows: build_exact_rows(&plot, language).into(),
         plot: Arc::new(plot),
     }

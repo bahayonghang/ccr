@@ -33,8 +33,8 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyView, App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
-    point, px,
+    Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    div, point, px,
 };
 use kpis::KpiLayout;
 use model::OverviewReadModel;
@@ -923,10 +923,13 @@ fn column(child: Div) -> Div {
 
 /// 概览面板的底面：与设置页相同的 `card-bg` 卡片，也是最后一层半透明面。里面的绘图区、表格和
 /// 列表放进 [`reading_area`]，不再叠第二层卡片。
-fn card(id: &'static str, cx: &App) -> Node {
+/// 每张卡片是一个以 `label` 命名的分组；面板标题只是文字，不另进无障碍树，名称不会播报两遍。
+fn card(id: &'static str, label: &'static str, cx: &App) -> Node {
     div()
         .id(id)
         .test_support()
+        .role(Role::Group)
+        .aria_label(label)
         .bg(theme::layers(cx).card_bg.color())
         .border_1()
         .border_color(cx.theme().border)
@@ -934,8 +937,8 @@ fn card(id: &'static str, cx: &App) -> Node {
 }
 
 /// 带统一内边距与纵向间距的卡片，概览的普通面板都用它。
-fn panel(id: &'static str, cx: &App) -> Node {
-    card(id, cx)
+fn panel(id: &'static str, label: &'static str, cx: &App) -> Node {
+    card(id, label, cx)
         .flex()
         .flex_col()
         .gap(px(theme::SECTION_GAP))

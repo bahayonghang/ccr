@@ -32,21 +32,18 @@ pub(super) fn activity_panel(
     tooltip: &HoverTooltipController,
     cx: &App,
 ) -> Node {
-    let frame = panel("overview-activity", cx);
+    let title = text(cx, "Activity", "活动");
+    let frame = panel("overview-activity", title, cx);
     match heat {
         Some(heat) => frame
             .child(badge::section_heading(
-                text(cx, "Activity", "活动"),
+                title,
                 Some(heat.scope_label.clone()),
                 cx,
             ))
             .child(activity_body(heat, geometry, scroll, tooltip, cx)),
         None => frame
-            .child(badge::section_heading(
-                text(cx, "Activity", "活动"),
-                None,
-                cx,
-            ))
+            .child(badge::section_heading(title, None, cx))
             .child(activity_unavailable(cx)),
     }
 }
