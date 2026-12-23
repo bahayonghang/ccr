@@ -19,6 +19,8 @@ const TREND_MIN_WIDTH: f32 = 80.;
 const REQUESTS_WIDTH: f32 = 72.;
 const SHARE_WIDTH: f32 = 40.;
 const TREND_BAR_MAX: f32 = 24.;
+/// 行上的焦点描边宽度；列标题和说明行留出同样的边距，左右才与行对齐。
+const ROW_BORDER: f32 = 2.;
 
 impl OverviewView {
     /// The list keeps its natural height; rows fill whatever height they are given,
@@ -104,6 +106,7 @@ fn columns(
 fn column_titles(cx: &App) -> Div {
     div()
         .flex_shrink_0()
+        .px(px(ROW_BORDER))
         .pb(px(4.))
         .text_size(theme::text_size(theme::META_SIZE))
         .text_color(cx.theme().muted_foreground)
@@ -153,7 +156,7 @@ fn platform_row(row: &PlatformRowModel, daily_max: i64, cx: &mut Context<Overvie
             .accessibility_label(row.reading.description.clone())
             .size_full()
             .rounded(px(theme::SELECTION_RADIUS))
-            .border_2()
+            .border(px(ROW_BORDER))
             .border_color(gpui_kit::transparent_black())
             .hover(|style| style.bg(cx.theme().muted))
             .focus_visible(|style| style.border_color(cx.theme().ring))
@@ -172,7 +175,7 @@ fn read_only(id: SharedString, reading: &PlatformReadingModel) -> Node {
         .role(Role::Label)
         .aria_label(reading.description.clone())
         .size_full()
-        .border_2()
+        .border(px(ROW_BORDER))
         .border_color(gpui_kit::transparent_black())
 }
 
@@ -203,7 +206,7 @@ fn unrecorded_line(line: &SharedString, divided: bool, cx: &App) -> Node {
         element
             .border_t_1()
             .border_color(cx.theme().border)
-            .px(px(theme::CONTROL_GAP))
+            .px(px(theme::CONTROL_GAP + ROW_BORDER))
             .pt(px(theme::CONTROL_GAP))
     } else {
         element

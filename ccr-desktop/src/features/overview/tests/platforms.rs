@@ -50,7 +50,7 @@ fn listed(window: &Window) -> Vec<String> {
         Some((row.bounds().top(), id.to_string()))
     })
     .collect();
-    rows.sort_by(|left, right| left.0.cmp(&right.0));
+    rows.sort_by_key(|(top, _)| *top);
     rows.into_iter().map(|(_, id)| id).collect()
 }
 
