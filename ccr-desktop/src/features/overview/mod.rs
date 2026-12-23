@@ -69,6 +69,25 @@ struct UsageStatusSlot {
     task: Option<Task<()>>,
 }
 
+/// 会随后台重读消失的入口，以及接住它们焦点的「重新读取」。
+struct EntryFocus {
+    reload: FocusHandle,
+    sync: FocusHandle,
+    install: FocusHandle,
+    sessions: FocusHandle,
+}
+
+impl EntryFocus {
+    fn new(cx: &mut Context<OverviewView>) -> Self {
+        Self {
+            reload: cx.focus_handle(),
+            sync: cx.focus_handle(),
+            install: cx.focus_handle(),
+            sessions: cx.focus_handle(),
+        }
+    }
+}
+
 /// 会话归档状态同样独立于报告：没有用量库时仍说明归档更新到什么时候。
 #[derive(Default)]
 struct SessionArchiveSlot {
@@ -126,6 +145,7 @@ pub struct OverviewView {
     distribution: insights::Distribution,
     leaders: insights::Leaders,
     focus: FocusHandle,
+    entry_focus: EntryFocus,
     /// 外壳拥有的 lens 胶囊，嵌入标题行（同一行单一 h1）。
     lens: Option<AnyView>,
     renders: usize,
@@ -174,6 +194,7 @@ impl OverviewView {
             distribution: insights::Distribution::Hourly,
             leaders: insights::Leaders::Models,
             focus: cx.focus_handle(),
+            entry_focus: EntryFocus::new(cx),
             lens: None,
             renders: 0,
         }
@@ -606,6 +627,35 @@ impl OverviewView {
         built
     }
 
+    /// 本帧不再显示的入口若仍持有焦点，键盘操作会失去落点：把焦点交给「重新读取」。
+    /// 读取期间该按钮不可用，但持有焦点的按钮仍留在 Tab 顺序里。
+    fn hand_off_entry_focus(
+        &self,
+        action: Option<UsageStatusAction>,
+        sessions_link: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = &self.entry_focus;
+        let gone = [
+            (&focus.sync, action == Some(UsageStatusAction::Sync)),
+            (&focus.install, action == Some(UsageStatusAction::Install)),
+            (&focus.sessions, sessions_link),
+        ]
+        .into_iter()
+        .find(|(entry, shown)| !shown && entry.is_focused(window));
+        let Some((entry, _)) = gone else {
+            return;
+        };
+        let (entry, reload) = (entry.clone(), focus.reload.clone());
+        // 绘制期间不改焦点；其间用户已经移走焦点时不抢回来。
+        window.defer(cx, move |window, cx| {
+            if entry.is_focused(window) {
+                window.focus(&reload, cx);
+            }
+        });
+    }
+
     /// 正在读取时「重新读取」不可用。
     #[cfg(test)]
     pub(crate) fn is_loading(&self) -> bool {
@@ -643,6 +693,12 @@ impl Render for OverviewView {
             .filter(|_| self.show_exact)
             .map(|model| Arc::clone(&model.chart.exact_rows));
         self.sync_exact_focus(exact_source, window, cx);
+        self.hand_off_entry_focus(
+            usage_status.as_ref().and_then(|usage| usage.action),
+            model_ref.is_some_and(|model| model.kpis.sessions.note.sessions_link.is_some()),
+            window,
+            cx,
+        );
         let geometry = Geometry::new(window.viewport_size());
         let mut root = div()
             .id("overview-root")
@@ -739,7 +795,8 @@ impl OverviewView {
             Tier::Double => (KpiLayout::Row, geometry.content_w),
             Tier::Wide => (KpiLayout::Column, KPI_COLUMN_WIDTH),
         };
-        let kpis = kpis::render_kpis(&model.kpis, layout, width, cx);
+        let sessions = &self.entry_focus.sessions;
+        let kpis = kpis::render_kpis(&model.kpis, layout, width, sessions, cx);
         match geometry.tier {
             Tier::Single => stack()
                 .flex_shrink_0()
@@ -811,7 +868,9 @@ impl OverviewView {
                 } else {
                     KpiLayout::Row
                 };
-                div().child(kpis::render_kpis(&kpis, layout, geometry.content_w, cx))
+                let sessions = &self.entry_focus.sessions;
+                let width = geometry.content_w;
+                div().child(kpis::render_kpis(&kpis, layout, width, sessions, cx))
             }
             Err(error) => div().child(crate::locales::localized_line(cx, error.message())),
         });

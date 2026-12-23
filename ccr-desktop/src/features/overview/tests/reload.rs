@@ -565,3 +565,115 @@ fn switching_the_environment_never_keeps_the_other_ones_content(cx: &mut TestApp
     .unwrap_or_else(|e| panic!("environment switch: {e}"));
     stage.owner.shutdown();
 }
+
+/// 三个会随后台重读消失的入口：让它出现、让它消失。
+type Entry = (
+    &'static str,
+    fn(&Entity<OverviewView>, &mut Window, &mut gpui_kit::App),
+    fn(&Entity<OverviewView>, &mut Window, &mut gpui_kit::App),
+);
+
+const ENTRIES: [Entry; 3] = [
+    (
+        "overview-sync-usage",
+        |view, window, cx| show_status(view, stale_status(), window, cx),
+        |view, window, cx| show_status(view, UsageDataStatus::Unreadable, window, cx),
+    ),
+    (
+        "overview-open-install",
+        |view, window, cx| show_status(view, UsageDataStatus::Missing, window, cx),
+        |view, window, cx| show_status(view, UsageDataStatus::Unreadable, window, cx),
+    ),
+    (
+        "overview-open-sessions",
+        |view, window, cx| {
+            let outdated = WorkbenchReport {
+                session_scope: SessionScope::Stale(None),
+                session_count: None,
+                ..daily_report(7, 3)
+            };
+            show(view, outdated, window, cx);
+        },
+        |view, window, cx| show(view, daily_report(7, 3), window, cx),
+    ),
+];
+
+#[gpui_kit::test]
+fn an_entry_that_disappears_hands_its_focus_to_reload(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    for (entry, appear, disappear) in ENTRIES {
+        for (focused, expected) in [
+            (entry, "overview-refresh"),
+            // 焦点不在消失的入口上：不抢。
+            ("overview-window-30", "overview-window-30"),
+        ] {
+            let (handle, view) = stage.open(cx, 1280., 1600.);
+            cx.update_window(handle, |_, window, cx| {
+                show(&view, daily_report(7, 3), window, cx);
+                appear(&view, window, cx);
+                view.update(cx, |this, cx| this.focus_main(window, cx));
+                for _ in 0..30 {
+                    window.render_frame(cx);
+                    if window.find(focused).focused() == Some(true) {
+                        break;
+                    }
+                    window.press("tab", cx);
+                }
+                assert_eq!(window.find(focused).focused(), Some(true));
+                disappear(&view, window, cx);
+                assert!(window.try_find(entry).is_none());
+            })
+            .unwrap_or_else(|e| panic!("{entry} disappears: {e}"));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find(expected).focused(),
+                    Some(true),
+                    "{entry} from {focused}"
+                );
+                // 键盘可以从这里继续。
+                window.press("tab", cx);
+                assert_eq!(window.find(expected).focused(), Some(false));
+                window.remove_window();
+            })
+            .unwrap_or_else(|e| panic!("{entry} focus: {e}"));
+        }
+    }
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn focus_handed_to_reload_survives_the_read_in_progress(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        show(&view, daily_report(7, 3), window, cx);
+        show_status(&view, stale_status(), window, cx);
+        view.update(cx, |this, cx| this.focus_main(window, cx));
+        for _ in 0..30 {
+            window.render_frame(cx);
+            if window.find("overview-sync-usage").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        // 重读期间状态先到：此时「重新读取」不可用，但仍要接住焦点。
+        view.update(cx, |this, cx| this.refresh(cx));
+        show_status(&view, UsageDataStatus::Unreadable, window, cx);
+        assert!(view.read(cx).loading);
+    })
+    .unwrap_or_else(|e| panic!("status first: {e}"));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("overview-refresh").focused(), Some(true));
+        if view.read(cx).loading {
+            finish(&view, success(daily_report(7, 4)), window, cx);
+        }
+        assert_eq!(window.find("overview-refresh").focused(), Some(true));
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("kept focus: {e}"));
+    stage.owner.shutdown();
+}
