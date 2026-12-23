@@ -1,7 +1,7 @@
 pub mod checkin;
 pub mod configs;
 pub mod converter;
-mod data_status;
+pub(crate) mod data_status;
 pub mod environments;
 pub mod insights;
 pub mod install;

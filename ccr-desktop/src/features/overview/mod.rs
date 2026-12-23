@@ -12,7 +12,9 @@ mod platforms;
 mod plot;
 
 use crate::{
-    features::data_status::{SessionArchiveCopy, UsageStatusAction, UsageStatusCopy},
+    features::data_status::{
+        SessionArchiveCopy, UsageReloaded, UsageStatusAction, UsageStatusCopy,
+    },
     locales::Language,
     runtime::insights::{
         InsightsError, InsightsRequests, WorkbenchReport,
@@ -128,6 +130,8 @@ pub struct OverviewView {
     lens: Option<AnyView>,
     renders: usize,
 }
+
+impl gpui_kit::EventEmitter<UsageReloaded> for OverviewView {}
 
 impl OverviewView {
     pub fn new(services: crate::runtime::Services, cx: &mut Context<Self>) -> Self {
@@ -293,6 +297,7 @@ impl OverviewView {
         // 先订阅再读取：读取期间提交的索引也会触发重读。
         self.observe_session_index(cx);
         self.refresh_data_status(cx);
+        cx.emit(UsageReloaded);
         self.observe_import(cx);
         let key = RequestKey {
             environment: self.requests.environment(),
@@ -599,6 +604,12 @@ impl OverviewView {
             kpis: Arc::clone(&built),
         });
         built
+    }
+
+    /// 正在读取时「重新读取」不可用。
+    #[cfg(test)]
+    pub(crate) fn is_loading(&self) -> bool {
+        self.loading
     }
 
     #[cfg(test)]

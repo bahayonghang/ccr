@@ -749,7 +749,7 @@ async fn wide_windows_split_three_to_two_and_narrow_windows_drill_in(cx: &mut Te
         let handle = open_at(cx, &owner, root.path(), width, height);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.click("nav-mcp-manager", cx);
+            crate::shell::open_destination(window, "nav-mcp-manager", cx);
         })
         .unwrap();
         cx.wait_for(handle, Duration::from_secs(5), |window, _| {
@@ -799,7 +799,7 @@ async fn wide_windows_split_three_to_two_and_narrow_windows_drill_in(cx: &mut Te
     let handle = open_at(cx, &owner, root.path(), 960., 640.);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("nav-mcp-manager", cx);
+        crate::shell::open_destination(window, "nav-mcp-manager", cx);
     })
     .unwrap();
     cx.wait_for(handle, Duration::from_secs(5), |window, _| {
@@ -833,7 +833,7 @@ async fn wide_windows_split_three_to_two_and_narrow_windows_drill_in(cx: &mut Te
         assert_eq!(window.find("mcp-entry-1").focused(), Some(true));
         // 离页后，延迟的 drill-in 焦点回调不抢走侧栏焦点。
         window.click("mcp-entry-2", cx);
-        window.click("nav-checkin", cx);
+        crate::shell::open_destination(window, "nav-checkin", cx);
         assert_eq!(window.find("nav-checkin").focused(), Some(true));
         window.simulate_next_frame(cx);
         window.render_frame(cx);

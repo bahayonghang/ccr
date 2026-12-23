@@ -2,11 +2,10 @@
 use super::*;
 use gpui_kit::{Bounds, Point, component::Theme};
 
-/// 系统标题栏在客户区之外；内容区再扣掉 1px 顶边和底部状态区。
+/// 系统标题栏在客户区之外；内容区再扣掉 1px 顶边，一直铺到窗口底边。
 const TITLE_BAR: f32 = 32.;
-const STATUS_AREA: f32 = 28.;
 
-/// 与外壳相同的内容区：左侧让出侧栏，下方让出状态区。
+/// 与外壳相同的内容区：左侧让出侧栏，上方让出 1px 顶边。
 struct Sheet {
     overview: Entity<OverviewView>,
 }
@@ -20,7 +19,7 @@ impl Render for Sheet {
                 .ml(px(left))
                 .mt(px(theme::SHEET_EDGE))
                 .w(viewport.width - px(left))
-                .h(viewport.height - px(theme::SHEET_EDGE + STATUS_AREA))
+                .h(viewport.height - px(theme::SHEET_EDGE))
                 .child(self.overview.clone()),
         )
     }
@@ -310,20 +309,29 @@ fn everything_fits_one_2048_by_1080_screen(cx: &mut TestAppContext) {
                 [SessionScope::Window, SessionScope::Stale(outdated)].map(|scope| (count, scope))
             }) {
                 let label = format!("{count} sources, {scope:?}");
+                // 项目不少于 8 个且归属不完整：项目页签比模型页签多一行说明。
+                let mut activity = activity_fixture();
+                activity.projects = activity.models.clone();
+                activity.totals.project_attribution_complete = false;
                 let report = WorkbenchReport {
                     session_scope: scope,
+                    activity: Some(activity),
                     ..sources(count)
                 };
                 show(&view, report, window, cx);
-                assert_eq!(page_max(&view, cx), Point::default(), "{label}");
                 let page = at(window, "overview-root");
-                assert_eq!(page.size.height, px(1080. - 32. - 28. - 1.));
-                assert!(window.try_find("overview-leader-7").is_some());
-                for id in PANELS {
-                    assert!(
-                        at(window, id).bottom() <= page.bottom() - px(24.),
-                        "{label}: {id}"
-                    );
+                assert_eq!(page.size.height, px(1080. - 32. - 1.));
+                for tab in ["overview-leaders-projects", "overview-leaders-models"] {
+                    window.click(tab, cx);
+                    window.render_frame(cx);
+                    assert_eq!(page_max(&view, cx), Point::default(), "{label} {tab}");
+                    assert!(window.try_find("overview-leader-7").is_some(), "{tab}");
+                    for id in PANELS {
+                        assert!(
+                            at(window, id).bottom() <= page.bottom() - px(24.),
+                            "{label} {tab}: {id}"
+                        );
+                    }
                 }
             }
             window.remove_window();

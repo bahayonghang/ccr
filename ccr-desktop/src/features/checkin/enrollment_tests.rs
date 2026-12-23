@@ -1354,7 +1354,7 @@ fn stepper_connects_steps_supports_safe_back_jumps_and_blocks_skipped_method(
     let h = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
@@ -1401,7 +1401,7 @@ fn stepper_connects_steps_supports_safe_back_jumps_and_blocks_skipped_method(
     let h = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("checkin-new-account").is_some());

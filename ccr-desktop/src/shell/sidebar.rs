@@ -1,11 +1,17 @@
-//! Isolated sidebar navigation entity mounted as a GPUI cached view.
-use super::{Destination, Lens, Shell};
-use crate::{locales::text, theme};
+//! Isolated sidebar entity mounted as a GPUI cached view: destinations, Settings and
+//! the execution environment block at the bottom.
+use super::{Destination, Lens, Shell, environment::ConnectionState, flat_tooltip};
+use crate::{
+    features::data_status::UsageNotice,
+    locales::{Language, text},
+    theme,
+};
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, IconNamed};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, IconNamed};
 use gpui_kit::{
     Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, prelude::FluentBuilder,
+    px,
 };
 
 /// 侧栏目的地：控件 id、目的地、英文名、中文名。
@@ -89,6 +95,8 @@ pub(super) struct SidebarView {
     brand: std::sync::Arc<gpui_kit::Image>,
     /// 滚动区内每个目的地一个焦点，按显示顺序排列。
     route_focus: Vec<FocusHandle>,
+    /// 目的地列表的最后一站；从首行向上时回到这里，不进入下方的状态块。
+    settings_focus: FocusHandle,
     scroll: ScrollHandle,
     /// 上一帧获得焦点的行（滚动区内的子元素序号）；只有它变化时才滚动，不与滚轮争抢。
     focused_route: Option<usize>,
@@ -108,6 +116,7 @@ impl SidebarView {
                 .flat_map(|group| group.items)
                 .map(|_| cx.focus_handle())
                 .collect(),
+            settings_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             focused_route: None,
             renders: 0,
@@ -139,18 +148,18 @@ impl Render for SidebarView {
         let Some(shell) = self.shell.upgrade() else {
             return div().size_full().into_any_element();
         };
-        let (active_destination, fixture, navigation_focus, main_focus) = {
+        let (active_destination, fixture, navigation_focus, environment) = {
             let shell = shell.read(cx);
             (
                 shell.destination,
                 shell.fixture,
                 shell.navigation_focus.clone(),
-                shell.main_focus.clone(),
+                EnvironmentSnapshot::new(shell, cx),
             )
         };
         let diag = crate::frame_diagnostics::overrides();
         let nav_focus_key = navigation_focus.clone();
-        let main_focus_key = main_focus.clone();
+        let last_focus_key = self.settings_focus.clone();
         let mut navigation = div()
             .id("shell-navigation")
             .test_support()
@@ -170,14 +179,22 @@ impl Render for SidebarView {
                     "up" => {
                         window.focus_prev(cx);
                         if !nav_focus_key.contains_focused(window, cx) {
-                            window.focus(&main_focus_key, cx);
-                            window.focus_prev(cx);
+                            window.focus(&last_focus_key, cx);
                         }
                     }
                     _ => return,
                 }
                 cx.stop_propagation();
             })
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(theme::NAV_ROW_GAP));
+        let mut sidebar = div()
+            .id("shell-sidebar")
+            .test_support()
             .size_full()
             .overflow_hidden()
             .flex()
@@ -231,15 +248,22 @@ impl Render for SidebarView {
                     .border_t_1()
                     .border_color(cx.theme().sidebar_border)
                     .pt(px(theme::NAV_ROW_GAP))
-                    .child(nav_button(
-                        self.shell.clone(),
-                        SETTINGS_ITEM,
-                        active_destination == SETTINGS_ITEM.1,
-                        cx,
-                    )),
+                    .child(
+                        nav_button(
+                            self.shell.clone(),
+                            SETTINGS_ITEM,
+                            active_destination == SETTINGS_ITEM.1,
+                            cx,
+                        )
+                        .track_focus(&self.settings_focus),
+                    ),
             );
         }
-        navigation.into_any_element()
+        sidebar = sidebar.child(navigation);
+        if !diag.skip_chrome {
+            sidebar = sidebar.child(environment_block(&self.shell, &environment, cx));
+        }
+        sidebar.into_any_element()
     }
 }
 
@@ -339,59 +363,22 @@ pub(super) fn nav_icon_colors(
     (icon_ink, icon_hover)
 }
 
-// 导航项构建放在独立函数中，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
-#[inline(never)]
-fn nav_button(
-    shell: WeakEntity<Shell>,
-    (id, destination, en, zh): NavItem,
+/// 设置入口与执行环境按钮的两行高度，随界面字号缩放。
+const TWO_LINE_HEIGHT: f32 = 50.;
+
+/// 侧栏一行的共同外观：圆角、行底色与键盘焦点环；高度和内容由调用方决定。
+fn row_button(
+    id: &'static str,
+    label: impl Into<gpui_kit::SharedString>,
     selected: bool,
     cx: &gpui_kit::App,
 ) -> gpui_kit::base::Button {
     let colors = cx.theme();
-    let settings = destination == Destination::Settings;
-    let (icon_ink, icon_hover) = nav_icon_colors(destination, selected, cx);
-    let mut copy = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(3.))
-        .child(div().text_ellipsis().child(text(cx, en, zh)));
-    if settings {
-        let mode = match theme::color_scheme(cx) {
-            theme::ColorScheme::Oled => text(cx, "OLED", "纯黑"),
-            theme::ColorScheme::Dark => text(cx, "Dark", "深色"),
-            theme::ColorScheme::Light => text(cx, "Light", "浅色"),
-        };
-        let summary = format!("{mode} · {}", text(cx, "English", "中文"));
-        copy = copy.child(
-            div()
-                .id("nav-settings-summary")
-                .test_support()
-                .aria_label(summary.clone())
-                .text_size(crate::theme::text_size(theme::META_SIZE))
-                .font_weight(gpui_kit::FontWeight::NORMAL)
-                .text_color(theme::sidebar_muted(cx))
-                .child(summary),
-        );
-    }
     let row_style = super::nav_indicator::sidebar_row_style(cx);
-    let mut button = gpui_kit::base::Button::new(id)
-        .accessibility_label(text(cx, en, zh))
-        .aria_toggled(if selected {
-            gpui_kit::accesskit::Toggled::True
-        } else {
-            gpui_kit::accesskit::Toggled::False
-        })
-        .group(id)
-        .relative()
+    gpui_kit::base::Button::new(id)
+        .accessibility_label(label)
         .w_full()
         .flex_shrink_0()
-        .h(theme::text_size(if settings {
-            50.
-        } else {
-            theme::NAV_ROW_HEIGHT
-        }))
         .px(px(theme::CONTROL_GAP))
         .rounded(px(super::nav_indicator::NAV_SELECTION_RADIUS))
         // 2px 透明边框只为键盘焦点环预留位置，选中态不画边框。
@@ -422,7 +409,271 @@ fn nav_button(
                 row_style.pressed
             })
         })
-        .focus_visible(|style| style.border_color(colors.ring));
+        .focus_visible(|style| style.border_color(colors.ring))
+}
+
+/// 状态块一次绘制所需的外壳状态。
+struct EnvironmentSnapshot {
+    /// 名称、连接状态与演示数据标记；读屏播报和悬停全文都用它。
+    status: String,
+    name: String,
+    state: &'static str,
+    dot: gpui_kit::Hsla,
+    menu_open: bool,
+    notice: Option<UsageNotice>,
+    scope: FocusHandle,
+    trigger: FocusHandle,
+    trigger_bounds: super::environment::TriggerBounds,
+    link: FocusHandle,
+}
+
+impl EnvironmentSnapshot {
+    fn new(shell: &Shell, cx: &gpui_kit::App) -> Self {
+        let colors = cx.theme();
+        let active = &shell.active_environment;
+        Self {
+            status: shell.environment_status(cx),
+            name: shell.environment_name(cx),
+            state: shell.environment_connection_label(cx),
+            dot: match active.state {
+                ConnectionState::Connected => colors.success,
+                ConnectionState::Connecting => colors.info,
+                _ => colors.warning,
+            },
+            menu_open: active.menu,
+            notice: shell.usage_notice.current,
+            scope: shell.status_focus.clone(),
+            trigger: active.trigger_focus.clone(),
+            trigger_bounds: active.trigger_bounds.clone(),
+            link: shell.usage_notice.focus.clone(),
+        }
+    }
+}
+
+/// 侧栏底部状态块：当前执行环境，用量数据需要处理时下方多一行提示。
+#[inline(never)]
+fn environment_block(
+    shell: &WeakEntity<Shell>,
+    snapshot: &EnvironmentSnapshot,
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
+    div()
+        .id("shell-environment")
+        .test_support()
+        .role(gpui_kit::Role::Group)
+        .aria_label(text(cx, "Execution environment", "执行环境"))
+        .track_focus(&snapshot.scope)
+        .tab_stop(false)
+        .relative()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(theme::NAV_ROW_GAP))
+        // 播报放在没有子节点的状态节点上：live 会被子节点继承，放在外层会让按钮文字重复播报。
+        .child(
+            div()
+                .id("shell-status")
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .aria_label(snapshot.status.clone())
+                .a11y_synthetic_children(|tree| {
+                    tree.parent_node()
+                        .set_live(gpui_kit::accesskit::Live::Polite)
+                })
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h_0(),
+        )
+        .child(environment_button(shell, snapshot, cx))
+        .children(
+            snapshot
+                .notice
+                .map(|notice| notice_link(shell, notice, &snapshot.link, cx)),
+        )
+}
+
+#[inline(never)]
+fn environment_button(
+    shell: &WeakEntity<Shell>,
+    snapshot: &EnvironmentSnapshot,
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
+    let menu_open = snapshot.menu_open;
+    let press_shell = shell.clone();
+    let click_shell = shell.clone();
+    let name = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(theme::CONTROL_GAP))
+        .line_height(gpui_kit::relative(1.3))
+        .child(
+            div()
+                .id("environment-current-name")
+                .test_support()
+                .aria_label(snapshot.name.clone())
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(snapshot.name.clone()),
+        )
+        .child(
+            Icon::new(IconName::ChevronUp)
+                .size(px(theme::META_SIZE))
+                .flex_shrink_0()
+                .text_color(theme::sidebar_muted(cx)),
+        );
+    // 偏好读出前还不知道执行环境，只有加载文案，没有连接状态。
+    let state = (!snapshot.state.is_empty()).then(|| {
+        dotted_line(snapshot.dot, snapshot.state, cx)
+            .id("environment-current-state")
+            .test_support()
+            .aria_label(snapshot.state)
+    });
+    let button = row_button("environment-switcher", snapshot.status.clone(), false, cx)
+        .aria_expanded(menu_open)
+        .track_focus(&snapshot.trigger)
+        .capture_any_mouse_down(move |_, _, cx| {
+            if let Some(shell) = press_shell.upgrade() {
+                shell.update(cx, |shell, _| {
+                    shell.active_environment.menu_press = menu_open;
+                });
+            }
+        })
+        .min_h(theme::text_size(TWO_LINE_HEIGHT))
+        .py(px(theme::NAV_ROW_GAP))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(name)
+                .children(state),
+        )
+        .on_click(move |_, window, cx| {
+            if let Some(shell) = click_shell.upgrade() {
+                shell.update(cx, |shell, cx| shell.toggle_environment_menu(window, cx));
+            }
+        });
+    let status = snapshot.status.clone();
+    div()
+        .id("environment-switcher-tip")
+        .relative()
+        .w_full()
+        .child(button)
+        .child(track_trigger(shell, snapshot))
+        // 名称过长时悬停可看全文；菜单打开时不再叠一层提示。
+        .when(!menu_open, |tip| tip.tooltip(flat_tooltip::flat(status)))
+}
+
+/// 记下按钮的窗口位置供菜单定位；菜单打开时位置变化（下方提示出现或消失）就让外壳重排菜单。
+fn track_trigger(shell: &WeakEntity<Shell>, snapshot: &EnvironmentSnapshot) -> impl IntoElement {
+    let (shell, bounds) = (shell.clone(), snapshot.trigger_bounds.clone());
+    let menu_open = snapshot.menu_open;
+    canvas(
+        move |now, _, cx| {
+            if bounds.replace(now) != now && menu_open {
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// 圆点加文字：圆点只作强调，状态由旁边的文字写明。文字放不下时折行，不截断。
+fn dotted_line(dot: gpui_kit::Hsla, label: &'static str, cx: &gpui_kit::App) -> gpui_kit::Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(theme::CONTROL_GAP))
+        .line_height(gpui_kit::relative(1.3))
+        .text_size(theme::text_size(theme::META_SIZE))
+        .text_color(theme::sidebar_muted(cx))
+        .child(super::badge::dot(dot))
+        .child(div().flex_1().min_w_0().child(label))
+}
+
+#[inline(never)]
+fn notice_link(
+    shell: &WeakEntity<Shell>,
+    notice: UsageNotice,
+    focus: &FocusHandle,
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
+    let label = notice.text(Language::current(cx));
+    let shell = shell.clone();
+    row_button("sidebar-usage-notice", label, false, cx)
+        .role(gpui_kit::Role::Link)
+        .track_focus(focus)
+        .min_h(theme::text_size(theme::FILTER_CHIP_HEIGHT))
+        .py(px(2.))
+        .child(dotted_line(cx.theme().warning, label, cx))
+        .on_click(move |_, window, cx| {
+            if let Some(shell) = shell.upgrade() {
+                shell.update(cx, |shell, cx| {
+                    shell.go(Destination::Dashboard, Lens::Primary, window, cx)
+                });
+            }
+        })
+}
+
+// 导航项构建放在独立函数中，避免增大 render 栈帧（Windows UI 线程只有 1 MiB）。
+#[inline(never)]
+fn nav_button(
+    shell: WeakEntity<Shell>,
+    (id, destination, en, zh): NavItem,
+    selected: bool,
+    cx: &gpui_kit::App,
+) -> gpui_kit::base::Button {
+    let settings = destination == Destination::Settings;
+    let (icon_ink, icon_hover) = nav_icon_colors(destination, selected, cx);
+    let mut copy = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(div().text_ellipsis().child(text(cx, en, zh)));
+    if settings {
+        let mode = match theme::color_scheme(cx) {
+            theme::ColorScheme::Oled => text(cx, "OLED", "纯黑"),
+            theme::ColorScheme::Dark => text(cx, "Dark", "深色"),
+            theme::ColorScheme::Light => text(cx, "Light", "浅色"),
+        };
+        let summary = format!("{mode} · {}", text(cx, "English", "中文"));
+        copy = copy.child(
+            div()
+                .id("nav-settings-summary")
+                .test_support()
+                .aria_label(summary.clone())
+                .text_size(crate::theme::text_size(theme::META_SIZE))
+                .font_weight(gpui_kit::FontWeight::NORMAL)
+                .text_color(theme::sidebar_muted(cx))
+                .child(summary),
+        );
+    }
+    let mut button = row_button(id, text(cx, en, zh), selected, cx)
+        .aria_toggled(if selected {
+            gpui_kit::accesskit::Toggled::True
+        } else {
+            gpui_kit::accesskit::Toggled::False
+        })
+        .group(id)
+        .relative()
+        .h(theme::text_size(if settings {
+            TWO_LINE_HEIGHT
+        } else {
+            theme::NAV_ROW_HEIGHT
+        }));
     if selected {
         button = button.child(super::nav_indicator::left_pill(cx));
     }
@@ -492,6 +743,31 @@ fn section_title(
                 .test_support()
                 .aria_label(label),
         )
+}
+
+/// 打开一个目的地：矮窗口里它可能在滚动区之外，先滚入视野再点击。
+#[cfg(test)]
+pub(crate) fn open_destination(window: &mut Window, id: &'static str, cx: &mut gpui_kit::App) {
+    use gpui_kit::test::TestWindowExt;
+    let routes = window.find("shell-nav-routes").bounds();
+    let row = window.find(id).bounds();
+    let offset = if row.bottom() > routes.bottom() {
+        routes.bottom() - row.bottom()
+    } else if row.top() < routes.top() {
+        routes.top() - row.top()
+    } else {
+        px(0.)
+    };
+    if offset != px(0.) {
+        window.scroll(
+            "shell-nav-routes",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), offset)),
+            cx,
+        );
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+    }
+    window.click(id, cx);
 }
 
 #[cfg(test)]

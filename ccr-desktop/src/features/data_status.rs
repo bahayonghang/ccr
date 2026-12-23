@@ -13,6 +13,48 @@ use ccr_usage::SyncRunState;
 use chrono::{DateTime, Datelike, Utc};
 use gpui_kit::SharedString;
 
+/// 一个页面刚重新读取了用量；侧栏提示随之重读数据状态。
+pub(crate) struct UsageReloaded;
+
+/// 用量数据过期或同步异常时的短提示。文字取自页头状态行，不带日期。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UsageNotice {
+    /// 最近一次同步没有正常完成。
+    Abnormal(SyncRunState),
+    NotRecorded,
+    UnknownTime,
+    Incomplete,
+}
+
+impl UsageNotice {
+    /// 没有需要处理的事时为空：数据正常、正在同步、没有用量库或同步记录读不出。
+    pub(crate) fn new(status: &UsageDataStatus) -> Option<Self> {
+        let UsageDataStatus::Known(reading) = status else {
+            return None;
+        };
+        if !reading.needs_sync() {
+            return None;
+        }
+        Some(match (reading.latest, &reading.last_success) {
+            (Some(run), _) if reading.abnormal() => Self::Abnormal(run),
+            (_, LastSuccess::NotRecorded) => Self::NotRecorded,
+            (_, LastSuccess::UnknownTime) => Self::UnknownTime,
+            (_, LastSuccess::At(_)) => Self::Incomplete,
+        })
+    }
+
+    pub(crate) fn text(self, language: Language) -> &'static str {
+        match self {
+            Self::Abnormal(run) => run_text(run, language).unwrap_or_default(),
+            Self::NotRecorded => language.pick("No successful sync recorded", "未记录成功同步"),
+            Self::UnknownTime => language.pick("Sync time unreadable", "同步时间不可读"),
+            Self::Incomplete => {
+                language.pick("Newer usage may be incomplete", "较新的用量可能不完整")
+            }
+        }
+    }
+}
+
 /// 状态旁唯一的处理入口；没有需要处理的事时为空。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum UsageStatusAction {
@@ -57,7 +99,11 @@ impl UsageStatusCopy {
 
 /// 正在同步或同步异常时的一句短状态；正常结束时没有额外状态。
 pub(super) fn latest_run(reading: &UsageSyncReading, language: Language) -> Option<&'static str> {
-    Some(match reading.latest? {
+    run_text(reading.latest?, language)
+}
+
+fn run_text(run: SyncRunState, language: Language) -> Option<&'static str> {
+    Some(match run {
         SyncRunState::Succeeded => return None,
         SyncRunState::Running => language.pick("Syncing usage", "正在同步"),
         SyncRunState::Interrupted => {
@@ -69,6 +115,7 @@ pub(super) fn latest_run(reading: &UsageSyncReading, language: Language) -> Opti
 }
 
 fn reading_line(reading: &UsageSyncReading, language: Language, zone: &str) -> String {
+    let any_source = language.pick(" (any source)", "（任意来源）");
     let success = match &reading.last_success {
         LastSuccess::At(local) => format!(
             "{}{local}{zone}",
@@ -77,18 +124,12 @@ fn reading_line(reading: &UsageSyncReading, language: Language, zone: &str) -> S
                 "上次成功同步（任意来源）"
             )
         ),
-        LastSuccess::UnknownTime => language
-            .pick(
-                "Sync time unreadable (any source)",
-                "同步时间不可读（任意来源）",
-            )
-            .into(),
-        LastSuccess::NotRecorded => language
-            .pick(
-                "No successful sync recorded (any source)",
-                "未记录成功同步（任意来源）",
-            )
-            .into(),
+        LastSuccess::UnknownTime => {
+            format!("{}{any_source}", UsageNotice::UnknownTime.text(language))
+        }
+        LastSuccess::NotRecorded => {
+            format!("{}{any_source}", UsageNotice::NotRecorded.text(language))
+        }
     };
     // 没有成功时间时“未记录”本身已说明问题；同步异常则总要写明读数可能不完整。
     let incomplete = reading.abnormal()
@@ -97,11 +138,7 @@ fn reading_line(reading: &UsageSyncReading, language: Language, zone: &str) -> S
         .map(String::from)
         .into_iter()
         .chain([success])
-        .chain(incomplete.then(|| {
-            language
-                .pick("Newer usage may be incomplete", "较新的用量可能不完整")
-                .into()
-        }))
+        .chain(incomplete.then(|| UsageNotice::Incomplete.text(language).into()))
         .collect::<Vec<_>>()
         .join(" · ")
 }
